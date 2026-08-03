@@ -1032,6 +1032,49 @@ async fn get_should_use_breakaway_from_job() -> bool {
 mod tests {
 	use super::*;
 	use regex::Regex;
+	use std::ffi::OsString;
+
+	#[test]
+	fn extension_install_command_uses_platform_script_runner() {
+		let script = Path::new("path with spaces/code-server.cmd");
+		let extensions = vec![
+			"publisher.first".to_string(),
+			"publisher.second".to_string(),
+		];
+		let command = new_extension_install_command(script, &extensions);
+		let command = command.as_std();
+		let args = command
+			.get_args()
+			.map(OsString::from)
+			.collect::<Vec<OsString>>();
+
+		#[cfg(windows)]
+		{
+			assert_eq!(command.get_program(), "cmd");
+			assert_eq!(
+				args,
+				vec![
+					OsString::from("/Q"),
+					OsString::from("/C"),
+					script.as_os_str().to_owned(),
+					OsString::from("--install-extension=publisher.first"),
+					OsString::from("--install-extension=publisher.second"),
+				]
+			);
+		}
+
+		#[cfg(not(windows))]
+		{
+			assert_eq!(command.get_program(), script.as_os_str());
+			assert_eq!(
+				args,
+				vec![
+					OsString::from("--install-extension=publisher.first"),
+					OsString::from("--install-extension=publisher.second"),
+				]
+			);
+		}
+	}
 
 	#[test]
 	fn server_output_matches_legacy_regex() {
