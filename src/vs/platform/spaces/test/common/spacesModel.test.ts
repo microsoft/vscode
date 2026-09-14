@@ -170,6 +170,44 @@ suite('SpacesModel', () => {
 		assert.strictEqual(before.spaces[0].state, 'inactive');
 	});
 
+	test('attention is only recorded for inactive spaces and cleared on activation', () => {
+		const model = createModel();
+		const a = model.add({ windowId: 1, workspace: folderA });
+		const b = model.add({ windowId: 2, workspace: folderB });
+		model.activate(a.id);
+
+		assert.strictEqual(model.getSpace(b.id)?.needsAttention, false);
+
+		assert.strictEqual(model.setNeedsAttention(a.id), false, 'active space never needs attention');
+		assert.strictEqual(model.getSpace(a.id)?.needsAttention, false);
+
+		assert.strictEqual(model.setNeedsAttention(b.id), true);
+		assert.strictEqual(model.getSpace(b.id)?.needsAttention, true);
+		assert.strictEqual(model.snapshot().spaces.find(space => space.id === b.id)?.needsAttention, true);
+
+		model.activate(b.id);
+		assert.strictEqual(model.getSpace(b.id)?.needsAttention, false);
+
+		assert.strictEqual(model.setNeedsAttention('unknown'), false);
+	});
+
+	test('attention fires change only when the marker changes', () => {
+		const model = createModel();
+		const a = model.add({ windowId: 1 });
+		const b = model.add({ windowId: 2 });
+		model.activate(a.id);
+
+		let changes = 0;
+		store.add(model.onDidChange(() => changes++));
+
+		model.setNeedsAttention(b.id);
+		model.setNeedsAttention(b.id);
+		assert.strictEqual(changes, 1);
+
+		model.activate(b.id);
+		assert.strictEqual(changes, 2);
+	});
+
 	test('fires change for add, activate, rename and remove', () => {
 		const model = createModel();
 		let changes = 0;

@@ -93,9 +93,12 @@ The validator drives the fork through the probe's localhost control endpoint. Th
 
 1. In Space A, it starts a terminal loop (`date +%s >> terminal-a.log` every second) and opens an unsaved untitled editor.
 2. It runs `Spaces: Open Folder as New Space` for project-b, then starts a terminal loop and an unsaved editor there.
-3. It leaves A in the background for 30 seconds, then switches back to A. Later it re-opens A's folder from B, and finally closes B.
+3. It leaves A in the background for 30 seconds, then switches back to A.
+4. It opens a modal dialog in hidden Space A and checks that B shows the attention marker. It then re-opens A's folder from B, which switches to A and clears the marker, and finally closes B.
 
-Expected output, recorded on 2026-09-14 on macOS with Electron 42.10.0:
+The launch script sets `window.dialogStyle: "custom"`. With native dialogs, macOS shows the hidden window for the dialog sheet, and Spaces then switch to it instead of showing a marker.
+
+Expected output, recorded on 2026-09-14 on macOS with Electron 42.10.0 (fresh run directory):
 
 ```
 PASS  separate extension hosts per Space
@@ -105,17 +108,19 @@ PASS  inactive Space extension host kept same PID
 PASS  inactive Space extension not re-activated
 PASS  inactive Space extension kept ticking               {"ticksDuringBackground":30,"expected":30}
 PASS  inactive Space terminal process alive
-PASS  inactive Space terminal output continuous           {"lines":29,"maxGap":2}
+PASS  inactive Space terminal output continuous           {"lines":30,"maxGap":1}
 PASS  only Space A visible after switching back
 PASS  Space A extension host unchanged after switch back
 PASS  Space B extension host unchanged while inactive
 PASS  Space B terminal process alive while inactive
 PASS  unsaved editors scoped per Space                    {"project-a":["unsaved in A"],"project-b":["unsaved in B"]}
 PASS  git repositories scoped per Space
+PASS  modal in hidden Space marks it as needing attention  {"titleBar":"Space: project-b, 1 Space needs attention"}
 PASS  opening an existing Space folder switches to that Space
+PASS  attention marker cleared when the Space becomes active
 PASS  closing Space B stops its extension host and terminal
 PASS  Space A shown and untouched after closing B
-17/17 checks passed
+19/19 checks passed
 ```
 
 Unit tests:
@@ -185,22 +190,15 @@ Use your own repositories, or the ones created by `launch-validation.sh`.
 
 ## C. Claude extension validation
 
-1. Install the Claude Code VS Code extension into the fork's extensions directory. Install from a VSIX with **Extensions: Install from VSIX...**, or copy the extension folder into `~/.vscode-oss-dev/extensions`. Sign in once.
-2. Create **Space A** (`project-a`) and **Space B** (`project-b`) as in B1.
-3. In Space A, open Claude and start a long-running task, for example *"read through the repository and summarize each module; take your time"*.
-4. Switch to Space B, open Claude there, and start a second session.
-5. Wait a few minutes while A is hidden, then switch back to A.
-   - **Expected:** Space A's Claude panel still shows the same conversation, and the task has progressed or completed while hidden. There is no "extension host restarted" notification and no fresh session.
-   - Confirm with **Developer: Show Running Extensions**: the extension host PID is unchanged, and the Claude extension's activation time predates the switch.
-6. Switch back to B. B's session is intact as well.
-7. Close Space B. A's session is unaffected.
+The step-by-step manual test, including exact prompts, pass and fail criteria, and limitations, is in `docs/spaces-claude-validation.md`. Record results with `docs/spaces-claude-validation-results-template.md`.
 
-This validation was **not** run as part of the MVP commit, because it requires your Claude account inside the fork. Scripted checks A1–A17 cover the same mechanism for any extension: extension host PID, activation count, timers, terminals and webview-free state.
+It has **not** been run yet, because it requires your Claude account inside the fork. The scripted checks in section A cover the same mechanism for any extension: extension host PID, activation count, timers and terminals.
 
 ---
 
 ## Known behaviors to keep in mind while validating
 
 - **Inactive Spaces run at full speed.** On macOS with Electron 42, a hidden Space window's renderer is not background-throttled (measured: `requestAnimationFrame` about 120 Hz and 50 ms timers unthrottled while hidden, with `document.visibilityState` still `visible`). This is good for agent sessions. The cost is CPU and GPU whenever an inactive Space renders, for example a busy terminal.
+- **Needs attention marker.** When a hidden Space shows a VS Code modal dialog (with custom dialog style) or requests window attention (dock bounce), the picker shows `<name> — needs attention`, and a bell dot appears in the title bar and status bar. Prompts rendered inside an extension's own webview panel are not detected.
 - **Spaces are not restored on restart** (the MVP keeps them in memory). With `window.restoreWindows` enabled, every Space reopens as a separate window.
 - **Dev builds only:** DevTools may open on a Space window if that window never finished loading within 10 seconds, which is the existing error fallback.

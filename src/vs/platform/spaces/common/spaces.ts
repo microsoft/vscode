@@ -39,6 +39,11 @@ export interface ISpace {
 	readonly createdAt: number;
 	readonly lastActiveAt: number;
 	readonly state: SpaceState;
+	/**
+	 * `true` when the Space asked for attention (a modal dialog or a window
+	 * attention request) while it was inactive. Cleared when it becomes active.
+	 */
+	readonly needsAttention: boolean;
 }
 
 export interface ISpacesSnapshot {
@@ -94,6 +99,9 @@ export interface ICommonSpacesService {
 
 	/** Makes the calling window the active Space if it is a hidden Space. */
 	revealCurrentSpace(): Promise<void>;
+
+	/** Marks the calling window's Space as needing attention if it is inactive. */
+	requestAttention(): Promise<void>;
 }
 
 export const ISpacesService = createDecorator<ISpacesService>('spacesService');

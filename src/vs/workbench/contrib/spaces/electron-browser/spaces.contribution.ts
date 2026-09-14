@@ -69,6 +69,14 @@ function getSpaceLabel(space: ISpace | undefined): string {
 	return space ? localize('spaces.label', "Space: {0}", space.name) : localize('spaces.noSpace', "Spaces");
 }
 
+function getAttentionCount(snapshot: ISpacesSnapshot | undefined): number {
+	return snapshot?.spaces.filter(space => space.needsAttention).length ?? 0;
+}
+
+function getAttentionLabel(count: number): string {
+	return count === 1 ? localize('spaces.attentionOne', "1 Space needs attention") : localize('spaces.attentionMany', "{0} Spaces need attention", count);
+}
+
 //#endregion
 
 //#region Title bar
@@ -76,6 +84,7 @@ function getSpaceLabel(space: ISpace | undefined): string {
 class SpacesTitleBarWidget extends BaseActionViewItem {
 
 	private labelElement: HTMLElement | undefined;
+	private attentionElement: HTMLElement | undefined;
 
 	constructor(
 		action: IAction,
@@ -97,6 +106,7 @@ class SpacesTitleBarWidget extends BaseActionViewItem {
 
 		append(container, $(`span.spaces-titlebar-widget-icon${ThemeIcon.asCSSSelector(Codicon.window)}`));
 		this.labelElement = append(container, $('span.spaces-titlebar-widget-label'));
+		this.attentionElement = append(container, $(`span.spaces-titlebar-widget-attention${ThemeIcon.asCSSSelector(Codicon.bellDot)}`));
 		append(container, $(`span.spaces-titlebar-widget-chevron${ThemeIcon.asCSSSelector(Codicon.chevronDown)}`));
 
 		this.update(undefined);
@@ -105,13 +115,15 @@ class SpacesTitleBarWidget extends BaseActionViewItem {
 	}
 
 	private update(snapshot: ISpacesSnapshot | undefined): void {
-		if (!this.labelElement || !this.element) {
+		if (!this.labelElement || !this.attentionElement || !this.element) {
 			return;
 		}
 
 		const label = getSpaceLabel(getCurrentSpace(snapshot, this.nativeHostService.windowId));
+		const attentionCount = getAttentionCount(snapshot);
 		this.labelElement.textContent = label;
-		this.element.setAttribute('aria-label', label);
+		this.attentionElement.style.display = attentionCount > 0 ? '' : 'none';
+		this.element.setAttribute('aria-label', attentionCount > 0 ? `${label}, ${getAttentionLabel(attentionCount)}` : label);
 	}
 }
 
@@ -181,13 +193,20 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		store.add(this.spacesService.onDidChangeSpaces(snapshot => this.updateStatus(snapshot)));
 		this.spacesService.getSpaces().then(snapshot => this.updateStatus(snapshot));
 
-		// A hidden Space that is asked to shut down (e.g. on quit) may need to
-		// ask about unsaved changes: show it first so the dialog is visible.
+		// A dialog in a hidden Space is invisible. When the Space is asked to shut
+		// down (e.g. on quit, asking about unsaved changes) show it first; otherwise
+		// mark it as needing attention in the Spaces UI of the visible Space.
 		store.add(this.lifecycleService.onBeforeShutdown(() => this.shutdownRequested = true));
 		store.add(this.lifecycleService.onShutdownVeto(() => this.shutdownRequested = false));
 		store.add(this.dialogService.onWillShowDialog(() => {
-			if (this.shutdownRequested && getCurrentSpace(this.snapshot, this.nativeHostService.windowId)?.state === 'inactive') {
+			if (getCurrentSpace(this.snapshot, this.nativeHostService.windowId)?.state !== 'inactive') {
+				return;
+			}
+
+			if (this.shutdownRequested) {
 				this.spacesService.revealCurrentSpace();
+			} else {
+				this.spacesService.requestAttention();
 			}
 		}));
 	}
@@ -200,14 +219,20 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		this.snapshot = snapshot;
 
 		const current = getCurrentSpace(snapshot, this.nativeHostService.windowId);
-		const text = `$(${Codicon.window.id}) ${getSpaceLabel(current)}`;
-		const tooltip = current
-			? localize('spaces.statusTooltip', "{0} of {1} Spaces. Click to switch.", snapshot.spaces.indexOf(current) + 1, snapshot.spaces.length)
-			: localize('spaces.statusTooltipNone', "Spaces: open folders as independent Spaces in this window frame.");
+		const attentionCount = getAttentionCount(snapshot);
+		const text = attentionCount > 0
+			? `$(${Codicon.window.id}) ${getSpaceLabel(current)} $(${Codicon.bellDot.id}) ${attentionCount}`
+			: `$(${Codicon.window.id}) ${getSpaceLabel(current)}`;
+		const tooltip = [
+			current
+				? localize('spaces.statusTooltip', "{0} of {1} Spaces. Click to switch.", snapshot.spaces.indexOf(current) + 1, snapshot.spaces.length)
+				: localize('spaces.statusTooltipNone', "Spaces: open folders as independent Spaces in this window frame."),
+			...(attentionCount > 0 ? [getAttentionLabel(attentionCount)] : [])
+		].join('\n');
 		const entry = {
 			name: localize('spaces.statusName', "Spaces"),
 			text,
-			ariaLabel: getSpaceLabel(current),
+			ariaLabel: attentionCount > 0 ? `${getSpaceLabel(current)}, ${getAttentionLabel(attentionCount)}` : getSpaceLabel(current),
 			tooltip,
 			command: SpacesCommandId.SwitchSpace
 		};

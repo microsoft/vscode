@@ -172,6 +172,9 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	private readonly _onWillFocus = this._register(new Emitter<void>());
 	readonly onWillFocus = this._onWillFocus.event;
 
+	private readonly _onDidRequestAttention = this._register(new Emitter<void>());
+	readonly onDidRequestAttention = this._onDidRequestAttention.event;
+
 	//#endregion
 
 	abstract readonly id: number;
@@ -418,6 +421,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 				break;
 
 			case FocusMode.Notify:
+				this._onDidRequestAttention.fire();
 				this.showNotifyFocus();
 				break;
 

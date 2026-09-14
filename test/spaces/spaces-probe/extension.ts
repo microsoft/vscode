@@ -14,7 +14,7 @@
  *
  * With `SPACES_PROBE_CONTROL=1` in the environment, a control endpoint bound
  * to 127.0.0.1 on a random port (written to the state file) allows scripted
- * validation: run commands, create terminals and create dirty editors.
+ * validation: run commands, create terminals, dirty editors and modal dialogs.
  */
 
 // Authored as erasable-syntax TypeScript and loaded as CommonJS: `installSpacesProbe.ts`
@@ -137,6 +137,12 @@ function handleControlRequest(request: httpApi.IncomingMessage, response: httpAp
 						terminal.sendText(payload.text);
 					}
 					result = { processId: await terminal.processId };
+					break;
+				}
+				case '/modal': {
+					// Not awaited: the dialog stays open until the user answers it
+					vscode.window.showWarningMessage(payload.message ?? 'Spaces probe modal', { modal: true }, 'OK');
+					result = { shown: true };
 					break;
 				}
 				case '/untitled': {

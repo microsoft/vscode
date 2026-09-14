@@ -41,6 +41,8 @@ if [[ ! -f "$RUN/udd/User/settings.json" ]]; then
 	"workbench.experimental.spaces.enabled": true,
 	"security.workspace.trust.enabled": false,
 	"window.restoreWindows": "none",
+	// In-window dialogs keep hidden Spaces hidden, so the attention marker can be validated
+	"window.dialogStyle": "custom",
 	"workbench.startupEditor": "none",
 	"telemetry.telemetryLevel": "off",
 	"update.mode": "none"

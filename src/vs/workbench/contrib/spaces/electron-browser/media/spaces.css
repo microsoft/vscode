@@ -35,3 +35,7 @@
 	flex: 0 0 auto;
 	font-size: 14px;
 }
+
+.monaco-workbench .spaces-titlebar-widget > .spaces-titlebar-widget-attention {
+	color: var(--vscode-activityBarBadge-background);
+}

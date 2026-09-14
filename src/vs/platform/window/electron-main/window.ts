@@ -58,6 +58,12 @@ export interface ICodeWindow extends IBaseWindow {
 	 */
 	readonly onWillFocus: Event<void>;
 
+	/**
+	 * Fires when the window asks for the user's attention without taking
+	 * focus (`FocusMode.Notify`, e.g. a dock bounce or taskbar flash).
+	 */
+	readonly onDidRequestAttention: Event<void>;
+
 	readonly whenClosedOrLoaded: Promise<void>;
 
 	readonly config: INativeWindowConfiguration | undefined;

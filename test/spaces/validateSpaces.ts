@@ -32,6 +32,8 @@ interface IMainWindow {
 	readonly title: string;
 	readonly visible: boolean;
 	readonly bounds: { x: number; y: number; width: number; height: number };
+	/** aria-label of the Spaces title bar entry, e.g. `Space: project-a, 1 Space needs attention` */
+	readonly titleBarLabel: string;
 }
 
 const [probeDir, mainInspectPortArg, folderA, folderB, backgroundSecondsArg] = process.argv.slice(2);
@@ -95,9 +97,14 @@ function isAlive(pid: number | undefined): boolean {
 
 // Window visibility is read from the main process: on macOS a hidden window's
 // renderer keeps reporting `document.visibilityState === 'visible'`.
-const WINDOWS_EXPRESSION = `(() => {
+const WINDOWS_EXPRESSION = `(async () => {
 	const electron = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron');
-	return JSON.stringify(electron.BrowserWindow.getAllWindows().map(win => ({ title: win.getTitle(), visible: win.isVisible(), bounds: win.getBounds() })));
+	return JSON.stringify(await Promise.all(electron.BrowserWindow.getAllWindows().map(async win => ({
+		title: win.getTitle(),
+		visible: win.isVisible(),
+		bounds: win.getBounds(),
+		titleBarLabel: await win.webContents.executeJavaScript("document.querySelector('.spaces-titlebar-widget')?.getAttribute('aria-label') ?? ''")
+	}))));
 })()`;
 
 async function getWindows(): Promise<IMainWindow[]> {
@@ -105,7 +112,7 @@ async function getWindows(): Promise<IMainWindow[]> {
 
 	return new Promise<IMainWindow[]>((resolve, reject) => {
 		const socket = new WebSocket(target.webSocketDebuggerUrl);
-		socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: WINDOWS_EXPRESSION, returnByValue: true } }));
+		socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: WINDOWS_EXPRESSION, awaitPromise: true, returnByValue: true } }));
 		socket.onmessage = event => {
 			const message = JSON.parse(String(event.data));
 			if (message.id === 1) {
@@ -191,11 +198,24 @@ async function main(): Promise<void> {
 	// --- Opening Space A's folder from Space B (e.g. a project manager extension) reveals Space A instead of a new window
 	await control(b0, '/command', { id: 'workbench.action.spaces.switchSpace', args: [nameB] });
 	await sleep(1000);
+
+	// --- A modal dialog in hidden Space A marks it as needing attention in Space B's UI.
+	// Requires `window.dialogStyle: custom` (set by launch-validation.sh): a native
+	// dialog sheet makes macOS show the hidden window, which switches Spaces instead.
+	await control(a0, '/modal', { message: 'Spaces validation: attention marker' });
+	await sleep(2000);
+	const windowsWithModal = await getWindows();
+	const spaceBWindow = windowsWithModal.find(win => win.title.includes(nameB));
+	const spaceAWindow = windowsWithModal.find(win => win.title.includes(nameA));
+	check('modal in hidden Space marks it as needing attention', !!spaceBWindow?.visible && spaceAWindow?.visible === false && /needs attention/.test(spaceBWindow.titleBarLabel), { visible: windowsWithModal.filter(win => win.visible).map(win => win.title), titleBar: spaceBWindow?.titleBarLabel });
+
 	await control(b0, '/command', { id: 'vscode.openFolder', args: [{ $file: folderA }, { forceNewWindow: true }] });
 	await sleep(2000);
 	const windowsAfterReopen = await getWindows();
 	const visibleAfterReopen = windowsAfterReopen.filter(win => win.visible).map(win => win.title);
 	check('opening an existing Space folder switches to that Space', windowsAfterReopen.length === 2 && visibleAfterReopen.length === 1 && visibleAfterReopen[0].includes(nameA) && readState(nameA)!.pid === a0.pid, { windows: windowsAfterReopen.length, visible: visibleAfterReopen });
+	const reopenedA = windowsAfterReopen.find(win => win.visible);
+	check('attention marker cleared when the Space becomes active', !!reopenedA && !/needs attention/.test(reopenedA.titleBarLabel), { titleBar: reopenedA?.titleBarLabel });
 
 	// --- Close Space B (discard its unsaved editor first so no prompt blocks automation)
 	await control(b0, '/command', { id: 'workbench.action.spaces.switchSpace', args: [nameB] });

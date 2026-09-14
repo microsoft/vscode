@@ -34,6 +34,7 @@ interface IMutableSpace {
 	customName: string | undefined;
 	workspace: ISpaceWorkspace | undefined;
 	lastActiveAt: number;
+	needsAttention: boolean;
 }
 
 /**
@@ -95,7 +96,8 @@ export class SpacesModel extends Disposable {
 			emptyIndex: init.workspace ? 0 : ++this.emptySpaceCounter,
 			customName: undefined,
 			workspace: init.workspace,
-			lastActiveAt: 0
+			lastActiveAt: 0,
+			needsAttention: false
 		};
 		this.spaces.push(space);
 		this._onDidChange.fire();
@@ -143,6 +145,7 @@ export class SpacesModel extends Disposable {
 
 		this.activeSpaceId = space.id;
 		space.lastActiveAt = this.now();
+		space.needsAttention = false;
 		this._onDidChange.fire();
 
 		return { previous, current: this.toSpace(space) };
@@ -161,6 +164,24 @@ export class SpacesModel extends Disposable {
 		const trimmed = name.trim();
 		space.customName = trimmed.length > 0 ? trimmed : undefined;
 		this._onDidChange.fire();
+
+		return true;
+	}
+
+	/**
+	 * Marks an inactive Space as needing attention. Returns whether the Space is
+	 * marked; the active Space is visible and never needs a marker.
+	 */
+	setNeedsAttention(spaceId: string): boolean {
+		const space = this.spaces.find(space => space.id === spaceId);
+		if (!space || space.id === this.activeSpaceId) {
+			return false;
+		}
+
+		if (!space.needsAttention) {
+			space.needsAttention = true;
+			this._onDidChange.fire();
+		}
 
 		return true;
 	}
@@ -191,7 +212,8 @@ export class SpacesModel extends Disposable {
 			workspace: space.workspace,
 			createdAt: space.createdAt,
 			lastActiveAt: space.lastActiveAt,
-			state: space.id === this.activeSpaceId ? 'active' : 'inactive'
+			state: space.id === this.activeSpaceId ? 'active' : 'inactive',
+			needsAttention: space.needsAttention
 		};
 	}
 }

@@ -341,7 +341,9 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 			const isCurrent = space.id === current?.id;
 			items.push({
 				space,
-				label: `$(${isCurrent ? Codicon.check.id : Codicon.blank.id}) ${space.name}`,
+				label: space.needsAttention
+					? `$(${Codicon.bellDot.id}) ${localize('spaces.needsAttention', "{0} — needs attention", space.name)}`
+					: `$(${isCurrent ? Codicon.check.id : Codicon.blank.id}) ${space.name}`,
 				description: space.workspace ? labelService.getUriLabel(space.workspace.uri) : localize('spaces.empty', "No folder"),
 				detail: mode === 'manage'
 					? localize('spaces.detail', "{0} · last active {1} · window {2}", space.state === 'active' ? localize('spaces.stateActive', "Active") : localize('spaces.stateInactive', "Running in background"), space.lastActiveAt ? new Date(space.lastActiveAt).toLocaleTimeString() : localize('spaces.never', "never"), space.windowId)

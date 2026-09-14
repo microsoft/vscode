@@ -42,6 +42,7 @@ suite('WindowsFinder', () => {
 			readonly onDidClose: Event<void> = Event.None;
 			readonly onDidDestroy: Event<void> = Event.None;
 			readonly onWillFocus: Event<void> = Event.None;
+			readonly onDidRequestAttention: Event<void> = Event.None;
 			readonly onDidEnterFullScreen: Event<void> = Event.None;
 			readonly onDidLeaveFullScreen: Event<void> = Event.None;
 			whenClosedOrLoaded: Promise<void> = Promise.resolve();

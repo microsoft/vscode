@@ -145,6 +145,19 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 	}
 
+	async requestAttention(windowId: number | undefined): Promise<void> {
+		const space = typeof windowId === 'number' ? this.model.getSpaceByWindowId(windowId) : undefined;
+		if (space) {
+			this.markNeedsAttention(space.id);
+		}
+	}
+
+	private markNeedsAttention(spaceId: string): void {
+		if (this.model.setNeedsAttention(spaceId)) {
+			this.logService.trace(`[spaces] Space ${spaceId} needs attention`);
+		}
+	}
+
 	private async openAsSpace(callerWindowId: number | undefined, open: () => Promise<ICodeWindow[]>): Promise<ISpaceOperationResult> {
 
 		// Hiding a native fullscreen window leaves an empty desktop behind on macOS
@@ -198,6 +211,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		// focus of a hidden window emits no Electron events on macOS, so listen
 		// on the window's own focus request as well as on native events.
 		disposables.add(window.onWillFocus(() => this.onDidRevealWindow(window)));
+
+		// Attention requests (dock bounce / taskbar flash, e.g. chat waiting for
+		// input or a finished task) of a hidden Space are surfaced in the Spaces UI
+		disposables.add(window.onDidRequestAttention(() => this.markNeedsAttention(space.id)));
 
 		const win = window.win;
 		if (win) {

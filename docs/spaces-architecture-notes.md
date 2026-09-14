@@ -1,6 +1,6 @@
 # Spaces: Architecture Notes
 
-Status: MVP implemented and validated with the scripted lifecycle checks (17/17, see `docs/spaces-mvp-validation.md`). These notes were written before implementation and updated with what was measured.
+Status: MVP implemented and validated with the scripted lifecycle checks (19/19, see `docs/spaces-mvp-validation.md`). These notes were written before implementation and updated with what was measured.
 Branch: `feature/workspace-spaces-mvp`. Base: Code OSS `1.139.0` (`bdadf2eb338`).
 
 All paths below are relative to `src/vs/`, and line numbers refer to the base commit.
@@ -159,7 +159,7 @@ Feature flag: `workbench.experimental.spaces.enabled` (default `false`). The com
 | CPU/GPU of inactive Spaces | **Measured:** on macOS with Electron 42.10.0, a window hidden with `BrowserWindow.hide()` is **not** background-throttled. While hidden, `document.visibilityState` stays `visible`, `requestAnimationFrame` runs at about 120 Hz, and 50 ms intervals fire on time. This holds with and without a DevTools session. Extension hosts and ptys are separate processes and are never throttled. | Good for the requirement: agent sessions and their webview UIs keep running exactly as if visible. The cost is renderer work whenever an inactive Space renders, for example terminal output or progress animations. Follow-up: an opt-in "suspend rendering of inactive Spaces" option. Electron exposes no `WasHidden` for on-screen `webContents`, so that option would need a Chromium or Electron patch, or a renderer-side signal. |
 | Memory: each Space costs a full window (renderer about 250–500 MB plus an extension host) | Same as N windows today | Documented. There is no additional overhead versus separate windows. |
 | Quit/restart: `window.restoreWindows` reopens every Space window as a separate visible window | Spaces grouping is lost on restart (the MVP is in-memory) | Documented. Next step is to persist the group (workspace URIs, names, active Space) in `IStateMainService` and re-adopt restored windows. |
-| Modal dialogs from extensions in a hidden Space (outside shutdown) are not visible | The extension waits until the user switches to that Space | Documented. Next step is an "attention" badge in the picker. |
+| Prompts in a hidden Space are not visible | The extension waits until the user switches to that Space | Partly mitigated by the "needs attention" marker (§9, finding 6). It covers VS Code modal dialogs (custom style) and window attention requests. Prompts drawn inside an extension webview, such as Claude's in-panel approvals, are not detectable. |
 | Native fullscreen switching is refused | Minor UX gap | Documented. Use maximized or `window.nativeFullScreen: false`. |
 | Hidden windows still appear in the Switch Window picker and the macOS Window menu | Selecting one switches Space, which is acceptable | Handled by the `CodeWindow.onWillFocus` interception (see §10) |
 | Dev-only: the 10s "window never showed" fallback (`windowImpl.ts`) showed a Space that was hidden less than 10s after load and opened DevTools (reproduced) | Two visible Space windows in dev builds | Fixed: the fallback now skips windows that already signaled ready (§10) |
@@ -196,6 +196,15 @@ Measured on macOS 26 with Electron 42.10.0 while implementing:
 3. **Programmatic `show()` or `focus()` on a hidden window emits no Electron events.** With the app in the background, `BrowserWindow` emitted no `show`, `hide`, `focus` or `blur` events for `win.show()`, `win.hide()` or `win.focus()`. `win.focus()` on a hidden window also does not show it. Listening to native events therefore misses Switch Window, CLI reuse and `vscode.openFolder` into an existing Space.
 4. **Hidden windows are not throttled** (see Risks).
 5. **Memory:** each Space costs the same as one window today. There is no extra overhead: it is exactly one renderer plus one extension host.
+6. **Attention signals from hidden Spaces.** These were investigated for the needs-attention marker:
+   - **`FocusMode.Notify`** (`CodeWindow.focus` → dock bounce / taskbar flash) is VS Code's existing "window wants attention" request. It is raised by built-in chat when a request needs input (`workbench/contrib/chat/browser/chatWindowNotifier.ts`), by long-running task completion (`workbench/contrib/tasks/browser/abstractTaskService.ts`) and by the Agents window. It is now surfaced through `ICodeWindow.onDidRequestAttention`.
+   - **`IDialogService.onWillShowDialog`** (renderer) fires for every VS Code dialog, including extension `showWarningMessage({ modal: true })`. A hidden Space reports it with `ISpacesService.requestAttention()`, or reveals itself when the dialog is part of a shutdown.
+   - **Native dialog style** (the macOS default): the dialog sheet makes macOS show the hidden window, which Spaces then treat as a switch. The Space is revealed automatically, so no marker is needed. This was measured.
+   - **Notifications:** `INotificationService` has no public add event (only the concrete `NotificationsModel`), and notifications are noisy, so they were not used.
+   - **Extension webviews** (e.g. Claude's in-panel approval UI) expose no signal to the workbench. They are not detectable without extension API changes.
+   - **Electron:** there is no event for a hidden window "requesting attention" other than VS Code's own `flashFrame` / `dock.bounce` calls, which the Notify path covers.
+
+   The marker is cleared when the Space becomes active. It lives in `SpacesModel` (`needsAttention`, unit tested) and is rendered in the picker, the title bar widget and the status bar entry.
 
 ## 10. Changes to existing code
 
@@ -203,16 +212,17 @@ All other code is new. These are the only edits to existing code paths:
 
 | File | Change | Why |
 |---|---|---|
-| `platform/window/electron-main/window.ts` | `ICodeWindow.onWillFocus: Event<void>` | Lets Spaces reveal a hidden Space before any focus request (finding 3). Fires for `FocusMode.Transfer` and `Force`, but not `Notify`, so attention requests such as a dock bounce never steal the frame. |
-| `platform/windows/electron-main/windowImpl.ts` | Emits `onWillFocus` in `BaseWindow.focus()`. The dev-only 10s "window never showed" fallback also requires `!isReady`. | The fallback was re-showing hidden Spaces and opening DevTools (reproduced). A window that signaled ready but is hidden was hidden on purpose. |
-| `platform/windows/test/electron-main/windowsFinder.test.ts` | Mock gets `onWillFocus` | Interface change |
+| `platform/window/electron-main/window.ts` | `ICodeWindow.onWillFocus: Event<void>` and `ICodeWindow.onDidRequestAttention: Event<void>` (fires for `FocusMode.Notify`) | Lets Spaces reveal a hidden Space before any focus request (finding 3). Fires for `FocusMode.Transfer` and `Force`, but not `Notify`, so attention requests such as a dock bounce never steal the frame. |
+| `platform/windows/electron-main/windowImpl.ts` | Emits `onWillFocus` and `onDidRequestAttention` in `BaseWindow.focus()`. The dev-only 10s "window never showed" fallback also requires `!isReady`. | The fallback was re-showing hidden Spaces and opening DevTools (reproduced). A window that signaled ready but is hidden was hidden on purpose. |
+| `platform/windows/test/electron-main/windowsFinder.test.ts` | Mock gets `onWillFocus` and `onDidRequestAttention` | Interface change |
 | `code/electron-main/app.ts` | Registers `ISpacesMainService` and the `spaces` channel | |
 | `workbench/workbench.desktop.main.ts` | Imports the Spaces contribution | |
 | `build/lib/i18n.resources.json` | Adds `vs/workbench/contrib/spaces` | Lint rule `code-translation-remind` |
+| `eslint.config.js` | Adds a `code-import-patterns` target for `test/spaces/**` | Required by hygiene for new test files |
 
 ## 11. Next steps after the MVP (Option A migration outline)
 
 1. Persist Space groups across restarts (`IStateMainService`, re-adopt restored windows by workspace URI, and start the non-active ones hidden).
-2. Add a "needs attention" indicator for hidden Spaces (dialogs, notifications, terminal bell, chat waiting for input).
+2. Extend the needs-attention marker. Candidates: an opt-in extension API or a webview signal for in-panel prompts, filtered notifications with actions, and the terminal bell.
 3. Introduce `IWorkbenchHost` in main (id, `webContents`, `send`, `load`, `focus`, `bounds`), with `CodeWindow` as the first implementation. Re-key `getWindowByWebContents`, `WindowUtilityProcess.start`, `lifecycleMainService.registerWindow` and nativeHost focus tracking on the host id instead of `BrowserWindow.id`.
 4. Add `WebContentsViewWorkbenchHost`: a workbench renderer in a `WebContentsView` of a shared frame window. `SpacesMainService` then swaps views instead of hiding windows. Window-level concerns (title, traffic lights, fullscreen, menubar) move to the frame.
