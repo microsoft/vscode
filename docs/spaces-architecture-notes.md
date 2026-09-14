@@ -1,6 +1,6 @@
 # Spaces: Architecture Notes
 
-Status: MVP implemented and validated with the scripted lifecycle checks (22/22, see `docs/spaces-mvp-validation.md`). These notes were written before implementation and updated with what was measured.
+Status: MVP implemented and validated with the scripted lifecycle checks (24/24, see `docs/spaces-mvp-validation.md`), unit tests for `SpacesModel` and `SpacesMainService`, and manual dogfooding with two real Claude Code sessions (`docs/spaces-claude-validation-results.md`). These notes were written before implementation and updated with what was measured.
 Branch: `feature/workspace-spaces-mvp`. Base: Code OSS `1.139.0` (`bdadf2eb338`).
 
 All paths below are relative to `src/vs/`, and line numbers refer to the base commit.
@@ -162,6 +162,9 @@ Feature flag: `workbench.experimental.spaces.enabled` (default `false`). The com
 | Prompts in a hidden Space are not visible | The extension waits until the user switches to that Space | Partly mitigated by the "needs attention" marker (§9, finding 6). It covers VS Code modal dialogs (custom style) and window attention requests. Prompts drawn inside an extension webview, such as Claude's in-panel approvals, are not detectable. |
 | Native fullscreen switching is refused | Minor UX gap | Documented. Use maximized or `window.nativeFullScreen: false`. |
 | Auxiliary windows (editors moved into a new window) are independent Electron windows, not child windows | Without handling, they would stay visible while their Space is hidden | Handled: `SpacesMainService` hides and restores them together with their Space, matched by `parentId` |
+| Renderer crash followed by "Reopen" | `CodeWindow.destroyWindow` opens a replacement window and then closes the crashed one. Without handling, the Space was dropped, the next Space was revealed and two windows were visible (reproduced) | Handled: the replacement window takes over the Space (`SpacesMainService.onDidOpenWindow`, unit tested and checked by the validator) |
+| Quit vetoed without a dialog in a hidden Space | In theory the app could be left with only hidden windows | Not reproduced: the dirty-editor quit flow reveals the hidden Space, and Cancel leaves it visible (dogfooded). No deterministic case without a dialog is known, so there is no change |
+| Mission Control / App Exposé | Can show hidden Space windows | Architectural limitation of real windows |
 | Hidden windows still appear in the Switch Window picker and the macOS Window menu | Selecting one switches Space, which is acceptable | Handled by the `CodeWindow.onWillFocus` interception (see §10) |
 | Dev-only: the 10s "window never showed" fallback (`windowImpl.ts`) showed a Space that was hidden less than 10s after load and opened DevTools (reproduced) | Two visible Space windows in dev builds | Fixed: the fallback now skips windows that already signaled ready (§10) |
 | Frame bounds on multi-display setups | The target moves to the frame's display | Bounds are copied verbatim |

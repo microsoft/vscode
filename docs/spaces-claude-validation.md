@@ -1,5 +1,7 @@
 # Spaces: Claude Extension Validation
 
+> **Result of the first run:** PASS. Two concurrent real Claude sessions survived switching, completed in the background and kept their conversations and pending input. See `docs/spaces-claude-validation-results.md`.
+
 ## 1. Purpose
 
 Spaces host several independent VS Code windows behind one visible frame. The active Space is shown, and inactive Spaces are hidden but keep running. The scripted validation (`docs/spaces-mvp-validation.md`, section A) proves this for a generic extension: the extension host PID is unchanged, the extension is not re-activated, timers keep running, and terminals stay alive.
@@ -115,6 +117,9 @@ Record any of these as a failure in the results template (`docs/spaces-claude-va
     - requests window attention (the dock bounce / taskbar flash used by built-in chat and long-running tasks).
   - **Prompts drawn inside an extension's own panel are not detected.** Claude's in-panel approval buttons are an example, unless the extension also raises a VS Code notification or attention request. Check hidden Spaces periodically while Claude works.
   - With the default `window.dialogStyle: "native"` on macOS, a VS Code modal dialog in a hidden Space makes macOS show that window. Spaces then switch to that Space automatically, instead of showing the marker.
+- **Confirmed by dogfooding: Claude waiting for input inside its panel does not mark the hidden Space.** No bell appears.
+- **Per-workspace enablement.** Claude may need to be enabled separately in each Space's workspace. This follows from isolated workspace extension state.
+- **Mission Control / App Exposé** can show the real windows of hidden Spaces.
 - **Not restored on restart.** Spaces live in memory. After quitting, every Space reopens as a separate window (if `window.restoreWindows` restores them).
 - **No native fullscreen switching.** On macOS, switching or creating Spaces is refused while the visible Space is in native fullscreen.
 - **Hidden Spaces keep full CPU.** Inactive Spaces are not throttled, so a busy terminal or animation in a hidden Space still uses CPU and GPU.

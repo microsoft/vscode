@@ -115,6 +115,7 @@ PASS  Space B extension host unchanged while inactive
 PASS  Space B terminal process alive while inactive
 PASS  unsaved editors scoped per Space                    {"project-a":["unsaved in A"],"project-b":["unsaved in B"]}
 PASS  git repositories scoped per Space
+PASS  picker initially selects the current Space
 PASS  open picker updates correctly on Spaces change
 PASS  auxiliary window of hidden Space is hidden
 PASS  modal in hidden Space marks it as needing attention  {"titleBar":"Space: project-b, 1 Space needs attention"}
@@ -123,7 +124,8 @@ PASS  auxiliary window shown again with its Space
 PASS  attention marker cleared when the Space becomes active
 PASS  closing Space B stops its extension host and terminal
 PASS  Space A shown and untouched after closing B
-22/22 checks passed
+PASS  crash and Reopen keep the Space and its single visible frame
+24/24 checks passed
 ```
 
 Unit tests:
@@ -139,7 +141,7 @@ npm run test-node -- --run src/vs/platform/spaces/test/common/spacesModel.test.t
 
 Use your own repositories, or the ones created by `launch-validation.sh`.
 
-> Status: B1, B2 (picker) and B4–B6 behaviours were exercised through the scripted run, and the title bar, status bar and picker UI were checked from a screenshot. The interactive dialog flows in B5.3/B5.4, native fullscreen, maximized frames and quit prompts in B7 have **not** been run yet and still need a human pass.
+> Status: B1–B6 were exercised through the scripted run and a manual dogfooding run with two real repositories (`docs/spaces-claude-validation-results.md`). The dogfooding run also covered closing one Space, the quit prompt for a hidden dirty Space (Cancel and Don't Save), and native fullscreen (unsupported). Still not run: B5.4 (close a hidden dirty Space from the picker) and maximized frames.
 
 ### B1. Create Space A and Space B
 
@@ -153,7 +155,7 @@ Use your own repositories, or the ones created by `launch-validation.sh`.
 ### B2. Switch
 
 - Pick `project-a` in the dropdown. The frame now shows that workspace, with its Explorer, editors and panel layout unchanged.
-- Mission Control and <kbd>Cmd</kbd>+<kbd>`</kbd> show one window only. Hidden Spaces are not listed there.
+- <kbd>Cmd</kbd>+<kbd>`</kbd> cycles only visible windows. **Mission Control / App Exposé can still show the hidden Space windows**, because each Space is a real window. This is an architectural limitation of the MVP.
 - **Window › Switch Window...** (`workbench.action.switchWindow`) lists every Space window. Picking one switches to that Space.
 
 ### B3. Terminal persistence
@@ -202,6 +204,7 @@ It has **not** been run yet, because it requires your Claude account inside the 
 ## Known behaviors to keep in mind while validating
 
 - **Inactive Spaces run at full speed.** On macOS with Electron 42, a hidden Space window's renderer is not background-throttled (measured: `requestAnimationFrame` about 120 Hz and 50 ms timers unthrottled while hidden, with `document.visibilityState` still `visible`). This is good for agent sessions. The cost is CPU and GPU whenever an inactive Space renders, for example a busy terminal.
+- **Mission Control / App Exposé** can show the real windows of hidden Spaces.
 - **Needs attention marker.** When a hidden Space shows a VS Code modal dialog (with custom dialog style) or requests window attention (dock bounce), the picker shows `<name> — needs attention`, and a bell dot appears in the title bar and status bar. Prompts rendered inside an extension's own webview panel are not detected.
 - **Spaces are not restored on restart** (the MVP keeps them in memory). With `window.restoreWindows` enabled, every Space reopens as a separate window.
 - **Dev builds only:** DevTools may open on a Space window if that window never finished loading within 10 seconds, which is the existing error fallback.
