@@ -169,6 +169,9 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	private readonly _onDidChangeAlwaysOnTop = this._register(new Emitter<boolean>());
 	readonly onDidChangeAlwaysOnTop = this._onDidChangeAlwaysOnTop.event;
 
+	private readonly _onWillFocus = this._register(new Emitter<void>());
+	readonly onWillFocus = this._onWillFocus.event;
+
 	//#endregion
 
 	abstract readonly id: number;
@@ -410,6 +413,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	focus(options?: { mode: FocusMode }): void {
 		switch (options?.mode ?? FocusMode.Transfer) {
 			case FocusMode.Transfer:
+				this._onWillFocus.fire();
 				this.doFocusWindow();
 				break;
 
@@ -418,6 +422,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 				break;
 
 			case FocusMode.Force:
+				this._onWillFocus.fire();
 				if (isMacintosh) {
 					electron.app.focus({ steal: true });
 				}
@@ -1298,7 +1303,8 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 		// Only do this when running out of sources and not when running tests
 		if (!this.environmentMainService.isBuilt && !this.environmentMainService.extensionTestsLocationURI) {
 			this._register(new RunOnceScheduler(() => {
-				if (this._win && !this._win.isVisible() && !this._win.isMinimized()) {
+				// A window that signaled ready but is not visible was hidden on purpose (e.g. an inactive Space)
+				if (this._win && !this._win.isVisible() && !this._win.isMinimized() && !this.isReady) {
 					this._win.show();
 					this.focus({ mode: FocusMode.Force });
 					this._win.webContents.openDevTools();

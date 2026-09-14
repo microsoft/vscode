@@ -52,6 +52,12 @@ export interface ICodeWindow extends IBaseWindow {
 	readonly onDidSignalReady: Event<void>;
 	readonly onDidDestroy: Event<void>;
 
+	/**
+	 * Fires before the window is focused on request (not for attention requests).
+	 * Allows the window to be revealed first when it is intentionally hidden.
+	 */
+	readonly onWillFocus: Event<void>;
+
 	readonly whenClosedOrLoaded: Promise<void>;
 
 	readonly config: INativeWindowConfiguration | undefined;
