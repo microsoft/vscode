@@ -208,6 +208,26 @@ suite('SpacesModel', () => {
 		assert.strictEqual(changes, 2);
 	});
 
+	test('rebindWindow moves a space to a replacement window and keeps its identity', () => {
+		const model = createModel();
+		const a = model.add({ windowId: 1, workspace: folderA });
+		const b = model.add({ windowId: 2, workspace: folderB });
+		model.activate(a.id);
+		model.rename(a.id, 'Frontend');
+
+		assert.strictEqual(model.rebindWindow(a.id, 3), true);
+		const rebound = model.getSpace(a.id);
+		assert.strictEqual(rebound?.windowId, 3);
+		assert.strictEqual(rebound?.name, 'Frontend');
+		assert.strictEqual(rebound?.state, 'active');
+		assert.strictEqual(model.getSpaceByWindowId(1), undefined);
+		assert.strictEqual(model.getSpaceByWindowId(3)?.id, a.id);
+
+		assert.strictEqual(model.rebindWindow(a.id, 2), false, 'window already hosts another space');
+		assert.strictEqual(model.getSpace(b.id)?.windowId, 2);
+		assert.strictEqual(model.rebindWindow('unknown', 4), false);
+	});
+
 	test('fires change for add, activate, rename and remove', () => {
 		const model = createModel();
 		let changes = 0;
