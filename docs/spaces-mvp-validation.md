@@ -115,12 +115,15 @@ PASS  Space B extension host unchanged while inactive
 PASS  Space B terminal process alive while inactive
 PASS  unsaved editors scoped per Space                    {"project-a":["unsaved in A"],"project-b":["unsaved in B"]}
 PASS  git repositories scoped per Space
+PASS  open picker updates correctly on Spaces change
+PASS  auxiliary window of hidden Space is hidden
 PASS  modal in hidden Space marks it as needing attention  {"titleBar":"Space: project-b, 1 Space needs attention"}
 PASS  opening an existing Space folder switches to that Space
+PASS  auxiliary window shown again with its Space
 PASS  attention marker cleared when the Space becomes active
 PASS  closing Space B stops its extension host and terminal
 PASS  Space A shown and untouched after closing B
-19/19 checks passed
+22/22 checks passed
 ```
 
 Unit tests:

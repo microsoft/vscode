@@ -9,6 +9,7 @@ import { Disposable, DisposableMap, DisposableStore } from '../../../base/common
 import { isMacintosh } from '../../../base/common/platform.js';
 import { AddFirstParameterToFunctions } from '../../../base/common/types.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
+import { IAuxiliaryWindowsMainService } from '../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
@@ -54,8 +55,12 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	/** Frame of the most recently visible Space, used when the active Space window is gone. */
 	private lastFrame: ISpaceFrame | undefined;
 
+	/** Auxiliary windows (e.g. editors moved into a new window) hidden together with their Space, by Space window id. */
+	private readonly hiddenAuxiliaryWindows = new Map<number, number[]>();
+
 	constructor(
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
+		@IAuxiliaryWindowsMainService private readonly auxiliaryWindowsMainService: IAuxiliaryWindowsMainService,
 		@IEnvironmentMainService private readonly environmentMainService: IEnvironmentMainService,
 		@ILifecycleMainService private readonly lifecycleMainService: ILifecycleMainService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -249,6 +254,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		if (previousWindow === targetWindow) {
 			if (!targetWin.isVisible()) {
 				targetWin.show();
+				this.showAuxiliaryWindows(targetWindow.id);
 			}
 			targetWindow.focus();
 
@@ -278,14 +284,48 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		if (!targetWin.isVisible()) {
 			targetWin.show();
 		}
+		this.showAuxiliaryWindows(targetWindow.id);
 		targetWindow.focus();
 
-		if (previousWin?.isVisible()) {
+		if (previousWindow && previousWin?.isVisible()) {
 			this.lastFrame = captureFrame(previousWin);
+			this.hideAuxiliaryWindows(previousWindow.id);
 			previousWin.hide();
 		}
 
 		return { result: SpaceOperationResult.Ok, space: this.model.getSpace(target.id) };
+	}
+
+	/**
+	 * Auxiliary windows are independent Electron windows (not child windows),
+	 * so they have to follow the visibility of their Space explicitly.
+	 */
+	private hideAuxiliaryWindows(spaceWindowId: number): void {
+		const hidden: number[] = [];
+		for (const auxiliaryWindow of this.auxiliaryWindowsMainService.getWindows()) {
+			const win = auxiliaryWindow.parentId === spaceWindowId ? auxiliaryWindow.win : null;
+			if (win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()) {
+				win.hide();
+				hidden.push(auxiliaryWindow.id);
+			}
+		}
+
+		this.hiddenAuxiliaryWindows.set(spaceWindowId, hidden);
+	}
+
+	private showAuxiliaryWindows(spaceWindowId: number): void {
+		const hidden = this.hiddenAuxiliaryWindows.get(spaceWindowId);
+		this.hiddenAuxiliaryWindows.delete(spaceWindowId);
+		if (!hidden?.length) {
+			return;
+		}
+
+		for (const auxiliaryWindow of this.auxiliaryWindowsMainService.getWindows()) {
+			const win = hidden.includes(auxiliaryWindow.id) ? auxiliaryWindow.win : null;
+			if (win && !win.isDestroyed() && !win.isVisible()) {
+				win.showInactive(); // keep focus on the Space's main window
+			}
+		}
 	}
 
 	private onDidRevealWindow(window: ICodeWindow): void {
@@ -297,6 +337,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 	private onDidCloseWindow(windowId: number): void {
 		this.windowListeners.deleteAndDispose(windowId);
+		this.hiddenAuxiliaryWindows.delete(windowId);
 
 		const space = this.model.getSpaceByWindowId(windowId);
 		if (!space) {

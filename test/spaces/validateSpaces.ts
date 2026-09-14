@@ -34,6 +34,8 @@ interface IMainWindow {
 	readonly bounds: { x: number; y: number; width: number; height: number };
 	/** aria-label of the Spaces title bar entry, e.g. `Space: project-a, 1 Space needs attention` */
 	readonly titleBarLabel: string;
+	/** `false` for auxiliary windows (editors moved into a new window) */
+	readonly workbench: boolean;
 }
 
 const [probeDir, mainInspectPortArg, folderA, folderB, backgroundSecondsArg] = process.argv.slice(2);
@@ -103,7 +105,8 @@ const WINDOWS_EXPRESSION = `(async () => {
 		title: win.getTitle(),
 		visible: win.isVisible(),
 		bounds: win.getBounds(),
-		titleBarLabel: await win.webContents.executeJavaScript("document.querySelector('.spaces-titlebar-widget')?.getAttribute('aria-label') ?? ''")
+		titleBarLabel: await win.webContents.executeJavaScript("document.querySelector('.spaces-titlebar-widget')?.getAttribute('aria-label') ?? ''"),
+		workbench: /workbench(-dev)?\.html/.test(win.webContents.getURL())
 	}))));
 })()`;
 
@@ -125,7 +128,29 @@ async function getWindows(): Promise<IMainWindow[]> {
 }
 
 async function visibleWindowTitles(): Promise<string[]> {
-	return (await getWindows()).filter(win => win.visible).map(win => win.title);
+	return (await getWindows()).filter(win => win.workbench && win.visible).map(win => win.title);
+}
+
+async function evalInWindow(titleIncludes: string, expression: string): Promise<string> {
+	const [target]: Array<{ webSocketDebuggerUrl: string }> = await (await fetch(`http://127.0.0.1:${mainInspectPort}/json/list`)).json();
+	const main = `(async () => {
+		const electron = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron');
+		const win = electron.BrowserWindow.getAllWindows().find(win => /workbench(-dev)?\\.html/.test(win.webContents.getURL()) && win.getTitle().includes(${JSON.stringify(titleIncludes)}));
+		return win ? String(await win.webContents.executeJavaScript(${JSON.stringify(expression)})) : '';
+	})()`;
+
+	return new Promise<string>((resolve, reject) => {
+		const socket = new WebSocket(target.webSocketDebuggerUrl);
+		socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: main, awaitPromise: true, returnByValue: true } }));
+		socket.onmessage = event => {
+			const message = JSON.parse(String(event.data));
+			if (message.id === 1) {
+				socket.close();
+				resolve(message.result.result.value);
+			}
+		};
+		socket.onerror = () => reject(new Error('Main process inspector connection failed'));
+	});
 }
 
 function maxGapSeconds(logFile: string, fromSeconds: number): { lines: number; maxGap: number } {
@@ -159,7 +184,7 @@ async function main(): Promise<void> {
 	await sleep(2000);
 	const visibleWithB = await visibleWindowTitles();
 	check('only Space B visible after creating it', visibleWithB.length === 1 && visibleWithB[0].includes(nameB), visibleWithB);
-	const frames = (await getWindows()).map(win => JSON.stringify(win.bounds));
+	const frames = (await getWindows()).filter(win => win.workbench).map(win => JSON.stringify(win.bounds));
 	check('Spaces share one frame', frames.length === 2 && frames[0] === frames[1], frames);
 
 	// --- Space A runs in the background
@@ -195,9 +220,26 @@ async function main(): Promise<void> {
 	const rootsB = (b3.gitRepositories ?? []).map(repository => path.basename(repository.root));
 	check('git repositories scoped per Space', rootsA.length === 1 && rootsA[0] === nameA && rootsB.length === 1 && rootsB[0] === nameB, { [nameA]: a3.gitRepositories, [nameB]: b3.gitRepositories });
 
+	// --- The Spaces picker stays correct when Spaces change while it is open
+	await control(a0, '/command', { id: 'workbench.action.spaces.listSpaces', args: [] });
+	await sleep(1000);
+	await control(b0, '/command', { id: 'workbench.action.spaces.renameCurrentSpace', args: ['Renamed B'] });
+	await sleep(1500);
+	const pickerRows = await evalInWindow(nameA, `Array.from(document.querySelectorAll('.quick-input-widget .monaco-list-row')).map(row => row.textContent).join(' | ')`);
+	check('open picker updates correctly on Spaces change', pickerRows.includes('Renamed B') && pickerRows.includes(folderB) && !pickerRows.includes('undefined'), pickerRows.slice(0, 200));
+	await control(b0, '/command', { id: 'workbench.action.spaces.renameCurrentSpace', args: [''] });
+	await evalInWindow(nameA, `document.querySelector('.quick-input-widget input')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }))`);
+
+	// --- Auxiliary windows (editor moved into a new window) follow the visibility of their Space
+	await control(a0, '/command', { id: 'workbench.action.moveEditorToNewWindow', args: [] });
+	await sleep(3000);
+	const auxiliaryVisibleInA = (await getWindows()).filter(win => !win.workbench && win.visible).length;
+
 	// --- Opening Space A's folder from Space B (e.g. a project manager extension) reveals Space A instead of a new window
 	await control(b0, '/command', { id: 'workbench.action.spaces.switchSpace', args: [nameB] });
 	await sleep(1000);
+	const auxiliaryVisibleInB = (await getWindows()).filter(win => !win.workbench && win.visible).length;
+	check('auxiliary window of hidden Space is hidden', auxiliaryVisibleInA === 1 && auxiliaryVisibleInB === 0, { whileActive: auxiliaryVisibleInA, whileHidden: auxiliaryVisibleInB });
 
 	// --- A modal dialog in hidden Space A marks it as needing attention in Space B's UI.
 	// Requires `window.dialogStyle: custom` (set by launch-validation.sh): a native
@@ -205,15 +247,17 @@ async function main(): Promise<void> {
 	await control(a0, '/modal', { message: 'Spaces validation: attention marker' });
 	await sleep(2000);
 	const windowsWithModal = await getWindows();
-	const spaceBWindow = windowsWithModal.find(win => win.title.includes(nameB));
-	const spaceAWindow = windowsWithModal.find(win => win.title.includes(nameA));
+	const spaceBWindow = windowsWithModal.find(win => win.workbench && win.title.includes(nameB));
+	const spaceAWindow = windowsWithModal.find(win => win.workbench && win.title.includes(nameA));
 	check('modal in hidden Space marks it as needing attention', !!spaceBWindow?.visible && spaceAWindow?.visible === false && /needs attention/.test(spaceBWindow.titleBarLabel), { visible: windowsWithModal.filter(win => win.visible).map(win => win.title), titleBar: spaceBWindow?.titleBarLabel });
 
 	await control(b0, '/command', { id: 'vscode.openFolder', args: [{ $file: folderA }, { forceNewWindow: true }] });
 	await sleep(2000);
-	const windowsAfterReopen = await getWindows();
+	const windowsAfterReopen = (await getWindows()).filter(win => win.workbench);
 	const visibleAfterReopen = windowsAfterReopen.filter(win => win.visible).map(win => win.title);
 	check('opening an existing Space folder switches to that Space', windowsAfterReopen.length === 2 && visibleAfterReopen.length === 1 && visibleAfterReopen[0].includes(nameA) && readState(nameA)!.pid === a0.pid, { windows: windowsAfterReopen.length, visible: visibleAfterReopen });
+	const auxiliaryVisibleAgain = (await getWindows()).filter(win => !win.workbench && win.visible).length;
+	check('auxiliary window shown again with its Space', auxiliaryVisibleAgain === 1, { visibleAuxiliaryWindows: auxiliaryVisibleAgain });
 	const reopenedA = windowsAfterReopen.find(win => win.visible);
 	check('attention marker cleared when the Space becomes active', !!reopenedA && !/needs attention/.test(reopenedA.titleBarLabel), { titleBar: reopenedA?.titleBarLabel });
 

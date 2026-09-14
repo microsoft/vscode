@@ -1,6 +1,6 @@
 # Spaces: Architecture Notes
 
-Status: MVP implemented and validated with the scripted lifecycle checks (19/19, see `docs/spaces-mvp-validation.md`). These notes were written before implementation and updated with what was measured.
+Status: MVP implemented and validated with the scripted lifecycle checks (22/22, see `docs/spaces-mvp-validation.md`). These notes were written before implementation and updated with what was measured.
 Branch: `feature/workspace-spaces-mvp`. Base: Code OSS `1.139.0` (`bdadf2eb338`).
 
 All paths below are relative to `src/vs/`, and line numbers refer to the base commit.
@@ -161,6 +161,7 @@ Feature flag: `workbench.experimental.spaces.enabled` (default `false`). The com
 | Quit/restart: `window.restoreWindows` reopens every Space window as a separate visible window | Spaces grouping is lost on restart (the MVP is in-memory) | Documented. Next step is to persist the group (workspace URIs, names, active Space) in `IStateMainService` and re-adopt restored windows. |
 | Prompts in a hidden Space are not visible | The extension waits until the user switches to that Space | Partly mitigated by the "needs attention" marker (§9, finding 6). It covers VS Code modal dialogs (custom style) and window attention requests. Prompts drawn inside an extension webview, such as Claude's in-panel approvals, are not detectable. |
 | Native fullscreen switching is refused | Minor UX gap | Documented. Use maximized or `window.nativeFullScreen: false`. |
+| Auxiliary windows (editors moved into a new window) are independent Electron windows, not child windows | Without handling, they would stay visible while their Space is hidden | Handled: `SpacesMainService` hides and restores them together with their Space, matched by `parentId` |
 | Hidden windows still appear in the Switch Window picker and the macOS Window menu | Selecting one switches Space, which is acceptable | Handled by the `CodeWindow.onWillFocus` interception (see §10) |
 | Dev-only: the 10s "window never showed" fallback (`windowImpl.ts`) showed a Space that was hidden less than 10s after load and opened DevTools (reproduced) | Two visible Space windows in dev builds | Fixed: the fallback now skips windows that already signaled ready (§10) |
 | Frame bounds on multi-display setups | The target moves to the frame's display | Bounds are copied verbatim |
