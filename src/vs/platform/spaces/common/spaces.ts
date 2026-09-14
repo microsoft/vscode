@@ -30,8 +30,6 @@ export interface ISpaceWorkspace {
 export interface ISpace {
 	readonly id: string;
 	readonly name: string;
-	/** `true` when the user renamed the Space; default names follow the workspace. */
-	readonly hasCustomName: boolean;
 	/** Identifier of the window that hosts this Space. */
 	readonly windowId: number;
 	/** `undefined` for an empty Space. */

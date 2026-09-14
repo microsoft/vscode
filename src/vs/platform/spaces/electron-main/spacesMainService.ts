@@ -58,6 +58,13 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	/** Auxiliary windows (e.g. editors moved into a new window) hidden together with their Space, by Space window id. */
 	private readonly hiddenAuxiliaryWindows = new Map<number, number[]>();
 
+	/**
+	 * Space whose window is being destroyed after its renderer crashed. When the
+	 * user picks "Reopen", the replacement window opens before the crashed
+	 * window closes and takes over the Space.
+	 */
+	private destroyedSpace: { readonly spaceId: string; readonly windowId: number; readonly frame: ISpaceFrame | undefined } | undefined;
+
 	constructor(
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
 		@IAuxiliaryWindowsMainService private readonly auxiliaryWindowsMainService: IAuxiliaryWindowsMainService,
@@ -69,6 +76,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		super();
 
 		this._register(this.model.onDidChange(() => this._onDidChangeSpaces.fire(this.model.snapshot())));
+		this._register(this.windowsMainService.onDidOpenWindow(window => this.onDidOpenWindow(window)));
 	}
 
 	async getSpaces(windowId: number | undefined): Promise<ISpacesSnapshot> {
@@ -209,21 +217,27 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		const space = this.model.add({ windowId: window.id, workspace: toSpaceWorkspace(window.openedWorkspace) });
 		this.logService.info(`[spaces] window ${window.id} added as Space '${space.name}' (${space.id})`);
 
+		this.registerWindowListeners(window, space.id);
+
+		return space;
+	}
+
+	private registerWindowListeners(window: ICodeWindow, spaceId: string): void {
 		const disposables = new DisposableStore();
 
 		// A hidden Space that gets focused by any other route (window switcher,
 		// opening a file into it, dock, CLI) becomes the active Space. Programmatic
 		// focus of a hidden window emits no Electron events on macOS, so listen
-		// on the window's own focus request as well as on native events.
+		// on the window's own focus request; the native `focus` event covers
+		// the user focusing the window directly.
 		disposables.add(window.onWillFocus(() => this.onDidRevealWindow(window)));
 
 		// Attention requests (dock bounce / taskbar flash, e.g. chat waiting for
 		// input or a finished task) of a hidden Space are surfaced in the Spaces UI
-		disposables.add(window.onDidRequestAttention(() => this.markNeedsAttention(space.id)));
+		disposables.add(window.onDidRequestAttention(() => this.markNeedsAttention(spaceId)));
 
 		const win = window.win;
 		if (win) {
-			disposables.add(Event.fromNodeEventEmitter(win, 'show')(() => this.onDidRevealWindow(window)));
 			disposables.add(Event.fromNodeEventEmitter(win, 'focus')(() => this.onDidRevealWindow(window)));
 
 			// Remember the frame before the window is destroyed so the next Space can take its place
@@ -234,12 +248,13 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			}));
 		}
 
-		disposables.add(window.onWillLoad(e => this.model.updateWorkspace(space.id, toSpaceWorkspace(e.workspace))));
+		disposables.add(window.onDidDestroy(() => {
+			this.destroyedSpace = { spaceId, windowId: window.id, frame: win && !win.isDestroyed() ? captureFrame(win) : undefined };
+		}));
+		disposables.add(window.onWillLoad(e => this.model.updateWorkspace(spaceId, toSpaceWorkspace(e.workspace))));
 		disposables.add(window.onDidClose(() => this.onDidCloseWindow(window.id)));
 
 		this.windowListeners.set(window.id, disposables);
-
-		return space;
 	}
 
 	private activate(spaceId: string, options?: { keepTargetFrame?: boolean }): ISpaceOperationResult {
@@ -335,9 +350,45 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 	}
 
+	/**
+	 * "Reopen" after a renderer crash destroys the crashed window and opens a
+	 * new one for the same workspace (`CodeWindow.destroyWindow`). Move the
+	 * Space to that window instead of dropping it, so that the replacement does
+	 * not end up as a separate window next to another revealed Space.
+	 */
+	private onDidOpenWindow(window: ICodeWindow): void {
+		const destroyed = this.destroyedSpace;
+		this.destroyedSpace = undefined;
+		if (!destroyed || !this.isSupportedWindow(window)) {
+			return;
+		}
+
+		const space = this.model.getSpace(destroyed.spaceId);
+		if (!space || space.windowId !== destroyed.windowId) {
+			return;
+		}
+
+		this.windowListeners.deleteAndDispose(destroyed.windowId);
+		this.hiddenAuxiliaryWindows.delete(destroyed.windowId);
+		this.model.rebindWindow(space.id, window.id);
+		this.registerWindowListeners(window, space.id);
+		this.logService.info(`[spaces] Space '${space.name}' (${space.id}) moved from crashed window ${destroyed.windowId} to window ${window.id}`);
+
+		if (space.state === 'active') {
+			if (destroyed.frame && window.win) {
+				applyFrame(window.win, destroyed.frame);
+			}
+		} else {
+			this.activate(space.id); // the replacement window opens visible
+		}
+	}
+
 	private onDidCloseWindow(windowId: number): void {
 		this.windowListeners.deleteAndDispose(windowId);
 		this.hiddenAuxiliaryWindows.delete(windowId);
+		if (this.destroyedSpace?.windowId === windowId) {
+			this.destroyedSpace = undefined; // closed instead of reopened
+		}
 
 		const space = this.model.getSpaceByWindowId(windowId);
 		if (!space) {

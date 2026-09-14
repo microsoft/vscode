@@ -28,7 +28,7 @@ export interface ISpaceRemoval {
 
 interface IMutableSpace {
 	readonly id: string;
-	readonly windowId: number;
+	windowId: number;
 	readonly createdAt: number;
 	emptyIndex: number;
 	customName: string | undefined;
@@ -169,6 +169,23 @@ export class SpacesModel extends Disposable {
 	}
 
 	/**
+	 * Moves a Space to another window, e.g. the window that replaces a crashed
+	 * one. Returns `false` if the Space is unknown or the window already hosts
+	 * a Space.
+	 */
+	rebindWindow(spaceId: string, windowId: number): boolean {
+		const space = this.spaces.find(space => space.id === spaceId);
+		if (!space || this.spaces.some(other => other.windowId === windowId)) {
+			return false;
+		}
+
+		space.windowId = windowId;
+		this._onDidChange.fire();
+
+		return true;
+	}
+
+	/**
 	 * Marks an inactive Space as needing attention. Returns whether the Space is
 	 * marked; the active Space is visible and never needs a marker.
 	 */
@@ -207,7 +224,6 @@ export class SpacesModel extends Disposable {
 		return {
 			id: space.id,
 			name: space.customName ?? getDefaultSpaceName(space.workspace, space.emptyIndex),
-			hasCustomName: space.customName !== undefined,
 			windowId: space.windowId,
 			workspace: space.workspace,
 			createdAt: space.createdAt,

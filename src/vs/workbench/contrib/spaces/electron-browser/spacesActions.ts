@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
+import { mnemonicButtonLabel } from '../../../../base/common/labels.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -101,7 +102,7 @@ export class OpenFolderAsNewSpaceAction extends Action2 {
 		if (!folderUri) {
 			const picked = await fileDialogService.showOpenDialog({
 				title: localize('spaces.pickFolder', "Open Folder as New Space"),
-				openLabel: localize({ key: 'spaces.openSpace', comment: ['&& denotes a mnemonic'] }, "&&Open as Space"),
+				openLabel: mnemonicButtonLabel(localize({ key: 'spaces.openSpace', comment: ['&& denotes a mnemonic'] }, "&&Open as Space")),
 				canSelectFiles: false,
 				canSelectFolders: true,
 				canSelectMany: false,
@@ -139,7 +140,7 @@ export class OpenWorkspaceAsNewSpaceAction extends Action2 {
 		if (!workspaceUri) {
 			const picked = await fileDialogService.showOpenDialog({
 				title: localize('spaces.pickWorkspace', "Open Workspace as New Space"),
-				openLabel: localize({ key: 'spaces.openSpace', comment: ['&& denotes a mnemonic'] }, "&&Open as Space"),
+				openLabel: mnemonicButtonLabel(localize({ key: 'spaces.openSpace', comment: ['&& denotes a mnemonic'] }, "&&Open as Space")),
 				canSelectFiles: true,
 				canSelectFolders: false,
 				canSelectMany: false,
@@ -346,7 +347,7 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 					: `$(${isCurrent ? Codicon.check.id : Codicon.blank.id}) ${space.name}`,
 				description: space.workspace ? labelService.getUriLabel(space.workspace.uri) : localize('spaces.empty', "No folder"),
 				detail: mode === 'manage'
-					? localize('spaces.detail', "{0} · last active {1} · window {2}", space.state === 'active' ? localize('spaces.stateActive', "Active") : localize('spaces.stateInactive', "Running in background"), space.lastActiveAt ? new Date(space.lastActiveAt).toLocaleTimeString() : localize('spaces.never', "never"), space.windowId)
+					? localize('spaces.detailState', "{0} · last active {1}", space.state === 'active' ? localize('spaces.stateActive', "Active") : localize('spaces.stateInactive', "Running in background"), space.lastActiveAt ? new Date(space.lastActiveAt).toLocaleTimeString() : localize('spaces.never', "never"))
 					: undefined,
 				buttons: mode === 'manage' ? [renameButton, closeButton] : [closeButton]
 			});
@@ -377,7 +378,7 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 
 	const snapshot = await spacesService.getSpaces();
 	picker.items = toItems(snapshot.spaces);
-	picker.activeItems = picker.items.filter((item): item is ISpacePickItem => item.type !== 'separator' && !!item.space && item.space.windowId !== nativeHostService.windowId).slice(0, 1);
+	picker.activeItems = picker.items.filter((item): item is ISpacePickItem => item.type !== 'separator' && item.space?.windowId === nativeHostService.windowId);
 
 	disposables.add(spacesService.onDidChangeSpaces(snapshot => {
 		picker.keepScrollPosition = true;

@@ -97,34 +97,38 @@ function isAlive(pid: number | undefined): boolean {
 	}
 }
 
-// Window visibility is read from the main process: on macOS a hidden window's
-// renderer keeps reporting `document.visibilityState === 'visible'`.
-const WINDOWS_EXPRESSION = `(async () => {
-	const electron = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron');
-	return JSON.stringify(await Promise.all(electron.BrowserWindow.getAllWindows().map(async win => ({
-		title: win.getTitle(),
-		visible: win.isVisible(),
-		bounds: win.getBounds(),
-		titleBarLabel: await win.webContents.executeJavaScript("document.querySelector('.spaces-titlebar-widget')?.getAttribute('aria-label') ?? ''"),
-		workbench: /workbench(-dev)?\.html/.test(win.webContents.getURL())
-	}))));
-})()`;
-
-async function getWindows(): Promise<IMainWindow[]> {
+/** Evaluates an async function body in the main process (`electron` is in scope) and returns its string result. */
+async function evaluateInMain(body: string): Promise<string> {
 	const [target]: Array<{ webSocketDebuggerUrl: string }> = await (await fetch(`http://127.0.0.1:${mainInspectPort}/json/list`)).json();
+	const expression = `(async () => {
+		const electron = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron');
+		${body}
+	})()`;
 
-	return new Promise<IMainWindow[]>((resolve, reject) => {
+	return new Promise<string>((resolve, reject) => {
 		const socket = new WebSocket(target.webSocketDebuggerUrl);
-		socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: WINDOWS_EXPRESSION, awaitPromise: true, returnByValue: true } }));
+		socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
 		socket.onmessage = event => {
 			const message = JSON.parse(String(event.data));
 			if (message.id === 1) {
 				socket.close();
-				resolve(JSON.parse(message.result.result.value));
+				resolve(message.result.result?.value);
 			}
 		};
 		socket.onerror = () => reject(new Error('Main process inspector connection failed'));
 	});
+}
+
+// Window visibility is read from the main process: on macOS a hidden window's
+// renderer keeps reporting `document.visibilityState === 'visible'`.
+async function getWindows(): Promise<IMainWindow[]> {
+	return JSON.parse(await evaluateInMain(`return JSON.stringify(await Promise.all(electron.BrowserWindow.getAllWindows().map(async win => ({
+		title: win.getTitle(),
+		visible: win.isVisible(),
+		bounds: win.getBounds(),
+		titleBarLabel: await win.webContents.executeJavaScript("document.querySelector('.spaces-titlebar-widget')?.getAttribute('aria-label') ?? ''"),
+		workbench: /workbench(-dev)?\\.html/.test(win.webContents.getURL())
+	}))));`));
 }
 
 async function visibleWindowTitles(): Promise<string[]> {
@@ -132,25 +136,9 @@ async function visibleWindowTitles(): Promise<string[]> {
 }
 
 async function evalInWindow(titleIncludes: string, expression: string): Promise<string> {
-	const [target]: Array<{ webSocketDebuggerUrl: string }> = await (await fetch(`http://127.0.0.1:${mainInspectPort}/json/list`)).json();
-	const main = `(async () => {
-		const electron = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron');
+	return evaluateInMain(`
 		const win = electron.BrowserWindow.getAllWindows().find(win => /workbench(-dev)?\\.html/.test(win.webContents.getURL()) && win.getTitle().includes(${JSON.stringify(titleIncludes)}));
-		return win ? String(await win.webContents.executeJavaScript(${JSON.stringify(expression)})) : '';
-	})()`;
-
-	return new Promise<string>((resolve, reject) => {
-		const socket = new WebSocket(target.webSocketDebuggerUrl);
-		socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: main, awaitPromise: true, returnByValue: true } }));
-		socket.onmessage = event => {
-			const message = JSON.parse(String(event.data));
-			if (message.id === 1) {
-				socket.close();
-				resolve(message.result.result.value);
-			}
-		};
-		socket.onerror = () => reject(new Error('Main process inspector connection failed'));
-	});
+		return win ? String(await win.webContents.executeJavaScript(${JSON.stringify(expression)})) : '';`);
 }
 
 function maxGapSeconds(logFile: string, fromSeconds: number): { lines: number; maxGap: number } {
@@ -223,6 +211,8 @@ async function main(): Promise<void> {
 	// --- The Spaces picker stays correct when Spaces change while it is open
 	await control(a0, '/command', { id: 'workbench.action.spaces.listSpaces', args: [] });
 	await sleep(1000);
+	const initiallyFocusedRow = await evalInWindow(nameA, `document.querySelector('.quick-input-widget .monaco-list-row.focused')?.textContent ?? ''`);
+	check('picker initially selects the current Space', initiallyFocusedRow.includes(nameA) && !initiallyFocusedRow.includes(nameB), initiallyFocusedRow.slice(0, 120));
 	await control(b0, '/command', { id: 'workbench.action.spaces.renameCurrentSpace', args: ['Renamed B'] });
 	await sleep(1500);
 	const pickerRows = await evalInWindow(nameA, `Array.from(document.querySelectorAll('.quick-input-widget .monaco-list-row')).map(row => row.textContent).join(' | ')`);
@@ -274,6 +264,20 @@ async function main(): Promise<void> {
 	const a4 = readState(nameA)!;
 	const visibleAfterClose = await visibleWindowTitles();
 	check('Space A shown and untouched after closing B', visibleAfterClose.length === 1 && visibleAfterClose[0].includes(nameA) && a4.pid === a0.pid && isAlive(terminalA.processId), { visible: visibleAfterClose, pid: a4.pid, terminalAlive: isAlive(terminalA.processId) });
+
+	// --- Renderer crash of a Space followed by "Reopen" keeps the replacement window in the Space
+	await control(a0, '/command', { id: 'workbench.action.spaces.openFolderAsNewSpace', args: [{ $file: folderB }] });
+	const b5 = await waitFor(`new probe state of ${nameB}`, () => { const state = readState(nameB); return state?.controlPort && state.pid !== b0.pid ? state : undefined; });
+	await sleep(2000);
+	await evaluateInMain(`
+		electron.dialog.showMessageBox = async () => ({ response: 0 /* Reopen */, checkboxChecked: false });
+		electron.BrowserWindow.getAllWindows().find(win => win.isVisible() && win.getTitle().includes(${JSON.stringify(nameB)}))?.webContents.forcefullyCrashRenderer();
+		return 'crashed';`);
+	await waitFor(`reopened ${nameB}`, () => { const state = readState(nameB); return state?.controlPort && state.pid !== b5.pid ? state : undefined; });
+	await sleep(3000);
+	const windowsAfterReopen2 = (await getWindows()).filter(win => win.workbench);
+	const visibleAfterCrash = windowsAfterReopen2.filter(win => win.visible);
+	check('crash and Reopen keep the Space and its single visible frame', visibleAfterCrash.length === 1 && visibleAfterCrash[0].title.includes(nameB) && /^Space: /.test(visibleAfterCrash[0].titleBarLabel) && windowsAfterReopen2.length === 2, { visible: visibleAfterCrash.map(win => [win.title, win.titleBarLabel]), windows: windowsAfterReopen2.length });
 
 	const failed = results.filter(result => !result.ok);
 	console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
