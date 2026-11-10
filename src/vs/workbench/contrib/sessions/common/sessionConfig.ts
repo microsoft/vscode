@@ -12,7 +12,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 export const USE_WORKTREE_SETTING = 'sessions.useWorktree';
 
 export const SESSIONS_DRAFTS_ENABLED_SETTING = 'sessions.drafts.enabled';
-export const SESSIONS_SEND_LATER_ENABLED_SETTING = 'sessions.sendLater.enabled';
+export { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../chat/common/constants.js';
 export const SESSIONS_WORKSPACES_ENABLED_SETTING = 'sessions.workspaces.enabled';
 
 /**
