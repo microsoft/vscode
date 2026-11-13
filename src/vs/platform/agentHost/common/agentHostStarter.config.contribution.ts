@@ -513,7 +513,8 @@ configurationRegistry.registerConfiguration({
 				name: 'AcpAgents3PIntegration',
 				category: PolicyCategory.InteractiveSession,
 				minimumVersion: '1.142',
-				value: thirdPartyAgentEnabledValue,
+				value: thirdPartyAgentEnabledValue('acp'),
+				managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS,
 				localization: {
 					description: {
 						key: 'chat.agentHost.acpAgent.enabled.policy',
