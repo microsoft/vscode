@@ -9,6 +9,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import type { ISurvivalDiffMeasurement } from '../../common/diffComputeService.js';
 import { materializeRequestCharacterDiffFile } from '../../node/chatContributions/requestDiffSurvival/requestCharacterDiffSurvival.js';
 import { RequestDiffSurvivalCostObservation } from '../../node/chatContributions/requestDiffSurvival/requestDiffSurvivalCost.js';
+import { RequestDiffSurvivalBudgetError, requestDiffSurvivalLimits } from '../../node/chatContributions/requestDiffSurvival/requestDiffSurvivalLimits.js';
 
 interface ICostEvent {
 	readonly recordKind: string;
@@ -46,6 +47,24 @@ suite('Agent Host Request Diff Survival Cost', () => {
 	const identity = { sessionId: 'session', chatId: 'chat', originatingRequestId: 'base', observationRequestId: 'later', observationIndex: 3 };
 	const changes = [{ originalStart: 0, originalLength: 0, modifiedStart: 0, modifiedLength: 1 }];
 	const materialize = () => materializeRequestCharacterDiffFile('file', 'file', '', 'x', changes);
+
+	test('quiet comparison mode suppresses cost streams without changing results, budgets, or warnings', async () => {
+		const log = new CostLog();
+		const cost = new RequestDiffSurvivalCostObservation(log, identity, { now: () => 0 }, false);
+		cost.inputBudget.consume(1);
+		assert.throws(() => cost.inputBudget.consume(requestDiffSurvivalLimits.maximumFileInputBytes + 1), RequestDiffSurvivalBudgetError);
+		cost.beginComparison('originalRequest');
+		const result = await cost.measureWorkerFile(cost.createFile('originalRequest', 0, 0), async () => ({
+			status: 'completed', changes,
+			measurement: { elapsedMs: 1, cpuMeasurementStatus: 'failed', cpuMeasurementError: 'CPU unavailable', cpuUserMs: null, cpuSystemMs: null },
+		}), materialize);
+		cost.size({ phase: 'observation', status: 'completed' });
+		cost.finishComparison('originalRequest', 'completed');
+		cost.finishObservation('completed');
+		assert.deepStrictEqual({ result, events: log.events, warnings: log.warnings, inputBytes: cost.inputBudget.inputBytes }, {
+			result: materialize(), events: [], warnings: ['[RequestDiffSurvivalCost] Worker thread CPU measurement failed'], inputBytes: 1,
+		});
+	});
 
 	test('aggregates worker CPU at file, comparison and observation scope, not service-call latency', async () => {
 		const log = new CostLog();

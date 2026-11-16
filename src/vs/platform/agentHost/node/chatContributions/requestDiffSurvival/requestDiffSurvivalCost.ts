@@ -86,6 +86,7 @@ export class RequestDiffSurvivalCostObservation {
 		private readonly _logService: ILogService,
 		private readonly _identity: ICostIdentity,
 		private readonly _clock: IRequestDiffSurvivalCostClock = defaultClock,
+		private readonly _logEvents = process.env.VSCODE_AGENT_HOST_REQUEST_DIFF_SURVIVAL_COST_LOG !== '0',
 	) { }
 
 	beginComparison(comparison: RequestDiffSurvivalComparison): void {
@@ -176,6 +177,9 @@ export class RequestDiffSurvivalCostObservation {
 	}
 
 	size(details: IRequestDiffSurvivalSizeDetails): void {
+		if (!this._logEvents) {
+			return;
+		}
 		const event = {
 			...this._identity, schemaVersion: 2, recordKind: 'requestCharacterDiffSizeObservation', storageStrategy: 'checkpointIds',
 			timestamp: new Date().toISOString(), unit: 'bytes',
@@ -212,6 +216,9 @@ export class RequestDiffSurvivalCostObservation {
 			readonly computationOutcome?: string;
 		} = {},
 	): void {
+		if (!this._logEvents) {
+			return;
+		}
 		const measured = totals.startedFileCount > 0;
 		const cpuAvailable = measured && this._cpuStatus === 'available';
 		this._write(RequestDiffSurvivalCostObservation.computeLogPrefix, {
