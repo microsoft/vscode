@@ -146,6 +146,7 @@ export interface IByokLmChatResult {
 		readonly cachedTokens?: number;
 		readonly outputTokens?: number;
 		readonly reasoningTokens?: number;
+		readonly cachedTokens?: number;
 	};
 	readonly error?: string;
 }
