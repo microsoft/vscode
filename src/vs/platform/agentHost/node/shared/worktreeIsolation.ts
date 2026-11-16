@@ -1251,41 +1251,46 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		if (!workingDirectory) {
 			return { items: [] };
 		}
-		if (includeCreationSources) {
-			const sources = await this._gitService.getBranchCreationSources(workingDirectory);
-			return {
-				items: sources.map(source => {
-					if (hasKey(source, { unborn: true })) {
-						return { value: source.ref, label: localize('agentHost.branchSource.unborn', "HEAD ({0}, No Commits Yet)", source.name) };
-					}
-					const commit = source.commit.substring(0, 7);
-					return {
-						value: source.ref,
-						label: source.ref === 'HEAD'
-							? source.kind === GitRefType.DetachedHead
-								? localize('agentHost.branchSource.detached', "HEAD (Detached at {0})", commit)
-								: localize('agentHost.branchSource.head', "HEAD ({0}, {1})", source.name, commit)
-							: source.name,
-						description: [source.author, commit, formatCommitAge(source.timestamp), source.subject].join(' \u2022 '),
-					};
-				}),
-			};
-		}
-		const [branches, currentBranchName, defaultBranch] = await Promise.all([
-			this._gitService.getBranches(workingDirectory, { pattern: ['refs/heads'], sort: 'committerdate' }),
-			this._gitService.getCurrentBranchName?.(workingDirectory),
-			this._gitService.getDefaultBranch(workingDirectory),
-		]);
-		const branchNames = new Set(branches.map(branch => branch.name));
-		if (currentBranchName) {
-			branchNames.add(currentBranchName);
-		}
-		const branchCompletions = getBranchCompletions([...branchNames], {
-			currentBranch: currentBranchName,
-			defaultBranch: defaultBranch?.name,
-		});
+		try {
+			if (includeCreationSources) {
+				const sources = await this._gitService.getBranchCreationSources(workingDirectory);
+				return {
+					items: sources.map(source => {
+						if (hasKey(source, { unborn: true })) {
+							return { value: source.ref, label: localize('agentHost.branchSource.unborn', "HEAD ({0}, No Commits Yet)", source.name) };
+						}
+						const commit = source.commit.substring(0, 7);
+						return {
+							value: source.ref,
+							label: source.ref === 'HEAD'
+								? source.kind === GitRefType.DetachedHead
+									? localize('agentHost.branchSource.detached', "HEAD (Detached at {0})", commit)
+									: localize('agentHost.branchSource.head', "HEAD ({0}, {1})", source.name, commit)
+								: source.name,
+							description: [source.author, commit, formatCommitAge(source.timestamp), source.subject].join(' \u2022 '),
+						};
+					}),
+				};
+			}
+			const [branches, currentBranchName, defaultBranch] = await Promise.all([
+				this._gitService.getBranches(workingDirectory, { pattern: ['refs/heads'], sort: 'committerdate' }),
+				this._gitService.getCurrentBranchName?.(workingDirectory),
+				this._gitService.getDefaultBranch(workingDirectory),
+			]);
+			const branchNames = new Set(branches.map(branch => branch.name));
+			if (currentBranchName) {
+				branchNames.add(currentBranchName);
+			}
+			const branchCompletions = getBranchCompletions([...branchNames], {
+				currentBranch: currentBranchName,
+				defaultBranch: defaultBranch?.name,
+			});
 
-		return { items: branchCompletions.map(branch => ({ value: branch, label: branch })) };
+			return { items: branchCompletions.map(branch => ({ value: branch, label: branch })) };
+		} catch (error) {
+			this._logService.warn(`[${this._logLabel}] Failed to get branch completions for '${workingDirectory.fsPath}': ${errorMessage(error)}`);
+			return { items: [] };
+		}
 	}
 
 	/**
@@ -2408,23 +2413,31 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	}
 
 	private async _readGitInfo(workingDirectory: URI, resolveDefaultBranch: boolean): Promise<IIsolationGitInfo | undefined> {
-		const repositoryRoot = await this._gitService.getRepositoryRoot(workingDirectory, { refreshIfNone: true });
-		if (!repositoryRoot) {
-			return undefined;
+		try {
+			const repositoryRoot = await this._gitService.getRepositoryRoot(workingDirectory, { refreshIfNone: true });
+			if (!repositoryRoot) {
+				return undefined;
+			}
+
+			const [headRef, defaultBranch] = await Promise.all([
+				this._gitService.getHEAD(repositoryRoot, { nameOnly: !resolveDefaultBranch }),
+				resolveDefaultBranch ? this._gitService.getDefaultBranch2(repositoryRoot) : undefined,
+			]);
+
+			if (!headRef) {
+				// Unborn branches use a working-tree snapshot when creating the isolated worktree.
+				const headName = await this._gitService.getCurrentBranch(repositoryRoot);
+				return headName ? { headName, defaultBranch: undefined } : undefined;
+			}
+
+			return { headName: headRef.name, defaultBranch };
+		} catch (error) {
+			if (isDisallowedUncHostError(error)) {
+				this._logService.warn(`[${this._logLabel}] Skipping git info for disallowed UNC host at '${workingDirectory.fsPath}': ${errorMessage(error)}`);
+				return undefined;
+			}
+			throw error;
 		}
-
-		const [headRef, defaultBranch] = await Promise.all([
-			this._gitService.getHEAD(repositoryRoot, { nameOnly: !resolveDefaultBranch }),
-			resolveDefaultBranch ? this._gitService.getDefaultBranch2(repositoryRoot) : undefined,
-		]);
-
-		if (!headRef) {
-			// Unborn branches use a working-tree snapshot when creating the isolated worktree.
-			const headName = await this._gitService.getCurrentBranch(repositoryRoot);
-			return headName ? { headName, defaultBranch: undefined } : undefined;
-		}
-
-		return { headName: headRef.name, defaultBranch };
 	}
 
 	/**
@@ -2647,6 +2660,15 @@ export function formatCommitAge(timestamp: number): string {
 						: elapsedSeconds < year ? month
 							: year;
 	return fromNow(now - Math.floor(elapsedSeconds / unit) * unit * 1000, true, true);
+}
+
+function isDisallowedUncHostError(error: unknown): boolean {
+	if ((error as NodeJS.ErrnoException | undefined)?.code === 'ERR_UNC_HOST_NOT_ALLOWED') {
+		return true;
+	}
+	const message = errorMessage(error);
+	return message.includes('ERR_UNC_HOST_NOT_ALLOWED')
+		|| (message.includes('UNC host') && (message.includes('access is not allowed') || message.includes('security.allowedUNCHosts')));
 }
 
 function readStringArray(value: unknown): readonly string[] | undefined {
