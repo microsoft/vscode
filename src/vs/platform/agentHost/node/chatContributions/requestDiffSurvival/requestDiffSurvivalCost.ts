@@ -44,7 +44,7 @@ export interface IRequestDiffSurvivalSizeDetails {
 	readonly fileIndex?: number;
 	readonly fileInputBytes?: number | null;
 	readonly proposedObservationInputBytes?: number | null;
-	readonly reason?: 'horizon' | 'budgetRejected' | 'failed' | 'cancelled' | 'stateDisposed' | 'idleExpired' | 'maximumAgeExceeded';
+	readonly reason?: 'horizon' | 'budgetRejected' | 'failed' | 'cancelled' | 'stateDisposed' | 'idleExpired' | 'maximumAgeExceeded' | 'branchChange';
 }
 
 interface IComputeTotals {

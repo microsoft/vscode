@@ -1258,14 +1258,22 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return out.split('\x00').filter(Boolean);
 	}
 
-	async computeFileDiffsBetweenRefs(workingDirectory: URI, options: { readonly sessionUri: string; readonly fromRef: string; readonly toRef: string }): Promise<readonly ISessionFileDiff[] | undefined> {
+	async computeFileDiffsBetweenRefs(workingDirectory: URI, options: { readonly sessionUri: string; readonly fromRef: string; readonly toRef: string; readonly paths?: readonly string[] }): Promise<readonly ISessionFileDiff[] | undefined> {
+		if (options.paths?.length === 0) {
+			return [];
+		}
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
 			return undefined;
 		}
 
 		try {
-			const raw = await this._runGit(repositoryRoot, ['diff', '--raw', '--numstat', '--diff-filter=ADMR', '-z', options.fromRef, options.toRef, '--']);
+			const raw = await this._runGit(repositoryRoot, [
+				'diff', '--raw', '--numstat', '--diff-filter=ADMR', '-z',
+				...(options.paths ? ['--no-renames'] : []),
+				options.fromRef, options.toRef, '--',
+				...(options.paths?.map(path => `:(top,literal)${path}`) ?? []),
+			]);
 			if (raw === undefined) {
 				return undefined;
 			}

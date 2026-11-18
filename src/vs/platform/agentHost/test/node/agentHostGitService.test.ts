@@ -24,6 +24,51 @@ import { NullLogService } from '../../../log/common/log.js';
 suite('AgentHostGitService', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('scoped checkpoint discovery uses literal paths and treats moves outside the cohort as removals', async () => {
+		const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vscode-survival-cohort-'));
+		const gitCommand = promisify(execFile);
+		const git = async (...args: string[]) => (await gitCommand('git', args, { cwd: directory })).stdout.trim();
+		try {
+			await git('init', '--quiet');
+			const literal = 'file[1]*.txt';
+			await fs.writeFile(path.join(directory, literal), 'original\n');
+			await fs.writeFile(path.join(directory, 'file1-other.txt'), 'unrelated\n');
+			await fs.writeFile(path.join(directory, 'deleted'), 'deleted\n');
+			await fs.writeFile(path.join(directory, 'moved'), 'moved\n');
+			await git('add', '--all');
+			const before = await git('write-tree');
+			await fs.writeFile(path.join(directory, literal), 'changed\n');
+			await fs.writeFile(path.join(directory, 'file1-other.txt'), 'also changed\n');
+			await fs.writeFile(path.join(directory, 'created'), 'created\n');
+			await fs.unlink(path.join(directory, 'deleted'));
+			await fs.rename(path.join(directory, 'moved'), path.join(directory, 'outside'));
+			await git('add', '--all');
+			const after = await git('write-tree');
+			const service = new AgentHostGitService(new class extends mock<IFileService>() { }(), new class extends mock<INativeEnvironmentService>() { }(), new NullLogService());
+			const options = { sessionUri: 'session', fromRef: before, toRef: after };
+			const diffs = await service.computeFileDiffsBetweenRefs(URI.file(directory), {
+				...options, paths: [literal, 'created', 'deleted', 'moved'],
+			});
+			assert.deepStrictEqual({
+				paths: diffs?.map(diff => ({
+					before: diff.before && path.basename(URI.parse(diff.before.uri).fsPath),
+					after: diff.after && path.basename(URI.parse(diff.after.uri).fsPath),
+				})),
+				empty: await service.computeFileDiffsBetweenRefs(URI.file(path.join(directory, 'not-a-repository')), { ...options, paths: [] }),
+			}, {
+				paths: [
+					{ before: undefined, after: 'created' },
+					{ before: 'deleted', after: undefined },
+					{ before: literal, after: literal },
+					{ before: 'moved', after: undefined },
+				],
+				empty: [],
+			});
+		} finally {
+			await fs.rm(directory, { recursive: true, force: true });
+		}
+	});
+
 	test('reads Git blob byte sizes without materializing content, including empty and unusual paths', async () => {
 		const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vscode-survival-blob-size-'));
 		const gitCommand = promisify(execFile);

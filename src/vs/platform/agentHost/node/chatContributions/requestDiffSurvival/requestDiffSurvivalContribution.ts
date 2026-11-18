@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RunOnceScheduler, SequencerByKey } from '../../../../../base/common/async.js';
+import { IntervalTimer, RunOnceScheduler, SequencerByKey } from '../../../../../base/common/async.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { isEqualOrParent, relativePath } from '../../../../../base/common/resources.js';
@@ -12,6 +12,7 @@ import { ILogService } from '../../../../log/common/log.js';
 import { IAgentHostCheckpointService } from '../../../common/agentHostCheckpointService.js';
 import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IDispatchedAction, type IOutgoingTurn, type ITurnEnd } from '../../../common/agentHostChatContributionsService.js';
 import { IAgentHostGitService } from '../../../common/agentHostGitService.js';
+import { IAgentEditAttributionService, type IRecordedAgentEdit } from '../../../common/fileEditAttribution.js';
 import { DEFAULT_DIFF_TIMEOUT_MS, IDiffComputeService } from '../../../common/diffComputeService.js';
 import { CLAUDE_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../common/agent.js';
 import { readToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
@@ -39,6 +40,8 @@ export class RequestDiffSurvivalExpiryScheduler extends RunOnceScheduler {
 interface IRepositoryState {
 	readonly repository: URI;
 	readonly ref: string;
+	readonly head?: string;
+	readonly branchVersion: number;
 }
 
 interface IPreparedFileInput {
@@ -70,6 +73,8 @@ interface IRequestDiffSurvivalTracker {
 	readonly originatingRequestId: string;
 	readonly baseline: readonly IRepositoryState[];
 	readonly requestResult: readonly IRepositoryState[];
+	readonly files: ReadonlyMap<string, readonly string[]>;
+	hashChange: 0 | 1 | null;
 	initialObservationReady: boolean;
 	readonly baseModel: string | null;
 	readonly baseStartTimestamp: string;
@@ -87,6 +92,7 @@ interface IRequestDiffSurvivalTracker {
 
 interface IRequestDiffSurvivalState {
 	readonly starts: Map<string, IRequestDiffSurvivalRequestStart>;
+	readonly pendingStarts: Map<string, Promise<IRequestDiffSurvivalRequestStart | undefined>>;
 	readonly requestEvidence: Map<string, IRequestEditToolEvidence>;
 	readonly toolRequests: Map<string, { readonly chat: ProtocolURI; readonly turnId: string }>;
 	readonly trackers: IRequestDiffSurvivalTracker[];
@@ -100,11 +106,16 @@ interface IRequestDiffSurvivalState {
 interface IRequestEditToolEvidence {
 	readonly supported: boolean;
 	readonly tools: Map<ProtocolURI, Map<string, boolean | undefined>>;
+	readonly files: Set<string>;
+	fileLimitExceeded: boolean;
 }
 
 interface IRequestCharacterDiffSurvivalObservation {
-	readonly schemaVersion: 6;
+	readonly schemaVersion: 7;
 	readonly storageStrategy: 'checkpointIds';
+	readonly scope: 'agentEditedPaths';
+	readonly hashChange: 0 | 1 | null;
+	readonly trackedFileCount: number;
 	readonly engine: 'worker-hybrid';
 	readonly recordKind: 'requestCharacterDiffSurvivalObservation';
 	readonly unit: 'utf16CodeUnit';
@@ -149,10 +160,12 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 	private readonly _diagnostics: RequestDiffSurvivalDiagnostics | undefined;
 	private readonly _observations = new SequencerByKey<ProtocolURI>();
 	private readonly _states = new Map<ProtocolURI, IRequestDiffSurvivalState>();
+	private readonly _branches = new Map<string, { name: string | undefined; version: number }>();
+	private readonly _metadataReads = new SequencerByKey<string>();
 	protected readonly _expiryScheduler = this._register(this._createExpiryScheduler(() => this._expireTrackers()));
 	private _activityVersion = 0;
 	private readonly _stateKey = createChatMementoKey<IRequestDiffSurvivalState>('requestDiffSurvival.state', () => ({
-		starts: new Map(), requestEvidence: new Map(), toolRequests: new Map(), trackers: [], isDisposed: false,
+		starts: new Map(), pendingStarts: new Map(), requestEvidence: new Map(), toolRequests: new Map(), trackers: [], isDisposed: false,
 		activeTurns: new Map(), lastActivity: this._expiryScheduler.now(),
 	}), state => this._disposeState(state));
 
@@ -170,9 +183,13 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 			this._retireTracker(state, tracker, 'stateDisposed');
 		}
 		state.starts.clear();
+		state.pendingStarts.clear();
 		state.requestEvidence.clear();
 		state.toolRequests.clear();
 		state.activeTurns.clear();
+		if (this._states.size === 0) {
+			this._branches.clear();
+		}
 		this._scheduleExpiry();
 	}
 
@@ -194,6 +211,7 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IDiffComputeService private readonly _diffComputeService: IDiffComputeService,
+		@IAgentEditAttributionService private readonly _attributionService: IAgentEditAttributionService,
 	) {
 		super();
 		if (process.env.VSCODE_AGENT_HOST_REQUEST_DIFF_SURVIVAL_DIAGNOSTICS === '1') {
@@ -201,11 +219,60 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 		}
 		if (this._enabled) {
 			this._logService.info('[RequestDiffSurvival] Enabled for Agent Host chats; engine=worker-hybrid');
+			this._register(this._attributionService.onDidRecordEdit(edit => this._recordEligibleEdit(edit)));
+			this._register(this._attributionService.onDidDisable(() => this._clearTracking()));
+			this._register(new IntervalTimer()).cancelAndSet(() => {
+				void this._pollBranches().catch(error => this._logService.warn('[RequestDiffSurvival] Branch polling failed', error));
+			}, 30_000);
 		}
 	}
 
-	onOutgoingTurn(turn: IOutgoingTurn): undefined {
+	private _clearTracking(): void {
+		for (const chat of [...this._states.keys()]) {
+			this._context.deleteMemento(this._stateKey, chat);
+		}
+		this._branches.clear();
+	}
+
+	private _canTrack(): boolean {
 		if (!this._enabled || this._store.isDisposed) {
+			return false;
+		}
+		if (!this._attributionService.isEnabled) {
+			this._clearTracking();
+			return false;
+		}
+		return true;
+	}
+
+	private _recordEligibleEdit(edit: IRecordedAgentEdit): void {
+		if (!this._canTrack()) {
+			return;
+		}
+		let toolState = this._states.get(edit.chatUri ?? edit.ownerSessionUri);
+		if (!toolState) {
+			const candidates = [...this._states.values()].filter(state =>
+				state.session === edit.ownerSessionUri && state.requestEvidence.has(edit.turnId));
+			if (candidates.length === 1) {
+				toolState = candidates[0];
+			}
+		}
+		const request = toolState?.toolRequests.get(edit.toolCallId);
+		const evidence = request
+			? this._states.get(request.chat)?.requestEvidence.get(request.turnId)
+			: toolState?.requestEvidence.get(edit.turnId);
+		if (!evidence || evidence.files.has(edit.filePath)) {
+			return;
+		}
+		if (evidence.files.size >= requestDiffSurvivalLimits.maximumTrackedFileCount) {
+			evidence.fileLimitExceeded = true;
+			return;
+		}
+		evidence.files.add(edit.filePath);
+	}
+
+	onOutgoingTurn(turn: IOutgoingTurn): undefined {
+		if (!this._canTrack()) {
 			return undefined;
 		}
 		this._expireTrackers();
@@ -219,25 +286,46 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 			state.requestEvidence.set(turn.turnId, {
 				supported: provider === COPILOT_CLI_AGENT_PROVIDER_ID || provider === CLAUDE_AGENT_PROVIDER_ID,
 				tools: new Map(),
+				files: new Set(), fileLimitExceeded: false,
 			});
 		}
 		const observationModel = turn.message.model?.id ?? turn.effectiveModel?.id ?? null;
 		const observationTimestamp = new Date().toISOString();
+		const capture = this._captureStart(turn, state, observationModel, observationTimestamp);
+		state.pendingStarts.set(turn.turnId, capture);
 		this._schedule(turn.session, turn.chat, state, turn.turnId, 'turnStart', async () => {
-			const start = await this._checkpointService.getTurnStartCheckpointState(URI.parse(turn.session), URI.parse(turn.chat), turn.turnId);
+			const start = await capture;
 			this._assertActive(state);
 			if (!start) {
 				this._logService.warn(`[RequestDiffSurvival] No Git start checkpoint for ${turn.chat}/${turn.turnId}; skipping request tracking`);
 				return;
 			}
-			const latest = start.map(checkpoint => ({ repository: checkpoint.repository, ref: checkpoint.tree }));
-			state.starts.set(turn.turnId, { repositories: latest, model: observationModel, timestamp: observationTimestamp });
+			state.starts.set(turn.turnId, start);
 		});
 		return undefined;
 	}
 
+	private async _captureStart(turn: IOutgoingTurn, state: IRequestDiffSurvivalState, model: string | null, timestamp: string): Promise<IRequestDiffSurvivalRequestStart | undefined> {
+		try {
+			const checkpoints = await this._checkpointService.getTurnStartCheckpointState(URI.parse(turn.session), URI.parse(turn.chat), turn.turnId);
+			this._assertActive(state);
+			if (!checkpoints) {
+				return undefined;
+			}
+			const repositories: IRepositoryState[] = [];
+			for (const checkpoint of checkpoints) {
+				repositories.push({ repository: checkpoint.repository, ref: checkpoint.tree, ...await this._readRepositoryMetadata(checkpoint.repository) });
+				this._assertActive(state);
+			}
+			return { repositories, model, timestamp };
+		} catch (error) {
+			this._handleObservationError(turn.chat, error);
+			return undefined;
+		}
+	}
+
 	onDidDispatchAction(dispatched: IDispatchedAction): void {
-		if (!this._enabled || this._store.isDisposed || dispatched.rejectionReason) {
+		if (!this._canTrack() || dispatched.rejectionReason) {
 			return;
 		}
 		const { action } = dispatched;
@@ -282,7 +370,7 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 	}
 
 	onTurnEnd(turn: ITurnEnd): void {
-		if (!this._enabled || this._store.isDisposed || !turn.turnId) {
+		if (!this._canTrack() || !turn.turnId) {
 			return;
 		}
 		this._expireTrackers();
@@ -297,28 +385,76 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 		}
 		const turnId = turn.turnId;
 		this._diagnostics?.noteEligibleTurnEnd();
-		const originalRequestUsedEditTool = this._finishEvidence(turn.channel, turnId);
+		const { originalRequestUsedEditTool, files, fileLimitExceeded } = this._finishEvidence(turn.channel, turnId);
 		const observationTimestamp = new Date().toISOString();
+		const capture = state.pendingStarts.get(turnId)?.then(async start =>
+			start && (files.size > 0 || state.trackers.length > 0 || state.pendingStarts.size > 1)
+				? this._getTurnResultState(turn.session, turn.channel, turnId, start.repositories)
+				: undefined).catch(error => {
+					this._handleObservationError(turn.channel, error);
+					return undefined;
+				});
 		this._schedule(turn.session, turn.channel, state, turnId, 'turnEnd', async () => {
 			const start = state.starts.get(turnId);
+			state.starts.delete(turnId);
+			state.pendingStarts.delete(turnId);
 			if (!start) {
 				return;
 			}
 
-			const result = await this._getTurnResultState(turn.session, turn.channel, turnId, start.repositories);
+			const result = await capture;
 			this._assertActive(state);
-			if (!result) {
+			if (!result && (files.size > 0 || state.trackers.length > 0)) {
 				this._logService.warn(`[RequestDiffSurvival] No Git end checkpoint for ${turn.channel}/${turnId}; skipping request tracking`);
 				state.starts.delete(turnId);
 				return;
 			}
 
-			await this._observeExistingTrackers(turn.session, turn.channel, turnId, start.model, observationTimestamp, result, state);
+			if (result) {
+				await this._observeExistingTrackers(turn.session, turn.channel, turnId, start.model, observationTimestamp, result, state);
+			}
 			this._assertActive(state);
+			const cohort = new Map<string, string[]>();
+			let missingRepository = false;
+			for (const file of files) {
+				const match = start.repositories
+					.filter(({ repository }) => isEqualOrParent(URI.file(file), repository))
+					.sort((a, b) => b.repository.path.length - a.repository.path.length)[0];
+				const path = match && relativePath(match.repository, URI.file(file));
+				if (!match || !path || path === '..' || path.startsWith('../')) {
+					missingRepository = true;
+					continue;
+				}
+				const key = match.repository.toString();
+				const paths = cohort.get(key) ?? [];
+				if (!paths.includes(path)) {
+					paths.push(path);
+				}
+				cohort.set(key, paths);
+			}
+			const branchChanged = start.repositories.some(repository =>
+				cohort.has(repository.repository.toString()) && this._branchChanged(repository));
+			if (cohort.size === 0 || fileLimitExceeded || branchChanged || missingRepository) {
+				this._logService.info(`${CHARACTER_DIFF_LOG_PREFIX}${JSON.stringify({
+					schemaVersion: 7, storageStrategy: 'checkpointIds', scope: 'agentEditedPaths',
+					engine: 'worker-hybrid', recordKind: 'requestCharacterDiffSurvivalObservation',
+					sessionId: turn.session, chatId: turn.channel, originatingRequestId: turnId,
+					observationRequestId: turnId, observationIndex: 0, observationBoundary: 'requestEnd',
+					originalRequestUsedEditTool, status: 'skipped', complete: false, isFinalObservation: true,
+					skipReason: branchChanged ? 'branchChange' : fileLimitExceeded ? 'fileLimitExceeded'
+						: missingRepository ? 'missingRepository' : 'noEligibleEdits',
+				})}`);
+				return;
+			}
+			if (!result) {
+				return;
+			}
 			const tracker: IRequestDiffSurvivalTracker = {
 				originatingRequestId: turnId,
-				baseline: start.repositories,
-				requestResult: result,
+				baseline: start.repositories.filter(repository => cohort.has(repository.repository.toString())),
+				requestResult: result.filter(repository => cohort.has(repository.repository.toString())),
+				files: cohort,
+				hashChange: null,
 				initialObservationReady: false,
 				baseModel: start.model,
 				baseStartTimestamp: start.timestamp,
@@ -343,12 +479,12 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 		});
 	}
 
-	private _finishEvidence(chat: ProtocolURI, turnId: string): boolean | null {
+	private _finishEvidence(chat: ProtocolURI, turnId: string): { originalRequestUsedEditTool: boolean | null; files: ReadonlySet<string>; fileLimitExceeded: boolean } {
 		const state = this._state(chat);
 		const evidence = state.requestEvidence.get(turnId);
 		state.requestEvidence.delete(turnId);
 		if (!evidence) {
-			return null;
+			return { originalRequestUsedEditTool: null, files: new Set(), fileLimitExceeded: false };
 		}
 		let result: boolean | null = evidence.supported ? false : null;
 		for (const [toolChat, tools] of evidence.tools) {
@@ -362,7 +498,7 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 				}
 			}
 		}
-		return result;
+		return { originalRequestUsedEditTool: result, files: evidence.files, fileLimitExceeded: evidence.fileLimitExceeded };
 	}
 
 	private _tracksTurnEnd(turn: ITurnEnd): boolean {
@@ -404,7 +540,7 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 	}
 
 	private _assertActive(state: IRequestDiffSurvivalState): void {
-		if (state.isDisposed || this._store.isDisposed) {
+		if (state.isDisposed || this._store.isDisposed || !this._attributionService.isEnabled) {
 			throw new CancellationError();
 		}
 	}
@@ -504,9 +640,13 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 
 	private _writeUnavailableExpiry(state: IRequestDiffSurvivalState, chat: ProtocolURI, tracker: IRequestDiffSurvivalTracker, reason: UnavailableReason): void {
 		try {
+			if (!this._attributionService.isEnabled) {
+				return;
+			}
 			if (!state.session || !tracker.expiryReason) {
 				throw new Error('Missing request survival expiry identity');
 			}
+			tracker.hashChange = null;
 			this._writeObservation(state.session, chat, tracker.lastObservationRequestId, tracker.lastObservationModel,
 				new Date().toISOString(), tracker, undefined, undefined, tracker.expiryReason, reason);
 		} finally {
@@ -581,7 +721,8 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 				this._logService.warn(`[RequestDiffSurvival] Failed to capture expiry state for ${tracker.originatingRequestId}`);
 				return 'captureFailed';
 			}
-			latest.push({ repository, ref });
+			latest.push({ repository, ref, ...await this._readRepositoryMetadata(repository) });
+			this._assertTrackerActive(state, tracker, reason);
 		}
 		return latest;
 	}
@@ -627,14 +768,73 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 			if (!pair) {
 				return undefined;
 			}
+			const metadata = await this._readRepositoryMetadata(repository);
 			const tree = await this._gitService.revParse(repository, `${pair.current}^{tree}`);
 			if (!tree) {
 				this._logService.warn(`[RequestDiffSurvival] Cannot resolve Git end checkpoint ${pair.current}`);
 				return undefined;
 			}
-			result.push({ repository, ref: tree });
+			result.push({ repository, ref: tree, ...metadata });
 		}
 		return result;
+	}
+
+	private _branchChanged(repository: IRepositoryState): boolean {
+		return repository.branchVersion !== this._branches.get(repository.repository.toString())?.version;
+	}
+
+	private _readRepositoryMetadata(repository: URI): Promise<{ head: string | undefined; branchVersion: number }> {
+		return this._metadataReads.queue(repository.toString(), () => this._doReadRepositoryMetadata(repository));
+	}
+
+	private async _doReadRepositoryMetadata(repository: URI): Promise<{ head: string | undefined; branchVersion: number }> {
+		if (!this._canTrack()) {
+			throw new CancellationError();
+		}
+		const [head, name] = await Promise.all([
+			this._gitService.revParse(repository, 'HEAD'),
+			this._gitService.getCurrentBranchName?.(repository),
+		]);
+		const key = repository.toString();
+		const previous = this._branches.get(key);
+		const changed = !!name && !!previous?.name && previous.name !== name;
+		const branchVersion = (previous?.version ?? 0) + (changed ? 1 : 0);
+		if (!this._store.isDisposed && this._attributionService.isEnabled && this._states.size > 0) {
+			this._branches.set(key, { name: name || previous?.name, version: branchVersion });
+			if (changed) {
+				for (const state of this._states.values()) {
+					for (const tracker of [...state.trackers]) {
+						if (tracker.files.has(key)) {
+							this._retireTracker(state, tracker, 'branchChange');
+						}
+					}
+				}
+			}
+		}
+		return { head, branchVersion };
+	}
+
+	private async _pollBranches(): Promise<void> {
+		if (!this._canTrack()) {
+			return;
+		}
+		const roots = new Map<string, URI>();
+		for (const state of this._states.values()) {
+			for (const repositories of [
+				...[...state.starts.values()].map(start => start.repositories),
+				...state.trackers.map(tracker => tracker.baseline),
+			]) {
+				for (const { repository } of repositories) {
+					roots.set(repository.toString(), repository);
+				}
+			}
+		}
+		for (const repository of roots.values()) {
+			if (!this._canTrack()) {
+				return;
+			}
+			await this._readRepositoryMetadata(repository);
+		}
 	}
 
 	private async _observeExistingTrackers(
@@ -671,6 +871,22 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 		if (tracker.isRetired || tracker.expiryReason !== expiryReason) {
 			return;
 		}
+		if (tracker.baseline.some(repository => this._branchChanged(repository))) {
+			this._retireTracker(state, tracker, 'branchChange');
+			return;
+		}
+		let hashChange: 0 | 1 | null = 0;
+		for (const repository of tracker.requestResult) {
+			const latestHead = latest.find(candidate => candidate.repository.toString() === repository.repository.toString())?.head;
+			if (repository.head && latestHead && repository.head !== latestHead) {
+				hashChange = 1;
+				break;
+			}
+			if (!repository.head || !latestHead) {
+				hashChange = null;
+			}
+		}
+		tracker.hashChange = hashChange;
 		tracker.lastObservationRequestId = observationRequestId;
 		tracker.lastObservationModel = observationModel;
 		tracker.isObserving = true;
@@ -766,8 +982,11 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 			diffs = undefined;
 		}
 		const observation: IRequestCharacterDiffSurvivalObservation = {
-			schemaVersion: 6,
+			schemaVersion: 7,
 			storageStrategy: 'checkpointIds',
+			scope: 'agentEditedPaths',
+			hashChange: tracker.hashChange,
+			trackedFileCount: [...tracker.files.values()].reduce((count, paths) => count + paths.length, 0),
 			engine: 'worker-hybrid',
 			recordKind: 'requestCharacterDiffSurvivalObservation',
 			unit: 'utf16CodeUnit',
@@ -817,6 +1036,10 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 		try {
 			const afterByRepository = new Map(after.map(state => [state.repository.toString(), state.ref]));
 			for (const [repositoryIndex, beforeRepository] of before.entries()) {
+				const paths = tracker.files.get(beforeRepository.repository.toString());
+				if (!paths?.length) {
+					throw new Error('Missing originating request file cohort');
+				}
 				const afterRef = afterByRepository.get(beforeRepository.repository.toString());
 				if (!afterRef) {
 					prepared.errors.push(`Missing latest state for repository ${beforeRepository.repository.toString()}`);
@@ -826,6 +1049,7 @@ export class RequestDiffSurvivalContribution extends Disposable implements IAgen
 					sessionUri: session,
 					fromRef: beforeRepository.ref,
 					toRef: afterRef,
+					paths,
 				});
 				this._assertTrackerActive(state, tracker, expiryReason);
 				if (!diffs) {

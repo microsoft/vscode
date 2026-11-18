@@ -7,6 +7,7 @@ export const requestDiffSurvivalLimits = {
 	maximumFileInputBytes: 512 * 1024,
 	maximumObservationInputBytes: 4 * 1024 * 1024,
 	maximumFollowUpCount: 10,
+	maximumTrackedFileCount: 100,
 	idleExpiryMs: 60 * 60 * 1000,
 	maximumTrackerAgeMs: 24 * 60 * 60 * 1000,
 } as const;

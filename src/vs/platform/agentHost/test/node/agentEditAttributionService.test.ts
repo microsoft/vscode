@@ -21,7 +21,7 @@ import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/tel
 import { AgentSession } from '../../common/agent.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { IDiffComputeService } from '../../common/diffComputeService.js';
-import { createFileEditContentDigest, IAgentEditAttribution } from '../../common/fileEditAttribution.js';
+import { createFileEditContentDigest, IAgentEditAttribution, IRecordedAgentEdit, MAX_EDIT_ATTRIBUTION_FILE_SIZE } from '../../common/fileEditAttribution.js';
 import { buildChatUri, buildDefaultChatUri } from '../../common/state/sessionState.js';
 import { AgentEditAttributionService } from '../../node/shared/agentEditAttributionService.js';
 import { IAgentHostTelemetryService } from '../../node/agentHostTelemetryService.js';
@@ -30,6 +30,46 @@ import { TestDiffComputeService } from '../common/sessionTestHelpers.js';
 
 suite('Agent Edit Attribution Service', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('publishes metadata only for eligible changed edits, respecting consent and permanent disablement', async () => {
+		const fileService = createInMemoryFileService(disposables, Schemas.file);
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IFileService, fileService);
+		instantiationService.stub(IDiffComputeService, new TestDiffComputeService());
+		instantiationService.stub(ILogService, new NullLogService());
+		let level = TelemetryLevel.USAGE;
+		instantiationService.stub(ITelemetryService, {
+			get telemetryLevel() { return level; },
+			publicLog2() { },
+		});
+		const service = disposables.add(instantiationService.createInstance(AgentEditAttributionService, async () => undefined, undefined));
+		const records: IRecordedAgentEdit[] = [];
+		disposables.add(service.onDidRecordEdit(edit => records.push(edit)));
+		let disabled = 0;
+		disposables.add(service.onDidDisable(() => disabled++));
+		const base: IAgentEditAttribution = {
+			provider: 'copilotcli', sessionUri: 'session', ownerSessionUri: 'session', chatUri: 'chat',
+			turnId: 'turn', toolCallId: 'tool', filePath: URI.file('/workspace/file').fsPath,
+			beforeText: '', afterText: 'a', changes: [{ startOffset: 0, endOffsetExclusive: 0, newText: 'a' }],
+			modelId: 'model', toolName: 'edit',
+		};
+		await service.recordEdit(base);
+		await service.recordEdit({ ...base, beforeText: 'a', changes: [] });
+		await service.recordEdit({ ...base, filePath: URI.file('/workspace/large').fsPath, afterText: 'a'.repeat(MAX_EDIT_ATTRIBUTION_FILE_SIZE + 1) });
+		level = TelemetryLevel.NONE;
+		await service.recordEdit(base);
+		const consentDisabled = service.isEnabled;
+		level = TelemetryLevel.USAGE;
+		service.setEnabled(false);
+		service.setEnabled(true);
+		await service.recordEdit(base);
+		assert.deepStrictEqual({ records, disabled, consentDisabled, enabled: service.isEnabled }, {
+			records: [{
+				ownerSessionUri: 'session', chatUri: 'chat', turnId: 'turn', toolCallId: 'tool', filePath: base.filePath,
+			}],
+			disabled: 1, consentDisabled: false, enabled: false,
+		});
+	});
 
 	for (const flush of ['git', 'client'] as const) {
 		test(`preserves each edit account in delayed ${flush} commit telemetry without exposing it in protocol data`, async () => {

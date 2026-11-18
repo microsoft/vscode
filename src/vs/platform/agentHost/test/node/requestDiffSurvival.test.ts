@@ -6,13 +6,16 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { observableValue, type ISettableObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../common/agentHostCheckpointService.js';
-import type { IAgentHostChatContributionContext, IChatMementoKey, ISessionMementoKey } from '../../common/agentHostChatContributionsService.js';
+import type { IAgentHostChatContributionContext, IChatMementoKey, ISessionMementoKey, IOutgoingTurn } from '../../common/agentHostChatContributionsService.js';
+import { NullAgentEditAttributionService, type IRecordedAgentEdit } from '../../common/fileEditAttribution.js';
+import { IDiffComputeService } from '../../common/diffComputeService.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { createSessionState, MessageKind, SessionStatus, ToolCallCancellationReason, type URI as ProtocolURI } from '../../common/state/sessionState.js';
 import { ActionType, type ChatAction } from '../../common/state/sessionActions.js';
@@ -31,6 +34,42 @@ function createNoopGitService(): IAgentHostGitService {
 		...createBaseGitService(),
 		revParse: async (_repository, expression) => expression.replace(/\^\{tree\}$/, ''),
 	};
+}
+
+class TestAttributionService extends NullAgentEditAttributionService {
+	override isEnabled = true;
+	readonly edits = new Emitter<IRecordedAgentEdit>();
+	override readonly onDidRecordEdit = this.edits.event;
+	readonly disabled = new Emitter<void>();
+	override readonly onDidDisable = this.disabled.event;
+
+	dispose(): void {
+		this.edits.dispose();
+		this.disabled.dispose();
+	}
+}
+
+/** Existing diff/expiry tests explicitly simulate an eligible edit at each turn start. */
+class EnrolledRequestDiffSurvivalContribution extends RequestDiffSurvivalContribution {
+	readonly attribution: TestAttributionService;
+	enrolledFiles = ['/repo/file'];
+
+	constructor(context: IAgentHostChatContributionContext, log: NullLogService, checkpoint: IAgentHostCheckpointService, git: IAgentHostGitService, state: AgentHostStateManager, diff: IDiffComputeService) {
+		const attribution = new TestAttributionService();
+		super(context, log, checkpoint, git, state, diff, attribution);
+		this.attribution = this._register(attribution);
+	}
+
+	override onOutgoingTurn(turn: IOutgoingTurn): undefined {
+		super.onOutgoingTurn(turn);
+		const files = turn.workingDirectories?.map(root => URI.joinPath(root, 'file').fsPath) ?? this.enrolledFiles;
+		for (const filePath of files) {
+			this.attribution.edits.fire({
+				ownerSessionUri: turn.session, chatUri: turn.chat, turnId: turn.turnId, toolCallId: 'eligible-edit', filePath,
+			});
+		}
+		return undefined;
+	}
 }
 
 suite('Agent Host Request Diff Survival', () => {
@@ -81,7 +120,7 @@ suite('Agent Host Request Diff Survival', () => {
 				const start = new DeferredPromise<void>();
 				const repository = URI.file('/repo');
 				const log = new RecordingObservationLogService();
-				const contribution = disposables.add(new RequestDiffSurvivalContribution(
+				const contribution = disposables.add(new EnrolledRequestDiffSurvivalContribution(
 					new TestContributionContext(), log,
 					{
 						...NULL_CHECKPOINT_SERVICE,
@@ -171,7 +210,7 @@ suite('Agent Host Request Diff Survival', () => {
 			try {
 				const repository = URI.file('/repo');
 				const logService = new RecordingObservationLogService();
-				const contribution = disposables.add(new RequestDiffSurvivalContribution(
+				const contribution = disposables.add(new EnrolledRequestDiffSurvivalContribution(
 					new TestContributionContext(), logService,
 					{
 						...NULL_CHECKPOINT_SERVICE,
@@ -234,7 +273,7 @@ suite('Agent Host Request Diff Survival', () => {
 				...createNoopGitService(),
 				computeFileDiffsBetweenRefs: async () => [],
 			};
-			const contribution = disposables.add(new RequestDiffSurvivalContribution(
+			const contribution = disposables.add(new EnrolledRequestDiffSurvivalContribution(
 				new TestContributionContext(),
 				logService,
 				checkpointService,
@@ -270,7 +309,7 @@ suite('Agent Host Request Diff Survival', () => {
 					&& baseObservation.baseEndTimestamp === laterObservation.baseEndTimestamp,
 			}, {
 				base: {
-					schemaVersion: 6,
+					schemaVersion: 7,
 					originatingRequestId: 'base-request',
 					observationRequestId: 'base-request',
 					baseModel: 'kimi-k3',
@@ -284,7 +323,7 @@ suite('Agent Host Request Diff Survival', () => {
 					diffKeys: ['files', 'errors'],
 				},
 				later: {
-					schemaVersion: 6,
+					schemaVersion: 7,
 					originatingRequestId: 'base-request',
 					observationRequestId: 'later-request',
 					baseModel: 'kimi-k3',
@@ -316,7 +355,7 @@ suite('Agent Host Request Diff Survival', () => {
 			const logService = new RecordingObservationLogService();
 			let comparisonCount = 0;
 			const startOnlyWork: { records: number; comparisons: number }[] = [];
-			const contribution = disposables.add(new RequestDiffSurvivalContribution(
+			const contribution = disposables.add(new EnrolledRequestDiffSurvivalContribution(
 				new TestContributionContext(),
 				logService,
 				{
@@ -385,7 +424,7 @@ suite('Agent Host Request Diff Survival', () => {
 		try {
 			const repository = URI.file('/repo');
 			const log = new RecordingObservationLogService();
-			const contribution = disposables.add(new RequestDiffSurvivalContribution(
+			const contribution = disposables.add(new EnrolledRequestDiffSurvivalContribution(
 				new TestContributionContext(), log,
 				{
 					...NULL_CHECKPOINT_SERVICE,
@@ -427,7 +466,7 @@ suite('Agent Host Request Diff Survival', () => {
 			const logService = new RecordingObservationLogService();
 			let blobReads = 0;
 			let missingBlob = false;
-			const contribution = disposables.add(new RequestDiffSurvivalContribution(
+			const contribution = disposables.add(new EnrolledRequestDiffSurvivalContribution(
 				new TestContributionContext(), logService,
 				{
 					...NULL_CHECKPOINT_SERVICE,
@@ -514,9 +553,18 @@ suite('Agent Host Request Diff Survival', () => {
 				getTurnStartCheckpointState: async (_session, _chat, turnId) => repositories.map(repository => ({ repository, tree: `${turnId}-start` })),
 				waitForTurnCheckpointPair: async (_session, _chat, turnId) => ({ parent: `${turnId}-start`, current: `${turnId}-end` }),
 			} satisfies IAgentHostCheckpointService;
-			const Contribution = lifetime ? TestLifetimeContribution : RequestDiffSurvivalContribution;
+			const Contribution = lifetime ? TestLifetimeContribution : EnrolledRequestDiffSurvivalContribution;
 			const diffService = new InProcessDiffComputeService();
 			const contribution = disposables.add(new Contribution(context, log, checkpoint, git, createStateManager(), diffService));
+			contribution.enrolledFiles = repositories.map(root => URI.joinPath(root, 'file').fsPath);
+			const send = (turnId: string, chat = 'chat') => contribution.onOutgoingTurn({
+				session: 'session', chat, turnId, message: { text: 'request', origin: { kind: MessageKind.User } },
+			});
+			const finish = async (turnId: string, chat = 'chat') => {
+				const ended = log.whenRequestEnds(turnId);
+				contribution.onTurnEnd({ session: 'session', channel: chat, turnId, reason: { kind: 'success' } });
+				await ended;
+			};
 			const begin = (turnId: string, chat = 'chat') => {
 				contribution.onOutgoingTurn({ session: 'session', chat, turnId, message: { text: 'request', origin: { kind: MessageKind.User } } });
 				contribution.onTurnEnd({ session: 'session', channel: chat, turnId, reason: { kind: 'success' } });
@@ -527,7 +575,7 @@ suite('Agent Host Request Diff Survival', () => {
 				await ended;
 			};
 			return {
-				context, log, git, checkpoint, contribution, begin, end, diffService,
+				context, log, git, checkpoint, contribution, begin, end, send, finish, diffService,
 				clock: contribution instanceof TestLifetimeContribution ? contribution.clock : undefined,
 			};
 		}
@@ -544,6 +592,296 @@ suite('Agent Host Request Diff Survival', () => {
 			status: 'budgetExceeded', complete: false, final: true,
 			survival: [-1, -1, -1, -1, -1, -1, -1], hasDiffs: false,
 		};
+
+		test('empty cohorts skip before survival discovery, sizes, content, or worker dispatch', async () => {
+			const f = fixture();
+			f.contribution.enrolledFiles = [];
+			const compute = sinon.spy(f.diffService, 'computeSurvivalDiff');
+			await f.end('shell-only');
+			await f.end('still-empty');
+			assert.deepStrictEqual({
+				records: f.log.characterObservations.map(record => ({
+					request: record.originatingRequestId, status: record.status, reason: record.skipReason,
+					hasMetric: Object.hasOwn(record, 'survival'),
+				})),
+				discovery: f.git.computeFileDiffsBetweenRefs.callCount,
+				sizes: f.git.getBlobSize.callCount, reads: f.git.showBlob.callCount, workers: compute.callCount,
+			}, {
+				records: [
+					{ request: 'shell-only', status: 'skipped', reason: 'noEligibleEdits', hasMetric: false },
+					{ request: 'still-empty', status: 'skipped', reason: 'noEligibleEdits', hasMetric: false },
+				],
+				discovery: 0, sizes: 0, reads: 0, workers: 0,
+			});
+		});
+
+		test('deduplicates and seals each origin cohort instead of adopting later request files', async () => {
+			const f = fixture();
+			f.git.computeFileDiffsBetweenRefs.resolves([]);
+			f.contribution.enrolledFiles = ['/repo/one', '/repo/one'];
+			await f.end('base');
+			f.contribution.enrolledFiles = ['/repo/two'];
+			await f.end('later');
+			assert.deepStrictEqual(f.git.computeFileDiffsBetweenRefs.getCalls().map(call => ({
+				from: call.args[1].fromRef, to: call.args[1].toRef, paths: call.args[1].paths,
+			})), [
+				{ from: 'base-start', to: 'base-end', paths: ['one'] },
+				{ from: 'base-start', to: 'base-end', paths: ['one'] },
+				{ from: 'base-start', to: 'later-end', paths: ['one'] },
+				{ from: 'base-end', to: 'later-end', paths: ['one'] },
+				{ from: 'later-start', to: 'later-end', paths: ['two'] },
+			]);
+		});
+
+		test('uses the deepest matching checkout and never discovers un-enrolled repositories', async () => {
+			const f = fixture([URI.file('/repo'), URI.file('/repo/nested'), URI.file('/other-repo')]);
+			f.git.computeFileDiffsBetweenRefs.resolves([]);
+			f.contribution.enrolledFiles = ['/repo/nested/file'];
+			await f.end('base');
+			f.contribution.enrolledFiles = [];
+			await f.end('later');
+			assert.deepStrictEqual(f.git.computeFileDiffsBetweenRefs.getCalls().map(call =>
+				[call.args[0].path, call.args[1].paths]), [
+				['/repo/nested', ['file']],
+				['/repo/nested', ['file']], ['/repo/nested', ['file']], ['/repo/nested', ['file']],
+			]);
+		});
+
+		test('missing checkpoint ownership skips rather than measuring an incomplete cohort', async () => {
+			const f = fixture();
+			f.contribution.enrolledFiles = ['/repo/file', '/missing/file'];
+			await f.end('base');
+			assert.deepStrictEqual({
+				status: f.log.characterObservations[0].status, reason: f.log.characterObservations[0].skipReason,
+				discovery: f.git.computeFileDiffsBetweenRefs.callCount,
+			}, { status: 'skipped', reason: 'missingRepository', discovery: 0 });
+		});
+
+		test('routes a nested supported tool record to its originating request before sealing', async () => {
+			const f = fixture();
+			f.contribution.enrolledFiles = [];
+			f.send('base');
+			f.contribution.onDidDispatchAction({
+				session: 'session', channel: 'child',
+				action: {
+					type: ActionType.ChatToolCallStart, turnId: 'child-turn', toolCallId: 'child-tool',
+					toolName: 'edit', displayName: 'Edit',
+					_meta: { 'vscode.toolRequest': { chat: 'chat', turnId: 'base' } },
+				},
+			});
+			f.contribution.attribution.edits.fire({
+				ownerSessionUri: 'session', chatUri: 'child', turnId: 'child-turn',
+				toolCallId: 'child-tool', filePath: '/repo/file',
+			});
+			await f.finish('base');
+			f.contribution.attribution.edits.fire({
+				ownerSessionUri: 'session', chatUri: 'child', turnId: 'child-turn',
+				toolCallId: 'child-tool', filePath: '/repo/too-late',
+			});
+			await f.end('later');
+			assert.deepStrictEqual({
+				paths: f.git.computeFileDiffsBetweenRefs.getCalls().map(call => call.args[1].paths),
+				base: f.log.characterObservations.filter(record => record.originatingRequestId === 'base').map(record => record.trackedFileCount),
+				later: f.log.characterObservations.at(-1)?.skipReason,
+			}, { paths: [['file'], ['file'], ['file'], ['file']], base: [1, 1], later: 'noEligibleEdits' });
+		});
+
+		test('an executed tool without a recorded changed file is not an enrollment', async () => {
+			const f = fixture();
+			f.contribution.enrolledFiles = [];
+			f.send('noop');
+			f.contribution.onDidDispatchAction({
+				session: 'session', channel: 'chat', action: {
+					type: ActionType.ChatToolCallComplete, toolCallId: 'noop-edit', turnId: 'noop',
+					result: { success: false, pastTenseMessage: 'Failed' },
+					_meta: { 'vscode.editToolExecution': true },
+				},
+			});
+			await f.finish('noop');
+			const record = f.log.characterObservations[0];
+			assert.deepStrictEqual({
+				executed: record.originalRequestUsedEditTool, status: record.status,
+				reason: record.skipReason, discovery: f.git.computeFileDiffsBetweenRefs.callCount,
+			}, { executed: true, status: 'skipped', reason: 'noEligibleEdits', discovery: 0 });
+		});
+
+		test('bounds file-cohort metadata without reporting partial survival', async () => {
+			const f = fixture();
+			f.contribution.enrolledFiles = Array.from({ length: requestDiffSurvivalLimits.maximumTrackedFileCount + 1 }, (_, index) => `/repo/file-${index}`);
+			await f.end('too-many');
+			assert.deepStrictEqual({
+				status: f.log.characterObservations[0].status, reason: f.log.characterObservations[0].skipReason,
+				discovery: f.git.computeFileDiffsBetweenRefs.callCount,
+			}, { status: 'skipped', reason: 'fileLimitExceeded', discovery: 0 });
+		});
+
+		test('hashChange compares S1 with each S2, not with the preceding observation', async () => {
+			const f = fixture();
+			let head: string | undefined = 's1';
+			f.git.revParse = async (_repository, expression) => expression === 'HEAD' ? head : expression.replace(/\^\{tree\}$/, '');
+			await f.end('base');
+			f.contribution.enrolledFiles = [];
+			head = 'commit';
+			await f.end('first');
+			await f.contribution.attribution.flushSession('session');
+			await f.end('same-commit');
+			head = 's1';
+			await f.end('returned');
+			head = undefined;
+			await f.end('unknown');
+			assert.deepStrictEqual(
+				f.log.characterObservations.filter(record => record.originatingRequestId === 'base').map(record => record.hashChange),
+				[0, 1, 1, 0, null],
+			);
+		});
+
+		test('multi-repository hashChange prefers known change over unknown and scopes paths per root', async () => {
+			const f = fixture([URI.file('/repo'), URI.file('/other-repo')]);
+			f.git.computeFileDiffsBetweenRefs.resolves([]);
+			let changed = false;
+			f.git.revParse = async (repository, expression) => expression !== 'HEAD'
+				? expression.replace(/\^\{tree\}$/, '')
+				: repository.path === '/repo' ? undefined : changed ? 'changed' : 'original';
+			await f.end('base');
+			changed = true;
+			f.contribution.enrolledFiles = [];
+			await f.end('later');
+			assert.deepStrictEqual({
+				flags: f.log.characterObservations.filter(record => record.originatingRequestId === 'base').map(record => record.hashChange),
+				paths: f.git.computeFileDiffsBetweenRefs.getCalls().map(call => [call.args[0].path, call.args[1].paths]),
+			}, {
+				flags: [null, 1],
+				paths: [
+					['/repo', ['file']], ['/other-repo', ['file']],
+					['/repo', ['file']], ['/other-repo', ['file']],
+					['/repo', ['file']], ['/other-repo', ['file']],
+					['/repo', ['file']], ['/other-repo', ['file']],
+				],
+			});
+		});
+
+		test('named-branch switches retire origins, but detachment and commits do not', async () => {
+			const f = fixture();
+			let branch: string | undefined = 'main';
+			let head = 'original';
+			f.git.getCurrentBranchName = async () => branch;
+			f.git.revParse = async (_repository, expression) => expression === 'HEAD' ? head : expression.replace(/\^\{tree\}$/, '');
+			const resolutions = sinon.spy(f.git, 'revParse');
+			await f.end('base');
+			branch = undefined;
+			head = 'detached';
+			await f.end('detached');
+			branch = 'main';
+			head = 'commit';
+			await f.end('commit');
+			branch = 'feature';
+			await f.end('switched');
+			assert.deepStrictEqual({
+				baseFlags: f.log.characterObservations.filter(record => record.originatingRequestId === 'base').map(record => record.hashChange),
+				retired: f.log.sizeObservations.filter(record => record.reason === 'branchChange').map(record => record.originatingRequestId),
+				switched: f.log.characterObservations.filter(record => record.observationRequestId === 'switched').map(record => record.originatingRequestId),
+				headReads: resolutions.args.filter(([, expression]) => expression === 'HEAD').length,
+			}, { baseFlags: [0, 1, 1], retired: ['base', 'detached', 'commit'], switched: ['switched'], headReads: 8 });
+		});
+
+		test('a branch boundary during worker execution discards stale results and cannot revive an origin', async () => {
+			const f = fixture();
+			let branch = 'main';
+			f.git.getCurrentBranchName = async () => branch;
+			const dispatched = new DeferredPromise<void>();
+			const finish = new DeferredPromise<void>();
+			sinon.stub(f.diffService, 'computeSurvivalDiff').callsFake(async (before, after, timeoutMs) => {
+				dispatched.complete();
+				await finish.p;
+				return computeSurvivalDiff(before, after, timeoutMs ?? 5000);
+			});
+			const ended = f.log.whenComputeEnds('base');
+			f.begin('base');
+			await dispatched.p;
+			branch = 'feature';
+			f.contribution.enrolledFiles = [];
+			const retired = f.log.whenRetires('base');
+			f.send('switched');
+			await retired;
+			finish.complete();
+			await ended;
+			await f.finish('switched');
+			assert.deepStrictEqual({
+				base: f.log.characterObservations.filter(record => record.originatingRequestId === 'base').length,
+				retirements: f.log.sizeObservations.filter(record => record.reason === 'branchChange').length,
+				remaining: f.log.characterObservations.map(record => [record.originatingRequestId, record.status]),
+			}, { base: 0, retirements: 1, remaining: [['switched', 'skipped']] });
+		});
+
+		test('a named-branch change during the originating request skips its mixed-branch baseline', async () => {
+			const f = fixture();
+			let branch = 'main';
+			f.git.getCurrentBranchName = async () => branch;
+			const captured = new DeferredPromise<void>();
+			f.checkpoint.getTurnStartCheckpointState = async () => {
+				return [{ repository: URI.file('/repo'), tree: 'before' }];
+			};
+			const read = f.git.getCurrentBranchName;
+			f.git.getCurrentBranchName = async () => {
+				const value = await read(URI.file('/repo'));
+				captured.complete();
+				return value;
+			};
+			f.send('base');
+			await captured.p;
+			branch = 'feature';
+			await f.finish('base');
+			assert.deepStrictEqual({
+				status: f.log.characterObservations[0].status, reason: f.log.characterObservations[0].skipReason,
+				discovery: f.git.computeFileDiffsBetweenRefs.callCount,
+			}, { status: 'skipped', reason: 'branchChange', discovery: 0 });
+		});
+
+		test('a branch switch in an un-enrolled repository does not invalidate the origin', async () => {
+			const f = fixture([URI.file('/repo'), URI.file('/other-repo')]);
+			f.contribution.enrolledFiles = ['/repo/file'];
+			let otherBranch = 'main';
+			const ready = new DeferredPromise<void>();
+			f.git.getCurrentBranchName = async repository => {
+				if (repository.path !== '/other-repo') {
+					return 'main';
+				}
+				const value = otherBranch;
+				ready.complete();
+				return value;
+			};
+			f.send('base');
+			await ready.p;
+			otherBranch = 'feature';
+			await f.finish('base');
+			assert.deepStrictEqual({
+				status: f.log.characterObservations[0].status,
+				repositories: f.git.computeFileDiffsBetweenRefs.getCalls().map(call => call.args[0].path),
+			}, { status: 'measured', repositories: ['/repo'] });
+		});
+
+		test('disablement cancels queued collection without reviving an evicted cohort', async () => {
+			process.env.VSCODE_AGENT_HOST_REQUEST_DIFF_SURVIVAL_DIAGNOSTICS = '1';
+			const f = fixture();
+			const blocked = new DeferredPromise<void>();
+			const entered = new DeferredPromise<void>();
+			f.checkpoint.getTurnStartCheckpointState = async () => {
+				entered.complete();
+				await blocked.p;
+				return [{ repository: URI.file('/repo'), tree: 'before' }];
+			};
+			const ended = f.log.whenDiagnosticTaskEnds('base');
+			f.begin('base');
+			await entered.p;
+			f.contribution.attribution.isEnabled = false;
+			f.contribution.attribution.disabled.fire();
+			blocked.complete();
+			await ended;
+			assert.deepStrictEqual({
+				observations: f.log.characterObservations.length,
+				discovery: f.git.computeFileDiffsBetweenRefs.callCount, reads: f.git.showBlob.callCount,
+			}, { observations: 0, discovery: 0, reads: 0 });
+		});
 
 		test('hybrid uses the service for initial and follow-up comparisons with correlated costs', async () => {
 			const f = fixture();
@@ -594,15 +932,16 @@ suite('Agent Host Request Diff Survival', () => {
 				pairs: f.git.computeFileDiffsBetweenRefs.args.map(args => [args[1].fromRef, args[1].toRef]),
 				sameOriginal: followUp.diffs!.originalRequest,
 				ready: snapshot.includes('"initialObservationReady":true'),
-				retainsDiff: /"(?:files|retainedBytes|plus|minus)"\s*:/.test(snapshot),
+				retainsDiff: /"(?:retainedBytes|plus|minus|beforeText|afterText)"\s*:/.test(snapshot),
+				cohortRetained: snapshot.includes('"files":[["file:///repo",["file"]]]'),
 				schemas: [
 					followUp, f.log.computeObservations[0], f.log.sizeObservations[0],
 				].map(record => [record.schemaVersion, record.storageStrategy]),
 			}, {
-				resolutions: ['base-end^{tree}', 'later-end^{tree}'],
+				resolutions: ['HEAD', 'HEAD', 'base-end^{tree}', 'HEAD', 'HEAD', 'later-end^{tree}'],
 				pairs: [['base-start', 'b-tree'], ['base-start', 'c-tree'], ['b-tree', 'c-tree'], ['later-start', 'c-tree']],
-				sameOriginal: initial, ready: true, retainsDiff: false,
-				schemas: [[6, 'checkpointIds'], [3, 'checkpointIds'], [2, 'checkpointIds']],
+				sameOriginal: initial, ready: true, retainsDiff: false, cohortRetained: true,
+				schemas: [[7, 'checkpointIds'], [3, 'checkpointIds'], [2, 'checkpointIds']],
 			});
 		});
 
@@ -1190,6 +1529,7 @@ suite('Agent Host Request Diff Survival', () => {
 		test('preflights all initial files and rejects before any blob read or character call', async () => {
 			sinon.stub(requestDiffSurvivalLimits, 'maximumObservationInputBytes').value(5);
 			const f = fixture();
+			f.contribution.enrolledFiles = ['one', 'two', 'three'].map(name => `/repo/${name}`);
 			f.git.computeFileDiffsBetweenRefs.resolves(['one', 'two', 'three'].map(name => ({
 				after: { uri: `file:///repo/${name}`, content: { uri: 'after' } },
 				diff: { added: 1, removed: 0 },
@@ -1226,6 +1566,7 @@ suite('Agent Host Request Diff Survival', () => {
 
 		test('a late oversized file rejects before computing even the earlier small files', async () => {
 			const f = fixture();
+			f.contribution.enrolledFiles = ['/repo/small', '/repo/large'];
 			f.git.computeFileDiffsBetweenRefs.resolves(['small', 'large'].map(name => ({
 				after: { uri: `file:///repo/${name}`, content: { uri: 'after' } }, diff: { added: 1, removed: 0 },
 			})));
@@ -1241,7 +1582,9 @@ suite('Agent Host Request Diff Survival', () => {
 		});
 
 		test('the live-run 272-file accepted prefix rejects on size metadata with no character work', async () => {
+			sinon.stub(requestDiffSurvivalLimits, 'maximumTrackedFileCount').value(300);
 			const f = fixture();
+			f.contribution.enrolledFiles = Array.from({ length: 273 }, (_, index) => `/repo/file-${index}`);
 			f.git.computeFileDiffsBetweenRefs.resolves(Array.from({ length: 273 }, (_, index) => ({
 				after: { uri: `file:///repo/file-${index}`, content: { uri: 'after' } }, diff: { added: 1, removed: 0 },
 			})));
@@ -1600,7 +1943,10 @@ interface IRecordedCharacterObservation extends IRecordedObservation {
 	readonly unit: string;
 	readonly complete: boolean;
 	readonly survival: ReturnType<typeof computeRequestCharacterDiffSurvivalMetric>;
-	readonly status: 'measured' | 'budgetExceeded' | 'unavailable';
+	readonly status: 'measured' | 'budgetExceeded' | 'unavailable' | 'skipped';
+	readonly skipReason?: string;
+	readonly hashChange: number | null;
+	readonly trackedFileCount: number;
 	readonly terminalReason?: string;
 	readonly unavailableReason?: string;
 	readonly fileInputBudgetExceeded: number;
@@ -1649,6 +1995,13 @@ class RecordingObservationLogService extends NullLogService {
 	private readonly _expiries = new Map<string, DeferredPromise<void>>();
 	private readonly _computeEnds = new Map<string, DeferredPromise<void>>();
 	private readonly _diagnosticTaskEnds = new Map<string, DeferredPromise<void>>();
+	private readonly _retirements = new Map<string, DeferredPromise<void>>();
+
+	whenRetires(requestId: string): Promise<void> {
+		const retired = new DeferredPromise<void>();
+		this._retirements.set(requestId, retired);
+		return retired.p;
+	}
 
 	whenDiagnosticTaskEnds(requestId: string, taskKind = 'turnEnd'): Promise<void> {
 		const ended = new DeferredPromise<void>();
@@ -1695,7 +2048,12 @@ class RecordingObservationLogService extends NullLogService {
 			return;
 		}
 		if (message.startsWith(RequestDiffSurvivalCostObservation.sizeLogPrefix)) {
-			this.sizeObservations.push(JSON.parse(message.slice(RequestDiffSurvivalCostObservation.sizeLogPrefix.length)));
+			const observation: IRecordedSizeObservation = JSON.parse(message.slice(RequestDiffSurvivalCostObservation.sizeLogPrefix.length));
+			this.sizeObservations.push(observation);
+			if (observation.phase === 'retirement') {
+				this._retirements.get(observation.originatingRequestId)?.complete();
+				this._retirements.delete(observation.originatingRequestId);
+			}
 			return;
 		}
 		const prefix = '[RequestCharacterDiffSurvivalObservation] ';
@@ -1744,7 +2102,7 @@ class TestExpiryScheduler extends RequestDiffSurvivalExpiryScheduler {
 	}
 }
 
-class TestLifetimeContribution extends RequestDiffSurvivalContribution {
+class TestLifetimeContribution extends EnrolledRequestDiffSurvivalContribution {
 	protected override _createExpiryScheduler(runner: () => void): RequestDiffSurvivalExpiryScheduler {
 		return new TestExpiryScheduler(runner, 0);
 	}
@@ -1763,7 +2121,8 @@ class TestContributionContext implements IAgentHostChatContributionContext {
 	private readonly _cleanups = new Map<string, { resource: ProtocolURI; dispose: () => void }>();
 
 	snapshot(): string {
-		return JSON.stringify([...this._values.values()].map(value => value.get()), (key, value) => key === '_logService' ? undefined : value);
+		return JSON.stringify([...this._values.values()].map(value => value.get()), (key, value) =>
+			key === '_logService' ? undefined : value instanceof Map || value instanceof Set ? [...value] : value);
 	}
 
 	memento<T, TExtra extends readonly MementoSegment[]>(

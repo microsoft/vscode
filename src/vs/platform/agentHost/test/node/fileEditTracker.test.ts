@@ -363,6 +363,7 @@ suite('FileEditTracker', () => {
 		services.set(IDiffComputeService, new TestDiffComputeService());
 		services.set(ISessionDataService, createSessionDataService(db));
 		services.set(IAgentEditAttributionService, {
+			...new NullAgentEditAttributionService(),
 			_serviceBrand: undefined,
 			setEnabled: () => { },
 			recordEdit: async edit => {
@@ -424,6 +425,7 @@ suite('FileEditTracker', () => {
 		services.set(IDiffComputeService, new TestDiffComputeService());
 		services.set(ISessionDataService, createSessionDataService(db));
 		services.set(IAgentEditAttributionService, {
+			...new NullAgentEditAttributionService(),
 			_serviceBrand: undefined,
 			setEnabled: () => { },
 			recordEdit: async () => {

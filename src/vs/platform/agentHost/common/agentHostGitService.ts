@@ -496,8 +496,10 @@ export interface IAgentHostGitService {
 	 * Used by the changeset service to materialise per-turn diffs from
 	 * checkpoint refs when they are available — that path captures
 	 * terminal-tool edits the FileEditTracker pipeline misses.
+	 * With `paths`, restrict discovery to literal repository-relative paths and
+	 * disable rename detection. An empty list returns no files without running Git.
 	 */
-	computeFileDiffsBetweenRefs(workingDirectory: URI, options: { readonly sessionUri: string; readonly fromRef: string; readonly toRef: string }): Promise<readonly ISessionFileDiff[] | undefined>;
+	computeFileDiffsBetweenRefs(workingDirectory: URI, options: { readonly sessionUri: string; readonly fromRef: string; readonly toRef: string; readonly paths?: readonly string[] }): Promise<readonly ISessionFileDiff[] | undefined>;
 	/** Reads bounded facts needed before computing an expensive branch diff. */
 	getBranchDiffSafetyInfo(workingDirectory: URI, baselineCommit: string): Promise<IBranchDiffSafetyInfo | undefined>;
 	/** Computes a unified patch for paths between immutable tree-ish values. */

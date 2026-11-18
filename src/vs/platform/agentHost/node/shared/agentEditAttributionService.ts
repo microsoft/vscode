@@ -8,6 +8,7 @@ import { promisify } from 'util';
 import { sumBy } from '../../../../base/common/arrays.js';
 import { IntervalTimer, raceTimeout, SequencerByKey } from '../../../../base/common/async.js';
 import { groupByMap } from '../../../../base/common/collections.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { dirname } from '../../../../base/common/path.js';
 import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
@@ -20,7 +21,7 @@ import { ITelemetryService, normalizeModelRouterTelemetryId, TelemetryLevel } fr
 import { AgentSession } from '../../common/agent.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { IDiffComputeService, IOffsetEdit } from '../../common/diffComputeService.js';
-import { createFileEditContentDigest, IAgentEditAttribution, IAgentEditAttributionService, ICancelEditAttributionFlushParams, ICommitEditAttributionFlushParams, IEditAttributionCoverageGapAcknowledgement, IEditAttributionFlushResult, IFileEditAttributionMarker, IPrepareEditAttributionFlushParams, IPreparedEditAttributionFlush, ISkippedFileEditAttributionMarker, MAX_EDIT_ATTRIBUTION_FILE_SIZE } from '../../common/fileEditAttribution.js';
+import { createFileEditContentDigest, IAgentEditAttribution, IAgentEditAttributionService, ICancelEditAttributionFlushParams, ICommitEditAttributionFlushParams, IEditAttributionCoverageGapAcknowledgement, IEditAttributionFlushResult, IFileEditAttributionMarker, IPrepareEditAttributionFlushParams, IPreparedEditAttributionFlush, IRecordedAgentEdit, ISkippedFileEditAttributionMarker, MAX_EDIT_ATTRIBUTION_FILE_SIZE } from '../../common/fileEditAttribution.js';
 import { isAhpChatChannel } from '../../common/state/sessionState.js';
 import { IAgentHostTelemetryService } from '../agentHostTelemetryService.js';
 import { toCopilotTelemetryData } from './copilotSkuTelemetry.js';
@@ -126,6 +127,15 @@ interface IPreparedFlush {
 }
 
 export class AgentEditAttributionService extends Disposable implements IAgentEditAttributionService {
+	private readonly _onDidRecordEdit = this._register(new Emitter<IRecordedAgentEdit>());
+	readonly onDidRecordEdit = this._onDidRecordEdit.event;
+	private readonly _onDidDisable = this._register(new Emitter<void>());
+	readonly onDidDisable = this._onDidDisable.event;
+
+	get isEnabled(): boolean {
+		return this._enabled && this._telemetryService.telemetryLevel >= TelemetryLevel.USAGE;
+	}
+
 	declare readonly _serviceBrand: undefined;
 
 	private readonly _resources = new Map<string, ITrackedResource>();
@@ -165,6 +175,7 @@ export class AgentEditAttributionService extends Disposable implements IAgentEdi
 			return;
 		}
 		this._enabled = false;
+		this._onDidDisable.fire();
 		this._generation++;
 		this._resources.clear();
 		this._claimedResources.clear();
@@ -190,9 +201,16 @@ export class AgentEditAttributionService extends Disposable implements IAgentEdi
 		this._recordingEdits.add(edit);
 		try {
 			const fileKey = this._filePathKey(edit.filePath);
-			return await this._fileSequencer.queue(fileKey, () => isFileTooLarge
+			const marker = await this._fileSequencer.queue(fileKey, () => isFileTooLarge
 				? this._recordSkippedEdit(edit, this._generation, fileKey)
 				: this._recordEdit(edit, this._generation, fileKey));
+			if (this.isEnabled && marker && marker.status !== 'skipped' && edit.beforeText !== edit.afterText && edit.changes.length > 0) {
+				this._onDidRecordEdit.fire({
+					ownerSessionUri: edit.ownerSessionUri, chatUri: edit.chatUri, turnId: edit.turnId,
+					toolCallId: edit.toolCallId, filePath: edit.filePath,
+				});
+			}
+			return marker;
 		} finally {
 			this._recordingEdits.delete(edit);
 		}
