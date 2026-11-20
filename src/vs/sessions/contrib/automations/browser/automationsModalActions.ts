@@ -24,6 +24,8 @@ import { HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, SHOW_AUTOMATION_SESSION_I
 
 export const AutomationsModalContext = new RawContextKey<boolean>('automationsModal', false);
 export const AutomationsModalHasOthersContext = new RawContextKey<boolean>('automationsModalHasOthers', false);
+/** The details panel or a form stacked on it is open, so Escape closes that first. */
+export const AutomationsModalPanelOpenContext = new RawContextKey<boolean>('automationsModalPanelOpen', false);
 export const AutomationModalRowEnabledContext = new RawContextKey<boolean>('automationModalRowEnabled', false);
 export const AutomationModalRowCanUpdateContext = new RawContextKey<boolean>('automationModalRowCanUpdate', false);
 export const AutomationModalRowCanDeleteContext = new RawContextKey<boolean>('automationModalRowCanDelete', false);

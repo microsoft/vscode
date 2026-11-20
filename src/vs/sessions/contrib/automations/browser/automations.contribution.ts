@@ -35,6 +35,7 @@ import { ISessionsProvidersService } from '../../../../workbench/contrib/session
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { AUTOMATIONS_MODAL_SETTING } from './automationsEditorInput.js';
+import { AUTOMATIONS_MODAL_SAMPLE_RESULTS_SETTING } from './automationsModalSampleResults.js';
 
 registerSingleton(IAutomationDialogService, AutomationDialogService, InstantiationType.Delayed);
 
@@ -189,6 +190,13 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			included: false,
 			scope: ConfigurationScope.MACHINE,
 			description: localize('chat.automations.modal', "Opens Automations in an alternative modal catalogue. The default cards and history view is unchanged when disabled."),
+		},
+		[AUTOMATIONS_MODAL_SAMPLE_RESULTS_SETTING]: {
+			type: 'object',
+			default: {},
+			included: false,
+			scope: ConfigurationScope.MACHINE,
+			description: localize('chat.automations.sampleResults', "Prototype only. Sample run outcomes and results for the Automations modal, keyed by automation name, until the Agent Host reports them."),
 		},
 	},
 });

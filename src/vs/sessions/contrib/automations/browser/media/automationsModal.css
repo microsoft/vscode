@@ -7,87 +7,242 @@
 	overflow: hidden;
 }
 
+/* The top border is the divider under the modal's compact header. */
 .automations-modal-widget {
 	display: flex;
 	height: 100%;
 	min-height: 0;
-	gap: var(--vscode-spacing-size240);
-	padding: var(--vscode-spacing-size200);
 	box-sizing: border-box;
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
 	color: var(--vscode-foreground);
+	background-color: var(--vscode-editor-background);
 }
+
+/* Sidebar */
 
 .automations-modal-categories {
 	display: flex;
 	flex-direction: column;
-	flex: 0 0 164px;
-	gap: var(--vscode-spacing-size40);
+	flex: 0 0 216px;
+	box-sizing: border-box;
+	gap: var(--vscode-spacing-size20);
+	padding: 6px;
+	border-right: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+	background-color: var(--vscode-sideBar-background, var(--vscode-editor-background));
+	overflow-y: auto;
 }
 
-.automations-modal-categories .monaco-button {
-	justify-content: flex-start;
-	border-color: transparent;
+.automations-modal-nav-item {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	height: 26px;
+	padding: 0 var(--vscode-spacing-size80);
+	border: none;
+	border-radius: var(--vscode-cornerRadius-medium);
 	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-body1, 13px);
+	text-align: left;
+	cursor: pointer;
 }
 
-.automations-modal-categories .monaco-button[aria-pressed="true"] {
-	background: var(--vscode-list-inactiveSelectionBackground);
-	color: var(--vscode-list-inactiveSelectionForeground);
+.automations-modal-nav-item:hover {
+	background-color: var(--vscode-list-hoverBackground);
 }
 
-.automations-modal-categories .monaco-button:hover {
-	background: var(--vscode-list-hoverBackground);
+.automations-modal-nav-item[aria-pressed="true"] {
+	background-color: var(--vscode-list-inactiveSelectionBackground);
+	color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-foreground));
+	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.automations-modal-filter {
-	min-width: 120px;
+.automations-modal-nav-item:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
 }
 
-.automations-modal-filter .monaco-select-box {
-	width: 100%;
+.hc-black .automations-modal-nav-item[aria-pressed="true"],
+.hc-light .automations-modal-nav-item[aria-pressed="true"] {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: -1px;
+}
+
+.automations-modal-nav-item > .codicon {
+	flex: 0 0 auto;
+}
+
+.automations-modal-nav-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.automations-modal-nav-count {
+	flex: 0 0 auto;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label2, 11px);
+	font-weight: var(--vscode-fontWeight-regular);
+}
+
+.automations-modal-nav-separator {
+	height: var(--vscode-strokeThickness);
+	margin: var(--vscode-spacing-size60) var(--vscode-spacing-size80);
+	background-color: var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+}
+
+/* Main column */
+
+.automations-modal-main {
+	position: relative;
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+
+/* Filters and search, the same height as the panel header beside it. */
+.automations-modal-topbar {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	height: 37px;
+	padding: 0 14px;
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+}
+
+.automations-modal-segments {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+	box-sizing: border-box;
+	height: 24px;
+	padding: 1px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent)));
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-input-background);
+}
+
+.automations-modal-topbar[hidden] {
+	display: none;
+}
+
+.automations-modal-segment {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	height: 20px;
+	padding: 0 var(--vscode-spacing-size80);
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-body1, 13px);
+	cursor: pointer;
+}
+
+.automations-modal-segment:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.automations-modal-segment[aria-checked="true"] {
+	background-color: var(--vscode-toolbar-activeBackground, var(--vscode-list-inactiveSelectionBackground));
+	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+}
+
+.hc-black .automations-modal-segment[aria-checked="true"],
+.hc-light .automations-modal-segment[aria-checked="true"] {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: -1px;
+}
+
+.automations-modal-segment:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.automations-modal-segment-count {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label2, 11px);
 }
 
 .automations-modal-sort {
 	display: flex;
 	align-items: center;
-	gap: var(--vscode-spacing-size80);
-	min-width: 220px;
+	gap: var(--vscode-spacing-size60);
+	min-width: 0;
 }
 
 .automations-modal-sort > span {
+	color: var(--vscode-descriptionForeground);
 	white-space: nowrap;
 }
 
-.automations-modal-content {
-	display: flex;
-	flex: 1;
-	flex-direction: column;
-	min-width: 0;
-	min-height: 0;
-	gap: var(--vscode-spacing-size120);
-}
-
-.automations-modal-content h2 {
-	font-size: var(--vscode-fontSize-heading2);
-	font-weight: var(--vscode-fontWeight-semiBold);
-	margin: 0;
-}
-
-.automations-modal-description {
-	color: var(--vscode-descriptionForeground);
-	margin: 0;
-}
-
-.automations-modal-controls {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: var(--vscode-spacing-size80);
+.automations-modal-sort .monaco-select-box {
+	height: 24px;
+	padding: 0 var(--vscode-spacing-size60);
+	border-radius: var(--vscode-cornerRadius-medium);
 }
 
 .automations-modal-search {
-	flex: 1;
-	min-width: 160px;
+	flex: 0 1 220px;
+	min-width: 140px;
+	margin-left: auto;
+}
+
+.automations-modal-search .monaco-inputbox {
+	border-radius: var(--vscode-cornerRadius-medium);
+}
+
+.automations-modal-search .monaco-inputbox > .ibwrapper > .input {
+	height: 22px;
+}
+
+/* Page */
+
+.automations-modal-content {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size120);
+	min-width: 0;
+	min-height: 0;
+	padding: 18px 14px 0;
+}
+
+.automations-modal-page-header {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size120);
+}
+
+.automations-modal-page-titles {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.automations-modal-page-titles h2 {
+	margin: 0;
+	font-size: 18px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 23px;
+}
+
+.automations-modal-description {
+	margin: var(--vscode-spacing-size40) 0 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.automations-modal-actions {
+	flex: 0 0 auto;
 }
 
 .automations-modal-actions .monaco-action-bar .actions-container {
@@ -142,8 +297,19 @@
 	color: var(--vscode-descriptionForeground);
 }
 
+.automations-modal-message[hidden],
 .automations-modal-warnings[hidden] {
 	display: none;
+}
+
+/* The count is for screen readers; loading and error messages show. */
+.automations-modal-message.count-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
 }
 
 .automations-modal-warnings {
@@ -160,11 +326,17 @@
 	color: var(--vscode-editorWarning-foreground);
 }
 
+/* Table */
+
 .automations-modal-table {
 	flex: 1;
 	min-height: 100px;
 	min-width: 0;
 	overflow: hidden;
+}
+
+.automations-modal-table[hidden] {
+	display: none;
 }
 
 .automations-modal-table > .monaco-scrollable-element,
@@ -183,57 +355,457 @@
 	display: none;
 }
 
+.automations-modal-table .monaco-table-th {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+/* Column separators in the header only, like the Customizations tables. */
+.automations-modal-table .monaco-table > .monaco-split-view2 > .sash-container > .monaco-sash.vertical::before {
+	height: 28px;
+}
+
 .automations-modal-cell {
 	display: block;
 	height: 100%;
-	line-height: 36px;
+	line-height: 28px;
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
 	min-width: 0;
 }
 
-.automations-modal-cell.toggle-cell {
+.automations-modal-cell.toggle-cell,
+.automations-modal-cell.status-cell {
 	display: flex;
 	align-items: center;
+	gap: var(--vscode-spacing-size60);
 }
 
+.automations-modal-cell.muted {
+	color: var(--vscode-descriptionForeground);
+}
+
+.automations-modal-cell-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* Status: color only on the icon. */
+
+.automations-modal-run-state {
+	flex: 0 0 auto;
+}
+
+.automations-modal-run-state.state-running {
+	color: var(--vscode-textLink-foreground);
+}
+
+.automations-modal-run-state.state-succeeded {
+	color: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
+}
+
+.automations-modal-run-state.state-needsInput {
+	color: var(--vscode-agentSessionNeedsInput-foreground, var(--vscode-charts-yellow));
+}
+
+.automations-modal-run-state.state-nothingToDo,
+.automations-modal-run-state.state-starting {
+	color: var(--vscode-descriptionForeground);
+}
+
+.automations-modal-run-state.state-failed {
+	color: var(--vscode-errorForeground);
+}
+
+.automations-modal-run-state.state-needsAttention {
+	color: var(--vscode-problemsWarningIcon-foreground, var(--vscode-editorWarning-foreground, var(--vscode-charts-orange)));
+}
+
+/* Runs and Templates pages */
+
+.automations-modal-runs-page,
+.automations-modal-templates-page {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding-bottom: var(--vscode-spacing-size240);
+}
+
+.automations-modal-runs-page[hidden],
+.automations-modal-templates-page[hidden] {
+	display: none;
+}
+
+.automations-modal-runs-page .automations-modal-history {
+	margin-top: 0;
+}
+
+/* The page title already says Runs. */
+.automations-modal-runs-page .automations-modal-section-head {
+	display: none;
+}
+
+.automations-modal-template {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 44px;
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size100);
+	border: none;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.automations-modal-template:nth-child(odd) {
+	background-color: var(--vscode-tree-tableOddRowsBackground);
+}
+
+.automations-modal-template:hover {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.automations-modal-template:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.automations-modal-template-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.automations-modal-template-name {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.automations-modal-template-description,
+.automations-modal-template-schedule,
+.automations-modal-template-source {
+	color: var(--vscode-descriptionForeground);
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.automations-modal-template-schedule,
+.automations-modal-template-source {
+	font-size: var(--vscode-fontSize-label1);
+}
+
+/* Details panel: over the table, never full width, with forms stacked on top. */
+
 .automations-modal-detail {
-	flex: 0 1 280px;
-	min-width: 160px;
-	overflow: auto;
-	padding-left: var(--vscode-spacing-size200);
-	border-left: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
+	position: absolute;
+	/* Above the table's column sashes. */
+	z-index: 40;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	min-width: 0;
+	border-left: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+	background-color: var(--vscode-editor-background);
+	box-shadow: -8px 0 24px var(--vscode-widget-shadow, transparent);
 }
 
 .automations-modal-detail[hidden] {
 	display: none;
 }
 
+.automations-modal-widget > .automations-modal-main > .monaco-sash {
+	z-index: 41;
+}
+
+.automations-modal-panel-layer {
+	display: none;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-height: 0;
+	background-color: var(--vscode-editor-background);
+}
+
+.automations-modal-panel-layer.details.visible {
+	display: flex;
+}
+
+.automations-modal-panel-layer.form:not([hidden]) {
+	display: flex;
+}
+
+/* A form on top of details leaves an edge of them showing, so the stack reads as layers. */
+.automations-modal-detail.stacked > .automations-modal-panel-layer.form {
+	position: absolute;
+	inset: 0 0 0 16px;
+	border-left: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+	box-shadow: -6px 0 16px var(--vscode-widget-shadow, transparent);
+}
+
+.automations-modal-detail.stacked > .automations-modal-panel-layer.details {
+	opacity: 0.6;
+}
+
+.automations-modal-panel-header {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	height: 37px;
+	padding: 0 var(--vscode-spacing-size80) 0 var(--vscode-spacing-size120);
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+}
+
+.automations-modal-panel-icon {
+	display: flex;
+	flex: 0 0 auto;
+}
+
+.automations-modal-panel-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	margin: 0;
+	font-size: var(--vscode-fontSize-body1, 13px);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.automations-modal-panel-state {
+	flex: 0 0 auto;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.automations-modal-widget .monaco-button.automations-modal-icon-button {
+	flex: 0 0 auto;
+	box-sizing: border-box;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border-color: transparent;
+	background: transparent;
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+}
+
+.automations-modal-widget .monaco-button.automations-modal-icon-button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.automations-modal-detail-actions .monaco-button.automations-modal-icon-button {
+	width: 26px;
+	height: 26px;
+	border-color: var(--vscode-button-secondaryBorder, var(--vscode-button-border, transparent));
+	background-color: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+}
+
 .automations-modal-detail-content {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding: var(--vscode-spacing-size160, 16px) var(--vscode-spacing-size160, 16px) 28px;
 	overflow-wrap: anywhere;
 }
 
-.automations-modal-detail-content h3 {
-	font-size: var(--vscode-fontSize-heading3);
+.automations-modal-detail-prompt p {
+	margin: 0;
+	line-height: 19.5px;
+	white-space: pre-wrap;
+}
+
+.automations-modal-detail-prompt p.clamped {
+	display: -webkit-box;
+	-webkit-line-clamp: 4;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.automations-modal-widget .monaco-button.automations-modal-link-button {
+	width: auto;
+	margin-top: var(--vscode-spacing-size40);
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: var(--vscode-textLink-foreground);
+}
+
+.automations-modal-widget .monaco-button.automations-modal-link-button:hover {
+	color: var(--vscode-textLink-activeForeground);
+	background: transparent;
+	text-decoration: underline;
+}
+
+.automations-modal-detail-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size60);
+	margin-top: var(--vscode-spacing-size120);
+}
+
+.automations-modal-detail-actions .monaco-button {
+	box-sizing: border-box;
+	width: auto;
+	height: 26px;
+	padding: 0 var(--vscode-spacing-size100);
+	border-radius: var(--vscode-cornerRadius-small);
+	white-space: nowrap;
+}
+
+.automations-modal-section {
+	margin-top: 20px;
+}
+
+.automations-modal-section-head {
+	display: flex;
+	align-items: baseline;
+	gap: var(--vscode-spacing-size80);
+	padding-bottom: 6px;
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+}
+
+.automations-modal-section-head h3 {
+	flex: 1 1 auto;
+	margin: 0;
+	font-size: var(--vscode-fontSize-body1, 13px);
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
+
+.automations-modal-section-count {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.automations-modal-status-row,
+.automations-modal-result {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	width: calc(100% + 12px);
+	min-height: 28px;
+	margin: 0 -6px;
+	padding: 2px 6px;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	text-align: left;
+}
+
+.automations-modal-status-row {
+	margin-top: var(--vscode-spacing-size60);
+}
+
+.automations-modal-status-row:not(:disabled),
+.automations-modal-result {
+	cursor: pointer;
+}
+
+.automations-modal-status-row:not(:disabled):hover,
+.automations-modal-result:hover {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.automations-modal-status-row:focus-visible,
+.automations-modal-result:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.automations-modal-status-text,
+.automations-modal-result-label {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.automations-modal-result-label {
+	flex: 0 1 auto;
+}
+
+.automations-modal-result-description {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.automations-modal-row-chevron {
+	flex: 0 0 auto;
+	margin-left: auto;
+	color: var(--vscode-descriptionForeground);
+}
+
+.automations-modal-status-detail,
+.automations-modal-empty,
+.automations-modal-detail-note {
+	margin: var(--vscode-spacing-size40) 0 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.automations-modal-status-detail {
+	padding-left: 24px;
+}
+
+.automations-modal-result-list {
+	margin-top: var(--vscode-spacing-size40);
+}
+
+.automations-modal-facts {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 6px var(--vscode-spacing-size160);
+	margin: 10px 0 0;
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.automations-modal-facts dt {
+	color: var(--vscode-descriptionForeground);
+}
+
+.automations-modal-facts dd {
+	margin: 0;
+}
+
+.automations-modal-form-host {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-height: 0;
+}
+
+/* Run history, in the panel and on the Runs page */
 
 .automations-modal-history {
 	min-width: 0;
-	margin-top: var(--vscode-spacing-size160);
-}
-
-.automations-modal-history > h3 {
-	font-size: var(--vscode-fontSize-heading3);
-	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
 .automations-modal-history-message,
 .automations-modal-history .automations-history-group-header {
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-label1);
-	margin-bottom: var(--vscode-spacing-size80);
+	margin: var(--vscode-spacing-size80) 0;
+}
+
+.automations-modal-history-message[hidden] {
+	display: none;
 }
 
 .automations-modal-history .automations-history-group {
@@ -284,16 +856,43 @@
 	margin-left: var(--vscode-spacing-size80);
 }
 
+/* Narrow: stack the sidebar, catalogue and details so every control stays reachable. */
+
 .automations-modal-widget.narrow {
 	flex-direction: column;
 	overflow-y: auto;
 }
 
-.automations-modal-widget.narrow .automations-modal-categories,
-.automations-modal-widget.narrow .automations-modal-content,
-.automations-modal-widget.narrow .automations-modal-detail {
+.automations-modal-widget.narrow .automations-modal-categories {
+	flex: 0 0 auto;
+	flex-flow: row wrap;
+	border-right: none;
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+}
+
+.automations-modal-widget.narrow .automations-modal-nav-separator {
+	display: none;
+}
+
+.automations-modal-widget.narrow .automations-modal-main,
+.automations-modal-widget.narrow .automations-modal-content {
 	flex: 0 0 auto;
 	min-width: 0;
+}
+
+.automations-modal-widget.narrow .automations-modal-topbar {
+	flex-wrap: wrap;
+	height: auto;
+	padding: var(--vscode-spacing-size60) 14px;
+}
+
+.automations-modal-widget.narrow .automations-modal-search {
+	flex: 1 1 140px;
+	margin-left: 0;
+}
+
+.automations-modal-widget.narrow .automations-modal-page-header {
+	flex-wrap: wrap;
 }
 
 .automations-modal-widget.narrow .automations-modal-table {
@@ -301,9 +900,23 @@
 }
 
 .automations-modal-widget.narrow .automations-modal-detail {
-	overflow: visible;
-	padding-left: 0;
-	padding-top: var(--vscode-spacing-size160);
+	position: static;
+	box-shadow: none;
 	border-left: none;
-	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+	margin-top: var(--vscode-spacing-size160);
+}
+
+.automations-modal-widget.narrow .automations-modal-detail.stacked > .automations-modal-panel-layer.form {
+	position: static;
+	box-shadow: none;
+	border-left: none;
+}
+
+.automations-modal-widget.narrow .automations-modal-detail.stacked > .automations-modal-panel-layer.details {
+	display: none;
+}
+
+.automations-modal-widget.narrow .automations-modal-detail-content {
+	overflow: visible;
 }

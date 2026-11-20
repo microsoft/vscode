@@ -142,9 +142,14 @@ suite('Automations modal table', () => {
 		const widget = store.add(services.createInstance(TestAutomationsModalWidget, container, async () => { agentDrafts++; }, async resource => { openedRuns.push(resource.toString()); }));
 		widget.layout();
 		const click = (label: string) => {
-			const button = [...container.querySelectorAll<HTMLElement>('.monaco-button')].find(button => button.textContent === label);
+			const button = [...container.querySelectorAll<HTMLElement>('.monaco-button')].find(button => button.textContent === label || button.getAttribute('aria-label') === label);
 			assert.ok(button, label);
 			button.click();
+		};
+		const clickCategory = (category: string) => {
+			const item = container.querySelector<HTMLElement>(`.automations-modal-nav-item[data-category="${category}"]`);
+			assert.ok(item, category);
+			item.click();
 		};
 		const names = () => [...container.querySelectorAll('.automations-modal-table .monaco-list-row')].map(row => row.querySelector('.automations-modal-cell')?.textContent);
 		const openContextMenu = (index: number) => {
@@ -160,7 +165,7 @@ suite('Automations modal table', () => {
 				getActions: () => getFlatActionBarActions(menuService.getMenuActions(contextMenu.menuId!, contextMenu.contextKeyService!, contextMenu.menuActionOptions)),
 			};
 		};
-		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, editDialogs, updates, errors, runs, click, names, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
+		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, editDialogs, updates, errors, runs, click, clickCategory, names, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
 	}
 
 	test('row context menu deletes the clicked automation through the existing guarded command', async () => {
@@ -491,7 +496,7 @@ suite('Automations modal table', () => {
 		assert.deepStrictEqual({
 			requests: runs.map(automation => ({ id: automation.id, prompt: automation.prompt })),
 			runningShown,
-			completedShown: container.querySelectorAll('.monaco-list-row')[1].textContent?.includes('Completed'),
+			completedShown: container.querySelectorAll('.monaco-list-row')[1].getAttribute('aria-label')?.includes('Succeeded'),
 		}, { requests: [{ id: 'bravo', prompt: 'Latest prompt' }], runningShown: true, completedShown: true });
 	});
 
@@ -508,9 +513,10 @@ suite('Automations modal table', () => {
 		const capture = (label: string) => {
 			const row = container.querySelector<HTMLElement>('.automations-modal-table .monaco-list-row')!;
 			row.click();
+			// The table and panel show a colored status icon; the words are in their labels and the Accessible View.
 			snapshots.push([
-				row.textContent!.includes(label), row.getAttribute('aria-label')!.includes(label),
-				container.querySelector('.automations-modal-detail-content')!.textContent!.includes(label),
+				row.getAttribute('aria-label')!.includes(label),
+				container.querySelector('.automations-modal-detail-content .automations-modal-status-row')!.getAttribute('aria-label')!.includes(label),
 				widget.getAccessibilityContent().includes(`Last run: ${label}`),
 			]);
 		};
@@ -527,8 +533,8 @@ suite('Automations modal table', () => {
 		})], undefined);
 		capture('Needs input');
 		needsInput.set(undefined, undefined);
-		capture('Completed');
-		assert.deepStrictEqual(snapshots, Array.from({ length: 4 }, () => [true, true, true, true]));
+		capture('Succeeded');
+		assert.deepStrictEqual(snapshots, Array.from({ length: 4 }, () => [true, true, true]));
 	});
 
 	test('missing last-run history is unknown until settled without disabling mutations', () => {
@@ -541,7 +547,7 @@ suite('Automations modal table', () => {
 			return {
 				lastRun: row.querySelectorAll('.automations-modal-cell')[3].textContent,
 				never: widget.getAccessibilityContent().includes('Last run: Never'),
-				canChange: row.querySelector('[role="checkbox"]')!.getAttribute('aria-disabled') !== 'true',
+				canChange: !row.querySelector('[role="switch"]')!.hasAttribute('disabled'),
 			};
 		});
 		assert.deepStrictEqual(snapshots, [
@@ -561,10 +567,10 @@ suite('Automations modal table', () => {
 		const { container, widget, names } = setup();
 		widget.localizeEnabledLabels();
 		const sort = container.querySelector<HTMLSelectElement>('select[aria-label="Sort automations"]')!;
-		sort.selectedIndex = [...sort.options].findIndex(option => option.text === 'Enabled First');
+		sort.selectedIndex = [...sort.options].findIndex(option => option.text === 'On First');
 		sort.dispatchEvent(new Event('change', { bubbles: true }));
 		const enabledFirst = names();
-		sort.selectedIndex = [...sort.options].findIndex(option => option.text === 'Disabled First');
+		sort.selectedIndex = [...sort.options].findIndex(option => option.text === 'Off First');
 		sort.dispatchEvent(new Event('change', { bubbles: true }));
 		assert.deepStrictEqual({ enabledFirst, disabledFirst: names() }, {
 			enabledFirst: ['Bravo daily', 'Alpha manual', 'Charlie shared'],
@@ -682,16 +688,16 @@ suite('Automations modal table', () => {
 	});
 
 	test('three definitions share real metadata, stable sorting and text/category filters', () => {
-		const { container, widget, click, names } = setup();
+		const { container, widget, clickCategory, names } = setup();
 		const initial = names();
 		const sort = container.querySelector<HTMLSelectElement>('select[aria-label="Sort automations"]');
 		assert.ok(sort);
 		sort.selectedIndex = 1;
 		sort.dispatchEvent(new Event('change', { bubbles: true }));
 		const reversed = names();
-		click('Repository (1)');
+		clickCategory('repository');
 		const repository = names();
-		click('All automations (3)');
+		clickCategory('all');
 		const input = container.querySelector<HTMLInputElement>('input');
 		assert.ok(input);
 		input.value = 'manual';
@@ -708,7 +714,7 @@ suite('Automations modal table', () => {
 
 	test('enable checkbox delegates to the existing guarded command without optimistic state', async () => {
 		const { container, automations, commands } = setup();
-		const checkbox = container.querySelector<HTMLElement>('[role="checkbox"]');
+		const checkbox = container.querySelector<HTMLElement>('[role="switch"]');
 		assert.ok(checkbox);
 		checkbox.click();
 		await Promise.resolve();
@@ -726,7 +732,7 @@ suite('Automations modal table', () => {
 		automations.unavailableProviders.set([{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' }], undefined);
 		automations.catalogueState.set('unavailable', undefined);
 		assert.deepStrictEqual({
-			disabled: [...container.querySelectorAll('[role="checkbox"]')].every(element => element.getAttribute('aria-disabled') === 'true'),
+			disabled: [...container.querySelectorAll('.automations-modal-table [role="switch"]')].every(element => element.hasAttribute('disabled')),
 			rows: container.querySelectorAll('.monaco-list-row').length,
 			reason: widget.getAccessibilityContent().includes('disconnected'),
 		}, { disabled: true, rows: 3, reason: true });
@@ -754,26 +760,26 @@ suite('Automations modal table', () => {
 
 	test('provider acknowledgement during a pending toggle keeps the row editable', async () => {
 		const { container, commands } = setup(true);
-		const initial = container.querySelector<HTMLElement>('[role="checkbox"]');
+		const initial = container.querySelector<HTMLElement>('[role="switch"]');
 		assert.ok(initial);
 		initial.focus();
 		initial.click();
 		await Promise.resolve();
 		await Promise.resolve();
-		const checkbox = container.querySelector<HTMLElement>('[role="checkbox"]');
+		const checkbox = container.querySelector<HTMLElement>('[role="switch"]');
 		assert.ok(checkbox);
 		assert.deepStrictEqual({
 			command: commands[0]?.id,
 			checked: checkbox.getAttribute('aria-checked'),
 			label: checkbox.getAttribute('aria-label'),
-			disabled: checkbox.getAttribute('aria-disabled') === 'true',
+			disabled: checkbox.hasAttribute('disabled'),
 			focused: checkbox === dom.getActiveElement(),
-		}, { command: 'sessions.automations.disable', checked: 'false', label: 'Enable automation Alpha manual', disabled: false, focused: true });
+		}, { command: 'sessions.automations.disable', checked: 'false', label: 'Turn on automation Alpha manual', disabled: false, focused: true });
 	});
 
 	test('authoritative updates preserve filtered state and disposal removes the presentation', () => {
-		const { container, automations, widget, click, names } = setup();
-		click('Personal (2)');
+		const { container, automations, widget, clickCategory, names } = setup();
+		clickCategory('personal');
 		automations.automations.set([tableAutomation('new', 'New definition', { enabled: false })], undefined);
 		const updated = names();
 		widget.dispose();
