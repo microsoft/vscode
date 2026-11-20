@@ -118,6 +118,9 @@ const TOOL_ROWS: { readonly [toolName: string]: ClaudeToolRow } = {
 
 const MCP_TOOL_PREFIX = 'mcp__';
 
+/** Names of the SDK's built-in tools that the host recognizes. */
+export const CLAUDE_BUILTIN_TOOL_NAMES: readonly string[] = Object.keys(TOOL_ROWS);
+
 /**
  * S4 row lookup. Falls back to `'custom-tool'` for unknown tools so
  * Claude's growing built-in list never breaks the host.
