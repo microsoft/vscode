@@ -34,6 +34,8 @@ export const AutomationModalRowExternalContext = new RawContextKey<boolean>('aut
 export const AutomationModalRowHasLimitsContext = new RawContextKey<boolean>('automationModalRowHasLimits', false);
 export const AutomationModalRowCloudContext = new RawContextKey<boolean>('automationModalRowCloud', false);
 export const AutomationModalRowEventContext = new RawContextKey<boolean>('automationModalRowEvent', false);
+/** The row menu opened from the details panel, which already shows Run now and Edit as buttons. */
+export const AutomationModalMenuInPanelContext = new RawContextKey<boolean>('automationModalMenuInPanel', false);
 
 /** Presentation operations supplied by the owning modal, never by the active global view. */
 export interface IAutomationsModalActionContext {
@@ -90,11 +92,11 @@ registerAction2(class extends Action2 {
 
 MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalRowContext, {
 	command: { ...AutomationCommands.edit, precondition: ContextKeyExpr.and(modalEnabled, AutomationModalRowCanUpdateContext) },
-	group: '4_manage', order: 0, when: modalEnabled,
+	group: '4_manage', order: 0, when: ContextKeyExpr.and(modalEnabled, AutomationModalMenuInPanelContext.negate()),
 });
 MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalRowContext, {
 	command: AutomationsModalCommands.run,
-	group: 'navigation', order: 2, when: modalEnabled,
+	group: 'navigation', order: 2, when: ContextKeyExpr.and(modalEnabled, AutomationModalMenuInPanelContext.negate()),
 });
 
 MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalRowContext, {
@@ -142,11 +144,11 @@ MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalViewOptions, {
 	group: '1_state', order: 1, when: ContextKeyExpr.and(cloudEnabled, AutomationsModalHasOthersContext),
 });
 MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalRowContext, {
-	command: { ...AutomationCommands.disable, precondition: ContextKeyExpr.and(modalEnabled, AutomationModalRowCanUpdateContext) },
+	command: { ...AutomationCommands.disable, title: localize2('automations.modal.turnOff', "Turn Off"), precondition: ContextKeyExpr.and(modalEnabled, AutomationModalRowCanUpdateContext) },
 	group: '1_state', order: 1, when: ContextKeyExpr.and(modalEnabled, AutomationModalRowEnabledContext),
 });
 MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalRowContext, {
-	command: { ...AutomationCommands.enable, precondition: ContextKeyExpr.and(modalEnabled, AutomationModalRowCanUpdateContext) },
+	command: { ...AutomationCommands.enable, title: localize2('automations.modal.turnOn', "Turn On"), precondition: ContextKeyExpr.and(modalEnabled, AutomationModalRowCanUpdateContext) },
 	group: '1_state', order: 1, when: ContextKeyExpr.and(modalEnabled, AutomationModalRowEnabledContext.negate()),
 });
 MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalRowContext, {

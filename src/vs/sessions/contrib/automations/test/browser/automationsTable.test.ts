@@ -165,7 +165,7 @@ suite('Automations modal table', () => {
 				getActions: () => getFlatActionBarActions(menuService.getMenuActions(contextMenu.menuId!, contextMenu.contextKeyService!, contextMenu.menuActionOptions)),
 			};
 		};
-		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, editDialogs, updates, errors, runs, click, clickCategory, names, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
+		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, contextMenus, editDialogs, updates, errors, runs, click, clickCategory, names, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
 	}
 
 	test('row context menu deletes the clicked automation through the existing guarded command', async () => {
@@ -535,6 +535,29 @@ suite('Automations modal table', () => {
 		needsInput.set(undefined, undefined);
 		capture('Succeeded');
 		assert.deepStrictEqual(snapshots, Array.from({ length: 4 }, () => [true, true, true]));
+	});
+
+	test('a running run whose session is waiting for input shows Needs input', () => {
+		const { container, automations, historyServices } = setup(false, [tableAutomation('alpha', 'Alpha')]);
+		const session = createTestSession('Alpha run', { status: SessionStatus.NeedsInput }).session;
+		historyServices.sessions.sessions = [session];
+		automations.runs.set([{ id: 'run', automationId: 'alpha', sessionResource: session.resource, status: 'running', trigger: 'manual', startedAt: new Date().toISOString() }], undefined);
+		const row = container.querySelector<HTMLElement>('.automations-modal-table .monaco-list-row')!;
+		row.click();
+		assert.deepStrictEqual({
+			row: row.getAttribute('aria-label')!.includes('Last run: Needs input'),
+			status: container.querySelector('.automations-modal-status-text')?.textContent,
+			detail: container.querySelector('.automations-modal-status-detail')?.textContent,
+		}, { row: true, status: 'Started just now', detail: 'Waiting for your answer. Open the run to reply.' });
+	});
+
+	test('the details panel menu leaves out its Run now and Edit buttons and uses On and Off wording', () => {
+		const { container, menuService, contextMenus } = setup();
+		container.querySelectorAll<HTMLElement>('.automations-modal-table .monaco-list-row')[1].click();
+		[...container.querySelectorAll<HTMLElement>('.automations-modal-detail-actions .monaco-button')].at(-1)!.click();
+		const menu = contextMenus.at(-1)!;
+		const actions = getFlatActionBarActions(menuService.getMenuActions(menu.menuId!, menu.contextKeyService!, menu.menuActionOptions)).filter(action => action.id !== 'vs.actions.separator');
+		assert.deepStrictEqual(actions.map(action => action.label), ['Turn Off', 'Duplicate...', 'Export...', 'Delete...']);
 	});
 
 	test('missing last-run history is unknown until settled without disabling mutations', () => {
