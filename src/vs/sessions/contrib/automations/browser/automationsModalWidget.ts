@@ -202,6 +202,8 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private readonly latestRuns = new Map<string, IAutomationRun>();
 	/** The newest finished run per automation, whose result stays in view while a new run is going. */
 	private readonly latestFinishedRuns = new Map<string, IAutomationRun>();
+	/** The details' focusable controls by key, so a re-render can give focus to the replacement. */
+	private readonly detailFocusTargets = new Map<string, HTMLElement>();
 	private sampleResults: ReadonlyMap<string, IAutomationSampleResult> = new Map();
 	private category: AutomationCategory = 'all';
 	private page: AutomationsModalPage = 'automations';
@@ -241,6 +243,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		this._register(toDisposable(() => this.domNode.remove()));
 		liveWidgets.add(this);
 		this._register(toDisposable(() => liveWidgets.delete(this)));
+		this._register(toDisposable(() => this.form?.cancellation.cancel()));
 		// Focused buttons swallow Escape, so take the close-panel keybinding before they see it, as the modal part does for its own.
 		this._register(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, event => {
 			const keyboardEvent = new StandardKeyboardEvent(event);
@@ -555,15 +558,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 					runState,
 				} satisfies AutomationRow;
 			});
-			if (this.pendingCreation) {
-				const created = this.allRows.find(row => !this.pendingCreation!.knownIds.has(row.automation.id));
-				if (created) {
-					this.pendingCreation = undefined;
-					this.revealCreated(created.automation);
-				} else if (Date.now() > this.pendingCreation.until) {
-					this.pendingCreation = undefined;
-				}
-			}
+			this.revealPendingCreation();
 			const managementEnabled = !!configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId)
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING)
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
@@ -744,6 +739,20 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	}
 
 	/** Shows the newly created automation in all automations, with its details open. */
+	/** Reveals the automation a form just created, whether it arrived before or after the form closed. */
+	private revealPendingCreation(): void {
+		if (!this.pendingCreation || this.form) {
+			return;
+		}
+		const created = this.allRows.find(row => !this.pendingCreation!.knownIds.has(row.automation.id));
+		if (created) {
+			this.pendingCreation = undefined;
+			this.revealCreated(created.automation);
+		} else if (Date.now() > this.pendingCreation.until) {
+			this.pendingCreation = undefined;
+		}
+	}
+
 	private revealCreated(automation: IAutomationDescriptor): void {
 		if (this.page !== 'automations' || this.category !== 'all' || this.enabledFilter !== 0 || this.search.value) {
 			this.category = 'all';
@@ -952,6 +961,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			return undefined;
 		}
 		this.form?.cancellation.cancel();
+		this.pendingFocus.clear();
 		const opener = dom.getActiveElement();
 		const form: IOpenForm = { cancellation: new CancellationTokenSource(), knownIds: new Set(this.allRows.map(row => row.automation.id)) };
 		this.form = form;
@@ -972,6 +982,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 					this.pendingCreation = { knownIds: form.knownIds, until: Date.now() + 15_000 };
 				}
 				this.updatePanel();
+				this.revealPendingCreation();
 				// The form finishes disposing after it reports done, which drops focus; return it to
 				// whatever opened the form, or to the list when that is gone (a create replaces the details).
 				this.pendingFocus.value = disposableTimeout(() => {
@@ -1000,9 +1011,35 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		this.layoutPanel();
 	}
 
+	/** The control in the details that has focus, so a re-render can give focus to its replacement. */
+	private detailFocusKey(): string | undefined {
+		const active = dom.getActiveElement();
+		return dom.isHTMLElement(active) && this.detailLayer.contains(active) ? active.closest<HTMLElement>('[data-focus-key]')?.dataset.focusKey : undefined;
+	}
+
+	private trackDetailFocus(key: string, element: HTMLElement): void {
+		element.dataset.focusKey = key;
+		this.detailFocusTargets.set(key, element);
+	}
+
+	private restoreDetailFocus(key: string | undefined): void {
+		if (!key || this.detailFocusKey() === key) {
+			return;
+		}
+		const replacement = this.detailFocusTargets.get(key);
+		// A button that is briefly disabled (Run now while starting) keeps focus, so it is back in place when enabled.
+		if (replacement?.isConnected && !replacement.hasAttribute('disabled')) {
+			replacement.focus();
+		} else if (!dom.isAncestorOfActiveElement(this.detailLayer)) {
+			this.closeDetailButton.focus();
+		}
+	}
+
 	private renderDetail(): void {
 		const row = this.page === 'automations' ? this.rows.find(row => row.automation.id === this.selectedId) : undefined;
 		const hadDetailFocus = dom.isAncestorOfActiveElement(this.detailLayer);
+		const focusKey = this.detailFocusKey();
+		this.detailFocusTargets.clear();
 		this.detailRender.clear();
 		this.detailLayer.classList.toggle('visible', !!row);
 		this.detail.hidden = !row && !this.form;
@@ -1045,6 +1082,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		if (long) {
 			const more = this.detailRender.add(new Button(this.detailPrompt, iconButtonStyles));
 			more.element.classList.add('automations-modal-link-button');
+			this.trackDetailFocus('prompt', more.element);
 			more.label = expanded ? localize('automations.modal.showLess', "Show less") : localize('automations.modal.showMore', "Show more");
 			this.detailRender.add(more.onDidClick(() => {
 				this.expandedPrompt = expanded ? undefined : automation.id;
@@ -1054,15 +1092,18 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 
 		dom.clearNode(this.detailActions);
 		const run = this.detailRender.add(new Button(this.detailActions, { ...defaultButtonStyles, secondary: true, supportIcons: true, ariaLabel: localize('automations.modal.runNamed', "Run {0} now", row.name) }));
+		this.trackDetailFocus('run', run.element);
 		run.label = `$(${Codicon.play.id}) ${localize('automations.modal.runNow', "Run now")}`;
 		run.enabled = !this.startingRuns.get().has(automation.id) && this.automationService.canRunAutomation(automation.id);
 		this.detailRender.add(run.onDidClick(() => void this.runAutomation(automation)));
 		const edit = this.detailRender.add(new Button(this.detailActions, { ...defaultButtonStyles, secondary: true, supportIcons: true, ariaLabel: localize('automations.modal.editNamed', "Edit {0}", row.name) }));
+		this.trackDetailFocus('edit', edit.element);
 		edit.label = `$(${Codicon.edit.id}) ${localize('automations.modal.edit', "Edit")}`;
 		edit.enabled = row.canUpdate;
 		this.detailRender.add(edit.onDidClick(() => void this.execute(AutomationCommands.edit.id, automation)));
 		const more = this.detailRender.add(new Button(this.detailActions, { ...defaultButtonStyles, secondary: true, supportIcons: true, ariaLabel: localize('automations.modal.moreActions', "More actions for {0}", row.name) }));
 		more.element.classList.add('automations-modal-icon-button');
+		this.trackDetailFocus('more', more.element);
 		more.label = `$(${Codicon.ellipsis.id})`;
 		this.detailRender.add(this.hoverService.setupDelayedHover(more.element, { content: localize('automations.modal.more', "More actions") }));
 		this.detailRender.add(more.onDidClick(() => this.showRowMenu(automation, more.element, () => more.focus(), true)));
@@ -1082,6 +1123,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		this.history.value.setAutomation(automation.id);
 		this.updatePanel();
 		this.layout();
+		this.restoreDetailFocus(focusKey);
 	}
 
 	private appendSectionHead(section: HTMLElement, title: string): void {
@@ -1095,6 +1137,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		const state = row.runState ?? 'unknown';
 		const presentation = getAutomationRunStatePresentation(state);
 		const line = dom.append(this.detailStatus, dom.$<HTMLButtonElement>('button.automations-modal-status-row', { type: 'button' }));
+		this.trackDetailFocus('status', line);
 		renderAutomationRunStateIcon(line, state);
 		const text = dom.append(line, dom.$('span.automations-modal-status-text'));
 		const time = formatAutomationRunTime(row.lastRunTime);
@@ -1121,6 +1164,12 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	}
 
 	private renderResults(run: IAutomationRun | undefined, sample: IAutomationSampleResult | undefined, reader: IReader): void {
+		const focusKey = this.detailFocusKey();
+		this.renderResultItems(run, sample, reader);
+		this.restoreDetailFocus(focusKey);
+	}
+
+	private renderResultItems(run: IAutomationRun | undefined, sample: IAutomationSampleResult | undefined, reader: IReader): void {
 		dom.clearNode(this.detailResults);
 		this.appendSectionHead(this.detailResults, localize('automations.modal.latestResult', "Latest result"));
 		const resource = run?.sessionResource;
@@ -1188,6 +1237,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		const list = dom.append(this.detailResults, dom.$('.automations-modal-result-list'));
 		for (const link of links) {
 			const item = dom.append(list, dom.$<HTMLButtonElement>('button.automations-modal-result', { type: 'button' }));
+			this.trackDetailFocus(`result:${link.label}`, item);
 			dom.append(item, renderIcon(link.icon)).setAttribute('aria-hidden', 'true');
 			dom.append(item, dom.$('span.automations-modal-result-label')).textContent = link.label;
 			dom.append(item, dom.$('span.automations-modal-result-description')).textContent = link.description;
@@ -1225,6 +1275,12 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	}
 
 	getAccessibilityContent(): string {
+		if (this.page === 'runs') {
+			return [this.heading.textContent, this.description.textContent, this.runsHistory.value?.getAccessibilityContent()].filter(Boolean).join('\n');
+		}
+		if (this.page === 'templates') {
+			return [this.heading.textContent, this.description.textContent, ...this.templateRows.map(row => row.getAttribute('aria-label'))].filter(Boolean).join('\n');
+		}
 		const selected = this.rows.find(row => row.automation.id === this.selectedId);
 		return [this.heading.textContent, this.warnings.textContent, this.message.textContent, ...this.rows.map(row => this.rowSummary(row)),
 		...(!this.detail.hidden && selected ? [selected.automation.prompt, selected.automation.readOnlyReason] : []),

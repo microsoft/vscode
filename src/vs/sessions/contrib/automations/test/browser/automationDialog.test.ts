@@ -3651,6 +3651,25 @@ suite('Automation dialog layout', () => {
 		});
 	});
 
+	test('inline keyboard navigation leaves keys from outside the form alone', () => {
+		const host = DOM.append(DOM.getActiveDocument().body, DOM.$('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		const outside = DOM.append(host, DOM.$<HTMLButtonElement>('button'));
+		const form = DOM.append(host, DOM.$('div'));
+		const first = DOM.append(form, DOM.$<HTMLButtonElement>('button'));
+		const last = DOM.append(form, DOM.$<HTMLButtonElement>('button'));
+		disposables.add(registerAutomationDialogKeyboardNavigation(DOM.getWindow(form), () => [first, last], () => false, undefined, undefined, target => form.contains(target)));
+		outside.focus();
+		const fromOutside = dispatchKey(outside, 'keydown', 'Tab');
+		last.focus();
+		const fromInside = dispatchKey(last, 'keydown', 'Tab');
+		assert.deepStrictEqual({
+			outsideHandled: fromOutside.defaultPrevented,
+			insideHandled: fromInside.defaultPrevented,
+			wrappedToFirst: DOM.getActiveElement() === first,
+		}, { outsideHandled: false, insideHandled: true, wrappedToFirst: true });
+	});
+
 	test('editing honors Update without create capability and reacts when update authority is lost', () => {
 		const existing: IAutomationDescriptor = {
 			id: 'host:ahp-automation:/existing',

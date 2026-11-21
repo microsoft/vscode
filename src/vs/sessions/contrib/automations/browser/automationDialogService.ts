@@ -555,6 +555,8 @@ export class AutomationDialogService implements IAutomationDialogService {
 					isAutomationDialogPopupTarget,
 					() => !saveInProgress && handle.acceptPromptSuggestion(),
 					() => !saveInProgress && handle.cancelInputPopup(),
+					// Inline, the rest of the surface stays usable, so only keys from inside the form are handled.
+					inline ? target => !!dialogElement?.contains(target) : undefined,
 				));
 				focusFirst = keyboardNavigation.focusFirst;
 				for (const type of [DOM.EventType.KEY_DOWN, DOM.EventType.KEY_UP]) {
@@ -603,6 +605,9 @@ export class AutomationDialogService implements IAutomationDialogService {
 
 		if (inline) {
 			disposables.add(inline.token.onCancellationRequested(() => closeDialog(undefined)));
+			// The surface is already modal; lift only the prompt editor's popups (suggest, hovers) above it.
+			activeContainer.classList.add('automation-dialog-inline-open');
+			disposables.add(toDisposable(() => activeContainer.classList.remove('automation-dialog-inline-open')));
 		} else {
 			activeContainer.classList.add('automation-dialog-open');
 			disposables.add(toDisposable(() => activeContainer.classList.remove('automation-dialog-open')));

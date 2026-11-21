@@ -152,6 +152,7 @@ export function registerAutomationDialogKeyboardNavigation(
 	isPopupTarget: (target: HTMLElement) => boolean,
 	acceptPromptSuggestion: () => boolean = () => false,
 	cancelInputPopup: () => boolean = () => false,
+	isInScope?: (target: HTMLElement) => boolean,
 ): IAutomationDialogKeyboardNavigation {
 	const store = new DisposableStore();
 	let suppressPopupEscapeKeyUp = false;
@@ -175,6 +176,9 @@ export function registerAutomationDialogKeyboardNavigation(
 	store.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
 		const target = event.target;
 		const isPopup = target instanceof targetWindow.HTMLElement && isPopupTarget(target);
+		if (isInScope && !isPopup && !(target instanceof targetWindow.HTMLElement && isInScope(target))) {
+			return;
+		}
 		// Keep ownership of the Escape press when the popup closes and key repeat targets the form.
 		if (event.key === 'Escape' && !event.repeat) {
 			const inputPopupCancelled = !isPopup && !event.altKey && !event.ctrlKey && !event.metaKey && cancelInputPopup();

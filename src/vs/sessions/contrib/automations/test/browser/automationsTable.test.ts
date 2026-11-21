@@ -551,6 +551,16 @@ suite('Automations modal table', () => {
 		}, { row: true, status: 'Started just now', detail: 'Waiting for your answer. Open the run to reply.' });
 	});
 
+	test('the details keep focus on the same control when they re-render', () => {
+		const { container, automations } = setup(false, [tableAutomation('alpha', 'Alpha')]);
+		container.querySelector<HTMLElement>('.automations-modal-table .monaco-list-row')!.click();
+		const edit = () => container.querySelector<HTMLElement>('.automations-modal-detail-actions [data-focus-key="edit"]')!;
+		const before = edit();
+		before.focus();
+		automations.runs.set([{ id: 'run', automationId: 'alpha', status: 'completed', trigger: 'manual', startedAt: '2026-02-01T10:00:00Z', completedAt: '2026-02-01T10:00:05Z' }], undefined);
+		assert.deepStrictEqual({ replaced: edit() !== before, focused: dom.getActiveElement() === edit() }, { replaced: true, focused: true });
+	});
+
 	test('the details panel menu leaves out its Run now and Edit buttons and uses On and Off wording', () => {
 		const { container, menuService, contextMenus } = setup();
 		container.querySelectorAll<HTMLElement>('.automations-modal-table .monaco-list-row')[1].click();

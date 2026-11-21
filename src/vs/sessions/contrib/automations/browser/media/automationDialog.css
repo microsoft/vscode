@@ -298,7 +298,8 @@
 	z-index: 2600 !important;
 }
 
-.automation-dialog-open .automation-dialog-editor-overflow {
+.automation-dialog-open .automation-dialog-editor-overflow,
+.automation-dialog-inline-open .automation-dialog-editor-overflow {
 	z-index: 2600;
 }
 
