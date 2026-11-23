@@ -12,7 +12,7 @@ import { ForcePushMode, GitErrorCodes, RefType, Status } from './api/git.constan
 import { Git, GitError, Repository as GitRepository, Stash, Worktree } from './git';
 import { Model } from './model';
 import { GitResourceGroup, Repository, Resource, ResourceGroupType } from './repository';
-import { DiffEditorSelectionHunkToolbarContext, LineChange, applyLineChanges, getIndexDiffInformation, getModifiedRange, getWorkingTreeDiffInformation, intersectDiffWithRange, invertLineChange, toLineChanges, toLineRanges, compareLineChanges } from './staging';
+import { DiffEditorSelectionHunkToolbarContext, LineChange, applyLineChanges, areLineChangesUpToDate, getIndexDiffInformation, getModifiedRange, getWorkingTreeDiffInformation, intersectDiffWithRange, invertLineChange, toLineChanges, toLineRanges, compareLineChanges } from './staging';
 import { fromGitUri, toGitUri, isGitUri, toMergeUris, toMultiFileDiffEditorUris } from './uri';
 import { coalesce, DiagnosticSeverityConfig, dispose, fromNow, getHistoryItemDisplayName, getStashDescription, grep, isDefined, isDescendant, isLinuxSnap, isRemote, isWindows, pathEquals, relativePath, subject, toDiagnosticSeverity, truncate } from './util';
 import { GitTimelineItem } from './timelineProvider';
@@ -1709,7 +1709,7 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._stageChanges(textEditor, [changes[index]]);
+		await this._stageChanges(textEditor, [changes[index]], changes);
 
 		const firstStagedLine = changes[index].modifiedStartLineNumber;
 		textEditor.selections = [new Selection(firstStagedLine, 0, firstStagedLine, 0)];
@@ -1786,7 +1786,7 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._stageChanges(textEditor, [hunkAtCursor]);
+		await this._stageChanges(textEditor, [hunkAtCursor], workingTreeLineChanges);
 	}
 
 	@command('git.stageSelectedRanges')
@@ -1820,7 +1820,7 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._stageChanges(textEditor, selectedChanges);
+		await this._stageChanges(textEditor, selectedChanges, workingTreeLineChanges);
 	}
 
 	@command('git.stageFile')
@@ -1952,7 +1952,7 @@ export class CommandCenter {
 		await workspace.applyEdit(e);
 	}
 
-	private async _stageChanges(textEditor: TextEditor, changes: LineChange[]): Promise<void> {
+	private async _stageChanges(textEditor: TextEditor, changes: LineChange[], allChanges: LineChange[]): Promise<void> {
 		const modifiedDocument = textEditor.document;
 		const modifiedUri = modifiedDocument.uri;
 
@@ -1960,9 +1960,13 @@ export class CommandCenter {
 			return;
 		}
 
-		const originalUri = toGitUri(modifiedUri, '~');
-		const original = await workspace.decode(await workspace.fs.readFile(originalUri), { encoding: modifiedDocument.encoding });
-		const result = applyLineChanges(original, modifiedDocument.getText(), changes);
+		const modified = modifiedDocument.getText();
+		const original = await this.readOriginal(toGitUri(modifiedUri, ''), modified, allChanges, modifiedDocument.encoding);
+		if (original === undefined) {
+			return;
+		}
+
+		const result = applyLineChanges(original, modified, changes);
 
 		await this.runByRepository(modifiedUri, async (repository, resource) =>
 			await repository.stage(resource, result, modifiedDocument.encoding));
@@ -1980,7 +1984,7 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._revertChanges(textEditor, [...changes.slice(0, index), ...changes.slice(index + 1)]);
+		await this._revertChanges(textEditor, [...changes.slice(0, index), ...changes.slice(index + 1)], changes);
 
 		const firstStagedLine = changes[index].modifiedStartLineNumber;
 		textEditor.selections = [new Selection(firstStagedLine, 0, firstStagedLine, 0)];
@@ -2019,11 +2023,11 @@ export class CommandCenter {
 		this.logger.trace(`[CommandCenter][revertSelectedRanges] selectedChanges: ${JSON.stringify(selectedChanges)}`);
 
 		const selectionsBeforeRevert = textEditor.selections;
-		await this._revertChanges(textEditor, selectedChanges);
+		await this._revertChanges(textEditor, selectedChanges, workingTreeLineChanges);
 		textEditor.selections = selectionsBeforeRevert;
 	}
 
-	private async _revertChanges(textEditor: TextEditor, changes: LineChange[]): Promise<void> {
+	private async _revertChanges(textEditor: TextEditor, changes: LineChange[], allChanges: LineChange[]): Promise<void> {
 		const modifiedDocument = textEditor.document;
 		const modifiedUri = modifiedDocument.uri;
 
@@ -2031,14 +2035,18 @@ export class CommandCenter {
 			return;
 		}
 
-		const originalUri = toGitUri(modifiedUri, '~');
-		const original = await workspace.decode(await workspace.fs.readFile(originalUri), { encoding: modifiedDocument.encoding });
+		const modified = modifiedDocument.getText();
+		const original = await this.readOriginal(toGitUri(modifiedUri, ''), modified, allChanges, modifiedDocument.encoding);
+		if (original === undefined) {
+			return;
+		}
+
 		const visibleRangesBeforeRevert = textEditor.visibleRanges;
-		const result = applyLineChanges(original, modifiedDocument.getText(), changes);
+		const result = applyLineChanges(original, modified, changes);
 
 		const edit = new WorkspaceEdit();
 		edit.replace(modifiedUri, new Range(new Position(0, 0), modifiedDocument.lineAt(modifiedDocument.lineCount - 1).range.end), result);
-		workspace.applyEdit(edit);
+		await workspace.applyEdit(edit);
 
 		await modifiedDocument.save();
 
@@ -2108,8 +2116,12 @@ export class CommandCenter {
 		this.logger.trace(`[CommandCenter][unstageSelectedRanges] diffInformation: ${JSON.stringify(indexDiffInformation)}`);
 		this.logger.trace(`[CommandCenter][unstageSelectedRanges] diffInformation changes: ${JSON.stringify(indexLineChanges)}`);
 
-		const originalUri = toGitUri(resource.original, 'HEAD');
-		const original = await workspace.decode(await workspace.fs.readFile(originalUri), { encoding: modifiedDocument.encoding });
+		const modified = await workspace.decode(await workspace.fs.readFile(modifiedUri), { encoding: modifiedDocument.encoding });
+		const original = await this.readOriginal(toGitUri(resource.original, 'HEAD'), modified, indexLineChanges, modifiedDocument.encoding);
+		if (original === undefined) {
+			return;
+		}
+
 		const selectedLines = toLineRanges(textEditor.selections, modifiedDocument);
 
 		const selectedDiffs = indexLineChanges
@@ -2133,7 +2145,7 @@ export class CommandCenter {
 		const selectedDiffsInverted = selectedDiffs.map(invertLineChange);
 		this.logger.trace(`[CommandCenter][unstageSelectedRanges] selectedDiffsInverted: ${JSON.stringify(selectedDiffsInverted)}`);
 
-		const result = applyLineChanges(modifiedDocument.getText(), original, selectedDiffsInverted);
+		const result = applyLineChanges(modified, original, selectedDiffsInverted);
 		await repository.stage(modifiedDocument.uri, result, modifiedDocument.encoding);
 	}
 
@@ -2172,10 +2184,10 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._unstageChanges(textEditor, [changes[index]]);
+		await this._unstageChanges(textEditor, [changes[index]], changes);
 	}
 
-	private async _unstageChanges(textEditor: TextEditor, changes: LineChange[]): Promise<void> {
+	private async _unstageChanges(textEditor: TextEditor, changes: LineChange[], allChanges: LineChange[]): Promise<void> {
 		const modifiedDocument = textEditor.document;
 		const modifiedUri = modifiedDocument.uri;
 
@@ -2197,9 +2209,13 @@ export class CommandCenter {
 		const changesInverted = changes.map(invertLineChange);
 		const diffsInverted = [...changesInverted, ...workingTreeDiffsInverted].sort(compareLineChanges);
 
-		const originalUri = toGitUri(modifiedUri, 'HEAD');
-		const original = await workspace.decode(await workspace.fs.readFile(originalUri), { encoding: modifiedDocument.encoding });
-		const result = applyLineChanges(modifiedDocument.getText(), original, diffsInverted);
+		const modified = modifiedDocument.getText();
+		const original = await this.readOriginal(toGitUri(modifiedUri, 'HEAD'), modified, allChanges, modifiedDocument.encoding);
+		if (original === undefined) {
+			return;
+		}
+
+		const result = applyLineChanges(modified, original, diffsInverted);
 
 		await this.runByRepository(modifiedUri, async (repository, resource) =>
 			await repository.stage(resource, result, modifiedDocument.encoding));
@@ -5733,6 +5749,21 @@ export class CommandCenter {
 
 			resultFn?.();
 		}
+	}
+
+	/**
+	 * Reads the original of the editor's line changes from git, as a document opened for it can be
+	 * outdated. If the changes don't match it, the editor's diff is outdated too, so a message is
+	 * shown and `undefined` is returned.
+	 */
+	private async readOriginal(uri: Uri, modified: string, changes: LineChange[], encoding: string): Promise<string | undefined> {
+		const original = await workspace.decode(await workspace.fs.readFile(uri), { encoding });
+		if (!areLineChangesUpToDate(original, modified, changes)) {
+			window.showInformationMessage(l10n.t('The changes are not up to date yet. Please try again in a moment.'));
+			return undefined;
+		}
+
+		return original;
 	}
 
 	/**

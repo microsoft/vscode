@@ -15,17 +15,14 @@ export interface LineChange {
 
 /**
  * A line-addressable view over a string, providing the subset of `TextDocument`
- * behavior that {@link applyLineChanges} relies on. It lets the staged result be
- * computed from freshly read content rather than a `TextDocument`.
+ * behavior that {@link applyLineChanges} relies on.
  */
 class LineIndex {
 	private readonly lineStarts: number[] = [0];
 	private readonly lineEnds: number[] = [];
 
 	constructor(private readonly text: string) {
-		const eol = /\r\n|\r|\n/g;
-		let match: RegExpExecArray | null;
-		while ((match = eol.exec(text))) {
+		for (const match of text.matchAll(/\r\n|\r|\n/g)) {
 			this.lineEnds.push(match.index);
 			this.lineStarts.push(match.index + match[0].length);
 		}
@@ -91,6 +88,34 @@ export function applyLineChanges(original: string, modified: string, diffs: Line
 	result.push(originalContent.getText(currentLine, 0, originalContent.lineCount, 0));
 
 	return result.join('');
+}
+
+/**
+ * Returns whether replacing the lines of `original` that `changes` cover gives the lines of `modified`.
+ * Lines are compared without their line endings and leading or trailing whitespace, which the diff can ignore.
+ */
+export function areLineChangesUpToDate(original: string, modified: string, changes: LineChange[]): boolean {
+	const toLines = (text: string) => text.split(/\r\n|\r|\n/).map(line => line.trim());
+	const originalLines = toLines(original);
+	const modifiedLines = toLines(modified);
+	const result: string[] = [];
+	let currentLine = 0;
+
+	for (const change of changes) {
+		const isInsertion = change.originalEndLineNumber === 0;
+		const start = isInsertion ? change.originalStartLineNumber : change.originalStartLineNumber - 1;
+		const end = isInsertion ? start : change.originalEndLineNumber;
+
+		if (start < currentLine || end > originalLines.length || change.modifiedEndLineNumber > modifiedLines.length) {
+			return false;
+		}
+
+		result.push(...originalLines.slice(currentLine, start), ...modifiedLines.slice(change.modifiedStartLineNumber - 1, change.modifiedEndLineNumber));
+		currentLine = end;
+	}
+
+	result.push(...originalLines.slice(currentLine));
+	return result.length === modifiedLines.length && result.every((line, i) => line === modifiedLines[i]);
 }
 
 export function toLineRanges(selections: readonly Selection[], textDocument: TextDocument): Range[] {
