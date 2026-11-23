@@ -7,7 +7,7 @@ import assert from 'assert';
 import { $, IDimension } from '../../../../../../base/browser/dom.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, observableFromEvent } from '../../../../../../base/common/observable.js';
+import { constObservable, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -49,6 +49,7 @@ suite('NewChatConnectorRecommendations', () => {
 		readonly productRecommendations?: IProductService['connectorRecommendations'];
 		readonly installedMcpServerNames?: readonly string[];
 		readonly installedPluginMcpServerNames?: readonly string[];
+		readonly installedPluginNames?: readonly string[];
 		readonly installedConnectors?: readonly { readonly name: string; readonly displayName: string }[];
 		readonly connectorInventoryKnown?: boolean;
 		readonly random?: () => number;
@@ -87,16 +88,19 @@ suite('NewChatConnectorRecommendations', () => {
 			override readonly local = new class extends mock<IWorkbenchLocalMcpServer>() { }();
 		}();
 		let installedMcpServers = (options.installedMcpServerNames ?? []).map(createInstalledMcpServer);
-		const installedPluginMcpServerNames = options.installedPluginMcpServerNames ?? [];
-		const installedPlugins = installedPluginMcpServerNames.length ? [new class extends mock<IAgentPlugin>() {
-			override readonly uri = URI.file('/plugins/test');
+		const createPlugin = (label: string, mcpServerNames: readonly string[]) => new class extends mock<IAgentPlugin>() {
+			override readonly uri = URI.file(`/plugins/${label}`);
 			override readonly format = PluginFormat.Copilot;
-			override readonly label = 'Test Plugin';
-			override readonly mcpServerDefinitions = constObservable(installedPluginMcpServerNames.map(name => new class extends mock<IAgentPluginMcpServerDefinition>() {
+			override readonly label = label;
+			override readonly mcpServerDefinitions = constObservable(mcpServerNames.map(name => new class extends mock<IAgentPluginMcpServerDefinition>() {
 				override readonly name = name;
 			}()));
 			override readonly remove = async () => true;
-		}()] : [];
+		}();
+		const installedPlugins = observableValue<readonly IAgentPlugin[]>('installedPlugins', [
+			...(options.installedPluginNames ?? []).map(name => createPlugin(name, [])),
+			...(options.installedPluginMcpServerNames?.length ? [createPlugin('Test Plugin', options.installedPluginMcpServerNames)] : []),
+		]);
 		let installedConnectors = options.installedConnectors ?? [];
 
 		instantiationService.stub(IConfigurationService, configurationService);
@@ -134,7 +138,7 @@ suite('NewChatConnectorRecommendations', () => {
 			override readonly whenInitialLocalMcpServersLoaded = Promise.resolve();
 		}());
 		instantiationService.stub(IAgentPluginService, new class extends mock<IAgentPluginService>() {
-			override readonly plugins = constObservable(installedPlugins);
+			override readonly plugins = installedPlugins;
 		}());
 		instantiationService.stub(ICustomizationMarketplaceInstallService, new class extends mock<ICustomizationMarketplaceInstallService>() {
 			override readonly onDidChange = onDidChangeConnector.event;
@@ -168,6 +172,9 @@ suite('NewChatConnectorRecommendations', () => {
 			setInstalledMcpServerNames(names: readonly string[]) {
 				installedMcpServers = names.map(createInstalledMcpServer);
 				onDidResetMcp.fire();
+			},
+			setInstalledPluginNames(names: readonly string[]) {
+				installedPlugins.set(names.map(name => createPlugin(name, [])), undefined);
 			},
 			setInstalledConnectors(connectors: readonly { readonly name: string; readonly displayName: string }[]) {
 				installedConnectors = connectors;
@@ -294,21 +301,28 @@ suite('NewChatConnectorRecommendations', () => {
 		});
 	});
 
-	test('does not recommend a connector provided by an installed plugin', () => {
+	test('recommends upgrading a plugin-provided MCP server', () => {
 		const fixture = setup({ installedPluginMcpServerNames: ['Slack'] });
 		fixture.setInput('https://slack.com/archives/C123');
 
-		assert.strictEqual(fixture.provider.provideTip(), undefined);
+		assert.deepStrictEqual(fixture.provider.provideTip()?.enabledCommands, [AICustomizationManagementCommands.UpgradeToConnector]);
 	});
 
-	test('plugin-provided MCP suppresses an otherwise eligible standalone upgrade', () => {
+	test('recommends upgrading a plugin by name without an MCP definition', () => {
+		const fixture = setup({ installedPluginNames: ['Slack'] });
+		fixture.setInput('https://slack.com/archives/C123');
+
+		assert.deepStrictEqual(fixture.provider.provideTip()?.enabledCommands, [AICustomizationManagementCommands.UpgradeToConnector]);
+	});
+
+	test('recommends an upgrade when standalone and plugin-provided MCP servers both match', () => {
 		const fixture = setup({
 			installedMcpServerNames: ['slack'],
 			installedPluginMcpServerNames: ['Slack'],
 		});
 		fixture.setInput('https://slack.com/archives/C123');
 
-		assert.strictEqual(fixture.provider.provideTip(), undefined);
+		assert.deepStrictEqual(fixture.provider.provideTip()?.enabledCommands, [AICustomizationManagementCommands.UpgradeToConnector]);
 	});
 
 	test('unrelated plugin MCP does not suppress a connector recommendation', () => {
@@ -364,8 +378,23 @@ suite('NewChatConnectorRecommendations', () => {
 		listener.dispose();
 	});
 
+	test('refreshes the recommendation when matching plugins are installed or removed', () => {
+		const fixture = setup();
+		fixture.setInput('https://slack.com/archives/C123');
+		const before = fixture.provider.provideTip()?.enabledCommands;
+		fixture.setInstalledPluginNames(['slack']);
+		const installed = fixture.provider.provideTip()?.enabledCommands;
+		fixture.setInstalledPluginNames([]);
+
+		assert.deepStrictEqual([before, installed, fixture.provider.provideTip()?.enabledCommands], [
+			[AICustomizationManagementCommands.OpenMarketplace],
+			[AICustomizationManagementCommands.UpgradeToConnector],
+			[AICustomizationManagementCommands.OpenMarketplace],
+		]);
+	});
+
 	test('does not recommend an installed connector', () => {
-		const fixture = setup({ installedConnectors: [{ name: 'slack', displayName: 'Slack' }] });
+		const fixture = setup({ installedPluginNames: ['Slack'], installedConnectors: [{ name: 'slack', displayName: 'Slack' }] });
 		fixture.setInput('https://slack.com/archives/C123');
 
 		assert.strictEqual(fixture.provider.provideTip(), undefined);

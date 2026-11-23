@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepClone, equals } from '../../../../base/common/objects.js';
+import { MarshalledId } from '../../../../base/common/marshallingIds.js';
+import { isUriComponents } from '../../../../base/common/uri.js';
 import { IWorkbenchLocalMcpServer } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IWorkbenchMcpServer, McpServerInstallState } from '../../mcp/common/mcpTypes.js';
 import { IAgentPlugin } from './plugins/agentPluginService.js';
@@ -12,6 +14,10 @@ export type ConnectorUpgradeSource = {
 	readonly kind: 'mcpServer';
 	readonly server: IWorkbenchMcpServer;
 	readonly local: IWorkbenchLocalMcpServer;
+} | {
+	readonly kind: 'plugin';
+	readonly plugin: IAgentPlugin;
+	readonly snapshot: string | undefined;
 };
 
 export interface IConnectorUpgradeResult {
@@ -51,17 +57,27 @@ export function getMatchingInstalledMcpServers(
 	return servers.filter(server => server.local && server.installState === McpServerInstallState.Installed && normalizedNames.has(server.name.toLowerCase()));
 }
 
-export function getMatchingInstalledMcpPlugins(
+export function getMatchingInstalledPlugins(
 	plugins: readonly IAgentPlugin[],
 	mcpServerNames: readonly string[],
 ): readonly IAgentPlugin[] {
 	const normalizedNames = new Set(mcpServerNames.map(name => name.toLowerCase()));
 	return plugins.filter(plugin =>
-		plugin.mcpServerDefinitions.get().some(definition => normalizedNames.has(definition.name.toLowerCase()))
+		matchesPluginIdentity(plugin, normalizedNames)
+		|| plugin.mcpServerDefinitions.get().some(definition => normalizedNames.has(definition.name.toLowerCase()))
 	);
 }
 
-export function createConnectorUpgradeSource(server: IWorkbenchMcpServer): ConnectorUpgradeSource {
+export function isMatchingConnectorPlugin(plugin: IAgentPlugin, names: readonly string[]): boolean {
+	return matchesPluginIdentity(plugin, new Set(names.map(name => name.toLowerCase())));
+}
+
+function matchesPluginIdentity(plugin: IAgentPlugin, names: ReadonlySet<string>): boolean {
+	return [plugin.label, plugin.fromMarketplace?.name, plugin.copilotCliInstallation?.name]
+		.some(name => name !== undefined && names.has(name.toLowerCase()));
+}
+
+export function createConnectorUpgradeMcpSource(server: IWorkbenchMcpServer): Extract<ConnectorUpgradeSource, { kind: 'mcpServer' }> {
 	if (!server.local) {
 		throw new Error(`Expected MCP server '${server.name}' to have a local installation`);
 	}
@@ -75,8 +91,41 @@ export function createConnectorUpgradeSource(server: IWorkbenchMcpServer): Conne
 	};
 }
 
+export function createConnectorUpgradePluginSource(plugin: IAgentPlugin): Extract<ConnectorUpgradeSource, { kind: 'plugin' }> {
+	return { kind: 'plugin', plugin, snapshot: getPluginSnapshot(plugin) };
+}
+
+function getPluginSnapshot(plugin: IAgentPlugin): string | undefined {
+	return JSON.stringify({
+		label: plugin.label,
+		version: plugin.version?.get(),
+		fromMarketplace: plugin.fromMarketplace,
+		copilotCliInstallation: plugin.copilotCliInstallation,
+		hooks: plugin.hooks.get(),
+		commands: plugin.commands.get(),
+		skills: plugin.skills.get(),
+		agents: plugin.agents.get(),
+		instructions: plugin.instructions.get(),
+		mcpServerDefinitions: plugin.mcpServerDefinitions.get(),
+		automations: plugin.automations.get(),
+	}, (_key, value: unknown) => {
+		// URI serialization can include lazily populated formatting caches.
+		if (isUriComponents(value) && Object.getOwnPropertyDescriptor(value, '$mid')?.value === MarshalledId.Uri) {
+			return {
+				$mid: MarshalledId.Uri,
+				scheme: value.scheme,
+				authority: value.authority,
+				path: value.path,
+				query: value.query,
+				fragment: value.fragment,
+			};
+		}
+		return value;
+	});
+}
+
 export function getCurrentConnectorUpgradeServer(
-	source: ConnectorUpgradeSource,
+	source: Extract<ConnectorUpgradeSource, { kind: 'mcpServer' }>,
 	servers: readonly IWorkbenchMcpServer[],
 ): IWorkbenchMcpServer | undefined {
 	const current = servers.find(server =>
@@ -93,7 +142,14 @@ export function getCurrentConnectorUpgradeServer(
 		: undefined;
 }
 
-export async function upgradeMcpSourcesToConnector(
+export function getCurrentConnectorUpgradePlugin(
+	source: Extract<ConnectorUpgradeSource, { kind: 'plugin' }>,
+	plugins: readonly IAgentPlugin[],
+): IAgentPlugin | undefined {
+	return plugins.includes(source.plugin) && getPluginSnapshot(source.plugin) === source.snapshot ? source.plugin : undefined;
+}
+
+export async function upgradeSourcesToConnector(
 	installConnector: () => Promise<void>,
 	sources: readonly ConnectorUpgradeSource[],
 	removeSource: (source: ConnectorUpgradeSource) => Promise<boolean>,

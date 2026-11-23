@@ -19,7 +19,7 @@ import { AICustomizationManagementCommands, AICustomizationManagementSection } f
 import { IChatTip, IChatTipProvider, IChatTipService } from '../../../chat/browser/chatTipService.js';
 import { ICustomizationMarketplaceInstallService } from '../../../chat/common/customizationMarketplaceInstallService.js';
 import { findMatchingConnectorRecommendationIds } from '../../../chat/common/connectorRecommendations.js';
-import { getConnectorMcpServerNames, getMatchingInstalledMcpPlugins, getMatchingInstalledMcpServers } from '../../../chat/common/connectorUpgrade.js';
+import { getConnectorMcpServerNames, getMatchingInstalledMcpServers, getMatchingInstalledPlugins } from '../../../chat/common/connectorUpgrade.js';
 import { IAgentPluginService } from '../../../chat/common/plugins/agentPluginService.js';
 import { ICopilotConnectorsService } from '../../../chat/browser/aiCustomization/copilotConnectorsService.js';
 import { IMcpWorkbenchService } from '../../../mcp/common/mcpTypes.js';
@@ -191,7 +191,6 @@ export class NewChatConnectorRecommendations extends Disposable implements IChat
 			matching.has(id)
 			&& !this._dismissed.has(id)
 			&& !this.isConnectorInstalled(this._recommendations.get(id)!)
-			&& !this.hasMatchingMcpPlugin(this._recommendations.get(id)!)
 		);
 		this._availableRecommendationIds = available;
 		const matchKey = [...matching].sort().join('\0');
@@ -210,11 +209,8 @@ export class NewChatConnectorRecommendations extends Disposable implements IChat
 	}
 
 	private isUpgrade(recommendation: IConnectorRecommendation): boolean {
-		return getMatchingInstalledMcpServers(this.mcpWorkbenchService.local, recommendation.mcpServerNames).length > 0;
-	}
-
-	private hasMatchingMcpPlugin(recommendation: IConnectorRecommendation): boolean {
-		return getMatchingInstalledMcpPlugins(this.agentPluginService.plugins.get(), recommendation.mcpServerNames).length > 0;
+		return getMatchingInstalledMcpServers(this.mcpWorkbenchService.local, recommendation.mcpServerNames).length > 0
+			|| getMatchingInstalledPlugins(this.agentPluginService.plugins.get(), recommendation.mcpServerNames).length > 0;
 	}
 
 	private isConnectorInstalled(recommendation: IConnectorRecommendation): boolean {

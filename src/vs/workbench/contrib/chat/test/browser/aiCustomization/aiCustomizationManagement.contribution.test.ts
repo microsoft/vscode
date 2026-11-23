@@ -16,9 +16,13 @@ import { CommandsRegistry, ICommandService } from '../../../../../../platform/co
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceResource } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { PluginFormat } from '../../../../../../platform/agentPlugins/common/pluginParsers.js';
 import { AGENT_BUILTIN_CUSTOMIZATION_SCHEME } from '../../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
 import { toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { IMcpServerConfiguration, McpServerType } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { AICustomizationManagementActionsContribution, AICustomizationManagementEditorInputSerializer } from '../../../browser/aiCustomization/aiCustomizationManagement.contribution.js';
+import { ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
 import {
 	AI_CUSTOMIZATION_ITEM_PLUGIN_REQUIRED_KEY,
 	AI_CUSTOMIZATION_ITEM_PLUGIN_URI_KEY,
@@ -32,11 +36,11 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { aiCustomizationManagementSectionRegistry } from '../../../browser/aiCustomization/aiCustomizationManagementSectionRegistry.js';
 import { AICustomizationManagementCommands, AICustomizationManagementSection, AICustomizationSources, IAICustomizationWorkspaceService } from '../../../common/aiCustomizationWorkspaceService.js';
-import { createCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, RecordedCustomizationMarketplaceInstallState } from '../../../common/customizationMarketplaceInstallService.js';
+import { createCustomizationMarketplaceInstallationSnapshot, CustomizationMarketplaceInstallState, ICustomizationMarketplaceInstallService, RecordedCustomizationMarketplaceInstallState } from '../../../common/customizationMarketplaceInstallService.js';
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { IPromptsService, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
-import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
-import { IConfirmationResult, IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { IAgentPlugin, IAgentPluginMcpServerDefinition, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
+import { IConfirmation, IConfirmationResult, IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { CustomizationHarnessServiceBase, ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
@@ -50,6 +54,9 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { IWorkbenchExtensionManagementService } from '../../../../../services/extensionManagement/common/extensionManagement.js';
 import { IChatSessionContext, IActiveChatSessionService } from '../../../common/activeChatSessionService.js';
 import { MockPromptsService } from '../../common/promptSyntax/service/mockPromptsService.js';
+import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
+import { IWorkbenchLocalMcpServer, LocalMcpServerScope } from '../../../../../services/mcp/common/mcpWorkbenchManagementService.js';
+import { IMcpWorkbenchService, IWorkbenchMcpServer, McpServerInstallState } from '../../../../mcp/common/mcpTypes.js';
 
 suite('AI customization management contribution', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -61,6 +68,205 @@ suite('AI customization management contribution', () => {
 		'aiCustomizationManagement.delete',
 		'aiCustomizationManagement.installChatCustomizationExtension',
 	]);
+
+	function setupConnectorUpgrade(options: {
+		readonly includeServer?: boolean;
+		readonly marketplaceOwned?: boolean;
+		readonly required?: boolean;
+		readonly additionalMcpPlugin?: boolean;
+		readonly changeDuringInstall?: boolean;
+		readonly requireDuringInstall?: boolean;
+		readonly unrequireDuringInstall?: boolean;
+		readonly failInstall?: boolean;
+		readonly confirmed?: boolean;
+	} = {}) {
+		const operations: string[] = [];
+		const confirmations: IConfirmation[] = [];
+		const warnings: string[] = [];
+		const errors: string[] = [];
+		const definitions = observableValue<readonly IAgentPluginMcpServerDefinition[]>('pluginDefinitions', options.additionalMcpPlugin
+			? [new class extends mock<IAgentPluginMcpServerDefinition>() { override readonly name = 'slack'; }()]
+			: []);
+		const policy = observableValue<boolean | undefined>('pluginPolicy', options.required ? true : undefined);
+		const plugin = new class extends mock<IAgentPlugin>() {
+			override readonly uri = URI.file('/plugins/slack');
+			override readonly label = options.additionalMcpPlugin ? 'Team Tools' : 'Slack';
+			override readonly format = PluginFormat.Copilot;
+			override readonly policyEnablement = policy;
+			override readonly hooks = constObservable([]);
+			override readonly commands = constObservable([]);
+			override readonly skills = constObservable([]);
+			override readonly agents = constObservable([]);
+			override readonly instructions = constObservable([]);
+			override readonly mcpServerDefinitions = definitions;
+			override readonly automations = constObservable([]);
+			override async remove(): Promise<boolean> {
+				operations.push('remove plugin');
+				return true;
+			}
+		}();
+		const server = new class extends mock<IWorkbenchMcpServer>() {
+			override readonly id = 'slack';
+			override readonly name = 'slack';
+			override readonly installState = McpServerInstallState.Installed;
+			override readonly local = new class extends mock<IWorkbenchLocalMcpServer>() {
+				override readonly id = 'slack';
+				override readonly name = 'slack';
+				override readonly scope = LocalMcpServerScope.User;
+				override readonly mcpResource = URI.file('/user/mcp.json');
+				override readonly config: IMcpServerConfiguration = { type: McpServerType.LOCAL, command: 'slack' };
+			}();
+		}();
+		const pluginResource: ICustomizationMarketplaceResource = {
+			sourceId: 'test',
+			identifier: 'slack-plugin',
+			displayName: 'Slack',
+			description: '',
+			mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+			tags: [],
+			capabilities: [],
+			representativeQueries: [],
+		};
+		let installed = false;
+		const instantiationService = workbenchInstantiationService({}, store);
+		instantiationService.stub(IWorkbenchExtensionManagementService, upcastPartial<IWorkbenchExtensionManagementService>({
+			onProfileAwareDidInstallExtensions: Event.None,
+			onProfileAwareDidUninstallExtension: Event.None,
+			onDidChangeProfile: Event.None,
+			getInstalled: async () => [],
+		}));
+		instantiationService.stub(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
+			sentiment: upcastPartial<IChatEntitlementService['sentiment']>({ hidden: false }),
+		}));
+		instantiationService.stub(IAgentPluginService, new class extends mock<IAgentPluginService>() {
+			override readonly plugins = constObservable([plugin]);
+		}());
+		instantiationService.stub(IMcpWorkbenchService, new class extends mock<IMcpWorkbenchService>() {
+			override readonly whenInitialLocalMcpServersLoaded = Promise.resolve();
+			override readonly local = options.includeServer ? [server] : [];
+			override async uninstall(): Promise<void> { operations.push('remove MCP'); }
+		}());
+		instantiationService.stub(ICopilotConnectorsService, new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectors() {
+				return [{
+					name: 'slack', displayName: 'Slack', description: '', tags: [], keywords: [], capabilities: [],
+					representativeQueries: [], connectionStatus: 'not_connected' as const, scopes: [], mcpServers: [],
+				}];
+			}
+		}());
+		instantiationService.stub(ICustomizationMarketplaceInstallService, new class extends mock<ICustomizationMarketplaceInstallService>() {
+			override readonly installations = constObservable(createCustomizationMarketplaceInstallationSnapshot(options.marketplaceOwned ? [{
+				resource: pluginResource,
+				state: { kind: 'installed', target: { kind: 'plugin', uri: plugin.uri } },
+			}] : []));
+			override getInstallState(): CustomizationMarketplaceInstallState {
+				return installed ? { kind: 'installed', target: { kind: 'copilotConnector', name: 'slack' } } : { kind: 'available' };
+			}
+			override async install(): Promise<void> {
+				operations.push('connect');
+				if (options.failInstall) {
+					throw new Error('connection failed');
+				}
+				if (options.changeDuringInstall) {
+					definitions.set([new class extends mock<IAgentPluginMcpServerDefinition>() { override readonly name = 'slack'; }()], undefined);
+				}
+				if (options.requireDuringInstall) {
+					policy.set(true, undefined);
+				}
+				if (options.unrequireDuringInstall) {
+					policy.set(undefined, undefined);
+				}
+				installed = true;
+			}
+			override async uninstall(): Promise<void> { operations.push('remove marketplace plugin'); }
+		}());
+		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
+			override async confirm(confirmation: IConfirmation): Promise<IConfirmationResult> {
+				confirmations.push(confirmation);
+				return { confirmed: options.confirmed ?? true };
+			}
+			override async error(message: string): Promise<void> { errors.push(message); }
+		}());
+		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({
+			warn: message => warnings.push(String(message)),
+		}));
+		const contribution = store.add(instantiationService.createInstance(AICustomizationManagementActionsContribution));
+		return {
+			operations, confirmations, warnings, errors,
+			dispose: () => contribution.dispose(),
+			run: () => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(AICustomizationManagementCommands.UpgradeToConnector)!.handler(accessor, {
+				connectorId: 'slack',
+				connectorDisplayName: 'Slack',
+				mcpServerNames: ['slack'],
+			})),
+		};
+	}
+
+	test('connects before removing a matching plugin through its marketplace owner and a standalone MCP server', async () => {
+		const fixture = setupConnectorUpgrade({ includeServer: true, marketplaceOwned: true });
+		await fixture.run();
+
+		assert.deepStrictEqual({
+			operations: fixture.operations,
+			detail: fixture.confirmations[0].detail,
+			warnings: fixture.warnings,
+			errors: fixture.errors,
+		}, {
+			operations: ['connect', 'remove MCP', 'remove marketplace plugin'],
+			detail: 'The connector provides managed authentication across surfaces. VS Code will connect it first, then remove 1 matching MCP configuration(s).\n\nVS Code will then uninstall these plugins, including all their components: Slack.',
+			warnings: [],
+			errors: [],
+		});
+	});
+
+	test('preserves the plugin when connector installation fails or is cancelled', async () => {
+		for (const options of [{ failInstall: true }, { confirmed: false }]) {
+			const fixture = setupConnectorUpgrade(options);
+			await fixture.run();
+			assert.deepStrictEqual(fixture.operations, options.failInstall ? ['connect'] : []);
+			assert.strictEqual(fixture.errors.length, options.failInstall ? 1 : 0);
+			fixture.dispose();
+		}
+	});
+
+	test('preserves a plugin changed or newly required while connecting', async () => {
+		for (const options of [{ changeDuringInstall: true }, { requireDuringInstall: true }, { required: true, unrequireDuringInstall: true }]) {
+			const fixture = setupConnectorUpgrade(options);
+			await fixture.run();
+			assert.deepStrictEqual({ operations: fixture.operations, warnings: fixture.warnings.length }, { operations: ['connect'], warnings: 1 });
+			fixture.dispose();
+		}
+	});
+
+	test('explains that a policy-required plugin remains installed', async () => {
+		const fixture = setupConnectorUpgrade({ required: true });
+		await fixture.run();
+
+		assert.deepStrictEqual({
+			detail: fixture.confirmations[0].detail,
+			operations: fixture.operations,
+			warnings: fixture.warnings.length,
+		}, {
+			detail: 'The connector provides managed authentication across surfaces. VS Code will connect it first.\n\nYour organization requires these plugins, so VS Code will keep them installed: Slack.',
+			operations: ['connect'],
+			warnings: 1,
+		});
+	});
+
+	test('keeps an unrelated plugin that only contains a matching MCP server', async () => {
+		const fixture = setupConnectorUpgrade({ additionalMcpPlugin: true });
+		await fixture.run();
+
+		assert.deepStrictEqual({
+			detail: fixture.confirmations[0].detail,
+			operations: fixture.operations,
+			warnings: fixture.warnings.length,
+		}, {
+			detail: 'The connector provides managed authentication across surfaces. VS Code will connect it first.\n\nVS Code will keep these plugins installed because they may include other components or cannot be uninstalled automatically: Team Tools.',
+			operations: ['connect'],
+			warnings: 1,
+		});
+	});
 
 	test('Marketplace is not registered as a separate management section', () => {
 		assert.strictEqual(aiCustomizationManagementSectionRegistry.getDefault(AICustomizationManagementSection.Marketplace), undefined);
