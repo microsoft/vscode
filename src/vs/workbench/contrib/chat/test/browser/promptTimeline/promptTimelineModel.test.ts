@@ -9,6 +9,8 @@ import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { IMarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
+import { IChatSessionAnnotationService } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { buildAgentMergePrompt } from '../../../../../../platform/agentHost/common/agentMergePrompt.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -67,6 +69,14 @@ suite('PromptTimelineModel', () => {
 			viewportHeight,
 			scrollHeight,
 			getElementTop: item => tops.get(item),
+			// Like the list: scrolls the item to the top, as far as the content allows.
+			reveal: (item: ChatTreeItem) => {
+				const next = Math.min(tops.get(item) ?? 0, scrollHeight - viewportHeight);
+				if (next !== scrollTop) {
+					scrollTop = next;
+					onDidScroll.fire();
+				}
+			},
 		});
 		return {
 			widget,
@@ -144,7 +154,9 @@ suite('PromptTimelineModel', () => {
 		store.add(new PromptTimelineWidgetContrib(widget, services, new TestConfigurationService({
 			[PROMPT_TIMELINE_DISPLAY_SETTING]: 'gutter',
 			[PROMPT_TIMELINE_STICKY_SCROLL_SETTING]: false,
-		}), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true })));
+		}), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+			upcastPartial<IChatSessionAnnotationService>({ getAnnotations: () => [], onDidChangeAnnotations: Event.None }),
+			upcastPartial<IMarkdownRendererService>({})));
 
 		const handle = host.querySelector<HTMLButtonElement>('.prompt-timeline-gutter-rest')!;
 		const titles = () => host.querySelectorAll<HTMLButtonElement>('.prompt-timeline-gutter-row-jump');
@@ -375,6 +387,36 @@ suite('PromptTimelineModel', () => {
 			active: { text: 'Second prompt', index: 2, total: 3 },
 			pinned: true,
 		});
+	});
+
+	test('a prompt jumped to that cannot reach the top stays active at the bottom, until the user scrolls away', () => {
+		const { model, scrollTo } = createModel([
+			{ item: request('request-1', 'First prompt', 1), top: 0 },
+			{ item: request('request-2', 'Second prompt', 2), top: 500 },
+			{ item: request('request-3', 'Third prompt', 3), top: 1000 },
+		], 800, 1400);
+		const active = () => model.activePrompt.get()?.text;
+
+		// Already at the bottom: the jump doesn't scroll, and still selects the last prompt.
+		scrollTo(600);
+		assert.strictEqual(active(), 'Second prompt');
+		model.reveal('request-3');
+		assert.deepStrictEqual(state(model), { active: { text: 'Third prompt', index: 3, total: 3 }, pinned: false });
+
+		// Scrolling away lets the viewport top decide again, back at the bottom too.
+		scrollTo(300);
+		assert.strictEqual(active(), 'First prompt');
+		scrollTo(600);
+		assert.strictEqual(active(), 'Second prompt');
+
+		// From the top, the jump scrolls to the bottom and selects it.
+		scrollTo(0);
+		model.reveal('request-3');
+		assert.strictEqual(active(), 'Third prompt');
+
+		// A prompt that can reach the top is selected by the viewport top, as before.
+		model.reveal('request-1');
+		assert.strictEqual(active(), 'First prompt');
 	});
 
 	test('does not count system-initiated requests as prompts', () => {

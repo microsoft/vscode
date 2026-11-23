@@ -63,6 +63,8 @@ import { ISessionChangesStats, readChatChangesStats } from '../../../../services
 import { AgentSessionApprovalModel, agentSessionApprovalId, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { getTerminalExecutionTargetDescription, getTerminalExecutionTargetMessage } from '../../../chat/common/chat.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
+import { chatSessionAttentionRegistry, getLatestChatSessionAnnotation, IChatSessionAnnotationService } from '../../../chat/common/sessionObserver/chatSessionObserver.js';
+import type { ISessionSummaryHoverData } from '../../../chat/browser/agentSessions/sessionSummaryHover.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -1236,6 +1238,8 @@ export interface ISessionItemTemplate {
 	readonly titleToolbar: MenuWorkbenchToolBar | undefined;
 	readonly renderedSession: ISettableObservable<ISession | undefined>;
 	readonly pendingVoiceIndicator: HTMLElement;
+	/** An extension's call to the session (proposed API `chatSessionAttention`), e.g. a draft to review. */
+	readonly attentionIndicator: HTMLElement;
 	readonly comparisonAttemptStatus: HTMLElement;
 	readonly comparisonAttemptStatusLabel: HTMLElement;
 	readonly detailsRow: HTMLElement;
@@ -1373,6 +1377,13 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		this.scheduledIndicatorRenderer = new ScheduledRequestsIndicatorRenderer(hoverService, notificationService, options.scheduledRequests);
 	}
 
+	/** The session's newest note (proposed API `chatSessionAnnotations`), e.g. its latest progress digest, for its hover: just the headline. */
+	private _latestUpdateHoverData(session: ISession): Pick<ISessionSummaryHoverData, 'latestUpdate'> {
+		const annotations = this.instantiationService.invokeFunction(accessor => accessor.get(IChatSessionAnnotationService) as IChatSessionAnnotationService | undefined);
+		const latest = getLatestChatSessionAnnotation(annotations, session.resource, session.mainChat.get().resource);
+		return latest ? { latestUpdate: { label: latest.label, at: new Date(latest.timestamp), ...(latest.icon ? { icon: latest.icon } : {}) } } : {};
+	}
+
 	renderTemplate(container: HTMLElement): ISessionItemTemplate {
 		const disposables = new DisposableStore();
 		const elementDisposables = disposables.add(new DisposableStore());
@@ -1409,6 +1420,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// Shown when a voice response arrived while this session was unfocused and
 		// is held until it is (mirrors the main window's sessions viewer).
 		const pendingVoiceIndicator = DOM.append(titleRow, $('.session-pending-voice-indicator'));
+		const attentionIndicator = DOM.append(titleRow, $('.session-attention-indicator'));
 		const comparisonAttemptStatus = DOM.append(titleRow, $('span.session-comparison-attempt-status'));
 		const comparisonAttemptStatusLabel = DOM.append(comparisonAttemptStatus, $('span.session-comparison-attempt-status-label'));
 		// The list opens a session on click and on Gesture `tap` (touch).
@@ -1491,7 +1503,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}));
 		}
 
-		return { container, statusIcon, title, titleRow, titleContainer, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
+		return { container, statusIcon, title, titleRow, titleContainer, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, attentionIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionItemTemplate): void {
@@ -1577,7 +1589,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				const hover = createSessionSummaryHover(
 					element,
 					// Observed Branch Changes are read from memory; reading unobserved ones would load the chat from its backend.
-					getSessionSummaryHoverData(element, this.sessionsProvidersService, this.openerService, this.labelService, getCreatorHoverData(element, this.sessionsManagementService, this.agentHostConnectionsService, this.openerService), this.options.compact(), rowObservesMainChatBranchChanges),
+					{
+						...getSessionSummaryHoverData(element, this.sessionsProvidersService, this.openerService, this.labelService, getCreatorHoverData(element, this.sessionsManagementService, this.agentHostConnectionsService, this.openerService), this.options.compact(), rowObservesMainChatBranchChanges),
+						...this._latestUpdateHoverData(element),
+					},
 					this.openerService,
 				);
 				const triage = this.options.getTriageDescription?.(element, undefined);
@@ -1611,6 +1626,25 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		template.elementDisposables.add(autorun(reader => {
 			this._voicePlaybackService.pendingResponseVersion.read(reader);
 			template.pendingVoiceIndicator.classList.toggle('visible', this._voicePlaybackService.hasPendingResponse(pendingVoiceResource));
+		}));
+
+		// An extension calling the user to the session (e.g. a draft to review), until it clears it.
+		const attentionResources = [element.resource, element.mainChat.get().resource];
+		const renderAttention = () => {
+			const attention = chatSessionAttentionRegistry.get(...attentionResources);
+			template.attentionIndicator.className = 'session-attention-indicator' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+			template.attentionIndicator.setAttribute('aria-label', attention?.tooltip ?? '');
+		};
+		renderAttention();
+		template.elementDisposables.add(this.hoverService.setupManagedHover(
+			getDefaultHoverDelegate('element'),
+			template.attentionIndicator,
+			() => chatSessionAttentionRegistry.get(...attentionResources)?.tooltip ?? '',
+		));
+		template.elementDisposables.add(chatSessionAttentionRegistry.onDidChange(resource => {
+			if (attentionResources.some(r => isEqual(r, resource))) {
+				renderAttention();
+			}
 		}));
 
 		// Toolbar context
