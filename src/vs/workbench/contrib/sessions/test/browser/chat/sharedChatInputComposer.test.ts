@@ -22,7 +22,7 @@ import { InMemoryStorageService, IStorageService, StorageScope } from '../../../
 import { ChatDynamicVariableModel } from '../../../../chat/browser/attachments/chatDynamicVariables.js';
 import { IChatAgentService } from '../../../../chat/common/participants/chatAgents.js';
 import { IChatVariablesService, IDynamicVariable } from '../../../../chat/common/attachments/chatVariables.js';
-import { IChatRequestVariableEntry, toPasteVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
+import { IChatRequestVariableEntry, toFileVariableEntry, toPasteVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
 import { IChatDraft } from '../../../../chat/common/attachments/chatDraft.js';
 import { IModelPickerComparison } from '../../../../chat/browser/widget/input/modelPicker/modelPickerComparison.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../../chat/common/constants.js';
@@ -44,6 +44,7 @@ import { IChatService } from '../../../../chat/common/chatService/chatService.js
 import { ComposerInputSnapshot, IComposerInputSnapshot, IComposerSendAttempt, readNewChatDraftState } from '../../../common/newChatDraftState.js';
 import { IChat } from '../../../../../services/sessions/common/session.js';
 import { ITestSessionWithChat } from '../sessionHostTestUtils.js';
+import { ChatSubmitRequestOutcome, IChatSubmitRequestResult } from '../../../../chat/browser/chatSubmitRequestHandlerService.js';
 
 suite('SharedChatInputComposer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -51,7 +52,7 @@ suite('SharedChatInputComposer', () => {
 	const context = toPasteVariableEntry('Context', 'Pasted context', { id: 'context' });
 
 	/** A composer over a fake chat widget, recording what the host is asked to send and the commands it runs. */
-	function createComposer(options: { submitOverride?: INewChatComposerInputOptions['submitOverride']; shouldPersistInput?: () => boolean; sendResult?: boolean | Error; disposeDuringSend?: boolean; canSendRequest?: boolean | IObservable<boolean>; text?: string; attachments?: IChatRequestVariableEntry[]; references?: IDynamicVariable[]; confirmSend?: DeferredPromise<boolean>; focused?: boolean; preserveInputFocusOnSend?: boolean; storageService?: IStorageService; onSend?: () => void; inputSnapshot?: IComposerInputSnapshot; getSavedDraftId?: () => string | undefined; onSendRequest?: () => void; scheduleRequest?: INewChatComposerInputOptions['scheduleRequest']; tryHandle?: (input: string) => Promise<boolean>; session?: IObservable<{ resource: URI; providerId: string; sessionId: string } | undefined> } = {}) {
+	function createComposer(options: { submitOverride?: INewChatComposerInputOptions['submitOverride']; shouldPersistInput?: () => boolean; sendResult?: boolean | Error; disposeDuringSend?: boolean; canSendRequest?: boolean | IObservable<boolean>; text?: string; attachments?: IChatRequestVariableEntry[]; references?: IDynamicVariable[]; confirmSend?: DeferredPromise<boolean>; focused?: boolean; preserveInputFocusOnSend?: boolean; storageService?: IStorageService; onSend?: () => void; inputSnapshot?: IComposerInputSnapshot; getSavedDraftId?: () => string | undefined; onSendRequest?: () => void; scheduleRequest?: INewChatComposerInputOptions['scheduleRequest']; tryHandle?: (input: string) => Promise<boolean | IChatSubmitRequestResult>; session?: IObservable<{ resource: URI; providerId: string; sessionId: string } | undefined> } = {}) {
 		let text = options.text ?? 'Build it';
 		let attachments: IChatRequestVariableEntry[] = options.attachments ?? [context];
 		let references = options.references ?? [];
@@ -122,7 +123,7 @@ suite('SharedChatInputComposer', () => {
 			_store: store.add(new DisposableStore()),
 			_widget: widget,
 			_sending: observableValue('sending', false),
-			_confirmingSend: observableValue('confirmingSend', false),
+			_suppressSendProgress: observableValue('suppressSendProgress', false),
 			_userInteractionSource: store.add(new MutableDisposable()),
 			_readinessWait: readinessWait,
 			_canSendRequest: typeof options.canSendRequest === 'object' ? options.canSendRequest : constObservable(options.canSendRequest ?? true),
@@ -156,7 +157,8 @@ suite('SharedChatInputComposer', () => {
 			logService: new NullLogService(),
 			notificationService: { error: (message: string | Error) => { errors.push(String(message)); }, warn: (message: string) => { warnings.push(message); } },
 			chatSlashCommandService: slashCommands,
-			chatSubmitRequestHandlerService: { tryHandle: (request: { input: string }) => options.tryHandle?.(request.input) ?? Promise.resolve(false) },
+			// As the service answers for its handlers: a handler's `true` handled the request, its `false` went on
+			chatSubmitRequestHandlerService: { tryHandle: async (request: { input: string }) => { const answer = await options.tryHandle?.(request.input) ?? false; return typeof answer === 'boolean' ? { outcome: answer ? ChatSubmitRequestOutcome.Handled : ChatSubmitRequestOutcome.Continue } : answer; } },
 			instantiationService: { createInstance: (ctor: unknown) => ctor === ChatRequestParser ? parser : { cancel: () => { }, disposeSource: () => { } } },
 		});
 		return { composer, widget, executeToolbarElement, readinessWait, inputTransitions, attemptIds, storageWrites: () => storageWrites, state: () => ({ requests, errors, warnings, commands, restoredReferences, input: { text, attachments: attachments.map(entry => entry.id), enabled: inputEnabled }, draftModelState, focusRestored }) };
@@ -588,7 +590,7 @@ suite('SharedChatInputComposer', () => {
 			const widget = {
 				getInput: () => state.text,
 				setInput: (value: string) => { state.text = value; content.fire(); },
-				inputEditor: { onDidChangeModelContent: content.event, getModel: () => undefined },
+				inputEditor: { onDidChangeModelContent: content.event, getModel: () => undefined, getValue: () => state.text },
 				viewModel: { sessionResource: URI.parse('draft:/chat') },
 				supportsFileReferences: true,
 				attachmentModel: {
@@ -680,6 +682,54 @@ suite('SharedChatInputComposer', () => {
 			}, {
 				input: { text: 'keep me', attachments: ['context'], references: ['a'] },
 				snapshot: { text: 'keep me', attachments: ['context'], references: ['a'] },
+			});
+		});
+
+		test('remaps the resources of its attachments and inline references, and of context queued before rendering, keeping its prompt and the snapshot in step', () => {
+			const wsl = (path: string) => URI.from({ scheme: 'vscode-agent-host', authority: 'wsl', path: `/file/-/project${path}` });
+			const mapResource = (resource: URI) => resource.authority === 'wsl' ? resource.with({ authority: 'env' }) : undefined;
+			const file = toFileVariableEntry(wsl('/a.ts'));
+			const snapshot = new ComposerInputSnapshot();
+			const { widget, state } = createEventfulWidget('Fix #a.ts', [file, context], [{ id: file.id, range: new Range(1, 5, 1, 10), isAttachmentReference: true, data: undefined }, reference('c')]);
+			const composer = createSnapshotComposer(widget, snapshot);
+			store.add(Reflect.get(SharedChatInputComposer.prototype, '_trackInputSnapshot').call(composer, widget) as IDisposable);
+			composer.remapDraftResources(mapResource);
+			const queued = [toFileVariableEntry(wsl('/b.ts')), context];
+			const unrendered = createSnapshotComposer({}, snapshot, queued);
+			Reflect.set(unrendered, '_widget', undefined);
+			Reflect.set(unrendered, '_remapsBeforeRestore', []);
+			unrendered.remapDraftResources(mapResource);
+
+			assert.deepStrictEqual({
+				input: { text: state.text, attachments: state.attachments.map(entry => entry.id), references: state.references.map(entry => entry.id) },
+				snapshot: { text: snapshot.get().input.inputText, attachments: snapshot.get().input.attachments.map(entry => entry.id), references: ids(snapshot.get().input) },
+				queued: queued.map(entry => entry.id),
+			}, {
+				input: { text: 'Fix #a.ts', attachments: ['vscode-agent-host://env/file/-/project/a.ts', 'context'], references: ['vscode-agent-host://env/file/-/project/a.ts', 'c'] },
+				snapshot: { text: 'Fix #a.ts', attachments: ['vscode-agent-host://env/file/-/project/a.ts', 'context'], references: ['vscode-agent-host://env/file/-/project/a.ts', 'c'] },
+				queued: ['vscode-agent-host://env/file/-/project/b.ts', 'context'],
+			});
+		});
+
+		test('remaps the saved input it restores as it renders by a remap before rendering, and writes it to the snapshot', () => {
+			const wsl = (path: string) => URI.from({ scheme: 'vscode-agent-host', authority: 'wsl', path: `/file/-/project${path}` });
+			const file = toFileVariableEntry(wsl('/a.ts'));
+			const snapshot = new ComposerInputSnapshot({ input: { inputText: 'Fix #a.ts', attachments: [file], references: [{ id: file.id, range: new Range(1, 5, 1, 10), isAttachmentReference: true, data: undefined }] } });
+			const { widget, state } = createEventfulWidget('', [], []);
+			const composer = createSnapshotComposer({}, snapshot, [toFileVariableEntry(wsl('/b.ts'))]);
+			Reflect.set(composer, '_widget', undefined);
+			Reflect.set(composer, '_remapsBeforeRestore', []);
+			composer.remapDraftResources(resource => resource.authority === 'wsl' ? resource.with({ authority: 'env' }) : undefined);
+			Reflect.set(composer, '_widget', widget);
+			Reflect.get(SharedChatInputComposer.prototype, '_restoreInput').call(composer, widget);
+
+			const env = (path: string) => `vscode-agent-host://env/file/-/project${path}`;
+			assert.deepStrictEqual({
+				input: { text: state.text, attachments: state.attachments.map(entry => entry.id), references: state.references.map(entry => entry.id) },
+				snapshot: { text: snapshot.get().input.inputText, attachments: snapshot.get().input.attachments.map(entry => entry.id), references: ids(snapshot.get().input) },
+			}, {
+				input: { text: 'Fix #a.ts', attachments: [env('/b.ts'), env('/a.ts')], references: [env('/a.ts')] },
+				snapshot: { text: 'Fix #a.ts', attachments: [env('/b.ts'), env('/a.ts')], references: [env('/a.ts')] },
 			});
 		});
 
@@ -825,6 +875,16 @@ suite('SharedChatInputComposer', () => {
 		handling.complete(false);
 
 		assert.deepStrictEqual({ again, first: await first, handled, requests: state().requests.map(request => request.query) }, { again: false, first: true, handled: 1, requests: ['Build it'] });
+	});
+
+	test('a request a submit handler cancels is neither sent nor cleared, and keeps its input', async () => {
+		const { composer, state } = createComposer({ tryHandle: async () => ({ outcome: ChatSubmitRequestOutcome.Cancelled }) });
+		const sent = await composer.submit();
+		assert.deepStrictEqual({ sent, requests: state().requests, input: state().input }, {
+			sent: false,
+			requests: [],
+			input: { text: 'Build it', attachments: ['context'], enabled: true },
+		});
 	});
 
 	test('a send whose session does not get ready in time is not sent, gives its input back as it was and says so', () => runWithFakedTimers({}, async () => {
@@ -1004,7 +1064,7 @@ suite('SharedChatInputComposer', () => {
 		const composer: { _renderBusyState(key: { set(value: string): void }): void } = Object.assign(Object.create(SharedChatInputComposer.prototype), {
 			_store: busyStore,
 			_sending: sending,
-			_confirmingSend: constObservable(false),
+			_suppressSendProgress: constObservable(false),
 			options: { loading },
 		});
 		composer._renderBusyState({ set: value => busy.push(value) });
@@ -1022,27 +1082,62 @@ suite('SharedChatInputComposer', () => {
 	test('shows no progress while the host confirms a send', () => runWithFakedTimers({}, async () => {
 		const busyStore = new DisposableStore();
 		const sending = observableValue('sending', false);
-		const confirmingSend = observableValue('confirmingSend', false);
+		const suppressSendProgress = observableValue('suppressSendProgress', false);
 		const busy: string[] = [];
 		const composer: { _renderBusyState(key: { set(value: string): void }): void } = Object.assign(Object.create(SharedChatInputComposer.prototype), {
 			_store: busyStore,
 			_sending: sending,
-			_confirmingSend: confirmingSend,
+			_suppressSendProgress: suppressSendProgress,
 			options: { loading: constObservable(false) },
 		});
 		composer._renderBusyState({ set: value => busy.push(value) });
 		transaction(tx => {
 			sending.set(true, tx);
-			confirmingSend.set(true, tx);
+			suppressSendProgress.set(true, tx);
 		});
 		await timeout(1000);
 		const whileConfirming = busy.filter(value => value !== '');
-		confirmingSend.set(false, undefined);
+		suppressSendProgress.set(false, undefined);
 		await timeout(1000);
 		sending.set(false, undefined);
 		busyStore.dispose();
 
 		assert.deepStrictEqual({ whileConfirming, busy: busy.filter(value => value !== '') }, { whileConfirming: [], busy: ['sending'] });
+	}));
+
+	test('scheduling blocks duplicate sends without showing send progress', () => runWithFakedTimers({}, async () => {
+		const sending = observableValue('sending', false);
+		const picker = new DeferredPromise<undefined>();
+		const busy: string[] = [];
+		const inputEnabled: boolean[] = [];
+		const composer: { schedule(): Promise<void>; _renderBusyState(key: { set(value: string): void }): void } = Object.assign(Object.create(SharedChatInputComposer.prototype), {
+			_store: store.add(new DisposableStore()),
+			_sending: sending,
+			_suppressSendProgress: observableValue('suppressSendProgress', false),
+			getInputValue: () => 'Build it',
+			getDraft: () => ({ inputText: 'Build it', attachments: [] }),
+			setInputEnabled: (enabled: boolean) => inputEnabled.push(enabled),
+			options: {
+				loading: constObservable(false),
+				canSchedule: constObservable(true),
+				scheduleRequest: () => picker.p,
+			},
+		});
+		composer._renderBusyState({ set: value => busy.push(value) });
+
+		const scheduling = composer.schedule();
+		await timeout(1000);
+		const whilePicking = busy.filter(value => value !== '');
+		await assert.rejects(composer.schedule(), /Send Later is not available/);
+		await picker.complete(undefined);
+		await scheduling;
+
+		sending.set(true, undefined);
+		await timeout(1000);
+		sending.set(false, undefined);
+		assert.deepStrictEqual({ whilePicking, busy: busy.filter(value => value !== ''), inputEnabled }, {
+			whilePicking: [], busy: ['sending'], inputEnabled: [false, true],
+		});
 	}));
 
 	test('uses the model picker progress instead of a separate busy action for comparison sends', () => runWithFakedTimers({}, async () => {
@@ -1053,7 +1148,7 @@ suite('SharedChatInputComposer', () => {
 		const composer: { _renderBusyState(key: { set(value: string): void }): void } = Object.assign(Object.create(SharedChatInputComposer.prototype), {
 			_store: busyStore,
 			_sending: sending,
-			_confirmingSend: constObservable(false),
+			_suppressSendProgress: constObservable(false),
 			options: {
 				loading: constObservable(false),
 				modelPickerComparison: upcastPartial<IModelPickerComparison>({ summary }),

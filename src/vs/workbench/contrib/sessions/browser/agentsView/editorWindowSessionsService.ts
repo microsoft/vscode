@@ -98,6 +98,7 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 	attachChat(): void { }
 	async detachChat(): Promise<void> { }
 	async reopenLastClosedItem(): Promise<void> { }
+	forgetClosedSession(): void { }
 	async restoreVisibleSessions(): Promise<void> { }
 	async openPreviousSession(): Promise<void> { }
 	async openNextSession(): Promise<void> { }
@@ -227,6 +228,10 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 
 	async openSessionsAt(sessions: readonly ISession[], _referenceSessionId: string | undefined, _direction: SessionGridDirection, options?: IOpenSessionsOptions): Promise<void> {
 		await this.openSessionsInGrid(sessions, options);
+	}
+
+	async openSessionInSlot(session: ISession, _targetSessionId: string | undefined, options?: IOpenSessionOptions): Promise<void> {
+		await this.openSessionsInGrid([session], options);
 	}
 
 	async openSessionsInGrid(sessions: readonly ISession[], options?: IOpenSessionOptions): Promise<void> {

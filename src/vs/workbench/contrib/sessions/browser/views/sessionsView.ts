@@ -9,12 +9,15 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { getOrSet } from '../../../../../base/common/map.js';
 import { autorun, derived, derivedOpts, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
 import { isWeb } from '../../../../../base/common/platform.js';
+import { getComparisonKey } from '../../../../../base/common/resources.js';
 import { Orientation } from '../../../../../base/browser/ui/sash/sash.js';
 import { IView, Sizing, SplitView } from '../../../../../base/browser/ui/splitview/splitview.js';
 import { Color } from '../../../../../base/common/color.js';
+import { ChatViewId } from '../../../chat/browser/chat.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -33,11 +36,12 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { localize } from '../../../../../nls.js';
-import { SessionsList, SessionsGrouping, SessionsSorting } from './sessionsList.js';
+import { SessionsList } from './sessionsList.js';
+import { SessionsGrouping, SessionsSorting } from './sessionsListCommon.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
-import { getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, sessionFilterKey } from './sessionsListFilters.js';
+import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
 import { Action2, IMenuService, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -55,8 +59,11 @@ import { getMainWindowHost, ISessionHost, ISessionHostService } from '../../../.
 import { ISessionsService } from '../sessionsService.js';
 import { ISessionDraftsService } from '../sessionDraftsService.js';
 import { IScheduledChatsService } from '../scheduledChatsService.js';
+import { IChatScheduledRequest } from '../../../chat/common/model/chatViewModel.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
-import { Menus } from '../menus.js';
+import { IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { Menus, SessionsViewShowGroup } from '../menus.js';
 import { MobileSessionFilterChips } from '../mobile/mobileSessionFilterChips.js';
 import { IMobileSortGroupSheetItem, showMobileSortGroupSheet } from '../mobile/mobileSortGroupSheet.js';
 import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.js';
@@ -71,6 +78,7 @@ import { CustomizationsNavigationState } from '../customizationsNavigationState.
 import { createSessionsListNotices, ISessionsListNoticeHost } from './sessionsListNotice.js';
 import { SessionStorageCleanupNotice } from './sessionStorageCleanupNotice.js';
 import { SessionsListNotification } from './sessionsListNotification.js';
+import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { SessionsInboxScope } from './sessionsInboxScope.js';
 import { readPaneSessions } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { ChatCustomizationsLocation, resolveChatCustomizationsLocation } from '../../../chat/common/customizationsLocation.js';
@@ -79,6 +87,7 @@ import { ChatConfiguration } from '../../../chat/common/constants.js';
 const $ = DOM.$;
 export const SessionsViewId = 'sessions.workbench.view.sessionsView';
 const GROUPING_STORAGE_KEY = 'sessionsViewPane.grouping';
+const NON_INBOX_GROUPING_STORAGE_KEY = 'sessionsViewPane.nonInboxGrouping';
 const SORTING_STORAGE_KEY = 'sessionsViewPane.sorting';
 const COMPACT_STORAGE_KEY = 'sessionsViewPane.compact';
 const CUSTOMIZATIONS_MIN_HEIGHT = 129;
@@ -162,41 +171,37 @@ export const SessionsViewFocusedContext = ContextKeyExpr.or(FocusedViewContext.i
 
 export const SessionsViewGroupingContext = new RawContextKey<string>('sessionsViewPane.grouping', SessionsGrouping.Workspace);
 export const SessionsViewSortingContext = new RawContextKey<string>('sessionsViewPane.sorting', SessionsSorting.Created);
+/** Whether the Chat view shows the shared sessions list, whose actions contribute to the title of the Chat view. */
+export const ChatViewSessionsListContext = new RawContextKey<boolean>('chatViewSessionsList', false);
+/** The `when` of the actions of the shared sessions list in the title of the Chat view. */
+export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatViewSessionsListContext, ChatContextKeys.enabled, ChatContextKeys.agentSessionsViewerVisible)!;
 export const SessionsViewCompactContext = new RawContextKey<boolean>('sessionsViewPane.compact', false);
 export const IsWorkspaceGroupCappedContext = new RawContextKey<boolean>('sessionsViewPane.workspaceGroupCapped', true);
-/** The groupings a Sessions view offers by default, as the Agents window's does: all but {@link SessionsGrouping.Worktree}. */
-export const DEFAULT_SESSIONS_GROUPINGS: readonly SessionsGrouping[] = Object.values(SessionsGrouping).filter(grouping => grouping !== SessionsGrouping.Worktree);
+/** The groupings a Sessions view offers by default, as the Agents window's does: all of them. */
+export const DEFAULT_SESSIONS_GROUPINGS: readonly SessionsGrouping[] = Object.values(SessionsGrouping);
 
 /**
- * Per grouping, the context key that says whether the Sessions view offers it. Where no Sessions view binds them, such as
- * in the Command Palette outside one, a view offers {@link DEFAULT_SESSIONS_GROUPINGS}: those say whether they are
- * unavailable, the others whether they are offered.
+ * Per grouping, the context key that says whether the Sessions view does not offer it. Where no Sessions view binds them,
+ * such as in the Command Palette outside one, a view offers {@link DEFAULT_SESSIONS_GROUPINGS}.
  */
-const groupingContexts = new Map(Object.values(SessionsGrouping).map(grouping => [grouping, DEFAULT_SESSIONS_GROUPINGS.includes(grouping)
-	? { unavailable: new RawContextKey<boolean>(`sessionsViewPane.groupingUnavailable.${grouping}`, false) }
-	: { offered: new RawContextKey<boolean>(`sessionsViewPane.groupingOffered.${grouping}`, false) }]));
+const groupingUnavailableContexts = new Map(Object.values(SessionsGrouping).map(grouping => [grouping, new RawContextKey<boolean>(`sessionsViewPane.groupingUnavailable.${grouping}`, false)]));
 
 /** Whether the Sessions view offers `grouping`, such as in its Grouping menu. */
 export function sessionsViewOffersGrouping(grouping: SessionsGrouping): ContextKeyExpression {
-	const context = groupingContexts.get(grouping)!;
-	return context.unavailable ? context.unavailable.negate() : context.offered!;
+	return groupingUnavailableContexts.get(grouping)!.negate();
 }
 
 /** Binds in `contextKeyService` that a Sessions view offers the `offered` groupings, and no others. */
 export function bindSessionsViewGroupings(contextKeyService: IContextKeyService, offered: readonly SessionsGrouping[]): void {
-	for (const [grouping, context] of groupingContexts) {
-		if (context.unavailable) {
-			context.unavailable.bindTo(contextKeyService).set(!offered.includes(grouping));
-		} else {
-			context.offered!.bindTo(contextKeyService).set(offered.includes(grouping));
-		}
+	for (const [grouping, context] of groupingUnavailableContexts) {
+		context.bindTo(contextKeyService).set(!offered.includes(grouping));
 	}
 }
 
 /**
  * The grouping a stored value names, or `undefined` for a value this build does not know or this view does not offer:
- * a view keeps its default for a grouping that another view sharing the stored grouping offers, such as Worktree, which
- * only the Agents view of an editor window offers, or Workspace, which it does not. The stored value stays as it is.
+ * a view keeps its default for a grouping that another view sharing the stored grouping offers, such as Workspace, which
+ * the Sessions view of an editor window does not offer. The stored value stays as it is.
  */
 export function getStoredSessionsGrouping(stored: string | undefined, groupings: readonly SessionsGrouping[]): SessionsGrouping | undefined {
 	return groupings.find(grouping => grouping === stored);
@@ -279,7 +284,7 @@ export interface ISessionsViewOptions extends IViewPaneOptions {
 
 	/**
 	 * The groupings it offers, and the one it shows until one of them is chosen, such as when the chosen one is not offered;
-	 * by default, {@link DEFAULT_SESSIONS_GROUPINGS}, and without a `default`, Inbox or Workspace as the Inbox setting says.
+	 * by default, {@link DEFAULT_SESSIONS_GROUPINGS}, and without a `default`, Workspace.
 	 */
 	readonly groupings?: { readonly offered: readonly SessionsGrouping[]; readonly default?: SessionsGrouping };
 
@@ -357,6 +362,9 @@ export class SessionsView extends ViewPane {
 		@ISessionDraftsService private readonly sessionDraftsService: ISessionDraftsService,
 		@IScheduledChatsService private readonly scheduledChatsService: IScheduledChatsService,
 		@ISessionsViewLocator sessionsViewLocator: ISessionsViewLocator,
+		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@ISessionsListUndoService private readonly undoService: ISessionsListUndoService,
 	) {
 		super(options.headerInTitle ? { ...options, titleMenuId: Menus.SidebarSessionsHeader } : options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.headerInTitle = !!options.headerInTitle;
@@ -374,7 +382,7 @@ export class SessionsView extends ViewPane {
 		// Restore persisted grouping
 		this.groupings = options.groupings;
 		this.quickChatsInTimeGrouping = !!options.quickChatsInTimeGrouping;
-		this.currentGrouping = getStoredSessionsGrouping(this.storageService.get(GROUPING_STORAGE_KEY, StorageScope.PROFILE), this.offeredGroupings);
+		this.initializeGrouping();
 
 		// Restore persisted sorting
 		const storedSorting = this.storageService.get(SORTING_STORAGE_KEY, StorageScope.PROFILE);
@@ -388,13 +396,6 @@ export class SessionsView extends ViewPane {
 		bindSessionsViewGroupings(contextKeyService, this.offeredGroupings);
 		this.groupingContextKey = SessionsViewGroupingContext.bindTo(contextKeyService);
 		this.groupingContextKey.set(this.grouping);
-		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(SESSIONS_LIST_INBOX_ENABLED_SETTING) && this.currentGrouping === undefined) {
-				this.groupingContextKey?.set(this.grouping);
-				this.sessionsControl?.update(true);
-				this.updateHeaderLayout();
-			}
-		}));
 		this.sortingContextKey = SessionsViewSortingContext.bindTo(contextKeyService);
 		this.sortingContextKey.set(this.currentSorting);
 		this.compactContextKey = SessionsViewCompactContext.bindTo(contextKeyService);
@@ -491,7 +492,18 @@ export class SessionsView extends ViewPane {
 			scheduledSessions: derived(this, reader => this.scheduledChatsService.items.read(reader).filter(item => !item.conversation)),
 			scheduledSessionResources: derived(this, reader => new Set(this.scheduledChatsService.items.read(reader)
 				.flatMap(item => item.conversation ? [item.conversation.sessionResource.toString()] : []))),
+			scheduledRequests: derived(this, reader => {
+				const requests = new Map<string, IChatScheduledRequest[]>();
+				for (const item of this.scheduledChatsService.items.read(reader)) {
+					if (item.conversation) {
+						const key = getComparisonKey(item.conversation.chatResource);
+						requests.set(key, [...requests.get(key) ?? [], item]);
+					}
+				}
+				return requests;
+			}),
 			sectionRowHeight: this.presentation.sectionRowHeight,
+			titleOnlyQuickChatRowHeight: this.presentation.titleOnlyQuickChatRowHeight,
 			overrideStyles: this.getLocationBasedColors().listOverrideStyles,
 			grouping: () => this.grouping,
 			sorting: () => this.currentSorting,
@@ -522,6 +534,9 @@ export class SessionsView extends ViewPane {
 				return this.sessionsService.openSession(session.resource, { preserveFocus, source: 'sessionsList', forceMainChat: true }).then(onOpened).catch(onUnexpectedError);
 			},
 			canOpenSession: session => this.sessionsService.canOpenSession(session),
+			offersWorktreeFilter: this.workspaceContextService.getWorkbenchMode() !== WorkbenchMode.Agents,
+			// A window about its own folders shows no chats without a workspace while it has a folder
+			listsQuickChats: listsQuickChatsIn(this.workspaceContextService),
 			onChatOpen: (session, chat, preserveFocus, sideBySide) => {
 				const onOpened = () => {
 					if (isWeb && isPhoneLayout(this.layoutService)) {
@@ -595,7 +610,15 @@ export class SessionsView extends ViewPane {
 			bottom: createNoticeHost(sessionsContent),
 		})) { this._register(notice); }
 		this._register(this.onDidChangeBodyVisibility(visible => sessionsControl.setVisible(visible)));
-		this.listNotification = this._register(this.instantiationService.createInstance(SessionsListNotification, sessionsContent, () => sessionsControl.focus()));
+		const listNotification = this._register(this.instantiationService.createInstance(SessionsListNotification, sessionsContent, () => sessionsControl.focus()));
+		this.listNotification = listNotification;
+		// A collapsed view, or one in a hidden part of the window, would count down a notice the user can't see.
+		listNotification.setVisible(this.isBodyVisible());
+		this._register(this.onDidChangeBodyVisibility(() => listNotification.setVisible(this.isBodyVisible())));
+		this._register(this.undoService.registerPresenter({
+			isVisible: () => this.isBodyVisible(),
+			show: notice => listNotification.show(notice),
+		}));
 
 		// Toggle header label/actions visibility when find widget opens/closes
 		this._register(sessionsControl.onDidChangeFindOpenState(open => {
@@ -615,7 +638,6 @@ export class SessionsView extends ViewPane {
 		this.workspaceGroupCappedContextKey?.set(sessionsControl.isWorkspaceGroupCapped());
 
 		this.registerSessionFilters(sessionsControl);
-		this.registerAutomationFilter(sessionsControl);
 		this.registerScheduledFilter(sessionsControl);
 		this.registerArchivedFilter(sessionsControl);
 		this.registerResetFiltersAction();
@@ -647,7 +669,8 @@ export class SessionsView extends ViewPane {
 		}));
 
 		if (filterChipsContainer) {
-			const chips = this._register(new MobileSessionFilterChips(filterChipsContainer));
+			const scopedInstantiationService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.scopedContextKeyService])));
+			const chips = this._register(scopedInstantiationService.createInstance(MobileSessionFilterChips, filterChipsContainer));
 			this._register(chips.onDidRequestSortGroup(() => {
 				this.openSortGroupSheet();
 			}));
@@ -895,31 +918,6 @@ export class SessionsView extends ViewPane {
 
 	private readonly archivedFilterRegistration = this._register(new DisposableStore());
 
-	private registerAutomationFilter(sessionsControl: SessionsList): void {
-		const contextKey = new RawContextKey<boolean>('sessionsViewPane.filter.showAutomationRuns', sessionsControl.filters.isShowAutomationRuns());
-		const contextKeyInstance = contextKey.bindTo(this.scopedContextKeyService);
-		this.filterContextKeys.set(contextKey.key, { key: contextKeyInstance, read: () => sessionsControl.filters.isShowAutomationRuns() });
-		this._register(registerAction2(class extends Action2 {
-			constructor() {
-				super({
-					id: 'sessionsViewPane.filterAutomationRuns',
-					title: localize('showAutomationRuns', "Show Automation Runs"),
-					toggled: ContextKeyExpr.equals(contextKey.key, true),
-					menu: [{
-						id: Menus.SessionsViewFilter,
-						group: '3_visibility',
-						order: 0.5,
-					}],
-				});
-			}
-			override run() {
-				const show = !sessionsControl.filters.isShowAutomationRuns();
-				sessionsControl.filters.setShowAutomationRuns(show);
-				contextKeyInstance.set(show);
-			}
-		}));
-	}
-
 	private registerScheduledFilter(sessionsControl: SessionsList): void {
 		const contextKey = new RawContextKey<boolean>('sessionsViewPane.filter.scheduledOnly', sessionsControl.filters.isScheduledOnly());
 		const contextKeyInstance = contextKey.bindTo(this.scopedContextKeyService);
@@ -928,13 +926,13 @@ export class SessionsView extends ViewPane {
 			constructor() {
 				super({
 					id: 'sessionsViewPane.filterScheduled',
-					title: localize('scheduledOnly', "Scheduled Only"),
+					title: localize('showOnlyScheduled', "Show Only Scheduled"),
 					toggled: ContextKeyExpr.equals(contextKey.key, true),
 					precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.equals(`config.${SESSIONS_SEND_LATER_ENABLED_SETTING}`, true)),
 					menu: [{
-						id: Menus.SessionsViewFilter,
-						group: '3_visibility',
-						order: 0.6,
+						id: Menus.SessionsViewShow,
+						group: SessionsViewShowGroup.Visibility,
+						order: 2,
 						when: ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.equals(`config.${SESSIONS_SEND_LATER_ENABLED_SETTING}`, true)),
 					}],
 				});
@@ -948,6 +946,18 @@ export class SessionsView extends ViewPane {
 	}
 
 	private registerSessionFilters(sessionsControl: SessionsList): void {
+		// The Worktrees filter, of an editor window only, whose picked folder opens a session of it once allowed to, as a click
+		// in the list does
+		const offersWorktrees = this.workspaceContextService.getWorkbenchMode() !== WorkbenchMode.Agents;
+		const worktreeOpener = this._register(this.instantiationService.createInstance(SessionsWorktreeOpener,
+			this._mainWindowHost.session,
+			() => this.sessionsManagementService.getSessions().filter(session => sessionsControl.isSessionListed(session)),
+			session => this.sessionsService.canOpenSession(session),
+			session => this.sessionsService.openSession(session.resource, { preserveFocus: false, source: 'sessionsList', forceMainChat: true }).then(() => this._handleSessionOpened(session)).catch(onUnexpectedError),
+			sessionsControl.filters.onDidChange,
+		));
+		// Keeps each filter's command id across rebuilds, since a menu still open resolves the command of a row when it is clicked
+		const filterActionIds = new Map<string, number>();
 		const changed = observableSignalFromEvent(this, Event.any(
 			this.sessionsManagementService.onDidChangeSessions,
 			this.sessionsManagementService.onDidChangeSessionTypes,
@@ -965,8 +975,9 @@ export class SessionsView extends ViewPane {
 				this.sessionsManagementService.getSessions(),
 				environments,
 				(session, reader) => sessionsControl.isSessionListed(session, reader),
+				this.uriIdentityService.extUri,
 				reader,
-			);
+			).filter(option => offersWorktrees || option.filter.kind !== 'worktree');
 			const environmentLabels = new Map(options
 				.filter(option => option.filter.kind === 'environment')
 				.map(option => [option.filter.id, option.label]));
@@ -979,9 +990,10 @@ export class SessionsView extends ViewPane {
 				? !sessionsControl.filters.inboxScope.environment || sessionsControl.filters.inboxScope.environment.id === id
 				: !sessionsControl.filters.isExcluded({ kind: 'environment', id });
 			const includedEnvironments = [...environmentLabels].filter(([id]) => isEnvironmentIncluded(id));
+			const selectedWorktree = sessionsControl.filters.getSelectedWorktree(new Set(options.filter(option => option.filter.kind === 'worktree').map(option => option.filter.id)));
 			const scopedOptions = options
 				.filter(option => option.filter.kind !== 'application' || isEnvironmentIncluded(option.filter.environment))
-				.map(option => ({ ...option, checked: !sessionsControl.filters.isExcluded(option.filter) }));
+				.map(option => ({ ...option, checked: option.filter.kind === 'worktree' ? option.filter.id === selectedWorktree : !sessionsControl.filters.isExcluded(option.filter) }));
 			return {
 				options: scopedOptions,
 				emptySourcesTitle: scopedOptions.some(option => option.filter.kind === 'application') ? undefined
@@ -998,6 +1010,32 @@ export class SessionsView extends ViewPane {
 				group: '2_filters',
 				order: 0,
 			}));
+			// Only while sessions work in worktrees: the sessions of all folders, or of one
+			if (options.some(option => option.filter.kind === 'worktree')) {
+				reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
+					submenu: Menus.SessionsViewWorktree,
+					title: localize('worktrees', "Worktrees"),
+					group: '2_filters',
+					order: 3,
+				}));
+				const allWorktrees = !options.some(option => option.filter.kind === 'worktree' && option.checked);
+				const allWorktreesKey = new RawContextKey('sessionsViewPane.filter.allWorktrees', allWorktrees).bindTo(this.scopedContextKeyService);
+				allWorktreesKey.set(allWorktrees);
+				reader.store.add(toDisposable(() => allWorktreesKey.reset()));
+				reader.store.add(registerAction2(class extends Action2 {
+					constructor() {
+						super({
+							id: 'sessionsViewPane.filter.allWorktrees',
+							title: localize('allWorktrees', "All Worktrees"),
+							toggled: ContextKeyExpr.equals('sessionsViewPane.filter.allWorktrees', true),
+							menu: [{ id: Menus.SessionsViewWorktree, group: '4_worktrees_0_all', order: 0 }],
+						});
+					}
+					override run() {
+						sessionsControl.filters.setSelectedWorktree(undefined);
+					}
+				}));
+			}
 			if (emptySourcesTitle) {
 				reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewSource, {
 					command: {
@@ -1011,8 +1049,9 @@ export class SessionsView extends ViewPane {
 			for (const [index, option] of options.entries()) {
 				const menuId = option.filter.kind === 'environment' ? Menus.SessionsViewEnvironment
 					: option.filter.kind === 'application' ? Menus.SessionsViewSource
-						: Menus.SessionsViewHarness;
-				const id = `sessionsViewPane.filter.${encodeURIComponent(sessionFilterKey(option.filter))}`;
+						: option.filter.kind === 'worktree' ? Menus.SessionsViewWorktree
+							: Menus.SessionsViewHarness;
+				const id = getSessionFilterActionId(option.filter, getOrSet(filterActionIds, sessionFilterKey(option.filter), filterActionIds.size));
 				const contextKey = new RawContextKey(id, option.checked).bindTo(this.scopedContextKeyService);
 				contextKey.set(option.checked);
 				reader.store.add(toDisposable(() => contextKey.reset()));
@@ -1026,7 +1065,12 @@ export class SessionsView extends ViewPane {
 						});
 					}
 					override run() {
-						sessionsControl.filters.setExcluded(option.filter, !sessionsControl.filters.isExcluded(option.filter));
+						if (option.filter.kind === 'worktree') {
+							sessionsControl.filters.setSelectedWorktree(option.filter.id);
+							worktreeOpener.open(option.filter.id).catch(onUnexpectedError);
+						} else {
+							sessionsControl.filters.setExcluded(option.filter, !sessionsControl.filters.isExcluded(option.filter));
+						}
 					}
 				}));
 			}
@@ -1053,8 +1097,8 @@ export class SessionsView extends ViewPane {
 						title,
 						toggled: ContextKeyExpr.equals(archivedContextKey.key, true),
 						menu: [{
-							id: Menus.SessionsViewFilter,
-							group: '3_visibility',
+							id: Menus.SessionsViewShow,
+							group: SessionsViewShowGroup.Visibility,
 							order: 1,
 						}]
 					});
@@ -1102,8 +1146,10 @@ export class SessionsView extends ViewPane {
 		}
 		const restore = sessionsControl.resetFilters();
 		this.syncFilterContextKeys(sessionsControl);
-		this.listNotification?.show({
-			message: localize('filtersReset', "Filters reset"),
+		this.undoService.offerUndo({
+			kind: 'resetFilters',
+			count: 1,
+			message: () => localize('filtersReset', "Filters reset"),
 			help: localize('filtersResetHelp', "This notice appears after resetting the filters. Undo restores the previous filters, including which sessions are shown and how many each section lists."),
 			undo: async () => {
 				restore();
@@ -1287,35 +1333,64 @@ export class SessionsView extends ViewPane {
 				group: 'group',
 			},
 		];
-		if (!this.chatEntitlementService.sentiment.hidden) {
-			items.push({
-				id: SessionsGrouping.Inbox,
-				label: localize('inboxMode', "Inbox Mode"),
-				checked: this.grouping === SessionsGrouping.Inbox,
-				group: 'group',
-			});
-		}
-
 		showMobileSortGroupSheet(this.layoutService.mainContainer, localize('sortGroupSheet.title', "Sort"), items).then(selectedId => {
 			if (!selectedId) {
 				return;
 			}
 			if (selectedId === SessionsSorting.Created || selectedId === SessionsSorting.Updated) {
 				this.setSorting(selectedId);
-			} else if (selectedId === SessionsGrouping.Workspace || selectedId === SessionsGrouping.Repository || selectedId === SessionsGrouping.Environment || selectedId === SessionsGrouping.Date || selectedId === SessionsGrouping.Inbox) {
+			} else if (selectedId === SessionsGrouping.Workspace || selectedId === SessionsGrouping.Repository || selectedId === SessionsGrouping.Environment || selectedId === SessionsGrouping.Date) {
 				this.setGrouping(selectedId);
 			}
 		}).catch(onUnexpectedError);
 	}
 
 	get grouping(): SessionsGrouping {
-		return this.currentGrouping ?? this.groupings?.default ?? (this.configurationService.getValue<boolean>(SESSIONS_LIST_INBOX_ENABLED_SETTING)
-			? SessionsGrouping.Inbox
-			: SessionsGrouping.Workspace);
+		return this.currentGrouping ?? this.groupings?.default ?? SessionsGrouping.Workspace;
 	}
 
 	private get offeredGroupings(): readonly SessionsGrouping[] {
 		return this.groupings?.offered ?? DEFAULT_SESSIONS_GROUPINGS;
+	}
+
+	private get nonInboxGrouping(): SessionsGrouping {
+		return getStoredSessionsGrouping(this.storageService.get(NON_INBOX_GROUPING_STORAGE_KEY, StorageScope.PROFILE),
+			this.offeredGroupings.filter(grouping => grouping !== SessionsGrouping.Inbox)) ?? this.groupings?.default ?? SessionsGrouping.Workspace;
+	}
+
+	private get inboxAvailable(): boolean {
+		return !!this.configurationService.getValue<boolean>(SESSIONS_LIST_INBOX_ENABLED_SETTING)
+			&& !this.configurationService.getValue<boolean>('chat.disableAIFeatures')
+			&& !this.chatEntitlementService.sentiment.hidden;
+	}
+
+	private initializeGrouping(): void {
+		this.currentGrouping = getStoredSessionsGrouping(this.storageService.get(GROUPING_STORAGE_KEY, StorageScope.PROFILE), this.offeredGroupings);
+		this.updateInboxAvailability();
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(SESSIONS_LIST_INBOX_ENABLED_SETTING) || e.affectsConfiguration('chat.disableAIFeatures')) {
+				this.updateInboxAvailability();
+			}
+		}));
+		this._register(this.chatEntitlementService.onDidChangeSentiment(() => this.updateInboxAvailability()));
+	}
+
+	private updateInboxAvailability(): void {
+		if (this.inboxAvailable) {
+			return;
+		}
+		const activeElement = DOM.getActiveElement();
+		const restoreFocus = DOM.isHTMLElement(activeElement) && activeElement.classList.contains('codicon-inbox') && this.element?.contains(activeElement);
+		if (this.grouping === SessionsGrouping.Inbox) {
+			this.setGrouping(this.nonInboxGrouping);
+		}
+		if (restoreFocus) {
+			this.focus();
+		}
+	}
+
+	toggleInbox(): void {
+		this.setGrouping(this.grouping === SessionsGrouping.Inbox ? this.nonInboxGrouping : SessionsGrouping.Inbox);
 	}
 
 	get sorting(): SessionsSorting {
@@ -1327,11 +1402,20 @@ export class SessionsView extends ViewPane {
 	}
 
 	setGrouping(grouping: SessionsGrouping): void {
-		if (this.currentGrouping === grouping || !this.offeredGroupings.includes(grouping)) {
+		if (!this.offeredGroupings.includes(grouping)) {
+			return;
+		}
+		if (grouping === SessionsGrouping.Inbox && !this.inboxAvailable) {
+			throw new Error(localize('inboxUnavailable', "Enable {0} and AI features to use Inbox Mode.", SESSIONS_LIST_INBOX_ENABLED_SETTING));
+		}
+		if (this.currentGrouping === grouping) {
 			return;
 		}
 
 		const preserveCollapseState = this.grouping === SessionsGrouping.Inbox || grouping === SessionsGrouping.Inbox;
+		if (this.grouping !== SessionsGrouping.Inbox) {
+			this.storageService.store(NON_INBOX_GROUPING_STORAGE_KEY, this.grouping, StorageScope.PROFILE, StorageTarget.USER);
+		}
 		this.currentGrouping = grouping;
 		this.storageService.store(GROUPING_STORAGE_KEY, this.currentGrouping, StorageScope.PROFILE, StorageTarget.USER);
 		this.groupingContextKey?.set(this.currentGrouping);

@@ -10,7 +10,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { autorun, derived, IObservable, observableFromEvent, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
 import { ILocalizedString } from '../../../../../platform/action/common/action.js';
-import { MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -24,7 +24,6 @@ import { AgentSessionsViewerOrientation, AgentSessionsViewerPosition } from '../
 import { HideAgentSessionsSidebar, ShowAgentSessionsSidebar } from '../../../chat/browser/agentSessions/agentSessionsActions.js';
 import { ChatViewId } from '../../../chat/browser/chat.js';
 import { IChatViewHostService } from '../../../chat/browser/chatViewHost.js';
-import { ILocalChatAvailabilityService } from '../../../chat/common/localChatAvailability.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration } from '../../../chat/common/constants.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -32,6 +31,7 @@ import { registerAgentsViewNewSessionActions } from '../agentsView/agentsChatPar
 import { ChatViewSessionsListProvider } from '../agentsView/chatViewSessionsList.js';
 import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
 import { EditorWindowSessionsList } from '../agentsView/editorWindowSessionsList.js';
+import { ChatViewSessionsListContext, ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
 import { registerSessionsListAccessibilityHelp } from '../views/sessionsListActions.js';
 import { ChatViewSessionsListAccessibilityHelp } from './chatViewSessionsListAccessibilityHelp.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
@@ -101,7 +101,6 @@ class ChatViewSessionsListFeature extends Disposable {
 
 	constructor(
 		@IInstantiationService instantiationService: IInstantiationService,
-		@ILocalChatAvailabilityService localChatAvailabilityService: ILocalChatAvailabilityService,
 		@IEditorWindowSessionsRuntime sessionsRuntime: IEditorWindowSessionsRuntime,
 		@IChatViewHostService private readonly _chatViewHostService: IChatViewHostService,
 		@IContextKeyService contextKeyService: IContextKeyService,
@@ -112,9 +111,6 @@ class ChatViewSessionsListFeature extends Disposable {
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 	) {
 		super();
-
-		// No new local chats, which the list does not show
-		this._register(localChatAvailabilityService.hide());
 
 		// The sessions providers, held while the Chat view, which lists their sessions, shows
 		this._register(sessionsRuntime.enable({ viewIds: [ChatViewId] }));
@@ -129,6 +125,10 @@ class ChatViewSessionsListFeature extends Disposable {
 		const sessionsOnlyContext = ChatViewSessionsOnlyContext.bindTo(contextKeyService);
 		this._register(autorun(reader => sessionsOnlyContext.set(sessionsOnly.read(reader))));
 		this._register(toDisposable(() => sessionsOnlyContext.reset()));
+
+		const sessionsListContext = ChatViewSessionsListContext.bindTo(contextKeyService);
+		sessionsListContext.set(true);
+		this._register(toDisposable(() => sessionsListContext.reset()));
 
 		this._register(registerSessionsSidebarToggle());
 		this.showChatViewChat(sessionsOnly);
@@ -195,6 +195,12 @@ function registerSessionsSidebarToggle(): IDisposable {
 			group: 'navigation',
 			order: 100,
 			when: ContextKeyExpr.and(inChatView, ChatContextKeys.agentSessionsViewerOrientation.isEqualTo(item.orientation), ChatContextKeys.agentSessionsViewerPosition.isEqualTo(item.position)),
+		}));
+		store.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
+			command: { ...item.command, icon: item.icon },
+			group: 'navigation',
+			order: 100,
+			when: ContextKeyExpr.and(ChatViewSessionsListTitleContext, ChatViewSessionsOnlyContext.negate(), ChatContextKeys.agentSessionsViewerOrientation.isEqualTo(item.orientation), ChatContextKeys.agentSessionsViewerPosition.isEqualTo(item.position)),
 		}));
 	}
 	return store;

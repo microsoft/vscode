@@ -7,19 +7,19 @@ import assert from 'assert';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IViewletViewOptions } from '../../../../browser/parts/views/viewsViewlet.js';
-import { Extensions as ViewExtensions, IViewContainerDescriptor, IViewsRegistry } from '../../../../common/views.js';
-import { AGENTS_VIEW_SETUP_VIEW_ID, AgentsViewAvailable, AgentsViewNeedsSetup, AgentsViewWhen } from '../../browser/agentsView/agentsView.js';
-import { createEditorWindowSessionsViewOptions, EDITOR_WINDOW_SESSIONS_GROUPINGS, EditorWindowSessionsList, registerEditorWindowSessionsViews } from '../../browser/agentsView/editorWindowSessionsList.js';
+import { createEditorWindowSessionsScope, createEditorWindowSessionsViewOptions, EDITOR_WINDOW_SESSIONS_GROUPINGS, EditorWindowSessionsList } from '../../browser/agentsView/editorWindowSessionsList.js';
 import { EditorWindowSessionsContext, SessionsView, SessionsViewId } from '../../browser/views/sessionsView.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { SessionsGrouping } from '../../browser/views/sessionsList.js';
+import { SessionsGrouping } from '../../browser/views/sessionsListCommon.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -29,10 +29,29 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { registerSessionsListAccessibilityHelp, registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
 import { registerSessionsListConfiguration, sessionsListConfigurationProperties } from '../../browser/sessionsConfiguration.js';
+import { NEW_SESSION_WELCOME_GRAPHIC_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../common/chatConstants.js';
 
 suite('EditorWindowSessionsList', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the providers list only the sessions of the window\'s folders in a folder window, and every session in a plain empty window and in the Agents window', () => {
+		const scoped = (folders: readonly URI[], scope: URI | undefined) => {
+			const owner = {};
+			return createEditorWindowSessionsScope(owner, upcastPartial<IWorkspaceContextService>({
+				onDidChangeWorkspaceFolders: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				getWorkbenchScope: () => scope,
+				getWorkspace: () => upcastPartial<IWorkspace>({ folders: folders.map(uri => upcastPartial<IWorkspaceFolder>({ uri })) }),
+			})).get();
+		};
+		const folder = URI.file('/work/vscode');
+		assert.deepStrictEqual({
+			folderWindow: scoped([folder], folder),
+			emptyWindow: scoped([], undefined),
+			agentsWindow: scoped([folder], undefined),
+		}, { folderWindow: true, emptyWindow: false, agentsWindow: false });
+	});
 
 	test('every editor window view gets the same options', () => {
 		const scoped = observableValue('scoped', true);
@@ -58,26 +77,6 @@ suite('EditorWindowSessionsList', () => {
 		const section = createEditorWindowSessionsViewOptions({ id: SessionsViewId } as IViewletViewOptions, scoped, 'section');
 		assert.deepStrictEqual({ ...section, headerInTitle: true }, title);
 		assert.deepStrictEqual([title.headerInTitle, section.headerInTitle], [true, false]);
-	});
-
-	test('registers the Sessions view and the setup view in the container', () => {
-		const container = { id: 'test.editorWindowSessionsList', title: localize2Value('Chat'), icon: undefined } as unknown as IViewContainerDescriptor;
-		const registry = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
-		// Another suite may have registered the Agents window's own Sessions view, as ids are registered once
-		const existing = registry.getView(SessionsViewId);
-		const existingContainer = registry.getViewContainer(SessionsViewId);
-		if (existing && existingContainer) {
-			registry.deregisterViews([existing], existingContainer);
-		}
-		store.add(registerEditorWindowSessionsViews(container, observableValue('scoped', false)));
-		if (existing && existingContainer) {
-			store.add(toDisposable(() => registry.registerViews([existing], existingContainer)));
-		}
-		const views = registry.getViews(container).map(view => ({ id: view.id, when: view.when?.serialize() }));
-		assert.deepStrictEqual(views, [
-			{ id: SessionsViewId, when: AgentsViewWhen.serialize() },
-			{ id: AGENTS_VIEW_SETUP_VIEW_ID, when: ContextKeyExpr.and(AgentsViewAvailable, AgentsViewNeedsSetup)?.serialize() },
-		]);
 	});
 
 	test('the sessions list marks the window and registers its settings, and its actions and the caller\'s as its view first shows, until it is disposed', () => {
@@ -112,10 +111,6 @@ suite('EditorWindowSessionsList', () => {
 		});
 	});
 
-	function localize2Value(value: string) {
-		return { value, original: value, toString: () => value };
-	}
-
 	test('the accessibility help of the sessions list\'s Undo notice registers once while any holder holds it, also the list\'s actions, and goes with the last', () => {
 		const helps = () => AccessibleViewRegistry.getImplementations().filter(help => help.name === 'sessions-list-notification').length;
 		// The Agents window's list, which other tests load, may hold it for good
@@ -148,6 +143,18 @@ suite('EditorWindowSessionsList', () => {
 		}
 
 		assert.strictEqual(kept, true);
+	});
+
+	test('registering the settings of the sessions list registers those of the New Session composer for an editor window, while held', () => {
+		const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		const registered = () => [WORKSPACE_OPT_OUT_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING].map(key => configurationRegistry.getConfigurationProperties()[key]?.experiment?.mode);
+		// The Agents window's New Session composer, which other tests load, may hold them for good
+		const before = registered();
+		const settings = registerSessionsListConfiguration();
+		const held = registered();
+		settings.dispose();
+
+		assert.deepStrictEqual({ held, after: registered() }, { held: ['auto', 'auto'], after: before });
 	});
 
 	test('with its header in the view title, the Sessions view shows only the find widget in its header row while Find is open, at the row\'s full width', () => {
