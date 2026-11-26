@@ -123,6 +123,11 @@ export interface IAgentHostTerminalManager {
 	createTerminal(params: CreateTerminalParams, options?: { shell?: string; preventShellHistory?: boolean; nonInteractive?: boolean; vscodeTerminalIdentity?: boolean }): Promise<void>;
 	writeInput(uri: string, data: string): void;
 	sendText(uri: string, data: string, options: ISendTextOptions): Promise<void>;
+	/**
+	 * Pauses PTY output for a terminal until the returned hold and every other
+	 * hold on it is disposed. Returns `undefined` for terminals without a PTY.
+	 */
+	holdOutput(uri: string): IDisposable | undefined;
 	onData(uri: string, cb: (data: string) => void): IDisposable;
 	onExit(uri: string, cb: (exitCode: number) => void): IDisposable;
 	onClaimChanged(uri: string, cb: (claim: TerminalClaim) => void): IDisposable;
@@ -183,6 +188,8 @@ interface IManagedTerminal {
 	commandTracker?: ICommandTracker;
 	headlessTerminal?: AgentHostHeadlessTerminal;
 	terminalQueryFilterState: ITerminalQueryFilterState;
+	/** Active {@link IAgentHostTerminalManager.holdOutput} holds; PTY output is paused while non-zero. */
+	outputHolds: number;
 }
 
 /**
@@ -450,6 +457,7 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 			commandTracker,
 			headlessTerminal,
 			terminalQueryFilterState: { pendingData: '' },
+			outputHolds: 0,
 		};
 
 		this._terminals.set(uri, managed);
@@ -516,6 +524,43 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 	/** Send input data to a terminal's PTY process (from client-dispatched actions). */
 	private _writeInput(uri: string, data: string): void {
 		this.writeInput(uri, data);
+	}
+
+	/**
+	 * Pauses reading the terminal's PTY until the returned hold and every
+	 * other hold on it is disposed, so a program writing faster than a client
+	 * can receive blocks instead of queueing unbounded output.
+	 */
+	holdOutput(uri: string): IDisposable | undefined {
+		const terminal = this._terminals.get(uri);
+		if (!terminal) {
+			return undefined;
+		}
+		if (terminal.outputHolds++ === 0) {
+			this._setPtyPaused(terminal, true);
+		}
+		let released = false;
+		return toDisposable(() => {
+			if (released) {
+				return;
+			}
+			released = true;
+			if (--terminal.outputHolds === 0 && this._terminals.get(uri) === terminal) {
+				this._setPtyPaused(terminal, false);
+			}
+		});
+	}
+
+	private _setPtyPaused(terminal: IManagedTerminal, paused: boolean): void {
+		try {
+			if (paused) {
+				terminal.pty.pause();
+			} else {
+				terminal.pty.resume();
+			}
+		} catch (err) {
+			this._logService.debug(`[TerminalManager] Failed to ${paused ? 'pause' : 'resume'} PTY output for ${terminal.uri}: ${err instanceof Error ? err.message : String(err)}`);
+		}
 	}
 
 	/** Send input data to a terminal's PTY process. */

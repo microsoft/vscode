@@ -200,6 +200,11 @@ export class AgentHostChannelSubscription extends Disposable {
 		return this._delivery.drain();
 	}
 
+	/** Bytes of queued data notifications that have not been fully sent yet. */
+	get queuedBytes(): number {
+		return this._delivery.queuedBytes;
+	}
+
 	/** Sends any credit that is waiting to be batched. */
 	flushCredit(): void {
 		this._delivery.flushCredit();

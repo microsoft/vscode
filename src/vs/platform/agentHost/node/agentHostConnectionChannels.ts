@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { onUnexpectedError } from '../../../base/common/errors.js';
+import { Emitter } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { ILogService } from '../../log/common/log.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
@@ -22,8 +23,31 @@ export interface IAgentHostServedChannel extends IDisposable {
 	send?(message: JsonRpcNotification): void;
 }
 
+/**
+ * Queued bytes at which a state channel reports that its peer is falling
+ * behind, and below which it reports that the peer caught up again. Both
+ * are far below the channel's send queue limit, so a producer that pauses
+ * while a channel is backlogged never makes the channel fail.
+ */
+export interface IChannelBacklogThresholds {
+	readonly highBytes: number;
+	readonly lowBytes: number;
+}
+
+const defaultChannelBacklogThresholds: IChannelBacklogThresholds = {
+	highBytes: 4 * 1024 * 1024,
+	lowBytes: 1024 * 1024,
+};
+
+/** Reports that a served state channel's peer fell behind or caught up. */
+export interface IChannelBacklogChange {
+	readonly channel: string;
+	readonly backlogged: boolean;
+}
+
 class StateChannel extends Disposable implements IAgentHostServedChannel {
 	private readonly _subscription = this._register(new MutableDisposable<AgentHostChannelSubscription>());
+	private _backlogged = false;
 
 	constructor(
 		private readonly _channel: string,
@@ -32,6 +56,8 @@ class StateChannel extends Disposable implements IAgentHostServedChannel {
 		private readonly _scheduler: AgentHostChannelScheduler,
 		readonly accept: (message: JsonRpcNotification) => void,
 		private readonly _reportFailure: (error: Error) => void,
+		private readonly _backlogThresholds: IChannelBacklogThresholds,
+		private readonly _onDidChangeBacklog: (backlogged: boolean) => void,
 	) { super(); }
 
 	start(flowControl: ChannelFlowControl): void {
@@ -61,12 +87,43 @@ class StateChannel extends Disposable implements IAgentHostServedChannel {
 	}
 
 	send(message: JsonRpcNotification): void {
-		this._subscription.value?.send(message);
+		const subscription = this._subscription.value;
+		if (!subscription) {
+			return;
+		}
+		const sent = subscription.send(message);
+		this._updateBacklog(subscription);
+		// A failed send fails the subscription, which reports its own error.
+		sent.then(() => this._updateBacklog(subscription), () => { });
+	}
+
+	override dispose(): void {
+		this._setBacklogged(false);
+		super.dispose();
+	}
+
+	private _updateBacklog(subscription: AgentHostChannelSubscription): void {
+		if (this._subscription.value !== subscription) {
+			return;
+		}
+		const queuedBytes = subscription.queuedBytes;
+		this._setBacklogged(this._backlogged ? queuedBytes > this._backlogThresholds.lowBytes : queuedBytes > this._backlogThresholds.highBytes);
+	}
+
+	private _setBacklogged(backlogged: boolean): void {
+		if (this._backlogged !== backlogged) {
+			this._backlogged = backlogged;
+			this._onDidChangeBacklog(backlogged);
+		}
 	}
 }
 
 /** Owns all served channels and their scheduler for exactly one transport. */
 export class AgentHostConnectionChannels extends Disposable {
+	private readonly _onDidChangeBacklog = this._register(new Emitter<IChannelBacklogChange>());
+	/** Fires when a served state channel's peer falls behind or catches up. */
+	readonly onDidChangeBacklog = this._onDidChangeBacklog.event;
+
 	private readonly _channels = this._register(new DisposableMap<string, IAgentHostServedChannel>());
 	readonly scheduler: AgentHostChannelScheduler;
 	readonly tcp: AgentHostTcpConnections;
@@ -77,6 +134,7 @@ export class AgentHostConnectionChannels extends Disposable {
 		getSequence: () => number,
 		private readonly _logService: ILogService,
 		private readonly _telemetryService: ITelemetryService,
+		private readonly _backlogThresholds: IChannelBacklogThresholds = defaultChannelBacklogThresholds,
 	) {
 		super();
 		this.scheduler = this._register(new AgentHostChannelScheduler(_transport, error => reportAgentHostChannelFailure(_logService, _telemetryService, 'host', undefined, error, true)));
@@ -101,7 +159,9 @@ export class AgentHostConnectionChannels extends Disposable {
 			existing.getSnapshot = getSnapshot;
 		} else {
 			this._channels.set(channel, new StateChannel(channel, getSnapshot, this._transport, this.scheduler, accept,
-				error => reportAgentHostChannelFailure(this._logService, this._telemetryService, 'host', channel, error, true)));
+				error => reportAgentHostChannelFailure(this._logService, this._telemetryService, 'host', channel, error, true),
+				this._backlogThresholds,
+				backlogged => this._onDidChangeBacklog.fire({ channel, backlogged })));
 		}
 	}
 

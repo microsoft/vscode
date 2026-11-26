@@ -47,6 +47,7 @@ export class TestAgentHostTerminalManager extends Disposable implements IAgentHo
 		this._onDidCreateTerminal.fire(params.channel);
 	}
 	writeInput(): void { }
+	holdOutput(): undefined { return undefined; }
 	async sendText(uri: string, data: string): Promise<void> { this.sentTexts.push({ uri, data }); }
 	onData(_uri: string, cb: (data: string) => void): IDisposable { return this._onData.event(cb); }
 	onExit(_uri: string, cb: (exitCode: number) => void): IDisposable { return this._onExit.event(cb); }

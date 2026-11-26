@@ -1388,6 +1388,14 @@ export interface IAgentService {
 	 * short grace period before disposal.
 	 */
 	onResourceWatchUnsubscribed(channel: string): boolean;
+
+	/**
+	 * Asks the producer of a channel's data to pause while a client is too far
+	 * behind on it, such as a terminal whose output arrives faster than a slow
+	 * connection can carry it. Output resumes once every hold is disposed.
+	 * Returns `undefined` when the channel's producer cannot be paused.
+	 */
+	holdChannelOutput?(channel: string): IDisposable | undefined;
 }
 
 /** Options for {@link IAgentService.importSession}. Whether to reload a loaded chat is the host's decision. */

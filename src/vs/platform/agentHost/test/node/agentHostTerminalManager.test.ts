@@ -227,8 +227,9 @@ class TestPty implements IPty {
 	}
 
 	kill(): void { }
-	pause(): void { }
-	resume(): void { }
+	readonly flowControl: ('pause' | 'resume')[] = [];
+	pause(): void { this.flowControl.push('pause'); }
+	resume(): void { this.flowControl.push('resume'); }
 }
 
 class TestAgentHostTerminalManager extends AgentHostTerminalManager {
@@ -342,6 +343,40 @@ suite('AgentHostTerminalManager – command detection integration', () => {
 		await manager.sendText('agenthost-terminal://test/command-input', 'echo first\necho second', { shouldExecute: true });
 
 		assert.deepStrictEqual(pty.writes, ['echo first\recho second\r']);
+	});
+
+	test('pauses PTY output while any output hold is active', async () => {
+		const logService = new NullLogService();
+		const stateManager = disposables.add(new AgentHostStateManager(logService));
+		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+		const productService = { _serviceBrand: undefined, applicationName: 'vscode' } as IProductService;
+		const pty = new TestPty();
+		const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
+		const uri = 'agenthost-terminal://test/held-output';
+
+		const createTerminal = manager.createTerminal({
+			channel: uri,
+			claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
+			cwd: process.cwd(),
+			cols: 80,
+			rows: 24,
+		}, { shell: '/bin/bash' });
+		await pty.dataListenerRegistered.p;
+		pty.fireData('prompt');
+		await createTerminal;
+
+		const first = manager.holdOutput(uri);
+		const second = manager.holdOutput(uri);
+		first?.dispose();
+		first?.dispose();
+		const whileSecondHeld = [...pty.flowControl];
+		second?.dispose();
+
+		assert.deepStrictEqual({ whileSecondHeld, afterRelease: pty.flowControl, unknownTerminal: manager.holdOutput('agenthost-terminal://test/missing') }, {
+			whileSecondHeld: ['pause'],
+			afterRelease: ['pause', 'resume'],
+			unknownTerminal: undefined,
+		});
 	});
 
 	test('writes bracketed paste command input when enabled by the terminal', async () => {

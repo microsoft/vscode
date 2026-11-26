@@ -63,6 +63,7 @@ class TestAgentHostTerminalManager implements IAgentHostTerminalManager {
 	writeInput(uri: string, data: string): void {
 		this.writes.push({ uri, data });
 	}
+	holdOutput(): undefined { return undefined; }
 	async sendText(uri: string, data: string, options: ISendTextOptions): Promise<void> {
 		this.sentTexts.push({ uri, data, options });
 		this.writeInput(uri, formatTerminalText(data, options));

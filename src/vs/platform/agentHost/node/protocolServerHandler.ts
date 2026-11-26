@@ -856,6 +856,18 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const channels = disposables.add(new AgentHostConnectionChannels(transport, this._tcpBudget, () => this._stateManager.serverSeq, this._logService, this._telemetryService));
 		this._connectionChannels.set(transport, channels);
 		disposables.add(toDisposable(() => this._connectionChannels.delete(transport)));
+		// While this client falls behind on a channel, ask its producer to hold output.
+		const outputHolds = disposables.add(new DisposableMap<string>());
+		disposables.add(channels.onDidChangeBacklog(({ channel, backlogged }) => {
+			if (!backlogged) {
+				outputHolds.deleteAndDispose(channel);
+			} else {
+				const hold = this._agentService.holdChannelOutput?.(channel);
+				if (hold) {
+					outputHolds.set(channel, hold);
+				}
+			}
+		}));
 		let client: IConnectedClient | undefined;
 		const liveness = disposables.add(new ProtocolLivenessMonitor({
 			pingIntervalMs: CLIENT_PING_INTERVAL,
