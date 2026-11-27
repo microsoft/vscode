@@ -3439,7 +3439,7 @@ suite('ChatPetWidget', () => {
 	test('subagent pets spawn inside the visible window when their platform extends beyond it', () => {
 		const { widget, firstHost, root, firstParent, button, overlay } = createSubagentPetTestHarness({ random: () => 0.99 }, true);
 		root.style.width = `${mainWindow.innerWidth + 240}px`;
-		firstParent.style.left = `${mainWindow.innerWidth - 80}px`;
+		firstParent.style.left = `${mainWindow.innerWidth - 120}px`;
 		firstParent.style.width = '240px';
 		const changed = disposables.add(new Emitter<ChatResponseModelChangeReason>());
 		const tools: ChatToolInvocation[] = [];
@@ -3504,7 +3504,7 @@ suite('ChatPetWidget', () => {
 			firstParent.style.top = '32px';
 			layout();
 			clock.tick(16);
-			assert.ok(subagentPets.every(subagentPet => Math.abs(subagentPet.getBoundingClientRect().width - initialSize) < 0.1));
+			assert.ok([...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')].every(subagentPet => Math.abs(subagentPet.getBoundingClientRect().width - initialSize) < 0.1));
 		}
 	});
 
@@ -3515,7 +3515,6 @@ suite('ChatPetWidget', () => {
 			const tools = Array.from({ length: 100 }, (_, index) => createSubagentTool(`subagent-${index}`));
 			button.style.left = `${petLeft}px`;
 			widget.setHost({ ...firstHost, transition: undefined, model: constObservable(createSubagentTestModel(tools, changed.event)) });
-			const subagentPets = [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')];
 			const checkBounds = (count: number) => {
 				const rects = [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')].map(subagentPet => subagentPet.getBoundingClientRect());
 				const input = firstParent.getBoundingClientRect();
@@ -3524,44 +3523,81 @@ suite('ChatPetWidget', () => {
 				const right = Math.max(...rects.map(rect => rect.right));
 				const top = Math.min(...rects.map(rect => rect.top));
 				const bottom = Math.max(...rects.map(rect => rect.bottom));
-				// This many pets cannot fit in the narrowest area without overlapping.
 				assert.deepStrictEqual({
 					count: rects.length,
 					withinChat: left >= input.left - 0.1 && right <= input.right + 0.1 && top >= movement.top - 0.1 && bottom <= Math.min(input.top, movement.bottom) + 0.1,
 					bounded: right - left <= input.width + 0.1 && bottom - top <= 500.1,
 					largeEnough: rects.every(rect => rect.width >= 9.5 && rect.height >= 9.5),
-				}, { count, withinChat: true, bounded: true, largeEnough: true }, JSON.stringify({ left, right, top, bottom, input: input.toJSON(), movement: movement.toJSON() }));
+					noOverlap: rects.every((rect, index) => rects.slice(index + 1).every(other =>
+						rect.right <= other.left + 0.1 || other.right <= rect.left + 0.1 || rect.bottom <= other.top + 0.1 || other.bottom <= rect.top + 0.1)),
+				}, { count, withinChat: true, bounded: true, largeEnough: true, noOverlap: true }, JSON.stringify({ left, right, top, bottom, input: input.toJSON(), movement: movement.toJSON() }));
 			};
 			checkBounds(10);
 			firstParent.style.width = '120px';
 			layout();
-			await waitForPetAnimation(() => subagentPets.every(subagentPet => {
+			await waitForPetAnimation(() => [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')].every(subagentPet => {
 				const rect = subagentPet.getBoundingClientRect();
 				const input = firstParent.getBoundingClientRect();
 				return rect.left >= input.left - 0.1 && rect.right <= input.right + 0.1 && rect.bottom <= input.top + 0.1 && subagentPet.querySelector('img')?.getAttribute('src')?.includes('buddy-idle-');
 			}));
-			checkBounds(10);
+			checkBounds(overlay.querySelectorAll('.chat-subagent-pet').length);
 			root.style.height = '64px';
 			firstParent.style.top = '32px';
 			layout();
-			await waitForPetAnimation(() => subagentPets.every(subagentPet => {
+			await waitForPetAnimation(() => [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')].every(subagentPet => {
 				const rect = subagentPet.getBoundingClientRect();
 				const input = firstParent.getBoundingClientRect();
 				return rect.left >= input.left - 0.1 && rect.right <= input.right + 0.1 && rect.top >= root.getBoundingClientRect().top - 0.1 && rect.bottom <= input.top + 0.1 && subagentPet.querySelector('img')?.getAttribute('src')?.includes('buddy-idle-');
 			}));
-			checkBounds(10);
-			tools[0].toolSpecificData = { kind: 'subagent', isActive: false };
-			changed.fire({ reason: 'other' });
-			checkBounds(9);
-			assert.deepStrictEqual([...overlay.querySelectorAll('.chat-subagent-pet')], subagentPets.slice(1));
+			const crowdedCount = overlay.querySelectorAll('.chat-subagent-pet').length;
+			assert.ok(crowdedCount > 0 && crowdedCount < 10);
+			checkBounds(crowdedCount);
+			root.style.height = '640px';
+			firstParent.style.top = '180px';
+			firstParent.style.width = '400px';
+			layout();
 			await waitForPetAnimation(() => overlay.querySelectorAll('.chat-subagent-pet').length === 10);
-			tools[0].toolSpecificData = { kind: 'subagent', isActive: true };
-			changed.fire({ reason: 'other' });
+			await waitForPetAnimation(() => [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')].every(pet => pet.querySelector('img')?.getAttribute('src')?.includes('buddy-idle-') && pet.getAnimations().length === 0));
 			checkBounds(10);
 		});
 	}
 
 	for (const reducedMotion of [false, true]) {
+		for (const stackingLimit of [false, true]) {
+			test(`subagent pets wait without overlap at the ${stackingLimit ? 'stacking limit' : 'platform capacity'} (${reducedMotion ? 'reduced motion' : 'animated'})`, async () => {
+				const { widget, firstHost, overlay, firstParent, root, service } = createHostTransitionHarness(reducedMotion, undefined, undefined, undefined, undefined, false, service => service.setHorizontalPosition(0), { random: () => 0 });
+				service.setScale(stackingLimit ? 3 : 1);
+				root.style.height = '900px';
+				firstParent.style.top = stackingLimit ? '540px' : '48px';
+				firstParent.style.width = stackingLimit ? '240px' : '84px';
+				const changed = disposables.add(new Emitter<ChatResponseModelChangeReason>());
+				const tools = Array.from({ length: 10 }, (_, index) => createSubagentTool(`subagent-${index}`));
+				widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel(tools, changed.event)) });
+				const count = stackingLimit ? 6 : 2;
+				const initial = [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')];
+				assert.strictEqual(initial.length, count);
+				const size = stackingLimit ? 72 : 24;
+				const tops = initial.map(pet => Number.parseFloat(pet.style.top));
+				assert.deepStrictEqual({
+					height: Math.max(...tops) + size - Math.min(...tops),
+					noOverlap: tops.every((top, index) => tops.slice(index + 1).every(other => top + size <= other + 0.01 || other + size <= top + 0.01)),
+				}, { height: stackingLimit ? 432 : 48, noOverlap: true });
+				// A finished waiting subagent must not take the next free place.
+				tools[count].toolSpecificData = { kind: 'subagent', isActive: false };
+				changed.fire({ reason: 'other' });
+				assert.deepStrictEqual([...overlay.querySelectorAll('.chat-subagent-pet')], initial);
+				tools[0].toolSpecificData = { kind: 'subagent', isActive: false };
+				changed.fire({ reason: 'other' });
+				await waitForPetAnimation(() => overlay.querySelectorAll('.chat-subagent-pet').length === count);
+				// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify waiting identity and stable existing pets.
+				const pets = widget['_subagentPets'];
+				assert.deepStrictEqual({
+					waitingPetShown: pets.has(JSON.stringify(['request', `subagent-${count + 1}`])),
+					survivors: [...overlay.querySelectorAll('.chat-subagent-pet')].slice(0, count - 1),
+				}, { waitingPetShown: true, survivors: initial.slice(1) });
+			});
+		}
+
 		for (const removedIndex of [0, 1]) {
 			test(`subagent pets fall when their ${removedIndex === 0 ? 'bottom' : 'middle'} support finishes (${reducedMotion ? 'reduced motion' : 'animated'})`, () => {
 				const { widget, firstHost, overlay, setReducedMotion } = createHostTransitionHarness(reducedMotion);

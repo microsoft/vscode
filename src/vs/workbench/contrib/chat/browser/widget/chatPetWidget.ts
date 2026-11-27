@@ -250,7 +250,8 @@ interface SubagentPetHost {
 	observeAnimationVisibility(element: HTMLElement): IDisposable;
 	getDragBounds(): DOMRect;
 	getMovementBounds(): DOMRect;
-	getLanding(size: number): { left: number; top: number };
+	getLanding(size: number): { left: number; top: number } | undefined;
+	hide(pet: SubagentPet): void;
 	scheduleResize(): void;
 	startAnimation(source: ChatPetSpriteSource, sprite: ChatPetSpriteElement, animation: MutableDisposable<IDisposable>, onComplete?: () => void, reverse?: boolean, onFrame?: (frameIndex: number) => void, renderFrame?: (context: CanvasRenderingContext2D, frameIndex: number) => boolean): void;
 }
@@ -1543,6 +1544,11 @@ class SubagentPet extends Disposable {
 	/** Advances relocation from disappearance to reappearance and landing. */
 	private _advanceRespawn(): void {
 		const size = getSubagentPetSize(this._host.scale);
+		const landing = this._host.getLanding(size);
+		if (!landing) {
+			this._host.hide(this);
+			return;
+		}
 		if (this._respawnPhase === 'despawning') {
 			const overlay = this._host.overlay.getBoundingClientRect();
 			const input = this._host.getDragBounds();
@@ -1553,7 +1559,6 @@ class SubagentPet extends Disposable {
 			this.element.style.top = `${this._top}px`;
 			this._setState('idle');
 		} else if (this._respawnPhase === 'respawning') {
-			const landing = this._host.getLanding(size);
 			this._left = landing.left;
 			this.element.style.left = `${this._left}px`;
 			this.fallTo(landing.top);
@@ -3349,64 +3354,64 @@ export class ChatPetWidget extends Disposable {
 	}
 
 	/** Choose a random landing point, accounting for subagent pets already on the platform. */
-	private _getSubagentPetLanding(size: number): { left: number; top: number } {
+	private _getSubagentPetLanding(size: number): { left: number; top: number } | undefined {
 		const bounds = this._getSubagentPetBounds();
 		const { overlay, movement, platforms, floor } = bounds;
 		const minimumLeft = bounds.left;
-		const maximumLeft = Math.max(minimumLeft, bounds.right - size);
+		const maximumLeft = bounds.right - size;
 		const mainPetLeft = this._button.element.offsetLeft;
 		const beforeMainPet = Math.max(0, Math.min(maximumLeft, mainPetLeft - size) - minimumLeft);
 		const afterMainPetStart = Math.max(minimumLeft, mainPetLeft + this._getDisplaySize());
 		const afterMainPet = Math.max(0, maximumLeft - afterMainPetStart);
 		const available = beforeMainPet + afterMainPet;
 		const minimumTop = Math.max(movement.top - overlay.top, bounds.bottom - SUBAGENT_PET_MAX_STACKING_HEIGHT);
-		const attempts = Math.max(1, Math.ceil(available / Math.max(1, size / 2)));
-		const start = this._random() * available;
-		let best: { left: number; top: number } | undefined;
-		for (let index = 0; index < attempts; index++) {
-			const offset = available > 0 ? (start + index * available / attempts) % available : 0;
-			const left = available > 0 ? (offset < beforeMainPet ? minimumLeft + offset : afterMainPetStart + offset - beforeMainPet) : minimumLeft;
+		const offset = this._random() * available;
+		const candidates = [offset < beforeMainPet ? minimumLeft + offset : afterMainPetStart + offset - beforeMainPet,
+			minimumLeft, maximumLeft, mainPetLeft - size, afterMainPetStart];
+		// Platform and pet edges include exact-fitting gaps that random placement can miss.
+		for (const platform of platforms) {
+			candidates.push(platform.left - overlay.left, platform.right - overlay.left - size);
+		}
+		for (const pet of this._subagentPets.values()) {
+			if (!pet.isRespawning()) {
+				candidates.push(pet.left - size, pet.left + size);
+			}
+		}
+		for (const left of candidates) {
+			if (left < minimumLeft - SUBAGENT_PET_BOUNDARY_EPSILON || left > maximumLeft + SUBAGENT_PET_BOUNDARY_EPSILON || (left < mainPetLeft + this._getDisplaySize() && left + size > mainPetLeft)) {
+				continue;
+			}
 			const landing = getChatPetFallTarget(overlay.left + left, -size, size, size, platforms, floor);
 			let top = landing.top - overlay.top;
 			for (const otherSubagentPet of this._subagentPets.values()) {
 				if (otherSubagentPet.isRespawning()) {
 					continue;
 				}
-				if (left < otherSubagentPet.left + size && left + size > otherSubagentPet.left) {
+				if (left < otherSubagentPet.left + size - SUBAGENT_PET_BOUNDARY_EPSILON && left + size > otherSubagentPet.left + SUBAGENT_PET_BOUNDARY_EPSILON) {
 					top = Math.min(top, otherSubagentPet.top - size);
 				}
 			}
-			if (top >= minimumTop - SUBAGENT_PET_BOUNDARY_EPSILON) {
+			if (top >= minimumTop - SUBAGENT_PET_BOUNDARY_EPSILON && top + size <= bounds.bottom + SUBAGENT_PET_BOUNDARY_EPSILON) {
 				return { left, top };
 			}
-			if (!best || top > best.top) {
-				best = { left, top };
-			}
 		}
-		// If the area is full, allow overlap instead of shrinking the subagent pets.
-		return { ...best!, top: Math.max(best!.top, minimumTop) };
+		return undefined;
 	}
 
-	/** Returns whether a full-sized subagent pet fits inside the permitted area. */
-	private _hasSubagentPetSpace(): boolean {
-		const { overlay, movement, left, right, bottom } = this._getSubagentPetBounds();
-		const size = getSubagentPetSize(this._scale);
-		return right - left >= size - SUBAGENT_PET_BOUNDARY_EPSILON
-			&& bottom - (movement.top - overlay.top) >= size - SUBAGENT_PET_BOUNDARY_EPSILON;
+	/** Releases a mini with no landing, retaining its active identity for a later retry. */
+	private _hideSubagentPet(pet: SubagentPet): void {
+		for (const [id, subagentPet] of this._subagentPets) {
+			if (subagentPet === pet) {
+				this._subagentPets.delete(id);
+				this._subagentPetEffects.delete(pet);
+				break;
+			}
+		}
 	}
 
 	/** Keeps existing pets for active subagents and fills available slots up to the limit. */
 	private _updateSubagentPets(activeSubagentIds: ReadonlySet<string>, arrivalReady = false): void {
 		this._activeSubagentIds = new Set(activeSubagentIds);
-		if (!this._hasSubagentPetSpace()) {
-			this._subagentPetArrivalScheduler.cancel();
-			// Retain the active identities so a later layout can restore pets without relocation loops.
-			for (const subagentPet of this._subagentPets.values()) {
-				this._subagentPetEffects.delete(subagentPet);
-			}
-			this._subagentPets.clear();
-			return;
-		}
 		let removed = false;
 		let added = false;
 		for (const [id, subagentPet] of this._subagentPets) {
@@ -3421,12 +3426,19 @@ export class ChatPetWidget extends Disposable {
 				});
 			}
 		}
+		if (removed && this._subagentPets.size) {
+			this._settleSubagentPets();
+		}
 		for (const id of activeSubagentIds) {
 			if (this._subagentPets.size + this._despawningSubagentPetCount >= SUBAGENT_PET_MAX_COUNT) {
 				break;
 			}
 			if (this._subagentPets.has(id)) {
 				continue;
+			}
+			const landing = this._getSubagentPetLanding(getSubagentPetSize(this._scale));
+			if (!landing) {
+				break;
 			}
 			if (this._subagentPetArrivalDelay > 0 && !arrivalReady) {
 				if (!this._subagentPetArrivalScheduler.isScheduled()) {
@@ -3435,16 +3447,13 @@ export class ChatPetWidget extends Disposable {
 				break;
 			}
 			added = true;
-			const { left, top } = this._getSubagentPetLanding(getSubagentPetSize(this._scale));
+			const { left, top } = landing;
 			const subagentPet = this._subagentPetEffects.add(new SubagentPet(this._getSubagentPetHost(), left, top));
 			this._subagentPets.set(id, subagentPet);
 			arrivalReady = false;
 		}
 		if (added || removed) {
 			this._scheduleSubagentPetResize();
-		}
-		if (removed && this._subagentPets.size) {
-			this._settleSubagentPets();
 		}
 	}
 
@@ -3469,6 +3478,7 @@ export class ChatPetWidget extends Disposable {
 				getDragBounds: () => this.dragBounds.getBoundingClientRect(),
 				getMovementBounds: () => this.movementBounds.getBoundingClientRect(),
 				getLanding: size => this._getSubagentPetLanding(size),
+				hide: pet => this._hideSubagentPet(pet),
 				scheduleResize: () => this._scheduleSubagentPetResize(),
 				startAnimation: (source, sprite, animation, onComplete, reverse, onFrame, renderFrame) => this._startSpriteAnimation(source, sprite, animation, onComplete, reverse, onFrame, undefined, undefined, renderFrame),
 			};
@@ -3509,14 +3519,7 @@ export class ChatPetWidget extends Disposable {
 
 	/** Relocates pets outside the bounds, also checking overlaps and support after scaling. */
 	private _reconcileSubagentPetResize(checkPlacement = false): void {
-		if (!this._subagentPets.size || !this._hasSubagentPetSpace()) {
-			this._updateSubagentPets(this._activeSubagentIds);
-			return;
-		}
 		const subagentPets = [...this._subagentPets.values()].filter(subagentPet => !subagentPet.isRespawning());
-		if (!subagentPets.length) {
-			return;
-		}
 		if (checkPlacement) {
 			subagentPets.sort((a, b) => b.top - a.top);
 		}
@@ -3528,7 +3531,7 @@ export class ChatPetWidget extends Disposable {
 			const subagentPetTop = subagentPet.top;
 			const outsideBounds = subagentPetLeft < left - SUBAGENT_PET_BOUNDARY_EPSILON
 				|| subagentPetLeft + size > right + SUBAGENT_PET_BOUNDARY_EPSILON
-				|| subagentPetTop < movement.top - overlay.top - SUBAGENT_PET_BOUNDARY_EPSILON
+				|| subagentPetTop < Math.max(movement.top - overlay.top, bottom - SUBAGENT_PET_MAX_STACKING_HEIGHT) - SUBAGENT_PET_BOUNDARY_EPSILON
 				|| subagentPetTop + size > bottom + SUBAGENT_PET_BOUNDARY_EPSILON;
 			let invalidPlacement = false;
 			if (checkPlacement && !outsideBounds) {
@@ -3545,11 +3548,15 @@ export class ChatPetWidget extends Disposable {
 			if (outsideBounds || invalidPlacement) {
 				displaced = true;
 				subagentPet.fallTo(movement.bottom - overlay.top - size, true);
+				if (!this._getSubagentPetLanding(size)) {
+					this._hideSubagentPet(subagentPet);
+				}
 			}
 		}
 		if (displaced) {
 			this._settleSubagentPets();
 		}
+		this._updateSubagentPets(this._activeSubagentIds);
 	}
 
 	private _getDisplaySize(): number {
