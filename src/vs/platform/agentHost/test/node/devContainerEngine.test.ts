@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { toWslcCommand } from '../../node/devContainerEngine.js';
+import { isWslcExecutable, toWslcCommand } from '../../node/devContainerEngine.js';
 
 suite('Dev Container engines', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -54,5 +54,10 @@ suite('Dev Container engines', () => {
 			failed,
 			unreadable: 1,
 		});
+	});
+
+	test('recognizes WSLc by the file name of an executable path', () => {
+		const paths = ['wslc', 'WSLC.EXE', 'C:\\Program Files\\WSL\\wslc.exe', 'c:/tools/WslC', 'docker', 'C:\\WSL\\wslc.cmd', 'C:\\wslc\\docker.exe', 'mywslc.exe'];
+		assert.deepStrictEqual(paths.filter(isWslcExecutable), ['wslc', 'WSLC.EXE', 'C:\\Program Files\\WSL\\wslc.exe', 'c:/tools/WslC']);
 	});
 });

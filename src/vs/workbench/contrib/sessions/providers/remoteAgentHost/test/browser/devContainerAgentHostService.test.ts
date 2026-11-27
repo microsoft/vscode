@@ -403,7 +403,7 @@ suite('Dev Container Agent Host Service', () => {
 		const unavailable = [...service.environmentHosts.get()];
 
 		options.localDocker = true;
-		await configurationService.setUserConfiguration('dev.containers.dockerPath', 'wslc');
+		await configurationService.setUserConfiguration('dev.containers.dockerPath', 'podman');
 		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === 'dev.containers.dockerPath' }));
 		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
 

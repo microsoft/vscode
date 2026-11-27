@@ -39,7 +39,7 @@ import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '.
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
-import { toWslcCommand } from './devContainerEngine.js';
+import { isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
 import { checked, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, prepareDevContainerSample } from './devContainerSamples.js';
 import { AGENT_HOST_CLIENT_FORWARDING_ENV } from './agentHostClientForwarding.js';
@@ -1699,8 +1699,10 @@ export class DevContainerAgentHostMainService extends DevContainerAgentHostServi
 		return this._configurationService.getValue<boolean>('http.systemCertificates') !== false;
 	}
 
+	/** WSLc is an engine of its own, so a Docker path naming it is ignored, which keeps Docker available next to it. */
 	protected override _getDockerPath(): string {
-		return this._configurationService.getValue<string>('dev.containers.dockerPath') || 'docker';
+		const dockerPath = this._configurationService.getValue<string>('dev.containers.dockerPath');
+		return dockerPath && !isWslcExecutable(dockerPath) ? dockerPath : 'docker';
 	}
 
 	protected override async _sharesClientNetwork(token: CancellationToken, engine: DevContainerEngine): Promise<boolean> {

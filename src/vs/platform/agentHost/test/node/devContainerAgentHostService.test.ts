@@ -542,7 +542,8 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	}
 
-	for (const dockerPath of [undefined, '']) {
+	// A path naming WSLc is ignored, since WSLc is an engine of its own.
+	for (const dockerPath of [undefined, '', 'C:\\Program Files\\WSL\\wslc.exe']) {
 		test(`keeps the default Docker CLI arguments when dockerPath is ${JSON.stringify(dockerPath)}`, async () => {
 			const configurationService = new TestConfigurationService({ 'dev.containers.dockerPath': dockerPath });
 			const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, {}, false, [], new Set(), '/tmp', new NullLogService(), undefined, configurationService));
