@@ -55,6 +55,23 @@ let forgetScopes = true;
 
 let variableInternalContext: Variable | undefined;
 
+async function getVariableValueForClipboard(variable: Variable): Promise<string> {
+	if (variable.value !== '{...}' || !variable.hasChildren) {
+		return variable.value;
+	}
+
+	const children = await variable.getChildren();
+	if (children.length === 0 || children.some(child => child instanceof Variable && !child.available)) {
+		return variable.value;
+	}
+
+	const values = await Promise.all(children.map(async child => {
+		const value = child instanceof Variable ? await getVariableValueForClipboard(child) : child.value;
+		return `${child.name} = ${value}`;
+	}));
+	return `{${values.join(', ')}}`;
+}
+
 interface IVariablesContext {
 	sessionId: string | undefined;
 	container: DebugProtocol.Variable | DebugProtocol.Scope | DebugProtocol.EvaluateArguments;
@@ -716,16 +733,29 @@ CommandsRegistry.registerCommand({
 		}
 
 		const evalContext = session.capabilities.supportsClipboardContext ? 'clipboard' : elementContext;
-		const toEvaluate = elements.map(element => element instanceof Variable ? (element.evaluateName || element.value) : element.name);
-
 		try {
-			const evaluations = await Promise.all(toEvaluate.map(expr => session.evaluate(expr, stackFrame.frameId, evalContext)));
-			const result = coalesce(evaluations).map(evaluation => evaluation.body.result);
+			const evaluations = await Promise.all(elements.map(async element => {
+				if (element instanceof Variable && !element.evaluateName) {
+					return getVariableValueForClipboard(element);
+				}
+
+				const expression = element instanceof Variable ? element.evaluateName : element.name;
+				if (!expression) {
+					return undefined;
+				}
+
+				const evaluation = await session.evaluate(expression, stackFrame.frameId, evalContext);
+				if (element instanceof Variable && evaluation?.body.result === '{...}' && element.hasChildren) {
+					return element.value === '{...}' ? getVariableValueForClipboard(element) : element.value;
+				}
+				return evaluation?.body.result;
+			}));
+			const result = coalesce(evaluations);
 			if (result.length) {
 				clipboardService.writeText(result.join('\n'));
 			}
 		} catch (e) {
-			const result = elements.map(element => element.value);
+			const result = await Promise.all(elements.map(element => element instanceof Variable ? getVariableValueForClipboard(element) : element.value));
 			clipboardService.writeText(result.join('\n'));
 		}
 	}
