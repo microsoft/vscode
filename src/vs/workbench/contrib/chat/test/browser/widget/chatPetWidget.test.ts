@@ -3346,6 +3346,48 @@ suite('ChatPetWidget', () => {
 			});
 		}
 
+		for (const dimension of ['height', 'width'] as const) {
+			test(`subagent pets wait for enough ${dimension} and return after resizing (${reducedMotion ? 'reduced motion' : 'animated'})`, async () => {
+				const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+				disposables.add(toDisposable(() => clock.restore()));
+				const { widget, firstHost, overlay, firstParent, service, layout } = createHostTransitionHarness(reducedMotion);
+				service.setScale(2);
+				const changed = disposables.add(new Emitter<ChatResponseModelChangeReason>());
+				const tools = [createSubagentTool('first')];
+				widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel(tools, changed.event)) });
+				const originalPet = overlay.querySelector<HTMLElement>('.chat-subagent-pet')!;
+				assert.strictEqual(originalPet.getBoundingClientRect().height, 48);
+				if (dimension === 'height') {
+					firstParent.style.top = '40px';
+				} else {
+					firstParent.style.width = '40px';
+				}
+				layout();
+				clock.tick(16);
+				assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 0);
+				tools.push(createSubagentTool('second'));
+				changed.fire({ reason: 'other' });
+				clock.tick(5000);
+				assert.deepStrictEqual({
+					pets: overlay.querySelectorAll('.chat-subagent-pet').length,
+					oldPetConnected: originalPet.isConnected,
+					oldPetAnimations: originalPet.getAnimations().length,
+				}, { pets: 0, oldPetConnected: false, oldPetAnimations: 0 });
+				firstParent.style.top = '180px';
+				firstParent.style.width = '400px';
+				layout();
+				clock.tick(16);
+				clock.restore();
+				const restoredPets = [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')];
+				await waitForPetAnimation(() => restoredPets.every(pet => pet.getAnimations().length === 0 && pet.querySelector('img')?.getAttribute('src')?.includes('buddy-idle-') === true));
+				assert.deepStrictEqual({
+					pets: restoredPets.length,
+					sizes: restoredPets.map(pet => pet.getBoundingClientRect().height),
+					aboveInput: restoredPets.every(pet => pet.getBoundingClientRect().bottom <= firstParent.getBoundingClientRect().top + 0.01),
+				}, { pets: 2, sizes: [48, 48], aboveInput: true });
+			});
+		}
+
 		test(`subagent pets keep their size and only displaced pets respawn (${reducedMotion ? 'reduced motion' : 'animated'})`, async () => {
 			const { widget, firstHost, overlay, firstParent, layout } = createHostTransitionHarness(reducedMotion);
 			const tools = ['stays', 'upper', 'support', 'outside'].map(id => createSubagentTool(id));

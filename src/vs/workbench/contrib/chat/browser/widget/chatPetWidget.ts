@@ -3387,9 +3387,26 @@ export class ChatPetWidget extends Disposable {
 		return { ...best!, top: Math.max(best!.top, minimumTop) };
 	}
 
+	/** Returns whether a full-sized subagent pet fits inside the permitted area. */
+	private _hasSubagentPetSpace(): boolean {
+		const { overlay, movement, left, right, bottom } = this._getSubagentPetBounds();
+		const size = getSubagentPetSize(this._scale);
+		return right - left >= size - SUBAGENT_PET_BOUNDARY_EPSILON
+			&& bottom - (movement.top - overlay.top) >= size - SUBAGENT_PET_BOUNDARY_EPSILON;
+	}
+
 	/** Keeps existing pets for active subagents and fills available slots up to the limit. */
 	private _updateSubagentPets(activeSubagentIds: ReadonlySet<string>, arrivalReady = false): void {
 		this._activeSubagentIds = new Set(activeSubagentIds);
+		if (!this._hasSubagentPetSpace()) {
+			this._subagentPetArrivalScheduler.cancel();
+			// Retain the active identities so a later layout can restore pets without relocation loops.
+			for (const subagentPet of this._subagentPets.values()) {
+				this._subagentPetEffects.delete(subagentPet);
+			}
+			this._subagentPets.clear();
+			return;
+		}
 		let removed = false;
 		let added = false;
 		for (const [id, subagentPet] of this._subagentPets) {
@@ -3485,13 +3502,17 @@ export class ChatPetWidget extends Disposable {
 
 	/** Schedules one bounds check for the current group of subagent pets. */
 	private _scheduleSubagentPetResize(): void {
-		if (this._subagentPets.size && !this._subagentPetResizeScheduler.isScheduled()) {
+		if ((this._subagentPets.size || this._activeSubagentIds.size) && !this._subagentPetResizeScheduler.isScheduled()) {
 			this._subagentPetResizeScheduler.schedule();
 		}
 	}
 
 	/** Relocates pets outside the bounds, also checking overlaps and support after scaling. */
 	private _reconcileSubagentPetResize(checkPlacement = false): void {
+		if (!this._subagentPets.size || !this._hasSubagentPetSpace()) {
+			this._updateSubagentPets(this._activeSubagentIds);
+			return;
+		}
 		const subagentPets = [...this._subagentPets.values()].filter(subagentPet => !subagentPet.isRespawning());
 		if (!subagentPets.length) {
 			return;
