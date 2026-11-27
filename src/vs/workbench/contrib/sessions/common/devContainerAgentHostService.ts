@@ -144,7 +144,7 @@ export interface IDevContainerAgentHostConnector {
 	isAvailable(workspaceUri: URI): Promise<boolean>;
 	/** Whether a container engine, Docker or WSLc, is available on this computer, regardless of settings. */
 	isLocalContainerEngineAvailable?(): Promise<boolean>;
-	/** The folder Dev Containers on this computer's Docker engine, regardless of settings. */
+	/** The folder Dev Containers on this computer's container engines, Docker and WSLc, regardless of settings. */
 	listLocalFolderContainers?(): Promise<readonly IDevContainerHostFolderContainer[]>;
 	createConnection(workspaceUri: URI, address: string, token: CancellationToken, options?: IDevContainerAgentHostConnectionOptions): Promise<IDevContainerAgentHostConnection>;
 	stopContainer?(workspaceUri: URI): Promise<boolean>;

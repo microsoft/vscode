@@ -78,7 +78,8 @@ export const devContainerEnvironmentParamsValidator = vObj({ environmentId: vStr
 export const devContainerWorkspaceParamsValidator = vObj({ workspaceFolder: vString() });
 export const devContainerRelayMessageValidator = vObj({ connectionId: vString(), data: vString() });
 export const devContainerSandboxSupportValidator = vObj({ connectionId: vString(), supported: vBoolean() });
-export const devContainerFolderContainersValidator = vArray(vObj({ folder: vString(), running: vBoolean() }));
+/** Engine names are not validated, so clients can ignore the containers of engines that newer hosts add. */
+export const devContainerFolderContainersValidator = vArray(vObj({ folder: vString(), running: vBoolean(), engine: vOptionalProp(vString()) }));
 export const devContainerUserStateValidator = vObj({
 	connectionId: vString(),
 	stage: vEnum('mount', 'up', 'link', 'userCommands'),

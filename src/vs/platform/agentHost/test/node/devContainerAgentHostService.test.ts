@@ -717,9 +717,8 @@ suite('Dev Container Agent Host Main Service', () => {
 	});
 
 	test('connects to a folder container that must run only while the container of its configuration runs, without starting it', async () => {
-		const service = store.add(new class extends TestDevContainerAgentHostMainService {
-			override async isDockerAvailable() { return true; }
-		}());
+		const service = store.add(new TestDevContainerAgentHostMainService());
+		service.engineExecutables = { docker: 'docker' };
 		// The Dev Containers CLI labels a folder with its resolved path, on Windows with a lowercase drive letter.
 		const workspaceFolder = '/workspace';
 		const labelFolder = isWindows ? resolve(workspaceFolder).replace(/^[A-Z]:/, drive => drive.toLowerCase()) : workspaceFolder;
@@ -750,6 +749,90 @@ suite('Dev Container Agent Host Main Service', () => {
 			listed: [{ folder: URI.file(labelFolder).fsPath, running: true }],
 		});
 	});
+
+	test('lists the folder containers of every engine, leaving out an engine that fails or stalls', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const labelFolder = (name: string) => isWindows ? resolve(`/${name}`).replace(/^[A-Z]:/, drive => drive.toLowerCase()) : `/${name}`;
+		const container = (name: string, state: string, configFile = '.devcontainer.json') => [labelFolder(name), join(labelFolder(name), configFile), state] as const;
+		const containers: Record<DevContainerEngine, readonly (readonly [string, string, string])[]> = {
+			docker: [container('inDocker', 'running'), container('runsInWslc', 'exited'), container('runsInBoth', 'running')],
+			wslc: [
+				container('runsInWslc', 'running'),
+				container('stoppedInWslc', 'exited'),
+				container('runsInBoth', 'running'),
+				// Another configuration's container is not the one a connection with the folder reuses.
+				container('otherConfiguration', 'running', join('.devcontainer', 'other', 'devcontainer.json')),
+			],
+		};
+		const failing = new Set<DevContainerEngine>();
+		const stalling = new Set<DevContainerEngine>();
+		const wslcCommands: string[] = [];
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _runDocker(args: readonly string[], token: CancellationToken = CancellationToken.None, engine: DevContainerEngine = 'docker'): Promise<{ stdout: string; stderr: string; code: number }> {
+				if (stalling.has(engine)) {
+					return new Promise((_, reject) => {
+						const listener = token.onCancellationRequested(() => {
+							listener.dispose();
+							reject(new CancellationError());
+						});
+					});
+				}
+				if (failing.has(engine)) {
+					return Promise.resolve({ stdout: '', stderr: `${engine} is not running`, code: 1 });
+				}
+				if (engine === 'docker') {
+					return Promise.resolve({ stdout: containers.docker.map(container => `${JSON.stringify(container)}\n`).join(''), stderr: '', code: 0 });
+				}
+				wslcCommands.push(args.join(' '));
+				if (args[0] === 'ps') {
+					return Promise.resolve({ stdout: [...containers.wslc.keys(), 'removed'].map(id => `${id}\n`).join(''), stderr: '', code: 0 });
+				}
+				// WSLc inspects the containers that still exist, as JSON with their labels and state, and fails for the removed one.
+				const inspected = args.slice(3).flatMap(id => id === 'removed' ? [] : [{
+					Id: id,
+					Config: { Labels: { 'devcontainer.local_folder': containers.wslc[Number(id)][0], 'devcontainer.config_file': containers.wslc[Number(id)][1], 'dev.containers.timestamp': 'Fri, 20 Nov 2026 15:46:12 GMT' } },
+					State: { Status: containers.wslc[Number(id)][2], Running: containers.wslc[Number(id)][2] === 'running' },
+				}]);
+				return Promise.resolve({ stdout: JSON.stringify(inspected, undefined, 4), stderr: 'Object not found: removed', code: 1 });
+			}
+		}());
+		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
+		const list = () => service.listFolderContainers().then(
+			listed => listed.map(container => ({ folder: basename(URI.parse(container.folder).fsPath), running: container.running, engine: container.engine })),
+			(error: Error) => error.message,
+		);
+		const allEngines = await list();
+		failing.add('docker');
+		const dockerFails = await list();
+		failing.clear();
+		stalling.add('wslc');
+		const wslcStalls = await list();
+		failing.add('docker');
+		const everyEngineFails = await list();
+		assert.deepStrictEqual({ allEngines, dockerFails, wslcStalls, everyEngineFails, wslcCommands: wslcCommands.slice(0, 2) }, {
+			// A folder that runs in one engine is listed with it, and with Docker, the first engine, when it runs in both.
+			allEngines: [
+				{ folder: 'inDocker', running: true, engine: 'docker' },
+				{ folder: 'runsInWslc', running: true, engine: 'wslc' },
+				{ folder: 'runsInBoth', running: true, engine: 'docker' },
+				{ folder: 'stoppedInWslc', running: false, engine: 'wslc' },
+			],
+			dockerFails: [
+				{ folder: 'runsInWslc', running: true, engine: 'wslc' },
+				{ folder: 'stoppedInWslc', running: false, engine: 'wslc' },
+				{ folder: 'runsInBoth', running: true, engine: 'wslc' },
+			],
+			wslcStalls: [
+				{ folder: 'inDocker', running: true, engine: 'docker' },
+				{ folder: 'runsInWslc', running: false, engine: 'docker' },
+				{ folder: 'runsInBoth', running: true, engine: 'docker' },
+			],
+			everyEngineFails: 'Cannot list Docker containers (exit 1): docker is not running',
+			wslcCommands: [
+				'ps --all --quiet --filter label=devcontainer.local_folder --filter label=devcontainer.config_file',
+				'inspect --format json 0 1 2 3 removed',
+			],
+		});
+	}));
 
 	test('resolves the bundled Dev Container CLI', () => {
 		const cliPath = getDevContainerCliPath();
