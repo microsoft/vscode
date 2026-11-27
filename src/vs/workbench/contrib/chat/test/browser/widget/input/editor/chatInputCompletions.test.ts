@@ -1245,12 +1245,14 @@ suite('attached context completion ranking', () => {
 			singleLine: getAttachedContextCompletionLabel('example.f90', 'file', { uri, range: new Range(7, 1, 7, 20) }),
 			wholeFile: getAttachedContextCompletionLabel('example.f90', 'file', uri),
 			directory: getAttachedContextCompletionLabel('src', 'directory', URI.file('/workspace/src')),
+			symbol: getAttachedContextCompletionLabel('MyClass', 'symbol', { uri, range: new Range(10, 1, 15, 1) }),
 		}, {
 			first: 'example.f90:10-15',
 			second: 'example.f90:30-35',
 			singleLine: 'example.f90:7',
 			wholeFile: 'example.f90',
 			directory: 'src',
+			symbol: 'MyClass',
 		});
 	});
 
