@@ -95,6 +95,7 @@ export class SessionsChangesAccessibilityHelp implements IAccessibleViewImplemen
 		content.push(localize('sessionsChanges.floatingMarkdown', "The floating Files widget remains available alongside Markdown Editor and Markdown previews. Docked details retain their usual editor eligibility."));
 		content.push(localize('sessionsChanges.floatingDetailsFocus', "A preview stays open while keyboard focus is inside it, even if the pointer leaves. Moving focus away dismisses the preview when the pointer is outside. Opening a file or diff still collapses an unpinned preview immediately."));
 		content.push(localize('sessionsChanges.floatingDetailsResize', "Increase Current View Size and Decrease Current View Size resize the floating view while its tree or header has focus. Its saved docked height is unchanged."));
+		content.push(localize('sessionsChanges.testFileFilter', "The dropdown beside Toggle Details in the Changes editor, Files View in the More Actions menu of the editor title area, and the Changes view title menu also contain Separate Test Files. When it is selected, files whose paths match the glob patterns of the `sessions.changes.testFilePatterns` setting appear in a collapsible Test Files section at the end of the Changes view, and their diffs follow the other diffs in the Changes editor. A Changes editor that shows its own files list beside the diffs, such as in a chat window, does not separate test files."));
 
 		return new AccessibleContentProvider(
 			AccessibleViewProviderId.SessionsChanges,
