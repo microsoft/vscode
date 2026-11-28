@@ -2490,6 +2490,7 @@ export class NewChatWidget extends Disposable {
 		userPick = this._newChatInput.sessionTypePicker.getUserPickedSessionType(),
 		handoff?: { readonly token: CancellationToken; readonly providerId?: string; readonly preferDevContainer?: boolean },
 		background?: boolean,
+		draftOptions?: ICreateNewSessionOptions,
 	): Promise<IOpenNewSessionResult> {
 		this._pendingPreferredUpgrade.clear();
 		const creationCts = new CancellationTokenSource(handoff?.token);
@@ -2505,7 +2506,7 @@ export class NewChatWidget extends Disposable {
 		let changedWhilePending = false;
 		pendingChange.add(this.sessionsManagementService.onDidChangeSessionTypes(() => changedWhilePending = true));
 		let result: IOpenNewSessionResult;
-		const creation = this._createSessionNow(folderUri, userPick, creationCts.token, handoff?.providerId, background);
+		const creation = this._createSessionNow(folderUri, userPick, creationCts.token, handoff?.providerId, background, draftOptions);
 		this._pendingWorkspaceCreation = creation;
 		try {
 			result = await creation;
@@ -2689,7 +2690,7 @@ export class NewChatWidget extends Disposable {
 		return !!folderUri && !!target?.requireDevContainer && !!target.folderUri && this.uriIdentityService.extUri.isEqual(target.folderUri, folderUri);
 	}
 
-	private async _createSessionNow(folderUri: URI, userPick: IPreferredSessionType | undefined, token: CancellationToken, providerId?: string, background?: boolean): Promise<IOpenNewSessionResult> {
+	private async _createSessionNow(folderUri: URI, userPick: IPreferredSessionType | undefined, token: CancellationToken, providerId?: string, background?: boolean, draftOptions?: ICreateNewSessionOptions): Promise<IOpenNewSessionResult> {
 		// Prefer the user's explicit pick when its provider can serve the
 		// folder; otherwise fall back to the preferred (first) session type.
 		const preferredPick = userPick && this._isPreferredServable(folderUri, userPick)
@@ -2714,6 +2715,15 @@ export class NewChatWidget extends Disposable {
 				...(this._draftHost ? { draftSlot: this._draftHost.slot } : this._preserveCustomView ? { preserveCustomView: true } : {}),
 				...(environment?.kind === 'container' || this._requestsDevContainer(folderUri) ? { requireDevContainer: true } : undefined),
 				...(background ? { background: true } : undefined),
+				// The choices of the draft this one replaces, for the same agent only
+				...(draftOptions && preferredPick === userPick && preferredPick?.providerId === draftOptions.providerId && preferredPick?.sessionTypeId === draftOptions.sessionTypeId ? {
+					draftConfiguration: draftOptions.draftConfiguration,
+					modelId: draftOptions.modelId,
+					modeId: draftOptions.modeId,
+					permissionLevel: draftOptions.permissionLevel,
+					isolationMode: draftOptions.isolationMode,
+					branch: draftOptions.branch,
+				} : undefined),
 				...(preferredPick
 					? { providerId: preferredPick.providerId, sessionTypeId: preferredPick.sessionTypeId }
 					: fallbackProviderId
@@ -3944,12 +3954,18 @@ export class NewChatWidget extends Disposable {
 				host.setRequestedTarget({ ...host.requestedTarget?.get(), folderUri }, 'background');
 			}
 			const selectionId = this._workspacePicker.selectionId;
-			const result = await this._onWorkspaceSelected(folderUri);
+			// The replacement keeps the draft's agent and choices, such as its model, mode and isolation: only its folders change
+			const draftOptions = this._getDraftOptions(session);
+			const result = await this._onWorkspaceSelected(folderUri, { providerId: session.providerId, sessionTypeId: session.sessionType }, undefined, draftOptions);
 			const replacement = result?.created ? result.session : undefined;
 			// Its replacement is the draft it created, while it is shown for the same selection: not one it fell back to, nor
 			// another, such as one the user created meanwhile for another agent
 			if (replacement && replacement !== session && replacement === this._session.get() && selectionId === this._workspacePicker.selectionId) {
 				this._workspaceFoldersReplacements.set(session, replacement);
+				// An agent that cannot work in the new folders is replaced by another, which keeps its own choices
+				if (replacement.providerId === session.providerId && replacement.sessionType === session.sessionType) {
+					await this.sessionsManagementService.configureNewSessionDraft(replacement, draftOptions).catch(error => this.logService.error('Failed to keep the choices of a draft replaced for its workspace\'s folders:', error));
+				}
 			}
 		})();
 		this._workspaceFoldersReconciliation = reconciliation;
@@ -3998,6 +4014,21 @@ export class NewChatWidget extends Disposable {
 		}
 		this.notificationService.warn(localize('newChatWidget.workspaceFoldersChanged', "The folders of this session's workspace changed. Check the workspace and send again."));
 		return undefined;
+	}
+
+	/** The choices of a draft, to keep them in a draft that replaces it, as a saved draft is restored. */
+	private _getDraftOptions(session: ISession): ICreateNewSessionOptions {
+		const configuration = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId)?.getDraftSessionConfiguration?.(session.sessionId);
+		return {
+			providerId: session.providerId,
+			sessionTypeId: session.sessionType,
+			...(configuration ? { draftConfiguration: configuration } : {}),
+			modelId: configuration?.modelId ?? session.modelId.get(),
+			modeId: configuration?.mode ?? session.mode.get()?.id,
+			permissionLevel: configuration?.permissionLevel,
+			isolationMode: configuration?.isolationMode,
+			branch: configuration?.branch,
+		};
 	}
 
 	/** The agents a send compares, `undefined` when it does not compare them, as a key that changes with them. */
@@ -4103,7 +4134,10 @@ export class NewChatWidget extends Disposable {
 	 * {@link ISessionsService.openNewSession} itself — a single gate shared
 	 * by every path that creates a concrete session for a folder.
 	 */
-	private async _onWorkspaceSelected(folderUri: URI | undefined, userPick?: IPreferredSessionType, background?: boolean): Promise<IOpenNewSessionResult | undefined> {
+	/**
+	 * @param draftOptions The choices of a draft this one replaces in the same workspace, such as its model and isolation.
+	 */
+	private async _onWorkspaceSelected(folderUri: URI | undefined, userPick?: IPreferredSessionType, background?: boolean, draftOptions?: ICreateNewSessionOptions): Promise<IOpenNewSessionResult | undefined> {
 		this._workspaceSelectionCleared = !folderUri && this._workspaceOptOutEnabled.get();
 		const workspaceOptOutTarget = this._workspaceSelectionCleared ? this._workspaceOptOutTarget.get() : undefined;
 		// Cancel any in-flight upgrade for a previous selection.
@@ -4145,7 +4179,7 @@ export class NewChatWidget extends Disposable {
 			return;
 		}
 
-		const result = await this._createNewSession(folderUri, userPick, undefined, background);
+		const result = await this._createNewSession(folderUri, userPick, undefined, background, draftOptions);
 		if (refreshingPromptOptions && !result.session) {
 			this._newChatInput.showPromptOptions(undefined);
 		}

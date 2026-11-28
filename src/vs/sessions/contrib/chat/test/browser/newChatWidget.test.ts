@@ -4520,6 +4520,9 @@ suite('NewChatWidget', () => {
 				_workspacePicker: { selectedFolderUri: folder },
 				uriIdentityService: { extUri },
 				_isCurrentWorkspaceSelection: () => !!options.current,
+				_getDraftOptions: () => ({}),
+				sessionsManagementService: { configureNewSessionDraft: async () => { } },
+				logService: { error: () => { } },
 				_onWorkspaceSelected: async (folderUri: URI) => { replaced.push(folderUri.path); },
 			});
 			results.push({ name: options.name, replaced });
@@ -4532,6 +4535,9 @@ suite('NewChatWidget', () => {
 			uriIdentityService: { extUri },
 			_draftHost: { requestedTarget: constObservable({ folderUri: URI.file('/removed') }), setRequestedTarget: (target: { folderUri?: URI }, reason: string) => targets.push({ folder: target.folderUri?.path, reason }) },
 			_isCurrentWorkspaceSelection: () => false,
+			_getDraftOptions: () => ({}),
+			sessionsManagementService: { configureNewSessionDraft: async () => { } },
+			logService: { error: () => { } },
 			_onWorkspaceSelected: async () => { },
 		});
 		assert.deepStrictEqual({ results, targets }, {
@@ -4559,6 +4565,9 @@ suite('NewChatWidget', () => {
 			_workspacePicker: { get selectedFolderUri() { return URI.file(selected[0]); } },
 			uriIdentityService: { extUri },
 			_isCurrentWorkspaceSelection: () => !composer._pendingWorkspaceCreation && same(draftFolders, selected),
+			_getDraftOptions: () => ({}),
+			sessionsManagementService: { configureNewSessionDraft: async () => { } },
+			logService: { error: () => { } },
 			// As the composer creates a draft in the selection's folders as they are when it starts
 			_onWorkspaceSelected: async () => {
 				const folders = [...selected];
@@ -4810,6 +4819,9 @@ suite('NewChatWidget', () => {
 				uriIdentityService: { extUri },
 				_workspaceFoldersReplacements: replacements,
 				_isCurrentWorkspaceSelection: () => false,
+				_getDraftOptions: () => ({}),
+				sessionsManagementService: { configureNewSessionDraft: async () => { } },
+				logService: { error: () => { } },
 				// It creates its draft, while the user picks another agent whose draft is shown when it returns, or fails and returns
 				// the draft shown, which it did not create
 				_onWorkspaceSelected: async () => {
@@ -4823,6 +4835,45 @@ suite('NewChatWidget', () => {
 		assert.deepStrictEqual(results, ['created', undefined, undefined]);
 	});
 
+	for (const agent of ['same', 'other'] as const) {
+		test(`the draft that replaces one for its workspace's folders keeps its agent and choices, such as its model, mode and isolation${agent === 'other' ? ', but not for another agent the new folders need' : ''}`, async () => {
+			const handleFoldersChange = Reflect.get(NewChatWidget.prototype, '_handleSelectedWorkspaceFoldersChange') as (this: object) => Promise<void>;
+			const getDraftOptions = Reflect.get(NewChatWidget.prototype, '_getDraftOptions') as (this: object, session: ISession) => ICreateNewSessionOptions;
+			const draft = upcastPartial<ISession>({
+				sessionId: 'draft', providerId: 'local-agent-host', sessionType: 'copilot', ...withCreatedStatus(constObservable(false)),
+				modelId: constObservable('haiku'), mode: constObservable({ id: 'plan', kind: 'plan' }),
+			});
+			// Another agent replaces it when its own cannot work in the new folders
+			const replacement = upcastPartial<ISession>({ sessionId: 'replacement', providerId: 'local-agent-host', sessionType: agent === 'same' ? 'copilot' : 'claude', ...withCreatedStatus(constObservable(false)) });
+			const session = observableValue<ISession | undefined>('session', draft);
+			const configuration = { modelId: 'haiku', mode: 'plan', isolationMode: 'worktree', sessionTemplate: { config: { isolation: 'worktree', worktreeFolders: 'all' } } };
+			const created: unknown[] = [];
+			const configured: unknown[] = [];
+			const composer: Record<string, unknown> = {
+				_session: session,
+				_workspacePicker: { selectedFolderUri: URI.file('/beta'), selectionId: 1 },
+				uriIdentityService: { extUri },
+				_workspaceFoldersReplacements: new WeakMap<ISession, ISession>(),
+				_isCurrentWorkspaceSelection: () => false,
+				sessionsProvidersService: { getProvider: () => ({ getDraftSessionConfiguration: () => configuration }) },
+				sessionsManagementService: { configureNewSessionDraft: async (target: ISession, options: ICreateNewSessionOptions) => { configured.push({ session: target.sessionId, options }); } },
+				logService: { error: () => { } },
+				_onWorkspaceSelected: async (folderUri: URI, pick: IPreferredSessionType | undefined, _background: boolean | undefined, options: ICreateNewSessionOptions | undefined) => {
+					created.push({ folder: folderUri.path, pick, options });
+					session.set(replacement, undefined);
+					return { session: replacement, trustDeclined: false, created: true };
+				},
+			};
+			composer._getDraftOptions = (target: ISession) => getDraftOptions.call(composer, target);
+			await handleFoldersChange.call(composer);
+			const options = { providerId: 'local-agent-host', sessionTypeId: 'copilot', draftConfiguration: configuration, modelId: 'haiku', modeId: 'plan', permissionLevel: undefined, isolationMode: 'worktree', branch: undefined };
+			assert.deepStrictEqual({ created, configured }, {
+				created: [{ folder: '/beta', pick: { providerId: 'local-agent-host', sessionTypeId: 'copilot' }, options }],
+				configured: agent === 'same' ? [{ session: 'replacement', options }] : [],
+			});
+		});
+	}
+
 	test('a folder change that fails does not hold up the ones after it', async () => {
 		const handleFoldersChange = Reflect.get(NewChatWidget.prototype, '_handleSelectedWorkspaceFoldersChange') as (this: object) => Promise<void>;
 		const replaced: string[] = [];
@@ -4833,6 +4884,9 @@ suite('NewChatWidget', () => {
 			_workspacePicker: { selectedFolderUri: URI.file('/project'), selectionId: 1 },
 			uriIdentityService: { extUri },
 			_isCurrentWorkspaceSelection: () => false,
+			_getDraftOptions: () => ({}),
+			sessionsManagementService: { configureNewSessionDraft: async () => { } },
+			logService: { error: () => { } },
 			_onWorkspaceSelected: async (folderUri: URI) => {
 				if (fail) {
 					fail = false;
