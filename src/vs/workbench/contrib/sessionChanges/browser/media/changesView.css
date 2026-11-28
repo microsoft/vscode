@@ -241,7 +241,7 @@
 }
 
 /* Align section twisties with flat file icons in list mode, and indent files inside a section */
-.changes-file-list.list-mode .monaco-tl-twistie.changes-section-twistie {
+.changes-file-list.list-mode .monaco-tl-twistie.force-twistie {
 	padding-left: 0 !important;
 	transform: none;
 }

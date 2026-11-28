@@ -321,7 +321,6 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 	renderElement(node: ITreeNode<ChangesTreeElement, void>, _index: number, templateData: IChangesTreeTemplate): void {
 		const element = node.element;
 		templateData.label.element.style.display = 'flex';
-		templateData.label.element.classList.toggle('changes-section-item', isChangesFileItem(element) && !!element.inSection);
 
 		if (isChangesRootItem(element)) {
 			// Root element
@@ -340,7 +339,6 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 		const folder = compressed.elements[compressed.elements.length - 1];
 
 		templateData.label.element.style.display = 'flex';
-		templateData.label.element.classList.remove('changes-section-item');
 
 		const label = compressed.elements.map(e => e.name);
 		templateData.label.setResource({ resource: folder.uri, name: label }, {
@@ -376,7 +374,8 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 		}, {
 			fileKind: FileKind.FILE,
 			fileDecorations: undefined,
-			strikethrough: data.changeType === 'deleted'
+			strikethrough: data.changeType === 'deleted',
+			extraClasses: data.inSection ? ['changes-section-item'] : undefined,
 		});
 
 		const showChangeDecorations = data.changeType !== 'none';

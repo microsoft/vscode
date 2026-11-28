@@ -1906,7 +1906,7 @@ export class ChangesViewPane extends ViewPane {
 				sorter: new ChangesTreeSorter(() => this.changesViewService.viewModeObs.get()),
 				twistieAdditionalCssClass: (e: unknown) => {
 					if (isChangesSectionItem(e as ChangesTreeElement)) {
-						return 'force-twistie changes-section-twistie';
+						return 'force-twistie';
 					}
 					return this.changesViewService.viewModeObs.get() === ChangesViewMode.List
 						? 'force-no-twistie'
