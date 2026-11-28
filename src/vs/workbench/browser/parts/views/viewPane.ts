@@ -435,6 +435,7 @@ export abstract class ViewPane extends Pane implements IView {
 		const childInstantiationService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.scopedContextKeyService])));
 		this.menuActions = this._register(childInstantiationService.createInstance(ViewMenuActions, options.titleMenuId ?? MenuId.ViewTitle, MenuId.ViewTitleContext, { shouldForwardArgs: !options.donotForwardArgs, renderShortTitle: true }, { primaryActionGroups: this.primaryActionGroups }));
 		this._register(this.menuActions.onDidChange(() => this.updateActions()));
+		this._register(this.keybindingService.onDidUpdateKeybindings(() => this.updateAriaHeaderLabel(this.calculateTitle(this.title), this._titleDescription)));
 	}
 
 	override get headerVisible(): boolean {
@@ -622,7 +623,7 @@ export abstract class ViewPane extends Pane implements IView {
 	private _getAriaLabel(title: string, description: string | undefined): string {
 		const viewHasAccessibilityHelpContent = this.viewDescriptorService.getViewDescriptorById(this.id)?.accessibilityHelpContent;
 		const accessibleViewHasShownForView = this.accessibleViewInformationService?.hasShownAccessibleView(this.id);
-		const accessibilityHelpKeybinding = this.keybindingService.lookupKeybinding('editor.action.accessibilityHelp')?.getAriaLabel();
+		const accessibilityHelpKeybinding = this.keybindingService.lookupKeybinding('editor.action.accessibilityHelp', this.scopedContextKeyService, true)?.getAriaLabel();
 		if (!viewHasAccessibilityHelpContent || accessibleViewHasShownForView || !accessibilityHelpKeybinding) {
 			if (description) {
 				return `${title} - ${description}`;
@@ -631,7 +632,7 @@ export abstract class ViewPane extends Pane implements IView {
 			}
 		}
 
-		return nls.localize('viewAccessibilityHelp', "Use {1} for accessibility help {0}", title, accessibilityHelpKeybinding);
+		return nls.localize('viewAccessibilityHelpKeybinding', "Use {1} for accessibility help {0}", title, accessibilityHelpKeybinding);
 	}
 
 	protected updateTitle(title: string): void {
