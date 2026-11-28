@@ -502,7 +502,12 @@ export abstract class ViewPane extends Pane implements IView {
 		this.twistiesContainer = append(container, $(`.twisty-container${ThemeIcon.asCSSSelector(this.getTwistyIcon(this.isExpanded()))}`));
 
 		this.renderHeaderTitle(container, this.title);
-		this._register(this.keybindingService.onDidUpdateKeybindings(() => this.updateAriaHeaderLabel(this.calculateTitle(this.title), this._titleDescription)));
+		this._register(this.keybindingService.onDidUpdateKeybindings(() => {
+			// Only views with accessibility help mention its keybinding in their label
+			if (this.viewDescriptorService.getViewDescriptorById(this.id)?.accessibilityHelpContent) {
+				this.updateAriaHeaderLabel(this.calculateTitle(this.title), this._titleDescription);
+			}
+		}));
 
 		const actions = append(container, $('.actions'));
 		actions.classList.toggle('show-always', this.showActions === ViewPaneShowActions.Always);
@@ -623,7 +628,7 @@ export abstract class ViewPane extends Pane implements IView {
 	private _getAriaLabel(title: string, description: string | undefined): string {
 		const viewHasAccessibilityHelpContent = this.viewDescriptorService.getViewDescriptorById(this.id)?.accessibilityHelpContent;
 		const accessibleViewHasShownForView = this.accessibleViewInformationService?.hasShownAccessibleView(this.id);
-		const accessibilityHelpKeybinding = this.keybindingService.lookupKeybinding('editor.action.accessibilityHelp', this.scopedContextKeyService, true)?.getAriaLabel();
+		const accessibilityHelpKeybinding = this.keybindingService.lookupKeybinding('editor.action.accessibilityHelp', this.scopedContextKeyService)?.getAriaLabel();
 		if (!viewHasAccessibilityHelpContent || accessibleViewHasShownForView || !accessibilityHelpKeybinding) {
 			if (description) {
 				return `${title} - ${description}`;
