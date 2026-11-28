@@ -146,8 +146,8 @@ export class ProtocolError extends Error {
 }
 
 /**
- * An error a client raises itself for a request its host did not answer, as its connection closed, was disposed or was
- * lost to reconnect, or the request timed out, rather than one the host answered with, which may use the same code.
+ * An error a client raises itself, rather than an error response its host answered with, which may use the same code: its
+ * connection failures, timeouts, local authentication expiry, and its own validation of a host's result.
  */
 export class ClientProtocolError extends ProtocolError { }
 
