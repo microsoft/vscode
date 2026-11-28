@@ -170,7 +170,7 @@ function table(header: string[], rows: string[][]): string {
 	return [header, header.map(() => '---'), ...rows].map(cells => `| ${cells.join(' | ')} |`).join('\n');
 }
 
-/** Text as one line of markdown that shows as it was written, also in a table cell. */
+/** Text as one line of markdown that shows as it was written, also in a table cell, where a `|` would end the cell. */
 function inline(text: string): string {
-	return escapeMarkdownSyntaxTokens(text.replace(/\s+/g, ' ').trim()).replace(/\|/g, '\\|').replace(/</g, '&lt;');
+	return escapeMarkdownSyntaxTokens(text.replace(/\s+/g, ' ').trim()).replace(/\|/g, '&#124;').replace(/</g, '&lt;');
 }

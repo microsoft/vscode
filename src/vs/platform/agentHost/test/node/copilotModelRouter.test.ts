@@ -124,7 +124,7 @@ suite('CopilotModelRouter', () => {
 	});
 
 	test('shows an asked decision as a chat: what was sent, each route\'s score, and what the router did with it', async () => {
-		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1200, text: 'rename this variable', facts: ['Workspace: shop'], recentTurns: [{ prompt: 'earlier', response: 'done *well*' }], routes: [{ id: 'opus', description: 'Opus. Use for: Planning.' }, { id: 'haiku', description: 'Haiku. Use for: Small edits.' }], questions: [{ name: 'model', instructions: 'Pick a model.' }, { name: 'effort', instructions: 'How much effort?' }] };
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1200, text: 'rename this variable', facts: ['Workspace: shop | main'], recentTurns: [{ prompt: 'earlier', response: 'done *well*' }], routes: [{ id: 'opus', description: 'Opus. Use for: Planning.' }, { id: 'haiku', description: 'Haiku. Use for: Small edits.' }], questions: [{ name: 'model', instructions: 'Pick a model.' }, { name: 'effort', instructions: 'How much effort?' }] };
 		const picker = new FakePicker({ model: 'haiku', confidence: 0.55, probabilities: { haiku: 0.55, opus: 0.45 }, effortScore: 1.2, call });
 		const stayed = await resolve({ file: routerFile('switching: auto\n'), previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus', effort: 'high' })], picker, text: 'rename this variable' });
 		const failed = await resolve({ file: routerFile(), picker: { pick: async () => { throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'timeout', call); } } });
@@ -136,7 +136,7 @@ suite('CopilotModelRouter', () => {
 			stayed: [{
 				label: 'daily', outcome: 'Stayed on opus', failed: undefined, message: 'rename this variable',
 				reply: [
-					'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop |\n| Chat is on | opus · High effort |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
+					'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main |\n| Chat is on | opus · High effort |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
 					'Earlier turns (1)\n\n1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n',
 					'Routes offered (2)\n\n- **opus**: Opus. Use for: Planning.\n- **haiku**: Haiku. Use for: Small edits.',
 					'Instructions: model\n\nPick a model.\n',
