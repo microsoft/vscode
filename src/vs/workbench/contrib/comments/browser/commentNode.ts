@@ -51,6 +51,11 @@ import { MarshalledCommentThread } from '../../../common/comments.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { Position } from '../../../../editor/common/core/position.js';
+import { isEqual } from '../../../../base/common/resources.js';
+import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
+
+const defaultCommentAvatarIcon = registerIcon('review-comment-avatar', Codicon.account, nls.localize('commentAvatarIcon', "Icon for a comment author without an avatar."));
 
 class CommentsActionRunner extends ActionRunner {
 	protected override async runAction(action: IAction, context: unknown[]): Promise<void> {
@@ -58,10 +63,19 @@ class CommentsActionRunner extends ActionRunner {
 	}
 }
 
+/**
+ * The width of its container that the editor of a comment that is being edited leaves free, for its padding.
+ */
+const COMMENT_EDITOR_HORIZONTAL_INSET = 14;
+
+/** Sizes the reaction picker's menu to its emoji rather than to the width of a general menu. */
+const REACTION_PICKER_MENU_CLASS = 'comment-reaction-picker-menu';
+
 export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 	private _domNode: HTMLElement;
 	private _body: HTMLElement;
 	private _avatar: HTMLElement;
+	private readonly _avatarErrorListener = this._register(new MutableDisposable());
 	private readonly _md: MutableDisposable<IRenderedMarkdown> = this._register(new MutableDisposable());
 	private _plainText: HTMLElement | undefined;
 	private readonly _focusClearTimer = this._register(new TimeoutTimer());
@@ -109,6 +123,7 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 		private resource: URI,
 		private parentThread: ICommentThreadWidget,
 		private readonly markdownRendererOptions: IMarkdownRendererExtraOptions,
+		private readonly reactionPickerInTitle: boolean,
 		@IInstantiationService private instantiationService: IInstantiationService,
 		@ICommentService private commentService: ICommentService,
 		@INotificationService private notificationService: INotificationService,
@@ -132,6 +147,7 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 
 		this._domNode.tabIndex = -1;
 		this._avatar = dom.append(this._domNode, dom.$('div.avatar-container'));
+		this._avatar.setAttribute('aria-hidden', 'true');
 		this.updateCommentUserIcon(this.comment.userIconPath);
 
 		this._commentDetailsContainer = dom.append(this._domNode, dom.$('.review-comment-contents'));
@@ -176,8 +192,8 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 			scheduleAtNextAnimationFrame: cb => dom.scheduleAtNextAnimationFrame(dom.getWindow(container), cb)
 		}));
 		this._scrollableElement = this._register(new SmoothScrollableElement(body, {
-			horizontal: ScrollbarVisibility.Visible,
-			vertical: ScrollbarVisibility.Visible
+			horizontal: ScrollbarVisibility.Auto,
+			vertical: ScrollbarVisibility.Auto
 		}, this._scrollable));
 
 		this._register(this._scrollableElement.onScroll(e => {
@@ -217,12 +233,24 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 	}
 
 	private updateCommentUserIcon(userIconPath: UriComponents | undefined) {
+		this._avatarErrorListener.clear();
 		this._avatar.textContent = '';
 		if (userIconPath) {
 			const img = dom.append(this._avatar, dom.$('img.avatar')) as HTMLImageElement;
+			this._avatarErrorListener.value = dom.addDisposableListener(img, dom.EventType.ERROR, () => {
+				this._avatarErrorListener.clear();
+				img.remove();
+				this.showDefaultCommentAvatar();
+			});
 			img.src = FileAccess.uriToBrowserUri(URI.revive(userIconPath)).toString(true);
-			img.onerror = _ => img.remove();
+		} else {
+			this.showDefaultCommentAvatar();
 		}
+	}
+
+	private showDefaultCommentAvatar() {
+		const icon = dom.append(this._avatar, renderIcon(defaultCommentAvatarIcon));
+		icon.classList.add('comment-avatar-default');
 	}
 
 	public get onDidClick(): Event<CommentNode<T>> {
@@ -304,6 +332,7 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 							...options,
 							actionViewItemProvider: (action, options) => this.actionViewItemProvider(action as Action, options),
 							classNames: ['toolbar-toggle-pickReactions', ...ThemeIcon.asClassNameArray(Codicon.reactions)],
+							menuClassName: REACTION_PICKER_MENU_CLASS,
 							anchorAlignmentProvider: () => AnchorAlignment.RIGHT
 						}
 					);
@@ -401,6 +430,7 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 					return this.actionViewItemProvider(action as Action, options);
 				},
 				classNames: 'toolbar-toggle-pickReactions',
+				menuClassName: REACTION_PICKER_MENU_CLASS,
 				anchorAlignmentProvider: () => AnchorAlignment.RIGHT
 			}
 		));
@@ -421,7 +451,15 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 			return;
 		}
 
-		this._reactionActionsContainer = dom.append(commentDetailsContainer, dom.$('div.comment-reactions'));
+		this._reactionActionsContainer = dom.$('div.comment-reactions');
+		// Without reactions to show, only the reaction picker is shown.
+		this._reactionActionsContainer.classList.toggle('picker-only', !reactions.length);
+		if (!reactions.length && this.reactionPickerInTitle) {
+			// Precede the comment's actions, so that the tab order matches the order in which they're shown.
+			this._actionsToolbarContainer.before(this._reactionActionsContainer);
+		} else {
+			commentDetailsContainer.appendChild(this._reactionActionsContainer);
+		}
 		this._reactionsActionBar.value = new ActionBar(this._reactionActionsContainer, {
 			actionViewItemProvider: (action, options) => {
 				if (action.id === ToggleReactionsAction.ID) {
@@ -432,6 +470,7 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 						{
 							actionViewItemProvider: (action, options) => this.actionViewItemProvider(action as Action, options),
 							classNames: ['toolbar-toggle-pickReactions', ...ThemeIcon.asClassNameArray(Codicon.reactions)],
+							menuClassName: REACTION_PICKER_MENU_CLASS,
 							anchorAlignmentProvider: () => AnchorAlignment.RIGHT
 						}
 					);
@@ -497,11 +536,11 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 			this._commentEditor.setPosition(new Position(lastLine, lastColumn));
 		}
 		this.pendingEdit = undefined;
-		this._commentEditor.layout({ width: container.clientWidth - 14, height: this._editorHeight });
+		this._commentEditor.layout({ width: container.clientWidth - COMMENT_EDITOR_HORIZONTAL_INSET, height: this._editorHeight });
 		this._commentEditor.focus();
 
 		dom.scheduleAtNextAnimationFrame(dom.getWindow(editContainer), () => {
-			this._commentEditor!.layout({ width: container.clientWidth - 14, height: this._editorHeight });
+			this._commentEditor!.layout({ width: container.clientWidth - COMMENT_EDITOR_HORIZONTAL_INSET, height: this._editorHeight });
 			this._commentEditor!.focus();
 		});
 
@@ -577,13 +616,35 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 	}
 
 	layout(widthInPixel?: number) {
-		const editorWidth = widthInPixel !== undefined ? widthInPixel - 72 /* - margin and scrollbar*/ : (this._commentEditor?.getLayoutInfo().width ?? 0);
-		this._commentEditor?.layout({ width: editorWidth, height: this._editorHeight });
+		if (this._commentEditor) {
+			const editorWidth = this.getCommentEditorWidth(this._commentEditor, widthInPixel);
+			this._commentEditor.layout({ width: editorWidth, height: this._editorHeight });
+			// The comment wraps at the editor's width, so the height that fits it can change with the width.
+			if (widthInPixel !== undefined && this.calculateEditorHeight()) {
+				this._commentEditor.layout({ width: editorWidth, height: this._editorHeight });
+			}
+		}
 		const scrollWidth = this._body.scrollWidth;
 		const width = dom.getContentWidth(this._body);
 		const scrollHeight = this._body.scrollHeight;
 		const height = dom.getContentHeight(this._body) + 4;
 		this._scrollableElement.setScrollDimensions({ width, scrollWidth, height, scrollHeight });
+	}
+
+	/**
+	 * The width to lay out the editor of a comment that is being edited at, for a thread of the given width. Like when
+	 * it's created, the editor fills its container, which has already been laid out at the thread's width.
+	 */
+	private getCommentEditorWidth(commentEditor: SimpleCommentEditor, widthInPixel: number | undefined): number {
+		if (widthInPixel === undefined) {
+			return commentEditor.getLayoutInfo().width;
+		}
+		const containerWidth = commentEditor.getContainerDomNode().clientWidth;
+		if (containerWidth > 0) {
+			return containerWidth - COMMENT_EDITOR_HORIZONTAL_INSET;
+		}
+		// The container isn't rendered, so there is nothing to measure.
+		return widthInPixel - 72 /* - margin and scrollbar*/;
 	}
 
 	public async switchToEditMode() {
@@ -678,7 +739,7 @@ export class CommentNode<T extends IRange | ICellRange> extends Disposable {
 			this.updateCommentBody(newComment.body);
 		}
 
-		if (this.comment.userIconPath && newComment.userIconPath && (URI.from(this.comment.userIconPath).toString() !== URI.from(newComment.userIconPath).toString())) {
+		if (!isEqual(URI.revive(this.comment.userIconPath), URI.revive(newComment.userIconPath))) {
 			this.updateCommentUserIcon(newComment.userIconPath);
 		}
 

@@ -91,20 +91,10 @@ export class ImageResizeService implements IImageResizeService {
 
 	convertStringToUInt8Array(data: string): Uint8Array {
 		const base64Data = data.includes(',') ? data.split(',')[1] : data;
-		if (this.isValidBase64(base64Data)) {
-			return decodeBase64(base64Data).buffer;
-		}
-		return new TextEncoder().encode(data);
-	}
-
-	// Only used for URLs
-	convertUint8ArrayToString(data: Uint8Array): string {
 		try {
-			const decoder = new TextDecoder();
-			const decodedString = decoder.decode(data);
-			return decodedString;
+			return decodeBase64(base64Data).buffer;
 		} catch {
-			return '';
+			return new TextEncoder().encode(data);
 		}
 	}
 
