@@ -49,7 +49,7 @@ import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, buildSubagen
 import { SessionArtifactType, withSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { ActionType, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type ChatAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction, type SessionSummaryChangedParams } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatTurnComplete } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
-import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, ClientProtocolError, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import type { AgentChatMoveDestination } from '../../../../../../platform/agentHost/common/agentHostChatMove.js';
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
@@ -10910,8 +10910,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
-	for (const outcome of ['resolved', 'retryRefused', 'disconnected', 'cancelled', 'authenticationRequired'] as const) {
-		test(`a draft whose host refuses the base branch of its draft configuration ${{ resolved: 'resolves without it, at the host\'s own', retryRefused: 'keeps it when resolving without it fails too', disconnected: 'is not resolved without it when the host did not answer', cancelled: 'is not resolved without it when resolving is cancelled', authenticationRequired: 'is not resolved without it when the host requires authentication' }[outcome]}`, async () => {
+	for (const outcome of ['resolved', 'refusedWithServerErrorCode', 'retryRefused', 'disconnected', 'timedOut', 'cancelled', 'authenticationRequired'] as const) {
+		test(`a draft whose host refuses the base branch of its draft configuration ${{ resolved: 'resolves without it, at the host\'s own', refusedWithServerErrorCode: 'resolves without it also when the host refuses it with the code a closed connection has', retryRefused: 'keeps it when resolving without it fails too', disconnected: 'is not resolved without it when the connection closed', timedOut: 'is not resolved without it when the request timed out', cancelled: 'is not resolved without it when resolving is cancelled', authenticationRequired: 'is not resolved without it when the host requires authentication' }[outcome]}`, async () => {
 			const schema = createVSCodeSessionConfigSchema();
 			const fallback = new DeferredPromise<void>();
 			const requests: (string | undefined)[] = [];
@@ -10922,8 +10922,12 @@ suite('LocalAgentHostSessionsProvider', () => {
 				if (branch === 'gone') {
 					throw {
 						resolved: new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unknown branch'),
+						// A host may answer with the generic server error code
+						refusedWithServerErrorCode: new ProtocolError(-32000, 'Unknown branch'),
 						retryRefused: new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unknown branch'),
-						disconnected: new Error('Connection closed'),
+						// As the protocol client fails a request whose connection closes, or that times out, without the host answering
+						disconnected: new ClientProtocolError(-32000, 'Connection closed: host'),
+						timedOut: new ClientProtocolError(JsonRpcErrorCodes.InternalError, 'resolveSessionConfig response timed out'),
 						cancelled: new CancellationError(),
 						authenticationRequired: new ProtocolError(AhpErrorCodes.AuthRequired, 'Sign in'),
 					}[outcome];
@@ -10946,8 +10950,10 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const branch = await resolution;
 			assert.deepStrictEqual({ requests, meanwhile, branch, after: provider.getDraftSessionConfiguration(session.sessionId)?.branch }, {
 				resolved: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'main', after: 'main' },
+				refusedWithServerErrorCode: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'main', after: 'main' },
 				retryRefused: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
 				disconnected: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				timedOut: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
 				cancelled: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
 				authenticationRequired: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
 			}[outcome]);
