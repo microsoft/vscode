@@ -30,8 +30,12 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 	/** The secondary side bar's width in the mode, as the window last switched. */
 	static readonly WIDTH_STORAGE_KEY = 'chat.agentsMode.auxiliaryBarWidth';
 
-	/** The parts the focus can be in, outside of which it is in none of them, such as on an overlay or nowhere. */
-	private static readonly PARTS: readonly Parts[] = [Parts.TITLEBAR_PART, Parts.BANNER_PART, Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART, Parts.SESSIONS_PART, Parts.CUSTOM_VIEW_GRID_PART, Parts.CHAT_PART, Parts.EDITOR_PART, Parts.STATUSBAR_PART];
+	/**
+	 * The parts the focus can be in, outside of which it is in none of them, such as on an overlay or nowhere: the parts
+	 * that the workbench of an editor window creates, keep in sync with them. Only those: asking the layout for the focus
+	 * of a part that the window does not have throws, such as for the parts of the Agents window.
+	 */
+	private static readonly PARTS: readonly Parts[] = [Parts.TITLEBAR_PART, Parts.BANNER_PART, Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.CHAT_PART, Parts.EDITOR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART, Parts.STATUSBAR_PART];
 
 	/**
 	 * Whether the focus goes to the chat part as the window enters the mode: where the Chat view had it as the window was
@@ -53,11 +57,11 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 		// Switching moves the side bars and can hide the editor area, so the width is taken before: as the window leaves
 		// the mode, and the first time it enters, where the secondary side bar is visible
 		this._register(this.agentsModeService.onWillChange(entering => {
-			this.focusChatPartOnEnter = entering && (this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART) || !AgentsModeAuxiliaryBar.PARTS.some(part => this.layoutService.hasFocus(part)));
 			const width = this.getWidth();
 			if (width !== undefined && (!entering || this.storageService.getNumber(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, StorageScope.PROFILE) === undefined)) {
 				this.storageService.store(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, width, StorageScope.PROFILE, StorageTarget.MACHINE);
 			}
+			this.focusChatPartOnEnter = entering && (this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART) || !AgentsModeAuxiliaryBar.PARTS.some(part => this.layoutService.hasFocus(part)));
 		}));
 
 		// A window that left the mode while it could not run its leaving, such as one that restarts with the mode turned off

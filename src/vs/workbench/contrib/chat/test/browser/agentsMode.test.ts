@@ -509,7 +509,13 @@ suite('Agents mode actions', () => {
 				isAuxiliaryBarMaximized: () => false,
 				getSize: () => ({ width: 300, height: 800 }),
 				isVisible: (part: Parts) => part === Parts.AUXILIARYBAR_PART ? visible : part === Parts.CHAT_PART && chatPartVisible,
-				hasFocus: (part: Parts) => part === Parts.AUXILIARYBAR_PART ? chatViewFocused : part === Parts.EDITOR_PART && scenario.focusedOutsideChatView === 'editor',
+				hasFocus: (part: Parts) => {
+					// Like the layout of an editor window, which does not have the parts of the Agents window
+					if (part === Parts.SESSIONS_PART || part === Parts.CUSTOM_VIEW_GRID_PART) {
+						throw new Error(`Unknown part ${part}`);
+					}
+					return part === Parts.AUXILIARYBAR_PART ? chatViewFocused : part === Parts.EDITOR_PART && scenario.focusedOutsideChatView === 'editor';
+				},
 				focusPart: (part: Parts) => { calls.push(`focus ${part}`); },
 				setPartHidden: (hidden: boolean, part: Parts) => {
 					if (!laidOut) {
