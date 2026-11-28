@@ -172,5 +172,5 @@ function table(header: string[], rows: string[][]): string {
 
 /** Text as one line of markdown that shows as it was written, also in a table cell, where a `|` would end the cell. */
 function inline(text: string): string {
-	return escapeMarkdownSyntaxTokens(text.replace(/\s+/g, ' ').trim()).replace(/\|/g, '&#124;').replace(/</g, '&lt;');
+	return escapeMarkdownSyntaxTokens(text.replace(/\s+/g, ' ').trim()).replace(/&/g, '&amp;').replace(/\|/g, '&#124;').replace(/</g, '&lt;');
 }

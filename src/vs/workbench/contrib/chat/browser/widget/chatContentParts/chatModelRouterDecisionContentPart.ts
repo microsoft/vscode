@@ -32,6 +32,7 @@ export class ChatModelRouterDecisionContentPart extends Disposable implements IC
 			chatResource: content.decisionChat,
 			parentSessionResource: context.element.sessionResource.toString(),
 			title: autoModeRoutingTitle(content),
+			keepChatTitle: true,
 			icon: modelRouterIcon,
 		});
 	}
