@@ -50,7 +50,8 @@ export class AgentsModeEditorArea extends Disposable {
 		}
 
 		if (agentsModeService.isSupported) {
-			// Taken before the mode's settings go, which hides the chat part and leaves the focus it had nowhere
+			// Taken before the mode's settings go, which hides the chat part and leaves the focus it had nowhere.
+			// Safe without a chat part: the layout then answers that it has no focus.
 			this._register(agentsModeService.onWillChange(entering => {
 				this.chatPartFocusedOnLeave = !entering && layoutService.hasFocus(Parts.CHAT_PART);
 			}));

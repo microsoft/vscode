@@ -33,7 +33,8 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 	/**
 	 * The parts the focus can be in, outside of which it is in none of them, such as on an overlay or nowhere: the parts
 	 * that the workbench of an editor window creates, keep in sync with them. Only those: asking the layout for the focus
-	 * of a part that the window does not have throws, such as for the parts of the Agents window.
+	 * of a part that the window does not have throws, such as for the parts of the Agents window. The chat part is the
+	 * exception: the window may not have one, but the layout answers that it has no focus then.
 	 */
 	private static readonly PARTS: readonly Parts[] = [Parts.TITLEBAR_PART, Parts.BANNER_PART, Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.CHAT_PART, Parts.EDITOR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART, Parts.STATUSBAR_PART];
 
