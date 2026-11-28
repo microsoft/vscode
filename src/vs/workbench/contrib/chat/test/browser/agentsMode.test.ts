@@ -595,7 +595,7 @@ suite('Agents mode actions', () => {
 				chatViewFocusedFocusTakenElsewhere: await run({ visibleBefore: true, chatViewFocused: 'focusTakenElsewhere' }),
 				focusedNowhere: await run({ visibleBefore: true, focusedOutsideChatView: 'nowhere' }),
 				focusedOnOverlay: await run({ visibleBefore: true, focusedOutsideChatView: 'overlay' }),
-				focusedInEditor: await run({ visibleBefore: true, focusedOutsideChatView: 'editor' }),
+				focusedInEditorLeftToLayout: await run({ visibleBefore: true, focusedOutsideChatView: 'editor' }),
 			}, {
 				hiddenBefore: { afterEnter: shownOnEnter, afterLeave: hiddenOnLeave },
 				// The user moved the Chat view out of the secondary side bar, which is left alone, though its default container is there
@@ -609,10 +609,11 @@ suite('Agents mode actions', () => {
 				chatViewFocusedChatPartShowsLater: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				chatViewFocusedInputNoLongerRendered: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				chatViewFocusedFocusTakenElsewhere: { afterEnter: shownOnEnter, afterLeave: { visible: true, calls: [] } },
-				// A focus in none of the parts, which the switch leaves nowhere, goes to the chat part too; one in another part stays
+				// A focus in none of the parts, which the switch leaves nowhere, goes to the chat part too. One in the editor group goes
+				// to the chat part through the layout, as the chat part takes the editor area, so this does not focus it again
 				focusedNowhere: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				focusedOnOverlay: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
-				focusedInEditor: { afterEnter: shownOnEnter, afterLeave: { visible: true, calls: [] } },
+				focusedInEditorLeftToLayout: { afterEnter: shownOnEnter, afterLeave: { visible: true, calls: [] } },
 			});
 		});
 
