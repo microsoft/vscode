@@ -42,7 +42,8 @@ import { SessionArtifactType, withSessionArtifacts } from '../../../../../../pla
 import { ResourceType, type ResolveSessionConfigResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { ChatOriginKind, ChangesetStatus, CustomizationType, MessageKind, ResponsePartKind, SessionLifecycle, SessionOriginKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type AgentCustomization, type AgentInfo, type AutomationState, type ChangesetFile, type ChangesetState, type ChatState, type RootState, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ActionType, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type ChatAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
-import { buildDefaultChatUri, createActiveTurn, createChatState, isAhpAutomationCatalogChannel, readSessionWorkspaceless, SessionStatus as ProtocolSessionStatus, StateComponents, withSessionEhcliAdoptable, withSessionExternal, type ComponentToState, withFolderScopeGitState, SESSION_META_WORKING_DIRECTORY_KEY_POLICY_KEY } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { buildDefaultChatUri, createActiveTurn, createChatState, isAhpAutomationCatalogChannel, readSessionWorkspaceless, SessionStatus as ProtocolSessionStatus, StateComponents, withSessionEhcliAdoptable, withSessionExternal, type ComponentToState, withFolderScopeGitState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY } from '../../../../../../platform/agentHost/common/meta/vscode/agentWorkingDirectoryKeyPolicyMeta.js';
 import { RootStateSubscription, type IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -639,7 +640,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		connection.addSession(sessions.lookalike);
 		const provider = createProvider(disposables, connection);
 		// The host recorded the Git state of a lowercase folder with its own comparer, and not under the client's casing
-		const hostMeta = (policy: 'matchCase' | 'ignoreCase', policyKey = SESSION_META_WORKING_DIRECTORY_KEY_POLICY_KEY) => ({
+		const hostMeta = (policy: 'matchCase' | 'ignoreCase', policyKey = VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY) => ({
 			...withFolderScopeGitState(undefined, getWorkingDirectoryScopeId([hostFolder], policy === 'matchCase' ? extUri : extUriIgnorePathCase), { branchName: 'main' }, [hostFolder]),
 			[policyKey]: policy,
 		});

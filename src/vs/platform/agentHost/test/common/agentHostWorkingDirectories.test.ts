@@ -8,7 +8,8 @@ import { isLinux } from '../../../../base/common/platform.js';
 import { extUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase } from '../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId, isMultiRootSession } from '../../common/agentHostWorkingDirectories.js';
-import { readWorkingDirectoryKey, readWorkingDirectoryScopeId, SESSION_META_WORKING_DIRECTORY_KEY_POLICY_KEY, SESSION_META_WORKING_DIRECTORY_KEYS_KEY, type SessionSummaryMeta } from '../../common/state/sessionState.js';
+import { readWorkingDirectoryKey, readWorkingDirectoryScopeId, SESSION_META_WORKING_DIRECTORY_KEYS_KEY, type SessionSummaryMeta } from '../../common/state/sessionState.js';
+import { VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY } from '../../common/meta/vscode/agentWorkingDirectoryKeyPolicyMeta.js';
 
 suite('agentHostWorkingDirectories', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -39,7 +40,7 @@ suite('agentHostWorkingDirectories', () => {
 	});
 
 	suite('host working-directory key policy', () => {
-		const policyMeta = (policy: string | undefined): SessionSummaryMeta | undefined => policy === undefined ? undefined : { [SESSION_META_WORKING_DIRECTORY_KEY_POLICY_KEY]: policy };
+		const policyMeta = (policy: string | undefined): SessionSummaryMeta | undefined => policy === undefined ? undefined : { [VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY]: policy };
 		const sameFallbacks = (meta: SessionSummaryMeta | undefined, a: string, b: string) => ({
 			key: readWorkingDirectoryKey(meta, a) === readWorkingDirectoryKey(meta, b),
 			scope: readWorkingDirectoryScopeId(meta, [a]) === readWorkingDirectoryScopeId(meta, [b]),
@@ -69,7 +70,7 @@ suite('agentHostWorkingDirectories', () => {
 				noMeta: sameFallbacks(policyMeta(undefined), 'file:///w/Repo', 'file:///w/repo'),
 				noPolicy: sameFallbacks({}, 'file:///w/Repo', 'file:///w/repo'),
 				unknownPolicy: sameFallbacks(policyMeta('somethingElse'), 'file:///w/Repo', 'file:///w/repo'),
-				recorded: readWorkingDirectoryKey({ [SESSION_META_WORKING_DIRECTORY_KEY_POLICY_KEY]: 'ignoreCase', [SESSION_META_WORKING_DIRECTORY_KEYS_KEY]: { 'file:///w/Repo': 'recorded-key' } }, 'file:///w/Repo'),
+				recorded: readWorkingDirectoryKey({ [VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY]: 'ignoreCase', [SESSION_META_WORKING_DIRECTORY_KEYS_KEY]: { 'file:///w/Repo': 'recorded-key' } }, 'file:///w/Repo'),
 			}, { noMeta: today, noPolicy: today, unknownPolicy: today, recorded: 'recorded-key' });
 		});
 	});

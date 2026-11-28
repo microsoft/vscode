@@ -24,6 +24,7 @@ import { isAgentWorkspaceContinuationMessage } from '../meta/agentWorkspaceConti
 import { readToolCallMeta } from '../meta/agentToolCallMeta.js';
 import { readUsageInfoMeta, type UsageInfoMeta } from '../meta/agentUsageMeta.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../meta/agentMessageMeta.js';
+import { readWorkingDirectoryKeyPolicy } from '../meta/agentWorkingDirectoryKeyPolicyMeta.js';
 export { readUsageInfoMeta, type UsageInfoMeta } from '../meta/agentUsageMeta.js';
 export { getInlineToolInput } from '../partialToolInput.js';
 export { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, readMessageSystemInitiatedLabel, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel } from '../meta/agentMessageMeta.js';
@@ -1127,21 +1128,11 @@ export const SESSION_META_GIT_DATA_KEY = 'gitData';
 /** Host-authored scope ids keyed by their exact backend working-directory list. */
 export const SESSION_META_WORKING_DIRECTORY_SCOPE_IDS_KEY = 'workingDirectoryScopeIds';
 
-/**
- * Host-authored path-case policy of the host's working-directory keys and
- * scope ids for `file:` folders: `'ignoreCase'` when the host folds path case,
- * `'matchCase'` when it keeps it. Other schemes always fold. Clients derive the
- * keys of folders the host has not recorded with this policy instead of their
- * own OS. Older and non-VS Code hosts omit it; clients then keep OS-biased keys.
- * Namespaced so that an unrelated field of another host cannot change them.
- */
-export const SESSION_META_WORKING_DIRECTORY_KEY_POLICY_KEY = 'vscode.workingDirectoryKeyPolicy';
-
 const fileMatchCaseUriComparer = new ExtUri(uri => uri.scheme !== Schemas.file);
 
 /** The comparer that derives working-directory keys the way the session's host does. */
 function getHostWorkingDirectoryUriComparer(meta: SessionSummaryMeta | undefined): IExtUri {
-	switch (meta?.[SESSION_META_WORKING_DIRECTORY_KEY_POLICY_KEY]) {
+	switch (readWorkingDirectoryKeyPolicy(meta)) {
 		case 'ignoreCase': return extUriIgnorePathCase;
 		case 'matchCase': return fileMatchCaseUriComparer;
 		default: return extUriBiasedIgnorePathCase;
