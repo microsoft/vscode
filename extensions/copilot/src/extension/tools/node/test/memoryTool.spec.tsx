@@ -210,6 +210,23 @@ suite('MemoryTool', () => {
 		expect(text).toContain('memory file has been edited');
 	});
 
+	test('str_replace writes $ patterns in new_str as they are', async () => {
+		const storageUri = accessor.get(IVSCodeExtensionContext).storageUri;
+		if (!storageUri) {
+			return;
+		}
+		const fileUri = URI.joinPath(URI.from(storageUri), `memory-tool/memories/${TEST_SESSION_ID}/dollar.md`);
+		mockFs.mockFile(fileUri, 'before\nPLACEHOLDER\nafter');
+
+		await invokeMemoryTool(tool, {
+			command: 'str_replace',
+			path: '/memories/session/dollar.md',
+			old_str: 'PLACEHOLDER',
+			new_str: 'printf $\'\\n\' $` $& $$',
+		});
+		expect(new TextDecoder().decode(await mockFs.readFile(fileUri))).toBe('before\nprintf $\'\\n\' $` $& $$\nafter');
+	});
+
 	test('str_replace fails when text not found', async () => {
 		const storageUri = accessor.get(IVSCodeExtensionContext).storageUri;
 		if (!storageUri) {
