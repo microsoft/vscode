@@ -29,8 +29,8 @@ const OVERLAY_DEFINITIONS: ReadonlyArray<{ className: string; type: BrowserOverl
 	{ className: 'suggest-details-container', type: BrowserOverlayType.Hover },
 	{ className: 'monaco-dialog-modal-block', type: BrowserOverlayType.Dialog },
 	{ className: 'monaco-modal-editor-block', type: BrowserOverlayType.Dialog },
+	// Notification toasts are not tracked: they come and go often and would pause the page each time.
 	{ className: 'notifications-center', type: BrowserOverlayType.Notification },
-	{ className: 'notification-toast-container', type: BrowserOverlayType.Notification },
 	{ className: 'spotlight-overlay', type: BrowserOverlayType.Unknown },
 	{ className: 'screenshot-tool-overlay', type: BrowserOverlayType.ScreenshotTool },
 	// The markup of a screenshot covers pages like a dialog.

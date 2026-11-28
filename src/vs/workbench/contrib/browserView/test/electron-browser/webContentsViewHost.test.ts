@@ -205,12 +205,17 @@ suite('WebContentsViewHost', () => {
 		host.layout();
 		const cleared = host.pauseElement.classList.contains('visible');
 
+		const toast = place('notification-toast-container');
+		host.layout();
+		const toastPaused = host.pauseElement.classList.contains('visible');
+		toast.remove();
+
 		await configurationService.setUserConfiguration('workbench.browser.dimOnOverlay', false);
 		place('notifications-center');
 		host.layout();
 		const notification = host.pauseElement.classList.contains('visible') && host.pauseElement.classList.contains('show-message');
 
-		assert.deepStrictEqual({ disabled, enabled, cleared, notification }, { disabled: false, enabled: true, cleared: false, notification: true });
+		assert.deepStrictEqual({ disabled, enabled, cleared, toastPaused, notification }, { disabled: false, enabled: true, cleared: false, toastPaused: false, notification: true });
 	});
 
 	for (const [overlayClasses, paused] of [
@@ -218,7 +223,7 @@ suite('WebContentsViewHost', () => {
 		[['monaco-dialog-modal-block'], true],
 		[['screenshot-annotation-editor'], true],
 		// Other overlays still pause the page while the screenshot tool's overlay covers it too.
-		[['screenshot-tool-overlay', 'notification-toast-container'], true],
+		[['screenshot-tool-overlay', 'notifications-center'], true],
 	] as const) {
 		test(`hides the page under ${overlayClasses.join(' and ')} ${paused ? 'and shows' : 'without showing'} that it is paused`, async () => {
 			const calls: boolean[] = [];

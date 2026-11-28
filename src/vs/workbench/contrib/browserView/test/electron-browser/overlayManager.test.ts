@@ -131,14 +131,14 @@ suite('BrowserOverlayManager', () => {
 		assert.deepStrictEqual(overlays.map(o => o.type), [BrowserOverlayType.Dialog]);
 	});
 
-	// A notification toast fully covered by a modal must be reported as the
-	// dialog, not the notification, so callers don't treat a hidden toast as
+	// The notification center fully covered by a modal must be reported as the
+	// dialog, not the notification, so callers don't treat a hidden center as
 	// the active obscuring overlay.
 	test('reports the dialog, not a notification covered by it', () => {
 		const browserContainer = addElement('browser-container', {
 			position: 'absolute', left: '0px', top: '0px', width: '300px', height: '300px'
 		});
-		addElement('notification-toast-container', {
+		addElement('notifications-center', {
 			position: 'fixed', left: '0px', top: '0px', width: '200px', height: '200px', zIndex: '2000'
 		});
 		addElement('monaco-modal-editor-block', {
