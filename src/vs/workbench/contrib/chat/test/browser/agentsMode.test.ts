@@ -481,9 +481,9 @@ suite('Agents mode actions', () => {
 			readonly chatViewFocused?: 'chatPartShown' | 'chatPartShowsLater' | 'inputNoLongerRendered' | 'focusTakenElsewhere';
 			/**
 			 * Where the focus is, outside the Chat view, when entering, with the chat part shown: in none of the parts, nowhere
-			 * or on an overlay that goes with the switch, or in another part
+			 * or on an overlay that goes with the switch, which can still render as the chat part shows, or in another part
 			 */
-			readonly focusedOutsideChatView?: 'nowhere' | 'overlay' | 'overlayFlowingToPart' | 'editor';
+			readonly focusedOutsideChatView?: 'nowhere' | 'overlay' | 'overlayFlowingToPart' | 'overlayStillShown' | 'editor';
 		}
 
 		async function run(scenario: IScenario) {
@@ -554,8 +554,9 @@ suite('Agents mode actions', () => {
 
 			const overlay = mainWindow.document.body.appendChild(mainWindow.document.createElement('button'));
 			disposables.add(toDisposable(() => overlay.remove()));
-			if (scenario.focusedOutsideChatView === 'overlay' || scenario.focusedOutsideChatView === 'overlayFlowingToPart') {
-				if (scenario.focusedOutsideChatView === 'overlayFlowingToPart') {
+			const onOverlay = scenario.focusedOutsideChatView === 'overlay' || scenario.focusedOutsideChatView === 'overlayFlowingToPart' || scenario.focusedOutsideChatView === 'overlayStillShown';
+			if (onOverlay) {
+				if (scenario.focusedOutsideChatView !== 'overlay') {
 					const target = getContainer(mainWindow, Parts.STATUSBAR_PART).appendChild(mainWindow.document.createElement('div'));
 					target.id = 'agentsModeTestStatusBarEntry';
 					setParentFlowTo(overlay, target);
@@ -567,7 +568,9 @@ suite('Agents mode actions', () => {
 
 			let auxiliaryBar = instantiation.createInstance(AgentsModeAuxiliaryBar);
 			willChange.fire(true);
-			overlay.remove();
+			if (scenario.focusedOutsideChatView !== 'overlayStillShown') {
+				overlay.remove();
+			}
 			agentsMode.isActive = true;
 			chatViewFocused = false;
 			if (scenario.chatViewFocused === 'focusTakenElsewhere') {
@@ -580,6 +583,7 @@ suite('Agents mode actions', () => {
 				chatViewInput.style.display = 'none';
 			}
 			await auxiliaryBar.enter();
+			overlay.remove();
 			if (scenario.chatViewFocused === 'chatPartShowsLater' || scenario.chatViewFocused === 'focusTakenElsewhere') {
 				chatPartVisible = true;
 				partVisibilityChange.fire({ partId: Parts.CHAT_PART, visible: true });
@@ -630,6 +634,7 @@ suite('Agents mode actions', () => {
 				focusedNowhere: await run({ visibleBefore: true, focusedOutsideChatView: 'nowhere' }),
 				focusedOnOverlay: await run({ visibleBefore: true, focusedOutsideChatView: 'overlay' }),
 				focusedOnOverlayFlowingToPart: await run({ visibleBefore: true, focusedOutsideChatView: 'overlayFlowingToPart' }),
+				focusedOnOverlayStillShown: await run({ visibleBefore: true, focusedOutsideChatView: 'overlayStillShown' }),
 				focusedInEditorLeftToLayout: await run({ visibleBefore: true, focusedOutsideChatView: 'editor' }),
 			}, {
 				hiddenBefore: { afterEnter: shownOnEnter, afterLeave: hiddenOnLeave },
@@ -650,6 +655,8 @@ suite('Agents mode actions', () => {
 				focusedOnOverlay: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				// Also where the overlay flows to a part, such as a callout pointing at a status bar entry: it goes with the switch
 				focusedOnOverlayFlowingToPart: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
+				// And where the switch still renders the overlay, with its focus, as the chat part shows: it goes right after
+				focusedOnOverlayStillShown: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				focusedInEditorLeftToLayout: { afterEnter: shownOnEnter, afterLeave: { visible: true, calls: [] } },
 			});
 		});

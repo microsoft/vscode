@@ -44,6 +44,11 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 	 * about to enter, before its chat moved to the chat part, or where it was in none of the parts.
 	 */
 	private focusChatPartOnEnter = false;
+	/**
+	 * The element that had the focus in none of the parts as the window was about to enter the mode, such as an overlay's
+	 * button: the switch can still render it as the chat part shows, before it goes, which still leaves the focus nowhere.
+	 */
+	private focusedOutsidePartsOnEnter: Element | undefined;
 	private readonly pendingFocus = this._register(new MutableDisposable());
 
 	constructor(
@@ -63,7 +68,9 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 			if (width !== undefined && (!entering || this.storageService.getNumber(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, StorageScope.PROFILE) === undefined)) {
 				this.storageService.store(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, width, StorageScope.PROFILE, StorageTarget.MACHINE);
 			}
-			this.focusChatPartOnEnter = entering && (this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART) || !this.isFocusInPart());
+			const focusedOutsideParts = entering && !this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART) && !this.isFocusInPart();
+			this.focusChatPartOnEnter = entering && (this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART) || focusedOutsideParts);
+			this.focusedOutsidePartsOnEnter = focusedOutsideParts ? getActiveElement() ?? undefined : undefined;
 		}));
 
 		// A window that left the mode while it could not run its leaving, such as one that restarts with the mode turned off
@@ -98,7 +105,9 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 	 */
 	async enter(token: CancellationToken = CancellationToken.None): Promise<void> {
 		const focusChatPart = this.focusChatPartOnEnter;
+		const focusedOutsideParts = this.focusedOutsidePartsOnEnter;
 		this.focusChatPartOnEnter = false;
+		this.focusedOutsidePartsOnEnter = undefined;
 		this.pendingFocus.clear();
 		if (this.viewDescriptorService.getViewLocationById(ChatViewId) !== ViewContainerLocation.AuxiliaryBar) {
 			return;
@@ -128,11 +137,12 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 		// The chat the Chat view had focused moves to the chat part, which shows it as the window enters or later, and leaves
 		// the focus nowhere or on an element that no longer renders: it follows the chat there, unless something else took it
 		// meanwhile. So does a focus that was in none of the parts, which the switch leaves nowhere too, such as on an overlay
-		// that goes with it. Where the Chat view is not in the secondary side bar, this returned above and the focus stays
+		// that goes with it, which can still render as the chat part shows. Where the Chat view is not in the secondary side
+		// bar, this returned above and the focus stays
 		if (focusChatPart) {
 			const focus = () => {
 				const activeElement = getActiveElement();
-				if (!activeElement || activeElement === activeElement.ownerDocument.body || activeElement.getClientRects().length === 0) {
+				if (!activeElement || activeElement === activeElement.ownerDocument.body || activeElement === focusedOutsideParts || activeElement.getClientRects().length === 0) {
 					this.layoutService.focusPart(Parts.CHAT_PART);
 				}
 			};
