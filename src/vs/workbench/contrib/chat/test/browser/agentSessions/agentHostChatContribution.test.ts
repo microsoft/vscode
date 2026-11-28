@@ -17583,6 +17583,50 @@ suite('AgentHostChatContribution', () => {
 			}));
 		});
 
+		test('tool calls of later turns open the chat the host advertises, which is recorded under the first of them', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables);
+			const sessionUri = AgentSession.uri('copilot', 'shared-subagent-chat');
+			const defaultChatUri = buildDefaultChatUri(sessionUri.toString());
+			const childChatUri = buildSubagentChatUri(sessionUri.toString(), 'decisions');
+			const summary = { resource: sessionUri.toString(), provider: 'copilot', title: 'Test', status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString() };
+			const decisionTurn = (id: string, toolCallId: string) => ({
+				id,
+				message: { text: 'hello', origin: { kind: MessageKind.User } },
+				state: TurnState.Complete,
+				responseParts: [{
+					kind: ResponsePartKind.ToolCall,
+					toolCall: {
+						status: ToolCallStatus.Completed, toolCallId, toolName: 'model_router_decision', displayName: 'Model Router Decision', invocationMessage: 'Daily: Picked quick',
+						confirmed: ToolCallConfirmationReason.NotNeeded, success: true, pastTenseMessage: 'Daily: Picked quick',
+						content: [{ type: ToolResultContentType.Subagent, resource: childChatUri, title: 'Daily', agentName: 'model-router' }],
+						_meta: { toolKind: 'modelRouterDecision', subagentDescription: 'Picked quick', subagentChatUri: childChatUri },
+					},
+				}],
+				usage: undefined,
+			});
+			agentHostService.sessionStates.set(sessionUri.toString(), {
+				...createSessionState(summary),
+				lifecycle: SessionLifecycle.Ready,
+				defaultChat: defaultChatUri,
+				chats: [{
+					resource: childChatUri, title: 'Daily routing decisions', status: SessionStatus.Idle, modifiedAt: new Date().toISOString(),
+					origin: { kind: ChatOriginKind.Tool, chat: defaultChatUri, toolCallId: 'decision-1' },
+					interactivity: ChatInteractivity.ReadOnly,
+				}],
+				turns: [decisionTurn('turn-1', 'decision-1'), decisionTurn('turn-2', 'decision-2')],
+			} as SessionState);
+
+			const chatSession = await sessionHandler.provideChatSessionContent(URI.from({ scheme: 'agent-host-copilot', path: '/shared-subagent-chat' }), CancellationToken.None);
+			disposables.add(toDisposable(() => chatSession.dispose()));
+			const pills = chatSession.history.flatMap(item => item.type === 'response' ? item.parts : [])
+				.flatMap(part => (part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') && part.toolSpecificData?.kind === 'subagent' ? [{ toolCallId: part.toolCallId, chat: part.toolSpecificData.chatResource, available: part.toolSpecificData.isChatAvailable }] : []);
+
+			assert.deepStrictEqual(pills, [
+				{ toolCallId: 'decision-1', chat: childChatUri, available: true },
+				{ toolCallId: 'decision-2', chat: childChatUri, available: true },
+			]);
+		});
+
 		test('preserves task descriptions without loading settled subagent history until opened', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
 			const sessionUri = AgentSession.uri('copilot', 'migrated-subagent-history');

@@ -5455,10 +5455,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// Host-advertised resources are authoritative when duplicate catalog edges exist.
 		const advertisedChatResource = readToolCallMeta(toolCall).subagentChatUri;
 		const chats = subagentContext.chats.read(reader);
-		const childChats = chats.filter(chat => chat.parentChat === opts.chatURI && chat.toolCallId === toolCallId);
+		// A chat that several tool calls open is recorded under the first of them, so an advertised chat is found by its resource.
 		const childChat = advertisedChatResource === undefined
-			? childChats[0]
-			: childChats.find(chat => chat.resource === advertisedChatResource);
+			? chats.find(chat => chat.parentChat === opts.chatURI && chat.toolCallId === toolCallId)
+			: chats.find(chat => chat.parentChat === opts.chatURI && chat.resource === advertisedChatResource);
 		// Only positively identified older hosts get a derived URI; any other host stamps the resource or lists the chat in the catalog.
 		const chatResource = advertisedChatResource ?? childChat?.resource ?? protocolData.chatResource ?? currentData?.chatResource;
 		const childChatUri = chatResource ?? this._getOlderHostSubagentChatUri(opts.backendSession.toString(), toolCallId);
@@ -6352,8 +6352,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				if (part.kind !== 'toolInvocationSerialized') {
 					continue;
 				}
-				const subagentChat = subagentChats.get(part.toolCallId);
 				const parentToolCall = parentToolCalls.get(part.toolCallId);
+				// A chat that several tool calls open is recorded under the first of them, so the others find it by the resource the host advertised.
+				const advertisedChatResource = parentToolCall && readToolCallMeta(parentToolCall).subagentChatUri;
+				const subagentChat = subagentChats.get(part.toolCallId)
+					?? (advertisedChatResource === undefined ? undefined : sessionState.chats.find(chat => chat.resource === advertisedChatResource && chat.origin?.kind === ChatOriginKind.Tool && chat.origin.chat === parentChatUri));
 				if (subagentChat) {
 					const existing = part.toolSpecificData?.kind === 'subagent' ? part.toolSpecificData : undefined;
 					const taskDescription = parentToolCall ? readToolCallMeta(parentToolCall).subagentDescription?.trim() : undefined;

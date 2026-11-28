@@ -287,6 +287,25 @@ suite('stateToProgressAdapter', () => {
 		]);
 	});
 
+	test('a model router decision is a subagent pill with the router\'s icon, and its chat\'s details fold under a summary', () => {
+		const decision = completedToolCallToSerialized({
+			status: ToolCallStatus.Completed, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision',
+			invocationMessage: 'Daily: Picked quick', pastTenseMessage: 'Daily: Picked quick', confirmed: ToolCallConfirmationReason.NotNeeded, success: true,
+			content: [{ type: ToolResultContentType.Subagent, resource: 'ahp-chat:/decision', title: 'Daily', agentName: 'model-router' }],
+			_meta: toToolCallMeta({ toolKind: 'modelRouterDecision', subagentDescription: 'Picked quick' }),
+		}, undefined, URI.file('/'), 'local');
+		const detail = systemNotificationToChatPart({ markdown: 'Routes offered (2)\n\n- **quick**: Small edits.' }, 'local', toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }));
+		assert.deepStrictEqual({
+			icon: decision.icon?.id,
+			pill: decision.toolSpecificData?.kind === 'subagent' ? { type: decision.toolSpecificData.agentDisplayName, label: decision.toolSpecificData.description, chat: decision.toolSpecificData.chatResource } : undefined,
+			detail: detail?.kind === 'systemNotification' ? { collapsible: detail.collapsible, alwaysVisible: detail.alwaysVisible } : detail,
+		}, {
+			icon: 'chat-model-router',
+			pill: { type: 'Daily', label: 'Picked quick', chat: 'ahp-chat:/decision' },
+			detail: { collapsible: true, alwaysVisible: true },
+		});
+	});
+
 	test('Fusion selections from other hosts are not shown, including their workflow hint', () => {
 		assert.deepStrictEqual([
 			'Using Single: one solver will work on your request.',

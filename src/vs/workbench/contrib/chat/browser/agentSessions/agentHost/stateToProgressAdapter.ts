@@ -73,6 +73,7 @@ import { basename, isEqual } from '../../../../../../base/common/resources.js';
 import { hasKey, type Mutable } from '../../../../../../base/common/types.js';
 import { localize } from '../../../../../../nls.js';
 import { stripSystemNotificationWrapper } from '../../chatRequestText.js';
+import { modelRouterIcon } from '../../widget/input/modelPicker/modelProviderIcons.js';
 import { IRange, Range } from '../../../../../../editor/common/core/range.js';
 import { PositionOffsetTransformer } from '../../../../../../editor/common/core/text/positionToOffset.js';
 import { isSessionReferenceTrajectoryAttachment, restoreSessionReferenceVariableEntryFromAttachment } from './agentHostSessionReferenceAttachment.js';
@@ -86,6 +87,11 @@ export const BOOLEAN_FALSE_OPTION_ID = 'false';
 
 function getToolKind(call: ToolCallState) {
 	return getProtocolToolKind(call) ?? readToolCallPresentation(call).toolKind;
+}
+
+/** The icon of a tool call that has one of its own, which its row or its pill shows. */
+function getToolCallIcon(call: ToolCallState): ThemeIcon | undefined {
+	return isMcpToolCall(call) ? Codicon.mcp : getToolKind(call) === 'modelRouterDecision' ? modelRouterIcon : undefined;
 }
 
 const agentHostAskUserToolNames = new Set(['ask_user', 'AskUserQuestion', 'request_user_input']);
@@ -806,6 +812,9 @@ export function systemNotificationToChatPart(content: StringOrMarkdown | undefin
 				keepVisibleWhenCollapsed: true,
 				mute: { commandId: AGENT_HOST_DISABLE_HOOK_WARNINGS_COMMAND_ID, tooltip: localize('agentHost.hookFailed.disable', "Disable Hook Warnings") },
 			} : undefined;
+		case AgentSystemNotificationKind.ModelRouterDecisionDetail:
+			// Part of the decision's own content, so it stays out of the completed-steps disclosure.
+			return { kind: 'systemNotification', content: markdown, icon: Codicon.listUnordered, collapsible: true, alwaysVisible: true };
 		case AgentSystemNotificationKind.AutomaticApprovalReviewTimedOut:
 			return { kind: 'systemNotification', content: markdown, icon: Codicon.clock, collapsible: true };
 		case AgentSystemNotificationKind.AutomaticApprovalReviewAborted:
@@ -2587,7 +2596,7 @@ export function completedToolCallToSerialized(tc: ICompletedToolCall, subAgentIn
 			toolCallId: tc.toolCallId,
 			toolId: tc.toolName,
 			source: ToolDataSource.Internal,
-			icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
+			icon: getToolCallIcon(tc),
 			invocationMessage: invocationMsg,
 			originMessage: toolCallOriginMessage(tc),
 			pastTenseMessage: hookDenialPastTenseMessage(tc, false) ?? pastTenseMsg,
@@ -2652,7 +2661,7 @@ export function completedToolCallToSerialized(tc: ICompletedToolCall, subAgentIn
 		toolCallId: tc.toolCallId,
 		toolId: tc.toolName,
 		source: ToolDataSource.Internal,
-		icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
+		icon: getToolCallIcon(tc),
 		invocationMessage: invocationMsg,
 		originMessage: toolCallOriginMessage(tc),
 		pastTenseMessage: isTerminal ? undefined : hookDenialPastTenseMessage(tc, false) ?? pastTenseMsg,
@@ -3081,7 +3090,7 @@ export function toolCallStateToInvocation(tc: ToolCallState, subAgentInvocationI
 	const toolData: IToolData = {
 		id: tc.toolName,
 		source: ToolDataSource.Internal,
-		icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
+		icon: getToolCallIcon(tc),
 		displayName: tc.displayName,
 		modelDescription: tc.toolName,
 	};
@@ -3283,7 +3292,7 @@ export function toolCallStateToStreamingInvocation(tc: ToolCallState, subAgentIn
 		toolData: {
 			id: tc.toolName,
 			source: ToolDataSource.Internal,
-			icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
+			icon: getToolCallIcon(tc),
 			displayName: tc.displayName,
 			modelDescription: tc.toolName,
 		},

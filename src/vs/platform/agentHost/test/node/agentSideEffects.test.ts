@@ -4290,6 +4290,41 @@ suite('AgentSideEffects', () => {
 				});
 			});
 
+			test('shows model decisions as tool calls that open one read-only chat with a turn for each, and does not tell the agent', async () => {
+				setupSession();
+				const decisionTurn = (id: string): Turn => ({ id, message: { text: 'hello', origin: { kind: MessageKind.Tool } }, responseParts: [], usage: undefined, state: TurnState.Complete });
+				routeWith(async () => ({
+					selection: { id: 'model-b' }, routed: { router: 'daily', chosenModel: 'model-b' }, notices: [],
+					decisions: [{ label: 'Daily', outcome: 'Picked quick', turn: decisionTurn('first') }, { label: 'Daily', outcome: 'Used quick, the first route', turn: decisionTurn('second'), failed: true }],
+				}));
+				disposables.add(sideEffects.registerProgressListener(agent));
+
+				startRoutedTurn();
+				await new Promise(r => setTimeout(r, 10));
+
+				const toolCalls = stateManager.getChatState(defaultChatUri)?.activeTurn?.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall] : []) ?? [];
+				const chats = stateManager.getSessionState(sessionUri.toString())?.chats.filter(chat => chat.origin?.kind === ChatOriginKind.Tool) ?? [];
+				const chat = chats[0]?.resource;
+				const shown = { status: ToolCallStatus.Completed, toolName: 'model_router_decision', displayName: 'Model Router Decision', confirmed: ToolCallConfirmationReason.NotNeeded, content: [{ type: ToolResultContentType.Subagent, resource: chat, title: 'Daily', agentName: 'model-router' }] };
+				// Without the undefined fields a tool call's state carries.
+				assert.deepStrictEqual(JSON.parse(JSON.stringify({
+					toolCalls,
+					chats: chats.map(chat => ({ title: chat.title, origin: chat.origin, interactivity: chat.interactivity, status: chat.status, turns: stateManager.getChatState(chat.resource)?.turns.map(turn => turn.id) })),
+					toldAgent: agent.clientToolCallCompleteCalls,
+				})), {
+					toolCalls: [
+						{ ...shown, toolCallId: 'modelRouterDecision:turn-1:0', invocationMessage: 'Daily: Picked quick', pastTenseMessage: 'Daily: Picked quick', success: true, _meta: { toolKind: 'modelRouterDecision', subagentDescription: 'Picked quick', subagentChatUri: chat } },
+						{ ...shown, toolCallId: 'modelRouterDecision:turn-1:1', invocationMessage: 'Daily: Used quick, the first route', pastTenseMessage: 'Daily: Used quick, the first route', success: false, _meta: { toolKind: 'modelRouterDecision', subagentDescription: 'Used quick, the first route', subagentChatUri: chat } },
+					],
+					chats: [{
+						title: 'Daily routing decisions', interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead,
+						origin: { kind: ChatOriginKind.Tool, chat: defaultChatUri, toolCallId: 'modelRouterDecision:turn-1:0' },
+						turns: ['first', 'second'],
+					}],
+					toldAgent: [],
+				});
+			});
+
 			test('never passes a router id to changeModel', async () => {
 				setupSession();
 				startRoutedTurn();

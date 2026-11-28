@@ -297,6 +297,7 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 				parentSessionResource: this.context.element.sessionResource.toString(),
 				title: this.description,
 				...(agentType ? { agentType } : {}),
+				...(this._subagentToolInvocation.icon ? { icon: this._subagentToolInvocation.icon } : {}),
 				confirmationCount: this.toolsWaitingForConfirmation,
 				confirmationActive: this._confirmationActive,
 				startedAt: data?.kind === 'subagent' ? data.startedAt : undefined,

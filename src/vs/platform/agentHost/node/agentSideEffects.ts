@@ -29,7 +29,7 @@ import { resolveAgentMessageProvenance } from '../common/agentMessageProvenance.
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { isRenameChatTool } from '../common/serverToolNames.js';
 import { type AgentHostPrewarmSkipReason, type CodexModelProvider, AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
-import { AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
+import { AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
 import { readCodexSessionModel, withCodexSessionModel } from '../common/meta/codexSessionModel.js';
 import { isPresentationOnlyToolCall, readToolCallMeta, toToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isAgentMergeMessage } from '../common/meta/agentMergeMessageMeta.js';
@@ -57,6 +57,8 @@ import {
 	createErrorResponsePart,
 	getErrorResponsePart,
 	getToolFileEdits,
+	ChatInteractivity,
+	ChatOriginKind,
 	getInlineToolInput,
 	isAhpChatChannel,
 	mergeLogicalTurnUsage,
@@ -104,6 +106,7 @@ import { AgentHostTurnTracker, IAgentHostTurnTracker } from './agentHostTurnTrac
 import { IAgentHostTurnService } from './agentHostTurnService.js';
 import type { IAgentHostCustomizationEnablementService } from './agentHostCustomizationEnablementService.js';
 import './localCommands/localChatCommands.contribution.js';
+import { modelRouterDecisionChatKey, modelRouterDecisionChatTitle, modelRouterDecisionToolCallActions, modelRouterDecisionToolCallId } from './modelRouterDecisionChat.js';
 import { SessionPermissionManager, type IToolApprovalEvent } from './sessionPermissions.js';
 import { stripProxyErrorMarker, toChatErrorMeta, tryParseForwardedChatError } from './shared/proxyChatError.js';
 import { IAgentHostPeerChatPersistenceService } from './agentHostPeerChatStore.js';
@@ -2538,6 +2541,7 @@ export class AgentSideEffects extends Disposable {
 					part: { kind: ResponsePartKind.SystemNotification, content: notice, _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterSuggestion }) },
 				});
 			}
+			this._publishModelRouterDecisions(turnChannel, turnId, resolution.decisions ?? []);
 			if (chosen) {
 				this._updateTurnModel(agent, turnChannel, turnId, chosen.id);
 			}
@@ -2547,6 +2551,39 @@ export class AgentSideEffects extends Disposable {
 			return undefined;
 		}
 		return { selection: chosen, publish };
+	}
+
+	/**
+	 * Shows the turn's model decisions as a subagent call is shown: a tool call in the turn that
+	 * opens a read-only chat. A chat's decisions are the turns of one such chat, which gains a
+	 * turn without a turn's lifecycle: nothing ran, and nothing is unread. The chat has its turn
+	 * before the tool call names it, so a client that opens it finds the decision.
+	 *
+	 * The chat is in no provider's transcript, so it lasts while the host has the session.
+	 */
+	private _publishModelRouterDecisions(turnChannel: ProtocolURI, turnId: string, decisions: readonly IAgentTurnModelDecision[]): void {
+		const session = this._sessionOf(turnChannel);
+		if (session === undefined) {
+			return;
+		}
+		decisions.forEach((decision, index) => {
+			const toolCallId = modelRouterDecisionToolCallId(turnId, index);
+			const chat = mintSubagentChatUri(this._chatOwnership, session, turnChannel, modelRouterDecisionChatKey(decision));
+			const turns = this._stateManager.getChatState(chat)?.turns;
+			if (turns) {
+				this._stateManager.refreshChatHistory(chat, turns, [...turns, decision.turn]);
+			} else {
+				this._stateManager.addChat(session, chat, chat, {
+					title: modelRouterDecisionChatTitle(decision),
+					turns: [decision.turn],
+					origin: { kind: ChatOriginKind.Tool, chat: turnChannel, toolCallId },
+					interactivity: ChatInteractivity.ReadOnly,
+				});
+			}
+			for (const action of modelRouterDecisionToolCallActions(turnId, toolCallId, decision, chat)) {
+				this._stateManager.dispatchServerAction(turnChannel, action);
+			}
+		});
 	}
 
 	private _routedTurnKey(channel: ProtocolURI, turnId: string): string {

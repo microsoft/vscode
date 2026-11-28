@@ -7,14 +7,15 @@ import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import type { IAgentModelInfo } from '../../common/agent.js';
+import type { IAgentModelInfo, IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
+import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { ModelRouterDiagnosticSeverity, parseModelRouter } from '../../common/modelRouter.js';
 import type { IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
-import { MessageKind, TurnState, type IModelRoutedInfo, type Turn } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, TurnState, type IModelRoutedInfo, type ResponsePart, type Turn } from '../../common/state/sessionState.js';
 import { applyPersistedTurnUsage } from '../../node/chatContributions/persistedTurnUsage/persistedTurnUsageContribution.js';
-import { CopilotModelRouter, decideModelRouterSwitch, type IModelRouterPick, type IModelRouterPicker, type IModelRouterPickRequest } from '../../node/copilot/copilotModelRouter.js';
+import { CopilotModelRouter, decideModelRouterSwitch, ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPicker, type IModelRouterPickRequest } from '../../node/copilot/copilotModelRouter.js';
 import type { IModelRouterFile } from '../../node/copilot/copilotModelRouterCatalog.js';
 
 function model(id: string, efforts?: string[]): IAgentModelInfo {
@@ -104,6 +105,58 @@ suite('CopilotModelRouter', () => {
 		const result = await resolve({ file: routerFile('switching: auto\n'), previousTurns, picker, text: 'rename this variable' });
 		assert.deepStrictEqual({ selection: result.selection?.id, switchedFrom: result.routed?.switchedFrom, recent: picker.requests[0].followUp?.recentTurns }, {
 			selection: 'haiku', switchedFrom: 'opus', recent: [{ prompt: 'earlier', response: '' }],
+		});
+	});
+
+	test('a follow-up tells the decision how many tools the last turn ran, and not the rows the host added to it', async () => {
+		const toolCall = (toolCallId: string, success: boolean, _meta?: Record<string, unknown>): ResponsePart => ({
+			kind: ResponsePartKind.ToolCall,
+			toolCall: { status: ToolCallStatus.Completed, toolCallId, toolName: 'tool', displayName: 'Tool', invocationMessage: 'Running', confirmed: ToolCallConfirmationReason.NotNeeded, success, pastTenseMessage: 'Ran', ...(_meta ? { _meta } : {}) },
+		});
+		const lastTurn: Turn = {
+			...routedTurn({ router: 'daily', chosenModel: 'opus' }),
+			responseParts: [toolCall('decision', false, toToolCallMeta({ toolKind: 'modelRouterDecision' })), toolCall('read', true), toolCall('edit', false)],
+		};
+		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
+		await resolve({ file: routerFile('switching: auto\n'), previousTurns: [lastTurn], picker, text: 'try that again' });
+		const followUp = picker.requests[0].followUp;
+		assert.deepStrictEqual({ toolCalls: followUp?.lastTurnToolCalls, failed: followUp?.lastTurnFailedToolCalls }, { toolCalls: 2, failed: 1 });
+	});
+
+	test('shows an asked decision as a chat: what was sent, each route\'s score, and what the router did with it', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1200, text: 'rename this variable', facts: ['Workspace: shop'], recentTurns: [{ prompt: 'earlier', response: 'done *well*' }], instructions: 'Pick a model.' };
+		const picker = new FakePicker({ model: 'haiku', confidence: 0.55, probabilities: { haiku: 0.55, opus: 0.45 }, effortScore: 1.2, call });
+		const stayed = await resolve({ file: routerFile('switching: auto\n'), previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus', effort: 'high' })], picker, text: 'rename this variable' });
+		const failed = await resolve({ file: routerFile(), picker: { pick: async () => { throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'timeout', call); } } });
+		const shown = (resolution: IAgentTurnModelResolution) => resolution.decisions?.map(decision => ({
+			label: decision.label, outcome: decision.outcome, failed: decision.failed, message: decision.turn.message.text,
+			reply: decision.turn.responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? part.content.markdown : ''),
+		}));
+		assert.deepStrictEqual({ stayed: shown(stayed), failed: shown(failed)?.map(decision => ({ ...decision, reply: decision.reply.at(-1) })) }, {
+			stayed: [{
+				label: 'daily', outcome: 'Stayed on opus', failed: undefined, message: 'rename this variable',
+				reply: [
+					'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop |\n| Chat is on | opus · High effort |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
+					'Earlier turns (1)\n\n1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n',
+					'Routes offered (2)\n\n- **haiku**: Small edits.\n- **opus**: Planning.',
+					'Instructions\n\nPick a model.\n',
+					[
+						'**Stayed on opus**',
+						'',
+						'decider answered in 1.2s:',
+						'',
+						'| Route | Score |  |',
+						'| --- | --- | --- |',
+						'| haiku | `\u2588\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591`\u00a00.55 |  |',
+						'| **opus** | `\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591\u2591`\u00a00.45 | This turn |',
+						'',
+						'Effort: 1.2 on a scale from 0 (low) to 4 (max). The turn runs on Medium effort.',
+						'',
+						'The chat stayed on opus. To move it, another route must score 0.6 or more and lead the chat\'s route by 0.25 or more, and the chat must not have moved in its last 2 turns.',
+					].join('\n'),
+				],
+			}],
+			failed: [{ label: 'daily', outcome: 'Used haiku, the first route', failed: true, message: 'rename this variable', reply: '**Used haiku, the first route**\n\ndecider gave no answer after 1.2s.' }],
 		});
 	});
 
