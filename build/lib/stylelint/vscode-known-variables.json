@@ -733,7 +733,6 @@
 		"--vscode-agentsUpdateButton-downloadedBackground",
 		"--vscode-agentsUpdateButton-downloadingBackground",
 		"--vscode-agentsMobileDiff-addedForeground",
-		"--vscode-agentsMobileDiff-modifiedForeground",
 		"--vscode-agentsMobileDiff-deletedForeground",
 		"--vscode-agentsCIBanner-border",
 		"--vscode-agentsCIBanner-iconForeground",
