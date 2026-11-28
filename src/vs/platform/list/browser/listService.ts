@@ -1441,7 +1441,7 @@ configurationRegistry.registerConfiguration({
 		[fastScrollSensitivityKey]: {
 			type: 'number',
 			default: 5,
-			markdownDescription: localize('Fast Scroll Sensitivity', "Scrolling speed multiplier when pressing `{0}`.", isMacintosh ? 'Option' : 'Alt')
+			markdownDescription: localize('fastScrollSensitivityModifier', "Scrolling speed multiplier when pressing `{0}`.", isMacintosh ? 'Option' : 'Alt')
 		},
 		[defaultFindModeSettingKey]: {
 			type: 'string',
