@@ -49,7 +49,7 @@ import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, buildSubagen
 import { SessionArtifactType, withSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { ActionType, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type ChatAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction, type SessionSummaryChangedParams } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatTurnComplete } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
-import { AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import type { AgentChatMoveDestination } from '../../../../../../platform/agentHost/common/agentHostChatMove.js';
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
@@ -10910,25 +10910,49 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
-	test('a draft whose host refuses the base branch of its draft configuration resolves without it, at the host\'s own', async () => {
-		const schema = createVSCodeSessionConfigSchema();
-		// As a host that refuses a branch its repository does not have
-		agentHost.resolveSessionConfigHandler = request => {
-			if (request.config?.[SessionConfigKey.Branch] === 'gone') {
-				throw new Error('Unknown branch');
-			}
-			return { schema, values: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main', ...request.config } };
-		};
-		const provider = createProvider(disposables, agentHost);
-		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode: 'workspace', branch: 'gone' } });
-		const config = await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
-		const resolved = provider.getDraftSessionConfiguration(session.sessionId);
-		assert.deepStrictEqual({ isolation: config.values[SessionConfigKey.Isolation], branch: config.values[SessionConfigKey.Branch], draft: [resolved?.isolationMode, resolved?.branch] }, {
-			isolation: 'worktree',
-			branch: 'main',
-			draft: ['worktree', 'main'],
+	for (const outcome of ['resolved', 'retryRefused', 'disconnected', 'cancelled', 'authenticationRequired'] as const) {
+		test(`a draft whose host refuses the base branch of its draft configuration ${{ resolved: 'resolves without it, at the host\'s own', retryRefused: 'keeps it when resolving without it fails too', disconnected: 'is not resolved without it when the host did not answer', cancelled: 'is not resolved without it when resolving is cancelled', authenticationRequired: 'is not resolved without it when the host requires authentication' }[outcome]}`, async () => {
+			const schema = createVSCodeSessionConfigSchema();
+			const fallback = new DeferredPromise<void>();
+			const requests: (string | undefined)[] = [];
+			// As a host that refuses a branch its repository does not have, or a lost connection
+			agentHost.onResolveSessionConfig = async request => {
+				const branch = request.config?.[SessionConfigKey.Branch];
+				requests.push(typeof branch === 'string' ? branch : undefined);
+				if (branch === 'gone') {
+					throw {
+						resolved: new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unknown branch'),
+						retryRefused: new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unknown branch'),
+						disconnected: new Error('Connection closed'),
+						cancelled: new CancellationError(),
+						authenticationRequired: new ProtocolError(AhpErrorCodes.AuthRequired, 'Sign in'),
+					}[outcome];
+				}
+				if (requests.length > 1) {
+					await fallback.p;
+					if (outcome === 'retryRefused') {
+						throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unavailable');
+					}
+				}
+				return { schema, values: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main', ...request.config } };
+			};
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode: 'workspace', branch: 'gone' } });
+			const resolution = provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None).then(config => config.values[SessionConfigKey.Branch], () => 'failed');
+			await timeout(0);
+			// While it resolves again at the host's own, a draft that replaces it is still created with them
+			const meanwhile = provider.getDraftSessionConfiguration(session.sessionId)?.branch;
+			fallback.complete();
+			const branch = await resolution;
+			assert.deepStrictEqual({ requests, meanwhile, branch, after: provider.getDraftSessionConfiguration(session.sessionId)?.branch }, {
+				resolved: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'main', after: 'main' },
+				retryRefused: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				disconnected: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				cancelled: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				authenticationRequired: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+			}[outcome]);
 		});
-	});
+	}
 
 	test('createNewSession restores and captures an Automation session template', async () => {
 		const sessionTemplate = {

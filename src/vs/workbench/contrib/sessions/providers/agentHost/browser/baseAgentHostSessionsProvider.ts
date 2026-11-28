@@ -3755,7 +3755,7 @@ class NewSession extends Disposable {
 	private readonly _initialSessionTemplate: IAutomationSessionTemplate | undefined;
 	private readonly _resolveInitialPermissionConfig: INewSessionConstructionContext['resolveInitialPermissionConfig'];
 	private readonly _initialModeId: string | undefined;
-	private _initialWorktreeConfiguration: ISessionWorktreeConfiguration | undefined;
+	private readonly _initialWorktreeConfiguration: ISessionWorktreeConfiguration | undefined;
 	private readonly _initialPullRequestUrl: string | undefined;
 	readonly modelConfiguration: AutomationModelConfiguration;
 	get initialMetadata(): Record<string, unknown> | undefined { return this._initialMetadata; }
@@ -4252,13 +4252,15 @@ class NewSession extends Disposable {
 					try {
 						result = await resolveWith(initial);
 					} catch (error) {
-						if (!worktree || Object.keys(worktree).length === 0 || seq !== this._configRequestSeq) {
+						// Only a host that answered refusing them, as one refuses a branch its repository no longer has, rather than a
+						// lost connection, a cancellation or missing authentication, which leave them to be sent again
+						const refused = error instanceof ProtocolError && error.code !== AhpErrorCodes.AuthRequired;
+						if (!refused || !worktree || Object.keys(worktree).length === 0 || seq !== this._configRequestSeq) {
 							throw error;
 						}
-						// A host that refuses the isolation or base branch it is created with, such as a branch its repository no
-						// longer has, leaves them at its own: they are dropped rather than the draft, which would not resolve
-						this._logService.warn(`[${this._providerId}] The agent host refused the initial worktree configuration; resolving without it`, error);
-						this._initialWorktreeConfiguration = undefined;
+						// This resolution only goes without the isolation and base branch it is created with, at the host's own, rather
+						// than the draft not resolving. Until it resolves, a draft that replaces it is still created with them.
+						this._logService.warn(`[${this._providerId}] The agent host did not resolve the initial configuration with its isolation and base branch; resolving without them`, error);
 						const withoutWorktree = { ...initial };
 						for (const key of Object.keys(worktree)) {
 							delete withoutWorktree[key];
