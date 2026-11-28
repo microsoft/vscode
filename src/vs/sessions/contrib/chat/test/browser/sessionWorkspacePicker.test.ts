@@ -827,6 +827,45 @@ suite('WorkspacePicker - session folders', () => {
 		});
 	});
 
+	test('the selected workspace that is no longer listed, as while its file is read again or with fewer than two folders, is unavailable, and says when it is listed again with other folders', async () => {
+		const providersService = store.add(new MockSessionsProvidersService());
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [product]);
+		const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
+			restoreFromSessions: false,
+			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+			sessionWorkspacesService: {
+				workspaces,
+				getWorkspace: uri => workspaces.get().find(workspace => extUri.isEqual(workspace.uri, uri)),
+				touchWorkspace: () => { },
+			},
+		});
+		assert.ok(picker instanceof DispatchingWorkspacePicker);
+		const changed: string[] = [];
+		store.add(picker.onDidChangeSelectedWorkspaceFolders(workspace => changed.push(`${workspace.path} in ${picker.selectedFolderUri?.path}`)));
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		const states: { unavailable: boolean; changed: number }[] = [];
+		const listed = (folders?: URI[]) => {
+			workspaces.set(folders ? [{ ...product, folders }] : [], undefined);
+			states.push({ unavailable: picker.isSelectedWorkspaceUnavailable, changed: changed.length });
+		};
+		// Not listed, then listed again with the same folders
+		listed();
+		listed([app, docs]);
+		// Not listed, as an edit left it with one folder, then listed again starting with another folder
+		listed();
+		listed([lib, docs]);
+		assert.deepStrictEqual({ states, changed }, {
+			states: [
+				{ unavailable: true, changed: 0 },
+				{ unavailable: false, changed: 0 },
+				{ unavailable: true, changed: 0 },
+				{ unavailable: false, changed: 1 },
+			],
+			changed: ['/ws/product.code-workspace in /agent-host/lib'],
+		});
+	});
+
 	test('adds only folders on this computer, also when the window is connected to a remote', async () => {
 		const { picker, state, dialogs } = setupPicker({ picked: [lib, URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+box', path: '/remote/lib' })] });
 		await picker.dispatchFolder(app, 'local-agent-host');

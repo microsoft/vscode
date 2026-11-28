@@ -518,18 +518,19 @@ export class WorkspacePicker extends Disposable {
 	}
 
 	/**
-	 * Whether the selected workspace can no longer be the selection's, as an edit of its file left it without folders or
-	 * starting with one this picker cannot select, or its file can no longer be read. Its session is not created in its
-	 * former folder alone.
+	 * Whether the selected workspace can no longer be the selection's, as an edit of its file left it without folders,
+	 * starting with one this picker cannot select, or no longer listed, or its file can no longer be read. Its session is
+	 * not created in its former folder alone.
 	 */
 	get isSelectedWorkspaceUnavailable(): boolean {
 		const uri = this._selectedSessionWorkspaceUri;
-		if (!uri || !this._workspacesEnabled.get() || !this.sessionWorkspacesService.getWorkspace(uri)) {
+		if (!uri || !this._workspacesEnabled.get()) {
 			return false;
 		}
-		// A file that can no longer be read keeps its last known folders, but is no workspace to create a session in
+		// A workspace that is no longer listed, as a file of fewer than two folders is not, or whose file can no longer be
+		// read, keeping its last known folders, is no workspace to create a session in
 		const workspace = this.selectedSessionWorkspace;
-		return !workspace || !!workspace.missing;
+		return !this.sessionWorkspacesService.getWorkspace(uri) || !workspace || !!workspace.missing;
 	}
 
 	/**
@@ -725,6 +726,11 @@ export class WorkspacePicker extends Disposable {
 			const workspaces = this._workspacesEnabled.read(reader) ? this.sessionWorkspacesService.workspaces.read(reader) : [];
 			const previousFolders = this._selectedSessionWorkspaceUri && workspaceFolders.get(this._selectedSessionWorkspaceUri);
 			workspaceFolders = new ResourceMap<readonly URI[]>(workspaces.map((workspace): [URI, readonly URI[]] => [workspace.uri, workspace.folders]), uri => this.uriIdentityService.extUri.getComparisonKey(uri));
+			// The selected workspace's folders as last read are kept while it is not listed, such as while its file is read
+			// again, so that a change is noticed once it is listed again
+			if (this._selectedSessionWorkspaceUri && previousFolders && !workspaceFolders.has(this._selectedSessionWorkspaceUri)) {
+				workspaceFolders.set(this._selectedSessionWorkspaceUri, previousFolders);
+			}
 			if (initialized) {
 				this._updateTriggerLabel();
 				const workspaceUri = this._selectedSessionWorkspaceUri;

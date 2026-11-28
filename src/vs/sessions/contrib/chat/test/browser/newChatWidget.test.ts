@@ -136,7 +136,7 @@ interface IRecreateHarness {
 		};
 	};
 	_isPreferredServable(folderUri: URI, pick: IPreferredSessionType): boolean;
-	_createNewSession(folderUri: URI, userPick?: IPreferredSessionType): Promise<IOpenNewSessionResult>;
+	_createNewSession(folderUri: URI, userPick?: IPreferredSessionType, token?: CancellationToken, background?: boolean, draftOptions?: ICreateNewSessionOptions): Promise<IOpenNewSessionResult>;
 }
 
 /** The collaborators `_createSessionNow` reads while assembling the `openNewSession` options. */
@@ -173,8 +173,8 @@ interface INewChatWidgetHarness extends IRecreateHarness {
 	};
 	_createSessionNow(folderUri: URI, userPick: IPreferredSessionType | undefined, token: CancellationToken): Promise<IOpenNewSessionResult>;
 	_applyPreferredDevContainer(session: ISession | undefined, folderUri: URI): void;
-	_scheduleRecreateOnProviderChange(folderUri: URI, userPick: IPreferredSessionType | undefined, created: ISession | undefined, replayMissedChange: boolean): void;
-	_recreateOnProviderChange(folderUri: URI, userPick: IPreferredSessionType | undefined, created: ISession | undefined): void;
+	_scheduleRecreateOnProviderChange(folderUri: URI, userPick: IPreferredSessionType | undefined, created: ISession | undefined, replayMissedChange: boolean, background?: boolean, draftOptions?: ICreateNewSessionOptions): void;
+	_recreateOnProviderChange(folderUri: URI, userPick: IPreferredSessionType | undefined, created: ISession | undefined, background?: boolean, draftOptions?: ICreateNewSessionOptions): void;
 }
 
 const createNewSession = Reflect.get(NewChatWidget.prototype, '_createNewSession') as (
@@ -249,12 +249,15 @@ const syncWorkspacePickerDevContainerMode = Reflect.get(NewChatWidget.prototype,
 	persist: boolean,
 	origin: WorkspaceSelectionOrigin,
 ) => URI | undefined;
+const keepDraftChoices = Reflect.get(NewChatWidget.prototype, '_keepDraftChoices') as (this: object, replacement: ISession, draftOptions: ICreateNewSessionOptions) => Promise<void>;
 const scheduleRecreateOnProviderChange = Reflect.get(NewChatWidget.prototype, '_scheduleRecreateOnProviderChange') as INewChatWidgetHarness['_scheduleRecreateOnProviderChange'];
 const recreateOnProviderChange = Reflect.get(NewChatWidget.prototype, '_recreateOnProviderChange') as (
 	this: IRecreateHarness,
 	folderUri: URI,
 	userPick: IPreferredSessionType | undefined,
 	created: { readonly sessionId: string } | undefined,
+	background?: boolean,
+	draftOptions?: ICreateNewSessionOptions,
 ) => void;
 const handlePromptOptionsWorkspaceChange = Reflect.get(NewChatWidget.prototype, '_handlePromptOptionsWorkspaceChange') as (this: IPromptOptionsWorkspaceHarness, previousFolderUri: URI | undefined, folderUri: URI | undefined) => void;
 const getDraftWorkspaceConfig = Reflect.get(NewChatWidget.prototype, '_getDraftWorkspaceConfig') as (sessionId: string, workspace: ISessionWorkspace | undefined) => ISessionWorkspaceConfig | undefined;
@@ -4517,12 +4520,15 @@ suite('NewChatWidget', () => {
 			const replaced: string[] = [];
 			await handleFoldersChange.call({
 				_session: constObservable(options.noDraft ? undefined : upcastPartial<ITestSessionWithChat>({ sessionId: 'draft', ...withCreatedStatus(constObservable(!!options.isCreated)) })),
-				_workspacePicker: { selectedFolderUri: folder },
+				_workspacePicker: { onDidChangeSelection: Event.None, selectedFolderUri: folder },
 				uriIdentityService: { extUri },
 				_isCurrentWorkspaceSelection: () => !!options.current,
 				_getDraftOptions: () => ({}),
 				sessionsManagementService: { configureNewSessionDraft: async () => { } },
 				logService: { error: () => { } },
+				_keepingDraftChoices: disposables.add(new MutableDisposable()),
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+				_keepDraftChoices: keepDraftChoices,
 				_onWorkspaceSelected: async (folderUri: URI) => { replaced.push(folderUri.path); },
 			});
 			results.push({ name: options.name, replaced });
@@ -4531,13 +4537,16 @@ suite('NewChatWidget', () => {
 		const targets: { folder: string | undefined; reason: string }[] = [];
 		await handleFoldersChange.call({
 			_session: constObservable(upcastPartial<ITestSessionWithChat>({ sessionId: 'draft', ...withCreatedStatus(constObservable(false)) })),
-			_workspacePicker: { selectedFolderUri: folder },
+			_workspacePicker: { onDidChangeSelection: Event.None, selectedFolderUri: folder },
 			uriIdentityService: { extUri },
 			_draftHost: { requestedTarget: constObservable({ folderUri: URI.file('/removed') }), setRequestedTarget: (target: { folderUri?: URI }, reason: string) => targets.push({ folder: target.folderUri?.path, reason }) },
 			_isCurrentWorkspaceSelection: () => false,
 			_getDraftOptions: () => ({}),
 			sessionsManagementService: { configureNewSessionDraft: async () => { } },
 			logService: { error: () => { } },
+			_keepingDraftChoices: disposables.add(new MutableDisposable()),
+			_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+			_keepDraftChoices: keepDraftChoices,
 			_onWorkspaceSelected: async () => { },
 		});
 		assert.deepStrictEqual({ results, targets }, {
@@ -4562,12 +4571,15 @@ suite('NewChatWidget', () => {
 			_pendingWorkspaceCreation: undefined,
 			_workspaceFoldersReconciliation: undefined,
 			_session: constObservable(upcastPartial<ITestSessionWithChat>({ sessionId: 'draft', ...withCreatedStatus(constObservable(false)) })),
-			_workspacePicker: { get selectedFolderUri() { return URI.file(selected[0]); } },
+			_workspacePicker: { onDidChangeSelection: Event.None, get selectedFolderUri() { return URI.file(selected[0]); } },
 			uriIdentityService: { extUri },
 			_isCurrentWorkspaceSelection: () => !composer._pendingWorkspaceCreation && same(draftFolders, selected),
 			_getDraftOptions: () => ({}),
 			sessionsManagementService: { configureNewSessionDraft: async () => { } },
 			logService: { error: () => { } },
+			_keepingDraftChoices: disposables.add(new MutableDisposable()),
+			_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+			_keepDraftChoices: keepDraftChoices,
 			// As the composer creates a draft in the selection's folders as they are when it starts
 			_onWorkspaceSelected: async () => {
 				const folders = [...selected];
@@ -4630,6 +4642,7 @@ suite('NewChatWidget', () => {
 					harness._workspaceFoldersReconciliation = undefined;
 				}),
 				_workspaceFoldersReplacements: replacements,
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 				_session: session,
 				_workspacePicker: picker,
 				_isDraftInSelectedWorkspaceFolders: (candidate: ITestSessionWithChat) => !!options.current?.includes(candidate.sessionId),
@@ -4708,6 +4721,7 @@ suite('NewChatWidget', () => {
 			});
 			Object.assign(composer, {
 				_workspaceFoldersReplacements: new WeakMap<ISession, ISession>(),
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 				_isDraftInSelectedWorkspaceFolders: () => true,
 				_handleSelectedWorkspaceFoldersChange: async () => { },
 			});
@@ -4780,6 +4794,7 @@ suite('NewChatWidget', () => {
 			});
 			Object.assign(composer, {
 				_workspaceFoldersReplacements: replacements,
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 				_isDraftInSelectedWorkspaceFolders: (candidate: ISession) => candidate === session.get(),
 				_handleSelectedWorkspaceFoldersChange: async () => { },
 			});
@@ -4815,13 +4830,16 @@ suite('NewChatWidget', () => {
 			const replacements = new WeakMap<ITestSessionWithChat, ITestSessionWithChat>();
 			await handleFoldersChange.call({
 				_session: session,
-				_workspacePicker: { selectedFolderUri: URI.file('/beta'), selectionId: 1 },
+				_workspacePicker: { onDidChangeSelection: Event.None, selectedFolderUri: URI.file('/beta'), selectionId: 1 },
 				uriIdentityService: { extUri },
 				_workspaceFoldersReplacements: replacements,
 				_isCurrentWorkspaceSelection: () => false,
 				_getDraftOptions: () => ({}),
 				sessionsManagementService: { configureNewSessionDraft: async () => { } },
 				logService: { error: () => { } },
+				_keepingDraftChoices: disposables.add(new MutableDisposable()),
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+				_keepDraftChoices: keepDraftChoices,
 				// It creates its draft, while the user picks another agent whose draft is shown when it returns, or fails and returns
 				// the draft shown, which it did not create
 				_onWorkspaceSelected: async () => {
@@ -4851,15 +4869,18 @@ suite('NewChatWidget', () => {
 			const configured: unknown[] = [];
 			const composer: Record<string, unknown> = {
 				_session: session,
-				_workspacePicker: { selectedFolderUri: URI.file('/beta'), selectionId: 1 },
+				_workspacePicker: { onDidChangeSelection: Event.None, selectedFolderUri: URI.file('/beta'), selectionId: 1 },
 				uriIdentityService: { extUri },
 				_workspaceFoldersReplacements: new WeakMap<ISession, ISession>(),
 				_isCurrentWorkspaceSelection: () => false,
 				sessionsProvidersService: { getProvider: () => ({ getDraftSessionConfiguration: () => configuration }) },
 				sessionsManagementService: { configureNewSessionDraft: async (target: ISession, options: ICreateNewSessionOptions) => { configured.push({ session: target.sessionId, options }); } },
 				logService: { error: () => { } },
-				_onWorkspaceSelected: async (folderUri: URI, pick: IPreferredSessionType | undefined, _background: boolean | undefined, options: ICreateNewSessionOptions | undefined) => {
-					created.push({ folder: folderUri.path, pick, options });
+				_keepingDraftChoices: disposables.add(new MutableDisposable()),
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+				_keepDraftChoices: keepDraftChoices,
+				_onWorkspaceSelected: async (folderUri: URI, pick: IPreferredSessionType | undefined, background: boolean | undefined, options: ICreateNewSessionOptions | undefined) => {
+					created.push({ folder: folderUri.path, pick, background, options });
 					session.set(replacement, undefined);
 					return { session: replacement, trustDeclined: false, created: true };
 				},
@@ -4868,9 +4889,80 @@ suite('NewChatWidget', () => {
 			await handleFoldersChange.call(composer);
 			const options = { providerId: 'local-agent-host', sessionTypeId: 'copilot', draftConfiguration: configuration, modelId: 'haiku', modeId: 'plan', permissionLevel: undefined, isolationMode: 'worktree', branch: undefined };
 			assert.deepStrictEqual({ created, configured }, {
-				created: [{ folder: '/beta', pick: { providerId: 'local-agent-host', sessionTypeId: 'copilot' }, options }],
+				// In the background: the edit does not bring the draft forward
+				created: [{ folder: '/beta', pick: { providerId: 'local-agent-host', sessionTypeId: 'copilot' }, background: true, options }],
 				configured: agent === 'same' ? [{ session: 'replacement', options }] : [],
 			});
+		});
+	}
+
+	for (const outcome of ['kept', 'failed', 'superseded', 'otherSelection'] as const) {
+		test(`a send to the draft that replaced one for its workspace's folders ${outcome === 'kept' ? 'goes ahead once it kept the draft\'s choices' : outcome === 'otherSelection' ? 'sends nothing when the user picks another workspace while it keeps the draft\'s choices, which stops' : `is refused once, keeping the input, when keeping the draft's choices ${outcome === 'failed' ? 'fails' : 'is superseded by another change'}`}`, async () => {
+			const handleFoldersChange = Reflect.get(NewChatWidget.prototype, '_handleSelectedWorkspaceFoldersChange') as (this: object) => Promise<void>;
+			const reconcileBeforeSend = Reflect.get(NewChatWidget.prototype, '_reconcileDraftBeforeSend') as (this: object, session: ISession, selectionId: number) => Promise<ISession | undefined>;
+			const draft = (sessionId: string) => upcastPartial<ISession>({ sessionId, providerId: 'local-agent-host', sessionType: 'copilot', ...withCreatedStatus(constObservable(false)) });
+			const alpha = draft('alpha');
+			const replacement = draft('replacement');
+			const session = observableValue<ISession | undefined>('session', alpha);
+			const configuring = new DeferredPromise<void>();
+			let configureToken: CancellationToken | undefined;
+			let current = false;
+			const warnings: string[] = [];
+			const selectionChange = disposables.add(new Emitter<void>());
+			const picker = { onDidChangeSelection: selectionChange.event, selectedFolderUri: URI.file('/beta'), selectionId: 1 };
+			const composer: { _workspaceFoldersReconciliation: Promise<void> | undefined;[key: string]: unknown } = {
+				_workspaceFoldersReconciliation: undefined,
+				_session: session,
+				_workspacePicker: picker,
+				uriIdentityService: { extUri },
+				_workspaceFoldersReplacements: new WeakMap<ISession, ISession>(),
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+				_keepingDraftChoices: disposables.add(new MutableDisposable()),
+				_keepDraftChoices: keepDraftChoices,
+				_isCurrentWorkspaceSelection: () => current,
+				_isDraftInSelectedWorkspaceFolders: (candidate: ISession) => candidate === replacement,
+				_getDraftOptions: () => ({ providerId: 'local-agent-host', sessionTypeId: 'copilot', modelId: 'haiku' }),
+				// As the model is resolved, which settles late, or fails, or stops when cancelled
+				sessionsManagementService: {
+					configureNewSessionDraft: (_target: ISession, _options: ICreateNewSessionOptions, token: CancellationToken) => {
+						configureToken = token;
+						return raceCancellationError(configuring.p, token);
+					},
+				},
+				notificationService: { warn: (message: string) => warnings.push(message) },
+				logService: { error: () => { } },
+				_onWorkspaceSelected: async () => {
+					session.set(replacement, undefined);
+					return { session: replacement, trustDeclined: false, created: true };
+				},
+			};
+			const replacing = handleFoldersChange.call(composer);
+			await timeout(0);
+			// Sent while the replacement keeps the draft's choices: the send waits for it
+			const sending = reconcileBeforeSend.call(composer, alpha, 1);
+			if (outcome === 'kept') {
+				configuring.complete();
+			} else if (outcome === 'failed') {
+				configuring.error(new Error('The model is unavailable'));
+			} else if (outcome === 'superseded') {
+				// The file is saved again, with the folders the replacement already has
+				current = true;
+				await handleFoldersChange.call(composer);
+			} else {
+				picker.selectionId++;
+				selectionChange.fire();
+			}
+			await replacing;
+			const first = (await sending)?.sessionId;
+			// Sent again, once the user checked the draft
+			const second = (await reconcileBeforeSend.call(composer, alpha, 1))?.sessionId;
+			assert.deepStrictEqual({ first, second, warnings: warnings.length, cancelled: configureToken?.isCancellationRequested }, {
+				kept: { first: 'replacement', second: 'replacement', warnings: 0, cancelled: false },
+				failed: { first: undefined, second: 'replacement', warnings: 1, cancelled: false },
+				superseded: { first: undefined, second: 'replacement', warnings: 1, cancelled: true },
+				// The send was for the former selection, so nothing is sent and nothing is said
+				otherSelection: { first: undefined, second: undefined, warnings: 0, cancelled: true },
+			}[outcome]);
 		});
 	}
 
@@ -4881,12 +4973,15 @@ suite('NewChatWidget', () => {
 		const composer: { _workspaceFoldersReconciliation: Promise<void> | undefined;[key: string]: unknown } = {
 			_workspaceFoldersReconciliation: undefined,
 			_session: constObservable(upcastPartial<ITestSessionWithChat>({ sessionId: 'draft', ...withCreatedStatus(constObservable(false)) })),
-			_workspacePicker: { selectedFolderUri: URI.file('/project'), selectionId: 1 },
+			_workspacePicker: { onDidChangeSelection: Event.None, selectedFolderUri: URI.file('/project'), selectionId: 1 },
 			uriIdentityService: { extUri },
 			_isCurrentWorkspaceSelection: () => false,
 			_getDraftOptions: () => ({}),
 			sessionsManagementService: { configureNewSessionDraft: async () => { } },
 			logService: { error: () => { } },
+			_keepingDraftChoices: disposables.add(new MutableDisposable()),
+			_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+			_keepDraftChoices: keepDraftChoices,
 			_onWorkspaceSelected: async (folderUri: URI) => {
 				if (fail) {
 					fail = false;
@@ -5138,6 +5233,31 @@ suite('NewChatWidget', () => {
 		}, folder, pick, { sessionId: 's1' });
 
 		assert.deepStrictEqual(recreatedWith, pick);
+	});
+
+	test('provider-change recreation of a draft that replaced one for its workspace\'s folders keeps the replaced draft\'s choices, in the background', () => {
+		const folder = URI.file('/project');
+		const draft: IActiveDraft = { sessionId: 's1', ...withCreatedStatus(constObservable(false)), providerId: 'cloud', sessionType: 'cloud', workspace: constObservable({ folders: [{ root: folder }] }) };
+		const pick = { providerId: 'local-agent-host', sessionTypeId: 'copilot' };
+		const draftOptions: ICreateNewSessionOptions = { providerId: 'local-agent-host', sessionTypeId: 'copilot', modelId: 'haiku', isolationMode: 'worktree' };
+		const recreated: unknown[] = [];
+		const composer: IRecreateHarness & { sessionsManagementService: { onDidChangeSessionTypes: Event<void> }; _recreateOnProviderChange?: unknown } = {
+			_pendingPreferredUpgrade: disposables.add(new MutableDisposable<IDisposable>()),
+			_session: constObservable(draft),
+			_workspacePicker: workspaceIdentity(),
+			_newChatInput: { sessionTypePicker: { getPreferredSessionType: () => undefined } },
+			_isPreferredServable: () => true,
+			sessionsManagementService: { onDidChangeSessionTypes: Event.None },
+			_createNewSession: async (folderUri, userPick, _token, background, options) => {
+				recreated.push({ folder: folderUri.path, userPick, background, options });
+				return { session: undefined, trustDeclined: false };
+			},
+		};
+		composer._recreateOnProviderChange = recreateOnProviderChange;
+		// The session types changed while the replacement was created
+		Reflect.apply(scheduleRecreateOnProviderChange, composer, [folder, pick, upcastPartial<ISession>({ sessionId: 's1' }), true, true, draftOptions]);
+
+		assert.deepStrictEqual(recreated, [{ folder: '/project', userPick: pick, background: true, options: draftOptions }]);
 	});
 
 	test('refreshes prompt options when the draft workspace changes', () => {
