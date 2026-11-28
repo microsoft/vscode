@@ -18,7 +18,7 @@ import { MockContextKeyService } from '../../../../../platform/keybinding/test/c
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IChatDeletedEvent, ISessionsManagementService } from '../../../sessions/common/sessionsManagement.js';
-import { BRANCH_CHANGES_CHANGESET_ID, IChat, IGitHubInfo, ISession, ISessionChangeset, ISessionChangesetOperation, ISessionFileChange, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionRepositoryKind, SessionChangesetOperationScope, SessionChangesetOperationStatus, TURN_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, IChat, IGitHubInfo, ISession, ISessionChangeset, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionFileChange, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionRepositoryKind, SessionChangesetOperationScope, SessionChangesetOperationStatus, TURN_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../services/sessions/common/session.js';
 import { IAgentFeedbackService } from '../../../sessions/browser/agentFeedback.js';
 import { AgentFeedbackState, IAgentFeedback } from '../../../sessions/browser/agentFeedbackModel.js';
 import { ICodeReviewService, PRReviewStateKind } from '../../../sessions/browser/codeReviewService.js';
@@ -124,10 +124,12 @@ suite('ChangesViewService', () => {
 		readonly isLoadingChanges?: IObservable<boolean>;
 		readonly changes?: IObservable<readonly ISessionFileChange[]>;
 		readonly resource?: URI;
+		readonly folderFailures?: IObservable<readonly ISessionChangesetFolderFailure[]>;
 	}): ISessionChangeset {
 		return upcastPartial<ISessionChangeset>({
 			id: 'branch',
 			resource: options?.resource,
+			folderFailures: options?.folderFailures,
 			label: 'Branch Changes',
 			isDefault: constObservable(true),
 			isEnabled: constObservable(true),
@@ -1487,6 +1489,48 @@ suite('ChangesViewService', () => {
 				],
 				groups: [{ repository: 'api', items: ['/work/api/sub/x.ts', '/work/api/y.ts'] }],
 				oneRepository: [],
+			});
+		});
+
+		test('lists a repository once for a chat of some of the session\'s folders, also when the folder it is recorded under is not one of them', () => {
+			const mono = URI.file('/work/mono');
+			const [monoA, monoB, monoC] = [URI.file('/work/mono/a'), URI.file('/work/mono/b'), URI.file('/work/mono/c')];
+			// The chat's workspace has its own folders and all the session's repository records
+			const { service, repositories } = repositoriesOf(
+				[folder(monoB, gitRepository(monoB, 'm')), folder(monoC, gitRepository(monoC, 'm')), folder(web, gitRepository(web, 'w'))],
+				[{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+			);
+			assert.deepStrictEqual({
+				repositories: summarize(repositories),
+				branch: repositories[0]?.gitRepository?.branchName,
+				groups: service.groupByRepository([change('/work/mono/b/x.ts'), change('/work/mono/c/y.ts')], resourceOf, repositories).map(group => group.repository?.name),
+			}, {
+				repositories: [
+					{ root: mono.toString(), name: 'mono', description: undefined, folders: [monoB.toString(), monoC.toString()] },
+					{ root: web.toString(), name: 'web', description: undefined, folders: [web.toString()] },
+				],
+				branch: 'm',
+				groups: ['mono'],
+			});
+		});
+
+		test('lists the one repository of several folders while one of them failed, to show why; not one of one folder', () => {
+			const mono = URI.file('/work/mono');
+			const [monoA, monoB] = [URI.file('/work/mono/a'), URI.file('/work/mono/b')];
+			const failures = observableValue<readonly ISessionChangesetFolderFailure[]>('test.failures', []);
+			const listed = (folders: URI[]) => {
+				const workspace: ISessionWorkspace = { uri: folders[0], label: 'mono', icon: Codicon.folder, folders: folders.map(uri => folder(uri, gitRepository(uri, 'm'))), repositories: [{ root: mono, folder: folders[0], kind: SessionRepositoryKind.Folder }], requiresWorkspaceTrust: true, isVirtualWorkspace: false };
+				const { service } = createHarness(createSession('failures', { workspace, changesets: [createChangeset([], { folderFailures: failures })] }));
+				return service;
+			};
+			const shared = listed([monoA, monoB]);
+			const single = listed([monoA]);
+			const snapshot = () => ({ shared: shared.activeSessionRepositoriesObs.get().map(repository => repository.name), single: single.activeSessionRepositoriesObs.get().map(repository => repository.name) });
+			const before = snapshot();
+			failures.set([{ workingDirectory: monoB, message: 'Not loaded' }, { workingDirectory: monoA, message: 'Not loaded' }], undefined);
+			assert.deepStrictEqual({ before, failed: snapshot() }, {
+				before: { shared: [], single: [] },
+				failed: { shared: ['mono'], single: [] },
 			});
 		});
 

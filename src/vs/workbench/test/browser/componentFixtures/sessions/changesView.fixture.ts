@@ -77,6 +77,8 @@ interface IChangesViewFixtureOptions {
 		readonly failed?: URI;
 		/** Instead, two folders of one repository, mono, and the vscode-docs folder. */
 		readonly sharedRoot?: boolean;
+		/** With {@link sharedRoot}, only the two folders of mono. */
+		readonly withoutDocs?: boolean;
 	};
 	readonly separateTestFiles?: boolean;
 }
@@ -341,17 +343,17 @@ const MONO_APP_URI = URI.file('/workspace/mono/app');
 const MONO_LIB_URI = URI.file('/workspace/mono/lib');
 
 /** Two folders of the mono repository, which the host lists once under the first, and the vscode-docs folder. */
-function createSharedRootWorkspace(): ISessionWorkspace {
+function createSharedRootWorkspace(withDocs: boolean): ISessionWorkspace {
 	const gitRepository = (uri: URI, branchName: string): ISessionGitRepository => ({ uri, workTreeUri: undefined, branchName, baseBranchName: 'main', gitHubInfo: constObservable<IGitHubInfo | undefined>(undefined) });
 	const folder = (uri: URI, name: string, branchName: string) => ({ root: uri, workingDirectory: uri, name, description: undefined, gitRepository: gitRepository(uri, branchName) });
 	return {
 		uri: MONO_APP_URI,
 		label: 'mono',
 		icon: Codicon.folder,
-		folders: [folder(MONO_APP_URI, 'app', 'feature/shared'), folder(MONO_LIB_URI, 'lib', 'feature/shared'), folder(DOCS_URI, 'vscode-docs', 'docs/projects')],
+		folders: [folder(MONO_APP_URI, 'app', 'feature/shared'), folder(MONO_LIB_URI, 'lib', 'feature/shared'), ...(withDocs ? [folder(DOCS_URI, 'vscode-docs', 'docs/projects')] : [])],
 		repositories: [
 			{ root: MONO_URI, folder: MONO_APP_URI, kind: SessionRepositoryKind.Folder },
-			{ root: DOCS_URI, folder: DOCS_URI, kind: SessionRepositoryKind.Folder },
+			...(withDocs ? [{ root: DOCS_URI, folder: DOCS_URI, kind: SessionRepositoryKind.Folder }] : []),
 		],
 		requiresWorkspaceTrust: false,
 		isVirtualWorkspace: false,
@@ -360,7 +362,7 @@ function createSharedRootWorkspace(): ISessionWorkspace {
 
 function createFixtureWorkspace(options: IChangesViewFixtureOptions): ISessionWorkspace {
 	if (options.repositories?.sharedRoot) {
-		return createSharedRootWorkspace();
+		return createSharedRootWorkspace(!options.repositories.withoutDocs);
 	}
 	return options.repositories ? createRepositoriesWorkspace() : createWorkspace();
 }
@@ -408,7 +410,7 @@ function createSession(options: IChangesViewFixtureOptions): ITestSessionWithCha
 		supportsMultipleChats: false,
 		supportsRename: true,
 	};
-	const changesets = [createChangeset(options.changes)];
+	const changesets = [createChangeset(options.changes, options.repositories?.failed)];
 	// A chat without its own folders shares the session's workspace.
 	const workspace = constObservable(createFixtureWorkspace(options));
 	const chat = new class extends mock<IChat>() {
@@ -761,6 +763,17 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 			],
 			repositories: { sharedRoot: true },
 			height: 320,
+		}),
+	}),
+
+	Repositories_SharedRootFailed: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['One root row, mono, shows "Git is not available in this folder" in the error color instead of its branch, with the changed file of its app folder below it: the lib folder of the same repository failed.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [createFileChange('src/main.ts', 'modified', 12, 4, MONO_APP_URI.path)],
+			repositories: { sharedRoot: true, withoutDocs: true, failed: MONO_LIB_URI },
+			height: 200,
 		}),
 	}),
 
