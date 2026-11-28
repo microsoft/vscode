@@ -3954,24 +3954,14 @@ export class NewChatWidget extends Disposable {
 			return;
 		}
 		this._expectedIsolations.set(replacement, isolation);
-		const sessionConfig = provider.sessionConfig;
-		const configChanged = observableSignalFromEvent(this, sessionConfig ? Event.filter(sessionConfig.onDidChangeSessionConfig, sessionId => sessionId === replacement.sessionId) : Event.None);
-		// Its configuration resolved, or it is no longer shown, as when the user picks another workspace
-		const settled = derived(reader => {
-			if (this._session.read(reader) !== replacement) {
-				return 'hidden';
-			}
-			if (!sessionConfig) {
-				return 'resolved';
-			}
-			configChanged.read(reader);
-			const chat = replacement.mainChat.read(reader).resource;
-			return !sessionConfig.isSessionConfigResolving(replacement.sessionId, chat).read(reader) && !!sessionConfig.getSessionConfig(replacement.sessionId, chat) ? 'resolved' : undefined;
-		});
 		const cts = new CancellationTokenSource();
 		const check: { readonly session: ISession; checked: Promise<void>; dispose(): void } = { session: replacement, checked: Promise.resolve(), dispose: () => cts.dispose(true) };
 		check.checked = (async () => {
-			const state = await raceTimeout(waitForState(settled, value => value !== undefined, undefined, cts.token).then(value => value, () => undefined), CARRIED_CHOICES_CHECK_TIMEOUT);
+			// Its configuration resolved by its host, rather than as it is seeded until then, or it is no longer shown, as when
+			// the user picks another workspace
+			const resolved = isAgentHostProvider(provider) ? provider.whenSessionConfigResolved(replacement.sessionId, cts.token).then(() => 'resolved' as const, () => undefined) : Promise.resolve('resolved' as const);
+			const hidden = waitForState(derived(reader => this._session.read(reader) !== replacement), isHidden => isHidden, undefined, cts.token).then(() => 'hidden' as const, () => undefined);
+			const state = await raceTimeout(Promise.race([resolved, hidden]), CARRIED_CHOICES_CHECK_TIMEOUT);
 			// Not when another replacement or the composer superseded it, or it is no longer shown
 			if (cts.token.isCancellationRequested || state === 'hidden') {
 				if (this._carriedChoicesCheck.value === check) {

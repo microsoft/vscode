@@ -10876,6 +10876,20 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
+	for (const [name, isolationMode, offered, expected] of [
+		['the folder the host does not default to', 'workspace', ['folder', 'worktree'], 'folder'],
+		['a worktree', 'worktree', ['folder', 'worktree'], 'worktree'],
+		['a worktree the folder does not offer', 'worktree', ['folder'], undefined],
+	] as const) {
+		test(`creates a draft with the isolation of its draft configuration once its host resolved its configuration: ${name}`, async () => {
+			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema({ isolation: { type: 'string', title: 'Isolation', enum: [...offered], default: offered.length > 1 ? 'worktree' : 'folder', sessionMutable: false } }), values: {} };
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode } });
+			const config = await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+			assert.strictEqual(config.values[SessionConfigKey.Isolation], expected);
+		});
+	}
+
 	test('createNewSession restores and captures an Automation session template', async () => {
 		const sessionTemplate = {
 			modelId: 'agent-host-copilotcli:auto',

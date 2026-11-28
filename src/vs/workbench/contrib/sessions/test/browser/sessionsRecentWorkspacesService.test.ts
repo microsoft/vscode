@@ -107,6 +107,11 @@ suite('SessionsRecentWorkspacesService', () => {
 				lookup = undefined;
 				changed.fire();
 			},
+			/** Reads VS Code's history again as `refreshLookup` does. */
+			refreshWith(refreshLookup: () => Promise<IRecentlyOpened>) {
+				lookup = refreshLookup;
+				changed.fire();
+			},
 			set fileProviderAvailable(value: boolean) { fileProviderAvailable = value; },
 		};
 	}
@@ -621,6 +626,58 @@ suite('SessionsRecentWorkspacesService', () => {
 			assert.deepStrictEqual(listed(), ['second, first']);
 		}));
 	}
+
+	test('a workspace file read again while a refresh of the history fails is still published', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const key = extUri.getComparisonKey(workspaceFile);
+		const files = new Map<string, string | DeferredPromise<string>>([[key, JSON.stringify({ folders: [{ uri: firstFolder.toString() }, { uri: secondFolder.toString() }] })]]);
+		const harness = createHarness([recentWorkspace()], files);
+		await harness.ready();
+		disposables.add(harness.service.watchWorkspaceFiles());
+		const slow = new DeferredPromise<string>();
+		files.set(key, slow);
+		harness.changeFile(workspaceFile);
+		await timeout(400);
+		// The history is read again, which stalls until it times out, while the file is read
+		harness.refreshWith(() => new Promise<IRecentlyOpened>(() => { }));
+		slow.complete(JSON.stringify({ folders: [{ uri: firstFolder.toString() }] }));
+		await timeout(6000);
+		assert.deepStrictEqual(harness.service.vsCodeRecentWorkspaceFiles.get().map(file => file.folders.length), [1]);
+	}));
+
+	test('watches a workspace file asked for also beyond the first files of the history, and only while asked for', async () => {
+		const older = Array.from({ length: 51 }, (_, index) => URI.file(isWindows ? `c:\\workspaces\\older-${index}.code-workspace` : `/workspaces/older-${index}.code-workspace`));
+		const files = new Map<string, string>([...older, workspaceFile].map(uri => [extUri.getComparisonKey(uri), JSON.stringify({ folders: [{ uri: firstFolder.toString() }] })]));
+		const harness = createHarness([...older.map(uri => recentWorkspace(uri)), recentWorkspace()], files);
+		await harness.ready();
+		const isWatched = (uri: URI) => harness.watched.filter(watched => extUri.isEqual(watched, uri)).length - harness.unwatched.filter(unwatched => extUri.isEqual(unwatched, uri)).length > 0;
+		const selected = harness.service.watchWorkspaceFile(workspaceFile);
+		const alone = { selected: isWatched(workspaceFile), first: isWatched(older[0]) };
+		const history = harness.service.watchWorkspaceFiles();
+		const withHistory = { selected: isWatched(workspaceFile), first: isWatched(older[0]), fiftyFirst: isWatched(older[50]) };
+		selected.dispose();
+		const released = isWatched(workspaceFile);
+		history.dispose();
+		assert.deepStrictEqual({ alone, withHistory, released, first: isWatched(older[0]) }, {
+			alone: { selected: true, first: false },
+			withHistory: { selected: true, first: true, fiftyFirst: false },
+			released: false,
+			first: false,
+		});
+	});
+
+	test('a change of a workspace file is not read again once nothing watches the files', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const key = extUri.getComparisonKey(workspaceFile);
+		const files = new Map<string, string>([[key, JSON.stringify({ folders: [{ uri: firstFolder.toString() }, { uri: secondFolder.toString() }] })]]);
+		const harness = createHarness([recentWorkspace()], files);
+		await harness.ready();
+		const watching = harness.service.watchWorkspaceFiles();
+		const readsBefore = harness.reads.length;
+		files.set(key, JSON.stringify({ folders: [{ uri: firstFolder.toString() }] }));
+		harness.changeFile(workspaceFile);
+		watching.dispose();
+		await timeout(400);
+		assert.deepStrictEqual({ reads: harness.reads.length - readsBefore, folders: harness.service.vsCodeRecentWorkspaceFiles.get().map(file => file.folders.length) }, { reads: 0, folders: [2] });
+	}));
 
 	test('a workspace file read again while the service is disposed publishes nothing', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const key = extUri.getComparisonKey(workspaceFile);

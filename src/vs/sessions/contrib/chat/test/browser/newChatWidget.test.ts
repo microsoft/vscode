@@ -16,7 +16,7 @@ import { createErrorWithActions, isErrorWithActions } from '../../../../../base/
 import { toAction } from '../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { combinedDisposable, Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, observableSignal, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, observableSignal, observableValue, transaction, waitForState } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -4890,7 +4890,7 @@ suite('NewChatWidget', () => {
 				uriIdentityService: { extUri },
 				_workspaceFoldersReplacements: new WeakMap<ISession, ISession>(),
 				_isCurrentWorkspaceSelection: () => false,
-				sessionsProvidersService: { getProvider: () => ({ getDraftSessionConfiguration: () => configuration }) },
+				sessionsProvidersService: { getProvider: () => ({ id: 'test', getDraftSessionConfiguration: () => configuration }) },
 				sessionsManagementService: { configureNewSessionDraft: async (target: ISession, options: ICreateNewSessionOptions) => { configured.push({ session: target.sessionId, options }); } },
 				logService: { error: () => { } },
 				_carriedChoicesCheck: disposables.add(new MutableDisposable()),
@@ -4973,22 +4973,33 @@ suite('NewChatWidget', () => {
 				_isCurrentWorkspaceSelection: (folderUri: URI) => folders.get(session.get()!) === folderUri.path,
 				_isDraftInSelectedWorkspaceFolders: (candidate: ISession) => folders.get(candidate) === picker.selectedFolderUri.path,
 				sessionsProvidersService: {
-					getProvider: () => ({
-						// As the provider names the isolation of its configuration once resolved
-						getDraftSessionConfiguration: (sessionId: string) => ({ isolationMode: resolving.get(sessionId)!.get() ? undefined : isolations.get(sessionId) }),
-						sessionConfig: {
-							onDidChangeSessionConfig: Event.None,
-							isSessionConfigResolving: (sessionId: string) => resolving.get(sessionId)!,
-							getSessionConfig: (sessionId: string) => {
-								const isolation = isolations.get(sessionId);
-								return resolving.get(sessionId)!.get() ? undefined : {
-									// The host leaves the isolation at its default out of the values
-									schema: { type: 'object', properties: { isolation: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'], default: 'folder' } } },
-									values: isolation && isolation !== 'workspace' ? { isolation } : {},
-								};
+					getProvider: () => {
+						// As the Agent Host provider: until its host resolved a draft's configuration, the draft has the schema seeded
+						// from the last one resolved, whose isolation defaults to a worktree, and no values, while it reports not to be
+						// resolving. Once resolved, it offers a worktree only in a repository, and its default otherwise.
+						const config = (sessionId: string) => {
+							if (resolving.get(sessionId)!.get()) {
+								return { schema: { type: 'object' as const, properties: { isolation: { type: 'string' as const, title: 'Isolation', enum: ['folder', 'worktree'], default: 'worktree' } } }, values: {} };
+							}
+							const isolation = isolations.get(sessionId);
+							return isolation === undefined
+								? { schema: { type: 'object' as const, properties: { isolation: { type: 'string' as const, title: 'Isolation', enum: ['folder'], default: 'folder' } } }, values: {} }
+								: { schema: { type: 'object' as const, properties: { isolation: { type: 'string' as const, title: 'Isolation', enum: ['folder', 'worktree'], default: 'worktree' } } }, values: { isolation: isolation === 'workspace' ? 'folder' : isolation } };
+						};
+						return {
+							id: 'local-agent-host',
+							getDraftSessionConfiguration: (sessionId: string) => ({ isolationMode: resolving.get(sessionId)!.get() ? undefined : isolations.get(sessionId) }),
+							whenSessionConfigResolved: async (sessionId: string, token: CancellationToken) => {
+								await waitForState(resolving.get(sessionId)!, isResolving => !isResolving, undefined, token);
+								return config(sessionId);
 							},
-						},
-					}),
+							sessionConfig: {
+								onDidChangeSessionConfig: Event.None,
+								isSessionConfigResolving: () => constObservable(false),
+								getSessionConfig: (sessionId: string) => config(sessionId),
+							},
+						};
+					},
 				},
 				sessionsManagementService: { configureNewSessionDraft: async (target: ISession) => { configured.push(target.sessionId); } },
 				notificationService: { warn: (message: string) => warnings.push(message) },

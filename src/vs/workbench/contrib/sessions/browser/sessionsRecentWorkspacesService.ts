@@ -99,6 +99,12 @@ export interface ISessionsRecentWorkspacesService {
 	 */
 	watchWorkspaceFiles(): IDisposable;
 
+	/**
+	 * Watches `uri`, a workspace file of VS Code's history, until disposed, also beyond the first ones and while it is not in
+	 * {@link vsCodeRecentWorkspaceFiles}, as the workspace a session is created in.
+	 */
+	watchWorkspaceFile(uri: URI): IDisposable;
+
 	/** Resolves the first ten own entries and, by default, the first ten imported entries, deduplicated against own history. */
 	getRecentWorkspaces(includeVSCodeRecents?: boolean, collapseWorktrees?: boolean): IRecentWorkspace[];
 
@@ -146,6 +152,8 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 	private _historyWorkspaceFiles: readonly IRecentWorkspaceFile[] = [];
 	/** How many callers of {@link watchWorkspaceFiles} watch the workspace files of VS Code's history. */
 	private _workspaceFilesWatchers = 0;
+	/** How many callers of {@link watchWorkspaceFile} watch each workspace file of VS Code's history, by comparison key. */
+	private readonly _watchedWorkspaceFiles = new Map<string, number>();
 	/** Watches the first workspace files of VS Code's history, by comparison key, whether or not they could be read. */
 	private readonly _workspaceFileWatchers = this._register(new DisposableMap<string>());
 	/** The workspace files of VS Code's history that changed on disk since they were last read, by comparison key. */
@@ -157,8 +165,8 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 	private readonly _changedWorkspaceFilesReread = this._register(new RunOnceScheduler(() => void this._workspaceFileRereads.queue(() => this._rereadChangedWorkspaceFiles()), 300));
 	/** Rereads run one after another, so that an older read never wins over a newer one. */
 	private readonly _workspaceFileRereads = new Sequencer();
-	/** Cancelled as the service is disposed, so that no reread publishes after it. */
-	private readonly _workspaceFileRereadCancellation = new CancellationTokenSource();
+	/** Cancelled as the last caller stops watching or the service is disposed, so that no reread publishes after. */
+	private _workspaceFileRereadCancellation = new CancellationTokenSource();
 	private readonly _historyLoadState = observableValue<WorkspaceHistoryLoadState>(this, 'loading');
 	readonly historyLoadState: IObservable<WorkspaceHistoryLoadState> = this._historyLoadState;
 	private readonly _workspaceFile: SessionWorkspaceFile;
@@ -465,19 +473,48 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		this._watchHistoryWorkspaceFiles();
 		return toDisposable(() => {
 			this._workspaceFilesWatchers--;
-			this._watchHistoryWorkspaceFiles();
+			this._stopWatchingWorkspaceFiles();
 		});
+	}
+
+	watchWorkspaceFile(uri: URI): IDisposable {
+		const key = this.uriIdentityService.extUri.getComparisonKey(uri);
+		this._watchedWorkspaceFiles.set(key, (this._watchedWorkspaceFiles.get(key) ?? 0) + 1);
+		this._watchHistoryWorkspaceFiles();
+		return toDisposable(() => {
+			const count = (this._watchedWorkspaceFiles.get(key) ?? 1) - 1;
+			if (count) {
+				this._watchedWorkspaceFiles.set(key, count);
+			} else {
+				this._watchedWorkspaceFiles.delete(key);
+			}
+			this._stopWatchingWorkspaceFiles();
+		});
+	}
+
+	/** Watches what is still asked for, and once nothing is, stops the rereads queued or under way too. */
+	private _stopWatchingWorkspaceFiles(): void {
+		if (this._workspaceFilesWatchers === 0 && this._watchedWorkspaceFiles.size === 0) {
+			this._changedWorkspaceFiles.clear();
+			this._changedWorkspaceFilesReread.cancel();
+			this._workspaceFileRereadCancellation.dispose(true);
+			this._workspaceFileRereadCancellation = new CancellationTokenSource();
+		}
+		this._watchHistoryWorkspaceFiles();
 	}
 
 	private _watchHistoryWorkspaceFiles(): void {
 		const extUri = this.uriIdentityService.extUri;
-		const watched = new Map(this._workspaceFilesWatchers === 0 ? [] : this._historyWorkspaceFiles
+		// The first files of the history, whatever they read, and the ones asked for, however far back in the history they are
+		const watched = new Map(this._historyWorkspaceFiles
 			.filter(entry => this.fileService.hasProvider(entry.workspace.configPath))
-			.slice(0, MAX_WATCHED_WORKSPACE_FILES)
+			.filter((entry, index) => (this._workspaceFilesWatchers > 0 && index < MAX_WATCHED_WORKSPACE_FILES) || this._watchedWorkspaceFiles.has(extUri.getComparisonKey(entry.workspace.configPath)))
 			.map(entry => [extUri.getComparisonKey(entry.workspace.configPath), entry]));
 		for (const key of [...this._workspaceFileWatchers.keys()]) {
 			if (!watched.has(key)) {
 				this._workspaceFileWatchers.deleteAndDispose(key);
+				this._workspaceFileVersions.delete(key);
+				this._changedWorkspaceFiles.delete(key);
 			}
 		}
 		for (const [key, entry] of watched) {
@@ -508,6 +545,9 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			this._changedWorkspaceFilesReread.schedule();
 			return;
 		}
+		if (!this._changedWorkspaceFiles.size) {
+			return;
+		}
 		const changed = [...this._changedWorkspaceFiles.values()];
 		this._changedWorkspaceFiles.clear();
 		const extUri = this.uriIdentityService.extUri;
@@ -527,8 +567,19 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			}
 		})));
 		reads.dispose();
-		// Not once disposed, nor when a refresh of the history started meanwhile, which reads them itself
-		if (token.isCancellationRequested || this._historyRefresh.value || generation !== this._historyGeneration) {
+		if (token.isCancellationRequested) {
+			return;
+		}
+		// A refresh of the history that started meanwhile may have read them before they changed, or may fail: they are read
+		// again after it, unless they changed again meanwhile, which reads them again anyway
+		if (this._historyRefresh.value || generation !== this._historyGeneration) {
+			for (const [entry] of read) {
+				const key = extUri.getComparisonKey(entry.workspace.configPath);
+				if (this._workspaceFileWatchers.has(key) && !this._changedWorkspaceFiles.has(key)) {
+					this._changedWorkspaceFiles.set(key, entry);
+				}
+			}
+			this._changedWorkspaceFilesReread.schedule();
 			return;
 		}
 		const files = new Map(this._vsCodeRecentWorkspaceFiles.get().map(file => [extUri.getComparisonKey(file.uri), file]));

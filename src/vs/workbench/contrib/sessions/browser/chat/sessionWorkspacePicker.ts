@@ -334,6 +334,9 @@ export class WorkspacePicker extends Disposable {
 	private _selectedFolderUri: URI | undefined;
 	/** The workspace picked from the Workspaces group, while its default folder stays selected. */
 	private _selectedSessionWorkspaceUri: URI | undefined;
+	/** Watches the workspace file of the selected workspace, so that its edits are followed however far back in the history it is. */
+	private readonly _selectedWorkspaceFileWatch = this._register(new MutableDisposable());
+	private _watchedSelectedWorkspaceUri: URI | undefined;
 	/** The folders the user added to the session of the selection, besides its folder and its workspace's folders. */
 	private _addedSessionFolders: readonly URI[] = [];
 	/** Whether No Workspace is selected, with {@link IWorkspacePickerOptions.ownNoWorkspaceSelection} or {@link _noWorkspaceUnpersisted}. */
@@ -1728,6 +1731,7 @@ export class WorkspacePicker extends Disposable {
 		}
 		this._selectedFolderUri = folderUri;
 		this._selectedSessionWorkspaceUri = sessionWorkspaceUri;
+		this._watchSelectedWorkspaceFile();
 		this._addedSessionFolders = addedSessionFolders;
 		this._selectedResolved = resolved;
 		this._noWorkspaceSelected = false;
@@ -1749,12 +1753,22 @@ export class WorkspacePicker extends Disposable {
 		return true;
 	}
 
+	private _watchSelectedWorkspaceFile(): void {
+		const uri = this._selectedSessionWorkspaceUri;
+		if (this.uriIdentityService.extUri.isEqual(uri, this._watchedSelectedWorkspaceUri)) {
+			return;
+		}
+		this._watchedSelectedWorkspaceUri = uri;
+		this._selectedWorkspaceFileWatch.value = uri ? this.recentWorkspacesService.watchWorkspaceFile(uri) : undefined;
+	}
+
 	/**
 	 * Apply a restored selection without firing events or persisting. Used
 	 * during construction and after provider list changes.
 	 */
 	private _applySelection(resolved: IResolvedFolderWorkspace | undefined, source = NewSessionWorkspacePreselectionSource.None, origin = WorkspaceSelectionOrigin.None): void {
 		this._selectedSessionWorkspaceUri = undefined;
+		this._watchSelectedWorkspaceFile();
 		this._addedSessionFolders = [];
 		this._selectedResolved = resolved;
 		this._selectedFolderUri = resolved?.workspace.folders[0]?.root;
