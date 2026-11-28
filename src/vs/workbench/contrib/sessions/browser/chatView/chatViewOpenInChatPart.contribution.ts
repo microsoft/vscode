@@ -71,13 +71,15 @@ type ChatDraftHandover = { readonly kind: 'draft'; readonly source: IChatWidget 
 /**
  * What moves to the other host as the chat part turns on or off: a session, a new chat with the input of the one it took
  * (`draft`), or a new chat (`none`). A local chat of the Chat view (`local`) leaves it for a new chat of the chat part
- * (`then`) only while local chats are hidden.
+ * (`then`) only while local chats are hidden. Returning to Agents mode, the chat part shows again the chat that stayed in it
+ * (`stayed`), which leaving hid.
  */
 type ChatHandover =
 	| { readonly kind: 'session'; readonly resource: URI }
 	| ChatDraftHandover
 	| { readonly kind: 'none' }
-	| { readonly kind: 'local'; readonly then: ChatDraftHandover };
+	| { readonly kind: 'local'; readonly then: ChatDraftHandover }
+	| { readonly kind: 'stayed' };
 
 /** The chat part docks beside the Chat view: the Agents viewlet docks it beside its own view, over this. */
 const CHAT_VIEW_ANCHOR_PRIORITY = 1;
@@ -253,11 +255,11 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 				handover.clear();
 				return;
 			}
-			// Returning to Agents mode, the chat part shows the chat that stayed in it, not the Chat view's: unless it no longer has one
-			if ((returningToAgentsMode && this._chatPartService.hasChat()) || !this._contextKeyService.contextMatchesRules(available)) {
+			if (!this._contextKeyService.contextMatchesRules(available)) {
 				return;
 			}
-			const taken = toChatPart ? this._takeFromChatView(chatViewShown) : this._takeFromChatPart();
+			// Returning to Agents mode, the chat part shows the chat that stayed in it, not the Chat view's: unless it no longer has one
+			const taken: ChatHandover = returningToAgentsMode && this._chatPartService.hasChat() ? { kind: 'stayed' } : toChatPart ? this._takeFromChatView(chatViewShown) : this._takeFromChatPart();
 			// A later move supersedes this one
 			const cts = new CancellationTokenSource();
 			handover.value = toDisposable(() => cts.dispose(true));
@@ -323,6 +325,10 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 	private async _handOver(handover: ChatHandover, toChatPart: boolean, token: CancellationToken): Promise<void> {
 		await waitForState(this._chatViewHostService.replaced, replaced => replaced === toChatPart, undefined, token);
 		if (token.isCancellationRequested) {
+			return;
+		}
+		if (handover.kind === 'stayed') {
+			await this._chatViewHostService.reveal(true);
 			return;
 		}
 		if (handover.kind === 'local') {
