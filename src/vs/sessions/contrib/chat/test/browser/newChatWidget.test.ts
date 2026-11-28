@@ -249,8 +249,9 @@ const syncWorkspacePickerDevContainerMode = Reflect.get(NewChatWidget.prototype,
 	persist: boolean,
 	origin: WorkspaceSelectionOrigin,
 ) => URI | undefined;
-const checkCarriedChoices = Reflect.get(NewChatWidget.prototype, '_checkCarriedChoices') as (this: object, replacement: ISession, carried: ICreateNewSessionOptions) => void;
-const reconcileDraftBeforeSendOnce = Reflect.get(NewChatWidget.prototype, '_reconcileDraftBeforeSendOnce') as (this: object, session: ISession, selectionId: number) => Promise<ISession | undefined | 'checking'>;
+const checkCarriedChoices = Reflect.get(NewChatWidget.prototype, '_checkCarriedChoices') as (this: object, replacement: ISession, isolation: string | undefined) => void;
+const getEffectiveIsolation = Reflect.get(NewChatWidget.prototype, '_getEffectiveIsolation') as (this: object, draft: ISession) => string | undefined;
+const reconcileDraftBeforeSendOnce = Reflect.get(NewChatWidget.prototype, '_reconcileDraftBeforeSendOnce') as (this: object, session: ISession, selectionId: number) => Promise<{ readonly draft?: ISession; readonly pendingCheck?: Promise<void> }>;
 const scheduleRecreateOnProviderChange = Reflect.get(NewChatWidget.prototype, '_scheduleRecreateOnProviderChange') as INewChatWidgetHarness['_scheduleRecreateOnProviderChange'];
 const recreateOnProviderChange = Reflect.get(NewChatWidget.prototype, '_recreateOnProviderChange') as (
 	this: IRecreateHarness,
@@ -4530,6 +4531,8 @@ suite('NewChatWidget', () => {
 				_carriedChoicesCheck: disposables.add(new MutableDisposable()),
 				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 				_checkCarriedChoices: checkCarriedChoices,
+				_expectedIsolations: new WeakMap<ISession, string>(),
+				_getEffectiveIsolation: getEffectiveIsolation,
 				_onWorkspaceSelected: async (folderUri: URI) => { replaced.push(folderUri.path); },
 			});
 			results.push({ name: options.name, replaced });
@@ -4548,6 +4551,8 @@ suite('NewChatWidget', () => {
 			_carriedChoicesCheck: disposables.add(new MutableDisposable()),
 			_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 			_checkCarriedChoices: checkCarriedChoices,
+			_expectedIsolations: new WeakMap<ISession, string>(),
+			_getEffectiveIsolation: getEffectiveIsolation,
 			_onWorkspaceSelected: async () => { },
 		});
 		assert.deepStrictEqual({ results, targets }, {
@@ -4581,6 +4586,8 @@ suite('NewChatWidget', () => {
 			_carriedChoicesCheck: disposables.add(new MutableDisposable()),
 			_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 			_checkCarriedChoices: checkCarriedChoices,
+			_expectedIsolations: new WeakMap<ISession, string>(),
+			_getEffectiveIsolation: getEffectiveIsolation,
 			// As the composer creates a draft in the selection's folders as they are when it starts
 			_onWorkspaceSelected: async () => {
 				const folders = [...selected];
@@ -4848,6 +4855,8 @@ suite('NewChatWidget', () => {
 				_carriedChoicesCheck: disposables.add(new MutableDisposable()),
 				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 				_checkCarriedChoices: checkCarriedChoices,
+				_expectedIsolations: new WeakMap<ISession, string>(),
+				_getEffectiveIsolation: getEffectiveIsolation,
 				// It creates its draft, while the user picks another agent whose draft is shown when it returns, or fails and returns
 				// the draft shown, which it did not create
 				_onWorkspaceSelected: async () => {
@@ -4887,6 +4896,8 @@ suite('NewChatWidget', () => {
 				_carriedChoicesCheck: disposables.add(new MutableDisposable()),
 				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 				_checkCarriedChoices: checkCarriedChoices,
+				_expectedIsolations: new WeakMap<ISession, string>(),
+				_getEffectiveIsolation: getEffectiveIsolation,
 				_onWorkspaceSelected: async (folderUri: URI, pick: IPreferredSessionType | undefined, background: boolean | undefined, options: ICreateNewSessionOptions | undefined) => {
 					created.push({ folder: folderUri.path, pick, background, options });
 					session.set(replacement, undefined);
@@ -4904,13 +4915,14 @@ suite('NewChatWidget', () => {
 		});
 	}
 
-	for (const scenario of ['kept', 'control', 'dropped', 'userModelPick', 'replacedWhileChecked', 'replacedAfterDropped', 'newerEditWhileCreated', 'otherSelection'] as const) {
+	for (const scenario of ['kept', 'control', 'dropped', 'userModelPick', 'replacedWhileChecked', 'replacedWhileCheckedThenDropped', 'replacedAfterDropped', 'newerEditWhileCreated', 'otherSelection'] as const) {
 		test(`a draft that replaces one for its workspace's folders is sent once checked to have kept the replaced draft's isolation: ${{
 			kept: 'it kept it',
 			control: 'the default isolation, which every folder offers, refuses nothing',
 			dropped: 'it did not, as its folders do not offer it, which refuses a send once, keeping the input',
 			userModelPick: 'a model the user picks meanwhile stands and refuses nothing',
 			replacedWhileChecked: 'a draft that replaces it in turn before it is checked is checked instead',
+			replacedWhileCheckedThenDropped: 'a draft that replaces it in turn before it is checked, which reports no isolation yet, is to keep the same isolation',
 			replacedAfterDropped: 'a draft that replaces one that did not keep them is told about too',
 			newerEditWhileCreated: 'a newer edit does not wait for the check',
 			otherSelection: 'another workspace the user picks meanwhile is sent nothing',
@@ -4955,16 +4967,25 @@ suite('NewChatWidget', () => {
 				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 				_carriedChoicesCheck: disposables.add(new MutableDisposable()),
 				_checkCarriedChoices: checkCarriedChoices,
+				_expectedIsolations: new WeakMap<ISession, string>(),
+				_getEffectiveIsolation: getEffectiveIsolation,
 				_reconcileDraftBeforeSendOnce: reconcileDraftBeforeSendOnce,
 				_isCurrentWorkspaceSelection: (folderUri: URI) => folders.get(session.get()!) === folderUri.path,
 				_isDraftInSelectedWorkspaceFolders: (candidate: ISession) => folders.get(candidate) === picker.selectedFolderUri.path,
 				sessionsProvidersService: {
 					getProvider: () => ({
-						getDraftSessionConfiguration: (sessionId: string) => ({ isolationMode: isolations.get(sessionId) }),
+						// As the provider names the isolation of its configuration once resolved
+						getDraftSessionConfiguration: (sessionId: string) => ({ isolationMode: resolving.get(sessionId)!.get() ? undefined : isolations.get(sessionId) }),
 						sessionConfig: {
 							onDidChangeSessionConfig: Event.None,
 							isSessionConfigResolving: (sessionId: string) => resolving.get(sessionId)!,
-							getSessionConfig: (sessionId: string) => resolving.get(sessionId)!.get() ? undefined : {},
+							getSessionConfig: (sessionId: string) => {
+								const isolation = isolations.get(sessionId);
+								return resolving.get(sessionId)!.get() ? undefined : {
+									schema: { type: 'object', properties: { isolation: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'] } } },
+									values: isolation ? { isolation: isolation === 'workspace' ? 'folder' : isolation } : {},
+								};
+							},
 						},
 					}),
 				},
@@ -5011,8 +5032,9 @@ suite('NewChatWidget', () => {
 					resolve(current(), 'worktree');
 					break;
 				case 'replacedWhileChecked':
+				case 'replacedWhileCheckedThenDropped':
 					await changeFolders('/gamma');
-					resolve(current(), 'worktree');
+					resolve(current(), scenario === 'replacedWhileChecked' ? 'worktree' : undefined);
 					break;
 				case 'replacedAfterDropped':
 					resolve(current(), undefined);
@@ -5043,13 +5065,34 @@ suite('NewChatWidget', () => {
 				control: { created: ['replacement1 with haiku and workspace'], configured: [], sent: 'replacement1 in /beta with haiku and workspace', sentAgain: 'replacement1 in /beta with haiku and workspace', warnings: 0 },
 				dropped: { created: ['replacement1 with haiku and worktree'], configured: [], sent: undefined, sentAgain: 'replacement1 in /beta with haiku and undefined', warnings: 1 },
 				userModelPick: { created: ['replacement1 with haiku and worktree'], configured: [], sent: 'replacement1 in /beta with sonnet and worktree', sentAgain: 'replacement1 in /beta with sonnet and worktree', warnings: 0 },
-				replacedWhileChecked: { created: ['replacement1 with haiku and worktree', 'replacement2 with haiku and worktree'], configured: [], sent: 'replacement2 in /gamma with haiku and worktree', sentAgain: 'replacement2 in /gamma with haiku and worktree', warnings: 0 },
+				replacedWhileChecked: { created: ['replacement1 with haiku and worktree', 'replacement2 with haiku and undefined'], configured: [], sent: 'replacement2 in /gamma with haiku and worktree', sentAgain: 'replacement2 in /gamma with haiku and worktree', warnings: 0 },
+				replacedWhileCheckedThenDropped: { created: ['replacement1 with haiku and worktree', 'replacement2 with haiku and undefined'], configured: [], sent: undefined, sentAgain: 'replacement2 in /gamma with haiku and undefined', warnings: 1 },
 				replacedAfterDropped: { created: ['replacement1 with haiku and worktree', 'replacement2 with haiku and undefined'], configured: [], sent: undefined, sentAgain: 'replacement2 in /gamma with haiku and worktree', warnings: 1 },
-				newerEditWhileCreated: { created: ['replacement1 with haiku and worktree', 'replacement2 with haiku and worktree'], configured: [], sent: 'replacement2 in /gamma with haiku and worktree', sentAgain: 'replacement2 in /gamma with haiku and worktree', warnings: 0 },
+				newerEditWhileCreated: { created: ['replacement1 with haiku and worktree', 'replacement2 with haiku and undefined'], configured: [], sent: 'replacement2 in /gamma with haiku and worktree', sentAgain: 'replacement2 in /gamma with haiku and worktree', warnings: 0 },
 				otherSelection: { created: ['replacement1 with haiku and worktree'], configured: [], sent: undefined, sentAgain: undefined, warnings: 0 },
 			}[scenario]);
 		});
 	}
+
+	test('a send waits for the check of the draft it sends also when the check settles before the send reads it again', async () => {
+		const reconcileBeforeSend = Reflect.get(NewChatWidget.prototype, '_reconcileDraftBeforeSend') as (this: object, session: ISession, selectionId: number) => Promise<ISession | undefined>;
+		const replacement = upcastPartial<ISession>({ sessionId: 'replacement', ...withCreatedStatus(constObservable(false)) });
+		const check = { session: replacement, checked: Promise.resolve(), dispose: () => { } };
+		let reads = 0;
+		const sent = await reconcileBeforeSend.call({
+			_workspaceFoldersReconciliation: undefined,
+			_workspaceFoldersReplacements: new WeakMap<ISession, ISession>(),
+			_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+			// The check settles, which clears it, right after the draft to send is found to be checked
+			_carriedChoicesCheck: { get value() { return reads++ === 0 ? check : undefined; } },
+			_reconcileDraftBeforeSendOnce: reconcileDraftBeforeSendOnce,
+			_session: constObservable(replacement),
+			_workspacePicker: { selectionId: 1 },
+			_isDraftInSelectedWorkspaceFolders: () => true,
+			notificationService: { warn: () => { } },
+		}, replacement, 1);
+		assert.strictEqual(sent?.sessionId, 'replacement');
+	});
 
 	test('a folder change that fails does not hold up the ones after it', async () => {
 		const handleFoldersChange = Reflect.get(NewChatWidget.prototype, '_handleSelectedWorkspaceFoldersChange') as (this: object) => Promise<void>;
@@ -5067,6 +5110,8 @@ suite('NewChatWidget', () => {
 			_carriedChoicesCheck: disposables.add(new MutableDisposable()),
 			_draftsWithoutKeptChoices: new WeakSet<ISession>(),
 			_checkCarriedChoices: checkCarriedChoices,
+			_expectedIsolations: new WeakMap<ISession, string>(),
+			_getEffectiveIsolation: getEffectiveIsolation,
 			_onWorkspaceSelected: async (folderUri: URI) => {
 				if (fail) {
 					fail = false;

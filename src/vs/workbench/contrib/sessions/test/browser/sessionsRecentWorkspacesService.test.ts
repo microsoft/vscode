@@ -16,7 +16,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IFileContent, IFileService, IFileSystemProviderRegistrationEvent } from '../../../../../platform/files/common/files.js';
+import { FileChangesEvent, IFileContent, IFileService, IFileSystemProviderRegistrationEvent, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -47,6 +47,8 @@ suite('SessionsRecentWorkspacesService', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const changed = disposables.add(new Emitter<void>());
 		const fileProvidersChanged = disposables.add(new Emitter<IFileSystemProviderRegistrationEvent>());
+		const fileChanges = disposables.add(new Emitter<FileChangesEvent>());
+		const watched: URI[] = [];
 		const reads: { uri: URI; sizeLimit?: number; token?: CancellationToken }[] = [];
 		const removed: URI[][] = [];
 		const warnings: string[] = [];
@@ -72,6 +74,10 @@ suite('SessionsRecentWorkspacesService', () => {
 		instantiationService.stub(IFileService, upcastPartial<IFileService>({
 			onDidChangeFileSystemProviderRegistrations: fileProvidersChanged.event,
 			hasProvider: () => fileProviderAvailable,
+			createWatcher: uri => {
+				watched.push(uri);
+				return upcastPartial<IFileSystemWatcher>({ onDidChange: fileChanges.event, dispose: () => { } });
+			},
 			readFile: async (uri, options, token) => {
 				reads.push({ uri, sizeLimit: options?.limits?.size, token });
 				const content = files.get(extUri.getComparisonKey(uri));
@@ -92,7 +98,8 @@ suite('SessionsRecentWorkspacesService', () => {
 		}));
 		const service = disposables.add(instantiationService.createInstance(SessionsRecentWorkspacesService));
 		return {
-			service, storage, reads, removed, warnings, changed, fileProvidersChanged,
+			service, storage, reads, removed, warnings, changed, fileProvidersChanged, watched,
+			changeFile: (uri: URI) => fileChanges.fire(upcastPartial<FileChangesEvent>({ affects: (resource: URI) => extUri.isEqual(resource, uri) })),
 			ready: () => waitForState(service.historyLoadState, state => state !== 'loading'),
 			refresh(entries = recents) {
 				recents = entries;
@@ -535,6 +542,38 @@ suite('SessionsRecentWorkspacesService', () => {
 			});
 		});
 	});
+
+	test('reads only a workspace file of the history that changes on disk again, also after it had fewer folders or could not be read', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const other = URI.file(isWindows ? 'c:\\workspaces\\other.code-workspace' : '/workspaces/other.code-workspace');
+		const content = (...folders: URI[]) => JSON.stringify({ folders: folders.map(folder => ({ uri: folder.toString() })) });
+		const files = new Map<string, string>([[extUri.getComparisonKey(workspaceFile), content(firstFolder, secondFolder)], [extUri.getComparisonKey(other), content(firstFolder, secondFolder)]]);
+		const harness = createHarness([recentWorkspace(), recentWorkspace(other)], files);
+		await harness.ready();
+		const listed = () => harness.service.vsCodeRecentWorkspaceFiles.get().map(file => `${extUri.basename(file.uri)}: ${file.folders.length}`);
+		const states = [listed()];
+		const readsBefore = harness.reads.length;
+		// Edited to one folder, then unreadable, then to two folders again, with VS Code's history unchanged
+		for (const edit of [content(firstFolder), undefined, content(firstFolder, secondFolder)]) {
+			if (edit === undefined) {
+				files.delete(extUri.getComparisonKey(workspaceFile));
+			} else {
+				files.set(extUri.getComparisonKey(workspaceFile), edit);
+			}
+			harness.changeFile(workspaceFile);
+			await timeout(500);
+			states.push(listed());
+		}
+		assert.deepStrictEqual({ watched: harness.watched.map(uri => extUri.basename(uri)), states, rereads: harness.reads.slice(readsBefore).map(read => extUri.basename(read.uri)) }, {
+			watched: ['project.code-workspace', 'other.code-workspace'],
+			states: [
+				['project.code-workspace: 2', 'other.code-workspace: 2'],
+				['project.code-workspace: 1', 'other.code-workspace: 2'],
+				['other.code-workspace: 2'],
+				['project.code-workspace: 2', 'other.code-workspace: 2'],
+			],
+			rereads: ['project.code-workspace', 'project.code-workspace', 'project.code-workspace'],
+		});
+	}));
 
 	test('removing an expanded folder persists without deleting its parent workspace or the no-workspace choice', async () => {
 		const files = new Map([[extUri.getComparisonKey(workspaceFile), '{"folders":[{"path":"../first"},{"path":"../second"}]}']]);

@@ -114,10 +114,6 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const changed = new Set(this._changedFiles);
 		this._changedFiles.clear();
 		void this._refreshes.queue(() => this._refresh(changed));
-		// A recent workspace file of VS Code's is read again with VS Code's history, which lists it
-		if (this.recentWorkspaceFiles.get().some(file => changed.has(this.uriIdentityService.extUri.getComparisonKey(file.uri)))) {
-			this.recentWorkspacesService.refreshVSCodeRecentWorkspaces();
-		}
 	}, 300));
 	/** When each workspace was last removed, by the comparison keys of its URIs, so that an update finishing after its workspace was removed does not add it again. */
 	private readonly _removedAt = new Map<string, number>();
@@ -162,7 +158,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 				void this.refresh();
 			}
 		}));
-		this._register(autorun(reader => this._watchWorkspaceFiles(this.enabled.read(reader) ? [...this._managedWorkspaces.read(reader), ...this.recentWorkspaceFiles.read(reader)] : [])));
+		this._register(autorun(reader => this._watchWorkspaceFiles(this.enabled.read(reader) ? this._managedWorkspaces.read(reader) : [])));
 	}
 
 	getWorkspace(uri: URI): IRecentSessionWorkspace | undefined {
@@ -677,7 +673,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		return new SessionWorkspaceError(localize('workspaceFileIsFolder', "'{0}' is a folder, not a workspace file.", this.uriIdentityService.extUri.basename(uri)), 'folderNotWorkspaceFile');
 	}
 
-	/** Watches each managed and recent workspace file, rereading the files when one changes. */
+	/** Watches each managed workspace file, rereading the files when one changes. */
 	private _watchWorkspaceFiles(workspaces: readonly IRecentSessionWorkspace[]): void {
 		const extUri = this.uriIdentityService.extUri;
 		const files = new Map(workspaces.filter(workspace => !this._isFolderWorkspace(workspace) && this.fileService.hasProvider(workspace.uri)).map(workspace => [extUri.getComparisonKey(workspace.uri), workspace.uri]));
