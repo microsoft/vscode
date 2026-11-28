@@ -72,7 +72,7 @@ type ChatDraftHandover = { readonly kind: 'draft'; readonly source: IChatWidget 
  * What moves to the other host as the chat part turns on or off: a session, a new chat with the input of the one it took
  * (`draft`), or a new chat (`none`). A local chat of the Chat view (`local`) leaves it for a new chat of the chat part
  * (`then`) only while local chats are hidden. Returning to Agents mode, the chat part shows again the chat that stayed in it
- * (`stayed`), which leaving hid.
+ * (`stayed`), which leaving hid, unless the user brought up another chat in the Chat view meanwhile.
  */
 type ChatHandover =
 	| { readonly kind: 'session'; readonly resource: URI }
@@ -243,11 +243,26 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		let chatPartForAgentsMode = agentsModeService.isActive;
 		// Whether the chat stayed in the chat part as the window left Agents mode
 		let chatStayedForAgentsMode = false;
+		// Whether the user brought up a chat in the Chat view since the window left Agents mode, such as by picking a session in
+		// its sessions list: the mode then returns with that chat rather than the one that stayed in the chat part. Only while
+		// the Chat view hosts before and after, not as the host in use changes back to it
+		let chatOpenedOutsideAgentsMode = false;
+		const chatViewShownState = derivedOpts<{ hosts: boolean; resource: URI | undefined; opened: boolean }>({ owner: this, equalsFn: structuralEquals }, reader => {
+			const shownSession = this._chatViewHostService.shownSession.read(reader);
+			return { hosts: this._chatViewHostService.chatViewHosts.read(reader), resource: shownSession?.resource, opened: shownSession?.reason === 'open' || shownSession?.reason === 'keepFolder' };
+		});
+		this._register(runOnChange(chatViewShownState, (value, previous) => {
+			if (chatStayedForAgentsMode && value.hosts && previous.hosts && value.opened && value.resource && !isEqual(value.resource, previous.resource)) {
+				chatOpenedOutsideAgentsMode = true;
+			}
+		}));
 		const moveChat = (toChatPart: boolean) => {
 			const leavingAgentsMode = !toChatPart && chatPartForAgentsMode && !agentsModeService.isActive;
 			const returningToAgentsMode = toChatPart && chatStayedForAgentsMode && agentsModeService.isActive;
+			const chatOpenedSinceLeaving = chatOpenedOutsideAgentsMode;
 			chatPartForAgentsMode = toChatPart && agentsModeService.isActive;
 			chatStayedForAgentsMode = leavingAgentsMode;
+			chatOpenedOutsideAgentsMode = false;
 			// Leaving Agents mode, the chat stays in the chat part, which shows it as the mode returns: the Chat view taking it
 			// would open the secondary side bar that the mode hides as it leaves. So would a move into the chat part that is
 			// still on its way, as the window leaves the mode right after it entered it
@@ -258,8 +273,9 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			if (!this._contextKeyService.contextMatchesRules(available)) {
 				return;
 			}
-			// Returning to Agents mode, the chat part shows the chat that stayed in it, not the Chat view's: unless it no longer has one
-			const taken: ChatHandover = returningToAgentsMode && this._chatPartService.hasChat() ? { kind: 'stayed' } : toChatPart ? this._takeFromChatView(chatViewShown) : this._takeFromChatPart();
+			// Returning to Agents mode, the chat part shows again the chat that stayed in it, not the Chat view's: unless it no longer
+			// has one, or the user brought up the Chat view's chat since the window left the mode
+			const taken: ChatHandover = returningToAgentsMode && !chatOpenedSinceLeaving && this._chatPartService.hasChat() ? { kind: 'stayed' } : toChatPart ? this._takeFromChatView(chatViewShown) : this._takeFromChatPart();
 			// A later move supersedes this one
 			const cts = new CancellationTokenSource();
 			handover.value = toDisposable(() => cts.dispose(true));
@@ -281,6 +297,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 				chatPartForAgentsMode = value.agentsMode && value.configured;
 				if (value.agentsMode) {
 					chatStayedForAgentsMode = false;
+					chatOpenedOutsideAgentsMode = false;
 				}
 			}
 		}));

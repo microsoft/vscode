@@ -882,7 +882,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			assert.deepStrictEqual(lateChatArea.handovers, ['part opens /session-a']);
 		});
 
-		test('leaving Agents mode right after entering it, the move into the chat part that is still on its way stops; returning to the mode, the chat part shows again the chat that stayed in it, which leaving hid', async () => {
+		test('leaving Agents mode right after entering it, the move into the chat part that is still on its way stops; returning to the mode, the chat part shows again the chat that stayed in it, which leaving hid, unless the user opened another chat in the Chat view meanwhile', async () => {
 			// The window leaves the mode while the chat part starts the new chat the move takes the draft to: revealing the host in
 			// use then would open the Chat view, and with it the secondary side bar that leaving hides
 			let leaving: Promise<void> | undefined;
@@ -894,7 +894,17 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			await leaving;
 			await timeout(0);
 
-			// Leaving hid the chat part: returning reveals it with the chat that stayed in it, also as the Chat view shows another
+			// Leaving hid the chat part: returning reveals it with the chat that stayed in it
+			let stayedReveals = 0;
+			const stayed = setup({ chatViewShows: session, duringReveal: () => stayedReveals++ });
+			await stayed.setAgentsMode(true, { setting: true });
+			stayed.shown.part.set(URI.parse('agent-host-copilotcli:/session-b'), undefined);
+			await stayed.setAgentsMode(false, { setting: false });
+			await stayed.setAgentsMode(true, { setting: true });
+			await timeout(0);
+
+			// The user opened another chat in the Chat view outside the mode, such as a session the window follows into its
+			// worktree: the mode returns with that chat
 			let returningReveals = 0;
 			const returning = setup({ chatViewShows: session, duringReveal: () => returningReveals++ });
 			await returning.setAgentsMode(true, { setting: true });
@@ -917,11 +927,13 @@ suite('ChatViewOpenInChatPartContribution', () => {
 
 			assert.deepStrictEqual({
 				quick: { handovers: quick.handovers, reveals, source: source.state },
+				stayed: { handovers: stayed.handovers, reveals: stayedReveals, part: stayed.shown.part.get()?.path },
 				returning: { handovers: returning.handovers, reveals: returningReveals, part: returning.shown.part.get()?.path },
 				emptied: { handovers: emptied.handovers, reveals: emptiedReveals, part: emptied.shown.part.get()?.path },
 			}, {
 				quick: { handovers: ['part new chat'], reveals: 0, source: { input: 'hello', attachments: ['file-a'] } },
-				returning: { handovers: ['part opens /session-a'], reveals: 1, part: '/session-b' },
+				stayed: { handovers: ['part opens /session-a'], reveals: 1, part: '/session-b' },
+				returning: { handovers: ['part opens /session-a', 'part opens /session-c'], reveals: 0, part: '/session-c' },
 				emptied: { handovers: ['part opens /session-a', 'part opens /session-c'], reveals: 0, part: '/session-c' },
 			});
 		});
