@@ -435,7 +435,6 @@ export abstract class ViewPane extends Pane implements IView {
 		const childInstantiationService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.scopedContextKeyService])));
 		this.menuActions = this._register(childInstantiationService.createInstance(ViewMenuActions, options.titleMenuId ?? MenuId.ViewTitle, MenuId.ViewTitleContext, { shouldForwardArgs: !options.donotForwardArgs, renderShortTitle: true }, { primaryActionGroups: this.primaryActionGroups }));
 		this._register(this.menuActions.onDidChange(() => this.updateActions()));
-		this._register(this.keybindingService.onDidUpdateKeybindings(() => this.updateAriaHeaderLabel(this.calculateTitle(this.title), this._titleDescription)));
 	}
 
 	override get headerVisible(): boolean {
@@ -503,6 +502,7 @@ export abstract class ViewPane extends Pane implements IView {
 		this.twistiesContainer = append(container, $(`.twisty-container${ThemeIcon.asCSSSelector(this.getTwistyIcon(this.isExpanded()))}`));
 
 		this.renderHeaderTitle(container, this.title);
+		this._register(this.keybindingService.onDidUpdateKeybindings(() => this.updateAriaHeaderLabel(this.calculateTitle(this.title), this._titleDescription)));
 
 		const actions = append(container, $('.actions'));
 		actions.classList.toggle('show-always', this.showActions === ViewPaneShowActions.Always);
