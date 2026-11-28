@@ -522,19 +522,22 @@ const INBOX_PRIORITY_HEAD_START_MS: Record<InboxNotificationPriority, number> = 
 	[InboxNotificationPriority.Later]: 0,
 };
 
-/** The inputs that order an Inbox row: its attention priority and its created or updated time, per the sorting. */
+/** The inputs that order an Inbox row: whether it waits for input, its attention priority and its created or updated time, per the sorting. */
 export interface IInboxRowOrder {
+	readonly needsInput: boolean;
 	readonly priority: InboxNotificationPriority;
 	readonly time: number;
 }
 
 /**
- * Orders Inbox rows, newest first. Sorted by update time with {@link InboxPriorityOrder.HeadStart}, a higher priority counts
- * as extra recency; otherwise it always sorts first. Shared by session rows and comparison groups so they cannot disagree.
+ * Orders Inbox rows, newest first. Rows waiting for input always sort first. Sorted by update time with
+ * {@link InboxPriorityOrder.HeadStart}, any other higher priority counts as extra recency; otherwise it always sorts first.
+ * Shared by session rows and comparison groups so they cannot disagree.
  */
 export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: SessionsSorting, priorityOrder: InboxPriorityOrder): number {
 	if (sorting === SessionsSorting.Updated && priorityOrder === InboxPriorityOrder.HeadStart) {
-		return (b.time + INBOX_PRIORITY_HEAD_START_MS[b.priority]) - (a.time + INBOX_PRIORITY_HEAD_START_MS[a.priority]);
+		return Number(b.needsInput) - Number(a.needsInput)
+			|| (b.time + INBOX_PRIORITY_HEAD_START_MS[b.priority]) - (a.time + INBOX_PRIORITY_HEAD_START_MS[a.priority]);
 	}
 	return a.priority - b.priority || b.time - a.time;
 }
@@ -547,7 +550,7 @@ function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, get
 		const bucket = buckets.get(getInboxSection(session));
 		if (bucket) {
 			bucket.push(session);
-			rows.set(session, { priority: getInboxPriority(session), time: defaultSortKey(session, sorting) });
+			rows.set(session, { needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), time: defaultSortKey(session, sorting) });
 		}
 	}
 	return sessionInboxSections.map(id => ({

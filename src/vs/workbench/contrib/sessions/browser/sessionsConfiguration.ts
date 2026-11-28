@@ -53,7 +53,7 @@ export const sessionsListConfigurationProperties = {
 		tags: ['experimental'],
 		enum: [InboxPriorityOrder.HeadStart, InboxPriorityOrder.Strict],
 		enumDescriptions: [
-			localize('sessions.list.inboxPriorityOrder.headStart', "When sorting by Updated, give sessions that need attention a head start instead of always listing them first: one that needs your input, has failing CI or has review comments sorts as if updated a day later, and one with a pull request ready to merge or merged as if updated two hours later. Older notifications then no longer stay above recent activity."),
+			localize('sessions.list.inboxPriorityOrder.headStart', "When sorting by Updated, always list sessions waiting for your input first, and give other sessions that need attention a head start instead of always listing them first: one with failing CI or review comments sorts as if updated a day later, and one with a pull request ready to merge or merged as if updated two hours later. Older notifications then no longer stay above recent activity."),
 			localize('sessions.list.inboxPriorityOrder.strict', "Always list sessions that need attention first, however long ago they were updated."),
 		],
 		description: localize('sessions.list.inboxPriorityOrder', "Controls how Inbox Mode orders sessions that need attention against recent activity within each Inbox category. When sorting by Created, sessions that need attention are always listed first."),

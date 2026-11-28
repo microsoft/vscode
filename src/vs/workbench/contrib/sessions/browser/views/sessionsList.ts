@@ -4539,6 +4539,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		};
 		const row = (child: IObjectTreeElement<SessionListItem>): IInboxRowOrder => ({
 			time: time(child.element),
+			needsInput: isSessionItem(child.element) ? child.element.status.get() === SessionStatus.NeedsInput
+				: isSessionGroupItem(child.element) && child.element.sessions.some(session => session.status.get() === SessionStatus.NeedsInput),
 			priority: isSessionItem(child.element) ? this.getInboxPriority(child.element)
 				: isSessionGroupItem(child.element) ? Math.min(InboxNotificationPriority.Later, ...child.element.sessions.map(session => this.getInboxPriority(session)))
 					: InboxNotificationPriority.Later,
