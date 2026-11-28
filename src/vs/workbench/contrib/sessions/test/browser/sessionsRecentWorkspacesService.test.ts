@@ -49,6 +49,7 @@ suite('SessionsRecentWorkspacesService', () => {
 		const fileProvidersChanged = disposables.add(new Emitter<IFileSystemProviderRegistrationEvent>());
 		const fileChanges = disposables.add(new Emitter<FileChangesEvent>());
 		const watched: URI[] = [];
+		const unwatched: URI[] = [];
 		const reads: { uri: URI; sizeLimit?: number; token?: CancellationToken }[] = [];
 		const removed: URI[][] = [];
 		const warnings: string[] = [];
@@ -76,7 +77,7 @@ suite('SessionsRecentWorkspacesService', () => {
 			hasProvider: () => fileProviderAvailable,
 			createWatcher: uri => {
 				watched.push(uri);
-				return upcastPartial<IFileSystemWatcher>({ onDidChange: fileChanges.event, dispose: () => { } });
+				return upcastPartial<IFileSystemWatcher>({ onDidChange: fileChanges.event, dispose: () => { unwatched.push(uri); } });
 			},
 			readFile: async (uri, options, token) => {
 				reads.push({ uri, sizeLimit: options?.limits?.size, token });
@@ -98,7 +99,7 @@ suite('SessionsRecentWorkspacesService', () => {
 		}));
 		const service = disposables.add(instantiationService.createInstance(SessionsRecentWorkspacesService));
 		return {
-			service, storage, reads, removed, warnings, changed, fileProvidersChanged, watched,
+			service, storage, reads, removed, warnings, changed, fileProvidersChanged, watched, unwatched,
 			changeFile: (uri: URI) => fileChanges.fire(upcastPartial<FileChangesEvent>({ affects: (resource: URI) => extUri.isEqual(resource, uri) })),
 			ready: () => waitForState(service.historyLoadState, state => state !== 'loading'),
 			refresh(entries = recents) {
@@ -549,6 +550,7 @@ suite('SessionsRecentWorkspacesService', () => {
 		const files = new Map<string, string>([[extUri.getComparisonKey(workspaceFile), content(firstFolder, secondFolder)], [extUri.getComparisonKey(other), content(firstFolder, secondFolder)]]);
 		const harness = createHarness([recentWorkspace(), recentWorkspace(other)], files);
 		await harness.ready();
+		disposables.add(harness.service.watchWorkspaceFiles());
 		const listed = () => harness.service.vsCodeRecentWorkspaceFiles.get().map(file => `${extUri.basename(file.uri)}: ${file.folders.length}`);
 		const states = [listed()];
 		const readsBefore = harness.reads.length;
@@ -573,6 +575,68 @@ suite('SessionsRecentWorkspacesService', () => {
 			],
 			rereads: ['project.code-workspace', 'project.code-workspace', 'project.code-workspace'],
 		});
+	}));
+
+	test('watches the workspace files of the history only while asked to', async () => {
+		const harness = createHarness([recentWorkspace()], new Map([[extUri.getComparisonKey(workspaceFile), JSON.stringify({ folders: [{ uri: firstFolder.toString() }] })]]));
+		await harness.ready();
+		const unasked = harness.watched.length;
+		const first = harness.service.watchWorkspaceFiles();
+		const second = harness.service.watchWorkspaceFiles();
+		first.dispose();
+		const whileAsked = { watched: harness.watched.length, unwatched: harness.unwatched.length };
+		second.dispose();
+		assert.deepStrictEqual({ unasked, whileAsked, unwatched: harness.unwatched.length }, { unasked: 0, whileAsked: { watched: 1, unwatched: 0 }, unwatched: 1 });
+	});
+
+	for (const meanwhile of ['changedAgain', 'timedOutAfterChange', 'historyRefreshed'] as const) {
+		test(`a workspace file read again slowly does not win over ${meanwhile === 'historyRefreshed' ? 'a refresh of the history' : 'its newer change'} meanwhile${meanwhile === 'timedOutAfterChange' ? ', also when it times out' : ''}`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const content = (...folders: URI[]) => JSON.stringify({ folders: folders.map(folder => ({ uri: folder.toString() })) });
+			const key = extUri.getComparisonKey(workspaceFile);
+			const files = new Map<string, string | DeferredPromise<string>>([[key, content(firstFolder, secondFolder)]]);
+			const harness = createHarness([recentWorkspace()], files);
+			await harness.ready();
+			disposables.add(harness.service.watchWorkspaceFiles());
+			const listed = () => harness.service.vsCodeRecentWorkspaceFiles.get().map(file => file.folders.map(folder => extUri.basename(folder)).join(', '));
+			// Edited to one folder, read slowly
+			const slow = new DeferredPromise<string>();
+			files.set(key, slow);
+			harness.changeFile(workspaceFile);
+			await timeout(400);
+			// Edited again, or the history is read again, while that read is under way
+			files.set(key, content(secondFolder, firstFolder));
+			if (meanwhile === 'historyRefreshed') {
+				harness.refresh();
+			} else {
+				harness.changeFile(workspaceFile);
+			}
+			await timeout(400);
+			if (meanwhile === 'timedOutAfterChange') {
+				// The older read times out, after which the newer change is read
+				await timeout(1500);
+			} else {
+				slow.complete(content(firstFolder));
+				await timeout(400);
+			}
+			assert.deepStrictEqual(listed(), ['second, first']);
+		}));
+	}
+
+	test('a workspace file read again while the service is disposed publishes nothing', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const key = extUri.getComparisonKey(workspaceFile);
+		const files = new Map<string, string | DeferredPromise<string>>([[key, JSON.stringify({ folders: [{ uri: firstFolder.toString() }, { uri: secondFolder.toString() }] })]]);
+		const harness = createHarness([recentWorkspace()], files);
+		await harness.ready();
+		const watching = harness.service.watchWorkspaceFiles();
+		const slow = new DeferredPromise<string>();
+		files.set(key, slow);
+		harness.changeFile(workspaceFile);
+		await timeout(400);
+		watching.dispose();
+		harness.service.dispose();
+		slow.complete(JSON.stringify({ folders: [{ uri: firstFolder.toString() }] }));
+		await timeout(400);
+		assert.deepStrictEqual({ folders: harness.service.vsCodeRecentWorkspaceFiles.get().map(file => file.folders.length), warnings: harness.warnings }, { folders: [2], warnings: [] });
 	}));
 
 	test('removing an expanded folder persists without deleting its parent workspace or the no-workspace choice', async () => {

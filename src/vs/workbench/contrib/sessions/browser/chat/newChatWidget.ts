@@ -3998,7 +3998,8 @@ export class NewChatWidget extends Disposable {
 			return provider?.getDraftSessionConfiguration?.(draft.sessionId)?.isolationMode;
 		}
 		const property = getSessionWorkspaceProperties(config.schema).isolation;
-		const isolation = readSessionIsolation(property, property && config.values[property.key]);
+		// The host may leave a value at its default out of the values
+		const isolation = readSessionIsolation(property, property && (config.values[property.key] ?? property.schema.default));
 		return isolation === 'folder' ? 'workspace' : isolation;
 	}
 

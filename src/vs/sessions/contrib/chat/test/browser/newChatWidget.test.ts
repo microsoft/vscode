@@ -4982,8 +4982,9 @@ suite('NewChatWidget', () => {
 							getSessionConfig: (sessionId: string) => {
 								const isolation = isolations.get(sessionId);
 								return resolving.get(sessionId)!.get() ? undefined : {
-									schema: { type: 'object', properties: { isolation: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'] } } },
-									values: isolation ? { isolation: isolation === 'workspace' ? 'folder' : isolation } : {},
+									// The host leaves the isolation at its default out of the values
+									schema: { type: 'object', properties: { isolation: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'], default: 'folder' } } },
+									values: isolation && isolation !== 'workspace' ? { isolation } : {},
 								};
 							},
 						},
