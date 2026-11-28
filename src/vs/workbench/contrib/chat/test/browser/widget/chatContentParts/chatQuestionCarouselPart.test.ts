@@ -280,7 +280,7 @@ suite('ChatQuestionCarouselPart', () => {
 					options: [{ id: 'c', label: 'Multi C', value: 'c' }, { id: 'd', label: 'Multi D', value: 'd' }]
 				}
 			]);
-			const optionHovers: { content: unknown; hoverPosition: HoverPosition | undefined }[] = [];
+			const optionHovers: { content: unknown; hoverPosition: HoverPosition | MouseEvent | undefined }[] = [];
 
 			createWidget(carousel, undefined, mainWindow.document.body, instantiationService => {
 				instantiationService.stub(IHoverService, {
