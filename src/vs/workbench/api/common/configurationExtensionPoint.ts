@@ -144,6 +144,7 @@ const configurationEntrySchema: IJSONSchema = {
 										'accessibility',
 										'advanced',
 										'experimental',
+										'preview',
 										'telemetry',
 										'usesOnlineServices',
 									],
