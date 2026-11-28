@@ -1514,23 +1514,36 @@ suite('ChangesViewService', () => {
 			});
 		});
 
-		test('lists the one repository of several folders while one of them failed, to show why; not one of one folder', () => {
+		test('lists the one repository of several folders while one of them failed, to show why, without making it pickable; not one of one folder', () => {
 			const mono = URI.file('/work/mono');
 			const [monoA, monoB] = [URI.file('/work/mono/a'), URI.file('/work/mono/b')];
 			const failures = observableValue<readonly ISessionChangesetFolderFailure[]>('test.failures', []);
+			const changeset = createChangeset([], { folderFailures: failures });
 			const listed = (folders: URI[]) => {
 				const workspace: ISessionWorkspace = { uri: folders[0], label: 'mono', icon: Codicon.folder, folders: folders.map(uri => folder(uri, gitRepository(uri, 'm'))), repositories: [{ root: mono, folder: folders[0], kind: SessionRepositoryKind.Folder }], requiresWorkspaceTrust: true, isVirtualWorkspace: false };
-				const { service } = createHarness(createSession('failures', { workspace, changesets: [createChangeset([], { folderFailures: failures })] }));
-				return service;
+				const session = createSession('failures', { workspace, changesets: [changeset] });
+				return createHarness({ ...session, getRepositoryChangeset: () => createChangeset([]) });
 			};
 			const shared = listed([monoA, monoB]);
 			const single = listed([monoA]);
-			const snapshot = () => ({ shared: shared.activeSessionRepositoriesObs.get().map(repository => repository.name), single: single.activeSessionRepositoriesObs.get().map(repository => repository.name) });
+			// A repository picked before stays unpicked: none can be picked
+			shared.service.setRepository(mono);
+			const snapshot = () => ({
+				shared: shared.service.activeSessionRepositoriesObs.get().map(repository => repository.name),
+				pickable: shared.contextKeyService.getContextKeyValue(ChangesHasRepositoriesContext.key),
+				picked: shared.service.activeSessionRepositoryObs.get()?.name,
+				chatOperations: shared.service.activeSessionOperationsChangesetObs.get() === changeset,
+				single: single.service.activeSessionRepositoriesObs.get().map(repository => repository.name),
+			});
 			const before = snapshot();
 			failures.set([{ workingDirectory: monoB, message: 'Not loaded' }, { workingDirectory: monoA, message: 'Not loaded' }], undefined);
-			assert.deepStrictEqual({ before, failed: snapshot() }, {
-				before: { shared: [], single: [] },
-				failed: { shared: ['mono'], single: [] },
+			const failed = snapshot();
+			failures.set([], undefined);
+			const recovered = snapshot();
+			assert.deepStrictEqual({ before, failed, recovered }, {
+				before: { shared: [], pickable: false, picked: undefined, chatOperations: true, single: [] },
+				failed: { shared: ['mono'], pickable: false, picked: undefined, chatOperations: true, single: [] },
+				recovered: { shared: [], pickable: false, picked: undefined, chatOperations: true, single: [] },
 			});
 		});
 

@@ -473,8 +473,10 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			const chat = session ? chatOf(reader) : undefined;
 			this._repositorySelectionChanged.read(reader);
 			const root = session && chat ? this._repositorySelectionsBySession.get(session.resource)?.get(chat.resource) : undefined;
-			// A repository the workspace no longer has shows all of them again
-			return this._findChangesRepository(repositoriesObs.read(reader), root);
+			// A repository the workspace no longer has shows all of them again; the one repository listed only to show
+			// why one of its folders failed is never shown on its own
+			const repositories = repositoriesObs.read(reader);
+			return repositories.length > 1 ? this._findChangesRepository(repositories, root) : undefined;
 		});
 		// The repository's own changeset, with its Git state, base branch and pull request; subscribed only while one is shown
 		const repositoryChangesetObs = derived(reader => {
@@ -1027,7 +1029,8 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
  */
 export function bindChangesetContextKeys(changes: Pick<IChangesSessionObservables, 'changesetObs' | 'changesetOperationsObs' | 'changesObs' | 'repositoriesObs'>, contextKeyService: IContextKeyService): IDisposable {
 	const store = new DisposableStore();
-	store.add(bindContextKey<boolean>(ChangesHasRepositoriesContext, contextKeyService, reader => changes.repositoriesObs.read(reader).length > 0));
+	// One repository is listed only to show why one of its folders failed: there is none to pick
+	store.add(bindContextKey<boolean>(ChangesHasRepositoriesContext, contextKeyService, reader => changes.repositoriesObs.read(reader).length > 1));
 	store.add(bindContextKey<boolean>(ChangesetReviewSupportContext, contextKeyService, reader => {
 		const changeset = changes.changesetObs.read(reader);
 		return changeset?.capabilities?.review === true;
