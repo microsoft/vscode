@@ -28,7 +28,7 @@ import { localChatSessionType } from '../../../chat/common/chatSessionsService.j
 import { getChatSessionType, isUntitledChatSession } from '../../../chat/common/model/chatUri.js';
 import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
 import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
-import { IChatViewHostService } from '../../../chat/browser/chatViewHost.js';
+import { IChatViewHostService, IChatViewHostShownSession } from '../../../chat/browser/chatViewHost.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../chat/common/constants.js';
 import { ILocalChatAvailabilityService } from '../../../chat/common/localChatAvailability.js';
@@ -244,15 +244,17 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		// Whether the chat stayed in the chat part as the window left Agents mode
 		let chatStayedForAgentsMode = false;
 		// Whether the user brought up a chat in the Chat view since the window left Agents mode, such as by picking a session in
-		// its sessions list: the mode then returns with that chat rather than the one that stayed in the chat part. Only while
-		// the Chat view hosts before and after, not as the host in use changes back to it
+		// its sessions list, also the one it shows already, which it reports again: the mode then returns with that chat rather
+		// than the one that stayed in the chat part. Only while the Chat view hosts before and after, not as the host in use
+		// changes back to it, and not for a chat it restores
 		let chatOpenedOutsideAgentsMode = false;
-		const chatViewShownState = derivedOpts<{ hosts: boolean; resource: URI | undefined; opened: boolean }>({ owner: this, equalsFn: structuralEquals }, reader => {
-			const shownSession = this._chatViewHostService.shownSession.read(reader);
-			return { hosts: this._chatViewHostService.chatViewHosts.read(reader), resource: shownSession?.resource, opened: shownSession?.reason === 'open' || shownSession?.reason === 'keepFolder' };
-		});
+		const chatViewShownState = derivedOpts<{ hosts: boolean; shownSession: IChatViewHostShownSession | undefined }>({ owner: this, equalsFn: (a, b) => a.hosts === b.hosts && a.shownSession === b.shownSession }, reader => ({
+			hosts: this._chatViewHostService.chatViewHosts.read(reader),
+			shownSession: this._chatViewHostService.shownSession.read(reader),
+		}));
 		this._register(runOnChange(chatViewShownState, (value, previous) => {
-			if (chatStayedForAgentsMode && value.hosts && previous.hosts && value.opened && value.resource && !isEqual(value.resource, previous.resource)) {
+			const reason = value.shownSession?.reason;
+			if (chatStayedForAgentsMode && value.hosts && previous.hosts && value.shownSession !== previous.shownSession && (reason === 'open' || reason === 'keepFolder')) {
 				chatOpenedOutsideAgentsMode = true;
 			}
 		}));
