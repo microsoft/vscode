@@ -1430,9 +1430,11 @@ suite('SessionCustomizationDiscovery', () => {
 				instructions: {
 					getDiscoveryPaths: async () => ({ paths: [{ path: '/workspace/AGENTS.md', kind: 'file' }] }),
 					discover: async () => { calls.push('discover'); return { sources: [] }; },
-					clearCache: async () => { calls.push('clearCache'); },
 				},
 				skills: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ skills: [] }) },
+			},
+			internalRpc: {
+				instructions: { clearCache: async () => { calls.push('clearCache'); } },
 			},
 		} as unknown as CopilotClient;
 

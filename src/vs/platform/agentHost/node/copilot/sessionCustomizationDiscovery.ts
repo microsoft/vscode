@@ -280,13 +280,15 @@ export class SessionCustomizationDiscovery extends Disposable {
 	 * instruction files added, changed or removed since the cache was filled.
 	 */
 	private async _clearInstructionCache(client: CopilotClient, token: CancellationToken): Promise<void> {
-		// `instructions.clearCache` is marked internal in the SDK, so its declarations omit it.
-		const instructions = client.rpc.instructions as { clearCache?: () => Promise<void> };
-		if (!instructions.clearCache) {
+		// `instructions.clearCache` is marked internal in the SDK, so it is only reachable through
+		// the client's internal RPC, which the SDK's declarations omit.
+		const clearCache = (client as unknown as { readonly internalRpc?: { readonly instructions?: { readonly clearCache?: () => Promise<void> } } }).internalRpc?.instructions?.clearCache;
+		if (!clearCache) {
+			this._logService.trace('[SessionCustomizationDiscovery] The SDK does not offer instructions.clearCache; resumed sessions may use stale instructions');
 			return;
 		}
 		try {
-			await raceCancellationError(instructions.clearCache(), token);
+			await raceCancellationError(clearCache(), token);
 		} catch (err) {
 			if (err instanceof CancellationError) {
 				throw err;
