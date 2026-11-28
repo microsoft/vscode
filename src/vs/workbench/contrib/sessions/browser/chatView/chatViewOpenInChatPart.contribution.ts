@@ -277,7 +277,14 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			}
 			// Returning to Agents mode, the chat part shows again the chat that stayed in it, not the Chat view's: unless it no longer
 			// has one, or the user brought up the Chat view's chat since the window left the mode
-			const taken: ChatHandover = returningToAgentsMode && !chatOpenedSinceLeaving && this._chatPartService.hasChat() ? { kind: 'stayed' } : toChatPart ? this._takeFromChatView(chatViewShown) : this._takeFromChatPart();
+			let taken: ChatHandover;
+			if (returningToAgentsMode && !chatOpenedSinceLeaving && this._chatPartService.hasChat()) {
+				taken = { kind: 'stayed' };
+			} else if (toChatPart) {
+				taken = this._takeFromChatView(chatViewShown);
+			} else {
+				taken = this._takeFromChatPart();
+			}
 			// A later move supersedes this one
 			const cts = new CancellationTokenSource();
 			handover.value = toDisposable(() => cts.dispose(true));
