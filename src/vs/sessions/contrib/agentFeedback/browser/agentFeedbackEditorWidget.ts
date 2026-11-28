@@ -441,6 +441,8 @@ export class AgentFeedbackEditorWidget extends Disposable implements IOverlayWid
 				this._textPreviewVersion++;
 				this.relayout();
 			},
+			// Comments typed by the user keep the line breaks they entered with Shift+Enter
+			markedOptions: isAgentAuthored ? undefined : { gfm: true, breaks: true },
 		};
 		const rendered = this._eventStore.add(this._markdownRendererService.render(new MarkdownString(value), isAgentAuthored ? getChatMarkdownRenderOptions(options) : options));
 		append(container, rendered.element);
