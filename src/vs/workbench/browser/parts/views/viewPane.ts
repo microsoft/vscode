@@ -622,7 +622,8 @@ export abstract class ViewPane extends Pane implements IView {
 	private _getAriaLabel(title: string, description: string | undefined): string {
 		const viewHasAccessibilityHelpContent = this.viewDescriptorService.getViewDescriptorById(this.id)?.accessibilityHelpContent;
 		const accessibleViewHasShownForView = this.accessibleViewInformationService?.hasShownAccessibleView(this.id);
-		if (!viewHasAccessibilityHelpContent || accessibleViewHasShownForView) {
+		const accessibilityHelpKeybinding = this.keybindingService.lookupKeybinding('editor.action.accessibilityHelp')?.getAriaLabel();
+		if (!viewHasAccessibilityHelpContent || accessibleViewHasShownForView || !accessibilityHelpKeybinding) {
 			if (description) {
 				return `${title} - ${description}`;
 			} else {
@@ -630,7 +631,7 @@ export abstract class ViewPane extends Pane implements IView {
 			}
 		}
 
-		return nls.localize('viewAccessibilityHelp', 'Use Alt+F1 for accessibility help {0}', title);
+		return nls.localize('viewAccessibilityHelp', "Use {1} for accessibility help {0}", title, accessibilityHelpKeybinding);
 	}
 
 	protected updateTitle(title: string): void {
