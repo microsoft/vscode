@@ -16,6 +16,7 @@ import { isMacintosh, isWeb, isWindows } from '../../../../../../base/common/pla
 import { basename, extname } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { LOCAL_AGENT_HOST_AUTHORITY, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { ArtifactIntegrationsSettingId, ArtifactRun, ArtifactSnapshot, IArtifactModel } from '../../../../../../platform/artifactIntegrations/common/artifactIntegration.js';
@@ -31,6 +32,7 @@ import { IOpenerService } from '../../../../../../platform/opener/common/opener.
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { GitHubCommit } from '../../../../../../platform/github/common/githubQueryService.js';
+import { GitHubRequestError } from '../../../../../../platform/github/common/githubTypes.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { NullSharedWebContentExtractorService } from '../../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { getChatPillEntryHoverActions, type IChatPillEntry } from '../../../../../browser/chatPills.js';
@@ -1452,6 +1454,88 @@ suite('Session Artifacts', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual({ attempts, label }, { attempts: 2, label: 'Resolved after retry' });
+	});
+
+	for (const { kind, statusCode } of [{ kind: 'notFound', statusCode: 404 }, { kind: 'authorization', statusCode: 403 }] as const) {
+		test(`does not repeat a ${statusCode} commit lookup on every artifact update`, async () => {
+			const link = URI.parse('https://github.com/microsoft/vscode/commit/abc123');
+			const artifact: ISessionArtifact = { id: 'commit', kind: SessionArtifactKind.Commit, label: 'Recorded commit', isArtifact: false, link, commitHash: 'abc123' };
+			let attempts = 0;
+			const { presentation, artifacts } = createPresentation([artifact], undefined, undefined, async () => {
+				attempts++;
+				throw new GitHubRequestError(`GitHub request failed with ${statusCode}`, kind, statusCode);
+			});
+			let label: string | undefined;
+			disposables.add(autorun(reader => {
+				label = presentation.referenceSections.read(reader).flatMap(section => section.entries)[0]?.label;
+			}));
+			await timeout(0);
+			for (let update = 0; update < 20; update++) {
+				artifacts.set([{ ...artifact }], undefined);
+				await timeout(0);
+			}
+			const afterUpdates = attempts;
+			// A commit that leaves the session and comes back is looked up again.
+			artifacts.set([], undefined);
+			artifacts.set([{ ...artifact }], undefined);
+			await timeout(0);
+
+			assert.deepStrictEqual({ afterUpdates, afterReturn: attempts, label }, { afterUpdates: 1, afterReturn: 2, label: 'Recorded commit' });
+		});
+	}
+
+	test('retries a refused commit lookup after a growing delay', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const link = URI.parse('https://github.com/microsoft/vscode/commit/abc123');
+		const artifact: ISessionArtifact = { id: 'commit', kind: SessionArtifactKind.Commit, label: 'Recorded commit', isArtifact: false, link, commitHash: 'abc123' };
+		const attemptedAt: number[] = [];
+		const start = Date.now();
+		const { presentation, artifacts } = createPresentation([artifact], undefined, undefined, async () => {
+			attemptedAt.push(Date.now() - start);
+			throw new GitHubRequestError('Not Found', 'notFound', 404);
+		});
+		disposables.add(autorun(reader => presentation.referenceSections.read(reader)));
+		// An artifact update every 10 seconds for 3 minutes.
+		for (let elapsed = 0; elapsed < 180_000; elapsed += 10_000) {
+			await timeout(10_000);
+			artifacts.set([{ ...artifact }], undefined);
+		}
+		await timeout(0);
+
+		assert.deepStrictEqual(attemptedAt, [0, 30_000, 90_000]);
+	}));
+
+	test('retries a refused commit lookup when the GitHub account changes', async () => {
+		const link = URI.parse('https://github.com/microsoft/vscode/commit/abc123');
+		const onDidChangeDefaultClient = disposables.add(new Emitter<void>());
+		let attempts = 0;
+		const { presentation } = createPresentation([
+			{ id: 'commit', kind: SessionArtifactKind.Commit, label: 'Recorded commit', isArtifact: false, link, commitHash: 'abc123' },
+		], undefined, undefined, async () => {
+			attempts++;
+			if (attempts === 1) {
+				throw new GitHubRequestError('Forbidden', 'authorization', 403);
+			}
+			return {
+				sha: 'abc123',
+				message: 'Readable with the other account',
+				url: link.toString(true),
+				author: { login: 'octocat' },
+				committedAt: '2026-09-22T12:00:00Z',
+			};
+		}, false, upcastPartial<IWorkbenchGitHubService>({ onDidChangeDefaultClient: onDidChangeDefaultClient.event, acquireDefaultAccountClient: () => new Promise(() => { }) }));
+		let label: string | undefined;
+		disposables.add(autorun(reader => {
+			label = presentation.referenceSections.read(reader).flatMap(section => section.entries)[0]?.label;
+		}));
+		await timeout(0);
+		const beforeChange = { attempts, label };
+		onDidChangeDefaultClient.fire();
+		await timeout(0);
+
+		assert.deepStrictEqual({ beforeChange, afterChange: { attempts, label } }, {
+			beforeChange: { attempts: 1, label: 'Recorded commit' },
+			afterChange: { attempts: 2, label: 'Readable with the other account' },
+		});
 	});
 
 	for (const outcome of ['resolve', 'reject'] as const) {
