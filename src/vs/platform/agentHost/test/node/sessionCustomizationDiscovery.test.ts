@@ -9,6 +9,7 @@ import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/a
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
+import { Event } from '../../../../base/common/event.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
@@ -1413,6 +1414,49 @@ suite('SessionCustomizationDiscovery', () => {
 			'Copilot home instruction file: true',
 			'workspace instruction file: true',
 			'user skill: true',
+		]);
+	});
+
+	test('clears the runtime instruction cache before rediscovering after a watched file changes, but not after a settings change', async () => {
+		await seed('/workspace/AGENTS.md', 'workspace instructions');
+
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		const calls: string[] = [];
+		const client = {
+			rpc: {
+				hooks: { discover: async () => ({ hooks: [], warnings: [], errors: [] }) },
+				mcp: { discover: async () => ({ servers: [] }) },
+				agents: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ agents: [] }) },
+				instructions: {
+					getDiscoveryPaths: async () => ({ paths: [{ path: '/workspace/AGENTS.md', kind: 'file' }] }),
+					discover: async () => { calls.push('discover'); return { sources: [] }; },
+					clearCache: async () => { calls.push('clearCache'); },
+				},
+				skills: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ skills: [] }) },
+			},
+		} as unknown as CopilotClient;
+
+		const discoverAfter = async (label: string, action: () => Promise<unknown>) => {
+			const changed = Event.toPromise(discovery.onDidChange);
+			await action();
+			await changed;
+			calls.length = 0;
+			await discovery.discover(client, CancellationToken.None);
+			return `${label}: ${calls.join(', ')}`;
+		};
+
+		await discovery.discover(client, CancellationToken.None);
+		await timeout(50);
+		const initialCalls = calls.join(', ');
+		const results = [
+			await discoverAfter('instruction file edited', () => seed('/workspace/AGENTS.md', 'changed')),
+			await discoverAfter('trust changed', async () => setWorkspaceTrust({ enabled: true, trustedUris: [workspace.toString()] })),
+		];
+
+		assert.deepStrictEqual([`initial: ${initialCalls}`, ...results], [
+			'initial: discover',
+			'instruction file edited: clearCache, discover',
+			'trust changed: discover',
 		]);
 	});
 

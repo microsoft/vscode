@@ -219,6 +219,8 @@ export class SessionCustomizationDiscovery extends Disposable {
 	readonly onDidChange: Event<void> = this._onDidChange.event;
 
 	private _discoveredDirectories: readonly IDiscoveredDirectory[] | undefined = undefined;
+	/** Whether a watched file changed since the runtime's process-wide instruction cache was last cleared. */
+	private _instructionCacheStale = false;
 
 	private readonly _userHome: URI;
 	private readonly _watchers = new ResourceMap<IWatchSpec & { readonly disposable: IDisposable }>();
@@ -257,6 +259,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 						// Recompute the discovered locations on the next discover() so that
 						// added or removed customization locations are picked up.
 						this._discoveredDirectories = undefined;
+						this._instructionCacheStale = true;
 						this._scheduleRefresh();
 						return;
 					}
@@ -267,6 +270,29 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 	private _scheduleRefresh(): void {
 		this._onDidChange.fire();
+	}
+
+	/**
+	 * The runtime caches the instruction files it discovers for the whole process, keyed by the
+	 * repository, working directory and instruction directories, and never checks the files again.
+	 * A session that is resumed in the same process, for example when the agent host refreshes it
+	 * after its agents or plugins change, builds its system prompt from that cache, so it misses
+	 * instruction files added, changed or removed since the cache was filled.
+	 */
+	private async _clearInstructionCache(client: CopilotClient, token: CancellationToken): Promise<void> {
+		// `instructions.clearCache` is marked internal in the SDK, so its declarations omit it.
+		const instructions = client.rpc.instructions as { clearCache?: () => Promise<void> };
+		if (!instructions.clearCache) {
+			return;
+		}
+		try {
+			await raceCancellationError(instructions.clearCache(), token);
+		} catch (err) {
+			if (err instanceof CancellationError) {
+				throw err;
+			}
+			this._logService.warn(`[SessionCustomizationDiscovery] Failed to clear the instruction cache: ${err instanceof Error ? err.message : String(err)}`);
+		}
 	}
 
 	private _workspaceTrust() {
@@ -581,6 +607,15 @@ export class SessionCustomizationDiscovery extends Disposable {
 			workingDirectories: this._workingDirectories.map(d => d.toString()),
 			userHome: this._userHome.toString(),
 		});
+		if (this._instructionCacheStale) {
+			this._instructionCacheStale = false;
+			try {
+				await this._clearInstructionCache(client, token);
+			} catch (err) {
+				this._instructionCacheStale = true;
+				throw err;
+			}
+		}
 		let discoveredDirectories = this._discoveredDirectories;
 		if (!discoveredDirectories) {
 			discoveredDirectories = this._discoveredDirectories = await this.getDiscoveredDirectories(client, token);
