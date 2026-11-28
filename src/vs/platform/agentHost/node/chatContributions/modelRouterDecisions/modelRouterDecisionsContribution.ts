@@ -6,10 +6,10 @@
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import type { IAgentTurnModelDecision } from '../../../common/agent.js';
-import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IOutgoingTurn } from '../../../common/agentHostChatContributionsService.js';
-import { toToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
+import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IHydrationContext, IOutgoingTurn } from '../../../common/agentHostChatContributionsService.js';
+import { readToolCallMeta, toToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
 import { ActionType, type IToolCallCompleteAction, type IToolCallReadyAction, type IToolCallStartAction } from '../../../common/state/sessionActions.js';
-import { ChatInteractivity, ChatOriginKind, ToolCallConfirmationReason, ToolResultContentType, type URI } from '../../../common/state/sessionState.js';
+import { ChatInteractivity, ChatOriginKind, ResponsePartKind, ToolCallConfirmationReason, ToolResultContentType, type ResponsePart, type Turn, type URI } from '../../../common/state/sessionState.js';
 import { IAgentHostChatOwnershipService, mintSubagentChatUri } from '../../agentHostChatOwnershipService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 
@@ -23,7 +23,8 @@ import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostSt
 export class ModelRouterDecisionsContribution extends Disposable implements IAgentHostChatContribution {
 
 	static readonly id = 'modelRouterDecisions';
-	readonly order = 50;
+	/** After the stage that restores failed turns, which are saved whole. */
+	readonly order = 120;
 
 	constructor(
 		protected readonly _context: IAgentHostChatContributionContext,
@@ -55,6 +56,20 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 			}
 		});
 		return undefined;
+	}
+
+	/** A restored turn can still have a decision's tool call, when the decisions chat is gone with the host that had it. */
+	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+		const namesLostChat = (part: ResponsePart) => {
+			if (part.kind !== ResponsePartKind.ToolCall) {
+				return false;
+			}
+			const { toolKind, subagentChatUri } = readToolCallMeta(part.toolCall);
+			return toolKind === 'modelRouterDecision' && (subagentChatUri === undefined || this._stateManager.getChatState(subagentChatUri) === undefined);
+		};
+		return turns.some(turn => turn.responseParts.some(namesLostChat))
+			? turns.map(turn => ({ ...turn, responseParts: turn.responseParts.filter(part => !namesLostChat(part)) }))
+			: turns;
 	}
 }
 
