@@ -3143,51 +3143,73 @@ suite('CopilotSessionLauncher local index', () => {
 suite('CopilotSessionLauncher ExP assignment context', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	for (const assignmentContext of [undefined, '', 'vscode-flight-a:1;vscode-flight-b:2;']) {
-		test(`forwards the VS Code assignment context on create and resume (${JSON.stringify(assignmentContext)})`, async () => {
-			const configs: ResumeSessionOptions[] = [];
-			const session = {
-				sessionId: 'session-1',
-				on: () => () => { },
-				disconnect: async () => { },
-				rpc: { agent: emptyAgentCatalog, options: { update: async () => ({ success: true }) } },
-			} as unknown as CopilotSession;
-			const client = new class extends mock<CopilotSessionLaunchPlan['client']>() {
-				override readonly rpc = { ...new class extends mock<CopilotSessionLaunchPlan['client']['rpc']>() { }(), managedSettings: createUnmanagedCopilotSettings() };
-				override createSession = async (config: CreateSessionOptions): Promise<CopilotSession> => {
-					reportManagedSettings(config);
-					configs.push(config);
-					return session;
-				};
-				override resumeSession = async (_id: string, config: ResumeSessionOptions): Promise<CopilotSession> => {
-					reportManagedSettings(config);
-					configs.push(config);
-					return session;
-				};
+	/** Creates and then resumes a session, and returns the ExP assignment each launch supplied. */
+	async function launchAssignments(rootValues: Record<string, unknown>): Promise<unknown[]> {
+		const configs: ResumeSessionOptions[] = [];
+		const session = {
+			sessionId: 'session-1',
+			on: () => () => { },
+			disconnect: async () => { },
+			rpc: { agent: emptyAgentCatalog, options: { update: async () => ({ success: true }) } },
+		} as unknown as CopilotSession;
+		const client = new class extends mock<CopilotSessionLaunchPlan['client']>() {
+			override readonly rpc = { ...new class extends mock<CopilotSessionLaunchPlan['client']['rpc']>() { }(), managedSettings: createUnmanagedCopilotSettings() };
+			override createSession = async (config: CreateSessionOptions): Promise<CopilotSession> => {
+				reportManagedSettings(config);
+				configs.push(config);
+				return session;
 			};
-			const launcher = createTestLauncher(undefined, { [CopilotCliVSCodeAssignmentContextKey]: assignmentContext });
-			const basePlan = {
-				client,
-				extensionSdkPath: '/copilot-sdk',
-				sessionId: 'session-1',
-				workingDirectory: testWorkingDirectory,
-				resolvedAgentName: undefined,
-				snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
-				activeClientToolSet: new ActiveClientToolSet(),
-				shellManager: undefined,
-				githubCredentials: CopilotGitHubSessionCredentials.fromToken(undefined),
+			override resumeSession = async (_id: string, config: ResumeSessionOptions): Promise<CopilotSession> => {
+				reportManagedSettings(config);
+				configs.push(config);
+				return session;
 			};
+		};
+		const launcher = createTestLauncher(undefined, rootValues);
+		const basePlan = {
+			client,
+			extensionSdkPath: '/copilot-sdk',
+			sessionId: 'session-1',
+			workingDirectory: testWorkingDirectory,
+			resolvedAgentName: undefined,
+			snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
+			activeClientToolSet: new ActiveClientToolSet(),
+			shellManager: undefined,
+			githubCredentials: CopilotGitHubSessionCredentials.fromToken(undefined),
+		};
 
-			store.add(await launcher.launch({ ...basePlan, kind: 'create', model: undefined }, testRuntime));
-			store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model: undefined } }, testRuntime));
+		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: undefined }, testRuntime));
+		store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model: undefined } }, testRuntime));
 
-			const expected = assignmentContext ? { Features: [], Flights: {}, Configs: [], AssignmentContext: assignmentContext } : undefined;
-			assert.deepStrictEqual(configs.map(config => {
-				const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
-				return experiments?.assignments;
-			}), [expected, expected]);
+		return configs.map(config => {
+			const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
+			return experiments?.assignments;
 		});
 	}
+
+	for (const assignmentContext of [undefined, '', 'vscode-flight-a:1;vscode-flight-b:2;']) {
+		test(`forwards the VS Code assignment context on create and resume (${JSON.stringify(assignmentContext)})`, async () => {
+			const expected = assignmentContext ? { Features: [], Flights: {}, Configs: [], AssignmentContext: assignmentContext } : undefined;
+			assert.deepStrictEqual(await launchAssignments({ [CopilotCliVSCodeAssignmentContextKey]: assignmentContext }), [expected, expected]);
+		});
+	}
+
+	test('assigns the adaptive prompt cache arm on create and resume when the setting is on, with or without an assignment context', async () => {
+		const configs = [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive' } }];
+		assert.deepStrictEqual({
+			withoutContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCache]: true }),
+			withContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCache]: true, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+		}, {
+			withoutContext: [
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
+			],
+			withContext: [
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
+			],
+		});
+	});
 });
 
 suite('CopilotSessionLauncher canvas config', () => {
