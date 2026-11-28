@@ -166,7 +166,7 @@ const relayChatPageTurns = 10;
 const LIVENESS_TIMEOUT_MS = 20_000;
 
 function connectionTimeoutError(address: string, silenceMs: number): ProtocolError {
-	return new ProtocolError(
+	return new ClientProtocolError(
 		AHP_CLIENT_CONNECTION_CLOSED,
 		`Connection appears dead: ${address}; no data received for ${silenceMs}ms.`,
 	);
@@ -915,7 +915,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const message = localize('agentHost.reconnectTimedOut', "Automatic reconnect timed out after {0}ms.", this._reconnectPolicy.maxElapsedTimeMs);
 		this._diagnostic('reconnect.timedOut', message);
 		this._logService.warn(`[RemoteAgentHostProtocol] ${message}`);
-		this._handleFatalClose(new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, message));
+		this._handleFatalClose(new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, message));
 	}
 
 	private _checkReconnectState(reconnect: IReconnectState): boolean {
@@ -1011,7 +1011,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._logService.warn(`[RemoteAgentHostProtocol] Connection failed: address=${this._address} clientId=${this._clientId} stage=${stage} durationMs=${watch.elapsed()} pendingRequests=${this._pendingRequests.size}`);
 			const protocolError = error instanceof ProtocolError
 				? error
-				: new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, error instanceof Error ? error.message : String(error));
+				: new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, error instanceof Error ? error.message : String(error));
 			if (protocolError.code === AhpErrorCodes.UnsupportedProtocolVersion) {
 				this._diagnostic('protocol.incompatible', '');
 				this._cancelLivenessTimers();
@@ -1192,7 +1192,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 		if (!userInitiated && hasExhaustedReconnectAttempts(this._reconnectPolicy, reconnect.attempt)) {
 			this._diagnostic('reconnect.exhausted', `attempts=${reconnect.attempt}`);
-			const error = new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Automatic reconnect gave up after ${reconnect.attempt} attempts.`);
+			const error = new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Automatic reconnect gave up after ${reconnect.attempt} attempts.`);
 			this._logService.warn(`[RemoteAgentHostProtocol] Automatic reconnect to ${this._address} gave up after ${reconnect.attempt} attempts.`);
 			this._handleFatalClose(error);
 			return;
@@ -1351,7 +1351,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 			if (err instanceof NonReconnectableTransportError) {
 				this._diagnostic(err instanceof InitialAuthenticationError ? 'authentication.failed' : 'reconnect.nonReconnectable', '');
-				const protocolError = new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, err.message);
+				const protocolError = new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, err.message);
 				this._handleFatalClose(protocolError, err.reason);
 				return;
 			}
@@ -1650,7 +1650,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (isExpired(authentication.expiresAt, now)) {
 				this._authentication.delete(key);
 				if (required) {
-					throw new ProtocolError(JSON_RPC_INTERNAL_ERROR, `Authentication expired before restoring ${authentication.params.resource}`);
+					throw new ClientProtocolError(JSON_RPC_INTERNAL_ERROR, `Authentication expired before restoring ${authentication.params.resource}`);
 				}
 				return;
 			}
