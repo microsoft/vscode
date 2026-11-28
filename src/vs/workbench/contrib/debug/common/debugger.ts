@@ -310,7 +310,7 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
 					},
 					osx: {
 						$ref: `#/definitions/${platformSpecificDefinitionId}`,
-						description: nls.localize('debugOSXConfiguration', "OS X specific launch configuration attributes."),
+						description: nls.localize('debugOSXConfiguration', "macOS specific launch configuration attributes."),
 					},
 					linux: {
 						$ref: `#/definitions/${platformSpecificDefinitionId}`,
