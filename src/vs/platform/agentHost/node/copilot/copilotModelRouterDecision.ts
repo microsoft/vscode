@@ -14,6 +14,8 @@ import { MessageKind, ResponsePartKind, TurnState, type IModelRoutedInfo, type R
 import type { IModelRouterPick, IModelRouterPickCall, IModelRouterPickRequest } from './copilotModelRouter.js';
 
 export interface IModelRouterDecisionInput {
+	/** The router's name, which its file is found by. */
+	readonly router: string;
 	readonly routerLabel: string;
 	readonly request: IModelRouterPickRequest;
 	readonly call: IModelRouterPickCall;
@@ -39,6 +41,7 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 	const markdown = (content: string): ResponsePart => ({ kind: ResponsePartKind.Markdown, id: generateUuid(), content });
 	const sent = describeSent(input);
 	return {
+		decider: input.router,
 		label: input.routerLabel,
 		outcome: describeOutcome(input),
 		...(pick ? {} : { failed: true }),
@@ -61,7 +64,7 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 	};
 }
 
-/** What the router did, as the pill in the turn and the chat's title say it. */
+/** What the router did, in a few words. */
 function describeOutcome({ route, routed, request }: IModelRouterDecisionInput): string {
 	if (routed.kept) {
 		return localize('modelRouterDecision.outcome.kept', "Stayed on {0}", route);
@@ -96,7 +99,7 @@ function describeSent({ call, request: { followUp } }: IModelRouterDecisionInput
 }
 
 /** The long parts of the request. Each is a summary line with its details under it, which a chat shows folded. */
-function describeDetails({ call, request }: IModelRouterDecisionInput): string[] {
+function describeDetails({ call }: IModelRouterDecisionInput): string[] {
 	const details: string[] = [];
 	if (call.recentTurns.length) {
 		const user = localize('modelRouterDecision.turn.user', "User:");
@@ -108,15 +111,17 @@ function describeDetails({ call, request }: IModelRouterDecisionInput): string[]
 		].join('\n'));
 	}
 	details.push([
-		localize('modelRouterDecision.routes', "Routes offered ({0})", request.candidates.length),
+		localize('modelRouterDecision.routes', "Routes offered ({0})", call.routes.length),
 		'',
-		...request.candidates.map(candidate => `- **${inline(candidate.id)}**: ${inline(candidate.when)}`),
+		...call.routes.map(route => `- **${inline(route.id)}**: ${inline(route.description)}`),
 	].join('\n'));
-	details.push([
-		localize('modelRouterDecision.instructions', "Instructions"),
-		'',
-		...call.instructions.split(/\n+/).map(inline).filter(line => line).flatMap(line => [line, '']),
-	].join('\n'));
+	for (const question of call.questions) {
+		details.push([
+			localize('modelRouterDecision.instructions', "Instructions: {0}", inline(question.name)),
+			'',
+			...question.instructions.split(/\n+/).map(inline).filter(line => line).flatMap(line => [line, '']),
+		].join('\n'));
+	}
 	return details;
 }
 

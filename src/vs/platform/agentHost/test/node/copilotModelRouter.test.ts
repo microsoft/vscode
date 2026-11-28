@@ -124,7 +124,7 @@ suite('CopilotModelRouter', () => {
 	});
 
 	test('shows an asked decision as a chat: what was sent, each route\'s score, and what the router did with it', async () => {
-		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1200, text: 'rename this variable', facts: ['Workspace: shop'], recentTurns: [{ prompt: 'earlier', response: 'done *well*' }], instructions: 'Pick a model.' };
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1200, text: 'rename this variable', facts: ['Workspace: shop'], recentTurns: [{ prompt: 'earlier', response: 'done *well*' }], routes: [{ id: 'opus', description: 'Opus. Use for: Planning.' }, { id: 'haiku', description: 'Haiku. Use for: Small edits.' }], questions: [{ name: 'model', instructions: 'Pick a model.' }, { name: 'effort', instructions: 'How much effort?' }] };
 		const picker = new FakePicker({ model: 'haiku', confidence: 0.55, probabilities: { haiku: 0.55, opus: 0.45 }, effortScore: 1.2, call });
 		const stayed = await resolve({ file: routerFile('switching: auto\n'), previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus', effort: 'high' })], picker, text: 'rename this variable' });
 		const failed = await resolve({ file: routerFile(), picker: { pick: async () => { throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'timeout', call); } } });
@@ -138,8 +138,9 @@ suite('CopilotModelRouter', () => {
 				reply: [
 					'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop |\n| Chat is on | opus · High effort |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
 					'Earlier turns (1)\n\n1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n',
-					'Routes offered (2)\n\n- **haiku**: Small edits.\n- **opus**: Planning.',
-					'Instructions\n\nPick a model.\n',
+					'Routes offered (2)\n\n- **opus**: Opus. Use for: Planning.\n- **haiku**: Haiku. Use for: Small edits.',
+					'Instructions: model\n\nPick a model.\n',
+					'Instructions: effort\n\nHow much effort?\n',
 					[
 						'**Stayed on opus**',
 						'',
@@ -152,7 +153,7 @@ suite('CopilotModelRouter', () => {
 						'',
 						'Effort: 1.2 on a scale from 0 (low) to 4 (max). The turn runs on Medium effort.',
 						'',
-						'The chat stayed on opus. To move it, another route must score 0.6 or more and lead the chat\'s route by 0.25 or more, and the chat must not have moved in its last 2 turns.',
+						'The chat stayed on opus: a route must score 0.6 or more to move it.',
 					].join('\n'),
 				],
 			}],
@@ -167,7 +168,7 @@ suite('CopilotModelRouter', () => {
 			decideModelRouterSwitch({ currentModel: 'opus', pick: { ...pick, probabilities: { haiku: 0.6, opus: 0.5 } }, turnsSinceSwitch: undefined }),
 			decideModelRouterSwitch({ currentModel: 'opus', pick, turnsSinceSwitch: 1 }),
 			decideModelRouterSwitch({ currentModel: 'opus', pick, turnsSinceSwitch: 2 }),
-		], ['switch', 'stay', 'stay', 'switch']);
+		], ['switch', 'smallLead', 'cooldown', 'switch']);
 	});
 
 	test('a chat that has moved many times still moves, once it has stayed put for two turns', async () => {

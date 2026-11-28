@@ -186,7 +186,7 @@ function buildRequest(request: IModelRouterPickRequest, model: string): { readon
 	if (escapedBytes(built) > modelRouterRequestLimits.request || (!prompt.trim() && !situation)) {
 		throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'The router\'s routes and guidance leave no room for the request');
 	}
-	return { decisions: built, facts: situation ?? [], sent: { text: prompt, facts: situation ?? [], recentTurns, instructions: built.questions[0].instructions } };
+	return { decisions: built, facts: situation ?? [], sent: { text: prompt, facts: situation ?? [], recentTurns, routes: options.map(option => ({ id: option.value, description: option.description })), questions: built.questions.map(question => ({ name: question.name, instructions: question.instructions })) } };
 }
 
 function describeRoute(candidate: IModelRouterPickRequest['candidates'][number]): string {

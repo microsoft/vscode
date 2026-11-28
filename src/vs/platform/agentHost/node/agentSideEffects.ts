@@ -57,8 +57,6 @@ import {
 	createErrorResponsePart,
 	getErrorResponsePart,
 	getToolFileEdits,
-	ChatInteractivity,
-	ChatOriginKind,
 	getInlineToolInput,
 	isAhpChatChannel,
 	mergeLogicalTurnUsage,
@@ -106,7 +104,6 @@ import { AgentHostTurnTracker, IAgentHostTurnTracker } from './agentHostTurnTrac
 import { IAgentHostTurnService } from './agentHostTurnService.js';
 import type { IAgentHostCustomizationEnablementService } from './agentHostCustomizationEnablementService.js';
 import './localCommands/localChatCommands.contribution.js';
-import { modelRouterDecisionChatKey, modelRouterDecisionChatTitle, modelRouterDecisionToolCallActions, modelRouterDecisionToolCallId } from './modelRouterDecisionChat.js';
 import { SessionPermissionManager, type IToolApprovalEvent } from './sessionPermissions.js';
 import { stripProxyErrorMarker, toChatErrorMeta, tryParseForwardedChatError } from './shared/proxyChatError.js';
 import { IAgentHostPeerChatPersistenceService } from './agentHostPeerChatStore.js';
@@ -2376,7 +2373,7 @@ export class AgentSideEffects extends Disposable {
 				await this._discardPendingTurnStartCheckpoint(checkpointCapture, sessionChannel, chatUri, turnId);
 				return;
 			}
-			routed?.publish();
+			routed?.publish?.();
 			if (agent.id === CODEX_AGENT_PROVIDER_ID) {
 				const state = this._stateManager.getSessionState(sessionChannel);
 				if (state?.defaultChat === chat) {
@@ -2413,7 +2410,7 @@ export class AgentSideEffects extends Disposable {
 			this._turnTracker.markSendStage(turnChannel, turnId, 'attachments');
 			const resolvedAttachments = await this._resolveChatAttachments(message.attachments);
 			this._turnTracker.markSendStage(turnChannel, turnId, 'contributions');
-			const contribution = await this._chatContributions.outgoingTurn({ session: sessionChannel, chat, message, turnId, workingDirectories: resolvedWorkingDirectories });
+			const contribution = await this._chatContributions.outgoingTurn({ session: sessionChannel, chat, message, turnId, workingDirectories: resolvedWorkingDirectories, ...(routed?.decisions ? { modelDecisions: routed.decisions } : {}) });
 			const sendContext = {
 				...clientOperationContext,
 				originalMessageText: message.text,
@@ -2541,49 +2538,15 @@ export class AgentSideEffects extends Disposable {
 					part: { kind: ResponsePartKind.SystemNotification, content: notice, _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterSuggestion }) },
 				});
 			}
-			this._publishModelRouterDecisions(turnChannel, turnId, resolution.decisions ?? []);
 			if (chosen) {
 				this._updateTurnModel(agent, turnChannel, turnId, chosen.id);
 			}
 		};
 		if (!chosen) {
 			publish();
-			return undefined;
+			return { decisions: resolution.decisions };
 		}
-		return { selection: chosen, publish };
-	}
-
-	/**
-	 * Shows the turn's model decisions as a subagent call is shown: a tool call in the turn that
-	 * opens a read-only chat. A chat's decisions are the turns of one such chat, which gains a
-	 * turn without a turn's lifecycle: nothing ran, and nothing is unread. The chat has its turn
-	 * before the tool call names it, so a client that opens it finds the decision.
-	 *
-	 * The chat is in no provider's transcript, so it lasts while the host has the session.
-	 */
-	private _publishModelRouterDecisions(turnChannel: ProtocolURI, turnId: string, decisions: readonly IAgentTurnModelDecision[]): void {
-		const session = this._sessionOf(turnChannel);
-		if (session === undefined) {
-			return;
-		}
-		decisions.forEach((decision, index) => {
-			const toolCallId = modelRouterDecisionToolCallId(turnId, index);
-			const chat = mintSubagentChatUri(this._chatOwnership, session, turnChannel, modelRouterDecisionChatKey(decision));
-			const turns = this._stateManager.getChatState(chat)?.turns;
-			if (turns) {
-				this._stateManager.refreshChatHistory(chat, turns, [...turns, decision.turn]);
-			} else {
-				this._stateManager.addChat(session, chat, chat, {
-					title: modelRouterDecisionChatTitle(decision),
-					turns: [decision.turn],
-					origin: { kind: ChatOriginKind.Tool, chat: turnChannel, toolCallId },
-					interactivity: ChatInteractivity.ReadOnly,
-				});
-			}
-			for (const action of modelRouterDecisionToolCallActions(turnId, toolCallId, decision, chat)) {
-				this._stateManager.dispatchServerAction(turnChannel, action);
-			}
-		});
+		return { selection: chosen, publish, decisions: resolution.decisions };
 	}
 
 	private _routedTurnKey(channel: ProtocolURI, turnId: string): string {
@@ -2859,10 +2822,11 @@ function buildTurnFailureError(stage: AgentHostTurnFailureStage, err: unknown): 
 	return { errorType, message };
 }
 
-/** A routed turn's model, and the routing to publish once the chat is on it. */
+/** A routed turn's model, and the routing to publish once the chat is on it. A turn that keeps the chat's model has neither: its routing is published already. */
 interface IRoutedTurnModel {
-	readonly selection: ModelSelection;
-	publish(): void;
+	readonly selection?: ModelSelection;
+	publish?(): void;
+	readonly decisions?: readonly IAgentTurnModelDecision[];
 }
 
 function modelRouterOutcomeOf(routed: IModelRoutedInfo | undefined): ModelRouterOutcome {

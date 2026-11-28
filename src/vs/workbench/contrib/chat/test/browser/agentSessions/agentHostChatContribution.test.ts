@@ -102,7 +102,7 @@ import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, Notifica
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CompletionItemKind as AhpCompletionItemKind, type CompletionsParams, type CompletionsResult, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { sessionReducer, chatReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -10877,6 +10877,74 @@ suite('AgentHostChatContribution', () => {
 			]);
 		}));
 
+		test('a model router\'s row opens the chat that holds its decisions, and the decision gets no row of its own', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const languageModels = new Map<string, ILanguageModelChatMetadata>([
+				['agent-host-copilot:model-router:daily', upcastPartial<ILanguageModelChatMetadata>({ name: 'Daily Driver' })],
+				['agent-host-copilot:gpt-5.4-mini', upcastPartial<ILanguageModelChatMetadata>({ name: 'GPT-5.4 mini' })],
+			]);
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, { languageModels });
+			const { turnPromise, collected, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+				userSelectedModelId: 'agent-host-copilot:model-router:daily',
+			});
+			const decisionChat = buildSubagentChatUri(session.toString(), 'decisions');
+
+			fire({ type: 'chat/usage', session, turnId, usage: { _meta: { modelRouted: { router: 'daily', chosenModel: 'gpt-5.4-mini' } } } } as ChatAction);
+			fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision', _meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat } } as ChatAction);
+			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+			await turnPromise;
+
+			assert.deepStrictEqual(collected.flat().flatMap((part): unknown[] => part.kind === 'autoModeResolution' ? [[autoModeRoutingTitle(part), part.decisionChat]] : part.kind === 'toolInvocation' ? [part.toolCallId] : []), [
+				['Daily Driver picking a model', undefined],
+				['daily picked GPT-5.4 mini', undefined],
+				['daily picked GPT-5.4 mini', decisionChat],
+			]);
+		}));
+
+		test('a restored model router turn opens its decisions chat while the host has one, also when it stayed as it was', async () => {
+			const languageModels = new Map<string, ILanguageModelChatMetadata>([
+				['agent-host-copilot:model-router:daily', upcastPartial<ILanguageModelChatMetadata>({ name: 'Daily Driver' })],
+				['agent-host-copilot:gpt-5.4-mini', upcastPartial<ILanguageModelChatMetadata>({ name: 'GPT-5.4 mini' })],
+			]);
+			const { sessionHandler, agentHostService } = createContribution(disposables, { languageModels });
+			const backend = AgentSession.uri('copilot', 'routed-decisions');
+			const defaultChat = buildDefaultChatUri(backend.toString());
+			const decisionChat = buildSubagentChatUri(backend.toString(), 'decisions');
+			const summary: SessionSummary = {
+				resource: backend.toString(), provider: 'copilot', title: 'Routed', status: SessionStatus.Idle,
+				createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+			};
+			const main = createDefaultChatSummary(summary, defaultChat);
+			agentHostService.sessionStates.set(backend.toString(), { ...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat, chats: [main] });
+			const decision: ResponsePart = {
+				kind: ResponsePartKind.ToolCall,
+				toolCall: {
+					status: ToolCallStatus.Completed, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision', invocationMessage: 'daily: Stayed on gpt-5.4-mini',
+					confirmed: ToolCallConfirmationReason.NotNeeded, success: true, pastTenseMessage: 'daily: Stayed on gpt-5.4-mini',
+					_meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat },
+				},
+			};
+			const routedTurn = (id: string, modelRouted: IModelRoutedInfo, responseParts: ResponsePart[]): Turn => ({
+				id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } }, responseParts,
+				usage: { inputTokens: 1, outputTokens: 1, _meta: { modelRouted } },
+			});
+			agentHostService.chatStates.set(defaultChat, {
+				...createChatState(main),
+				turns: [
+					routedTurn('picked', { router: 'daily', chosenModel: 'gpt-5.4-mini' }, []),
+					routedTurn('asked-and-stayed', { router: 'daily', chosenModel: 'gpt-5.4-mini', kept: true }, [decision]),
+					// A host that restarted has the routing of a turn, and no longer its decisions.
+					routedTurn('stayed', { router: 'daily', chosenModel: 'gpt-5.4-mini', kept: true }, []),
+				],
+			});
+			const session = disposables.add(await sessionHandler.provideChatSessionContent(URI.from({ scheme: 'agent-host-copilot', path: backend.path }), CancellationToken.None));
+
+			assert.deepStrictEqual(session.history.flatMap(item => item.type === 'response' ? [item.parts.flatMap((part): unknown[] => part.kind === 'autoModeResolution' ? [[autoModeRoutingTitle(part), part.decisionChat]] : part.kind === 'toolInvocationSerialized' ? [part.toolCallId] : [])] : []), [
+				[['daily picked GPT-5.4 mini', undefined]],
+				[['daily stayed on GPT-5.4 mini', decisionChat]],
+				[],
+			]);
+		});
+
 		test('a chat on a model router shows its pick and what changed since, not the turns that stayed as they were', async () => {
 			const languageModels = new Map<string, ILanguageModelChatMetadata>([
 				['agent-host-copilot:model-router:daily', upcastPartial<ILanguageModelChatMetadata>({ name: 'Daily Driver' })],
@@ -17581,50 +17649,6 @@ suite('AgentHostChatContribution', () => {
 				disposables.add(toDisposable(() => chatSession.dispose()));
 				assert.deepStrictEqual({ resource: pillResource(chatSession), subscribed: agentHostService.hasLiveSubscription(shaped) }, { resource: undefined, subscribed: false });
 			}));
-		});
-
-		test('tool calls of later turns open the chat the host advertises, which is recorded under the first of them', async () => {
-			const { sessionHandler, agentHostService } = createContribution(disposables);
-			const sessionUri = AgentSession.uri('copilot', 'shared-subagent-chat');
-			const defaultChatUri = buildDefaultChatUri(sessionUri.toString());
-			const childChatUri = buildSubagentChatUri(sessionUri.toString(), 'decisions');
-			const summary = { resource: sessionUri.toString(), provider: 'copilot', title: 'Test', status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString() };
-			const decisionTurn = (id: string, toolCallId: string) => ({
-				id,
-				message: { text: 'hello', origin: { kind: MessageKind.User } },
-				state: TurnState.Complete,
-				responseParts: [{
-					kind: ResponsePartKind.ToolCall,
-					toolCall: {
-						status: ToolCallStatus.Completed, toolCallId, toolName: 'model_router_decision', displayName: 'Model Router Decision', invocationMessage: 'Daily: Picked quick',
-						confirmed: ToolCallConfirmationReason.NotNeeded, success: true, pastTenseMessage: 'Daily: Picked quick',
-						content: [{ type: ToolResultContentType.Subagent, resource: childChatUri, title: 'Daily', agentName: 'model-router' }],
-						_meta: { toolKind: 'modelRouterDecision', subagentDescription: 'Picked quick', subagentChatUri: childChatUri },
-					},
-				}],
-				usage: undefined,
-			});
-			agentHostService.sessionStates.set(sessionUri.toString(), {
-				...createSessionState(summary),
-				lifecycle: SessionLifecycle.Ready,
-				defaultChat: defaultChatUri,
-				chats: [{
-					resource: childChatUri, title: 'Daily routing decisions', status: SessionStatus.Idle, modifiedAt: new Date().toISOString(),
-					origin: { kind: ChatOriginKind.Tool, chat: defaultChatUri, toolCallId: 'decision-1' },
-					interactivity: ChatInteractivity.ReadOnly,
-				}],
-				turns: [decisionTurn('turn-1', 'decision-1'), decisionTurn('turn-2', 'decision-2')],
-			} as SessionState);
-
-			const chatSession = await sessionHandler.provideChatSessionContent(URI.from({ scheme: 'agent-host-copilot', path: '/shared-subagent-chat' }), CancellationToken.None);
-			disposables.add(toDisposable(() => chatSession.dispose()));
-			const pills = chatSession.history.flatMap(item => item.type === 'response' ? item.parts : [])
-				.flatMap(part => (part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') && part.toolSpecificData?.kind === 'subagent' ? [{ toolCallId: part.toolCallId, chat: part.toolSpecificData.chatResource, available: part.toolSpecificData.isChatAvailable }] : []);
-
-			assert.deepStrictEqual(pills, [
-				{ toolCallId: 'decision-1', chat: childChatUri, available: true },
-				{ toolCallId: 'decision-2', chat: childChatUri, available: true },
-			]);
 		});
 
 		test('preserves task descriptions without loading settled subagent history until opened', async () => {

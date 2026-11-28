@@ -23,6 +23,7 @@ import { GitRepositoryRootsContribution } from './gitRepositoryRoots/gitReposito
 import { LocalCommandContribution } from './localCommand/localCommandContribution.js';
 import { MarkdownPlanRichLinksContribution } from './markdownPlanRichLinks/markdownPlanRichLinksContribution.js';
 import { MarkUnreadContribution } from './markUnread/markUnreadContribution.js';
+import { ModelRouterDecisionsContribution } from './modelRouterDecisions/modelRouterDecisionsContribution.js';
 import { PersistedTurnUsageContribution } from './persistedTurnUsage/persistedTurnUsageContribution.js';
 import { PersistedFailedTurnsContribution } from './persistedFailedTurns/persistedFailedTurnsContribution.js';
 import { PullRequestChatContribution } from './pullRequest/pullRequestChatContribution.js';
@@ -80,6 +81,7 @@ export function registerBuiltInChatContributions(
 	registrations.add(contributions.registerContribution(ChatSurfaceContribution));
 	registrations.add(contributions.registerContribution(RemoteSessionOriginContribution));
 	registrations.add(contributions.registerContribution(SideChatContribution));
+	registrations.add(contributions.registerContribution(ModelRouterDecisionsContribution));
 	registrations.add(contributions.registerContribution(SessionFlagsContribution));
 	registrations.add(contributions.registerContribution(AdditionalWorktreeLifecycleContribution));
 	registrations.add(contributions.registerContribution(ChatArchiveContribution));

@@ -56,7 +56,7 @@ export interface IOpenSubagentChatContext {
 	readonly parentSessionResource?: string;
 	readonly title?: string;
 	readonly agentType?: string;
-	/** The icon of the tool call that opened the chat, when it has one of its own. */
+	/** The pill's icon, when what opens the chat has one of its own. */
 	readonly icon?: ThemeIcon;
 	/** Open the subagent chat to the side (in a new group) rather than in place. */
 	readonly toSide?: boolean;

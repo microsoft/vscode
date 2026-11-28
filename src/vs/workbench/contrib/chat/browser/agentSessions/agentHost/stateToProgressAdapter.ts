@@ -73,7 +73,6 @@ import { basename, isEqual } from '../../../../../../base/common/resources.js';
 import { hasKey, type Mutable } from '../../../../../../base/common/types.js';
 import { localize } from '../../../../../../nls.js';
 import { stripSystemNotificationWrapper } from '../../chatRequestText.js';
-import { modelRouterIcon } from '../../widget/input/modelPicker/modelProviderIcons.js';
 import { IRange, Range } from '../../../../../../editor/common/core/range.js';
 import { PositionOffsetTransformer } from '../../../../../../editor/common/core/text/positionToOffset.js';
 import { isSessionReferenceTrajectoryAttachment, restoreSessionReferenceVariableEntryFromAttachment } from './agentHostSessionReferenceAttachment.js';
@@ -89,9 +88,18 @@ function getToolKind(call: ToolCallState) {
 	return getProtocolToolKind(call) ?? readToolCallPresentation(call).toolKind;
 }
 
-/** The icon of a tool call that has one of its own, which its row or its pill shows. */
-function getToolCallIcon(call: ToolCallState): ThemeIcon | undefined {
-	return isMcpToolCall(call) ? Codicon.mcp : getToolKind(call) === 'modelRouterDecision' ? modelRouterIcon : undefined;
+/** The chat that holds the model router decisions of a turn, when the host published one. The turn's routing row opens it, so the tool calls that name it get no row of their own. */
+export function readModelRouterDecisionChat(responseParts: readonly ResponsePart[]): string | undefined {
+	for (const part of responseParts) {
+		if (part.kind === ResponsePartKind.ToolCall && isModelRouterDecisionToolCall(part.toolCall)) {
+			return readToolCallMeta(part.toolCall).subagentChatUri;
+		}
+	}
+	return undefined;
+}
+
+export function isModelRouterDecisionToolCall(call: ToolCallState): boolean {
+	return getToolKind(call) === 'modelRouterDecision';
 }
 
 const agentHostAskUserToolNames = new Set(['ask_user', 'AskUserQuestion', 'request_user_input']);
@@ -970,10 +978,11 @@ export interface TurnModelLookup {
 	isFusionModel?(rawModelId: string | undefined): boolean;
 	/**
 	 * Returns the Auto model routing part carried by this usage report, if any. A report with nothing
-	 * new to show returns none, unless `settlesPendingRow` says a row that is still routing is waiting on it.
+	 * new to show returns none, unless `settlesPendingRow` says a row that is still routing is waiting on it,
+	 * or `decisionChat` gives the row a chat to open.
 	 * `previousRouted` is the chat's routing before this turn, which says whether a turn that kept its route changed anything.
 	 */
-	toAutoModeResolution?(usage: UsageInfo | undefined, settlesPendingRow?: boolean, previousRouted?: IModelRoutedInfo): IChatAutoModeResolutionPart | undefined;
+	toAutoModeResolution?(usage: UsageInfo | undefined, settlesPendingRow?: boolean, previousRouted?: IModelRoutedInfo, decisionChat?: string): IChatAutoModeResolutionPart | undefined;
 	/**
 	 * Returns the identity and display name of the model a turn bills to, reading Auto's pick
 	 * when it routed and folding back to "Auto" while explainability is hidden.
@@ -1478,7 +1487,7 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 		// Response parts — iterate the unified responseParts array
 		const parts: IChatProgress[] = [];
 		// History is settled, so an unresolved row would never flip to a routed one.
-		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted);
+		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted, readModelRouterDecisionChat(turn.responseParts));
 		if (autoModeResolution?.resolved) {
 			parts.push(autoModeResolution);
 		}
@@ -1501,6 +1510,9 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 					}
 					break;
 				case ResponsePartKind.ToolCall: {
+					if (isModelRouterDecisionToolCall(rp.toolCall)) {
+						break;
+					}
 					const tc = rp.toolCall as ICompletedToolCall;
 					const fileEditParts = completedToolCallToEditParts(tc, connectionAuthority);
 					const serialized = completedToolCallToSerialized(tc, undefined, backendSession, connectionAuthority, resourceUris);
@@ -1975,6 +1987,9 @@ export function activeTurnToProgress(sessionResource: URI, activeTurn: ActiveTur
 				break;
 			case ResponsePartKind.ToolCall: {
 				const tc = rp.toolCall;
+				if (isModelRouterDecisionToolCall(tc)) {
+					break;
+				}
 				const isOtherClientToolCall = tc.contributor?.kind === ToolCallContributorKind.Client
 					&& toolInvocationOptions
 					&& tc.contributor.clientId !== toolInvocationOptions.currentClientId;
@@ -2596,7 +2611,7 @@ export function completedToolCallToSerialized(tc: ICompletedToolCall, subAgentIn
 			toolCallId: tc.toolCallId,
 			toolId: tc.toolName,
 			source: ToolDataSource.Internal,
-			icon: getToolCallIcon(tc),
+			icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
 			invocationMessage: invocationMsg,
 			originMessage: toolCallOriginMessage(tc),
 			pastTenseMessage: hookDenialPastTenseMessage(tc, false) ?? pastTenseMsg,
@@ -2661,7 +2676,7 @@ export function completedToolCallToSerialized(tc: ICompletedToolCall, subAgentIn
 		toolCallId: tc.toolCallId,
 		toolId: tc.toolName,
 		source: ToolDataSource.Internal,
-		icon: getToolCallIcon(tc),
+		icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
 		invocationMessage: invocationMsg,
 		originMessage: toolCallOriginMessage(tc),
 		pastTenseMessage: isTerminal ? undefined : hookDenialPastTenseMessage(tc, false) ?? pastTenseMsg,
@@ -3090,7 +3105,7 @@ export function toolCallStateToInvocation(tc: ToolCallState, subAgentInvocationI
 	const toolData: IToolData = {
 		id: tc.toolName,
 		source: ToolDataSource.Internal,
-		icon: getToolCallIcon(tc),
+		icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
 		displayName: tc.displayName,
 		modelDescription: tc.toolName,
 	};
@@ -3292,7 +3307,7 @@ export function toolCallStateToStreamingInvocation(tc: ToolCallState, subAgentIn
 		toolData: {
 			id: tc.toolName,
 			source: ToolDataSource.Internal,
-			icon: getToolCallIcon(tc),
+			icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
 			displayName: tc.displayName,
 			modelDescription: tc.toolName,
 		},

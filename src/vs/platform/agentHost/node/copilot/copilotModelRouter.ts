@@ -68,7 +68,10 @@ export interface IModelRouterPickCall {
 	readonly text: string;
 	readonly facts: readonly string[];
 	readonly recentTurns: IModelRouterFollowUp['recentTurns'];
-	readonly instructions: string;
+	/** The routes offered, in the order and the words they were sent. */
+	readonly routes: readonly { readonly id: string; readonly description: string }[];
+	/** The questions asked, in order. */
+	readonly questions: readonly { readonly name: string; readonly instructions: string }[];
 }
 
 export const enum ModelRouterPickerFailure {
@@ -141,7 +144,8 @@ export function decideModelRouterEffort({ current, score, supported }: IModelRou
 	return closestEffort(supported, score);
 }
 
-export type ModelRouterSwitchDecision = 'stay' | 'switch';
+/** Whether a follow-up moves the chat, or the rule that kept it where it is. */
+export type ModelRouterSwitchDecision = 'switch' | 'samePick' | 'lowScore' | 'smallLead' | 'cooldown';
 
 export interface IModelRouterSwitchInput {
 	readonly currentModel: string;
@@ -153,14 +157,17 @@ export interface IModelRouterSwitchInput {
 export function decideModelRouterSwitch({ currentModel, pick, turnsSinceSwitch }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
 	const policy = modelRouterSwitchPolicy;
 	if (!pick.model || pick.model === currentModel) {
-		return 'stay';
+		return 'samePick';
 	}
 	const pickProbability = pick.probabilities[pick.model] ?? pick.confidence;
-	if (pickProbability < policy.minPickProbability || pickProbability - (pick.probabilities[currentModel] ?? 0) < policy.minLead) {
-		return 'stay';
+	if (pickProbability < policy.minPickProbability) {
+		return 'lowScore';
+	}
+	if (pickProbability - (pick.probabilities[currentModel] ?? 0) < policy.minLead) {
+		return 'smallLead';
 	}
 	if (turnsSinceSwitch !== undefined && turnsSinceSwitch < policy.cooldownTurns) {
-		return 'stay';
+		return 'cooldown';
 	}
 	return 'switch';
 }
@@ -327,13 +334,24 @@ export class CopilotModelRouter {
 			? decideModelRouterEffort({ current: currentEffort, score: pick.effortScore, supported: current.supportedEfforts })
 			: this._effortFor(context, current, undefined);
 		const target = routes.find(route => routeKey(route) === pick.model);
-		if (outcome === 'stay' || !target) {
-			const note = pick.model && pick.model !== routeKey(current)
-				? localize('modelRouter.decision.stayed', "The chat stayed on {0}. To move it, another route must score {1} or more and lead the chat's route by {2} or more, and the chat must not have moved in its last {3} turns.", routeKey(current), modelRouterSwitchPolicy.minPickProbability, modelRouterSwitchPolicy.minLead, modelRouterSwitchPolicy.cooldownTurns)
-				: undefined;
-			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, note });
+		if (outcome !== 'switch' || !target) {
+			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, note: describeStay(outcome, routeKey(current)) });
 		}
 		return decision(context, target, { switchedFrom: current.model.id, ...preferenceOf(target) }, [], this._effortFor(context, target, pick.effortScore), { request: pickRequest, pick });
+	}
+}
+
+/** The rule that kept a chat on `route` when the decision named another one. */
+function describeStay(outcome: ModelRouterSwitchDecision, route: string): string | undefined {
+	switch (outcome) {
+		case 'lowScore':
+			return localize('modelRouter.decision.lowScore', "The chat stayed on {0}: a route must score {1} or more to move it.", route, modelRouterSwitchPolicy.minPickProbability);
+		case 'smallLead':
+			return localize('modelRouter.decision.smallLead', "The chat stayed on {0}: a route must lead the chat's route by {1} or more to move it.", route, modelRouterSwitchPolicy.minLead);
+		case 'cooldown':
+			return localize('modelRouter.decision.cooldown', "The chat stayed on {0}: it moved in its last {1} turns, and stays put that long after a move.", route, modelRouterSwitchPolicy.cooldownTurns);
+		default:
+			return undefined;
 	}
 }
 
@@ -357,7 +375,7 @@ function decisionsOf({ router }: IRouteContext, route: IResolvedModelRoute, rout
 	if (!call || !routed) {
 		return {};
 	}
-	return { decisions: [describeModelRouterDecision({ routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, note: asked.note })] };
+	return { decisions: [describeModelRouterDecision({ router: router.name, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, note: asked.note })] };
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {
