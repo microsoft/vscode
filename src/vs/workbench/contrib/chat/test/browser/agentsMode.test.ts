@@ -477,6 +477,11 @@ suite('Agents mode actions', () => {
 			 * it meanwhile
 			 */
 			readonly chatViewFocused?: 'chatPartShown' | 'chatPartShowsLater' | 'inputNoLongerRendered' | 'focusTakenElsewhere';
+			/**
+			 * Where the focus is, outside the Chat view, when entering, with the chat part shown: in none of the parts, nowhere
+			 * or on an overlay that goes with the switch, or in another part
+			 */
+			readonly focusedOutsideChatView?: 'nowhere' | 'overlay' | 'editor';
 		}
 
 		async function run(scenario: IScenario) {
@@ -487,7 +492,7 @@ suite('Agents mode actions', () => {
 			const agentsMode = { isSupported: true, isActive: false, onWillChange: willChange.event };
 			let visible = !!scenario.visibleBefore;
 			let chatViewFocused = !!scenario.chatViewFocused;
-			let chatPartVisible = scenario.chatViewFocused === 'chatPartShown' || scenario.chatViewFocused === 'inputNoLongerRendered';
+			let chatPartVisible = scenario.chatViewFocused === 'chatPartShown' || scenario.chatViewFocused === 'inputNoLongerRendered' || !!scenario.focusedOutsideChatView;
 			const calls: string[] = [];
 			// Like the layout, which can't show or hide parts before it laid them out once the window starts
 			let laidOut = true;
@@ -504,7 +509,7 @@ suite('Agents mode actions', () => {
 				isAuxiliaryBarMaximized: () => false,
 				getSize: () => ({ width: 300, height: 800 }),
 				isVisible: (part: Parts) => part === Parts.AUXILIARYBAR_PART ? visible : part === Parts.CHAT_PART && chatPartVisible,
-				hasFocus: (part: Parts) => part === Parts.AUXILIARYBAR_PART && chatViewFocused,
+				hasFocus: (part: Parts) => part === Parts.AUXILIARYBAR_PART ? chatViewFocused : part === Parts.EDITOR_PART && scenario.focusedOutsideChatView === 'editor',
 				focusPart: (part: Parts) => { calls.push(`focus ${part}`); },
 				setPartHidden: (hidden: boolean, part: Parts) => {
 					if (!laidOut) {
@@ -520,8 +525,15 @@ suite('Agents mode actions', () => {
 			disposables.add(toDisposable(() => elsewhere.remove()));
 			(mainWindow.document.activeElement as HTMLElement | null)?.blur();
 
+			const overlay = mainWindow.document.body.appendChild(mainWindow.document.createElement('button'));
+			disposables.add(toDisposable(() => overlay.remove()));
+			if (scenario.focusedOutsideChatView === 'overlay') {
+				overlay.focus();
+			}
+
 			let auxiliaryBar = instantiation.createInstance(AgentsModeAuxiliaryBar);
 			willChange.fire(true);
+			overlay.remove();
 			agentsMode.isActive = true;
 			chatViewFocused = false;
 			if (scenario.chatViewFocused === 'focusTakenElsewhere') {
@@ -581,6 +593,9 @@ suite('Agents mode actions', () => {
 				chatViewFocusedChatPartShowsLater: await run({ visibleBefore: true, chatViewFocused: 'chatPartShowsLater' }),
 				chatViewFocusedInputNoLongerRendered: await run({ visibleBefore: true, chatViewFocused: 'inputNoLongerRendered' }),
 				chatViewFocusedFocusTakenElsewhere: await run({ visibleBefore: true, chatViewFocused: 'focusTakenElsewhere' }),
+				focusedNowhere: await run({ visibleBefore: true, focusedOutsideChatView: 'nowhere' }),
+				focusedOnOverlay: await run({ visibleBefore: true, focusedOutsideChatView: 'overlay' }),
+				focusedInEditor: await run({ visibleBefore: true, focusedOutsideChatView: 'editor' }),
 			}, {
 				hiddenBefore: { afterEnter: shownOnEnter, afterLeave: hiddenOnLeave },
 				// The user moved the Chat view out of the secondary side bar, which is left alone, though its default container is there
@@ -594,6 +609,10 @@ suite('Agents mode actions', () => {
 				chatViewFocusedChatPartShowsLater: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				chatViewFocusedInputNoLongerRendered: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				chatViewFocusedFocusTakenElsewhere: { afterEnter: shownOnEnter, afterLeave: { visible: true, calls: [] } },
+				// A focus in none of the parts, which the switch leaves nowhere, goes to the chat part too; one in another part stays
+				focusedNowhere: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
+				focusedOnOverlay: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
+				focusedInEditor: { afterEnter: shownOnEnter, afterLeave: { visible: true, calls: [] } },
 			});
 		});
 

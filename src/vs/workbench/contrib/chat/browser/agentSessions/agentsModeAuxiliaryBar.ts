@@ -21,7 +21,8 @@ import { ChatViewId } from '../chat.js';
  * mode had shown it. Where the user moved the Chat view out of the secondary side bar, it is left alone; where they moved
  * it into another view container of the secondary side bar, that container comes to the front. Switching keeps
  * the secondary side bar at the width it had in the mode, however the window switches. The focus the Chat view had as the
- * window entered follows its chat to the chat part, which shows it in the mode.
+ * window entered follows its chat to the chat part, which shows it in the mode, and so does a focus that was in none of the
+ * workbench parts, such as on an overlay that goes with the switch.
  */
 export class AgentsModeAuxiliaryBar extends Disposable {
 
@@ -29,8 +30,14 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 	/** The secondary side bar's width in the mode, as the window last switched. */
 	static readonly WIDTH_STORAGE_KEY = 'chat.agentsMode.auxiliaryBarWidth';
 
-	/** Whether the Chat view had focus as the window was about to enter the mode, before its chat moved to the chat part. */
-	private chatViewFocusedOnEnter = false;
+	/** The parts the focus can be in, outside of which it is in none of them, such as on an overlay or nowhere. */
+	private static readonly PARTS: readonly Parts[] = [Parts.TITLEBAR_PART, Parts.BANNER_PART, Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART, Parts.SESSIONS_PART, Parts.CUSTOM_VIEW_GRID_PART, Parts.CHAT_PART, Parts.EDITOR_PART, Parts.STATUSBAR_PART];
+
+	/**
+	 * Whether the focus goes to the chat part as the window enters the mode: where the Chat view had it as the window was
+	 * about to enter, before its chat moved to the chat part, or where it was in none of the parts.
+	 */
+	private focusChatPartOnEnter = false;
 	private readonly pendingFocus = this._register(new MutableDisposable());
 
 	constructor(
@@ -46,7 +53,7 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 		// Switching moves the side bars and can hide the editor area, so the width is taken before: as the window leaves
 		// the mode, and the first time it enters, where the secondary side bar is visible
 		this._register(this.agentsModeService.onWillChange(entering => {
-			this.chatViewFocusedOnEnter = entering && this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART);
+			this.focusChatPartOnEnter = entering && (this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART) || !AgentsModeAuxiliaryBar.PARTS.some(part => this.layoutService.hasFocus(part)));
 			const width = this.getWidth();
 			if (width !== undefined && (!entering || this.storageService.getNumber(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, StorageScope.PROFILE) === undefined)) {
 				this.storageService.store(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, width, StorageScope.PROFILE, StorageTarget.MACHINE);
@@ -74,8 +81,8 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 	 * @param token cancelled when the window switches again before entering finished
 	 */
 	async enter(token: CancellationToken = CancellationToken.None): Promise<void> {
-		const chatViewFocused = this.chatViewFocusedOnEnter;
-		this.chatViewFocusedOnEnter = false;
+		const focusChatPart = this.focusChatPartOnEnter;
+		this.focusChatPartOnEnter = false;
 		this.pendingFocus.clear();
 		if (this.viewDescriptorService.getViewLocationById(ChatViewId) !== ViewContainerLocation.AuxiliaryBar) {
 			return;
@@ -104,21 +111,22 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 
 		// The chat the Chat view had focused moves to the chat part, which shows it as the window enters or later, and leaves
 		// the focus nowhere or on an element that no longer renders: it follows the chat there, unless something else took it
-		// meanwhile. Where the Chat view is not in the secondary side bar, this returned above and the focus stays where it is
-		if (chatViewFocused) {
-			const focusChatPart = () => {
+		// meanwhile. So does a focus that was in none of the parts, which the switch leaves nowhere too, such as on an overlay
+		// that goes with it. Where the Chat view is not in the secondary side bar, this returned above and the focus stays
+		if (focusChatPart) {
+			const focus = () => {
 				const activeElement = getActiveElement();
 				if (!activeElement || activeElement === activeElement.ownerDocument.body || activeElement.getClientRects().length === 0) {
 					this.layoutService.focusPart(Parts.CHAT_PART);
 				}
 			};
 			if (this.layoutService.isVisible(Parts.CHAT_PART)) {
-				focusChatPart();
+				focus();
 			} else {
 				this.pendingFocus.value = this.layoutService.onDidChangePartVisibility(e => {
 					if (e.partId === Parts.CHAT_PART && e.visible) {
 						this.pendingFocus.clear();
-						focusChatPart();
+						focus();
 					}
 				});
 			}
