@@ -136,6 +136,7 @@ const agentCliTitlePatterns: ReadonlyMap<GeneralShellType, RegExp> = new Map([
 	[GeneralShellType.CommandCode, /command\s*code/i],
 	[GeneralShellType.Copilot, /\bcopilot\b/i],
 	[GeneralShellType.Gemini, /\bgemini\b/i],
+	[GeneralShellType.Qiwam, /^Qiwam$/],
 ]);
 
 export class TerminalInstance extends Disposable implements ITerminalInstance {
@@ -2782,6 +2783,7 @@ export class TerminalLabelComputer extends Disposable {
 		GeneralShellType.CommandCode,
 		GeneralShellType.Copilot,
 		GeneralShellType.Gemini,
+		GeneralShellType.Qiwam,
 	]);
 
 	constructor(

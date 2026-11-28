@@ -164,6 +164,7 @@ export const enum GeneralShellType {
 	Gemini = 'gemini',
 	PowerShell = 'pwsh',
 	Python = 'python',
+	Qiwam = 'qiwam',
 	Julia = 'julia',
 	NuShell = 'nu',
 	Node = 'node',
