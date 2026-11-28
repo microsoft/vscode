@@ -112,6 +112,8 @@ suite('SessionWorkspacesService', () => {
 		readonly recentWorkspaceFiles?: ReturnType<typeof observableValue<readonly IVSCodeRecentWorkspaceFile[]>>;
 		/** The workspaces in VS Code's recently opened list, or the error reading it fails with. */
 		readonly recentlyOpened?: IRecentlyOpened['workspaces'] | Error;
+		/** Called as the recent workspaces service is asked to read VS Code's history and its workspace files again. */
+		readonly refreshVSCodeRecentWorkspaces?: () => void;
 		readonly configuration?: TestConfigurationService;
 		/** The product quality, `insider` unless given. */
 		readonly quality?: string;
@@ -130,7 +132,7 @@ suite('SessionWorkspacesService', () => {
 		instantiationService.stub(IConfigurationService, options.configuration ?? new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }));
 		instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options.quality ?? 'insider' }));
 		instantiationService.stub(ILogService, new NullLogService());
-		instantiationService.stub(ISessionsRecentWorkspacesService, upcastPartial<ISessionsRecentWorkspacesService>({ vsCodeRecentWorkspaceFiles: recentWorkspaceFiles }));
+		instantiationService.stub(ISessionsRecentWorkspacesService, upcastPartial<ISessionsRecentWorkspacesService>({ vsCodeRecentWorkspaceFiles: recentWorkspaceFiles, refreshVSCodeRecentWorkspaces: options.refreshVSCodeRecentWorkspaces }));
 		const recentlyOpened = { reads: 0 };
 		instantiationService.stub(IWorkspacesService, upcastPartial<IWorkspacesService>({
 			getRecentlyOpened: async () => {
@@ -527,6 +529,25 @@ suite('SessionWorkspacesService', () => {
 			getWorkspace: 'Platform',
 		});
 	});
+
+	test('reads a recent workspace file of VS Code\'s again when it changes on disk, as for one it does not own', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fileService = await createFileService();
+		const changed = disposables.add(new Emitter<FileChangesEvent>());
+		const watched: string[] = [];
+		fileService.createWatcher = (resource: URI) => {
+			watched.push(pathOf(resource));
+			return upcastPartial<IFileSystemWatcher>({ onDidChange: changed.event, dispose: () => { } });
+		};
+		const platform = localFile('/work/platform.code-workspace');
+		const recentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>('recentWorkspaceFiles', [{ uri: platform, name: 'platform', folders: [vscode, docs] }]);
+		let refreshes = 0;
+		await createService({ fileService, recentWorkspaceFiles, refreshVSCodeRecentWorkspaces: () => refreshes++ });
+
+		changed.fire(upcastPartial<FileChangesEvent>({ affects: (resource: URI) => extUri.isEqual(resource, platform) }));
+		await timeout(500);
+
+		assert.deepStrictEqual({ watched, refreshes }, { watched: ['/work/platform.code-workspace'], refreshes: 1 });
+	}));
 
 	test('lists no recent workspace files while workspaces are disabled, and follows the recent list as it changes', async () => {
 		const platform = localFile('/work/platform.code-workspace');

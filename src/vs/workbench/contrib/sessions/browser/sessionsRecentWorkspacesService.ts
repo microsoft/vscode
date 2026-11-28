@@ -90,6 +90,9 @@ export interface ISessionsRecentWorkspacesService {
 	/** The readable `.code-workspace` files with folders from VS Code's history, most recently opened first, including untitled workspaces. */
 	readonly vsCodeRecentWorkspaceFiles: IObservable<readonly IVSCodeRecentWorkspaceFile[]>;
 
+	/** Reads VS Code's history and its workspace files again, as when one of them changed on disk. */
+	refreshVSCodeRecentWorkspaces(): void;
+
 	/** Resolves the first ten own entries and, by default, the first ten imported entries, deduplicated against own history. */
 	getRecentWorkspaces(includeVSCodeRecents?: boolean, collapseWorktrees?: boolean): IRecentWorkspace[];
 
@@ -151,6 +154,10 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		this._refreshVSCodeRecentWorkspaces();
 		this._register(this.workspacesService.onDidChangeRecentlyOpened(() => this._refreshVSCodeRecentWorkspaces()));
 		this._register(this.fileService.onDidChangeFileSystemProviderRegistrations(() => this._refreshVSCodeRecentWorkspaces()));
+	}
+
+	refreshVSCodeRecentWorkspaces(): void {
+		void this._refreshVSCodeRecentWorkspaces();
 	}
 
 	getRecentWorkspaces(includeVSCodeRecents = true, collapseWorktrees = false): IRecentWorkspace[] {
