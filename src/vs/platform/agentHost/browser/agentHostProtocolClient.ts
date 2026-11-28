@@ -1378,7 +1378,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._freshInitializeRequested = false;
 		try {
 			if (freshInitialize) {
-				throw new ProtocolError(AhpErrorCodes.NotFound, 'A fresh initialize was requested');
+				throw new ClientProtocolError(AhpErrorCodes.NotFound, 'A fresh initialize was requested');
 			}
 			const result = await this._dispatchRequest<CommandMap['reconnect']['result'] & { readonly _meta?: Record<string, unknown> }>('reconnect', {
 				channel: ROOT_STATE_URI,
@@ -2453,7 +2453,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 		const result = await this._sendExtensionRequest(RegisterGitHubEnvironmentExtensionMethod, { accountId, credential, ...(name ? { name } : {}) });
 		if (typeof result?.name !== 'string' || (result.environmentId !== undefined && typeof result.environmentId !== 'string')) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid GitHub environment registration');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid GitHub environment registration');
 		}
 		return result;
 	}
@@ -2482,7 +2482,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		try {
 			const result = await raceCancellationError(measurement, token);
 			if (result.sizeBytes !== undefined && (!Number.isSafeInteger(result.sizeBytes) || result.sizeBytes < 0)) {
-				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree size');
+				throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree size');
 			}
 			return result.sizeBytes;
 		} finally {
@@ -2510,7 +2510,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const result = await this._sendExtensionRequest(SessionWorktreeCleanupExtensionMethod, { session: session.toString(), retry, ...(force ? { force } : {}) });
 		const validated = sessionWorktreeCleanupStatusValidator.validate(result);
 		if (validated.error) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree cleanup status');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree cleanup status');
 		}
 		return validated.content;
 	}
@@ -2522,7 +2522,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const result = await this._sendExtensionRequest(ListManagedWorktreesExtensionMethod, { repositories: repositories.map(repository => repository.toString()) });
 		const validated = managedWorktreesValidator.validate(result);
 		if (validated.error) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree inventory');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree inventory');
 		}
 		return validated.content;
 	}
@@ -2623,7 +2623,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		} : undefined);
 		const mode = toAgentExtensionMode(result.mode);
 		if (!mode || !Array.isArray(result.extensions)) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid extension inventory');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid extension inventory');
 		}
 		const extensions = result.extensions.flatMap((extension, index) => {
 			if (!extension || typeof extension !== 'object'
@@ -2951,7 +2951,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 			const snapshot = result.snapshot;
 			if (!snapshot || !isAhpRootChannel(snapshot.resource) || !hasKey(snapshot.state, { agents: true })) {
-				throw new ProtocolError(JSON_RPC_INTERNAL_ERROR, 'Relay root subscription returned no root snapshot');
+				throw new ClientProtocolError(JSON_RPC_INTERNAL_ERROR, 'Relay root subscription returned no root snapshot');
 			}
 			this._subscriptionManager.handleRootSnapshot(snapshot.state, snapshot.fromSeq);
 			this._serverSeq = Math.max(this._serverSeq, snapshot.fromSeq);
@@ -3009,7 +3009,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 		const resource = URI.parse(result.resource, true);
 		if (resource.scheme !== Schemas.file) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned a non-file session state resource: ${resource.toString()}`);
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned a non-file session state resource: ${resource.toString()}`);
 		}
 		return this.resourceUris.fromAgentHost(resource);
 	}
@@ -3022,18 +3022,18 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			...(progressToken ? { progressToken } : {}),
 		});
 		if (result.kind !== kind) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned ${result.kind} debug logs for a ${kind} request`);
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned ${result.kind} debug logs for a ${kind} request`);
 		}
 		const resource = URI.parse(result.resource, true);
 		if (resource.scheme !== Schemas.file) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned a non-file debug log resource: ${resource.toString()}`);
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned a non-file debug log resource: ${resource.toString()}`);
 		}
 		if (!Number.isSafeInteger(result.size) || result.size < 0
 			|| !Number.isSafeInteger(result.uncompressedSize) || result.uncompressedSize < 0) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned invalid debug log artifact sizes');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned invalid debug log artifact sizes');
 		}
 		if (!Array.isArray(result.entries) || result.entries.length > AGENT_HOST_DEBUG_LOGS_MAX_ENTRIES) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid debug log artifact manifest');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid debug log artifact manifest');
 		}
 		const entryPaths = new Set<string>();
 		let manifestSize = 0;
@@ -3042,13 +3042,13 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (!entry.path || entry.path.includes('\\') || segments.some((segment: string) => !segment || segment === '.' || segment === '..')
 				|| !Number.isSafeInteger(entry.size) || entry.size < 0
 				|| entryPaths.has(entry.path)) {
-				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid debug log artifact manifest entry');
+				throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid debug log artifact manifest entry');
 			}
 			entryPaths.add(entry.path);
 			manifestSize += entry.size;
 		}
 		if (!Number.isSafeInteger(manifestSize) || manifestSize !== result.uncompressedSize) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host debug log artifact manifest size does not match its declared size');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host debug log artifact manifest size does not match its declared size');
 		}
 		return {
 			kind: result.kind,
@@ -3080,7 +3080,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}, { timeoutMs: 60_000 });
 		const data = decodeBase64(result.data);
 		if (data.byteLength > AGENT_HOST_DEBUG_LOGS_CHUNK_BYTES) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an oversized debug log chunk');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an oversized debug log chunk');
 		}
 		return { data, eof: result.eof === true };
 	}
