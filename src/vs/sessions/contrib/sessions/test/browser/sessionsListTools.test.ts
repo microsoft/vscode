@@ -205,6 +205,15 @@ suite('Sessions - Sessions list tools', () => {
 		});
 	});
 
+	test('creates a group with appearance and rejects invalid appearance before creation', async () => {
+		const { organize, read, harness } = setup([session('Alpha', 1)]);
+		const { results } = await organize({ action: 'createGroup', name: 'Release', icon: 'rocket', color: 'terminal.ansiRed' });
+		const groupId = (results[0] as { id: string }).id;
+		const group = (await read({ headerId: groupId })).tree[0];
+		const invalid = await organize({ action: 'createGroup', name: 'Invalid', icon: 'not-a-real-icon', color: '#123456' });
+		assert.deepStrictEqual({ appearance: [group.icon, group.color], invalid: (invalid.results[0] as { ok: boolean }).ok, names: harness.instantiationService.get(ISessionGroupsService).getGroups().map(item => item.name) }, { appearance: ['rocket', 'terminal.ansiRed'], invalid: false, names: ['Release'] });
+	});
+
 	test('sets appearance on a group created earlier in the same call', async () => {
 		const { organize, read } = setup([session('Alpha', 1)]);
 		const { results } = await organize({ action: 'createGroup', name: 'Release', key: 'release' }, { action: 'setGroupAppearance', id: 'release', icon: 'rocket', color: 'terminal.ansiRed' });

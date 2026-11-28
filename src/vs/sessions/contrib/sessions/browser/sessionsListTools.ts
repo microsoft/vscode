@@ -307,11 +307,13 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 				const parent = optionalString(operation, 'parent');
 				const sessions = optionalStringArray(operation, 'sessions');
 				const key = optionalString(operation, 'key');
+				const appearance = readGroupAppearance(operation);
 				if (key !== undefined && keys.has(key)) {
 					throw new SessionsListToolInputError(`Key "${key}" already names a group created in this call.`);
 				}
 				const group = list.addGroup(name, parent === undefined ? undefined : this.resolveHeader(parent, keys));
 				const headerId = getSessionGroupSectionId(group.id);
+				list.setGroupAppearance(headerId, appearance);
 				if (key !== undefined) {
 					keys.set(key, headerId);
 				}
@@ -324,18 +326,11 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 				list.renameGroup(this.resolveHeader(requiredString(operation, 'id'), keys), readName(operation));
 				return undefined;
 			case 'setGroupAppearance': {
-				const icon = operation.icon;
-				const color = operation.color;
-				if (icon === undefined && color === undefined) {
+				const appearance = readGroupAppearance(operation);
+				if (appearance.icon === undefined && appearance.color === undefined) {
 					throw new SessionsListToolInputError('Provide "icon" or "color".');
 				}
-				if (icon !== undefined && icon !== null && (typeof icon !== 'string' || !getIconRegistry().getIcon(icon))) {
-					throw new SessionsListToolInputError('"icon" must be a registered icon ID or null.');
-				}
-				if (color !== undefined && color !== null && (typeof color !== 'string' || (!/^#[0-9a-f]{6}$/i.test(color) && !Object.hasOwn(ansiColorMap, color) && !getColorRegistry().getColors().some(entry => entry.id === color)))) {
-					throw new SessionsListToolInputError('"color" must be a registered theme color ID, a #rrggbb color, or null.');
-				}
-				list.setGroupAppearance(this.resolveHeader(requiredString(operation, 'id'), keys), { icon, color });
+				list.setGroupAppearance(this.resolveHeader(requiredString(operation, 'id'), keys), appearance);
 				return undefined;
 			}
 			case 'deleteGroup':
@@ -499,6 +494,17 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 	}
 }
 
+function readGroupAppearance(operation: Record<string, unknown>): { icon?: string | null; color?: string | null } {
+	const { icon, color } = operation;
+	if (icon !== undefined && icon !== null && (typeof icon !== 'string' || !getIconRegistry().getIcon(icon))) {
+		throw new SessionsListToolInputError('"icon" must be a registered icon ID or null.');
+	}
+	if (color !== undefined && color !== null && (typeof color !== 'string' || (!/^#[0-9a-f]{6}$/i.test(color) && !Object.hasOwn(ansiColorMap, color) && !getColorRegistry().getColors().some(entry => entry.id === color)))) {
+		throw new SessionsListToolInputError('"color" must be a registered theme color ID, a #rrggbb color, or null.');
+	}
+	return { icon, color };
+}
+
 const organizeInputSchema: IJSONSchema & { type: 'object' } = {
 	type: 'object',
 	properties: {
@@ -514,7 +520,7 @@ const organizeInputSchema: IJSONSchema & { type: 'object' } = {
 						enum: [...sessionsListActions],
 						description: [
 							'setView: change any of grouping, separateGroupsAndWorkspaces, sorting, filters, resetFilters, showArchived, sessionsPerSection, compact, externalSection.',
-							'createGroup: create a group named "name", optionally nested first in "parent" and holding "sessions"; returns its ID. "key" lets later operations refer to it.',
+							'createGroup: create a group named "name", optionally with "icon" and "color", nested first in "parent" and holding "sessions"; returns its ID. "key" lets later operations refer to it.',
 							'renameGroup: rename group "id" to "name".',
 							'setGroupAppearance: set a custom group icon and/or color; null restores the default.',
 							'deleteGroup: delete group "id".',
@@ -525,8 +531,8 @@ const organizeInputSchema: IJSONSchema & { type: 'object' } = {
 					},
 					id: { type: 'string', description: 'Header ID of the group or section the action changes (renameGroup, setGroupAppearance, deleteGroup, moveHeader, setCollapsed).' },
 					name: { type: 'string', description: 'Group name (createGroup, renameGroup).' },
-					icon: { type: ['string', 'null'], description: 'Registered icon ID, such as "rocket", or null to reset (setGroupAppearance).' },
-					color: { type: ['string', 'null'], description: 'Registered theme color ID or #rrggbb, or null to reset (setGroupAppearance).' },
+					icon: { type: ['string', 'null'], description: 'Registered icon ID, such as "rocket", or null to reset (createGroup, setGroupAppearance).' },
+					color: { type: ['string', 'null'], description: 'Registered theme color ID or #rrggbb, or null to reset (createGroup, setGroupAppearance).' },
 					key: { type: 'string', description: 'Name for the group createGroup creates, which later operations of this call can use instead of its ID.' },
 					parent: { type: ['string', 'null'], description: 'Group to nest in (createGroup, moveHeader); null moves a header to the top level.' },
 					sessions: { type: 'array', items: { type: 'string' }, description: 'Session IDs (createGroup, moveSessions), moved in their current list order.' },
