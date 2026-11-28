@@ -850,6 +850,27 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
+	test('checks right before up that a container that must run still runs, after the container lookup', async () => {
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _runDocker(args: readonly string[], token?: CancellationToken, engine?: DevContainerEngine) {
+				// Another client stops the container after the lookup that selects its labels.
+				if (args[0] === 'ps' && args[1] === '-a') {
+					this.existingContainerStates = this.dockerCommands.some(command => command[0] === 'ps' && command[1] === '-a') ? ['exited'] : ['running'];
+				}
+				return super._runDocker(args, token, engine);
+			}
+		}());
+		service.wsl = true;
+		service.expectExistingContainer = true;
+		service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: URI.file('/workspace/.devcontainer/devcontainer.json').toJSON() }, mergedConfiguration: { mounts: [] } });
+		const connected = await service.connect({ connectionId: 'wsl', workspaceFolder: '/workspace', name: 'Project', requireRunning: true }).then(() => true, (error: Error) => error.message);
+		assert.deepStrictEqual({
+			connected,
+			lookups: service.dockerCommands.filter(args => args[0] === 'ps' && args[1] === '-a').length,
+			up: service.devContainerArgs.filter(args => args[0] === 'up').length,
+		}, { connected: 'The Dev Container for \'Project\' is not running.', lookups: 2, up: 0 });
+	});
+
 	test('in WSL, fails a connection whose container lookup fails rather than starting a container with other labels', async () => {
 		const createService = (setup: (service: TestDevContainerAgentHostMainService) => void) => {
 			const service = store.add(new class extends TestDevContainerAgentHostMainService {

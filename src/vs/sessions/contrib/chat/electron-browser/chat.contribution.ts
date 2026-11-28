@@ -61,7 +61,7 @@ import { IChatWindowService } from '../../../../workbench/contrib/chatWindow/bro
 import { getRemoteName } from '../../../../platform/remote/common/remoteHosts.js';
 import { IDevContainerAgentHostService, IDevContainerAgentHostTarget } from '../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 
@@ -477,6 +477,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 			return 'unsupported';
 		}
 		let folderUri = intent.folderUri;
+		let hostConnected: Promise<boolean> | undefined;
 		if (!folderUri && intent.remote?.folder) {
 			let resolution: RemoteWorkspaceHandoffResult;
 			try {
@@ -492,17 +493,24 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 				return undefined;
 			}
 			folderUri = resolution.folderUri;
+			hostConnected = resolution.connected;
 		}
 		if (!folderUri) {
 			return 'unsupported';
 		}
 		// Without a configuration file, the Dev Containers CLI selects `.devcontainer/devcontainer.json` over `.devcontainer.json`.
-		if (selection.configFile === '.devcontainer.json' && await this.fileService.exists(joinPath(folderUri, '.devcontainer', 'devcontainer.json'))) {
-			this.logService.info('[AgentsHandoff] this Dev Container window uses another configuration file of its folder than this window');
-			return 'unsupported';
-		}
-		if (token.isCancellationRequested) {
-			return undefined;
+		if (selection.configFile === '.devcontainer.json') {
+			// A remote host's files are unavailable until it connects. The handoff reports connection failures.
+			const nestedConfigurationExists = await raceCancellation(hostConnected ?? Promise.resolve(true), token, false)
+				? await this.hasFile(joinPath(folderUri, '.devcontainer', 'devcontainer.json'))
+				: undefined;
+			if (token.isCancellationRequested) {
+				return undefined;
+			}
+			if (nestedConfigurationExists !== false) {
+				this.logService.info('[AgentsHandoff] this Dev Container window may use another configuration file of its folder than this window');
+				return 'unsupported';
+			}
 		}
 		const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
 			uri: folderUri,
@@ -528,6 +536,16 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		} finally {
 			// The connection stays, now with the window's sessions, until the container is idle.
 			await target.release();
+		}
+	}
+
+	/** Whether a file exists, or `undefined` when that can't be told, for example while its host is unavailable. */
+	private async hasFile(resource: URI): Promise<boolean | undefined> {
+		try {
+			await this.fileService.resolve(resource);
+			return true;
+		} catch (error) {
+			return toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND ? false : undefined;
 		}
 	}
 

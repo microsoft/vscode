@@ -407,7 +407,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 					workspaceSelector = selectorArgs;
 				}
 				// `up` starts a stopped container, which a connection without user action must not do, so this checks right before it.
-				if (config.requireRunning && !await this._isFolderContainerRunning(folderContainer.value)) {
+				if (config.requireRunning && !await this._isFolderContainerRunning(folderContainer, engine, tokenSource.token)) {
 					throw new Error(localize('devContainerAgentHost.containerNotRunning', "The Dev Container for '{0}' is not running.", config.name));
 				}
 				const up = await this._runDevContainerStage(
@@ -1466,11 +1466,14 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	/**
 	 * Whether the containers that `up` reuses for the folder and its selected configuration file run. Another
-	 * configuration file's container may run while that one is stopped, and `up` would start it.
+	 * configuration file's container may run while that one is stopped, and `up` would start it. States from an earlier
+	 * lookup, such as for the user state mount, are queried again, as another client may have stopped the container since.
 	 */
-	private async _isFolderContainerRunning(folderContainer: Promise<IDevContainerFolderContainer>): Promise<boolean> {
-		const { states } = await folderContainer;
-		return states.length > 0 && states.every(isDevContainerRunning);
+	private async _isFolderContainerRunning(folderContainer: Lazy<Promise<IDevContainerFolderContainer>>, engine: DevContainerEngine, token: CancellationToken): Promise<boolean> {
+		const lookedUp = folderContainer.hasValue;
+		const { idLabels, states } = await folderContainer.value;
+		const current = lookedUp ? await this._listContainerStates(idLabels, engine, token) : states;
+		return current.length > 0 && current.every(isDevContainerRunning);
 	}
 
 	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
