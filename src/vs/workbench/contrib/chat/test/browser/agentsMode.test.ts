@@ -10,6 +10,7 @@ import { EventType as TouchEventType } from '../../../../../base/browser/touch.j
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { getActiveElement, isAncestorUsingFlowTo, setParentFlowTo } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
@@ -196,6 +197,7 @@ suite('Agents mode actions', () => {
 				isVisible: (part: Parts) => part === Parts.AUXILIARYBAR_PART && auxiliaryBarVisible,
 				isAuxiliaryBarMaximized: () => maximized,
 				hasFocus: () => false,
+				getContainer: () => mainWindow.document.createElement('div'),
 				mainContainerDimension: { width: 1184, height: 800 },
 				getSize: () => ({ width, height: 800 }),
 				setSize: (_part: Parts, size: { width: number }) => { width = size.width; sizes.push(size.width); },
@@ -481,7 +483,7 @@ suite('Agents mode actions', () => {
 			 * Where the focus is, outside the Chat view, when entering, with the chat part shown: in none of the parts, nowhere
 			 * or on an overlay that goes with the switch, or in another part
 			 */
-			readonly focusedOutsideChatView?: 'nowhere' | 'overlay' | 'editor';
+			readonly focusedOutsideChatView?: 'nowhere' | 'overlay' | 'overlayFlowingToPart' | 'editor';
 		}
 
 		async function run(scenario: IScenario) {
@@ -504,17 +506,36 @@ suite('Agents mode actions', () => {
 				calls.push(`open ${id}`);
 				visible = true;
 			});
+			// The containers of the parts of an editor window: asking for one of the parts of the Agents window throws, like the
+			// layout. The layout's focus of a part follows an element that flows to it, such as an overlay pointing at it
+			const partContainers = new Map<Parts, HTMLElement>();
+			const getContainer = (_window: Window, part?: Parts): HTMLElement => {
+				if (part === undefined) {
+					return mainWindow.document.body;
+				}
+				if (part === Parts.SESSIONS_PART || part === Parts.CUSTOM_VIEW_GRID_PART) {
+					throw new Error(`Unknown part ${part}`);
+				}
+				let container = partContainers.get(part);
+				if (!container) {
+					container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+					disposables.add(toDisposable(() => container?.remove()));
+					partContainers.set(part, container);
+				}
+				return container;
+			};
 			instantiation.stub(IWorkbenchLayoutService, {
 				onDidChangePartVisibility: partVisibilityChange.event,
 				isAuxiliaryBarMaximized: () => false,
 				getSize: () => ({ width: 300, height: 800 }),
 				isVisible: (part: Parts) => part === Parts.AUXILIARYBAR_PART ? visible : part === Parts.CHAT_PART && chatPartVisible,
+				getContainer,
 				hasFocus: (part: Parts) => {
-					// Like the layout of an editor window, which does not have the parts of the Agents window
-					if (part === Parts.SESSIONS_PART || part === Parts.CUSTOM_VIEW_GRID_PART) {
-						throw new Error(`Unknown part ${part}`);
+					if (part === Parts.AUXILIARYBAR_PART) {
+						return chatViewFocused;
 					}
-					return part === Parts.AUXILIARYBAR_PART ? chatViewFocused : part === Parts.EDITOR_PART && scenario.focusedOutsideChatView === 'editor';
+					const activeElement = getActiveElement();
+					return !!activeElement && isAncestorUsingFlowTo(activeElement, getContainer(mainWindow, part));
 				},
 				focusPart: (part: Parts) => { calls.push(`focus ${part}`); },
 				setPartHidden: (hidden: boolean, part: Parts) => {
@@ -533,8 +554,15 @@ suite('Agents mode actions', () => {
 
 			const overlay = mainWindow.document.body.appendChild(mainWindow.document.createElement('button'));
 			disposables.add(toDisposable(() => overlay.remove()));
-			if (scenario.focusedOutsideChatView === 'overlay') {
+			if (scenario.focusedOutsideChatView === 'overlay' || scenario.focusedOutsideChatView === 'overlayFlowingToPart') {
+				if (scenario.focusedOutsideChatView === 'overlayFlowingToPart') {
+					const target = getContainer(mainWindow, Parts.STATUSBAR_PART).appendChild(mainWindow.document.createElement('div'));
+					target.id = 'agentsModeTestStatusBarEntry';
+					setParentFlowTo(overlay, target);
+				}
 				overlay.focus();
+			} else if (scenario.focusedOutsideChatView === 'editor') {
+				getContainer(mainWindow, Parts.EDITOR_PART).appendChild(mainWindow.document.createElement('input')).focus();
 			}
 
 			let auxiliaryBar = instantiation.createInstance(AgentsModeAuxiliaryBar);
@@ -601,6 +629,7 @@ suite('Agents mode actions', () => {
 				chatViewFocusedFocusTakenElsewhere: await run({ visibleBefore: true, chatViewFocused: 'focusTakenElsewhere' }),
 				focusedNowhere: await run({ visibleBefore: true, focusedOutsideChatView: 'nowhere' }),
 				focusedOnOverlay: await run({ visibleBefore: true, focusedOutsideChatView: 'overlay' }),
+				focusedOnOverlayFlowingToPart: await run({ visibleBefore: true, focusedOutsideChatView: 'overlayFlowingToPart' }),
 				focusedInEditorLeftToLayout: await run({ visibleBefore: true, focusedOutsideChatView: 'editor' }),
 			}, {
 				hiddenBefore: { afterEnter: shownOnEnter, afterLeave: hiddenOnLeave },
@@ -619,6 +648,8 @@ suite('Agents mode actions', () => {
 				// to the chat part through the layout, as the chat part takes the editor area, so this does not focus it again
 				focusedNowhere: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				focusedOnOverlay: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
+				// Also where the overlay flows to a part, such as a callout pointing at a status bar entry: it goes with the switch
+				focusedOnOverlayFlowingToPart: { afterEnter: { visible: true, calls: [`open ${ChatViewId}`, `focus ${Parts.CHAT_PART}`] }, afterLeave: { visible: true, calls: [] } },
 				focusedInEditorLeftToLayout: { afterEnter: shownOnEnter, afterLeave: { visible: true, calls: [] } },
 			});
 		});

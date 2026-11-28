@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { getActiveElement } from '../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
@@ -32,9 +33,9 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 
 	/**
 	 * The parts the focus can be in, outside of which it is in none of them, such as on an overlay or nowhere: the parts
-	 * that the workbench of an editor window creates, keep in sync with them. Only those: asking the layout for the focus
+	 * that the workbench of an editor window creates, keep in sync with them. Only those: asking the layout for the container
 	 * of a part that the window does not have throws, such as for the parts of the Agents window. The chat part is the
-	 * exception: the window may not have one, but the layout answers that it has no focus then.
+	 * exception: the window may not have one, but the layout answers that it has no container then.
 	 */
 	private static readonly PARTS: readonly Parts[] = [Parts.TITLEBAR_PART, Parts.BANNER_PART, Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.CHAT_PART, Parts.EDITOR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART, Parts.STATUSBAR_PART];
 
@@ -62,13 +63,23 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 			if (width !== undefined && (!entering || this.storageService.getNumber(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, StorageScope.PROFILE) === undefined)) {
 				this.storageService.store(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, width, StorageScope.PROFILE, StorageTarget.MACHINE);
 			}
-			this.focusChatPartOnEnter = entering && (this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART) || !AgentsModeAuxiliaryBar.PARTS.some(part => this.layoutService.hasFocus(part)));
+			this.focusChatPartOnEnter = entering && (this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART) || !this.isFocusInPart());
 		}));
 
 		// A window that left the mode while it could not run its leaving, such as one that restarts with the mode turned off
 		if (!agentsModeService.isActive) {
 			this.leaveOnceRestored(lifecycleService).catch(onUnexpectedError);
 		}
+	}
+
+	/**
+	 * Whether the focus is in one of the window's parts, by where it is in the DOM: not by the layout's focus of a part,
+	 * which follows an overlay that flows to an element of the part, such as a spotlight callout pointing at a status bar
+	 * entry, though the overlay goes with the switch.
+	 */
+	private isFocusInPart(): boolean {
+		const activeElement = getActiveElement();
+		return !!activeElement && AgentsModeAuxiliaryBar.PARTS.some(part => !!this.layoutService.getContainer(mainWindow, part)?.contains(activeElement));
 	}
 
 	/**
