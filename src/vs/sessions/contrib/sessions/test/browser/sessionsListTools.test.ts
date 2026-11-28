@@ -214,6 +214,20 @@ suite('Sessions - Sessions list tools', () => {
 		assert.deepStrictEqual({ appearance: [group.icon, group.color], invalid: (invalid.results[0] as { ok: boolean }).ok, names: harness.instantiationService.get(ISessionGroupsService).getGroups().map(item => item.name) }, { appearance: ['rocket', 'terminal.ansiRed'], invalid: false, names: ['Release'] });
 	});
 
+	test('rejects inherited object properties as icons for group creation and updates', async () => {
+		const { organize, read, harness } = setup([session('Alpha', 1)], { groups: [{ id: 'release', name: 'Release', createdAt: 1, icon: 'rocket', color: '#123456' }] });
+		const failures: boolean[] = [];
+		for (const icon of ['constructor', 'toString', '__proto__']) {
+			const created = await organize({ action: 'createGroup', name: icon, icon });
+			const updated = await organize({ action: 'setGroupAppearance', id: 'group:release', icon, color: '#abcdef' });
+			failures.push((created.results[0] as { ok: boolean }).ok, (updated.results[0] as { ok: boolean }).ok);
+		}
+		const group = (await read({ headerId: 'group:release' })).tree[0];
+		assert.deepStrictEqual({ failures, groups: harness.instantiationService.get(ISessionGroupsService).getGroups().map(item => item.name), appearance: [group.icon, group.color] }, {
+			failures: [false, false, false, false, false, false], groups: ['Release'], appearance: ['rocket', '#123456'],
+		});
+	});
+
 	test('sets appearance on a group created earlier in the same call', async () => {
 		const { organize, read } = setup([session('Alpha', 1)]);
 		const { results } = await organize({ action: 'createGroup', name: 'Release', key: 'release' }, { action: 'setGroupAppearance', id: 'release', icon: 'rocket', color: 'terminal.ansiRed' });

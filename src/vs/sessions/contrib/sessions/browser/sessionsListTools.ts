@@ -496,7 +496,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 
 function readGroupAppearance(operation: Record<string, unknown>): { icon?: string | null; color?: string | null } {
 	const { icon, color } = operation;
-	if (icon !== undefined && icon !== null && (typeof icon !== 'string' || !getIconRegistry().getIcon(icon))) {
+	if (icon !== undefined && icon !== null && (typeof icon !== 'string' || getIconRegistry().getIcon(icon)?.id !== icon)) {
 		throw new SessionsListToolInputError('"icon" must be a registered icon ID or null.');
 	}
 	if (color !== undefined && color !== null && (typeof color !== 'string' || (!/^#[0-9a-f]{6}$/i.test(color) && !Object.hasOwn(ansiColorMap, color) && !getColorRegistry().getColors().some(entry => entry.id === color)))) {
