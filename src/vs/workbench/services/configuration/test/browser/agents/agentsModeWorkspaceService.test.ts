@@ -356,6 +356,18 @@ suite('AgentsModeWorkspaceService', () => {
 		});
 	}));
 
+	test('a folder window that followed a chat into a worktree enters the mode with its folder\'s own location as its folder', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folderUri = joinPath(ROOT, 'repo');
+		const worktree = joinPath(ROOT, 'repo.worktrees', 'first');
+		await fileService.createFolder(worktree);
+		const folderObject = await createWindowWithFolderSetting({ id: 'folder-window', uri: folderUri }, folderUri);
+		const moved = await folderObject.setFolderLocation(worktree);
+
+		await folderObject.setAgentsMode(true);
+
+		assert.deepStrictEqual({ moved, windowFolders: folderObject.windowFolders.map(folder => folder.toString()) }, { moved: true, windowFolders: [folderUri.toString()] });
+	}));
+
 	test('a folder window that mounts its own folder in the mode hears the workspace name change on entering and leaving', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const folderUri = joinPath(ROOT, 'folder');
 		const folderObject = await createWindowWithFolderSetting({ id: 'folder-window', uri: folderUri }, folderUri);
