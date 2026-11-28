@@ -12,6 +12,7 @@ import { IMultiDiffSourceResolver, IMultiDiffSourceResolverService, IResolvedMul
 import { sortMultiDiffEditorFileListItems } from '../../multiDiffEditor/common/multiDiffEditor.js';
 import { ISessionFileChange } from '../../../services/sessions/common/session.js';
 import { ChangesViewMode } from '../../sessions/common/changes.js';
+import type { IChangesRepository } from '../../sessions/common/changesRepositories.js';
 import { getActiveSessionChanges, IChangesSessionObservables, IChangesViewService } from '../../sessions/common/changesViewService.js';
 import { getMainWindowHost, getWindowHost, ISessionHostService, SessionHostKind } from '../../../services/sessions/browser/sessionHost.js';
 import { ISessionsManagementService } from '../../sessions/common/sessionsManagement.js';
@@ -63,7 +64,12 @@ export class ChangesMultiDiffSourceResolver extends Disposable implements IMulti
 	async resolveDiffSource(uri: URI): Promise<IResolvedMultiDiffSource> {
 		const sessionResource = this._sessionChangesService.getSessionResource(uri)!;
 		const chatResource = this._sessionChangesService.getChatResource(uri);
-		const { changes: changesObs, workingDirectories: workingDirectoriesObs } = getChangesEditorChanges(this, this.changesViewService, this._sessionHostService, this._sessionsManagementService, sessionResource, chatResource);
+		const {
+			changes: changesObs,
+			workingDirectories: workingDirectoriesObs,
+			repositories: repositoriesObs,
+			repository: repositoryObs,
+		} = getChangesEditorChanges(this, this.changesViewService, this._sessionHostService, this._sessionsManagementService, sessionResource, chatResource);
 
 		const resourcesObs = derivedOpts<readonly MultiDiffEditorItem[]>({
 			owner: this,
@@ -71,10 +77,20 @@ export class ChangesMultiDiffSourceResolver extends Disposable implements IMulti
 				isEqual(x.originalUri, y.originalUri) &&
 				isEqual(x.modifiedUri, y.modifiedUri)),
 		}, reader => {
-			const { files, testFiles } = this._testFileSeparator.separate(changesObs.read(reader), workingDirectoriesObs, reader);
-			// Order the diffs like the Changes view: sorted like the Source Control view, with separated test files last.
+			// Order the diffs like the Changes view: grouped by repository with Other Changes last,
+			// sorted like the Source Control view, with separated test files last in each group.
+			const allChanges = changesObs.read(reader);
 			const viewMode = this.changesViewService.viewModeObs.read(reader) === ChangesViewMode.Tree ? 'tree' : 'list';
-			return [files, testFiles].flatMap(changes => sortMultiDiffEditorFileListItems(changes, getChangesEditorFileResource, viewMode)).map(change => {
+			const repositories = repositoriesObs.read(reader);
+			const repository = repositoryObs.read(reader);
+			const groups: readonly { readonly items: readonly ISessionFileChange[]; readonly mode: 'list' | 'tree' }[] = repositories.length > 0 && !repository
+				? this.changesViewService.groupByRepository(allChanges, getChangesEditorFileResource, repositories)
+					.map(group => ({ items: group.items, mode: group.repository ? viewMode : 'list' }))
+				: [{ items: allChanges, mode: viewMode }];
+			return groups.flatMap(({ items, mode }) => {
+				const { files, testFiles } = this._testFileSeparator.separate(items, workingDirectoriesObs, reader);
+				return [files, testFiles].flatMap(bucket => sortMultiDiffEditorFileListItems(bucket, getChangesEditorFileResource, mode));
+			}).map(change => {
 				const resource = getChangesEditorFileResource(change);
 				return new MultiDiffEditorItem(change.originalUri, change.modifiedUri, resource, undefined, {
 					[SessionChangesFileResourceContext.key]: resource.toString(),
@@ -86,13 +102,29 @@ export class ChangesMultiDiffSourceResolver extends Disposable implements IMulti
 	}
 }
 
-/** The changes a Changes editor shows, whether those of the chat it names are still loading, and its active changeset's working directories. */
+/** The changes a Changes editor shows, whether those of the chat it names are still loading, and its active changeset's working directories and repository scope. */
 export interface IChangesEditorChanges {
 	readonly changes: IObservable<readonly ISessionFileChange[]>;
 	/** Always `false` for an editor that names no chat, which waits for the changes of the active session instead. */
 	readonly loading: IObservable<boolean>;
 	readonly workingDirectories: IObservable<readonly URI[]>;
+	readonly repositories: IObservable<readonly IChangesRepository[]>;
+	readonly repository: IObservable<IChangesRepository | undefined>;
 }
+
+interface IChangesEditorSnapshot {
+	readonly changes: readonly ISessionFileChange[];
+	readonly workingDirectories: readonly URI[];
+	readonly repositories: readonly IChangesRepository[];
+	readonly repository: IChangesRepository | undefined;
+}
+
+const emptyChangesEditorSnapshot: IChangesEditorSnapshot = {
+	changes: [],
+	workingDirectories: [],
+	repositories: [],
+	repository: undefined,
+};
 
 /**
  * The changes a Changes editor of `sessionResource` shows. With `chatResource`, from that chat only: whichever chat or
@@ -109,20 +141,24 @@ export function getChangesEditorChanges(owner: object, changesViewService: IChan
 		const sessionObs = observableFromEvent(owner, sessionsManagementService.onDidChangeSessions, () => sessionsManagementService.getSession(sessionResource));
 		const chatObs = derived(owner, reader => sessionObs.read(reader)?.chats.read(reader).find(chat => isEqual(chat.resource, chatResource)));
 		const changes = changesViewService.getSessionChanges(sessionObs, chatObs);
-		const snapshot = derivedObservableWithCache<{ readonly changes: readonly ISessionFileChange[]; readonly workingDirectories: readonly URI[] }>(owner, (reader, lastValue) => {
+		const snapshot = derivedObservableWithCache<IChangesEditorSnapshot>(owner, (reader, lastValue) => {
 			const chat = chatObs.read(reader);
 			if (!chat) {
-				return lastValue ?? { changes: [], workingDirectories: [] };
+				return lastValue ?? emptyChangesEditorSnapshot;
 			}
 			return {
 				changes: changes.changesObs.read(reader),
 				workingDirectories: getChangesetWorkingDirectories(sessionObs.read(reader), chat, changes.changesetObs?.read(reader), reader),
+				repositories: changes.repositoriesObs?.read(reader) ?? [],
+				repository: changes.repositoryObs?.read(reader),
 			};
 		});
 		return {
 			changes: derived(owner, reader => snapshot.read(reader).changes),
 			loading: derived(owner, reader => !!chatObs.read(reader) && changes.changesetLoadingObs.read(reader)),
 			workingDirectories: derived(owner, reader => snapshot.read(reader).workingDirectories),
+			repositories: derived(owner, reader => snapshot.read(reader).repositories),
+			repository: derived(owner, reader => snapshot.read(reader).repository),
 		};
 	}
 
@@ -137,13 +173,13 @@ export function getChangesEditorChanges(owner: object, changesViewService: IChan
 	const chatObs = derived(owner, reader => hostObs.read(reader)?.chat.read(reader));
 	const mainWindowHost = getMainWindowHost(sessionHostService);
 	let sessionChanges: IChangesSessionObservables | undefined;
-	const snapshot = derivedObservableWithCache<{ readonly changes: readonly ISessionFileChange[]; readonly workingDirectories: readonly URI[] }>(owner, (reader, lastValue) => {
+	const snapshot = derivedObservableWithCache<IChangesEditorSnapshot>(owner, (reader, lastValue) => {
 		const host = hostObs.read(reader);
 		const isActive = !host || (getWindowHost(host).kind === SessionHostKind.MainWindow && isEqual(mainWindowHost.session.read(reader)?.resource, sessionResource));
 		const changes = isActive ? getActiveSessionChanges(changesViewService) : (sessionChanges ??= changesViewService.getSessionChanges(sessionObs, chatObs));
 		const resource = changes.resourceObs.read(reader);
 		if (!resource || !isEqual(resource, sessionResource)) {
-			return lastValue ?? { changes: [], workingDirectories: [] };
+			return lastValue ?? emptyChangesEditorSnapshot;
 		}
 
 		const session = (isActive ? mainWindowHost.session.read(reader) : undefined) ?? sessionObs.read(reader);
@@ -151,12 +187,16 @@ export function getChangesEditorChanges(owner: object, changesViewService: IChan
 		return {
 			changes: changes.changesObs.read(reader),
 			workingDirectories: getChangesetWorkingDirectories(session, chat, changes.changesetObs?.read(reader), reader),
+			repositories: changes.repositoriesObs?.read(reader) ?? [],
+			repository: changes.repositoryObs?.read(reader),
 		};
 	});
 	return {
 		changes: derived(owner, reader => snapshot.read(reader).changes),
 		loading: constObservable(false),
 		workingDirectories: derived(owner, reader => snapshot.read(reader).workingDirectories),
+		repositories: derived(owner, reader => snapshot.read(reader).repositories),
+		repository: derived(owner, reader => snapshot.read(reader).repository),
 	};
 }
 
