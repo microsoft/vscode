@@ -165,6 +165,30 @@ suite('InlineChatIntent', () => {
 		expect(metadata.promptQuery.document).toBe(documentContext.document);
 	});
 
+	test('Shows a readable message for ignored files and models without tool calling', async () => {
+		const run = async (ignored: boolean) => {
+			const intent = new InlineChatIntent(
+				{ createInstance: vi.fn(() => ({})) } as unknown as IInstantiationService,
+				{ getChatEndpoint: vi.fn().mockResolvedValue({ supportsToolCalls: false, name: 'Test Model' }) } as unknown as IEndpointProvider,
+				{} as IAuthenticationService,
+				{} as ILogService,
+				{ isCopilotIgnored: vi.fn().mockResolvedValue(ignored) } as unknown as IIgnoreService,
+				{} as IEditSurvivalTrackerService,
+				{} as IOctoKitService
+			);
+			const document = createTextDocumentData(URI.parse('file:///test.ts'), 'test content', 'typescript').document;
+			const request = {
+				prompt: 'test prompt',
+				location2: new ChatRequestEditorData({} as vscode.TextEditor, document, {} as vscode.Selection, {} as vscode.Range),
+			} as unknown as vscode.ChatRequest;
+			const documentContext = { document: TextDocumentSnapshot.create(document) } as IDocumentContext;
+			const result = await intent.handleRequest(new Conversation('someId', [{ setMetadata: vi.fn() } as unknown as Turn]), request, {} as vscode.ChatResponseStream, CancellationToken.None, documentContext, 'agent', ChatLocation.Editor, {} as ChatTelemetryBuilder);
+			return result.errorDetails?.message;
+		};
+
+		expect([await run(true), await run(false)]).toEqual(['Copilot is disabled for this file.', 'Test Model cannot be used for inline chat']);
+	});
+
 	test('Inline tool loop emits an invoke_agent OTel root span', async () => {
 		const harness = createInlineChatHarness();
 
