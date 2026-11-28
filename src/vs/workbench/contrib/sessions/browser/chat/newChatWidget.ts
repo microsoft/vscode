@@ -37,7 +37,7 @@ import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace
 import { IOpenNewSessionResult, ISessionsService } from '../sessionsService.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
-import { ISessionsProvider } from '../../common/sessionsProvider.js';
+import { ISessionDraftConfiguration, ISessionsProvider, ISessionWorktreeConfiguration } from '../../common/sessionsProvider.js';
 import { getNoWorkspaceDescription, getQuickChatProviderLabel, getRemoteQuickChatSelectedLabel } from './noWorkspaceChoice.js';
 import { shouldShowGitHubWorkspaceGroupSignIn } from '../../../../services/sessions/browser/sessionsAuthGate.js';
 import { AGENTIC_SIGN_IN_COMMAND_ID, FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_COMMAND_ID, FOCUS_NEW_SESSION_HARNESS_PICKER_COMMAND_ID, FOCUS_NEW_SESSION_WORKSPACE_PICKER_COMMAND_ID } from '../../common/sessionCommands.js';
@@ -3934,26 +3934,22 @@ export class NewChatWidget extends Disposable {
 	private readonly _workspaceFoldersReplacements = new WeakMap<ISession, ISession>();
 	/** Replacements that did not keep a choice of the draft they replaced, and the drafts that replaced them in turn: a send is refused once, so that the user checks them. */
 	private readonly _draftsWithoutKeptChoices = new WeakSet<ISession>();
-	/** The isolation each replacement is to keep until it is checked to, which a draft that replaces it before is to keep. */
-	private readonly _expectedIsolations = new WeakMap<ISession, string>();
 	/** Checking that the latest replacement kept the choices it was created with; a send to it waits for it. */
 	private readonly _carriedChoicesCheck = this._register(new MutableDisposable<{ readonly session: ISession; readonly checked: Promise<void>; dispose(): void }>());
 
 	/**
 	 * Checks, once its configuration resolved, that `replacement`, created with the choices of the draft it replaced, kept
-	 * the isolation it is to keep (`isolation`), which its new folders may not offer, as a folder that is no repository
-	 * offers no worktree. Its folders do not change its agent's model, mode or permissions, and a branch it is created with
-	 * stays. When it did not keep it, or its configuration does not resolve in time, it is marked, so that a send is refused
-	 * once. Nothing is applied to it, so that choices the user makes on it stand. A draft that replaces it before it is
-	 * checked is to keep the same isolation.
+	 * the isolation and base branch it was created with (`carried`), which its new folders may not offer, as a folder that
+	 * is no repository offers no worktree. Its folders do not change its agent's model, mode or permissions. When it did not
+	 * keep them, or its configuration does not resolve in time, it is marked, so that a send is refused once. Nothing is
+	 * applied to it, so that choices the user makes on it stand.
 	 */
-	private _checkCarriedChoices(replacement: ISession, isolation: string | undefined): void {
+	private _checkCarriedChoices(replacement: ISession, carried: ISessionWorktreeConfiguration): void {
 		const provider = this.sessionsProvidersService.getProvider(replacement.providerId, replacement.sessionId);
-		if (!provider || !isolation) {
+		if (!provider || !carried.isolationMode && !carried.branch) {
 			this._carriedChoicesCheck.clear();
 			return;
 		}
-		this._expectedIsolations.set(replacement, isolation);
 		const cts = new CancellationTokenSource();
 		const check: { readonly session: ISession; checked: Promise<void>; dispose(): void } = { session: replacement, checked: Promise.resolve(), dispose: () => cts.dispose(true) };
 		check.checked = (async () => {
@@ -3969,8 +3965,8 @@ export class NewChatWidget extends Disposable {
 				}
 				return;
 			}
-			this._expectedIsolations.delete(replacement);
-			if (state !== 'resolved' || this._getEffectiveIsolation(replacement) !== isolation) {
+			const kept = state === 'resolved' ? this._getEffectiveWorktreeConfiguration(replacement) : undefined;
+			if (!kept || (carried.isolationMode && kept.isolationMode !== carried.isolationMode) || (carried.branch && kept.branch !== carried.branch)) {
 				this._draftsWithoutKeptChoices.add(replacement);
 			}
 			if (this._carriedChoicesCheck.value === check) {
@@ -3980,17 +3976,20 @@ export class NewChatWidget extends Disposable {
 		this._carriedChoicesCheck.value = check;
 	}
 
-	/** The isolation `draft` works with, as its host resolved its configuration, named as draft choices name it. */
-	private _getEffectiveIsolation(draft: ISession): string | undefined {
+	/** The isolation and base branch `draft` works with, as its host resolved its configuration, named as draft choices name them. */
+	private _getEffectiveWorktreeConfiguration(draft: ISession): ISessionWorktreeConfiguration {
 		const provider = this.sessionsProvidersService.getProvider(draft.providerId, draft.sessionId);
 		const config = provider?.sessionConfig?.getSessionConfig(draft.sessionId, draft.mainChat.get().resource);
 		if (!config) {
-			return provider?.getDraftSessionConfiguration?.(draft.sessionId)?.isolationMode;
+			const configuration = provider?.getDraftSessionConfiguration?.(draft.sessionId);
+			return { isolationMode: configuration?.isolationMode, branch: configuration?.branch };
 		}
-		const property = getSessionWorkspaceProperties(config.schema).isolation;
 		// The host may leave a value at its default out of the values
-		const isolation = readSessionIsolation(property, property && (config.values[property.key] ?? property.schema.default));
-		return isolation === 'folder' ? 'workspace' : isolation;
+		const valueOf = (property: { readonly key: string; readonly schema: { readonly default?: unknown } } | undefined) => property && (config.values[property.key] ?? property.schema.default);
+		const workspace = getSessionWorkspaceProperties(config.schema);
+		const isolation = readSessionIsolation(workspace.isolation, valueOf(workspace.isolation));
+		const branch = valueOf(workspace.baseBranch);
+		return { isolationMode: isolation === 'folder' ? 'workspace' : isolation, branch: typeof branch === 'string' ? branch : undefined };
 	}
 
 	/**
@@ -4018,9 +4017,9 @@ export class NewChatWidget extends Disposable {
 				host.setRequestedTarget({ ...host.requestedTarget?.get(), folderUri }, 'background');
 			}
 			const selectionId = this._workspacePicker.selectionId;
-			// The replacement is created with the draft's agent and choices, such as its model, mode and isolation: only its
-			// folders change
-			const draftOptions = this._getDraftOptions(session);
+			// The replacement is created with the draft's agent and choices, such as its model, mode, isolation and, while it
+			// starts in the same folder, base branch: only its folders change
+			const draftOptions = this._getDraftOptions(session, folderUri);
 			// In the background, as following another folder does: the edit does not bring the draft forward
 			const result = await this._onWorkspaceSelected(folderUri, { providerId: session.providerId, sessionTypeId: session.sessionType }, true, draftOptions);
 			const replacement = result?.created ? result.session : undefined;
@@ -4034,8 +4033,7 @@ export class NewChatWidget extends Disposable {
 				}
 				// An agent that cannot work in the new folders is replaced by another, which has its own choices
 				if (replacement.providerId === session.providerId && replacement.sessionType === session.sessionType) {
-					// The isolation the draft is still to keep, when it was not checked yet, as its configuration did not resolve
-					this._checkCarriedChoices(replacement, this._expectedIsolations.get(session) ?? draftOptions.isolationMode);
+					this._checkCarriedChoices(replacement, { isolationMode: draftOptions.isolationMode, branch: draftOptions.branch });
 				}
 			}
 		})();
@@ -4108,9 +4106,16 @@ export class NewChatWidget extends Disposable {
 		return {};
 	}
 
-	/** The choices of a draft, to keep them in a draft that replaces it, as a saved draft is restored. */
-	private _getDraftOptions(session: ISession): ICreateNewSessionOptions {
-		const configuration = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId)?.getDraftSessionConfiguration?.(session.sessionId);
+	/**
+	 * The choices of a draft, to keep them in a draft that replaces it, as a saved draft is restored.
+	 * @param folderUri The folder the draft that replaces it starts in, which keeps its base branch only when it is the
+	 * draft's, as a branch is its repository's.
+	 */
+	private _getDraftOptions(session: ISession, folderUri?: URI): ICreateNewSessionOptions {
+		const draftConfiguration = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId)?.getDraftSessionConfiguration?.(session.sessionId);
+		const keepBranch = !folderUri || this.uriIdentityService.extUri.isEqual(session.workspace.get()?.folders[0]?.root, folderUri);
+		const { branch: _branch, ...withoutBranch } = draftConfiguration ?? {};
+		const configuration: ISessionDraftConfiguration | undefined = draftConfiguration && !keepBranch ? withoutBranch : draftConfiguration;
 		return {
 			providerId: session.providerId,
 			sessionTypeId: session.sessionType,

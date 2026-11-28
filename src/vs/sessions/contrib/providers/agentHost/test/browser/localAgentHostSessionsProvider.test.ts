@@ -10890,6 +10890,26 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
+	for (const [name, branch, expected] of [
+		['a branch', 'feature/x', 'feature/x'],
+		['no branch, which leaves the host\'s', undefined, 'main'],
+	] as const) {
+		test(`creates a draft with the base branch of its draft configuration once its host resolved its configuration: ${name}`, async () => {
+			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { [SessionConfigKey.Branch]: 'main' } };
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode: 'worktree', branch } });
+			// Until then, it reports those it is created with, so that a draft that replaces it is created with them too
+			const pending = provider.getDraftSessionConfiguration(session.sessionId);
+			const config = await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+			const resolved = provider.getDraftSessionConfiguration(session.sessionId);
+			assert.deepStrictEqual({ pending: [pending?.isolationMode, pending?.branch], branch: config.values[SessionConfigKey.Branch], resolved: [resolved?.isolationMode, resolved?.branch] }, {
+				pending: ['worktree', branch],
+				branch: expected,
+				resolved: ['worktree', expected],
+			});
+		});
+	}
+
 	test('createNewSession restores and captures an Automation session template', async () => {
 		const sessionTemplate = {
 			modelId: 'agent-host-copilotcli:auto',

@@ -3562,10 +3562,11 @@ interface INewSessionConstructionContext {
 	readonly resolveInitialPermissionConfig?: (config: ResolveSessionConfigResult) => Record<string, unknown>;
 	readonly initialModeId?: string;
 	/**
-	 * Isolation, as draft choices name it, written under the key the host's schema advertises on the first configuration
-	 * resolution, unless the user chose one meanwhile or the host does not offer it.
+	 * Isolation, as draft choices name it, and base branch, written under the keys the host's schema advertises on the first
+	 * configuration resolution, unless the user chose them meanwhile or the host does not offer them. A draft configuration
+	 * names them, as the template it carries leaves them out.
 	 */
-	readonly initialIsolationMode?: string;
+	readonly initialWorktreeConfiguration?: ISessionWorktreeConfiguration;
 	/** Pull request the backend session is created from; requires a host that supports pull request sessions. */
 	readonly initialPullRequestUrl?: string;
 	/** Provider-owned Automation values restored before the first configuration resolution. */
@@ -3754,7 +3755,7 @@ class NewSession extends Disposable {
 	private readonly _initialSessionTemplate: IAutomationSessionTemplate | undefined;
 	private readonly _resolveInitialPermissionConfig: INewSessionConstructionContext['resolveInitialPermissionConfig'];
 	private readonly _initialModeId: string | undefined;
-	private readonly _initialIsolationMode: string | undefined;
+	private readonly _initialWorktreeConfiguration: ISessionWorktreeConfiguration | undefined;
 	private readonly _initialPullRequestUrl: string | undefined;
 	readonly modelConfiguration: AutomationModelConfiguration;
 	get initialMetadata(): Record<string, unknown> | undefined { return this._initialMetadata; }
@@ -3802,7 +3803,7 @@ class NewSession extends Disposable {
 		this._initialSessionTemplate = initialSessionTemplate;
 		this._resolveInitialPermissionConfig = ctx.resolveInitialPermissionConfig;
 		this._initialModeId = ctx.initialModeId;
-		this._initialIsolationMode = ctx.initialIsolationMode;
+		this._initialWorktreeConfiguration = ctx.initialWorktreeConfiguration;
 		this._initialPullRequestUrl = ctx.initialPullRequestUrl;
 
 		const resource = URI.from({ scheme: ctx.resourceScheme, path: `/${generateUuid()}` });
@@ -4089,14 +4090,29 @@ class NewSession extends Disposable {
 		return promise;
 	}
 
-	/** The initial isolation under the key `config`'s schema advertises, when it offers it and the user chose none. */
-	private _getInitialIsolationConfig(config: ResolveSessionConfigResult): Record<string, unknown> | undefined {
-		const property = getSessionWorkspaceProperties(config.schema).isolation;
-		if (!this._initialIsolationMode || !property || this.wasConfigValueExplicitlySet(property.key)) {
+	/** The isolation and base branch it is created with, until its host resolved its configuration and they are written. */
+	get pendingWorktreeConfiguration(): ISessionWorktreeConfiguration | undefined {
+		return this._hasResolvedConfig ? undefined : this._initialWorktreeConfiguration;
+	}
+
+	/** The initial isolation and base branch under the keys `config`'s schema advertises, those it offers and the user chose none of. */
+	private _getInitialWorktreeConfig(config: ResolveSessionConfigResult): Record<string, unknown> | undefined {
+		const configuration = this._initialWorktreeConfiguration;
+		if (!configuration) {
 			return undefined;
 		}
-		const value = writeSessionIsolation(property, this._initialIsolationMode === 'workspace' ? 'folder' : this._initialIsolationMode);
-		return value === undefined ? undefined : { [property.key]: value };
+		const workspace = getSessionWorkspaceProperties(config.schema);
+		const values: Record<string, unknown> = {};
+		if (configuration.isolationMode && workspace.isolation && !this.wasConfigValueExplicitlySet(workspace.isolation.key)) {
+			const value = writeSessionIsolation(workspace.isolation, configuration.isolationMode === 'workspace' ? 'folder' : configuration.isolationMode);
+			if (value !== undefined) {
+				values[workspace.isolation.key] = value;
+			}
+		}
+		if (configuration.branch && workspace.baseBranch && !this.wasConfigValueExplicitlySet(workspace.baseBranch.key)) {
+			values[workspace.baseBranch.key] = configuration.branch;
+		}
+		return values;
 	}
 
 	async waitForConfigResolution(): Promise<void> {
@@ -4225,8 +4241,8 @@ class NewSession extends Disposable {
 			let result = discovered;
 			if (!this._hasResolvedConfig || !this._config) {
 				const permissions = !this._hasResolvedConfig ? this._resolveInitialPermissionConfig?.(discovered) : undefined;
-				const isolation = !this._hasResolvedConfig ? this._getInitialIsolationConfig(discovered) : undefined;
-				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...isolation, ...permissions };
+				const worktree = !this._hasResolvedConfig ? this._getInitialWorktreeConfig(discovered) : undefined;
+				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
 				if (Object.entries(initial).some(([key, value]) => !equals(value, discovered.values[key]))) {
 					result = await connection.resolveSessionConfig({
 						provider: this.agentProvider,
@@ -6282,8 +6298,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				logService: this._logService,
 				initialConfigValues,
 				initialModeId,
-				// A draft's isolation, which its template leaves to the definition, as the folders' isolation is not the template's
-				initialIsolationMode: quickChat ? undefined : initialAutomationConfiguration?.isolationMode,
+				// A draft's isolation and base branch, which its template leaves to the definition
+				initialWorktreeConfiguration: quickChat || !initialAutomationConfiguration?.isolationMode && !initialAutomationConfiguration?.branch ? undefined : {
+					isolationMode: initialAutomationConfiguration.isolationMode,
+					branch: initialAutomationConfiguration.branch,
+				},
 				initialPullRequestUrl,
 				resolveInitialPermissionConfig: initialPermissionId ? config => {
 					const permissions = getAgentHostSessionPermissionConfig(sessionType.id, initialPermissionId, isAutoApprovePolicyRestricted(this._baseConfigurationService, config.schema), true, config);
@@ -6810,13 +6829,15 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const workspace = resolvedConfig && getSessionWorkspaceProperties(resolvedConfig.schema);
 		const isolation = workspace?.isolation && readSessionIsolation(workspace.isolation, config[workspace.isolation.key]);
 		const branch = workspace?.baseBranch && config[workspace.baseBranch.key];
+		// Those it is created with until its host resolved its configuration
+		const pending = newSession.pendingWorktreeConfiguration;
 		return {
 			sessionTemplate,
 			modelId,
 			mode: typeof mode === 'string' ? mode : undefined,
 			permissionLevel: typeof permissionLevel === 'string' ? permissionLevel : undefined,
-			isolationMode: isolation === 'folder' ? 'workspace' : isolation,
-			branch: typeof branch === 'string' ? branch : undefined,
+			isolationMode: pending ? pending.isolationMode : isolation === 'folder' ? 'workspace' : isolation,
+			branch: pending ? pending.branch : typeof branch === 'string' ? branch : undefined,
 		};
 	}
 
