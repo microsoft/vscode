@@ -3755,7 +3755,7 @@ class NewSession extends Disposable {
 	private readonly _initialSessionTemplate: IAutomationSessionTemplate | undefined;
 	private readonly _resolveInitialPermissionConfig: INewSessionConstructionContext['resolveInitialPermissionConfig'];
 	private readonly _initialModeId: string | undefined;
-	private readonly _initialWorktreeConfiguration: ISessionWorktreeConfiguration | undefined;
+	private _initialWorktreeConfiguration: ISessionWorktreeConfiguration | undefined;
 	private readonly _initialPullRequestUrl: string | undefined;
 	readonly modelConfiguration: AutomationModelConfiguration;
 	get initialMetadata(): Record<string, unknown> | undefined { return this._initialMetadata; }
@@ -4244,11 +4244,27 @@ class NewSession extends Disposable {
 				const worktree = !this._hasResolvedConfig ? this._getInitialWorktreeConfig(discovered) : undefined;
 				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
 				if (Object.entries(initial).some(([key, value]) => !equals(value, discovered.values[key]))) {
-					result = await connection.resolveSessionConfig({
+					const resolveWith = (config: Record<string, unknown>) => connection.resolveSessionConfig({
 						provider: this.agentProvider,
 						workingDirectory: this.workspaceUri,
-						config: { ...filterSessionConfigValues(discovered.schema, discovered.values), ...initial },
+						config: { ...filterSessionConfigValues(discovered.schema, discovered.values), ...config },
 					});
+					try {
+						result = await resolveWith(initial);
+					} catch (error) {
+						if (!worktree || Object.keys(worktree).length === 0 || seq !== this._configRequestSeq) {
+							throw error;
+						}
+						// A host that refuses the isolation or base branch it is created with, such as a branch its repository no
+						// longer has, leaves them at its own: they are dropped rather than the draft, which would not resolve
+						this._logService.warn(`[${this._providerId}] The agent host refused the initial worktree configuration; resolving without it`, error);
+						this._initialWorktreeConfiguration = undefined;
+						const withoutWorktree = { ...initial };
+						for (const key of Object.keys(worktree)) {
+							delete withoutWorktree[key];
+						}
+						result = await resolveWith(withoutWorktree);
+					}
 					if (seq !== this._configRequestSeq) {
 						return false;
 					}

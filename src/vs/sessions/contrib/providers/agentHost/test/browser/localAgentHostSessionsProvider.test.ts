@@ -10910,6 +10910,26 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
+	test('a draft whose host refuses the base branch of its draft configuration resolves without it, at the host\'s own', async () => {
+		const schema = createVSCodeSessionConfigSchema();
+		// As a host that refuses a branch its repository does not have
+		agentHost.resolveSessionConfigHandler = request => {
+			if (request.config?.[SessionConfigKey.Branch] === 'gone') {
+				throw new Error('Unknown branch');
+			}
+			return { schema, values: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main', ...request.config } };
+		};
+		const provider = createProvider(disposables, agentHost);
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode: 'workspace', branch: 'gone' } });
+		const config = await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+		const resolved = provider.getDraftSessionConfiguration(session.sessionId);
+		assert.deepStrictEqual({ isolation: config.values[SessionConfigKey.Isolation], branch: config.values[SessionConfigKey.Branch], draft: [resolved?.isolationMode, resolved?.branch] }, {
+			isolation: 'worktree',
+			branch: 'main',
+			draft: ['worktree', 'main'],
+		});
+	});
+
 	test('createNewSession restores and captures an Automation session template', async () => {
 		const sessionTemplate = {
 			modelId: 'agent-host-copilotcli:auto',
