@@ -35,6 +35,8 @@ interface ITreeNodeOutput {
 	readonly collapsed?: boolean;
 	readonly current?: boolean;
 	readonly hidden?: boolean;
+	readonly icon?: string;
+	readonly color?: string;
 	readonly children?: readonly ITreeNodeOutput[];
 }
 
@@ -187,6 +189,30 @@ suite('Sessions - Sessions list tools', () => {
 		});
 	});
 
+	test('sets, reads, and resets group appearance and rejects invalid values', async () => {
+		const { read, organize } = setup([session('Alpha', 1)], { groups: [{ id: 'release', name: 'Release', createdAt: 1 }] });
+		const set = await organize({ action: 'setGroupAppearance', id: 'group:release', icon: 'rocket', color: '#123456' });
+		const appearance = (await read({ headerId: 'group:release' })).tree[0];
+		const invalid = await organize({ action: 'setGroupAppearance', id: 'group:release', icon: 'not-a-real-icon', color: '#abcdef' });
+		const unchanged = (await read({ headerId: 'group:release' })).tree[0];
+		const reset = await organize({ action: 'setGroupAppearance', id: 'group:release', icon: null, color: null });
+		const cleared = (await read({ headerId: 'group:release' })).tree[0];
+		const invalidColor = await organize({ action: 'setGroupAppearance', id: 'group:release', color: '#xyz' });
+		const missing = await organize({ action: 'setGroupAppearance', id: 'group:missing', icon: 'rocket' });
+
+		assert.deepStrictEqual({ set: set.results, appearance: [appearance.icon, appearance.color], invalid: (invalid.results[0] as { ok: boolean }).ok, unchanged: [unchanged.icon, unchanged.color], reset: reset.results, cleared: [cleared.icon, cleared.color], invalidColor: (invalidColor.results[0] as { ok: boolean }).ok, missing: (missing.results[0] as { ok: boolean }).ok }, {
+			set: [{ action: 'setGroupAppearance', ok: true }], appearance: ['rocket', '#123456'], invalid: false, unchanged: ['rocket', '#123456'], reset: [{ action: 'setGroupAppearance', ok: true }], cleared: [undefined, undefined], invalidColor: false, missing: false,
+		});
+	});
+
+	test('sets appearance on a group created earlier in the same call', async () => {
+		const { organize, read } = setup([session('Alpha', 1)]);
+		const { results } = await organize({ action: 'createGroup', name: 'Release', key: 'release' }, { action: 'setGroupAppearance', id: 'release', icon: 'rocket', color: 'terminal.ansiRed' });
+		const groupId = (results[0] as { id: string }).id;
+		const group = (await read({ headerId: groupId })).tree[0];
+		assert.deepStrictEqual({ result: results[1], appearance: [group.icon, group.color] }, { result: { action: 'setGroupAppearance', ok: true }, appearance: ['rocket', 'terminal.ansiRed'] });
+	});
+
 	test('reads and addresses comparison headers nested beneath their initiating session', async () => {
 		const source = session('Source', 1);
 		const attempt = session('Attempt', 2);
@@ -205,14 +231,17 @@ suite('Sessions - Sessions list tools', () => {
 		const tree = (await read()).tree;
 		const sourceNode = tree.flatMap(node => node.children ?? []).find(node => node.id === source.sessionId);
 		const { results } = await organize({ action: 'setCollapsed', id: 'group:comparison', collapsed: true });
+		const appearance = await organize({ action: 'setGroupAppearance', id: 'group:comparison', icon: 'rocket' });
 		const comparisonTree = (await read({ headerId: 'group:comparison' })).tree;
 		assert.deepStrictEqual({
 			nested: sourceNode?.children?.map(node => node.id),
 			results,
+			appearance: (appearance.results[0] as { ok: boolean }).ok,
 			comparison: outline(comparisonTree),
 		}, {
 			nested: ['group:comparison'],
 			results: [{ action: 'setCollapsed', ok: true }],
+			appearance: false,
 			comparison: [{ 'Comparison+': ['Attempt'] }],
 		});
 	});
