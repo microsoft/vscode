@@ -981,19 +981,34 @@ suite('workspace label decorator', () => {
 		assert.deepStrictEqual(withDecorator, withoutDecorator);
 	});
 
-	test('an empty workspace is labeled by its name, if it has one', () => {
-		const named = new BaseWorkspace('id', [], false, null, () => false, 'Agents Window');
-		const namedWithFolders = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' }), new WorkspaceFolder({ uri: alternate, index: 1, name: 'alt' })], false, null, () => false, 'Agents Window');
+	test('outside the Agents window a named workspace is labeled by its name, or like a folder window with exactly one folder', () => {
+		const workspaceFile = URI.file('/user/agent-sessions.code-workspace');
+		const named = new BaseWorkspace('id', [], false, workspaceFile, () => false, 'Agents Window');
+		const namedWithFolder = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' })], false, workspaceFile, () => false, 'Agents Window');
+		const namedWithFolders = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' }), new WorkspaceFolder({ uri: alternate, index: 1, name: 'alt' })], false, workspaceFile, () => false, 'Agents Window');
 		const verbosities = [undefined, Verbosity.SHORT, Verbosity.MEDIUM, Verbosity.LONG];
+		const sessionsWindowLabelService = disposables.add(new LabelService(
+			Object.create(TestEnvironmentService, { isSessionsWindow: { value: true } }),
+			new TestContextService(),
+			new TestPathService(),
+			new TestRemoteAgentService(),
+			disposables.add(new TestStorageService()),
+			disposables.add(new TestLifecycleService()),
+			uriIdentityService
+		));
 
 		assert.deepStrictEqual({
 			named: verbosities.map(verbose => labelService.getWorkspaceLabel(named, { verbose })),
+			namedWithFolder: labelService.getWorkspaceLabel(namedWithFolder),
 			namedWithFolders: labelService.getWorkspaceLabel(namedWithFolders),
 			unnamed: labelService.getWorkspaceLabel(new Workspace('id', [])),
+			sessionsWindowWithFolder: sessionsWindowLabelService.getWorkspaceLabel(namedWithFolder),
 		}, {
 			named: ['Agents Window', 'Agents Window', 'Agents Window', 'Agents Window'],
+			namedWithFolder: 'repo',
 			namedWithFolders: 'Agents Window',
 			unnamed: '',
+			sessionsWindowWithFolder: 'agent-sessions (Workspace)',
 		});
 	});
 

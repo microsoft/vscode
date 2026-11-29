@@ -55,8 +55,8 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	private readonly primaryLocations: ResourceMap<URI>;
 
 	/**
-	 * @param workspaceIdentifier the Agents window's workspace, or the empty
-	 * identifier of an editor window in Agents mode.
+	 * @param workspaceIdentifier the Agents window's workspace. An editor window in Agents mode
+	 * passes its own id with the Agents window's workspace file.
 	 */
 	constructor(
 		workspaceIdentifier: IWorkspaceIdentifier | IEmptyWorkspaceIdentifier,
