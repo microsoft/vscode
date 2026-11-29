@@ -18,7 +18,7 @@ import { AgentHostConnectionsService } from '../../../../../platform/agentHost/b
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentConnection, IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
-import { buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
+import { buildExternalOpenSessionLinkUri, buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentSubscriptionManager, IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { chatTurnStarted } from '../../../../../platform/agentHost/test/common/chatActionBuilders.js';
@@ -28,20 +28,22 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { TestPathService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IAgentHostSessionsProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { GetRemoteSessionTool } from '../../browser/getRemoteSessionTool.js';
 import { RemoteSessionToolsEnabledSettingId } from '../../common/remoteSessions.js';
 import { DevContainerHandoffEnabledSettingId } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { RemoteSessionInspector } from '../../browser/remoteSessionInspector.js';
-import { readRemoteSessionState } from '../../browser/remoteSessionSource.js';
+import { readRemoteSessionState, resolveRemoteSessionReference } from '../../browser/remoteSessionSource.js';
 
-const backendSession = URI.parse('copilotcli:/same-id');
+const backendSession = URI.parse('ahp-session:/same-id');
 const defaultChat = buildDefaultChatUri(backendSession);
 const peerChat = buildChatUri(backendSession, 'peer');
 
@@ -121,7 +123,7 @@ suite('RemoteSessionInspector', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const resource = URI.parse('remote-first-copilotcli:/same-id');
 
-	function setup(catalogOnly = false) {
+	function setup(catalogOnly = false, productUrlProtocol = 'vscode-insiders') {
 		const local = new InspectionConnection(store, 'Local');
 		const first = new InspectionConnection(store, 'First');
 		const second = new InspectionConnection(store, 'Second');
@@ -146,6 +148,17 @@ suite('RemoteSessionInspector', () => {
 			override getConnectionByAuthority(authority: string) { return this.getConnection(authority); }
 		}();
 		const connections = store.add(new AgentHostConnectionsService(local, remoteService, new TestPathService(), upcastPartial<ILabelService>({ registerFormatter: () => Disposable.None })));
+		let sessionResources = [
+			connections.registerSessionResource(backendSession, 'first', 'copilotcli'),
+			connections.registerSessionResource(backendSession, 'second', 'copilotcli'),
+		];
+		let hiddenSessionResources: URI[] = [];
+		const sessionsManagementService = new class extends mock<ISessionsManagementService>() {
+			override getSessions(options?: { readonly includeHidden?: boolean }) {
+				return [...sessionResources, ...(options?.includeHidden ? hiddenSessionResources : [])]
+					.map(resource => upcastPartial<ISession>({ resource }));
+			}
+		}();
 		const providersService = new class extends mock<ISessionsProvidersService>() {
 			override getProviders() {
 				return catalogOnly ? [upcastPartial<ISessionsProvider>({
@@ -163,13 +176,17 @@ suite('RemoteSessionInspector', () => {
 		}();
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IAgentHostConnectionsService, connections);
+		instantiationService.stub(ISessionsManagementService, sessionsManagementService);
 		instantiationService.stub(ISessionsProvidersService, providersService);
 		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(ILogService, logService);
+		instantiationService.stub(IProductService, upcastPartial<IProductService>({ urlProtocol: productUrlProtocol }));
 		const inspector = instantiationService.createInstance(RemoteSessionInspector);
 		const tool = instantiationService.createInstance(GetRemoteSessionTool);
 		const inspect = (reference = resource.toString(), token = CancellationToken.None) => inspector.inspect(reference, token);
-		return { inspect, tool, first, second, local, providers, hosts, changed, configuration, warnings, connections };
+		const setSessionResources = (...resources: URI[]) => { sessionResources = resources; };
+		const setHiddenSessionResources = (...resources: URI[]) => { hiddenSessionResources = resources; };
+		return { inspect, tool, first, second, local, providers, hosts, changed, configuration, warnings, connections, setSessionResources, setHiddenSessionResources };
 	}
 
 	test('inspects an acquired Cloud runtime through its public catalog without connecting or registering that runtime', async () => {
@@ -209,6 +226,75 @@ suite('RemoteSessionInspector', () => {
 			peerResponse: 'First peer',
 			subscriptions: [], dispatches: 0, otherHosts: [],
 		});
+	});
+
+	test('a copied host-free product link resolves to its unique remote session and preserves its chat', async () => {
+		const { inspect, second, local, setSessionResources } = setup();
+		setSessionResources(resource);
+		const link = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, 'peer');
+		const result = await inspect(link);
+		assert.deepStrictEqual({
+			session: result.session,
+			chat: result.chat,
+			openLink: result.openLink,
+			host: result.host,
+			status: result.status,
+			response: result.status === 'unavailable' ? undefined : result.latestTurn?.response,
+			otherHosts: [...second.subscribed, ...local.subscribed],
+		}, {
+			session: resource.toString(),
+			chat: resource.with({ fragment: 'peer' }).toString(),
+			openLink: buildOpenSessionLinkUri(backendSession, 'peer', undefined, 'first'),
+			host: { id: 'agenthost-first', label: 'first' },
+			status: 'completed',
+			response: 'First peer',
+			otherHosts: [],
+		});
+	});
+
+	test('copied stable and Insiders URLs resolve in a different product channel', async () => {
+		const { inspect, setSessionResources } = setup(false, 'code-oss');
+		setSessionResources(resource);
+		const protocols = ['vscode', 'vscode-insiders', 'code-oss'];
+		const expected = await inspect();
+
+		assert.deepStrictEqual(
+			await Promise.all(protocols.map(protocol => inspect(buildExternalOpenSessionLinkUri(protocol, backendSession)))),
+			protocols.map(() => expected),
+		);
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('unrelated', backendSession)), /host-qualified/);
+	});
+
+	test('a copied host-free product link rejects matching sessions hidden by the current listing scope', async () => {
+		const { inspect, first, second, setSessionResources, setHiddenSessionResources } = setup();
+		setSessionResources(resource);
+		setHiddenSessionResources(URI.parse('remote-second-copilotcli:/same-id'));
+		const link = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession);
+
+		await assert.rejects(inspect(link), /more than one host/);
+		assert.deepStrictEqual([first.subscribed, second.subscribed], [[], []]);
+	});
+
+	test('a copied host-qualified product link stays on its named host and never falls back', async () => {
+		const { inspect, first, second, connections, setSessionResources } = setup();
+		setSessionResources(resource);
+		connections.registerSessionResource(backendSession, 'second', 'copilotcli');
+		const qualifiedLink = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, undefined, undefined, 'second');
+		const result = await inspect(qualifiedLink);
+		assert.strictEqual(result.status === 'unavailable' ? result.reason : result.latestTurn?.response, 'Second default');
+
+		const unavailableHostLink = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, undefined, undefined, 'unavailable-host');
+		await assert.rejects(inspect(unavailableHostLink), /host-qualified/);
+		assert.deepStrictEqual({ first: first.subscribed, second: second.subscribed }, {
+			first: [],
+			second: [backendSession.toString(), defaultChat.toString()],
+		});
+	});
+
+	test('external links are not enabled for remote message routing', async () => {
+		const { connections } = setup();
+		const externalLink = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession);
+		await assert.rejects(resolveRemoteSessionReference(externalLink, connections), /host-qualified/);
 	});
 
 	test('default-chat references normalize without selecting a peer', async () => {
@@ -331,7 +417,7 @@ suite('RemoteSessionInspector', () => {
 	});
 
 	test('rejects unqualified, local and ambiguous references instead of guessing a target', async () => {
-		const { inspect, first, second, local } = setup();
+		const { inspect, first, second, local, connections, setSessionResources } = setup();
 		for (const reference of [
 			'origin', 'same-id', backendSession.toString(), 'agent-host-copilotcli:/same-id',
 			'file:///same-id', 'remote-first-copilotcli:/', 'remote-first-copilotcli://wrong/same-id',
@@ -343,6 +429,10 @@ suite('RemoteSessionInspector', () => {
 		]) {
 			await assert.rejects(inspect(reference), Error, reference);
 		}
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession)), /more than one host/);
+
+		setSessionResources(connections.registerSessionResource(backendSession, undefined, 'copilotcli'));
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession)), /remote agent host registered/);
 		assert.deepStrictEqual([first, second, local].map(connection => connection.subscribed), [[], [], []]);
 	});
 
@@ -515,7 +605,7 @@ suite('RemoteSessionInspector', () => {
 			noPolling: data.modelDescription.includes('do not sleep or poll'),
 			readOnly: data.modelDescription.includes('Read-only'),
 			noReasoning: data.modelDescription.includes('Excludes reasoning'),
-			exactReference: data.modelDescription.includes('exact host-qualified references, not bare IDs or "origin"'),
+			exactReference: data.modelDescription.includes('exact host-qualified references or copied VS Code session URLs that uniquely match a known host, not bare IDs or "origin"'),
 			listsChats: data.modelDescription.includes('includes them in `chats` with host-qualified open links'),
 		}, {
 			name: 'get_remote_session', runsInWorkspace: false,
