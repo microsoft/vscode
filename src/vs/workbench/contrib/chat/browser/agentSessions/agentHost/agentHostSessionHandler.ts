@@ -178,7 +178,7 @@ import { ICopilotHomeService } from '../../../../../services/environment/common/
 import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
-import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterPickSettled, previousModelRouted, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
+import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecisionChat, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -4380,6 +4380,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		});
 		const responseParts$ = derived(reader => turn$.read(reader)?.responseParts ?? []);
 		const usage$ = derived(reader => turn$.read(reader)?.usage);
+		const modelRouterDecisionChat$ = derived(reader => readModelRouterDecisionChat(responseParts$.read(reader)));
 		const routerPickSettled$ = derived(reader => isModelRouterPickSettled(mergedState$.read(reader)?.turns ?? [], opts.turnId, modelRouterNameFromModelId(turn$.read(reader)?.message.model?.id)));
 		const previousRouted$ = derivedOpts({ equalsFn: equals }, reader => previousModelRouted(mergedState$.read(reader)?.turns ?? [], opts.turnId));
 		store.add(autorun(reader => {
@@ -4541,7 +4542,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const turn = turn$.read(reader);
 				const selectedModelId = turn?.message?.model?.id;
 				const resolution = this._createTurnModelLookup(opts.sessionResource, selectedModelId, this._hideAutoExplainability.read(reader))
-					.toAutoModeResolution?.(usage$.read(reader), lastAutoModeResolution !== undefined && !lastAutoModeResolution.resolved, previousRouted$.read(reader));
+					.toAutoModeResolution?.(usage$.read(reader), lastAutoModeResolution !== undefined && !lastAutoModeResolution.resolved, previousRouted$.read(reader), modelRouterDecisionChat$.read(reader));
 				// An unresolved row is skipped for a slash command, and for a model router that already picked for this chat.
 				const skipUnresolved = !resolution?.resolved && (turn?.message.text.startsWith('/') || routerPickSettled$.read(reader));
 				if (!resolution || skipUnresolved || equals(lastAutoModeResolution, resolution)) {
@@ -4561,7 +4562,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const MCP_STARTING_GRACE_MS = 5000;
 
 				let didAppend = false;
-				const hasContent$ = responseParts$.map(r => r.length > 0);
+				const hasContent$ = responseParts$.map(r => r.some(part => !isModelRouterDecisionPart(part)));
 				const hasServersStarting$ = mcpStarting$.map(s => s.length > 0);
 				const serversStartingInput = observableValue('mcpStartingServersInput', constObservable<IChatMcpStartingServer[]>([]));
 
@@ -5010,6 +5011,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		opts: IObserveTurnOptions,
 		subagentContext: ISubagentContext,
 	): void {
+		if (isModelRouterDecisionPart(part$.get())) {
+			return;
+		}
 		const initial = part$.get().toolCall;
 		// The snapshot renders a settled tool call as a serialized part, which
 		// cannot be adopted. A live invocation for it would duplicate the card
@@ -8122,7 +8126,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const modelName = knownModel ? displayName(knownModel) : rawBilledId && isCopilotFusionTier(rawBilledId) ? fusionModelName(rawBilledId) : rawBilledId;
 				return modelId && modelName ? { modelId, modelName, ...(runtimeModelConfiguration ? { runtimeModelConfiguration } : {}) } : undefined;
 			},
-			toAutoModeResolution: (usage, settlesPendingRow, previousRouted) => {
+			toAutoModeResolution: (usage, settlesPendingRow, previousRouted, decisionChat) => {
 				const routed = readUsageInfoMeta(usage).modelRouted;
 				if (routed) {
 					// A chat keeps its route when the route moves to another model, such as a family's newer version or a fallback.
@@ -8130,8 +8134,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					const kept = routed.kept && !switchedFrom;
 					// A turn with no effort ran on its model's default.
 					const effortChangedFrom = kept && previousRouted && previousRouted.effort !== routed.effort ? { effort: previousRouted.effort } : undefined;
-					// A turn that stayed on its model and effort has nothing new to report, but a row already showing "picking a model" still has to settle.
-					if (kept && !effortChangedFrom && !settlesPendingRow) {
+					// A turn that stayed on its model and effort has nothing new to report, but a row already showing "picking a model" still has to settle, and a decision still has its chat to open.
+					if (kept && !effortChangedFrom && !settlesPendingRow && !decisionChat) {
 						return undefined;
 					}
 					const routedModel = lookupRawModel(routed.chosenModel);
@@ -8148,6 +8152,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						defaulted: routed.defaulted,
 						kept: kept || undefined,
 						...(effortChangedFrom ? { effortChangedFrom } : {}),
+						...(decisionChat ? { decisionChat } : {}),
 					};
 				}
 				if (isModelRouterModelId(fallbackRawModelId)) {

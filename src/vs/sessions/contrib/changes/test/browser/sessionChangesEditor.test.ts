@@ -6,14 +6,17 @@
 import assert from 'assert';
 import { $, append, Dimension } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, derivedObservableWithWritableCache, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DocumentDiffItemViewModel, MultiDiffEditorViewModel } from '../../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorViewModel.js';
 import { MultiDiffEditorWidget } from '../../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js';
 import { DiffEditorViewMode } from '../../../../../editor/common/config/editorOptions.js';
-import { IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { IMenuService, isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { REPOSITORY_PICKER_ACTION_ID } from '../../../../../workbench/contrib/sessionChanges/browser/changesRepositoryPicker.js';
+import { VERSIONS_PICKER_ACTION_ID } from '../../../../../workbench/contrib/sessionChanges/browser/changesView.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -26,7 +29,11 @@ import { MultiDiffEditorWithFileListWidget } from '../../../../../workbench/cont
 import { MultiDiffEditorFileList } from '../../../../../workbench/contrib/multiDiffEditor/browser/multiDiffEditorFileList.js';
 import { FocusFileListAction } from '../../../../../workbench/contrib/multiDiffEditor/browser/actions.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
-import { SessionChangesEditorFileListContext } from '../../../../../workbench/contrib/sessions/common/changes.js';
+import { ChangesViewMode, SessionChangesEditorFileListContext, toggleSessionChangesTestFilesSeparated } from '../../../../../workbench/contrib/sessions/common/changes.js';
+import { ChangesMultiDiffSourceResolver } from '../../../../../workbench/contrib/sessionChanges/browser/changesMultiDiffSourceResolver.js';
+import { IMultiDiffSourceResolver, IMultiDiffSourceResolverService } from '../../../../../workbench/contrib/multiDiffEditor/browser/multiDiffSourceResolverService.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
+import { TextFileOperationError, TextFileOperationResult } from '../../../../../workbench/services/textfile/common/textfiles.js';
 import { isMultiDiffEditorFileListHost, MultiDiffEditorFileListAvailableContext, MultiDiffEditorFileListEnabledContext, toggleMultiDiffEditorFileList } from '../../../../../workbench/contrib/multiDiffEditor/common/multiDiffEditor.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -35,7 +42,7 @@ import { ITestSessionWithChat, stubSessionHosts } from '../../../../../workbench
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IChangesSessionObservables, IChangesViewService } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IChat, ISession } from '../../../../../workbench/services/sessions/common/session.js';
+import { IChat, ISession, ISessionFileChange } from '../../../../../workbench/services/sessions/common/session.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
@@ -64,6 +71,7 @@ import '../../../../../editor/browser/widget/multiDiffEditor/style.css';
 import '../../../../../workbench/contrib/sessionChanges/browser/media/sessionChangesEditor.css';
 // The changeset picker, as the Agents window registers it; the editor window registers the same
 import '../../browser/changesView.contribution.js';
+import '../../browser/changesRepositoryPicker.contribution.js';
 import '../../../../../workbench/contrib/sessionChanges/browser/changesEditorActions.js';
 import { ActiveEditorContext } from '../../../../../workbench/common/contextkeys.js';
 import { IGitHubService } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
@@ -422,6 +430,106 @@ suite('SessionChangesEditor changed files list', () => {
 			outsideFocusPreserved: true,
 		});
 	});
+
+	test('keeps embedded file list and diff order aligned when Separate Test Files is enabled', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const parent = append(mainWindow.document.body, $('.editor-instance'));
+		store.add(toDisposable(() => parent.remove()));
+		const hostContextKeyService = store.add(store.add(new ContextKeyService(instantiationService.get(IConfigurationService))).createScoped(parent));
+		instantiationService.stub(IContextKeyService, hostContextKeyService);
+		instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+		instantiationService.stub(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+		instantiationService.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() {
+			override show(): IProgressRunner { return emptyProgressRunner; }
+		}());
+		instantiationService.stub(IUserInteractionService, new MockUserInteractionService(false));
+		instantiationService.stub(ISCMViewService, new class extends mock<ISCMViewService>() {
+			override readonly showStructuralDiff = constObservable(false);
+		}());
+		instantiationService.stub(ITextModelService, new class extends InMemoryTextModelService {
+			override createModelReference(): Promise<never> {
+				return Promise.reject(new TextFileOperationError('binary', TextFileOperationResult.FILE_IS_BINARY));
+			}
+		}(instantiationService.get(IModelService)));
+
+		const sessionResource = URI.parse('agent-host:order-test');
+		const sourceUri = URI.parse('changes-multi-diff-source:order-test');
+		const activeSession = constObservable<ITestSessionWithChat | undefined>(undefined);
+		instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
+			readonly activeSession = activeSession;
+			readonly mainWindowActiveSession = activeSession;
+			readonly windowSessions = constObservable<readonly ITestSessionWithChat[]>([]);
+		}());
+		stubSessionHosts(instantiationService, store, { session: activeSession });
+		const changes: readonly ISessionFileChange[] = [
+			upcastPartial<ISessionFileChange>({ uri: URI.file('/workspace/a.test.ts'), modifiedUri: URI.file('/workspace/a.test.ts') }),
+			upcastPartial<ISessionFileChange>({ uri: URI.file('/workspace/z.ts'), modifiedUri: URI.file('/workspace/z.ts') }),
+		];
+		instantiationService.stub(IChangesViewService, new class extends mock<IChangesViewService>() {
+			override readonly activeSessionResourceObs = constObservable<URI | undefined>(sessionResource);
+			override readonly activeSessionChangesObs = constObservable(changes);
+			override readonly activeSessionHasGitRepositoryObs = constObservable(false);
+			override readonly activeSessionLoadingObs = constObservable(false);
+			override readonly viewModeObs = constObservable(ChangesViewMode.List);
+		}());
+		instantiationService.stub(IAgentWorkbenchLayoutService, { agentWorkbenchLayout: AgentWorkbenchLayout.Desktop, onDidChangePartVisibility: Event.None, isVisible: () => true });
+		instantiationService.stub(ISessionsHostLayoutService, { agentWorkbenchLayout: AgentWorkbenchLayout.Desktop });
+		instantiationService.stub(ISessionChangesService, new class extends mock<ISessionChangesService>() {
+			override getSessionResource() { return sessionResource; }
+			override getChatResource() { return undefined; }
+			override getChangesEditorFileCount() { return constObservable(changes.length); }
+		}());
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+			onDidChangeSessions: Event.None,
+			getSession: () => undefined,
+		}));
+		instantiationService.stub(IDiffEditorOptionsService, new class extends mock<IDiffEditorOptionsService>() {
+			override readonly viewMode = constObservable<DiffEditorViewMode>('automatic');
+			override readonly diffEditorWordWrap = constObservable<SessionsWordWrap>('off');
+		}());
+		let resolver: IMultiDiffSourceResolver | undefined;
+		instantiationService.stub(IMultiDiffSourceResolverService, new class extends mock<IMultiDiffSourceResolverService>() {
+			override registerResolver(value: IMultiDiffSourceResolver) {
+				resolver = value;
+				return Disposable.None;
+			}
+			override resolve(uri: URI) { return resolver!.resolveDiffSource(uri); }
+		}());
+		store.add(instantiationService.createInstance(ChangesMultiDiffSourceResolver));
+		toggleSessionChangesTestFilesSeparated(instantiationService.get(IStorageService));
+
+		const editor = store.add(instantiationService.createInstance(SessionChangesEditor, new TestEditorGroupView(1)));
+		editor.create(parent);
+		editor.setVisible(true);
+		editor.layout(new Dimension(800, 400));
+
+		const input = store.add(instantiationService.createInstance(SessionChangesEditorInput, sourceUri));
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+		const viewModel = await input.getViewModel();
+		await waitForState(viewModel.items, items => items.length === 2);
+		const diffOrder = () => viewModel.items.get().map(item => item.modifiedUri!.path);
+		const fileListOrder = () => Array.from(parent.querySelectorAll('.multi-diff-file-list-item .label-name')).map(el => el.textContent);
+
+		const withoutFileList = diffOrder();
+		const hostFileList = SessionChangesEditorFileListContext.bindTo(hostContextKeyService);
+		hostFileList.set(true);
+		await viewModel.waitForDiffOr1s();
+		editor.layout(new Dimension(800, 400));
+		const withFileList = { diffs: diffOrder(), sidebar: fileListOrder() };
+		hostFileList.reset();
+		await viewModel.waitForDiffOr1s();
+		const afterDisablingFileList = diffOrder();
+		editor.clearInput();
+
+		assert.deepStrictEqual({ withoutFileList, withFileList, afterDisablingFileList }, {
+			withoutFileList: ['/workspace/z.ts', '/workspace/a.test.ts'],
+			withFileList: {
+				diffs: ['/workspace/a.test.ts', '/workspace/z.ts'],
+				sidebar: ['a.test.ts', 'z.ts'],
+			},
+			afterDisablingFileList: ['/workspace/z.ts', '/workspace/a.test.ts'],
+		});
+	});
 });
 
 suite('SessionChangesEditor header', () => {
@@ -466,6 +574,7 @@ suite('SessionChangesEditor header', () => {
 					resourceObs: constObservable(undefined), changesObs: constObservable([]), changesetObs: constObservable(undefined), changesetsObs: constObservable(undefined),
 					changesetOperationsObs: constObservable([]), changesetsLoadingObs: constObservable(false), changesetLoadingObs: constObservable(false), loadingObs: constObservable(false),
 					stateObs: constObservable(undefined), changesSummaryObs: constObservable(undefined), hasGitRepositoryObs: constObservable(false),
+					operationsChangesetObs: constObservable(undefined), repositoriesObs: constObservable([]), repositoryObs: constObservable(undefined),
 				});
 			}
 		}());
@@ -474,6 +583,7 @@ suite('SessionChangesEditor header', () => {
 		instantiationService.stub(ISessionChangesService, new class extends mock<ISessionChangesService>() { }());
 		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ onDidChangeSessions: Event.None, getSession: () => undefined }));
 		instantiationService.stub(IGitHubService, upcastPartial<IGitHubService>({
+			keepSessionPullRequestCurrent: () => Disposable.None,
 			getSessionPullRequest: () => upcastPartial<ReturnType<IGitHubService['getSessionPullRequest']>>({ pullRequestCIObs: constObservable(undefined) }),
 		}));
 		instantiationService.stub(IDiffEditorOptionsService, new class extends mock<IDiffEditorOptionsService>() {
@@ -514,6 +624,17 @@ suite('SessionChangesEditor header', () => {
 			agentsWindow: 'none',
 			editorWindow: ['Versions'],
 			editorWindowWithoutAI: [],
+		});
+	});
+
+	test('the Agents window on desktop and web offers the changeset and repository pickers in the headers of the Changes editor and its files', () => {
+		const pickersIn = (menu: MenuId) => [...new Set(MenuRegistry.getMenuItems(menu).filter(isIMenuItem).map(item => item.command.id).filter(id => id === VERSIONS_PICKER_ACTION_ID || id === REPOSITORY_PICKER_ACTION_ID))].sort();
+		assert.deepStrictEqual({
+			editor: pickersIn(Menus.SessionsEditorHeaderPrimary),
+			file: pickersIn(MenuId.ChatEditingSessionChangesFileHeaderToolbar),
+		}, {
+			editor: [VERSIONS_PICKER_ACTION_ID, REPOSITORY_PICKER_ACTION_ID].sort(),
+			file: [VERSIONS_PICKER_ACTION_ID, REPOSITORY_PICKER_ACTION_ID].sort(),
 		});
 	});
 

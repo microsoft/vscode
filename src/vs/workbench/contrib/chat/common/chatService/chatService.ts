@@ -683,6 +683,8 @@ export interface IChatAutoModeResolutionPart {
 	effortChangedFrom?: { readonly effort?: string };
 	/** Auto is presented as Copilot Fusion, so the row names it that way. */
 	fusion?: boolean;
+	/** The chat that holds a host-side model router's decisions, when the host published one. The resolved row opens it. */
+	decisionChat?: string;
 }
 
 /**

@@ -31,7 +31,7 @@ import { ConfigurationService } from '../../../configuration/common/configuratio
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { NullPolicyService } from '../../../policy/common/policy.js';
-import { IDevContainerAgentHostUserStateReport, VSCODE_REMOTE_CONTAINERS_SESSION_ENV } from '../../common/devContainerAgentHost.js';
+import { DevContainerEngine, IDevContainerAgentHostUserStateReport, VSCODE_REMOTE_CONTAINERS_SESSION_ENV } from '../../common/devContainerAgentHost.js';
 import { devContainerEnvironmentImage, IDevContainerEnvironmentSource } from '../../common/devContainerEnvironments.js';
 import { IPreparedDevContainerEnvironment } from '../../node/devContainerEnvironments.js';
 import { IAgentHostEndpointMetadata } from '../../common/agentHostEndpointRegistry.js';
@@ -40,9 +40,9 @@ import { writeUserDataCertificatesFile } from '../../../request/node/certificate
 import { IGitHubService } from '../../../github/common/githubService.js';
 import { URI } from '../../../../base/common/uri.js';
 import { DevContainerAgentHostMainService, getDevContainerCliPath, getDevContainerExecArgs, IDevContainerRelay, IDevContainerShellExec, parseDevContainerFolderContainers, parseDevContainerMounts, parseDevContainerUpResult, RemoteDevContainerAgentHostService, waitForDevContainerRelayConnection } from '../../node/devContainerAgentHostService.js';
-import { getDevContainerSecurityOptions, IDevContainerSecurityOptions } from '../../node/devContainerState.js';
+import { getDefaultDevContainerIdLabels, getDevContainerSecurityOptions, getDevContainerStateVolumeLabels, IDevContainerSecurityOptions } from '../../node/devContainerState.js';
 import { ISshExec, shellEscape } from '../../node/sshRemoteAgentHostHelpers.js';
-import { AGENT_HOST_CLIENT_FORWARDING_ENV } from '../../node/agentHostClientForwarding.js';
+import { AgentHostClientForwardingEnvVar } from '../../common/agentService.js';
 import { devContainerServerCacheMount } from '../../node/devContainerServerCache.js';
 import { DevContainerSample } from '../../common/devContainerSamples.js';
 import { IPreparedDevContainerSample } from '../../node/devContainerSamples.js';
@@ -80,6 +80,10 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	relayResult: Promise<IDevContainerRelay> | undefined;
 	readonly execCommands: string[] = [];
 	readonly dockerCommands: string[][] = [];
+	/** The engine of each of {@link dockerCommands}. */
+	readonly dockerEngines: DevContainerEngine[] = [];
+	/** The engines' resolved executables. Without them, Docker resolves as on a host, and the test machine's WSLc is never used. */
+	engineExecutables: Partial<Record<DevContainerEngine, string>> | undefined;
 	dockerEndpoint = 'unix:///var/run/docker.sock';
 	dockerContextExitCode = 0;
 	dockerContextError: Error | undefined;
@@ -150,6 +154,10 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	linkedBeforeLifecycle: boolean | undefined;
 	cacheSetupError: Error | undefined;
 	cliCacheSetupError: Error | undefined;
+	/** The `--version` output of a fallback CLI, used because installing the client's own CLI fails. */
+	fallbackCliVersion: string | undefined;
+	/** The exit code and error output of a failing Agent Host start command. */
+	startFailure: ((command: string) => { readonly code: number; readonly stderr: string } | undefined) | undefined;
 	cacheMountConfigured = false;
 	hostDirectoryOwnedByCurrentUser = true;
 	readonly checkedHostDirectories: string[] = [];
@@ -205,11 +213,19 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		return this._resolveShellEnvironment();
 	}
 
-	protected override _runDocker(args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+	protected override _resolveEngineExecutable(engine: DevContainerEngine): Promise<string | undefined> {
+		if (this.engineExecutables) {
+			return Promise.resolve(this.engineExecutables[engine]);
+		}
+		return engine === 'docker' ? super._resolveEngineExecutable(engine) : Promise.resolve(undefined);
+	}
+
+	protected override _runDocker(args: readonly string[], _token?: CancellationToken, engine: DevContainerEngine = 'docker'): Promise<{ stdout: string; stderr: string; code: number }> {
 		if (args[0] === 'exec' && args[1] === '--user') {
-			return this._runLocalCommand('docker', args);
+			return this._runLocalCommand(engine, args);
 		}
 		this.dockerCommands.push([...args]);
+		this.dockerEngines.push(engine);
 		if (args[0] === 'context') {
 			if (this.dockerContextError) {
 				return Promise.reject(this.dockerContextError);
@@ -367,7 +383,9 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 
 	protected override _runLocalCommand(command: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
 		this.localCommands.push({ command, args });
-		if (command === 'docker' && args[0] === 'exec' && args[1] === '--user' && args[2] === 'root') {
+		// `_runDocker` runs `exec --user` here, named after its engine.
+		const engine = command === 'docker' || command === 'wslc';
+		if (engine && args[0] === 'exec' && args[1] === '--user' && args[2] === 'root') {
 			if (args.at(-1)?.includes('/cli/bin/') && this.cliCacheSetupError) {
 				throw this.cliCacheSetupError;
 			}
@@ -376,7 +394,7 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 			}
 			return Promise.resolve({ stdout: '', stderr: '', code: 0 });
 		}
-		if (command === 'docker' && args[0] === 'exec' && args[1] === '--user' && args[2] === 'node') {
+		if (engine && args[0] === 'exec' && args[1] === '--user' && args[2] === 'node') {
 			return Promise.resolve({ stdout: '1000\n1000\n/home/node\n', stderr: '', code: 0 });
 		}
 		throw new Error(`Unexpected local command: ${command} ${args.join(' ')}`);
@@ -435,6 +453,20 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 			if (command.includes('/etc/alpine-release')) {
 				return { stdout: this._libc, stderr: '', code: 0 };
 			}
+			if (this.fallbackCliVersion !== undefined) {
+				if (command.startsWith('test -x ')) {
+					return { stdout: '', stderr: '', code: 1 };
+				}
+				if (command.includes('curl -fsSL')) {
+					throw new Error('CLI download failed');
+				}
+				if (command.includes('ls -1t')) {
+					return { stdout: `~/.vscode-server-oss/code-insiders-${'0'.repeat(40)}\n`, stderr: '', code: 0 };
+				}
+				if (command.endsWith(' --version')) {
+					return { stdout: `${this.fallbackCliVersion}\n`, stderr: '', code: 0 };
+				}
+			}
 			if (this._forceCliInstall && command.includes('--version &&')) {
 				return { stdout: '', stderr: '', code: 1 };
 			}
@@ -463,6 +495,10 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 				};
 			}
 			if (command.includes(`${VSCODE_REMOTE_CONTAINERS_SESSION_ENV}=`)) {
+				const failure = this.startFailure?.(command);
+				if (failure) {
+					return { stdout: '', ...failure };
+				}
 				this._spawnedAgentHost = true;
 			}
 			return { stdout: '', stderr: '', code: 0 };
@@ -528,7 +564,8 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	}
 
-	for (const dockerPath of [undefined, '']) {
+	// A path naming WSLc is ignored, since WSLc is an engine of its own.
+	for (const dockerPath of [undefined, '', 'C:\\Program Files\\WSL\\wslc.exe']) {
 		test(`keeps the default Docker CLI arguments when dockerPath is ${JSON.stringify(dockerPath)}`, async () => {
 			const configurationService = new TestConfigurationService({ 'dev.containers.dockerPath': dockerPath });
 			const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, {}, false, [], new Set(), '/tmp', new NullLogService(), undefined, configurationService));
@@ -596,7 +633,7 @@ suite('Dev Container Agent Host Main Service', () => {
 	test('a remote launcher never shares its host network with containers', async () => {
 		const service = store.add(new class extends RemoteDevContainerAgentHostService {
 			sharesClientNetwork(): Promise<boolean> {
-				return this._sharesClientNetwork(CancellationToken.None);
+				return this._sharesClientNetwork(CancellationToken.None, 'wslc');
 			}
 		}(
 			new NullLogService(),
@@ -702,9 +739,8 @@ suite('Dev Container Agent Host Main Service', () => {
 	});
 
 	test('connects to a folder container that must run only while the container of its configuration runs, without starting it', async () => {
-		const service = store.add(new class extends TestDevContainerAgentHostMainService {
-			override async isDockerAvailable() { return true; }
-		}());
+		const service = store.add(new TestDevContainerAgentHostMainService());
+		service.engineExecutables = { docker: 'docker' };
 		// The Dev Containers CLI labels a folder with its resolved path, on Windows with a lowercase drive letter.
 		const workspaceFolder = '/workspace';
 		const labelFolder = isWindows ? resolve(workspaceFolder).replace(/^[A-Z]:/, drive => drive.toLowerCase()) : workspaceFolder;
@@ -735,6 +771,90 @@ suite('Dev Container Agent Host Main Service', () => {
 			listed: [{ folder: URI.file(labelFolder).fsPath, running: true }],
 		});
 	});
+
+	test('lists the folder containers of every engine, leaving out an engine that fails or stalls', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const labelFolder = (name: string) => isWindows ? resolve(`/${name}`).replace(/^[A-Z]:/, drive => drive.toLowerCase()) : `/${name}`;
+		const container = (name: string, state: string, configFile = '.devcontainer.json') => [labelFolder(name), join(labelFolder(name), configFile), state] as const;
+		const containers: Record<DevContainerEngine, readonly (readonly [string, string, string])[]> = {
+			docker: [container('inDocker', 'running'), container('runsInWslc', 'exited'), container('runsInBoth', 'running')],
+			wslc: [
+				container('runsInWslc', 'running'),
+				container('stoppedInWslc', 'exited'),
+				container('runsInBoth', 'running'),
+				// Another configuration's container is not the one a connection with the folder reuses.
+				container('otherConfiguration', 'running', join('.devcontainer', 'other', 'devcontainer.json')),
+			],
+		};
+		const failing = new Set<DevContainerEngine>();
+		const stalling = new Set<DevContainerEngine>();
+		const wslcCommands: string[] = [];
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _runDocker(args: readonly string[], token: CancellationToken = CancellationToken.None, engine: DevContainerEngine = 'docker'): Promise<{ stdout: string; stderr: string; code: number }> {
+				if (stalling.has(engine)) {
+					return new Promise((_, reject) => {
+						const listener = token.onCancellationRequested(() => {
+							listener.dispose();
+							reject(new CancellationError());
+						});
+					});
+				}
+				if (failing.has(engine)) {
+					return Promise.resolve({ stdout: '', stderr: `${engine} is not running`, code: 1 });
+				}
+				if (engine === 'docker') {
+					return Promise.resolve({ stdout: containers.docker.map(container => `${JSON.stringify(container)}\n`).join(''), stderr: '', code: 0 });
+				}
+				wslcCommands.push(args.join(' '));
+				if (args[0] === 'ps') {
+					return Promise.resolve({ stdout: [...containers.wslc.keys(), 'removed'].map(id => `${id}\n`).join(''), stderr: '', code: 0 });
+				}
+				// WSLc inspects the containers that still exist, as JSON with their labels and state, and fails for the removed one.
+				const inspected = args.slice(3).flatMap(id => id === 'removed' ? [] : [{
+					Id: id,
+					Config: { Labels: { 'devcontainer.local_folder': containers.wslc[Number(id)][0], 'devcontainer.config_file': containers.wslc[Number(id)][1], 'dev.containers.timestamp': 'Fri, 20 Nov 2026 15:46:12 GMT' } },
+					State: { Status: containers.wslc[Number(id)][2], Running: containers.wslc[Number(id)][2] === 'running' },
+				}]);
+				return Promise.resolve({ stdout: JSON.stringify(inspected, undefined, 4), stderr: 'Object not found: removed', code: 1 });
+			}
+		}());
+		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
+		const list = () => service.listFolderContainers().then(
+			listed => listed.map(container => ({ folder: basename(URI.parse(container.folder).fsPath), running: container.running, engine: container.engine })),
+			(error: Error) => error.message,
+		);
+		const allEngines = await list();
+		failing.add('docker');
+		const dockerFails = await list();
+		failing.clear();
+		stalling.add('wslc');
+		const wslcStalls = await list();
+		failing.add('docker');
+		const everyEngineFails = await list();
+		assert.deepStrictEqual({ allEngines, dockerFails, wslcStalls, everyEngineFails, wslcCommands: wslcCommands.slice(0, 2) }, {
+			// A folder that runs in one engine is listed with it, and with Docker, the first engine, when it runs in both.
+			allEngines: [
+				{ folder: 'inDocker', running: true, engine: 'docker' },
+				{ folder: 'runsInWslc', running: true, engine: 'wslc' },
+				{ folder: 'runsInBoth', running: true, engine: 'docker' },
+				{ folder: 'stoppedInWslc', running: false, engine: 'wslc' },
+			],
+			dockerFails: [
+				{ folder: 'runsInWslc', running: true, engine: 'wslc' },
+				{ folder: 'stoppedInWslc', running: false, engine: 'wslc' },
+				{ folder: 'runsInBoth', running: true, engine: 'wslc' },
+			],
+			wslcStalls: [
+				{ folder: 'inDocker', running: true, engine: 'docker' },
+				{ folder: 'runsInWslc', running: false, engine: 'docker' },
+				{ folder: 'runsInBoth', running: true, engine: 'docker' },
+			],
+			everyEngineFails: 'Cannot list Docker containers (exit 1): docker is not running',
+			wslcCommands: [
+				'ps --all --quiet --filter label=devcontainer.local_folder --filter label=devcontainer.config_file',
+				'inspect --format json 0 1 2 3 removed',
+			],
+		});
+	}));
 
 	test('resolves the bundled Dev Container CLI', () => {
 		const cliPath = getDevContainerCliPath();
@@ -1583,11 +1703,45 @@ suite('Dev Container Agent Host Main Service', () => {
 		}, { sharedServer: true, warning: true, cacheCommands: 0, privateDownloads: 1 });
 	});
 
-	test('starts a new Agent Host that forwards what its clients offer, e.g., their Git identity', async () => {
+	test('starts an Agent Host that forwards what its clients offer, unless the CLI cannot', async () => {
+		const commit = 'a'.repeat(40);
+		const version = (minor: number) => `code-insiders 1.${minor}.0 (commit ${'0'.repeat(40)})`;
+		const rejectsFlag = (command: string) => command.endsWith(' --client-forwarding') ? { code: 2, stderr: 'error: unexpected argument \'--client-forwarding\' found\n' } : undefined;
+		const results: Record<string, unknown> = {};
+		for (const { label, commit: productCommit, fallbackCliVersion, startFailure } of [
+			{ label: 'own CLI', commit },
+			{ label: 'dev build' },
+			{ label: '1.148 fallback', commit, fallbackCliVersion: version(148) },
+			{ label: '1.149 fallback', commit, fallbackCliVersion: version(149) },
+			{ label: '1.149 fallback without the flag', commit, fallbackCliVersion: version(149), startFailure: rejectsFlag },
+		]) {
+			const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, process.env, true, [], new Set(), '/tmp', new NullLogService(), productCommit));
+			service.fallbackCliVersion = fallbackCliVersion;
+			service.startFailure = startFailure;
+			service.endpoints = [{ ...service.endpoints[0], quality: 'stable' }];
+			await service.connect({ connectionId: label, workspaceFolder: '/workspace', name: 'Project Dev Container' });
+			results[label] = {
+				spawned: service.separateExecs.map(({ command }) => ({ flag: command.endsWith(' --client-forwarding'), variable: command.includes(AgentHostClientForwardingEnvVar) })),
+				relaysTo: service.relayCommand?.match(/ agent relay '(?<instance>[^']+)'/)?.groups?.instance,
+			};
+		}
+		assert.deepStrictEqual(results, {
+			'own CLI': { spawned: [{ flag: true, variable: false }], relaysTo: 'spawned-instance' },
+			'dev build': { spawned: [{ flag: true, variable: false }], relaysTo: 'spawned-instance' },
+			'1.148 fallback': { spawned: [{ flag: false, variable: false }], relaysTo: 'spawned-instance' },
+			'1.149 fallback': { spawned: [{ flag: true, variable: false }], relaysTo: 'spawned-instance' },
+			'1.149 fallback without the flag': { spawned: [{ flag: true, variable: false }, { flag: false, variable: false }], relaysTo: 'spawned-instance' },
+		});
+	});
+
+	test('stops waiting for the Agent Host to register as soon as its start command fails', async () => {
 		const service = store.add(new TestDevContainerAgentHostMainService());
-		service.endpointPollsBeforeAvailable = 1;
-		await service.connect({ connectionId: 'forwarding', workspaceFolder: '/workspace', name: 'Project Dev Container' });
-		assert.deepStrictEqual(service.separateExecs.map(({ command }) => command.includes(` ${AGENT_HOST_CLIENT_FORWARDING_ENV}=1 `)), [true]);
+		service.endpoints = [{ ...service.endpoints[0], quality: 'stable' }];
+		service.startFailure = () => ({ code: 1, stderr: 'error: No space left on device\n' });
+		const stages: string[] = [];
+		store.add(service.onDidFailConnect(failure => stages.push(failure.stage)));
+		await assert.rejects(service.connect({ connectionId: 'failing', workspaceFolder: '/workspace', name: 'Project' }), /exit code 1\): error: No space left on device$/);
+		assert.deepStrictEqual({ stages, starts: service.separateExecs.length }, { stages: ['agentHostStart'], starts: 1 });
 	});
 
 	test('adds the exact bind-mounted repository root to Git safe.directory only when host-owned', async () => {
@@ -1764,6 +1918,111 @@ suite('Dev Container Agent Host Main Service', () => {
 			'-c',
 			'printf test',
 		]]);
+	});
+
+	test('runs a WSLc Dev Container and its lifecycle with WSLc, without nested sandboxing', async () => {
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			readonly cliDockerPaths: string[] = [];
+			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
+				this.cliDockerPaths.push(`${args[0]} ${await this._getDevContainerDockerPath(connectionId)}`);
+				return super._runDevContainer(connectionId, args, token, environment);
+			}
+		}());
+		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
+		service.sandboxSupported = true;
+		const output: string[] = [];
+		store.add(service.onDidOutput(event => output.push(event.data)));
+		const result = await service.connect({ connectionId: 'wslc', workspaceFolder: '/workspace', name: 'Project Dev Container', engine: 'wslc', sandboxEnabled: true });
+		await service.stopContainer('/workspace');
+		assert.deepStrictEqual({
+			cliDockerPaths: service.cliDockerPaths,
+			dockerCommands: service.dockerCommands.map((args, i) => `${service.dockerEngines[i]} ${args[0]}`),
+			engineExecs: service.localCommands.filter(command => command.args[0] === 'exec').map(command => `${command.command} ${command.args.slice(0, 3).join(' ')}`),
+			sandboxPrepared: service.sandboxConfigurationPrepared,
+			sandboxSupported: result.sandboxSupported,
+			sharesClientNetwork: result.sharesClientNetwork,
+			sandboxNotice: output.some(text => text.includes('Terminal sandboxing is not supported in WSL containers')),
+		}, {
+			// The Dev Containers CLI runs WSLc, see `_spawnDevContainer`.
+			cliDockerPaths: ['read-configuration C:\\WSL\\wslc.exe', 'up C:\\WSL\\wslc.exe'],
+			// The container is checked for other sessions and stopped with WSLc.
+			dockerCommands: ['wslc exec', 'wslc stop'],
+			// The shared server cache is prepared with WSLc.
+			engineExecs: ['wslc exec --user root'],
+			sandboxPrepared: false,
+			sandboxSupported: false,
+			sharesClientNetwork: true,
+			sandboxNotice: true,
+		});
+	});
+
+	test('reports the engine that has a source\'s container, so that its connections keep using it', async () => {
+		// Labels of the configuration that `up --workspace-folder` selects when there is no `.devcontainer` folder.
+		const idLabels = (folder: string, configFile = join(folder, '.devcontainer.json')) => getDefaultDevContainerIdLabels(process.platform, folder, configFile);
+		const containers: Record<DevContainerEngine, readonly (readonly string[])[]> = {
+			// Another configuration's container of the folder, which `up` does not reuse.
+			docker: [idLabels('/workspace', join('/workspace', '.devcontainer', 'other', 'devcontainer.json'))],
+			wslc: [idLabels('/workspace')],
+		};
+		const volumes: Record<DevContainerEngine, readonly (readonly string[])[]> = {
+			docker: [],
+			// A workspace's state volume outlives its removed container.
+			wslc: [getDevContainerStateVolumeLabels(idLabels('/state-workspace')), ['vscode.agents.environment=environment']],
+		};
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _runDocker(args: readonly string[], _token?: CancellationToken, engine: DevContainerEngine = 'docker') {
+				const filters = args.flatMap((arg, i) => args[i - 1] === '--filter' ? [arg.replace(/^label=/, '')] : []);
+				const found = (args[0] === 'ps' ? containers : volumes)[engine].some(labels => filters.every(filter => labels.includes(filter)));
+				return Promise.resolve({ stdout: found ? 'found\n' : '', stderr: '', code: 0 });
+			}
+		}());
+		service.engineExecutables = { docker: 'docker' };
+		const before = await service.getEngines('/workspace');
+		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
+		assert.deepStrictEqual({
+			dockerOnly: before,
+			available: await service.getEngines(),
+			workspace: await service.getEngines('/workspace'),
+			stateOnlyWorkspace: await service.getEngines('/state-workspace'),
+			otherWorkspace: await service.getEngines('/other-workspace'),
+			environment: await service.getEngines({ environmentId: 'environment' }),
+			otherEnvironment: await service.getEngines({ environmentId: 'other' }),
+			sample: await service.getEngines({ sampleId: 'node' }),
+		}, {
+			dockerOnly: { available: ['docker'] },
+			available: { available: ['docker', 'wslc'] },
+			workspace: { available: ['docker', 'wslc'], existing: 'wslc' },
+			stateOnlyWorkspace: { available: ['docker', 'wslc'], existing: 'wslc' },
+			otherWorkspace: { available: ['docker', 'wslc'] },
+			environment: { available: ['docker', 'wslc'], existing: 'wslc' },
+			otherEnvironment: { available: ['docker', 'wslc'] },
+			sample: { available: ['docker', 'wslc'] },
+		});
+	});
+
+	test('removes an environment with the engine that has its volume, but not while another engine could not be checked', async () => {
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _runDocker(args: readonly string[], token?: CancellationToken, engine: DevContainerEngine = 'docker') {
+				if (args[0] === 'volume' && args[1] === 'ls') {
+					if (engine === 'docker') {
+						// A Docker engine that is not running cannot tell whether it has the environment's volume.
+						return Promise.resolve({ stdout: '', stderr: 'Cannot connect to the Docker daemon', code: 1 });
+					}
+					return Promise.resolve({ stdout: args.includes('label=vscode.agents.environment=environment') ? 'ubuntu\n' : '', stderr: '', code: 0 });
+				}
+				return super._runDocker(args, token, engine);
+			}
+		}());
+		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
+		await service.removeContainer({ environmentId: 'environment' });
+		const unchecked = await service.removeContainer({ environmentId: 'other' }).then(() => 'removed', (error: Error) => error.message);
+		assert.deepStrictEqual({
+			removals: service.dockerCommands.flatMap((args, i) => args.includes('rm') ? [`${service.dockerEngines[i]} ${args.join(' ')}`] : []),
+			unchecked,
+		}, {
+			removals: ['wslc volume rm ubuntu'],
+			unchecked: 'Could not check the container engines for the environment\'s volume: docker volume ls failed (exit 1): Cannot connect to the Docker daemon',
+		});
 	});
 
 	for (const failure of ['clone', 'lifecycle', 'cancellation'] as const) {
