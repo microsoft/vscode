@@ -15,6 +15,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import type { IShellLaunchConfig } from '../../../../../../platform/terminal/common/terminal.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IViewDescriptorService } from '../../../../../common/views.js';
@@ -112,11 +113,11 @@ suite('TerminalLinkManager', () => {
 
 		const TerminalCtor = (await importAMDNodeModule<typeof import('@xterm/xterm')>('@xterm/xterm', 'lib/xterm.js')).Terminal;
 		xterm = store.add(new TerminalCtor({ allowProposedApi: true, cols: 80, rows: 30, logger: TestXtermLogger }));
-		linkManager = createLinkManager(upcastPartial<ITerminalProcessManager>({ initialCwd: '', write: async () => { } }));
+		linkManager = createLinkManager(upcastPartial<ITerminalProcessManager>({ initialCwd: '', write: async () => { } }), {});
 	});
 
-	function createLinkManager(processInfo: ITerminalProcessInfo): TestLinkManager {
-		return store.add(instantiationService.createInstance(TestLinkManager, xterm, processInfo, store.add(new TerminalCapabilityStore()), instantiationService.createInstance(TerminalLinkResolver)));
+	function createLinkManager(processInfo: ITerminalProcessInfo, shellLaunchConfig: IShellLaunchConfig | undefined): TestLinkManager {
+		return store.add(instantiationService.createInstance(TestLinkManager, xterm, processInfo, store.add(new TerminalCapabilityStore()), instantiationService.createInstance(TerminalLinkResolver), shellLaunchConfig));
 	}
 
 	(isLinux ? test : test.skip)('only integrated terminals delegate middle-click selection paste to the clipboard contribution', async () => {
@@ -127,7 +128,7 @@ suite('TerminalLinkManager', () => {
 			word.activate(event, word.text);
 			return event.defaultPrevented;
 		};
-		const detached = createLinkManager(upcastPartial<ITerminalProcessInfo>({ initialCwd: '' }));
+		const detached = createLinkManager(upcastPartial<ITerminalProcessInfo>({ initialCwd: '' }), undefined);
 		deepStrictEqual([await middleClick(linkManager), await middleClick(detached)], [false, true]);
 	});
 

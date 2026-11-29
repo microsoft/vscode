@@ -356,6 +356,36 @@ suite('AgentsModeWorkspaceService', () => {
 		});
 	}));
 
+	test('a folder window that followed a chat into a worktree enters the mode with its folder\'s own location as its folder', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folderUri = joinPath(ROOT, 'repo');
+		const worktree = joinPath(ROOT, 'repo.worktrees', 'first');
+		await fileService.createFolder(worktree);
+		const folderObject = await createWindowWithFolderSetting({ id: 'folder-window', uri: folderUri }, folderUri);
+		const moved = await folderObject.setFolderLocation(worktree);
+
+		await folderObject.setAgentsMode(true);
+
+		assert.deepStrictEqual({ moved, windowFolders: folderObject.windowFolders.map(folder => folder.toString()) }, { moved: true, windowFolders: [folderUri.toString()] });
+	}));
+
+	test('a folder window that mounts its own folder in the mode hears the workspace name change on entering and leaving', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folderUri = joinPath(ROOT, 'folder');
+		const folderObject = await createWindowWithFolderSetting({ id: 'folder-window', uri: folderUri }, folderUri);
+		const events: string[] = [];
+		disposables.add(folderObject.onDidChangeWorkspaceName(() => events.push(`name:${folderObject.getWorkbenchState()}`)));
+		disposables.add(folderObject.onDidChangeWorkspaceFolders(e => events.push(`folders:+${e.added.length}-${e.removed.length}`)));
+
+		await folderObject.setAgentsMode(true);
+		await folderObject.addFolders([{ uri: folderUri }]);
+		await folderObject.setAgentsMode(false);
+
+		assert.deepStrictEqual(events, [
+			`name:${WorkbenchState.WORKSPACE}`, 'folders:+0-1',
+			'folders:+1-0',
+			`name:${WorkbenchState.FOLDER}`,
+		]);
+	}));
+
 	test('editors open in a folder of a multi-root window hear that its folder settings stop and start applying', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const [first, second] = [joinPath(ROOT, 'first'), joinPath(ROOT, 'second')];
 		await fileService.createFolder(second);

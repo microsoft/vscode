@@ -190,6 +190,12 @@ const createSessionNow = Reflect.get(NewChatWidget.prototype, '_createSessionNow
 	token: CancellationToken,
 ) => Promise<IOpenNewSessionResult>;
 const canApplyWorkspaceDefault = Reflect.get(NewChatWidget.prototype, '_canApplyWorkspaceDefault') as (this: NewChatWidget) => boolean;
+interface IEnvironmentDetailHarness {
+	readonly _session: IObservable<ISession | undefined>;
+	readonly _environment: IObservable<ISessionCreationEnvironment | undefined>;
+	readonly _workspacePicker: { getEnvironmentWorkspace(): undefined };
+}
+const getEnvironmentDetail = Reflect.get(NewChatWidget.prototype, '_getEnvironmentDetail') as (this: IEnvironmentDetailHarness, environment: ISessionCreationEnvironment) => string | undefined;
 const takesGlobalComposerActions = Reflect.get(NewChatWidget.prototype, '_takesGlobalComposerActions') as (this: {
 	readonly _draftHost?: object;
 	readonly options: { readonly hostVisible?: IObservable<boolean>; readonly inputVisible?: IObservable<boolean> };
@@ -4346,6 +4352,32 @@ suite('NewChatWidget', () => {
 		assert.deepStrictEqual({ requests, prepared }, {
 			requests: [{ folderUri: folder, preserveNavigation: true, preserveCustomView: true, providerId: 'local' }],
 			prepared: [undefined],
+		});
+	});
+
+	test('says that a folder\'s Dev Container leaves out the other folders of a workspace of several folders, without resolving its folder', () => {
+		const local: ISessionCreationEnvironment = { id: 'local', kind: 'local', label: 'This Computer', icon: Codicon.deviceDesktop, providerIds: [LOCAL_AGENT_HOST_PROVIDER_ID] };
+		const container: ISessionCreationEnvironment = { ...local, id: 'container:local', kind: 'container', label: 'Dev Container for Folder', icon: Codicon.remote };
+		const folder = (name: string) => ({ root: URI.file(`/${name}`), workingDirectory: URI.file(`/${name}`), name, description: undefined });
+		let resolved = 0;
+		const detail = (names: readonly string[], environment: ISessionCreationEnvironment, current: ISessionCreationEnvironment = local) => getEnvironmentDetail.call({
+			_session: constObservable(upcastPartial<ISession>({ workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: names.map(folder) })) })),
+			_environment: constObservable(current),
+			// Resolving may probe Dev Container availability: showing the picker must not
+			_workspacePicker: { getEnvironmentWorkspace: () => { resolved++; return undefined; } },
+		}, environment);
+		assert.deepStrictEqual({
+			severalFolders: detail(['alpha', 'beta'], container),
+			oneFolder: detail(['alpha'], container),
+			otherEnvironment: detail(['alpha', 'beta'], local),
+			alreadyInContainer: detail(['alpha', 'beta'], container, container),
+			resolved,
+		}, {
+			severalFolders: 'Uses one folder; the other folders of this workspace are not included',
+			oneFolder: undefined,
+			otherEnvironment: undefined,
+			alreadyInContainer: undefined,
+			resolved: 0,
 		});
 	});
 
