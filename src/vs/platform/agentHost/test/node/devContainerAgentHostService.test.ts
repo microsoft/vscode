@@ -853,6 +853,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			};
 		};
 		const listing = createService(true);
+		listing.engineExecutables = { docker: 'docker' };
 		// Dev Containers labels the containers of folders on Windows drives like those of Windows folders, unless set to run in WSL.
 		listing.folderContainers = [[windowsFolder, '/workspace/.devcontainer/devcontainer.json', 'running'], ['c:\\work', '/mnt/c/work/.devcontainer/devcontainer.json', 'running']];
 		const extensionLabels = wslIdLabels.join(' ');
