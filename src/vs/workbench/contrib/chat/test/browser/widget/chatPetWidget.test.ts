@@ -3324,6 +3324,38 @@ suite('ChatPetWidget', () => {
 		}
 	});
 
+	test('subagent pets retarget an active arrival fall when scaled', () => {
+		const { widget, firstHost, overlay, service } = createHostTransitionHarness(false);
+		widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel([createSubagentTool('first')])) });
+		const pet = overlay.querySelector<HTMLElement>('.chat-subagent-pet')!;
+		const fall = pet.getAnimations().find(animation => (animation.effect as KeyframeEffect).getKeyframes().some(frame => frame.top !== undefined));
+		assert.ok(fall);
+		service.setScale(2);
+		const retargetedFall = pet.getAnimations().find(animation => (animation.effect as KeyframeEffect).getKeyframes().some(frame => frame.top !== undefined));
+		assert.ok(retargetedFall);
+		assert.notStrictEqual(retargetedFall, fall);
+		const keyframes = (retargetedFall.effect as KeyframeEffect).getKeyframes();
+		assert.strictEqual(keyframes[keyframes.length - 1].top, pet.style.top);
+	});
+
+	test('subagent pets continue relocation after scaling during a fall', async () => {
+		const { widget, firstHost, firstParent, overlay, service, layout } = createHostTransitionHarness(false);
+		widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel([createSubagentTool('first')])) });
+		const pet = overlay.querySelector<HTMLElement>('.chat-subagent-pet')!;
+		pet.getAnimations().forEach(animation => animation.cancel());
+		setSubagentPetPosition(widget, pet, 220, -24);
+		firstParent.style.width = '120px';
+		layout();
+		await waitForPetAnimation(() => pet.getAnimations().some(animation => (animation.effect as KeyframeEffect).getKeyframes().some(frame => frame.top !== undefined)));
+		service.setScale(2);
+		const fall = pet.getAnimations().find(animation => (animation.effect as KeyframeEffect).getKeyframes().some(frame => frame.top !== undefined));
+		assert.ok(fall);
+		const keyframes = (fall.effect as KeyframeEffect).getKeyframes();
+		assert.strictEqual(keyframes[keyframes.length - 1].top, pet.style.top);
+		fall.finish();
+		await waitForPetAnimation(() => pet.querySelector('img')?.getAttribute('src')?.includes('buddy-respawn-') === true);
+	});
+
 	for (const reducedMotion of [false, true]) {
 		for (const enlarge of [true, false]) {
 			test(`subagent pets relocate only invalid placements when ${enlarge ? 'enlarged' : 'shrunk'} (${reducedMotion ? 'reduced motion' : 'animated'})`, async () => {

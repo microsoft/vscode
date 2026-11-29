@@ -1400,6 +1400,11 @@ class SubagentPet extends Disposable {
 
 	/** Updates the scale and overlay-relative top position. */
 	setScale(scale: number, top: number): void {
+		if (this._fallAnimation.value) {
+			this.element.style.transform = `scale(${scale})`;
+			this.fallTo(top, this._respawnPhase === 'falling');
+			return;
+		}
 		this._top = top;
 		this.element.style.top = `${this._top}px`;
 		this.element.style.transform = `scale(${scale})`;
