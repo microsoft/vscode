@@ -135,6 +135,7 @@ it('preserves wide typeset math and its accessible MathML in a narrow Markdown p
 		for (const url of mathStyles) {
 			await page.addStyleTag({ url });
 		}
+		assert.match(await page.locator('math').evaluate(math => getComputedStyle(math.parentElement!).contain), /\bpaint\b/);
 		const after = await snapshot();
 		assert.deepStrictEqual([after.geometry, after.math], [before.geometry, before.math]);
 		assert.ok(after.pixels.equals(before.pixels), 'the right end of the typeset equation should paint identically');
