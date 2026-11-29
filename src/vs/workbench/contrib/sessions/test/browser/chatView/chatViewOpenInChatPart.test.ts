@@ -128,7 +128,13 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		// The Chat view and, while it is registered, the chat part's host, each with the chat it shows and their chat widgets
 		const shown = { view: observableValue<URI | undefined>('view', options.chatViewShows), part: observableValue<URI | undefined>('part', undefined) };
 		// Why the Chat view shows its chat: `commit` once the first request of its new chat made it the session it became
-		const viewReason = observableValue<'open' | 'commit'>('viewReason', 'open');
+		const viewReason = observableValue<'open' | 'commit' | 'restore'>('viewReason', 'open');
+		// Each time the Chat view reports its chat again, such as one the user picks again where it shows it already
+		const viewReports = observableValue('viewReports', 0);
+		const reportView = (reason: 'open' | 'restore') => transaction(tx => {
+			viewReason.set(reason, tx);
+			viewReports.set(viewReports.get() + 1, tx);
+		});
 		// The chat part's host registers as chats open in the chat part, or later, where it is late
 		const hostReady = observableValue('hostReady', !options.lateHost);
 		const replaced = derived(reader => registrations.read(reader) > 0 && hostReady.read(reader) && chatPartOptions.some(o => o.enabled.read(reader)));
@@ -182,6 +188,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			shownSession: derived(reader => {
 				const inPart = replaced.read(reader);
 				const resource = (inPart ? shown.part : shown.view).read(reader);
+				viewReports.read(reader);
 				return resource && { resource, reason: inPart ? 'open' as const : viewReason.read(reader) };
 			}),
 			openSession: async resource => {
@@ -270,7 +277,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			}
 			activeEditorChanged.fire();
 		};
-		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode };
+		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, reportView, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode };
 	}
 
 	test('editorArea opens the chats of sessions as editors, revealing one that is open, and does not use the chat part', async () => {
@@ -882,7 +889,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			assert.deepStrictEqual(lateChatArea.handovers, ['part opens /session-a']);
 		});
 
-		test('leaving Agents mode right after entering it, the move into the chat part that is still on its way stops; returning to the mode, the chat part keeps the chat that stayed in it', async () => {
+		test('leaving Agents mode right after entering it, the move into the chat part that is still on its way stops; returning to the mode, the chat part shows again the chat that stayed in it, which leaving hid, unless the user opened another chat in the Chat view meanwhile', async () => {
 			// The window leaves the mode while the chat part starts the new chat the move takes the draft to: revealing the host in
 			// use then would open the Chat view, and with it the secondary side bar that leaving hides
 			let leaving: Promise<void> | undefined;
@@ -894,7 +901,19 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			await leaving;
 			await timeout(0);
 
-			const returning = setup({ chatViewShows: session });
+			// Leaving hid the chat part: returning reveals it with the chat that stayed in it
+			let stayedReveals = 0;
+			const stayed = setup({ chatViewShows: session, duringReveal: () => stayedReveals++ });
+			await stayed.setAgentsMode(true, { setting: true });
+			stayed.shown.part.set(URI.parse('agent-host-copilotcli:/session-b'), undefined);
+			await stayed.setAgentsMode(false, { setting: false });
+			await stayed.setAgentsMode(true, { setting: true });
+			await timeout(0);
+
+			// The user opened another chat in the Chat view outside the mode, such as a session the window follows into its
+			// worktree: the mode returns with that chat
+			let returningReveals = 0;
+			const returning = setup({ chatViewShows: session, duringReveal: () => returningReveals++ });
 			await returning.setAgentsMode(true, { setting: true });
 			returning.shown.part.set(URI.parse('agent-host-copilotcli:/session-b'), undefined);
 			await returning.setAgentsMode(false, { setting: false });
@@ -902,8 +921,27 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			await returning.setAgentsMode(true, { setting: true });
 			await timeout(0);
 
+			// The user picked again the chat that the Chat view shows already: the mode returns with it. Not with one it restored
+			const repicked = setup({ chatViewShows: session });
+			await repicked.setAgentsMode(true, { setting: true });
+			repicked.shown.part.set(URI.parse('agent-host-copilotcli:/session-b'), undefined);
+			await repicked.setAgentsMode(false, { setting: false });
+			repicked.reportView('restore');
+			repicked.shown.view.set(URI.parse('agent-host-copilotcli:/session-c'), undefined);
+			repicked.reportView('open');
+			await repicked.setAgentsMode(true, { setting: true });
+			await timeout(0);
+			const restored = setup({ chatViewShows: session });
+			await restored.setAgentsMode(true, { setting: true });
+			restored.shown.part.set(URI.parse('agent-host-copilotcli:/session-b'), undefined);
+			await restored.setAgentsMode(false, { setting: false });
+			restored.reportView('restore');
+			await restored.setAgentsMode(true, { setting: true });
+			await timeout(0);
+
 			// The chat that stayed in the chat part was closed outside the mode: the chat part takes the Chat view's
-			const emptied = setup({ chatViewShows: session });
+			let emptiedReveals = 0;
+			const emptied = setup({ chatViewShows: session, duringReveal: () => emptiedReveals++ });
 			await emptied.setAgentsMode(true, { setting: true });
 			emptied.shown.part.set(URI.parse('agent-host-copilotcli:/session-b'), undefined);
 			await emptied.setAgentsMode(false, { setting: false });
@@ -914,12 +952,18 @@ suite('ChatViewOpenInChatPartContribution', () => {
 
 			assert.deepStrictEqual({
 				quick: { handovers: quick.handovers, reveals, source: source.state },
-				returning: { handovers: returning.handovers, part: returning.shown.part.get()?.path },
-				emptied: { handovers: emptied.handovers, part: emptied.shown.part.get()?.path },
+				stayed: { handovers: stayed.handovers, reveals: stayedReveals, part: stayed.shown.part.get()?.path },
+				returning: { handovers: returning.handovers, reveals: returningReveals, part: returning.shown.part.get()?.path },
+				repicked: { handovers: repicked.handovers, part: repicked.shown.part.get()?.path },
+				restored: { handovers: restored.handovers, part: restored.shown.part.get()?.path },
+				emptied: { handovers: emptied.handovers, reveals: emptiedReveals, part: emptied.shown.part.get()?.path },
 			}, {
 				quick: { handovers: ['part new chat'], reveals: 0, source: { input: 'hello', attachments: ['file-a'] } },
-				returning: { handovers: ['part opens /session-a'], part: '/session-b' },
-				emptied: { handovers: ['part opens /session-a', 'part opens /session-c'], part: '/session-c' },
+				stayed: { handovers: ['part opens /session-a'], reveals: 1, part: '/session-b' },
+				returning: { handovers: ['part opens /session-a', 'part opens /session-c'], reveals: 0, part: '/session-c' },
+				repicked: { handovers: ['part opens /session-a', 'part opens /session-c'], part: '/session-c' },
+				restored: { handovers: ['part opens /session-a'], part: '/session-b' },
+				emptied: { handovers: ['part opens /session-a', 'part opens /session-c'], reveals: 0, part: '/session-c' },
 			});
 		});
 

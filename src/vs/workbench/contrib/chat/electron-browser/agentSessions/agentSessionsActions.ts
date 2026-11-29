@@ -37,6 +37,7 @@ import { EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../com
 import { ToggleTitleBarConfigAction } from '../../../../browser/parts/titlebar/titlebarActions.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { CHAT_CATEGORY } from '../../browser/actions/chatActions.js';
+import { AgentsModeToggleAvailable } from '../../browser/agentSessions/agentsModeActions.js';
 import { ChatViewId, IChatWidget, IChatWidgetService, isIChatResourceViewContext } from '../../browser/chat.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { getChatSessionTelemetryContext } from '../../common/chatService/chatServiceTelemetry.js';
@@ -258,6 +259,8 @@ export class OpenWorkspaceInAgentsWindowTitleBarAction extends Action2 {
 				when: ContextKeyExpr.and(
 					OPEN_AGENTS_WINDOW_PRECONDITION,
 					ContextKeyExpr.notEquals(`config.${ChatConfiguration.TitleBarOpenInAgentsWindowEnabled}`, false),
+					// The Agents mode toggle takes this place in the title bar
+					AgentsModeToggleAvailable.negate(),
 				),
 			},
 		});
