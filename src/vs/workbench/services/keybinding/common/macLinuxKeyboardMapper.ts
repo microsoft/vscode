@@ -5,7 +5,7 @@
 
 import { CharCode } from '../../../../base/common/charCode.js';
 import { KeyCode, KeyCodeUtils, IMMUTABLE_CODE_TO_KEY_CODE, IMMUTABLE_KEY_CODE_TO_CODE, ScanCode, ScanCodeUtils, isModifierKey } from '../../../../base/common/keyCodes.js';
-import { ResolvedKeybinding, KeyCodeChord, SingleModifierChord, ScanCodeChord, Keybinding, Chord, Modifiers } from '../../../../base/common/keybindings.js';
+import { ResolvedKeybinding, KeyCodeChord, SingleModifierChord, ScanCodeChord, Keybinding, Chord } from '../../../../base/common/keybindings.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { IKeyboardEvent } from '../../../../platform/keybinding/common/keybinding.js';
@@ -24,6 +24,12 @@ const ELECTRON_NAMED_ACCELERATOR_CHARACTERS = new Map<number, string>([
 	[CharCode.Space, 'Space'],
 	[CharCode.Plus, 'Plus'],
 ]);
+
+class XkbRemappedChord extends ScanCodeChord {
+	constructor(readonly source: Chord, scanCode: ScanCode, readonly altGraph: boolean) {
+		super(source.ctrlKey, source.shiftKey, source.altKey, source.metaKey, scanCode);
+	}
+}
 
 export class NativeResolvedKeybinding extends BaseResolvedKeybinding<ScanCodeChord> {
 
@@ -57,6 +63,9 @@ export class NativeResolvedKeybinding extends BaseResolvedKeybinding<ScanCodeCho
 	protected _isWYSIWYG(binding: ScanCodeChord | null): boolean {
 		if (!binding) {
 			return true;
+		}
+		if (binding instanceof XkbRemappedChord && binding.source instanceof KeyCodeChord) {
+			return binding.source.keyCode === IMMUTABLE_CODE_TO_KEY_CODE[binding.scanCode];
 		}
 		if (IMMUTABLE_CODE_TO_KEY_CODE[binding.scanCode] !== KeyCode.DependsOnKbLayout) {
 			return true;
@@ -102,11 +111,11 @@ interface IScanCodeMapping {
 	withShiftAltGr: number;
 }
 
-function getProducedCharacter(mapping: IMacLinuxKeyMapping | undefined, { ctrlKey, shiftKey, altKey }: Pick<Modifiers, 'ctrlKey' | 'shiftKey' | 'altKey'>): string {
+function getProducedCharacter(mapping: IMacLinuxKeyMapping | undefined, shiftKey: boolean, altGraph: boolean): string {
 	if (!mapping) {
 		return '';
 	}
-	if (ctrlKey && altKey) {
+	if (altGraph) {
 		return shiftKey ? mapping.withShiftAltGr : mapping.withAltGr;
 	}
 	return shiftKey ? mapping.withShift : mapping.value;
@@ -139,7 +148,7 @@ class ScanCodeCombo {
 	}
 
 	public getProducedChar(mapping: IMacLinuxKeyMapping): string {
-		const charCode = MacLinuxKeyboardMapper.getCharCode(getProducedCharacter(mapping, this));
+		const charCode = MacLinuxKeyboardMapper.getCharCode(getProducedCharacter(mapping, this.shiftKey, this.ctrlKey && this.altKey));
 		if (charCode === 0) {
 			return ' --- ';
 		}
@@ -354,6 +363,7 @@ class ScanCodeKeyCodeMapper {
 export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 
 	private readonly _codeInfo: IMacLinuxKeyMapping[];
+	private readonly _capsLockHasEscape: boolean;
 	/**
 	 * Maps ScanCode combos <-> KeyCode combos.
 	 */
@@ -378,6 +388,8 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 			this._codeInfo[ScanCode.CapsLock] = rawMappings.CapsLock;
 			this._codeInfo[ScanCode.Escape] = rawMappings.Escape;
 		}
+		const caps = this._codeInfo[ScanCode.CapsLock];
+		this._capsLockHasEscape = !!caps && [caps.value, caps.withShift, caps.withAltGr, caps.withShiftAltGr].includes('\x1b');
 		this._scanCodeKeyCodeMapper = new ScanCodeKeyCodeMapper();
 		this._scanCodeToLabel = [];
 		this._scanCodeToDispatch = [];
@@ -777,12 +789,12 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 		}
 
 		// Expand the logical binding, not the incoming event: explicit [CapsLock] bindings stay physical.
-		if (chord.keyCode === KeyCode.Escape) {
-			const remap = this._getCapsLockEscapeMapping(chord);
-			if (remap) {
-				const capsLock = new ScanCodeChord(chord.ctrlKey, chord.shiftKey, chord.altKey, chord.metaKey, ScanCode.CapsLock);
-				return remap === 'replacement' ? [capsLock] : [new ScanCodeChord(chord.ctrlKey, chord.shiftKey, chord.altKey, chord.metaKey, ScanCode.Escape), capsLock];
-			}
+		if (this._capsLockHasEscape && chord.keyCode === KeyCode.Escape) {
+			const candidates = [...this._resolveXkbChords(chord, ScanCode.Escape), ...this._resolveXkbChords(chord, ScanCode.CapsLock)];
+			return candidates.sort((a, b) => Number(a.altGraph) - Number(b.altGraph));
+		}
+		if (this._capsLockHasEscape && chord.keyCode === KeyCode.CapsLock) {
+			return this._resolveXkbChords(chord, ScanCode.CapsLock);
 		}
 
 		const scanCodeCombos = this._scanCodeKeyCodeMapper.lookupKeyCodeCombo(
@@ -848,17 +860,32 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 		if (chord.metaKey) {
 			result += 'meta+';
 		}
+		if (chord instanceof XkbRemappedChord && chord.altGraph) {
+			result += 'altgr+';
+		}
 		result += codeDispatch;
 
 		return result;
 	}
 
-	private _getCapsLockEscapeMapping(chord: Modifiers): 'additional' | 'replacement' | undefined {
-		if (getProducedCharacter(this._codeInfo[ScanCode.CapsLock], chord) !== '\x1b') {
-			return undefined;
+	private _producesEscape(code: ScanCode, shift: boolean, altGraph: boolean): boolean {
+		const mapping = this._codeInfo[code];
+		return mapping ? getProducedCharacter(mapping, shift, altGraph) === '\x1b' : code === ScanCode.Escape;
+	}
+
+	private _resolveXkbChords(source: Chord, code: ScanCode): XkbRemappedChord[] {
+		const base = this._producesEscape(code, source.shiftKey, false);
+		const altGraph = this._producesEscape(code, source.shiftKey, true);
+		const logicalEscape = source instanceof KeyCodeChord && source.keyCode === KeyCode.Escape;
+		const result: XkbRemappedChord[] = [];
+		if (!logicalEscape || base) {
+			result.push(new XkbRemappedChord(source, code, false));
 		}
-		const escapeMapping = this._codeInfo[ScanCode.Escape];
-		return !escapeMapping || getProducedCharacter(escapeMapping, chord) === '\x1b' ? 'additional' : 'replacement';
+		// Split dispatch only where the two levels disagree about Escape; physical bindings accept either.
+		if (this._capsLockHasEscape && base !== altGraph && (!logicalEscape || altGraph) && (!this._mapAltGrToCtrlAlt || (source.ctrlKey && source.altKey))) {
+			result.push(new XkbRemappedChord(source, code, true));
+		}
+		return result;
 	}
 
 	public getUserSettingsLabelForScanCodeChord(chord: ScanCodeChord | null): string | null {
@@ -869,8 +896,8 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 			return '';
 		}
 
-		if ((chord.scanCode === ScanCode.Escape || chord.scanCode === ScanCode.CapsLock) && this._getCapsLockEscapeMapping(chord)) {
-			return this._scanCodeToDispatch[chord.scanCode];
+		if (chord instanceof XkbRemappedChord) {
+			return chord.source instanceof KeyCodeChord ? KeyCodeUtils.toUserSettingsUS(chord.source.keyCode).toLowerCase() : this._scanCodeToDispatch[chord.scanCode];
 		}
 
 		const immutableKeyCode = IMMUTABLE_CODE_TO_KEY_CODE[chord.scanCode];
@@ -913,13 +940,15 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 			return null;
 		}
 
-		if (chord.scanCode === ScanCode.CapsLock || chord.scanCode === ScanCode.Escape) {
-			const remap = this._getCapsLockEscapeMapping(chord);
-			if (remap === 'replacement') {
+		if (chord instanceof XkbRemappedChord && chord.altGraph) {
+			return null; // Electron cannot express the XKB Level3 modifier independently.
+		}
+		if (this._capsLockHasEscape && (chord.scanCode === ScanCode.CapsLock || chord.scanCode === ScanCode.Escape) && this._producesEscape(ScanCode.CapsLock, chord.shiftKey, false)) {
+			if (!this._producesEscape(ScanCode.Escape, chord.shiftKey, false)) {
 				return chord.scanCode === ScanCode.CapsLock ? KeyCodeUtils.toElectronAccelerator(KeyCode.Escape) : null;
 			}
 			// Electron cannot distinguish two physical positions producing the same accelerator.
-			if (remap === 'additional' && chord.scanCode === ScanCode.CapsLock) {
+			if (chord.scanCode === ScanCode.CapsLock) {
 				return null;
 			}
 		}
@@ -1064,6 +1093,10 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 		const ctrlKey = keyboardEvent.ctrlKey || (this._mapAltGrToCtrlAlt && keyboardEvent.altGraphKey);
 		const altKey = keyboardEvent.altKey || (this._mapAltGrToCtrlAlt && keyboardEvent.altGraphKey);
 		const chord = new ScanCodeChord(ctrlKey, keyboardEvent.shiftKey, altKey, keyboardEvent.metaKey, code);
+		if (this._capsLockHasEscape && (code === ScanCode.CapsLock || code === ScanCode.Escape)) {
+			const altGraph = keyboardEvent.altGraphKey && this._producesEscape(code, chord.shiftKey, false) !== this._producesEscape(code, chord.shiftKey, true);
+			return new NativeResolvedKeybinding(this, this._OS, [new XkbRemappedChord(chord, code, altGraph)]);
+		}
 		return new NativeResolvedKeybinding(this, this._OS, [chord]);
 	}
 
@@ -1072,6 +1105,9 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 			return [];
 		}
 		if (chord instanceof ScanCodeChord) {
+			if (this._OS === OperatingSystem.Linux && (chord.scanCode === ScanCode.CapsLock || chord.scanCode === ScanCode.Escape)) {
+				return this._resolveXkbChords(chord, chord.scanCode);
+			}
 			return [chord];
 		}
 		return this.keyCodeChordToScanCodeChord(chord);
