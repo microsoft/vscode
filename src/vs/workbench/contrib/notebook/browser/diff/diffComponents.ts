@@ -1001,10 +1001,6 @@ abstract class AbstractElementRenderer extends Disposable {
 			this.cell.saveOutputEditorViewState(this._outputEditor.saveViewState());
 		}
 
-		if (this._metadataEditor) {
-			this.cell.saveMetadataEditorViewState(this._metadataEditor.saveViewState());
-		}
-
 		this._metadataEditorDisposeStore.dispose();
 		this._outputEditorDisposeStore.dispose();
 

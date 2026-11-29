@@ -131,12 +131,6 @@ Registry.as<IConfigurationMigrationRegistry>(WorkbenchExtensions.ConfigurationMi
 	migrateFn: (value: unknown) => typeof value === 'boolean' ? { value: value ? 'on' : 'off' } : []
 }]);
 
-export interface IEditorType {
-	readonly id: string;
-	readonly displayName: string;
-	readonly providerDisplayName: string;
-}
-
 configurationRegistry.registerConfiguration(editorAssociationsConfigurationNode);
 //#endregion
 

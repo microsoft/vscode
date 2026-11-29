@@ -111,8 +111,6 @@ import { editorOptionsRegistry } from '../../../../editor/common/config/editorOp
 import { NotebookExecutionStateService } from './services/notebookExecutionStateServiceImpl.js';
 import { NotebookExecutionService } from './services/notebookExecutionServiceImpl.js';
 import { INotebookExecutionService } from '../common/notebookExecutionService.js';
-import { INotebookKeymapService } from '../common/notebookKeymapService.js';
-import { NotebookKeymapService } from './services/notebookKeymapServiceImpl.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../../../../editor/common/languages/modesRegistry.js';
 import { INotebookExecutionStateService } from '../common/notebookExecutionStateService.js';
 import { ILanguageFeaturesService } from '../../../../editor/common/services/languageFeatures.js';
@@ -216,10 +214,6 @@ class NotebookDiffEditorSerializer implements IEditorSerializer {
 		} else {
 			return NotebookDiffEditorInput.create(instantiationService, resource, name, undefined, originalResource, viewType);
 		}
-	}
-
-	static canResolveBackup(editorInput: EditorInput, backupResource: URI): boolean {
-		return false;
 	}
 
 }
@@ -916,7 +910,6 @@ registerSingleton(INotebookKernelHistoryService, NotebookKernelHistoryService, I
 registerSingleton(INotebookExecutionService, NotebookExecutionService, InstantiationType.Delayed);
 registerSingleton(INotebookExecutionStateService, NotebookExecutionStateService, InstantiationType.Delayed);
 registerSingleton(INotebookRendererMessagingService, NotebookRendererMessagingService, InstantiationType.Delayed);
-registerSingleton(INotebookKeymapService, NotebookKeymapService, InstantiationType.Delayed);
 registerSingleton(INotebookLoggingService, NotebookLoggingService, InstantiationType.Delayed);
 registerSingleton(INotebookCellOutlineDataSourceFactory, NotebookCellOutlineDataSourceFactory, InstantiationType.Delayed);
 registerSingleton(INotebookOutlineEntryFactory, NotebookOutlineEntryFactory, InstantiationType.Delayed);

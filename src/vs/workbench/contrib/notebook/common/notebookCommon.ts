@@ -892,11 +892,6 @@ export interface INotebookExclusiveDocumentFilter {
 	exclude?: string | glob.IRelativePattern;
 }
 
-export interface INotebookDocumentFilter {
-	viewType?: string | string[];
-	filenamePattern?: string | glob.IRelativePattern | INotebookExclusiveDocumentFilter;
-}
-
 //TODO@rebornix test
 
 export function isDocumentExcludePattern(filenamePattern: string | glob.IRelativePattern | INotebookExclusiveDocumentFilter): filenamePattern is { include: string | glob.IRelativePattern; exclude: string | glob.IRelativePattern } {

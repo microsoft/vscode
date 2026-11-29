@@ -404,7 +404,6 @@ export abstract class DiffElementCellViewModelBase extends DiffElementViewModelB
 
 	private _sourceEditorViewState: editorCommon.ICodeEditorViewState | editorCommon.IDiffEditorViewState | null = null;
 	private _outputEditorViewState: editorCommon.ICodeEditorViewState | editorCommon.IDiffEditorViewState | null = null;
-	private _metadataEditorViewState: editorCommon.ICodeEditorViewState | editorCommon.IDiffEditorViewState | null = null;
 	public readonly original: DiffNestedCellViewModel | undefined;
 
 	public readonly modified: DiffNestedCellViewModel | undefined;
@@ -636,7 +635,6 @@ export abstract class DiffElementCellViewModelBase extends DiffElementViewModelB
 	abstract getOutputOffsetInCell(diffSide: DiffSide, index: number): number;
 	abstract getOutputOffsetInContainer(diffSide: DiffSide, index: number): number;
 	abstract updateOutputHeight(diffSide: DiffSide, index: number, height: number): void;
-	abstract getNestedCellViewModel(diffSide: DiffSide): DiffNestedCellViewModel;
 
 	getComputedCellContainerWidth(layoutInfo: NotebookLayoutInfo, diffEditor: boolean, fullWidth: boolean) {
 		if (fullWidth) {
@@ -652,14 +650,6 @@ export abstract class DiffElementCellViewModelBase extends DiffElementViewModelB
 
 	saveOutputEditorViewState(viewState: editorCommon.ICodeEditorViewState | editorCommon.IDiffEditorViewState | null) {
 		this._outputEditorViewState = viewState;
-	}
-
-	getMetadataEditorViewState(): editorCommon.ICodeEditorViewState | editorCommon.IDiffEditorViewState | null {
-		return this._metadataEditorViewState;
-	}
-
-	saveMetadataEditorViewState(viewState: editorCommon.ICodeEditorViewState | editorCommon.IDiffEditorViewState | null) {
-		this._metadataEditorViewState = viewState;
 	}
 
 	getSourceEditorViewState(): editorCommon.ICodeEditorViewState | editorCommon.IDiffEditorViewState | null {
@@ -839,10 +829,6 @@ export class SideBySideDiffElementViewModel extends DiffElementCellViewModelBase
 		return Math.max(this.original.getOutputTotalHeight(), this.modified.getOutputTotalHeight());
 	}
 
-	getNestedCellViewModel(diffSide: DiffSide): DiffNestedCellViewModel {
-		return diffSide === DiffSide.Original ? this.original : this.modified;
-	}
-
 	getCellByUri(cellUri: URI): IGenericCellViewModel {
 		if (cellUri.toString() === this.original.uri.toString()) {
 			return this.original;
@@ -938,11 +924,6 @@ export class SingleSideDiffElementViewModel extends DiffElementCellViewModelBase
 			reason: 'Cell content has changed',
 		};
 	}
-
-	getNestedCellViewModel(diffSide: DiffSide): DiffNestedCellViewModel {
-		return this.type === 'insert' ? this.modified! : this.original!;
-	}
-
 
 	checkIfOutputsModified(): false | { reason: string | undefined } {
 		return false;

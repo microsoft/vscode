@@ -191,7 +191,6 @@ export abstract class BaseCellViewModel extends Disposable {
 		private readonly _undoRedoService: IUndoRedoService,
 		private readonly _codeEditorService: ICodeEditorService,
 		private readonly _inlineChatSessionService: IInlineChatSessionService
-		// private readonly _keymapService: INotebookKeymapService
 	) {
 		super();
 
@@ -563,15 +562,6 @@ export abstract class BaseCellViewModel extends Disposable {
 			const selections = this._editorViewStates?.cursorState;
 			return selections?.map(s => s.selectionStart);
 		}
-	}
-
-	getLineScrollTopOffset(line: number): number {
-		if (!this._textEditor) {
-			return 0;
-		}
-
-		const editorPadding = this._viewContext.notebookOptions.computeEditorPadding(this.internalMetadata, this.uri);
-		return this._textEditor.getTopForLineNumber(line) + editorPadding.top;
 	}
 
 	getPositionScrollTopOffset(range: Selection | Range): number {

@@ -53,15 +53,6 @@ export class CellOutputViewModel extends Disposable implements ICellOutputViewMo
 		super();
 	}
 
-	hasMultiMimeType() {
-		if (this._outputRawData.outputs.length < 2) {
-			return false;
-		}
-
-		const firstMimeType = this._outputRawData.outputs[0].mime;
-		return this._outputRawData.outputs.some(output => output.mime !== firstMimeType);
-	}
-
 	resolveMimeTypes(textModel: NotebookTextModel, kernelProvides: readonly string[] | undefined): [readonly IOrderedMimeType[], number] {
 		const mimeTypes = this._notebookService.getOutputMimeTypeInfo(textModel, kernelProvides, this.model);
 		const index = mimeTypes.findIndex(mimeType => mimeType.rendererId !== RENDERER_NOT_AVAILABLE && mimeType.isTrusted);
@@ -74,12 +65,5 @@ export class CellOutputViewModel extends Disposable implements ICellOutputViewMo
 		this._pickedMimeType = undefined;
 		this.model.bumpVersion();
 		this._onDidResetRendererEmitter.fire();
-	}
-
-	toRawJSON() {
-		return {
-			outputs: this._outputRawData.outputs,
-			// TODO@rebronix, no id, right?
-		};
 	}
 }
