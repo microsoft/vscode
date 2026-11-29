@@ -40,10 +40,9 @@ import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '.
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
-import { toWslcCommand } from './devContainerEngine.js';
+import { isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
 import { checked, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, prepareDevContainerSample } from './devContainerSamples.js';
-import { AGENT_HOST_CLIENT_FORWARDING_ENV } from './agentHostClientForwarding.js';
 import { IDevContainerSandboxConfiguration, isDevContainerSandboxSupported, parseDevContainerSandboxConfiguration, prepareDevContainerSandboxConfiguration } from './devContainerSandbox.js';
 import { buildCreateDevContainerCacheCommand, buildLinkDevContainerServerCacheCommand, canAddDevContainerServerCacheMount, devContainerServerCacheMount, getDevContainerCliCachePath, getDevContainerServerCachePath } from './devContainerServerCache.js';
 import { DevContainerShell, IDevContainerShellResult } from './devContainerShell.js';
@@ -51,18 +50,20 @@ import { IDevContainerSecurityOptions, IDevContainerStateErrorValues, IDevContai
 import { prepareOwnerOnlyDirectory } from './localAgentHostMetadata.js';
 import { ensureRemoteAgentHostCliInstalled } from './remoteAgentHostCliInstaller.js';
 import {
+	AgentHostStartError,
 	COLD_AGENT_HOST_REGISTRATION_TIMEOUT_MS,
 	DETECT_MUSL_COMMAND,
 	ISshExec,
 	buildAgentHostSpawnCommand,
 	buildAgentRelayCommand,
+	cliVersionSupportsClientForwarding,
 	filterLiveAgentHostEndpoints,
 	formatAgentHostUrlHost,
 	getRemoteCLIDataDir,
 	resolveRemotePlatform,
 	runAgentEndpoints,
 	shellEscape,
-	waitForNewStandaloneEndpoint,
+	waitForStartedStandaloneEndpoint,
 } from './sshRemoteAgentHostHelpers.js';
 
 const LOG_PREFIX = '[DevContainerAgentHost]';
@@ -489,31 +490,36 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			const live = await filterLiveAgentHostEndpoints(exec, initial.endpoints);
 			let endpoint = selectAgentHostEndpoint(live, this._productService.quality, undefined);
 			if (!endpoint) {
-				const sessionId = this._telemetryService.sessionId;
-				// Lets the Agent Host forward the Git configuration, identity, credentials and agents of clients offering them.
-				const spawnCommand = `${VSCODE_REMOTE_CONTAINERS_SESSION_ENV}=${shellEscape(sessionId)} ${AGENT_HOST_CLIENT_FORWARDING_ENV}=1 ${buildAgentHostSpawnCommand(
+				// The Agent Host keeps this command running, so it cannot share the startup shell.
+				const start = (forwarding: boolean) => this._createExec(config.connectionId, execSelector, tokenSource.token, sandboxEnvironment)(`${VSCODE_REMOTE_CONTAINERS_SESSION_ENV}=${shellEscape(this._telemetryService.sessionId)} ${buildAgentHostSpawnCommand(
 					cliBin,
 					serverDataFolderName,
 					initial.userDataPath,
 					telemetryLevelToAgentHostValue(this._telemetryService.telemetryLevel),
-				)}`;
-				// The Agent Host keeps this command running, so it cannot share the startup shell.
-				void this._createExec(config.connectionId, execSelector, tokenSource.token, sandboxEnvironment)(spawnCommand, { ignoreExitCode: true }).catch(error => {
-					this._logService.warn(`${LOG_PREFIX} Agent Host spawn command failed`, error);
-				});
-				this._logService.info(`${LOG_PREFIX} Waiting for the new agent host to register...`);
-				endpoint = await waitForNewStandaloneEndpoint(
-					exec,
-					cliBin,
-					cliDataDir,
-					initial.userDataPath,
-					live,
-					{
+					{ clientForwarding: forwarding },
+				)}`, { ignoreExitCode: true });
+				const waitForRegistration = (started: ReturnType<typeof start>) => {
+					this._logService.info(`${LOG_PREFIX} Waiting for the new agent host to register...`);
+					return waitForStartedStandaloneEndpoint(started, exec, cliBin, cliDataDir, initial.userDataPath, live, {
 						timeoutMs: COLD_AGENT_HOST_REGISTRATION_TIMEOUT_MS,
 						token: tokenSource.token,
 						progress: elapsedMs => this._logService.info(`${LOG_PREFIX} Waiting for the new agent host to register... (${Math.floor(elapsedMs / 1000)} seconds elapsed)`),
-					},
-				);
+					});
+				};
+				// The client's own CLI and the latest one dev builds use have the option; an older fallback CLI does not.
+				const clientForwarding = cliInstallation.fallbackVersion === undefined || cliVersionSupportsClientForwarding(cliInstallation.fallbackVersion);
+				if (!clientForwarding) {
+					this._logService.warn(`${LOG_PREFIX} Fallback CLI ${cliInstallation.fallbackVersion} cannot start an Agent Host that forwards Git credentials and agents`);
+				}
+				try {
+					endpoint = await waitForRegistration(start(clientForwarding));
+				} catch (error) {
+					if (!clientForwarding || !(error instanceof AgentHostStartError) || !error.rejectsClientForwarding) {
+						throw error;
+					}
+					this._logService.warn(`${LOG_PREFIX} The CLI does not support --client-forwarding; starting an Agent Host that does not forward Git credentials and agents`);
+					endpoint = await waitForRegistration(start(false));
+				}
 			}
 
 			const relayCommand = `${VSCODE_REMOTE_CONTAINERS_SESSION_ENV}=${shellEscape(this._telemetryService.sessionId)} ${buildAgentRelayCommand(cliBin, cliDataDir, endpoint.instanceId, initial.userDataPath)}`;
@@ -1352,19 +1358,59 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		return this._resolveDockerExecutable().then(executable => executable !== undefined);
 	}
 
+	/**
+	 * Lists the folder containers of every available engine. An engine that fails or stalls is left out, so it can't hide
+	 * the others' containers; the listing only fails when every engine does. A folder with containers in several engines is
+	 * listed once, with the first engine that runs one, or else that has one, in the order of {@link devContainerEngines}.
+	 */
 	async listFolderContainers(): Promise<readonly IDevContainerHostFolderContainer[]> {
-		return (await this._listFolderContainers()).map(container => ({ folder: URI.file(container.workspaceFolder).toString(), running: container.running }));
+		// The shared process reloads dev.containers.dockerPath for the engines, see `DevContainerAgentHostMainService`.
+		const { available } = await this.getEngines();
+		const listings = await Promise.allSettled(available.map(engine => this._listFolderContainers(engine)));
+		const folders = new Map<string, IDevContainerHostFolderContainer>();
+		for (const [i, listing] of listings.entries()) {
+			if (listing.status === 'rejected') {
+				// For example, the Docker engine is not running or did not answer in time.
+				this._logService.trace(`${LOG_PREFIX} Could not list the folder containers of ${available[i]}`, listing.reason);
+				continue;
+			}
+			for (const container of listing.value) {
+				const folder = URI.file(container.workspaceFolder).toString();
+				const listed = folders.get(folder);
+				if (!listed || container.running && !listed.running) {
+					folders.set(folder, { folder, running: container.running, engine: available[i] });
+				}
+			}
+		}
+		const failures = listings.filter((listing): listing is PromiseRejectedResult => listing.status === 'rejected');
+		if (failures.length && failures.length === listings.length) {
+			throw failures[0].reason;
+		}
+		return [...folders.values()];
 	}
 
-	private async _listFolderContainers(): Promise<readonly { readonly workspaceFolder: string; readonly running: boolean }[]> {
-		if (!await this.isDockerAvailable()) {
-			return [];
-		}
-		// A stalled Docker engine must not keep the caller waiting.
+	/** Lists an engine's folder containers, see {@link parseDevContainerFolderContainers}. Rejects when the engine fails or stalls. */
+	private async _listFolderContainers(engine: DevContainerEngine): Promise<readonly { readonly workspaceFolder: string; readonly running: boolean }[]> {
+		// A stalled engine must not keep the caller waiting.
 		const tokenSource = new CancellationTokenSource();
 		const timer = setTimeout(() => tokenSource.cancel(), DevContainerFolderContainersLookupTimeoutMs);
 		try {
-			const result = await this._runDocker(['ps', '--all', '--filter', 'label=devcontainer.local_folder', '--filter', 'label=devcontainer.config_file', '--format', devContainerFolderContainerFormat], tokenSource.token);
+			const filters = ['--filter', 'label=devcontainer.local_folder', '--filter', 'label=devcontainer.config_file'];
+			if (engine === 'wslc') {
+				// WSLc's `ps` prints JSON with all labels joined by commas, which label values may contain, so `inspect` reads them.
+				const ids = checked(await this._runDocker(['ps', '--all', '--quiet', ...filters], tokenSource.token, engine), 'wslc ps').split(/\s+/).filter(id => id);
+				if (!ids.length) {
+					return [];
+				}
+				// A container removed since `ps` fails `inspect`, which still prints the others.
+				const inspected = await this._runDocker(['inspect', '--format', 'json', ...ids], tokenSource.token, engine);
+				const containers = parseWslcFolderContainers(inspected.stdout, process.platform);
+				if (!containers) {
+					throw new Error(`Cannot inspect WSLc containers (exit ${inspected.code}): ${inspected.stderr}`);
+				}
+				return containers;
+			}
+			const result = await this._runDocker(['ps', '--all', ...filters, '--format', devContainerFolderContainerFormat], tokenSource.token, engine);
 			if (result.code !== 0) {
 				throw new Error(`Cannot list Docker containers (exit ${result.code}): ${result.stderr}`);
 			}
@@ -1796,8 +1842,10 @@ export class DevContainerAgentHostMainService extends DevContainerAgentHostServi
 		return this._configurationService.getValue<boolean>('http.systemCertificates') !== false;
 	}
 
+	/** WSLc is an engine of its own, so a Docker path naming it is ignored, which keeps Docker available next to it. */
 	protected override _getDockerPath(): string {
-		return this._configurationService.getValue<string>('dev.containers.dockerPath') || 'docker';
+		const dockerPath = this._configurationService.getValue<string>('dev.containers.dockerPath');
+		return dockerPath && !isWslcExecutable(dockerPath) ? dockerPath : 'docker';
 	}
 
 	protected override async _sharesClientNetwork(token: CancellationToken, engine: DevContainerEngine): Promise<boolean> {
@@ -1983,18 +2031,42 @@ function getWslFolderContainerCandidates(output: string): string[] {
 	return [...new Set(folders.filter(folder => folder !== undefined))];
 }
 
-/**
- * Reads the containers listed with {@link devContainerFolderContainerFormat} and keeps those whose id labels are the
- * defaults for their folder and one of its default configuration files, which a connection with the folder's path
- * reuses. Others would get a container of their own. In WSL, given the Windows paths of folders, this also keeps those
- * with the id labels Dev Containers gives the containers of WSL folders, which a connection with the same configuration
- * file prefers, so only their states count when a configuration file has both. A folder runs if any of its counted
- * containers runs.
- */
+/** Reads the folder containers listed with {@link devContainerFolderContainerFormat}, see {@link getDevContainerFolders}. */
 export function parseDevContainerFolderContainers(output: string, platform: string, wslWindowsPaths?: ReadonlyMap<string, string>): { readonly workspaceFolder: string; readonly running: boolean }[] {
+	return getDevContainerFolders(parseDevContainerFolderContainerLabels(output), platform, wslWindowsPaths);
+}
+
+const wslcFolderContainersValidator = vArray(vObj({
+	Config: vObj({ Labels: vObj({ 'devcontainer.local_folder': vString(), 'devcontainer.config_file': vString() }) }),
+	State: vObj({ Status: vString() }),
+}));
+
+/**
+ * Reads WSLc's `inspect --format json` output of folder containers like {@link parseDevContainerFolderContainers},
+ * undefined when it is not their JSON array.
+ */
+function parseWslcFolderContainers(output: string, platform: string): { readonly workspaceFolder: string; readonly running: boolean }[] | undefined {
+	let value: unknown;
+	try {
+		value = JSON.parse(output);
+	} catch {
+		return undefined;
+	}
+	const { content, error } = wslcFolderContainersValidator.validate(value);
+	return error ? undefined : getDevContainerFolders(content.map(({ Config: { Labels: labels }, State }) => [labels['devcontainer.local_folder'], labels['devcontainer.config_file'], State.Status] as const), platform);
+}
+
+/**
+ * Keeps the folder containers whose id labels are the defaults for their folder and one of its default configuration
+ * files, which a connection with the folder's path reuses. Others would get a container of their own. In WSL, given the
+ * Windows paths of folders, this also keeps those with the id labels Dev Containers gives the containers of WSL folders,
+ * which a connection with the same configuration file prefers, so only their states count when a configuration file has
+ * both. A folder runs if any of its counted containers runs.
+ */
+function getDevContainerFolders(containers: readonly (readonly [localFolder: string, configFile: string, state: string])[], platform: string, wslWindowsPaths?: ReadonlyMap<string, string>): { readonly workspaceFolder: string; readonly running: boolean }[] {
 	const path = platform === 'win32' ? win32 : posix;
 	const configs = new Map<string, { readonly workspaceFolder: string; running: boolean; wsl: boolean }>();
-	for (const [localFolder, configFile, state] of parseDevContainerFolderContainerLabels(output)) {
+	for (const [localFolder, configFile, state] of containers) {
 		const labels = [`devcontainer.local_folder=${localFolder}`, `devcontainer.config_file=${configFile}`];
 		const usesDefaults = !!localFolder && path.isAbsolute(localFolder)
 			&& [path.join(localFolder, '.devcontainer', 'devcontainer.json'), path.join(localFolder, '.devcontainer.json')]

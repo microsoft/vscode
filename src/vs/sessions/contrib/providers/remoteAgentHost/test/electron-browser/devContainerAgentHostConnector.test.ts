@@ -1180,14 +1180,14 @@ suite('Dev Container Agent Host Connector', () => {
 		assert.throws(() => ensureDevContainerAgentHostsEnabled(configurationService(true, false)), /Remote Agent Host connections are not enabled/);
 	});
 
-	async function connectWithFailure(error: Error | RegExp, token: CancellationToken, onConnect?: () => void, runningFolderContainer?: boolean): Promise<string[]> {
+	async function connectWithFailure(error: Error | RegExp, token: CancellationToken, onConnect?: () => void, runningFolderContainer?: boolean, folderContainerEngine?: DevContainerEngine): Promise<string[]> {
 		const calls: string[] = [];
 		const channel = new class extends mock<IChannel>() {
 			override call<T>(command: string, args?: unknown): Promise<T> {
-				const config = command === 'connect' && Array.isArray(args) ? args[0] as { readonly requireRunning?: boolean } : undefined;
-				calls.push(config?.requireRunning ? `${command} if running` : command);
+				const config = command === 'connect' && Array.isArray(args) ? args[0] as { readonly requireRunning?: boolean; readonly engine?: DevContainerEngine } : undefined;
+				calls.push(config?.requireRunning ? `${command} if running${config.engine ? ` with ${config.engine}` : ''}` : command);
 				if (command === 'listFolderContainers') {
-					return Promise.resolve([{ folder: URI.file('/workspace').toString(), running: runningFolderContainer }] as T);
+					return Promise.resolve([{ folder: URI.file('/workspace').toString(), running: runningFolderContainer, ...(folderContainerEngine ? { engine: folderContainerEngine } : {}) }] as T);
 				}
 				if (command === 'connect') {
 					onConnect?.();
@@ -1237,7 +1237,8 @@ suite('Dev Container Agent Host Connector', () => {
 		));
 
 		await assert.rejects(
-			connector.createConnection(URI.file('/workspace'), 'devcontainer:test', token, runningFolderContainer === undefined ? undefined : { resume: true, requireRunning: true }),
+			// A stored connection requests the engine it remembers, which the engine of the running container replaces.
+			connector.createConnection(URI.file('/workspace'), 'devcontainer:test', token, runningFolderContainer === undefined ? undefined : { resume: true, requireRunning: true, engine: 'docker' }),
 			error,
 		);
 		return calls.map(call => call.replace(/devContainer\.[^:]+/, 'devContainer.<workspace>'));
@@ -1268,14 +1269,17 @@ suite('Dev Container Agent Host Connector', () => {
 		});
 	});
 
-	test('connects to a folder container that must run only while it runs, revealing the log in neither case', async () => {
+	test('connects to a folder container that must run only while it runs, with its engine and without asking, revealing the log in neither case', async () => {
 		const setupError = new Error('Dev Container setup failed');
 		assert.deepStrictEqual({
 			stopped: await connectWithFailure(/The Dev Container of 'workspace' is not running/, CancellationToken.None, undefined, false),
 			running: await connectWithFailure(setupError, CancellationToken.None, undefined, true),
+			runningInWslc: await connectWithFailure(setupError, CancellationToken.None, undefined, true, 'wslc'),
 		}, {
 			stopped: ['listFolderContainers'],
+			// Older hosts list Docker's containers without an engine.
 			running: ['listFolderContainers', 'get:devContainer.<workspace>', 'connect if running', 'disconnect'],
+			runningInWslc: ['listFolderContainers', 'get:devContainer.<workspace>', 'connect if running with wslc', 'disconnect'],
 		});
 	});
 });

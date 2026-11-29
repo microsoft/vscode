@@ -14,9 +14,12 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { localize2 } from '../../../../../nls.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspace, IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IViewPaneOptions } from '../../../../browser/parts/views/viewPane.js';
 import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, IViewPaneContainer, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
@@ -32,7 +35,7 @@ import { FixtureMenuService } from '../chat/chatFixtureUtils.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
 
 import { ActiveSessionState, ChangesViewSection, IChangesDetailsViewState, IChangesSessionObservables, IChangesViewSectionCollapseState, IChangesViewService } from '../../../../contrib/sessions/common/changesViewService.js';
-import { CHANGES_VIEW_CONTAINER_ID, CHANGES_VIEW_ID, ChangesViewMode, IsolationMode } from '../../../../contrib/sessions/common/changes.js';
+import { CHANGES_VIEW_CONTAINER_ID, CHANGES_VIEW_ID, ChangesViewMode, IsolationMode, toggleSessionChangesTestFilesSeparated } from '../../../../contrib/sessions/common/changes.js';
 import { DesktopChangesViewPane } from '../../../../contrib/sessionChanges/browser/changesView.js';
 import '../../../../../sessions/contrib/changes/browser/changesView.contribution.js';
 import { ISessionChangesService, SessionChangesService } from '../../../../contrib/sessionChanges/browser/sessionChangesService.js';
@@ -71,6 +74,7 @@ interface IChangesViewFixtureOptions {
 		/** The root of a repository whose changes could not be computed. */
 		readonly failed?: URI;
 	};
+	readonly separateTestFiles?: boolean;
 }
 
 const WORKSPACE_URI = URI.file('/workspace/vscode');
@@ -490,6 +494,11 @@ function renderChangesView(ctx: ComponentFixtureContext, options: IChangesViewFi
 	const height = options.height ?? VIEW_HEIGHT;
 	const session = createSession(options);
 	const changesViewService = disposableStore.add(new FixtureChangesViewService(session, options));
+	const configurationService = new TestConfigurationService();
+	const storageService = disposableStore.add(new InMemoryStorageService());
+	if (options.separateTestFiles) {
+		toggleSessionChangesTestFilesSeparated(storageService);
+	}
 
 	container.style.width = `${VIEW_WIDTH}px`;
 	container.style.height = `${height}px`;
@@ -508,6 +517,8 @@ function renderChangesView(ctx: ComponentFixtureContext, options: IChangesViewFi
 		colorTheme: theme,
 		additionalServices: reg => {
 			registerWorkbenchServices(reg);
+			reg.defineInstance(IConfigurationService, configurationService);
+			reg.defineInstance(IStorageService, storageService);
 			reg.define(IMenuService, FixtureMenuService);
 			reg.define(IListService, ListService);
 			reg.define(ISessionChangesService, SessionChangesService);
@@ -620,6 +631,26 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 			checks: SAMPLE_CHECKS,
 			reviewCommentCounts: new Map([[getChangeUri(SAMPLE_CHANGES[0]).fsPath, 2]]),
 			agentFeedbackCounts: new Map([[getChangeUri(SAMPLE_CHANGES[1]).fsPath, 1]]),
+		}),
+	}),
+
+	TestFilesSeparated_List: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The Changes list shows the four non-test files first, followed by an expanded "Test Files" section header with a count of 2 that contains the test-directory fixture file and widget.test.tsx.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [...SAMPLE_CHANGES, createFileChange('src/feature/widget.test.tsx', 'added', 12, 0)],
+			separateTestFiles: true,
+		}),
+	}),
+
+	TestFilesSeparated_Tree: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The Changes tree shows the workspace root containing the four non-test files followed by an expanded "Test Files" section header with a count of 2 whose folders contain the test-directory fixture file and widget.test.tsx.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.Tree,
+			changes: [...SAMPLE_CHANGES, createFileChange('src/feature/widget.test.tsx', 'added', 12, 0)],
+			separateTestFiles: true,
 		}),
 	}),
 

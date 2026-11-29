@@ -82,7 +82,7 @@ interface IStagedDevContainerConnection {
 	/** Whether a connection made without user action, rebuilding this one, may only connect to a running container. */
 	readonly requireRunning: boolean;
 	/** The engine that rebuilding this connection requests, so a failed lookup neither picks another engine nor asks. */
-	engine: DevContainerEngine | undefined;
+	engine: DevContainerEngine;
 }
 
 function devContainerAddress(workspaceUri: URI): string {
@@ -188,7 +188,7 @@ class DevContainerConnectionFactory extends Disposable implements IRemoteAgentHo
 				...(entry.connection.environmentId !== undefined ? { name: staged.entry.name } : {}),
 				...(staged.sandboxEnabled !== undefined ? { sandboxEnabled: staged.sandboxEnabled } : {}),
 				...(staged.requireRunning && !options.userInitiated ? { requireRunning: true } : {}),
-				...(staged.engine ? { engine: staged.engine } : {}),
+				engine: staged.engine,
 			},
 		);
 		try {
@@ -205,7 +205,7 @@ class DevContainerConnectionFactory extends Disposable implements IRemoteAgentHo
 			);
 			staged.initialConnection = undefined;
 			staged.sandboxSupported = connection.sandboxSupported;
-			staged.engine = connection.engine ?? staged.engine;
+			staged.engine = connection.engine;
 			return {
 				connection: client,
 				transportDisposable: connection.transportDisposable,
@@ -623,7 +623,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			}
 
 			const target = { providerId: provider.id, workspaceUri: connected.workspaceUri };
-			const active: IActiveDevContainerAgentHost = { address, provider, target, connector, workspaceUri, state: 'running', references: 0, sandboxEnabled, sandboxSupported: this.getSandboxSupported(workspaceUri), engine: connected.engine ?? engine };
+			const active: IActiveDevContainerAgentHost = { address, provider, target, connector, workspaceUri, state: 'running', references: 0, sandboxEnabled, sandboxSupported: this.getSandboxSupported(workspaceUri), engine: connected.engine };
 			this._activeConnections.set(key, active);
 			this._onDidChangeAvailability.fire();
 			return active;
@@ -917,7 +917,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			active.provider.setConnection(connection, connected.defaultDirectory ?? connectionInfo.defaultDirectory);
 			active.provider.setConnectionStatus(connectionInfo.status);
 			active.sandboxEnabled = requestedSandboxEnabled;
-			active.engine = connected.engine ?? active.engine;
+			active.engine = connected.engine;
 			if (this._storedConnections.has(getComparisonKey(active.workspaceUri)) || active.provider.getSessions().length > 0) {
 				this._storeConnection(active.workspaceUri, connected.name, requestedSandboxEnabled, active.engine);
 			}
@@ -1033,7 +1033,8 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		const key = getComparisonKey(workspaceUri);
 		const existing = this._storedConnections.get(key);
 		const requestedSandboxEnabled = sandboxEnabled ?? this._activeConnections.get(key)?.sandboxEnabled ?? existing?.sandboxEnabled;
-		const storedEngine = engine ?? existing?.engine;
+		// When a session appears, the active connection tells the engine, which a workspace stored then must not miss.
+		const storedEngine = engine ?? this._activeConnections.get(key)?.engine ?? existing?.engine;
 		const stored = { workspaceUri: workspaceUri.toString(), name, ...(requestedSandboxEnabled !== undefined ? { sandboxEnabled: requestedSandboxEnabled } : {}), ...(storedEngine ? { engine: storedEngine } : {}) };
 		if (existing?.workspaceUri === stored.workspaceUri && existing.name === stored.name && existing.sandboxEnabled === stored.sandboxEnabled && existing.engine === stored.engine) {
 			return;
