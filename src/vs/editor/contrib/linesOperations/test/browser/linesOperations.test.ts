@@ -107,6 +107,34 @@ suite('Editor Contrib - Line Operations', () => {
 				});
 		});
 
+		test('should sort the unsorted selections when another selection is already sorted', function () {
+			withTestCodeEditor(
+				[
+					'omicron',
+					'beta',
+					'alpha',
+					'',
+					'alpha',
+					'beta',
+					'omicron'
+				], {}, (editor) => {
+					const model = editor.getModel()!;
+					const sortLinesAscendingAction = new SortLinesAscendingAction();
+
+					editor.setSelections([new Selection(1, 1, 3, 5), new Selection(5, 1, 7, 7), new Selection(4, 1, 4, 1)]);
+					executeAction(sortLinesAscendingAction, editor);
+					assert.deepStrictEqual(model.getLinesContent(), [
+						'alpha',
+						'beta',
+						'omicron',
+						'',
+						'alpha',
+						'beta',
+						'omicron'
+					]);
+				});
+		});
+
 		test('applies to whole document when selection is single line', function () {
 			withTestCodeEditor(
 				[
