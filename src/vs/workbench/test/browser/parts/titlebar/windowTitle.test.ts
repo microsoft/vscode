@@ -171,11 +171,11 @@ suite('Folder Location in Window Title and Command Center', () => {
 
 		// The folder is mounted in the Agents workspace with its session folder's name: a worktree with its repository's name,
 		// a plain folder with its directory's name
-		async function createAgentsModeWindowTitle(uri: URI, name: string, agentsModeActive: boolean) {
+		async function createAgentsModeWindowTitle(uri: URI, name: string, agentsModeActive: boolean, windowTitle = '${rootName}|${rootNameShort}') {
 			const instantiationService = workbenchInstantiationService({}, disposables);
 			const agentsWorkspace = disposables.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, instantiationService.get(IUriIdentityService)));
 			await agentsWorkspace.addFolders([{ uri, name }]);
-			instantiationService.stub(IConfigurationService, new TestConfigurationService({ window: { title: '${rootName}|${rootNameShort}', titleSeparator: ' - ' } }));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ window: { title: windowTitle, titleSeparator: ' - ' } }));
 			instantiationService.stub(IWorkspaceContextService, agentsWorkspace);
 			instantiationService.stub(IWorkspaceFolderLocationService, new class extends mock<IWorkspaceFolderLocationService>() {
 				override readonly onDidChangeLocation = Event.None;
@@ -187,12 +187,13 @@ suite('Folder Location in Window Title and Command Center', () => {
 				override readonly onDidChange = Event.None;
 				override readonly isActive = agentsModeActive;
 			}());
-			instantiationService.stub(ILabelService, disposables.add(instantiationService.createInstance(LabelService)));
+			const labelService = disposables.add(instantiationService.createInstance(LabelService));
+			instantiationService.stub(ILabelService, labelService);
 			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
 			const labels = () => ({ title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }), workspaceName: title.workspaceName });
 			// Like the sessions folder management when the folder's session loads: the folder is mounted again with a new name
 			const rename = (newName: string) => changes(title, () => agentsWorkspace.updateFolders(0, 1, [{ uri, name: newName }]));
-			return { title, labels, rename, agentsWorkspace };
+			return { title, labels, rename, agentsWorkspace, labelService };
 		}
 
 		test('names the window by the folder\'s mounted name, also after it changes as sessions load', async () => {
@@ -225,6 +226,17 @@ suite('Folder Location in Window Title and Command Center', () => {
 				count: 1,
 				named: { title: 'VS Code Agent Host|VS Code Agent Host', commandCenter: 'VS Code Agent Host|VS Code Agent Host', workspaceName: 'VS Code Agent Host' },
 				unnamedAgain: { title: 'Agents Window|Agents Window', commandCenter: 'Agents Window|Agents Window', workspaceName: 'Agents Window' },
+			});
+		});
+
+		test('resolves ${rootPath} to the mounted folder in an editor window in Agents mode, not to the workspace file', async () => {
+			const editorWindow = await createAgentsModeWindowTitle(URI.file('/work/vscode2'), 'vscode2', true, '${rootPath}');
+			// The Agents window keeps showing its workspace file
+			const agentsWindow = await createAgentsModeWindowTitle(URI.file('/work/vscode2'), 'vscode2', false, '${rootPath}');
+
+			assert.deepStrictEqual({ editorWindow: editorWindow.title.getWindowTitle(), agentsWindow: agentsWindow.title.getWindowTitle() }, {
+				editorWindow: editorWindow.labelService.getUriLabel(URI.file('/work/vscode2')),
+				agentsWindow: agentsWindow.labelService.getUriLabel(URI.file('/agents/agents.code-workspace')),
 			});
 		});
 

@@ -371,7 +371,7 @@ export class WindowTitle extends Disposable {
 		if (workspace.configuration && !this.agentsModeService.isActive) {
 			root = workspace.configuration;
 		} else if (workspace.folders.length) {
-			root = workspace.uri ?? workspace.folders[0].uri;
+			root = this.agentsModeService.isActive ? workspace.folders[0].uri : (workspace.uri ?? workspace.folders[0].uri);
 		}
 
 		// Compute active editor folder

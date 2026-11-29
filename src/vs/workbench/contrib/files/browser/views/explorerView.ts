@@ -398,6 +398,8 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 		// The tree shows the single folder or the roots depending on the state, also when the folders stay the same
 		this._register(this.contextService.onDidChangeWorkbenchState(() => this.setTreeInput()));
+		// Entering or leaving Agents mode from a saved workspace can keep both the state and the folders
+		this._register(this.contextService.onDidChangeWorkbenchMode(() => this.setTreeInput()));
 
 		this._register(this.onDidChangeBodyVisibility(async visible => {
 			if (visible) {

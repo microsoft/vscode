@@ -78,6 +78,9 @@ class SwitchingContextService extends TestContextService {
 		return this.nameChange.event;
 	}
 
+	readonly modeChange = new Emitter<WorkbenchMode>();
+	override readonly onDidChangeWorkbenchMode = this.modeChange.event;
+
 	override getWorkbenchState(): WorkbenchState {
 		return this.state ?? super.getWorkbenchState();
 	}
@@ -313,6 +316,22 @@ suite('Files - ExplorerView', () => {
 			contextService.switchState(WorkbenchState.FOLDER);
 			await view.lastTreeInput;
 			assert.deepStrictEqual({ folderWindow, inMode, afterLeaving: inputs() }, { folderWindow: '/workspace', inMode: ['/workspace'], afterLeaving: '/workspace' });
+		});
+
+		test('shows the root after leaving Agents mode for a saved workspace with the same single folder, when neither the workbench state nor the folders change', async () => {
+			view.setVisible(true);
+			contextService.state = WorkbenchState.WORKSPACE;
+			agentsModeActive = true;
+			await view.setTreeInput();
+			const inputs = () => {
+				const input = tree.getInput();
+				return Array.isArray(input) ? input.map(item => item.resource.path) : input?.resource.path;
+			};
+			const inMode = inputs();
+			agentsModeActive = false;
+			contextService.modeChange.fire(WorkbenchMode.Editor);
+			await view.lastTreeInput;
+			assert.deepStrictEqual({ inMode, afterLeaving: inputs() }, { inMode: '/workspace', afterLeaving: ['/workspace'] });
 		});
 
 		test('shows the folder name in the header after leaving the mode with the same folder, also when only the workbench state changes', () => {
