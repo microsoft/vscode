@@ -327,7 +327,10 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 		@ITerminalLogService private readonly _logService: ITerminalLogService,
 	) {
 		// Shared task scrollback can contain output from both local custom ptys and remote shells.
-		this._fileRemoteAuthority = shellLaunchConfig && !shellLaunchConfig.customPtyImplementation && shellLaunchConfig.type !== 'Task' ? _remoteAuthority : undefined;
+		const isTask = shellLaunchConfig?.type === 'Task' || shellLaunchConfig?.attachPersistentProcess?.reconnectionProperties?.ownerId === 'Task';
+		if (shellLaunchConfig && !shellLaunchConfig.customPtyImplementation && !shellLaunchConfig.isFeatureTerminal && !isTask) {
+			this._fileRemoteAuthority = _remoteAuthority;
+		}
 	}
 
 	async open(link: ITerminalSimpleLink): Promise<void> {

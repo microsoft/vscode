@@ -30,6 +30,7 @@ import { SearchService } from '../../../../../services/search/common/searchServi
 import { IShellLaunchConfig, ITerminalLogService } from '../../../../../../platform/terminal/common/terminal.js';
 import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { TerminalCommand } from '../../../../../../platform/terminal/common/capabilities/commandDetection/terminalCommand.js';
 import type { IMarker } from '@xterm/headless';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -196,10 +197,13 @@ suite('Workbench - TerminalLinkOpeners', () => {
 		});
 
 		const customPtyImplementation = () => { throw new Error('not started in this test'); };
+		const taskAttachment = upcastPartial<NonNullable<IShellLaunchConfig['attachPersistentProcess']>>({ reconnectionProperties: { ownerId: 'Task', data: {} } });
 		for (const [kind, config] of [
 			['custom pty', { customPtyImplementation }],
 			['shell task', { type: 'Task' }],
 			['custom task', { type: 'Task', customPtyImplementation }],
+			['restored task', { attachPersistentProcess: taskAttachment }],
+			['feature terminal', { isFeatureTerminal: true }],
 			['detached terminal', undefined],
 		] as const) {
 			test(`keeps file links local for a ${kind} in a remote window`, async () => {
