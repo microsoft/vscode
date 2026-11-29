@@ -14,8 +14,9 @@ import { IOpenConfiguration, OpenContext } from './windows.js';
 
 export function sendAgentsWindowOpenIntent(window: ICodeWindow, isExistingWindow: boolean, openConfig: IOpenConfiguration, options: IOpenAgentsWindowOptions): void {
 	// A focus-only open must not navigate or cancel a pending reveal in an existing window. Open in Agents starts a new
-	// session there instead.
-	if (isExistingWindow && openConfig.context === OpenContext.API && options.reveal === undefined && !options.startsNewSession) {
+	// session there instead, for a folder or workspace it has; from an empty window it only brings it forward.
+	const startsNewSession = options.startsNewSession && (!!options.folderUri || !!options.workspace);
+	if (isExistingWindow && openConfig.context === OpenContext.API && options.reveal === undefined && !startsNewSession) {
 		return;
 	}
 

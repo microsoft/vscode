@@ -48,6 +48,8 @@ suite('Agents window reveal intent', () => {
 		const config = { context: OpenContext.API, cli };
 		sendAgentsWindowOpenIntent(harness.window, false, config, { reveal: session });
 		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder });
+		// Nor does Open in Agents from an empty window, which has no folder or workspace
+		sendAgentsWindowOpenIntent(harness.window, true, config, { startsNewSession: true });
 		assert.deepStrictEqual(harness.messages, [{
 			channel: 'vscode:selectAgentsFolder',
 			args: [undefined, session.toJSON(), AgentsWindowOpenSource.Unknown, false, undefined, undefined, undefined],
@@ -63,6 +65,8 @@ suite('Agents window reveal intent', () => {
 		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder, folderUriIsDefault: true, workspace, source: AgentsWindowOpenSource.KeyboardShortcut });
 		// Open in Agents Window of a chat that is not a session yet sends the window's folder
 		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder, workspace, source: AgentsWindowOpenSource.ChatViewTitle });
+		// Open in Agents from an empty window has nothing to start a session for
+		sendAgentsWindowOpenIntent(harness.window, true, config, { startsNewSession: true, source: AgentsWindowOpenSource.CommandPalette });
 		assert.deepStrictEqual(harness.messages, [{
 			channel: 'vscode:selectAgentsFolder',
 			args: [folder.toJSON(), undefined, AgentsWindowOpenSource.CommandPalette, false, undefined, undefined, undefined, workspace],
