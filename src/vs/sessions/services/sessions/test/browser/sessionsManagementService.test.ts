@@ -6368,7 +6368,7 @@ suite('SessionsManagementService', () => {
 			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
 			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
 		};
-		const open = async (folders: readonly URI[], declined?: URI) => {
+		const open = async (folders: readonly URI[] | undefined, declined?: URI, workspaceConfig?: { uri: URI; name: string; folders: readonly URI[] }) => {
 			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
 			const provider = new class extends TestSessionsProvider {
 				constructor() { super(session); }
@@ -6382,7 +6382,7 @@ suite('SessionsManagementService', () => {
 				}
 			};
 			const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
-			const result = await view.openNewSession({ folderUri: alpha, folders });
+			const result = await view.openNewSession({ folderUri: alpha, folders, workspaceConfig });
 			return { prompted, trustDeclined: result.trustDeclined };
 		};
 
@@ -6390,10 +6390,12 @@ suite('SessionsManagementService', () => {
 			allTrusted: await open([alpha, trustedFolder, beta]),
 			betaDeclined: await open([alpha, beta, trustedFolder], beta),
 			alphaDeclined: await open([alpha, beta], alpha),
+			savedWorkspace: await open(undefined, undefined, { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] }),
 		}, {
 			allTrusted: { prompted: ['/alpha', '/trusted', '/beta'], trustDeclined: false },
 			betaDeclined: { prompted: ['/alpha', '/beta'], trustDeclined: true },
 			alphaDeclined: { prompted: ['/alpha'], trustDeclined: true },
+			savedWorkspace: { prompted: ['/alpha', '/beta'], trustDeclined: false },
 		});
 	});
 
