@@ -15,7 +15,7 @@ import { IModelService } from '../../../../common/services/model.js';
 import { BracketSelectionRangeProvider } from '../../browser/bracketSelections.js';
 import { provideSelectionRanges } from '../../browser/smartSelect.js';
 import { WordSelectionRangeProvider } from '../../browser/wordSelections.js';
-import { createModelServices } from '../../../../test/common/testTextModel.js';
+import { createModelServices, instantiateTextModel } from '../../../../test/common/testTextModel.js';
 import { javascriptOnEnterRules } from '../../../../test/common/modes/supports/onEnterRules.js';
 import { LanguageFeatureRegistry } from '../../../../common/languageFeatureRegistry.js';
 import { ILanguageSelection, ILanguageService } from '../../../../common/languages/language.js';
@@ -274,6 +274,28 @@ suite('SmartSelect', () => {
 			new Range(2, 2, 4, 1), new Range(2, 1, 4, 2),
 			new Range(1, 1, 4, 2), new Range(1, 1, 4, 2),
 		);
+	});
+
+	test('bracket selection when a closing bracket closes several opening brackets', async () => {
+		// Like `}`, which closes both `${` and `{` in JavaScript and TypeScript
+		const instantiationService = createModelServices(disposables);
+		disposables.add(instantiationService.get(ILanguageService).registerLanguage({ id: 'mockTSMode' }));
+		disposables.add(instantiationService.get(ILanguageConfigurationService).register('mockTSMode', {
+			brackets: [
+				['${', '}'],
+				['{', '}'],
+				['(', ')']
+			]
+		}));
+		const model = disposables.add(instantiateTextModel(instantiationService, 'for(a of b){\n  foo();\n}', 'mockTSMode'));
+
+		const [ranges] = await new BracketSelectionRangeProvider().provideSelectionRanges(model, [new Position(2, 7)]);
+
+		assert.deepStrictEqual(ranges.map(r => r.range), [
+			new Range(2, 7, 2, 7), new Range(2, 6, 2, 8),
+			new Range(1, 13, 3, 1), new Range(1, 12, 3, 2),
+			new Range(1, 1, 3, 2), new Range(1, 1, 3, 2),
+		]);
 	});
 
 	test('in-word ranges', async () => {
