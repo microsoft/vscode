@@ -780,12 +780,17 @@ suite('Agent Host Session Config Picker', () => {
 			await timeout(0);
 			offers.push({
 				values: services.actionWidget.items.map(item => item.item?.value),
+				descriptions: services.actionWidget.items.map(item => item.item?.description),
 				label: isolationSlot(container)?.textContent,
 			});
 		}
-		const notOffered = { values: ['folder', 'worktree'], label: 'New Worktree' };
+		const notOffered = { values: ['folder', 'worktree'], descriptions: ['Works in the repository already on this computer', 'Creates a separate copy for this session'], label: 'New Worktree' };
 		assert.deepStrictEqual(offers, [
-			{ values: ['folder', 'worktree', 'worktree:allFolders'], label: 'New Worktree' },
+			{
+				values: ['folder', 'worktree', 'worktree:allFolders'],
+				descriptions: ['Works in the folders already on this computer', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+				label: 'New Worktree',
+			},
 			notOffered,
 			notOffered,
 			notOffered,
@@ -866,6 +871,7 @@ suite('Agent Host Session Config Picker', () => {
 		container.querySelector<HTMLElement>('.action-label')!.click();
 		await timeout(0);
 		const offered = labels();
+		const descriptions = rows().slice(0, 3).map(row => row.querySelector('.mobile-picker-sheet-description')?.textContent);
 		rows().find(row => row.textContent?.includes('New Worktree for All Folders'))!.click();
 		await Promise.all(services.provider.trackedOperations);
 		await timeout(0);
@@ -875,11 +881,13 @@ suite('Agent Host Session Config Picker', () => {
 		Array.from(mainContainer.querySelectorAll<HTMLButtonElement>('.mobile-picker-sheet-done')).at(-1)?.click();
 		assert.deepStrictEqual({
 			offered,
+			descriptions,
 			writes: services.provider.setSessionConfigValueArguments.map(({ property, value }) => `${property}=${value}`),
 			selected,
 			label: container.textContent,
 		}, {
 			offered: ['Folder (checked)', 'Worktree', 'New Worktree for All Folders', 'main (checked)', 'dev'],
+			descriptions: ['Works in the folders already on this computer', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
 			writes: ['isolation=worktree', 'worktreeFolders=all'],
 			selected: ['Folder', 'Worktree', 'New Worktree for All Folders (checked)', 'main (checked)', 'dev'],
 			label: 'New Worktree for All Folders',

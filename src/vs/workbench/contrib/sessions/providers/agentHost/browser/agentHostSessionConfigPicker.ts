@@ -1358,8 +1358,8 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				description: value === 'worktree'
 					? worktreeDisabled
 						? localize('agentHostSessionConfig.isolation.devContainerDisabled', "New Worktree cannot be combined with Dev Container execution.")
-						: localize('agentHostSessionConfig.isolation.worktreeDescription', "Creates a separate copy for this session")
-					: localize('agentHostSessionConfig.isolation.branchDescription', "Works in the repository already on this computer"),
+						: this._getSeveralRepositoriesIsolationDescription(provider, sessionId, value) ?? localize('agentHostSessionConfig.isolation.worktreeDescription', "Creates a separate copy for this session")
+					: this._getSeveralRepositoriesIsolationDescription(provider, sessionId, value) ?? localize('agentHostSessionConfig.isolation.branchDescription', "Works in the repository already on this computer"),
 				disabled: value === 'worktree' && worktreeDisabled,
 			})).concat(this._getWorktreeForAllFoldersItems(provider, sessionId, property, schema, worktreeDisabled));
 		}
@@ -1394,8 +1394,27 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			: {
 				value: String(value),
 				label: schema.enumLabels?.[index] ?? String(value),
-				description: schema.enumDescriptions?.[index],
+				description: (isolationChoice ? this._getSeveralRepositoriesIsolationDescription(provider, sessionId, String(value)) : undefined) ?? schema.enumDescriptions?.[index],
 			}).concat(this._getWorktreeForAllFoldersItems(provider, sessionId, property, schema, worktreeDisabled));
+	}
+
+	/**
+	 * The description of the isolation `value` when the new session also offers a worktree for each of its Git
+	 * repositories, as New Worktree then isolates the first folder only; `undefined` otherwise.
+	 */
+	private _getSeveralRepositoriesIsolationDescription(provider: IAgentHostSessionsProvider, sessionId: string, value: string): string | undefined {
+		if (!this._offersWorktreeForAllFolders(provider, sessionId)) {
+			return undefined;
+		}
+		switch (value) {
+			case 'worktree':
+				return localize('agentHostSessionConfig.isolation.worktreeFirstFolderDescription', "Creates a separate copy of the first folder; uses the other folders as they are");
+			case 'folder':
+			case 'workspace':
+				return localize('agentHostSessionConfig.isolation.branchFoldersDescription', "Works in the folders already on this computer");
+			default:
+				return undefined;
+		}
 	}
 
 	/**
