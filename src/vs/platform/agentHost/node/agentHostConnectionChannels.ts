@@ -24,19 +24,25 @@ export interface IAgentHostServedChannel extends IDisposable {
 }
 
 /**
- * Queued bytes at which a state channel reports that its peer is falling
- * behind, and below which it reports that the peer caught up again. Both
- * are far below the channel's send queue limit, so a producer that pauses
- * while a channel is backlogged never makes the channel fail.
+ * Queued bytes or messages at which a state channel reports that its peer is
+ * falling behind, and at or below which it reports that the peer caught up
+ * again. All are far below the channel's send queue limits (bytes, and 1024
+ * queued messages), so a producer that pauses while a channel is backlogged
+ * never makes the channel fail, even when small negotiated frames keep
+ * queued messages from coalescing.
  */
 export interface IChannelBacklogThresholds {
 	readonly highBytes: number;
 	readonly lowBytes: number;
+	readonly highMessages: number;
+	readonly lowMessages: number;
 }
 
 const defaultChannelBacklogThresholds: IChannelBacklogThresholds = {
 	highBytes: 4 * 1024 * 1024,
 	lowBytes: 1024 * 1024,
+	highMessages: 512,
+	lowMessages: 128,
 };
 
 /** Reports that a served state channel's peer fell behind or caught up. */
@@ -79,7 +85,8 @@ class StateChannel extends Disposable implements IAgentHostServedChannel {
 						}
 					});
 			}
-			this._subscription.value.sendSnapshot(snapshot);
+			const subscription = this._subscription.value;
+			this._trackBacklog(subscription, subscription.sendSnapshot(snapshot));
 		} catch (error) {
 			this._reportFailure(error instanceof Error ? error : new Error(String(error)));
 			this._transport.dispose();
@@ -91,10 +98,7 @@ class StateChannel extends Disposable implements IAgentHostServedChannel {
 		if (!subscription) {
 			return;
 		}
-		const sent = subscription.send(message);
-		this._updateBacklog(subscription);
-		// A failed send fails the subscription, which reports its own error.
-		sent.then(() => this._updateBacklog(subscription), () => { });
+		this._trackBacklog(subscription, subscription.send(message));
 	}
 
 	override dispose(): void {
@@ -102,12 +106,22 @@ class StateChannel extends Disposable implements IAgentHostServedChannel {
 		super.dispose();
 	}
 
+	/** Checks the backlog now and once `sent` is sent, so every queued message, snapshots included, rechecks it when it drains. */
+	private _trackBacklog(subscription: AgentHostChannelSubscription, sent: Promise<void>): void {
+		this._updateBacklog(subscription);
+		// A failed send fails the subscription, which reports its own error.
+		sent.then(() => this._updateBacklog(subscription), () => { });
+	}
+
 	private _updateBacklog(subscription: AgentHostChannelSubscription): void {
 		if (this._subscription.value !== subscription) {
 			return;
 		}
-		const queuedBytes = subscription.queuedBytes;
-		this._setBacklogged(this._backlogged ? queuedBytes > this._backlogThresholds.lowBytes : queuedBytes > this._backlogThresholds.highBytes);
+		const { queuedBytes, queuedMessages } = subscription;
+		const thresholds = this._backlogThresholds;
+		this._setBacklogged(this._backlogged
+			? queuedBytes > thresholds.lowBytes || queuedMessages > thresholds.lowMessages
+			: queuedBytes > thresholds.highBytes || queuedMessages > thresholds.highMessages);
 	}
 
 	private _setBacklogged(backlogged: boolean): void {
