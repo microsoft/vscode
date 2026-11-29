@@ -4,4 +4,4 @@
 
 Adds math rendering using [KaTeX](https://katex.org) to VS Code's built-in markdown preview and markdown cells in notebooks.
 
-In the Markdown source editor, typing `<` inside recognized inline math (`$…$`) or a double-dollar display block inserts only `<`. For a single-dollar expression in a paragraph, the closing `$` must already be present for the editor to recognize the math.
+In the Markdown source editor, typing `<` does not add a matching `>` inside a completed single-line math span (such as `$x + y$` or `$$x + y$$`) or a display equation whose opening `$$` starts a line. For a single-dollar expression in a paragraph, the closing `$` must already be present for the editor to recognize the math.
