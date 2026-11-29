@@ -22,12 +22,13 @@ import { IsSessionsWindowContext } from '../../../../../workbench/common/context
 import { AccessibilityVerbositySettingId } from '../../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
-import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
-import { IMobileContentSheetApi } from '../../../../browser/parts/mobile/mobilePickerSheet.js';
-import { isPhoneLayout } from '../../../../browser/parts/mobile/mobileLayout.js';
-import { IConnectionDiagnosticsService, IConnectionDiagnosticsSnapshot, ShowConnectionDiagnosticsCommandId } from './connectionDiagnostics.js';
-import './connectionDiagnosticsService.js';
-import { ConnectionDiagnosticsReport, showConnectionDiagnosticsSheet } from './connectionDiagnosticsReport.js';
+import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
+import { IMobileContentSheetApi } from '../../../../../workbench/contrib/sessions/browser/mobile/mobilePickerSheet.js';
+import { isPhoneLayout } from '../../../../../workbench/browser/parts/sessions/mobileLayout.js';
+import { IConnectionDiagnosticsService, IConnectionDiagnosticsSnapshot, ShowConnectionDiagnosticsCommandId } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/connectionDiagnostics.js';
+import { ConnectionDiagnosticsService } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/connectionDiagnosticsService.js';
+import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
+import { ConnectionDiagnosticsReport, showConnectionDiagnosticsSheet } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/connectionDiagnosticsReport.js';
 
 const connectionDiagnosticsFocused = new RawContextKey<boolean>('connectionDiagnosticsFocused', false);
 
@@ -77,6 +78,7 @@ export class ConnectionDiagnosticsContribution extends Disposable {
 		}
 		const container = this.layoutService.activeContainer;
 		const previouslyFocused = returnFocus ?? dom.getActiveElement();
+		const returnPart = this.isWebPlatform ? [Parts.TITLEBAR_PART, Parts.SIDEBAR_PART].find(part => this.layoutService.hasFocus(part)) : undefined;
 		try {
 			snapshot ??= await this.diagnosticsService.getSnapshot();
 		} catch (error) {
@@ -99,8 +101,12 @@ export class ConnectionDiagnosticsContribution extends Disposable {
 				return this.attachModal(container, report, api);
 			},
 		});
-		if (active?.restoreFocus && !this.active && dom.isHTMLElement(previouslyFocused) && previouslyFocused.isConnected) {
-			previouslyFocused.focus();
+		if (active?.restoreFocus && !this.active) {
+			if (dom.isHTMLElement(previouslyFocused) && previouslyFocused.isConnected) {
+				previouslyFocused.focus();
+			} else if (returnPart !== undefined) {
+				this.layoutService.focusPart(returnPart, dom.getWindow(container));
+			}
 		}
 	}
 
@@ -160,6 +166,7 @@ export class ConnectionDiagnosticsContribution extends Disposable {
 		active.overlay.remove();
 		active.close();
 		const help = [
+			...(this.isWebPlatform ? [localize('connectionDiagnostics.help.hostPicker', "On phones, Open Connection Information beside the Hosts sheet title closes the picker and opens this report. Closing the report returns focus to the host picker control, or its toolbar if that control was replaced.")] : []),
 			this.isWebPlatform
 				? localize('connectionDiagnostics.help.webOverview', "Connection information shows live host summaries with Connect and Disconnect beside each host. Expand a host to read its captured diagnostic details. Actions use current host state. An intentional disconnect keeps the host in the picker and pauses automatic connection. The separate Hidden hosts section has Restore actions that return hosts to discovery; restoration does not guarantee a connection.")
 				: localize('connectionDiagnostics.help.overview', "Connection diagnostics shows a read-only snapshot of local connection state."),
@@ -170,7 +177,7 @@ export class ConnectionDiagnosticsContribution extends Disposable {
 				? localize('connectionDiagnostics.help.webCopy', "Copy Diagnostics and Download Diagnostics include the entire displayed snapshot, including collapsed sections. Review host names and addresses before sharing. Refresh re-runs host discovery and then captures current local state.")
 				: localize('connectionDiagnostics.help.copy', "Copy Diagnostics and Download Diagnostics include the entire displayed snapshot, including collapsed sections. Review host names and addresses before sharing. Refresh reads current local state without discovery, authentication, or connection changes."),
 			localize('connectionDiagnostics.help.view', "Open the report as plain text with {0}.", '<keybinding:editor.action.accessibleView>'),
-			localize('connectionDiagnostics.help.logs', "Snapshots include recorded connection stages and a bounded excerpt of the local Window log. Copy and Download use the captured text without collecting new logs. Known credentials are redacted; review messages before sharing."),
+			localize('connectionDiagnostics.help.connectionLogs', "Snapshots include recorded connection stages and a bounded excerpt of connection lines from the local Window log and, on desktop, the Shared log, which records SSH, WSL, Dev Tunnel, and Dev Container connection setup. Copy and Download use the captured text without collecting new logs. Known credentials and your home folder are redacted; review messages before sharing."),
 			localize('connectionDiagnostics.help.close', "Escape or Close dismisses diagnostics. Closing this accessible view returns to the diagnostics snapshot."),
 		].join('\n\n');
 		const provider = new AccessibleContentProvider(
@@ -222,3 +229,5 @@ for (const type of [AccessibleViewType.Help, AccessibleViewType.View]) {
 		getProvider: () => getWorkbenchContribution<ConnectionDiagnosticsContribution>(ConnectionDiagnosticsContribution.ID).getAccessibleProvider(type),
 	});
 }
+
+registerSingleton(IConnectionDiagnosticsService, ConnectionDiagnosticsService, InstantiationType.Delayed);

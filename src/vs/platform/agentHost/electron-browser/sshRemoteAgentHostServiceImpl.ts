@@ -6,9 +6,10 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { Codicon } from '../../../base/common/codicons.js';
-import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
-import { IObservable, observableFromEvent } from '../../../base/common/observable.js';
+import { Disposable, DisposableMap, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { derived, IObservable, observableFromEvent } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
+import { hasKey } from '../../../base/common/types.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
@@ -20,9 +21,10 @@ import { IProductService } from '../../product/common/productService.js';
 import { IStorageService, StorageScope } from '../../storage/common/storage.js';
 import { ISharedProcessService } from '../../ipc/electron-browser/services.js';
 import { ProxyChannel } from '../../../base/parts/ipc/common/ipc.js';
-import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, SSH_REMOTE_AGENT_HOSTS_STORAGE_KEY, getEntryAddress, isLegacySshRawEntry, isRawRemoteAgentHostEntry, parseLegacyRawEntry, readRemoteAgentHostSettings, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, storeSSHRemoteAgentHostEntries, upsertRemoteAgentHostEntry, type IRemoteAgentHostConnectOptions, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostCreatedConnection, type IRemoteAgentHostEntry } from '../common/remoteAgentHostService.js';
+import { DISCONNECTED_REMOTE_AGENT_HOSTS_STORAGE_KEY, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, SSH_REMOTE_AGENT_HOSTS_STORAGE_KEY, getEntryAddress, isLegacySshRawEntry, isRawRemoteAgentHostEntry, parseLegacyRawEntry, readDisconnectedRemoteAgentHostAddresses, readRemoteAgentHostSettings, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, setRemoteAgentHostDisconnected, storeSSHRemoteAgentHostEntries, upsertRemoteAgentHostEntry, type IRemoteAgentHostConnectOptions, type IRemoteAgentHostConnectionAttempt, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostCreatedConnection, type IRemoteAgentHostEntry } from '../common/remoteAgentHostService.js';
 import { createDecorator, IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../quickinput/common/quickInput.js';
+import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AhpJsonlLogger } from '../common/ahpJsonlLogger.js';
 import { AgentHostAhpJsonlLoggingSettingId } from '../common/agentService.js';
 import type { AgentHostServerType } from '../common/agentHostEndpointRegistry.js';
@@ -37,10 +39,14 @@ import {
 	ISSHRemoteAgentHostService,
 	SSH_REMOTE_AGENT_HOST_CHANNEL,
 	computeSSHConnectionKey,
+	decodeSSHConnectFailureCode,
+	isSSHAuthenticationFailedError,
 	isSSHHostKeyDeniedError,
+	SSHAuthenticationFailedError,
 	SSH_HOST_KEY_DENIED_ERROR_NAME,
 	SSHAuthMethod,
 	type ISSHAgentHostConfig,
+	type SSHAgentHostConnectionRequest,
 	type ISSHAgentHostConnection,
 	type ISSHConnectResult,
 	type ISSHEndpointCandidate,
@@ -55,6 +61,13 @@ import {
 } from '../common/sshRemoteAgentHost.js';
 import { ISSHHostKeyTrustService } from '../common/sshHostKeyTrust.js';
 import { decideHostKeyTrust, type SSHHostKeyDenial } from '../common/sshHostKeyPolicy.js';
+import { classifySSHConnectError, logSSHConnectAttempt } from '../common/sshConnectTelemetry.js';
+
+function reviveSSHAuthenticationError(error: unknown): unknown {
+	return error instanceof Error && isSSHAuthenticationFailedError(error)
+		? new SSHAuthenticationFailedError(error.message)
+		: error;
+}
 
 /**
  * Human-readable name for a host key algorithm, matching how OpenSSH labels
@@ -94,23 +107,46 @@ export class SSHRelayClientFactory implements ISSHRelayClientFactory {
 	createClient(mainService: ISSHRemoteAgentHostMainService, connectionId: string, address: string, reestablish: () => Promise<IRelayConnectionHandle>): AgentHostProtocolClient {
 		const ahpLoggingEnabled = !!this._configurationService.getValue<boolean>(AgentHostAhpJsonlLoggingSettingId);
 		let seedConnection = true;
+		let activeConnectionId = connectionId;
+		let disposed = false;
+		const releasedRelayIds = new Set<string>();
+		const releasingRelayIds = new Map<string, Promise<void>>();
+		const releaseRelay = (relayId: string): Promise<void> => {
+			if (releasedRelayIds.has(relayId)) {
+				return Promise.resolve();
+			}
+			const inFlight = releasingRelayIds.get(relayId);
+			if (inFlight) {
+				return inFlight;
+			}
+			const release = mainService.releaseRelay(relayId).then(
+				() => { releasedRelayIds.add(relayId); },
+				error => this._logService.error('[SSHRelayTransport] Failed to release relay lease', error),
+			).finally(() => releasingRelayIds.delete(relayId));
+			releasingRelayIds.set(relayId, release);
+			return release;
+		};
 		const establish = async () => {
 			if (seedConnection) {
 				seedConnection = false;
-				// The initial channel is owned by the connection handle registered by the caller.
-				return { connectionId };
+				const relayId = activeConnectionId;
+				return {
+					connectionId: relayId,
+					close: () => disposed ? releaseRelay(relayId) : Promise.resolve(),
+				};
 			}
 			try {
 				const result = await reestablish();
+				activeConnectionId = result.connectionId;
 				return {
 					connectionId: result.connectionId,
-					close: () => mainService.disconnect(result.connectionId),
+					close: () => disposed ? releaseRelay(result.connectionId) : Promise.resolve(),
 				};
 			} catch (error) {
 				if (isSSHHostKeyDeniedError(error)) {
 					throw new NonReconnectableTransportError(error.message);
 				}
-				throw error;
+				throw reviveSSHAuthenticationError(error);
 			}
 		};
 		return this._instantiationService.createInstance(AgentHostProtocolClient, address, () => {
@@ -126,7 +162,13 @@ export class SSHRelayClientFactory implements ISSHRelayClientFactory {
 				'[SSHRelayTransport]',
 				AgentHostClientConnectionKind.SSH,
 			);
-		}, { clientInfo: agentsWindowAgentHostClientInfo });
+		}, {
+			clientInfo: agentsWindowAgentHostClientInfo,
+			onDispose: () => {
+				disposed = true;
+				void releaseRelay(activeConnectionId);
+			},
+		});
 	}
 }
 
@@ -134,16 +176,24 @@ export class SSHRelayClientFactory implements ISSHRelayClientFactory {
 class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnectionFactory {
 	readonly kind = RemoteAgentHostEntryType.SSH;
 	readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>;
+	readonly disconnectedEntries: IObservable<readonly IRemoteAgentHostEntry[]>;
 
-	private readonly _stagedConfigurations = new Map<string, ISSHAgentHostConfig>();
+	private readonly _stagedConfigurations = new Map<string, SSHAgentHostConnectionRequest>();
+	/** Disconnected entries the user restored, whose next dial is user-initiated even when it starts from reconciliation. */
+	private readonly _userRestoredAddresses = new Set<string>();
+	/** Owns transferred teardown until a replacement supersedes it or the factory is disposed. */
+	private readonly _transportDisposables = this._register(new DisposableMap<string>());
 	// Survives connection cleanup so an automatic reconnect can identify an
 	// editor-to-standalone endpoint failover after a successful handshake.
 	private readonly _lastConnectedServerTypeByAddress = new Map<string, AgentHostServerType>();
+	/** Whether each address's current dial is an explicit connection or a connection to a saved host. */
+	private readonly _dialOperations = new Map<string, 'connect' | 'reconnect'>();
 
 	constructor(
 		private readonly _storageService: IStorageService,
 		private readonly _configurationService: IConfigurationService,
 		private readonly _logService: ILogService,
+		private readonly _telemetryService: ITelemetryService,
 		private readonly _mainService: ISSHRemoteAgentHostMainService,
 		private readonly _remoteAgentHostService: IRemoteAgentHostService,
 		private readonly _relayClientFactory: ISSHRelayClientFactory,
@@ -153,25 +203,51 @@ class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 		private readonly _onDidChangeConnections: () => void,
 	) {
 		super();
-		this.entries = observableFromEvent(
+		const stored = observableFromEvent(
 			this,
-			this._storageService.onDidChangeValue(StorageScope.APPLICATION, SSH_REMOTE_AGENT_HOSTS_STORAGE_KEY, this._store),
-			() => readSSHRemoteAgentHostEntries(this._storageService),
+			Event.any(
+				this._storageService.onDidChangeValue(StorageScope.APPLICATION, SSH_REMOTE_AGENT_HOSTS_STORAGE_KEY, this._store),
+				this._storageService.onDidChangeValue(StorageScope.APPLICATION, DISCONNECTED_REMOTE_AGENT_HOSTS_STORAGE_KEY, this._store),
+			),
+			() => ({ entries: readSSHRemoteAgentHostEntries(this._storageService), disconnected: readDisconnectedRemoteAgentHostAddresses(this._storageService) }),
 		);
+		// Both views derive from one source so a reader never sees an entry in neither.
+		this.entries = derived(this, reader => {
+			const { entries, disconnected } = stored.read(reader);
+			return entries.filter(entry => !disconnected.has(getEntryAddress(entry)));
+		});
+		this.disconnectedEntries = derived(this, reader => {
+			const { entries, disconnected } = stored.read(reader);
+			return entries.filter(entry => disconnected.has(getEntryAddress(entry)));
+		});
 		void this._migrateLegacyEntries();
 	}
 
-	stageConfiguration(config: ISSHAgentHostConfig): IRemoteAgentHostEntry {
+	markUserRestored(address: string): void {
+		this._userRestoredAddresses.add(address);
+	}
+
+	clearUserRestored(address: string): void {
+		this._userRestoredAddresses.delete(address);
+	}
+
+	getPendingConnectionInitiation(entry: IRemoteAgentHostEntry): boolean | undefined {
+		const address = getEntryAddress(entry);
+		return this._stagedConfigurations.get(address)?.userInitiated ?? (this._userRestoredAddresses.has(address) ? true : undefined);
+	}
+
+	stageConfiguration(config: SSHAgentHostConnectionRequest): IRemoteAgentHostEntry {
 		const address = computeSSHConnectionKey(config);
+		const explicitConfig = hasKey(config, { host: true }) ? config : undefined;
 		const entry: IRemoteAgentHostEntry = {
 			name: config.name,
 			connection: {
 				type: RemoteAgentHostEntryType.SSH,
 				address,
 				sshConfigHost: config.sshConfigHost,
-				hostName: config.host,
-				user: config.username,
-				port: config.port,
+				hostName: hasKey(config, { host: true }) ? config.host : config.sshConfigHost,
+				user: explicitConfig?.username,
+				port: explicitConfig?.port,
 			},
 		};
 		this._stagedConfigurations.set(address, config);
@@ -192,17 +268,20 @@ class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 
 		const stagedConfig = this._stagedConfigurations.get(entry.connection.address);
 		this._stagedConfigurations.delete(entry.connection.address);
+		this._dialOperations.set(entry.connection.address, stagedConfig ? 'connect' : 'reconnect');
+		const restored = this._userRestoredAddresses.delete(entry.connection.address);
+		const userInitiated = stagedConfig?.userInitiated ?? (restored || options.userInitiated);
 		let result;
 		try {
-			result = stagedConfig
-				? await this._mainService.connect(this._augmentConfig({ ...stagedConfig, userInitiated: stagedConfig.userInitiated ?? options.userInitiated }))
+			result = stagedConfig && hasKey(stagedConfig, { host: true })
+				? await this._mainService.connect(this._augmentConfig({ ...stagedConfig, userInitiated }))
 				: entry.connection.sshConfigHost
 					? await this._mainService.reconnect(
 						entry.connection.sshConfigHost,
 						entry.name,
 						this._getRemoteAgentHostCommand(),
-						this._isSSHAgentForwardingEnabled(),
-						options.userInitiated,
+						stagedConfig ? true : this._isSSHAgentForwardingEnabled(),
+						userInitiated,
 						this._locationPreferenceService.getPreference(computeSSHConnectionKey({ sshConfigHost: entry.connection.sshConfigHost })),
 					)
 					: await this._mainService.connect(this._augmentConfig({
@@ -211,9 +290,11 @@ class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 						username: entry.connection.user ?? entry.connection.hostName,
 						authMethod: SSHAuthMethod.Agent,
 						name: entry.name,
-						userInitiated: options.userInitiated,
+						userInitiated,
 					}));
 		} catch (error) {
+			this._transportDisposables.deleteAndDispose(entry.connection.address);
+			decodeSSHConnectFailureCode(error);
 			// A refused host key is the user's decision, not a transient fault.
 			// Report it in the shared vocabulary for "do not retry" while keeping
 			// the host-key-denial name, which `isSSHHostKeyDeniedError` matches
@@ -224,11 +305,11 @@ class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 				denied.name = SSH_HOST_KEY_DENIED_ERROR_NAME;
 				throw denied;
 			}
-			throw error;
+			throw reviveSSHAuthenticationError(error);
 		}
 		this._logService.trace(`[SSHRemoteAgentHost] SSH tunnel established, connectionId=${result.connectionId}`);
 
-		const existing = this._connections.get(result.connectionId);
+		const existing = this._connections.get(result.address);
 		const persistedEntry: IRemoteAgentHostEntry = {
 			name: result.name,
 			connectionToken: result.connectionToken,
@@ -249,14 +330,15 @@ class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 			if (this._remoteAgentHostService.getConnection(result.address)) {
 				this._logService.trace('[SSHRemoteAgentHost] Returning existing connection handle');
 				this.storeEntry(persistedEntry);
+				existing.updateRelayLease(result.connectionId);
 				return {
-					connection: this._createRelayClient(result),
-					transportDisposable: this._createTransportDisposable(result.connectionId, existing, this._observeSuccessfulConnection(result, options.userInitiated)),
+					connection: this._createRelayClient(result, connectionId => existing.updateRelayLease(connectionId)),
+					transportDisposable: this._createTransportDisposable(result.address, existing, this._observeSuccessfulConnection(result, options.userInitiated)),
 					reconnectTransfersTransportOwnership: true,
 				};
 			}
 			this._logService.info(`[SSHRemoteAgentHost] Replacing stale connection handle for ${result.address}`);
-			this._connections.delete(result.connectionId);
+			this._connections.delete(result.address);
 			// The main service retained the SSH client while replacing its relay.
 			// Marking this handle closed keeps disposal from disconnecting it.
 			existing.fireClose();
@@ -272,32 +354,50 @@ class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 			result.instanceId,
 			result.primary,
 			result.lifecycle,
-			() => this._mainService.disconnect(result.connectionId),
+			result.connectionId,
+			connectionId => this._mainService.releaseRelay(connectionId),
 		);
 		try {
-			this._connections.set(result.connectionId, handle);
+			this._connections.set(result.address, handle);
 			this._onDidChangeConnections();
 			this.storeEntry(persistedEntry);
 			const endpointSelectionObserver = this._observeSuccessfulConnection(result, options.userInitiated);
 			return {
-				connection: this._createRelayClient(result),
-				transportDisposable: this._createTransportDisposable(result.connectionId, handle, endpointSelectionObserver),
+				connection: this._createRelayClient(result, connectionId => handle.updateRelayLease(connectionId)),
+				transportDisposable: this._createTransportDisposable(result.address, handle, endpointSelectionObserver),
 				reconnectTransfersTransportOwnership: true,
 			};
 		} catch (err) {
 			this._logService.error('[SSHRemoteAgentHost] Connection setup failed', err);
-			if (this._connections.get(result.connectionId) === handle) {
-				this._connections.delete(result.connectionId);
+			if (this._connections.get(result.address) === handle) {
+				this._connections.delete(result.address);
 				this._onDidChangeConnections();
 			}
 			handle.dispose();
-			this._mainService.disconnect(result.connectionId).catch(() => { /* best effort */ });
+			this._mainService.releaseRelay(result.connectionId).catch(() => { /* best effort */ });
 			throw err;
 		}
 	}
 
 	storeEntry(entry: IRemoteAgentHostEntry): void {
 		storeSSHRemoteAgentHostEntries(this._storageService, upsertRemoteAgentHostEntry(readSSHRemoteAgentHostEntries(this._storageService), entry));
+	}
+
+	reportConnectionAttempt(entry: IRemoteAgentHostEntry, attempt: IRemoteAgentHostConnectionAttempt): void {
+		const address = getEntryAddress(entry);
+		const operation = this._dialOperations.get(address) ?? 'reconnect';
+		this._dialOperations.delete(address);
+		const failure = attempt.failure && classifySSHConnectError(attempt.failure.error, attempt.failure.duringHandshake);
+		logSSHConnectAttempt(this._telemetryService, {
+			operation,
+			userInitiated: attempt.userInitiated,
+			attempt: attempt.attempt,
+			durationMs: attempt.durationMs,
+			success: !attempt.failure,
+			willRetry: attempt.failure?.willRetry ?? false,
+			errorCategory: failure?.errorCategory,
+			stage: failure?.stage,
+		});
 	}
 
 	private _observeSuccessfulConnection(result: ISSHConnectResult, userInitiated: boolean): IDisposable {
@@ -330,27 +430,48 @@ class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 		}
 	}
 
-	private _createTransportDisposable(connectionId: string, handle: SSHAgentHostConnectionHandle, endpointSelectionObserver?: IDisposable): IDisposable {
-		return toDisposable(() => {
+	private _createTransportDisposable(connectionKey: string, handle: SSHAgentHostConnectionHandle, endpointSelectionObserver?: IDisposable): IDisposable {
+		const previous = this._transportDisposables.get(connectionKey);
+		const transportDisposable = toDisposable(() => {
 			endpointSelectionObserver?.dispose();
-			if (this._connections.get(connectionId) === handle) {
-				this._connections.delete(connectionId);
+			if (this._transportDisposables.get(connectionKey) !== transportDisposable) {
+				return;
+			}
+			this._transportDisposables.deleteAndLeak(connectionKey);
+			if (this._connections.get(connectionKey) === handle) {
+				this._connections.delete(connectionKey);
 				this._onDidChangeConnections();
 			}
 			handle.fireClose();
 			handle.dispose();
-			this._mainService.disconnect(connectionId).catch(() => { /* best effort */ });
+			// The protocol client releases its current relay lease on final
+			// disposal. This transport may belong to an earlier reconnect
+			// generation, so it must not release a captured relay ID here.
 		});
+		this._transportDisposables.set(connectionKey, transportDisposable, true);
+		previous?.dispose();
+		return transportDisposable;
 	}
 
-	private _createRelayClient(result: Pick<ISSHConnectResult, 'connectionId' | 'address' | 'name' | 'sshConfigHost'>): AgentHostProtocolClient {
+	private _createRelayClient(result: Pick<ISSHConnectResult, 'connectionId' | 'address' | 'name' | 'sshConfigHost'>, onRelayReplaced: (connectionId: string) => void): AgentHostProtocolClient {
+		let activeConnectionId = result.connectionId;
 		const reestablish = async (): Promise<IRelayConnectionHandle> => {
 			if (!result.sshConfigHost) {
 				throw new NonReconnectableTransportError('Cannot automatically reconnect an SSH connection without an SSH config host.');
 			}
 			const preferredAgentLocation = this._locationPreferenceService.getPreference(computeSSHConnectionKey({ sshConfigHost: result.sshConfigHost }));
-			const reconnected = await this._mainService.reconnect(result.sshConfigHost, result.name, this._getRemoteAgentHostCommand(), this._isSSHAgentForwardingEnabled(), false, preferredAgentLocation);
-			return { connectionId: reconnected.connectionId };
+			let reconnected: ISSHConnectResult;
+			try {
+				reconnected = await this._mainService.reconnect(result.sshConfigHost, result.name, this._getRemoteAgentHostCommand(), this._isSSHAgentForwardingEnabled(), false, preferredAgentLocation, activeConnectionId);
+			} catch (error) {
+				decodeSSHConnectFailureCode(error);
+				throw error;
+			}
+			activeConnectionId = reconnected.connectionId;
+			onRelayReplaced(activeConnectionId);
+			return {
+				connectionId: reconnected.connectionId,
+			};
 		};
 		return this._relayClientFactory.createClient(this._mainService, result.connectionId, result.address, reestablish);
 	}
@@ -418,8 +539,10 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 	readonly onDidChangeConnections: Event<void> = this._onDidChangeConnections.event;
 
 	readonly onDidReportConnectProgress: Event<ISSHConnectProgress>;
+	readonly disconnectedEntries: IObservable<readonly IRemoteAgentHostEntry[]>;
 
 	private readonly _connections = new Map<string, SSHAgentHostConnectionHandle>();
+	private readonly _pendingConnections = new Map<string, Promise<SSHAgentHostConnectionHandle>>();
 
 	/**
 	 * The host key that authenticated the most recent session for a given
@@ -442,6 +565,7 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 		@IProductService private readonly _productService: IProductService,
 		@ISSHHostKeyTrustService private readonly _hostKeyTrustService: ISSHHostKeyTrustService,
 		@IStorageService private readonly _storageService: IStorageService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 	) {
 		super();
 
@@ -452,6 +576,7 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 			this._storageService,
 			this._configurationService,
 			this._logService,
+			this._telemetryService,
 			this._mainService,
 			this._remoteAgentHostService,
 			this._relayClientFactory,
@@ -461,6 +586,7 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 			() => this._onDidChangeConnections.fire(),
 		));
 		this._register(this._remoteAgentHostService.registerConnectionFactory(this._connectionFactory));
+		this.disconnectedEntries = this._connectionFactory.disconnectedEntries;
 
 		this.onDidReportConnectProgress = this._mainService.onDidReportConnectProgress;
 
@@ -469,10 +595,10 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 		// can re-establish the SSH tunnel on next launch.
 		this._register(this._mainService.onDidCloseConnection(connectionId => {
 			this._logService.info(`[SSHRemoteAgentHost] onDidCloseConnection: connectionId=${connectionId}`);
-			const handle = this._connections.get(connectionId);
+			const handle = [...this._connections.values()].find(candidate => candidate.ownsRelayLease(connectionId));
 			if (handle) {
 				this._logService.info(`[SSHRemoteAgentHost] onDidCloseConnection: found handle for ${connectionId}, cleaning up`);
-				this._connections.delete(connectionId);
+				this._connections.delete(handle.localAddress);
 				handle.fireClose();
 				handle.dispose();
 				this._onDidChangeConnections.fire();
@@ -527,21 +653,71 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 		return [...this._connections.values()];
 	}
 
-	async connect(config: ISSHAgentHostConfig): Promise<ISSHAgentHostConnection> {
+	async connect(config: SSHAgentHostConnectionRequest): Promise<ISSHAgentHostConnection> {
 		if (!this._configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId)) {
 			throw new Error('Remote agent host connections are not enabled.');
 		}
 
-		const entry = this._connectionFactory.stageConfiguration({ ...config, userInitiated: config.userInitiated ?? true });
-		const address = getEntryAddress(entry);
-		this._remoteAgentHostService.reconnect(address, true);
-		await this._remoteAgentHostService.waitForConnection(address);
-		return this._getConnectionHandle(address);
+		const address = computeSSHConnectionKey(config);
+		if (this._remoteAgentHostService.getConnection(address)) {
+			return this._getConnectionHandle(address);
+		}
+
+		const pending = this._pendingConnections.get(address);
+		if (pending) {
+			return pending;
+		}
+
+		const pendingConnection = this._connect(config, address);
+		this._pendingConnections.set(address, pendingConnection);
+		try {
+			return await pendingConnection;
+		} finally {
+			if (this._pendingConnections.get(address) === pendingConnection) {
+				this._pendingConnections.delete(address);
+			}
+		}
 	}
 
-	async disconnect(host: string): Promise<void> {
-		removeSSHRemoteAgentHostEntry(this._storageService, host);
+	async disconnect(host: string, options?: { readonly keepEntry?: boolean }): Promise<void> {
+		for (const address of this._getEntryAddresses(host)) {
+			this._connectionFactory.clearUserRestored(address);
+			if (options?.keepEntry) {
+				setRemoteAgentHostDisconnected(this._storageService, address, true);
+			} else {
+				removeSSHRemoteAgentHostEntry(this._storageService, address);
+			}
+		}
 		await this._mainService.disconnect(host);
+	}
+
+	clearDisconnected(address: string): void {
+		const disconnected = readDisconnectedRemoteAgentHostAddresses(this._storageService);
+		for (const entryAddress of this._getEntryAddresses(address)) {
+			if (disconnected.has(entryAddress)) {
+				// Mark first: clearing the flag republishes the entry, which can start a
+				// reconciliation dial before the caller's explicit reconnect.
+				this._connectionFactory.markUserRestored(entryAddress);
+				setRemoteAgentHostDisconnected(this._storageService, entryAddress, false);
+			}
+		}
+	}
+
+	/**
+	 * Addresses of the persisted entries that an entry address or main-process
+	 * SSH key identifies. Entries migrated from settings keep their forwarded
+	 * local address (e.g. `localhost:1234`) instead of the SSH key.
+	 */
+	private _getEntryAddresses(key: string): string[] {
+		const addresses = readSSHRemoteAgentHostEntries(this._storageService)
+			.filter(entry => entry.connection.type === RemoteAgentHostEntryType.SSH && (getEntryAddress(entry) === key || computeSSHConnectionKey({
+				sshConfigHost: entry.connection.sshConfigHost,
+				username: entry.connection.user ?? entry.connection.hostName,
+				host: entry.connection.hostName,
+				port: entry.connection.port,
+			}) === key))
+			.map(getEntryAddress);
+		return addresses.length ? addresses : [key];
 	}
 
 	async listSSHConfigHosts(): Promise<string[]> {
@@ -570,6 +746,9 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 			throw new Error(`No SSH remote agent host entry found for ${sshConfigHost}.`);
 		}
 		const address = getEntryAddress(entry);
+		if (userInitiated !== false) {
+			this.clearDisconnected(address);
+		}
 		this._remoteAgentHostService.reconnect(address, userInitiated ?? true);
 		await this._remoteAgentHostService.waitForConnection(address);
 		return this._getConnectionHandle(address);
@@ -581,6 +760,17 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 			throw new Error(`SSH connection handle not found for ${address}.`);
 		}
 		return handle;
+	}
+
+	private async _connect(config: SSHAgentHostConnectionRequest, address: string): Promise<SSHAgentHostConnectionHandle> {
+		const userInitiated = config.userInitiated ?? true;
+		this._connectionFactory.stageConfiguration({ ...config, userInitiated });
+		if (userInitiated) {
+			this.clearDisconnected(address);
+		}
+		this._remoteAgentHostService.reconnect(address, userInitiated);
+		await this._remoteAgentHostService.waitForConnection(address);
+		return this._getConnectionHandle(address);
 	}
 
 	private async _handleKeyboardInteractiveRequest(request: ISSHKeyboardInteractiveRequest): Promise<void> {
@@ -677,13 +867,26 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 		});
 
 		try {
-			const decision = decideHostKeyTrust(request, this._hostKeyTrustService.getTrustedKeys(request.host, request.port));
+			const trustedKeys = this._hostKeyTrustService.getTrustedKeys(request.host, request.port);
+			const legacyTrustedKeys = request.resolvedHost !== request.host
+				? this._hostKeyTrustService.getTrustedKeys(request.resolvedHost, request.port)
+				: [];
+			const usingLegacyTrust = trustedKeys.length === 0 && legacyTrustedKeys.length > 0;
+			const decision = decideHostKeyTrust(request, usingLegacyTrust ? legacyTrustedKeys : trustedKeys);
 			this._logService.info(`[SSHRemoteAgentHost] Host key decision for ${request.displayHost}: ${decision.kind} (${decision.reason})`);
 
 			let trusted: boolean;
 			switch (decision.kind) {
 				case 'trust':
-					if (decision.persist) {
+					if (decision.reason === 'stored' && usingLegacyTrust) {
+						for (const key of legacyTrustedKeys) {
+							this._hostKeyTrustService.trustHostKey(request.host, request.port, {
+								...key,
+								...(request.displayHost !== request.host ? { alias: request.displayHost } : undefined),
+							});
+						}
+						this._hostKeyTrustService.forgetHost(request.resolvedHost, request.port);
+					} else if (decision.persist) {
 						this._trustHostKey(request);
 					}
 					trusted = true;
@@ -825,7 +1028,12 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 				primary: [toAction({
 					id: 'sshHostKey.forget',
 					label: localize('sshHostKeyForgetAction', "Forget Saved Host Key"),
-					run: () => this._hostKeyTrustService.forgetHost(request.host, request.port),
+					run: () => {
+						this._hostKeyTrustService.forgetHost(request.host, request.port);
+						if (request.resolvedHost !== request.host) {
+							this._hostKeyTrustService.forgetHost(request.resolvedHost, request.port);
+						}
+					},
 				})],
 			},
 		});
@@ -952,19 +1160,10 @@ export class SSHRemoteAgentHostService extends Disposable implements ISSHRemoteA
 		return this._deterministicSelection(candidates, 'standalone') ?? { kind: 'spawn' };
 	}
 
-	/**
-	 * Pick the candidate of `type` deterministically when several are live,
-	 * by sorting on `instanceId` so every renderer resolving the same
-	 * request (e.g. multiple open editor windows) converges on the same
-	 * choice without needing to coordinate.
-	 */
+	/** Picks the first candidate of `type` in the newest-first registry order preserved by the main service. */
 	private _deterministicSelection(candidates: readonly ISSHEndpointCandidate[], type: AgentHostServerType): ISSHEndpointSelection | undefined {
-		const matching = candidates.filter(candidate => candidate.type === type);
-		if (matching.length === 0) {
-			return undefined;
-		}
-		const [chosen] = matching.slice().sort((a, b) => a.instanceId < b.instanceId ? -1 : a.instanceId > b.instanceId ? 1 : 0);
-		return { kind: 'candidate', type: chosen.type, pid: chosen.pid, instanceId: chosen.instanceId };
+		const chosen = candidates.find(candidate => candidate.type === type);
+		return chosen ? { kind: 'candidate', type: chosen.type, pid: chosen.pid, instanceId: chosen.instanceId } : undefined;
 	}
 }
 
@@ -986,7 +1185,8 @@ class SSHAgentHostConnectionHandle extends Disposable implements ISSHAgentHostCo
 		readonly instanceId: ISSHAgentHostConnection['instanceId'],
 		readonly primary: ISSHAgentHostConnection['primary'],
 		readonly lifecycle: ISSHAgentHostConnection['lifecycle'],
-		disconnectFn: () => Promise<void>,
+		private _connectionId: string,
+		private readonly _releaseRelay: (connectionId: string) => Promise<void>,
 	) {
 		super();
 
@@ -994,7 +1194,7 @@ class SSHAgentHostConnectionHandle extends Disposable implements ISSHAgentHostCo
 		// (skip if already closed from the main process side)
 		this._register(toDisposable(() => {
 			if (!this._closedByMain) {
-				disconnectFn().catch(() => { /* best effort */ });
+				this._releaseRelay(this._connectionId).catch(() => { /* best effort */ });
 			}
 		}));
 	}
@@ -1003,5 +1203,13 @@ class SSHAgentHostConnectionHandle extends Disposable implements ISSHAgentHostCo
 	fireClose(): void {
 		this._closedByMain = true;
 		this._onDidClose.fire();
+	}
+
+	updateRelayLease(connectionId: string): void {
+		this._connectionId = connectionId;
+	}
+
+	ownsRelayLease(connectionId: string): boolean {
+		return this._connectionId === connectionId;
 	}
 }

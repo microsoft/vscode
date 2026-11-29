@@ -14,19 +14,33 @@ import { parseChangesetUri } from '../common/changesetUri.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
 import { AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { hasSessionPullRequestForBranch, readSessionGitHubState, readSessionGitState, type SessionState } from '../common/state/sessionState.js';
+import { resolveChangesetOwnerScope } from './agentHostBranchChangesetScope.js';
+import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
+import type { IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
+import { IAgentHostGitHubService } from './agentHostGitHubService.js';
 
 export class AgentHostMergeOperationHandler implements IChangesetOperationHandler {
 
 	static readonly OPERATION_MERGE = AGENT_HOST_MERGE_CHANGESET_OPERATION_ID;
 
+	readonly changesGitState = true;
+
 	constructor(
 		private readonly _getSessionState: (sessionKey: string) => SessionState | undefined,
-		private readonly _resolveBaseBranchName: (sessionKey: string) => Promise<string | undefined>,
-		private readonly _onGitStateChanged: (sessionKey: string) => Promise<void>,
+		/** Resolves the base branch recorded for a session, exactly as recorded (e.g. `refs/remotes/origin/main`). */
+		private readonly _resolveRecordedBaseBranch: (sessionKey: string) => Promise<string | undefined>,
 		private readonly _onMerged: (sessionKey: string, commit: string) => Promise<void>,
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@ILogService private readonly _logService: ILogService,
+		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
+		@IAgentHostGitHubService private readonly _gitHubService: IAgentHostGitHubService,
 	) { }
+
+	captureCredentialSource(params: InvokeChangesetOperationParams, source?: IAgentHostCredentialSource): IAgentHostCredentialSource | undefined {
+		const parsed = parseChangesetUri(params.channel);
+		const scope = parsed ? resolveChangesetOwnerScope(this._stateManager, parsed.ownerUri) : undefined;
+		return scope ? this._gitHubService.captureSessionCredentialSource(scope.sourceUri, source, scope.sessionUri, true) : source;
+	}
 
 	async invoke(params: InvokeChangesetOperationParams, token: CancellationToken): Promise<InvokeChangesetOperationResult> {
 		const parsed = parseChangesetUri(params.channel);
@@ -35,15 +49,16 @@ export class AgentHostMergeOperationHandler implements IChangesetOperationHandle
 		}
 		this._throwIfCancelled(token);
 
-		const sessionUri = parsed.sessionUri;
-		const sessionState = this._getSessionState(sessionUri);
+		const scope = resolveChangesetOwnerScope(this._stateManager, parsed.ownerUri);
+		const sessionUri = scope.sessionUri;
+		const sessionState = this._getSessionState(scope.sourceUri);
 		if (!sessionState) {
 			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Session not found: ${sessionUri}`);
 		}
 
-		const workingDirectoryValue = sessionState.workingDirectories?.[0];
+		const workingDirectoryValue = scope.workingDirectories[0];
 		if (!workingDirectoryValue) {
-			throw new ProtocolError(JsonRpcErrorCodes.InternalError, `Session has no working directory: ${sessionUri}`);
+			throw new ProtocolError(JsonRpcErrorCodes.InternalError, `Changeset owner has no working directory: ${parsed.ownerUri}`);
 		}
 		const workingDirectory = URI.parse(workingDirectoryValue);
 		const worktreeRoot = await this._gitService.getRepositoryRoot(workingDirectory);
@@ -54,11 +69,15 @@ export class AgentHostMergeOperationHandler implements IChangesetOperationHandle
 		this._throwIfCancelled(token);
 
 		const storedGitState = readSessionGitState(sessionState._meta);
-		const targetBranch = await this._resolveBaseBranchName(sessionUri);
+		const recordedBaseBranch = await this._resolveRecordedBaseBranch(scope.sourceUri);
+		const gitState = await this._gitService.getSessionGitState(worktreeRoot, recordedBaseBranch) ?? storedGitState;
+		// Like Create PR, a session that recorded no base merges into the base its fresh Git state compares against.
+		const baseBranchRef = recordedBaseBranch ?? gitState?.baseBranchRef;
+		const baseBranch = baseBranchRef ? await this._gitService.resolveBaseBranch(repositoryRoot, baseBranchRef) : undefined;
+		const targetBranch = baseBranch ? await this._gitService.resolveMergeTargetBranch(repositoryRoot, baseBranch) : undefined;
 		if (!targetBranch) {
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.merge.targetBranchMissing', "Could not determine the branch to merge into."));
 		}
-		const gitState = await this._gitService.getSessionGitState(worktreeRoot, targetBranch) ?? storedGitState;
 		const sourceBranch = gitState?.branchName ?? await this._gitService.getCurrentBranch(worktreeRoot);
 		if (!sourceBranch) {
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.merge.sourceBranchMissing', "Could not determine the worktree branch."));
@@ -87,57 +106,45 @@ export class AgentHostMergeOperationHandler implements IChangesetOperationHandle
 		this._throwIfCancelled(token);
 
 		let didCommit = false;
-		let shouldRefresh = false;
-		try {
-			const hasUncommittedChanges = await this._gitService.hasUncommittedChanges(worktreeRoot);
-			this._throwIfPullRequestExists(sessionUri, sourceBranch);
-			if (hasUncommittedChanges) {
-				await this._gitService.commitAll(worktreeRoot, localize('agentHost.changeset.merge.commitMessage', "Agent Host changes for {0}", sourceBranch));
-				didCommit = true;
-				shouldRefresh = true;
-			}
-			this._throwIfCancelled(token);
-			this._throwIfPullRequestExists(sessionUri, sourceBranch);
-
-			this._logService.info(`[AgentHostMergeOperationHandler] Merging ${sourceBranch} into ${targetBranch} for session ${sessionUri}`);
-			try {
-				await this._gitService.mergeBranch(repositoryRoot, sourceBranch);
-			} catch (error) {
-				this._throwIfCancelled(token);
-				const detail = error instanceof Error ? error.message : String(error);
-				throw new ProtocolError(
-					JsonRpcErrorCodes.InternalError,
-					didCommit
-						? localize('agentHost.changeset.merge.failedAfterCommit', "The worktree changes were committed, but merging into '{0}' failed. Open the parent repository and merge manually. Git reported: {1}", targetBranch, detail)
-						: localize('agentHost.changeset.merge.failed', "Failed to merge changes into '{0}'. Open the parent repository and merge manually. Git reported: {1}", targetBranch, detail)
-				);
-			}
-			shouldRefresh = true;
-			let mergeCommit: string | undefined;
-			try {
-				mergeCommit = await this._gitService.revParse(repositoryRoot, 'HEAD');
-			} catch (error) {
-				throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.merge.commitLookupFailed', "Changes were merged into '{0}', but the resulting commit could not be recorded: {1}", targetBranch, error instanceof Error ? error.message : String(error)));
-			}
-			if (!mergeCommit) {
-				throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.merge.commitMissing', "Changes were merged into '{0}', but the resulting commit could not be recorded.", targetBranch));
-			}
-			await this._onMerged(sessionUri, mergeCommit);
-		} finally {
-			if (shouldRefresh) {
-				try {
-					await this._onGitStateChanged(sessionUri);
-				} catch (error) {
-					this._logService.warn(`[AgentHostMergeOperationHandler] Post-merge refresh failed for session ${sessionUri}: ${error instanceof Error ? error.message : String(error)}`);
-				}
-			}
+		const hasUncommittedChanges = await this._gitService.hasUncommittedChanges(worktreeRoot);
+		this._throwIfPullRequestExists(sessionUri, sourceBranch);
+		if (hasUncommittedChanges) {
+			await this._gitService.commitAll(worktreeRoot, localize('agentHost.changeset.merge.commitMessage', "Agent Host changes for {0}", sourceBranch));
+			didCommit = true;
 		}
+		this._throwIfCancelled(token);
+		this._throwIfPullRequestExists(sessionUri, sourceBranch);
+
+		this._logService.info(`[AgentHostMergeOperationHandler] Merging ${sourceBranch} into ${targetBranch} for ${parsed.ownerUri}`);
+		try {
+			await this._gitService.mergeBranch(repositoryRoot, sourceBranch);
+		} catch (error) {
+			this._throwIfCancelled(token);
+			const detail = error instanceof Error ? error.message : String(error);
+			throw new ProtocolError(
+				JsonRpcErrorCodes.InternalError,
+				didCommit
+					? localize('agentHost.changeset.merge.failedAfterCommit', "The worktree changes were committed, but merging into '{0}' failed. Open the parent repository and merge manually. Git reported: {1}", targetBranch, detail)
+					: localize('agentHost.changeset.merge.failed', "Failed to merge changes into '{0}'. Open the parent repository and merge manually. Git reported: {1}", targetBranch, detail)
+			);
+		}
+		let mergeCommit: string | undefined;
+		try {
+			mergeCommit = await this._gitService.revParse(repositoryRoot, 'HEAD');
+		} catch (error) {
+			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.merge.commitLookupFailed', "Changes were merged into '{0}', but the resulting commit could not be recorded: {1}", targetBranch, error instanceof Error ? error.message : String(error)));
+		}
+		if (!mergeCommit) {
+			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.merge.commitMissing', "Changes were merged into '{0}', but the resulting commit could not be recorded.", targetBranch));
+		}
+		await this._onMerged(sessionUri, mergeCommit);
 
 		return { message: { markdown: localize('agentHost.changeset.merge.merged', "Merged changes from '{0}' into '{1}'.", sourceBranch, targetBranch) } };
 	}
 
 	private _throwIfPullRequestExists(sessionUri: string, branchName: string): void {
-		const gitHubState = readSessionGitHubState(this._getSessionState(sessionUri)?._meta);
+		const sessionState = this._getSessionState(sessionUri);
+		const gitHubState = readSessionGitHubState(sessionState?._meta, sessionState?.workingDirectories?.[0]);
 		if (hasSessionPullRequestForBranch(gitHubState, branchName)) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.merge.pullRequestExists', "Merge Changes is no longer available because a pull request exists for branch '{0}'.", branchName));
 		}

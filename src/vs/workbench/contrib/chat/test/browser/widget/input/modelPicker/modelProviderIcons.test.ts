@@ -43,6 +43,7 @@ suite('ModelProviderIcons', () => {
 			getModelProviderIcon(createModel('deepseek-v4-pro', 'DeepSeek V4 Pro')).id,
 			getModelProviderIcon(createModel('auto', 'Auto')).id,
 			getModelProviderIcon(createModel('auto', 'Auto', 'anthropic')).id,
+			getModelProviderIcon(createModel('hydrafusion', 'HydraFusion', 'agent-host-copilot', { modelGroup: { id: 'copilotcli' } })).id,
 			getModelProviderIcon(createModel('custom', 'Custom Model', 'third-party')).id,
 			getModelProviderIcon(createModel('claude-sonnet-5', 'Claude Sonnet 5', 'anthropic', { isBYOK: true })).id,
 			getModelProviderIcon(createModel('gemini-3.1-pro', 'Gemini 3.1 Pro', 'google', { isBYOK: true })).id,
@@ -57,6 +58,7 @@ suite('ModelProviderIcons', () => {
 			'chat-model-provider-xai',
 			'chat-model-provider-microsoft',
 			'chat-model-provider-generic',
+			'chat-model-provider-copilot',
 			'chat-model-provider-copilot',
 			'chat-model-provider-copilot',
 			'chat-model-provider-generic',
@@ -96,6 +98,21 @@ suite('ModelProviderIcons', () => {
 			'chat-model-provider-generic-compact',
 			Codicon.warningCompact.id,
 			Codicon.info.id,
+		]);
+	});
+
+	test('a model router uses the router icon, whatever its name, unless it has a status icon', () => {
+		const router = createModel('model-router:claude', 'Claude Router', 'agent-host-copilot', { modelRouterRoutes: [{ model: 'opus' }] });
+		const routerWithWarning = createModel('model-router:broken', 'Broken', 'agent-host-copilot', { modelRouterRoutes: [], statusIcon: Codicon.warning });
+
+		assert.deepStrictEqual([
+			getModelProviderIcon(router).id,
+			getCompactModelPickerIcon(router).id,
+			getCompactModelPickerIcon(routerWithWarning).id,
+		], [
+			'chat-model-router',
+			'chat-model-router',
+			Codicon.warningCompact.id,
 		]);
 	});
 });

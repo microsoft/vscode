@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import * as dom from '../../../../../../base/browser/dom.js';
-import { EventType as TouchEventType } from '../../../../../../base/browser/touch.js';
+import { Gesture, EventType as TouchEventType } from '../../../../../../base/browser/touch.js';
 import { ensureCodeWindow, mainWindow } from '../../../../../../base/browser/window.js';
 import { Action } from '../../../../../../base/common/actions.js';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Event } from '../../../../../../base/common/event.js';
@@ -26,9 +27,10 @@ import { Context } from '../../../../../../platform/contextkey/browser/contextKe
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
-import { IManagedHover } from '../../../../../../base/browser/ui/hover/hover.js';
+import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
+import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -36,18 +38,21 @@ import { KeyCodeChord } from '../../../../../../base/common/keybindings.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
 import { OperatingSystem } from '../../../../../../base/common/platform.js';
 import { USLayoutResolvedKeybinding } from '../../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
-import { IWorkbenchLayoutService } from '../../../../../../workbench/services/layout/browser/layoutService.js';
+import { IWorkbenchLayoutService, Parts } from '../../../../../../workbench/services/layout/browser/layoutService.js';
 import { IsSessionsWindowContext } from '../../../../../../workbench/common/contextkeys.js';
 import { ChatContextKeys } from '../../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { AccessibilityVerbositySettingId } from '../../../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
-import { AgentHostFilterConnectionStatus, IAgentHostFilterService } from '../../../../../services/agentHostFilter/common/agentHostFilter.js';
-import { ConnectionHostManagementAction, IConnectionDiagnosticsService, IConnectionDiagnosticsSnapshot, IConnectionHostManagementEntry, IConnectionHostManagementState, ShowConnectionDiagnosticsCommandId } from '../../browser/connectionDiagnostics.js';
-import { ConnectionDiagnosticsReport, showConnectionDiagnosticsSheet } from '../../browser/connectionDiagnosticsReport.js';
+import { AgentHostFilterConnectionStatus, IAgentHostFilterService } from '../../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
+import { ConnectionHostManagementAction, IConnectionDiagnosticsService, IConnectionDiagnosticsSnapshot, IConnectionHostManagementEntry, IConnectionHostManagementState, ShowConnectionDiagnosticsCommandId } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/connectionDiagnostics.js';
+import { ConnectionDiagnosticsReport, showConnectionDiagnosticsSheet } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/connectionDiagnosticsReport.js';
 import { ConnectionDiagnosticsContribution } from '../../browser/connectionDiagnostics.contribution.js';
 import { SessionsChatAccessibilityHelp } from '../../../../chat/browser/sessionsChatAccessibilityHelp.js';
-import { HostFilterActionViewItem } from '../../browser/hostFilterActionViewItem.js';
-import { MobileHostFilterActionViewItem } from '../../browser/mobileHostFilterActionViewItem.js';
+import { HostFilterActionViewItem } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/hostFilterActionViewItem.js';
+import { MobileHostFilterActionViewItem } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/mobileHostFilterActionViewItem.js';
+import { MobileHostDrawerHeaderViewItem } from '../../browser/mobileHostDrawerHeaderViewItem.js';
+import { RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 
 suite('ConnectionDiagnosticsReport', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -90,12 +95,14 @@ suite('ConnectionDiagnosticsReport', () => {
 		return { container, report, service, clipboard, update: (next: IConnectionDiagnosticsSnapshot) => { current = next; }, rediscoveries: () => rediscoveries };
 	}
 
-	function createContribution(service: IConnectionDiagnosticsService, clipboard: IClipboardService, getContainer: () => HTMLElement, verbosity = false, web = true): ConnectionDiagnosticsContribution {
+	function createContribution(service: IConnectionDiagnosticsService, clipboard: IClipboardService, getContainer: () => HTMLElement, verbosity = false, web = true, returnFocusToPart?: (part: Parts) => void): ConnectionDiagnosticsContribution {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConnectionDiagnosticsService, service);
 		instantiationService.stub(IClipboardService, clipboard);
 		instantiationService.stub(IWorkbenchLayoutService, {
 			onDidLayoutMainContainer: Event.None,
+			hasFocus: (part: Parts) => returnFocusToPart !== undefined && part === Parts.TITLEBAR_PART,
+			focusPart: (part: Parts) => returnFocusToPart?.(part),
 			get activeContainer() { return getContainer(); },
 			get mainContainer() { return getContainer(); },
 		});
@@ -118,6 +125,22 @@ suite('ConnectionDiagnosticsReport', () => {
 			priorityAboveChat: help.priority > new SessionsChatAccessibilityHelp().priority,
 			context: help.when?.serialize(),
 		}, { priorityAboveChat: true, context: 'connectionDiagnosticsFocused' });
+	});
+
+	test('closing diagnostics returns to the originating toolbar if its control was replaced', async () => {
+		const { service, clipboard } = createReport(async () => { });
+		const container = dom.append(mainWindow.document.body, dom.$('div'));
+		store.add(toDisposable(() => container.remove()));
+		const trigger = dom.append(container, dom.$('button'));
+		trigger.focus();
+		const focusedParts: Parts[] = [];
+		const contribution = createContribution(service, clipboard, () => container, false, true, part => focusedParts.push(part));
+		const closed = contribution.show();
+		await Promise.resolve();
+		trigger.remove();
+		container.querySelector<HTMLButtonElement>('.mobile-picker-sheet-done')!.click();
+		await closed;
+		assert.deepStrictEqual(focusedParts, [Parts.TITLEBAR_PART]);
 	});
 
 	for (const web of [false, true]) {
@@ -191,6 +214,96 @@ suite('ConnectionDiagnosticsReport', () => {
 			consumed: true,
 			scrolled: true,
 		});
+	});
+
+	test('native scrolling keeps the workbench scrollbar in sync without moving report focus', async () => {
+		const { container, report } = createReport(async () => { });
+		dom.append(mainWindow.document.body, container);
+		store.add(toDisposable(() => container.remove()));
+		const content = container.querySelector<HTMLElement>('.connection-diagnostics-content')!;
+		const scrollable = container.querySelector<HTMLElement>('.connection-diagnostics-scrollable')!;
+		let scrollTop = 0;
+		let dimensionReads = 0;
+		Object.defineProperties(content, {
+			clientHeight: { configurable: true, get: () => { dimensionReads++; return 100; } },
+			scrollHeight: { configurable: true, get: () => { dimensionReads++; return 1000; } },
+			clientWidth: { configurable: true, get: () => { dimensionReads++; return 200; } },
+			scrollWidth: { configurable: true, get: () => { dimensionReads++; return 200; } },
+			scrollTop: {
+				configurable: true,
+				get: () => scrollTop,
+				set: value => scrollTop = value,
+			},
+		});
+		container.querySelector<HTMLDetailsElement>('details')!.dispatchEvent(new mainWindow.Event('toggle'));
+		report.focus();
+		scrollTop = 400;
+		dimensionReads = 0;
+		content.dispatchEvent(new mainWindow.Event('scroll'));
+		const scrollDimensionReads = dimensionReads;
+		const event = new mainWindow.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 });
+		Object.defineProperty(event, 'wheelDeltaY', { value: -120 });
+		scrollable.dispatchEvent(event);
+		await report.refresh();
+		assert.deepStrictEqual({
+			scrollDimensionReads,
+			overflowY: dom.getWindow(content).getComputedStyle(content).overflowY,
+			touchAction: dom.getWindow(content).getComputedStyle(content).touchAction,
+			consumedWheel: event.defaultPrevented,
+			scrolledFromNativePosition: content.scrollTop > 400,
+			focused: dom.getActiveElement() === content,
+		}, {
+			scrollDimensionReads: 0,
+			overflowY: 'auto',
+			touchAction: 'pan-y',
+			consumedWheel: true,
+			scrolledFromNativePosition: true,
+			focused: true,
+		});
+	});
+
+	test('leaves native touch events on report actions unconsumed', async () => {
+		const touchDevice = sinon.stub(Gesture, 'isTouchDevice').returns(true);
+		store.add(toDisposable(() => touchDevice.restore()));
+		const { container, report, service } = createReport(async () => { });
+		dom.append(mainWindow.document.body, container);
+		store.add(toDisposable(() => container.remove()));
+		service.getHostManagementState = () => ({
+			hosts: [{
+				id: 'hidden',
+				address: 'tunnel:hidden',
+				label: 'Hidden laptop',
+				status: 'disconnected',
+				selectable: false,
+				selected: false,
+				hidden: true,
+				autoConnectSuppressed: false,
+				connectable: false,
+			}],
+			isDiscovering: false,
+		});
+		await report.refresh();
+		const action = container.querySelector<HTMLElement>('[aria-label="Restore Hidden laptop"]')!;
+		const prevented = [];
+		for (const [type, pageY] of [['touchstart', 300], ['touchmove', 290], ['touchend', 290]] as const) {
+			const touch: Touch = {
+				identifier: 0, target: action, pageX: 100, pageY,
+				clientX: 100, clientY: pageY, screenX: 100, screenY: pageY,
+				force: 1, radiusX: 1, radiusY: 1, rotationAngle: 0,
+			};
+			const touches: TouchList = { 0: touch, length: 1, item: index => index === 0 ? touch : null, [Symbol.iterator]: () => [touch].values() };
+			const emptyTouches: TouchList = { length: 0, item: () => null, [Symbol.iterator]: () => [].values() };
+			// Desktop WebKit exposes Touch but does not allow constructing it.
+			const event = new mainWindow.Event(type, { bubbles: true, cancelable: true });
+			Object.defineProperties(event, {
+				touches: { value: type === 'touchend' ? emptyTouches : touches },
+				targetTouches: { value: type === 'touchend' ? emptyTouches : touches },
+				changedTouches: { value: touches },
+			});
+			action.dispatchEvent(event);
+			prevented.push(event.defaultPrevented);
+		}
+		assert.deepStrictEqual(prevented, [false, false, false]);
 	});
 
 	test('copy includes collapsed content and uses the displayed snapshot until refreshed', async () => {
@@ -616,55 +729,77 @@ suite('ConnectionDiagnosticsReport', () => {
 		assert.deepStrictEqual({ disposeCount, overlays: container.childElementCount }, { disposeCount: 1, overlays: 0 });
 	});
 
-	for (const hostCount of [0, 1]) {
-		test(`mobile picker does not duplicate connection information with ${hostCount} hosts`, () => {
-			const container = dom.append(mainWindow.document.body, dom.$('div.monaco-workbench'));
-			store.add(toDisposable(() => container.remove()));
-			const trigger = dom.append(container, dom.$('div'));
-			const commands: { id: string; pickerOpen: boolean }[] = [];
-			class TestMobileHostFilter extends MobileHostFilterActionViewItem {
-				open(): void {
-					this.element = trigger;
-					this._showMenu(new mainWindow.Event('click'));
-				}
-			}
-			const widget = store.add(new TestMobileHostFilter(
-				store.add(new Action('hosts', 'Hosts')),
-				new class extends mock<IAgentHostFilterService>() {
+	for (const experimentalMobile of [false, true]) {
+		for (const hostCount of [0, 1]) {
+			test(`${experimentalMobile ? 'experimental mobile' : 'full web responsive'} picker opens information after removing its sheet with ${hostCount} hosts`, async () => {
+				const container = dom.append(mainWindow.document.body, dom.$('div.monaco-workbench'));
+				store.add(toDisposable(() => container.remove()));
+				const trigger = dom.append(container, dom.$('div.mobile-sessions-drawer-header'));
+				const commands: { id: string; pickerOpen: boolean }[] = [];
+				const instantiationService = store.add(new TestInstantiationService());
+				instantiationService.stub(IAgentHostFilterService, new class extends mock<IAgentHostFilterService>() {
 					override readonly onDidChange = Event.None;
 					override readonly onDidChangeDiscovering = Event.None;
 					override readonly hosts = hostCount ? [{ id: 'mock', label: 'Mock host', providerIds: ['mock'], grouped: false, address: 'tunnel:mock', icon: Codicon.remote, status: AgentHostFilterConnectionStatus.Connected, connectable: true }] : [];
+					override readonly selectedHost = this.hosts[0];
+					override readonly selectedHostId = this.hosts[0]?.id;
 					override readonly isDiscovering = false;
-				}(),
-				new class extends mock<IContextMenuService>() { }(),
-				new class extends mock<IHoverService>() {
-					override setupManagedHover(): IManagedHover {
-						return {
-							dispose() { },
-							show() { },
-							hide() { },
-							update() { },
-						};
-					}
-				}(),
-				new class extends mock<ICommandService>() {
+				}());
+				instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
 					override async executeCommand<T>(id: string): Promise<T> {
-						commands.push({ id, pickerOpen: !!container.querySelector('[role="dialog"]') });
+						commands.push({ id, pickerOpen: !!container.querySelector('[role="dialog"]:not(.closing)') });
 						return undefined as T;
 					}
-				}(),
-			));
-			widget.open();
-			const diagnostics = container.querySelector<HTMLElement>('.host-picker-sheet-header .host-picker-sheet-diagnostics');
-			assert.deepStrictEqual({
-				empty: container.querySelector('.host-picker-sheet-empty')?.textContent,
-				diagnostics: diagnostics?.getAttribute('aria-label'),
-			}, {
-				empty: hostCount ? undefined : 'No hosts found yet.',
-				diagnostics: undefined,
+				}());
+				instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+				instantiationService.stub(INotificationService, new class extends mock<INotificationService>() { }());
+				instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() { }());
+				instantiationService.stub(IHoverService, { ...NullHoverService });
+				instantiationService.stub(ILayoutService, new class extends mock<ILayoutService>() {
+					override readonly mainContainer = container;
+				}());
+				const action = store.add(new Action('hosts', 'Hosts'));
+				const widget = store.add(experimentalMobile
+					? instantiationService.createInstance(MobileHostDrawerHeaderViewItem, action)
+					: instantiationService.createInstance(MobileHostFilterActionViewItem, action));
+				widget.render(trigger);
+				const row = trigger.querySelector<HTMLElement>(experimentalMobile ? '.host-drawer-header-row' : '.agent-host-filter-dropdown')!;
+				row.focus();
+				row.click();
+				const information = () => container.querySelector<HTMLElement>(experimentalMobile
+					? '.host-picker-overlay .mobile-picker-sheet:not(.closing) .mobile-picker-sheet-header-action:not(.mobile-picker-sheet-done)'
+					: '.host-picker-sheet-information');
+				assert.deepStrictEqual({
+					computers: container.querySelectorAll(experimentalMobile ? '.host-picker-computers [role="menuitemradio"]' : '.host-picker-sheet-item').length,
+					information: information()?.getAttribute('aria-label'),
+					title: container.querySelector(experimentalMobile ? '.mobile-picker-sheet-title' : '.host-picker-sheet-title')?.textContent,
+					empty: container.querySelector('.host-picker-sheet-empty')?.textContent,
+				}, {
+					computers: hostCount,
+					information: experimentalMobile ? 'Connection Information' : 'Open Connection Information',
+					title: experimentalMobile ? 'Where sessions run' : 'Hosts',
+					empty: !experimentalMobile && hostCount === 0 ? 'No hosts found yet.' : undefined,
+				});
+				information()!.click();
+				await Promise.resolve();
+				row.click();
+				information()!.click();
+				// The shell removes a closing sheet after its 180ms slide-down.
+				await timeout(250);
+				assert.deepStrictEqual({
+					commands,
+					focusRestored: dom.getActiveElement() === (experimentalMobile ? row : trigger),
+					sheets: container.querySelectorAll('.host-picker-overlay, .host-picker-sheet-overlay').length,
+				}, {
+					commands: [
+						{ id: ShowConnectionDiagnosticsCommandId, pickerOpen: false },
+						{ id: ShowConnectionDiagnosticsCommandId, pickerOpen: false },
+					],
+					focusRestored: true,
+					sheets: 0,
+				});
 			});
-			assert.deepStrictEqual(commands, []);
-		});
+		}
 	}
 
 	for (const verbosity of [true, false]) {
@@ -817,22 +952,14 @@ suite('ConnectionDiagnosticsReport', () => {
 					override readonly isDiscovering = false;
 				}(),
 				new class extends mock<IContextMenuService>() { }(),
-				new class extends mock<IHoverService>() {
-					override setupManagedHover(): IManagedHover {
-						return {
-							dispose() { },
-							show() { },
-							hide() { },
-							update() { },
-						};
-					}
-				}(),
+				{ ...NullHoverService },
 				new class extends mock<ICommandService>() {
 					override async executeCommand<T>(id: string): Promise<T> {
 						commands.push(id);
 						return undefined as T;
 					}
 				}(),
+				new class extends mock<IRemoteGitHubEnvironmentSharingService>() { }(),
 			));
 			widget.render(container);
 			const connection = container.querySelector<HTMLElement>('.agent-host-filter-connect');
