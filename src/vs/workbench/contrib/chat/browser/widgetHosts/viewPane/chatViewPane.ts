@@ -1349,7 +1349,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 	 * bar, which shows them while the view is merged with its container. The view's own header, shown otherwise, does not.
 	 */
 	private titleFitsWidths(): boolean {
-		return !this.headerVisible && this.viewDescriptorService.getViewLocationById(this.id) === ViewContainerLocation.AuxiliaryBar;
+		return !super.headerVisible && this.viewDescriptorService.getViewLocationById(this.id) === ViewContainerLocation.AuxiliaryBar;
 	}
 
 	override get headerVisible(): boolean {

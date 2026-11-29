@@ -8,6 +8,7 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { defaultGenerator } from '../../../../../base/common/idGenerator.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { getOrSet } from '../../../../../base/common/map.js';
@@ -77,7 +78,7 @@ import { IsPhoneLayoutContext, SessionsListRearrangeContext, SessionWorkspacesEn
 import { ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionsListPresentation } from '../sessionsListPresentation.js';
 import { logSessionsListCompactViewState } from '../../common/sessionsTelemetry.js';
-import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../common/sessionConfig.js';
+import { SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../common/sessionConfig.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CustomizationsNavigationState } from '../customizationsNavigationState.js';
@@ -86,6 +87,7 @@ import { SessionStorageCleanupNotice } from './sessionStorageCleanupNotice.js';
 import { SessionsListNotification } from './sessionsListNotification.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { SessionsInboxScope } from './sessionsInboxScope.js';
+import { SessionsFilterRow } from './sessionsFilterRow.js';
 import { readPaneSessions } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { ChatCustomizationsLocation, resolveChatCustomizationsLocation } from '../../../chat/common/customizationsLocation.js';
@@ -422,8 +424,8 @@ export function renderSessionsHeader(
 	instantiationService: IInstantiationService,
 	contextKeyService: IContextKeyService,
 	disposables: DisposableStore,
-	onDidShowFilters?: () => void,
 	getGrouping: () => SessionsGrouping = () => SessionsGrouping.Workspace,
+	onDidShowFilters?: () => void,
 ): ISessionsHeaderElements {
 	const row = DOM.append(parent, $('.agent-sessions-header-row'));
 	const label = DOM.append(row, $('.agent-sessions-header-label'));
@@ -435,13 +437,19 @@ export function renderSessionsHeader(
 		row.classList.toggle('inbox-layout', inbox);
 		label.textContent = inbox ? localize('inboxHeader', "Inbox") : localize('sessionsHeader', "Sessions");
 		const scopedInstantiationService = disposables.add(instantiationService.createChild(new ServiceCollection([IContextKeyService, contextKeyService])));
-		toolbar = disposables.add(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, actions, Menus.SidebarSessionsHeader, {
+		const headerToolbar = toolbar = disposables.add(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, actions, Menus.SidebarSessionsHeader, {
 			hiddenItemStrategy: HiddenItemStrategy.NoHide,
 			telemetrySource: 'sessionsView.header',
 			toolbarOptions: { primaryGroup: group => group.startsWith('navigation') },
 			actionViewItemProvider: (action, options) => onDidShowFilters && action instanceof SubmenuItemAction && action.item.submenu === Menus.SessionsViewFilter
 				? scopedInstantiationService.createInstance(SessionsFilterActionViewItem, action, options, onDidShowFilters)
 				: undefined,
+		}));
+		const filterChipsContextKeys = new Set([`config.${SESSIONS_LIST_FILTER_CHIPS_SETTING}`]);
+		disposables.add(contextKeyService.onDidChangeContext(e => {
+			if (e.affectsSome(filterChipsContextKeys)) {
+				headerToolbar.refresh();
+			}
 		}));
 	} else {
 		row.classList.add('phone-layout-empty');
@@ -450,9 +458,7 @@ export function renderSessionsHeader(
 	return { row, label, actions, toolbar };
 }
 
-/** The Filter Sessions dropdown, which reports whenever it shows. */
 class SessionsFilterActionViewItem extends SubmenuEntryActionViewItem {
-
 	constructor(
 		action: SubmenuItemAction,
 		options: IDropdownMenuActionViewItemOptions | undefined,
@@ -473,7 +479,7 @@ class SessionsFilterActionViewItem extends SubmenuEntryActionViewItem {
 /** The options of the Sessions view. */
 export interface ISessionsViewOptions extends IViewPaneOptions {
 	/**
-	 * Whether the actions of the sessions header, such as New Session and Filter, show in the title of the view, as in an
+	 * Whether the actions of the sessions header, such as New Session and Grouping, show in the title of the view, as in an
 	 * editor window, rather than in a header row of its own.
 	 */
 	readonly headerInTitle?: boolean;
@@ -518,8 +524,12 @@ export class SessionsView extends ViewPane {
 	private readonly customizationsPaneDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private sessionsControlContainer: HTMLElement | undefined;
 	private findWidgetContainer: HTMLElement | undefined;
+	private findRow: HTMLElement | undefined;
+	private filterChipsEnabled = false;
 	private readonly sessionsHeaders = new Set<ISessionsHeaderElements>();
 	private isFindWidgetOpen = false;
+	private get searchOpen(): boolean { return this.filterChipsEnabled && this.isFindWidgetOpen; }
+	private focusBeforeFind: HTMLElement | undefined;
 	sessionsControl: SessionsList | undefined;
 	listNotification: SessionsListNotification | undefined;
 	private _customizationsWidget: AICustomizationShortcutsWidget | undefined;
@@ -570,6 +580,7 @@ export class SessionsView extends ViewPane {
 	private inProfileTransition = false;
 	private readonly quickChatsInTimeGrouping: boolean;
 	private readonly scoped: IObservable<boolean> | undefined;
+	private readonly showFilterRow: IObservable<boolean>;
 	private readonly windowScope: SessionsWindowScopeController;
 
 	constructor(
@@ -609,7 +620,9 @@ export class SessionsView extends ViewPane {
 		this.headerInTitle = !!options.headerInTitle;
 		this.hideCustomizations = options.showCustomizations === false;
 		this.scoped = options.scoped;
-		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController));
+		const filterChipsSetting = observableConfigValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, false, configurationService);
+		this.showFilterRow = derived(this, reader => !isPhoneLayout(layoutService) && filterChipsSetting.read(reader));
+		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController, this.showFilterRow));
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
 		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);
 		this.customizationsAtBottom = observableConfigValue(SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, false, configurationService);
@@ -697,6 +710,8 @@ export class SessionsView extends ViewPane {
 
 	private createControls(parent: HTMLElement): void {
 		const scopesWindow = this.windowScope.scopesWindow;
+		const phoneLayout = isPhoneLayout(this.layoutService);
+		const showFilterChips = this.showFilterRow;
 		const repositories = this.workspaceFolderRepositories;
 		const scope = new SessionsInScope(
 			derived(this, reader => this.scoped?.read(reader) && !scopesWindow.read(reader) ? repositories.folders.read(reader) : undefined),
@@ -723,15 +738,21 @@ export class SessionsView extends ViewPane {
 		// is hidden in favor of the mobile filter chip row + the (+) button in the
 		// MobileTitlebarPart. We still create the row container because the find
 		// widget mounts inside it.
-		const phoneLayout = isPhoneLayout(this.layoutService);
 		const navigationContainer = DOM.append(sessionsContent, $('.agent-sessions-navigation-container'));
 		const sessionsHeaderContainer = DOM.append(sessionsContent, $('.agent-sessions-header-container'));
 		const header = this.createSessionsHeader(sessionsHeaderContainer, phoneLayout, this._register(new DisposableStore()));
+		const filterRowContainer = !phoneLayout ? DOM.append(sessionsContent, $('.agent-sessions-filter-row-container')) : undefined;
 		const topNoticesContainer = DOM.append(sessionsContent, $('.agent-sessions-top-notices'));
 
-		// Container for the tree's find widget (toggled by the toolbar's Find action)
+		const findRow = this.findRow = filterRowContainer && DOM.append(filterRowContainer, $('.agent-sessions-header-row'));
 		const findWidgetContainer = this.findWidgetContainer = DOM.append(header.row, $('.agent-sessions-find-widget-container'));
 		findWidgetContainer.style.display = 'none';
+		if (findRow) {
+			findRow.style.display = 'none';
+		}
+		const searchFilterHint = DOM.append(findRow ?? header.row, $('.sessions-search-filter-hint'));
+		searchFilterHint.id = defaultGenerator.nextId();
+		searchFilterHint.hidden = true;
 
 		// Reserve DOM slot for mobile filter chips (phone layout only).
 		// The actual widget is created after sessionsControl is available.
@@ -794,7 +815,11 @@ export class SessionsView extends ViewPane {
 			pendingSessionScope,
 			scopeBar: scopesWindow,
 			scopePickFixed: this.windowScope.scopePickFixed,
+			scopeChips: showFilterChips,
 			findWidgetContainer,
+			findAriaDescribedBy: searchFilterHint.id,
+			keepFindOpenOnNavigation: () => this.filterChipsEnabled,
+			openSearchOnType: phoneLayout ? undefined : text => this.openFind(text),
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,
 			inboxAutoAdvance: this.inboxAutoAdvance,
 			onSessionOpen: (resource, preserveFocus, sideBySide) => {
@@ -850,11 +875,12 @@ export class SessionsView extends ViewPane {
 			derived(reader => scopeEnvironments.read(reader).localEnvironmentIds),
 			inInbox, this.windowScope.windowWorkspaces, this.windowScope.scopePickFixed));
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
-		this._register(autorun(reader => {
-			scopeChanged.read(reader);
+		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;
-			// The Inbox shows the bar wherever the pick can scope the window; in a folder window in Agents mode it is fixed there
-			if (inboxScope.setVisible(this.windowScope.barShown.read(reader) || (inInbox.read(reader) && this.windowScope.isScopeBarWindow.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled)))) {
+			return showFilterChips.read(reader) || this.windowScope.barShown.read(reader) || (inInbox.read(reader) && this.windowScope.isScopeBarWindow.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled));
+		});
+		this._register(autorun(reader => {
+			if (inboxScope.setVisible(scopeVisible.read(reader) && (!this.searchOpen || !this.filterChipsEnabled))) {
 				sessionsControl.focus();
 			}
 		}));
@@ -907,27 +933,40 @@ export class SessionsView extends ViewPane {
 			show: notice => listNotification.show(notice),
 		}));
 
-		// Toggle header label/actions visibility when find widget opens/closes
-		this._register(sessionsControl.onDidChangeFindOpenState(open => {
-			this.isFindWidgetOpen = open;
-			findWidgetContainer.style.display = open ? '' : 'none';
-			this.updateHeaderLayout();
-		}));
-		// Close find widget on Escape
-		this._register(DOM.addDisposableListener(findWidgetContainer, 'keydown', (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
+		const filterOptions = this.registerSessionFilters(sessionsControl);
+		this.registerScheduledFilter(sessionsControl);
+		this.registerArchivedFilter(sessionsControl);
+		this.registerResetFiltersAction();
+
+		const filterRow = filterRowContainer && this._register(this.instantiationService.createInstance(SessionsFilterRow, filterRowContainer,
+			(anchor, onHide) => this.showFilterMenu(anchor, onHide), () => this.openFind()));
+		this.bindFilterRow(sessionsControl, findWidgetContainer, searchFilterHint, filterRow, filterOptions, open => {
+			inboxScope.setVisible(scopeVisible.get() && (!open || !this.filterChipsEnabled));
+		});
+		this._register(autorun(reader => {
+			const enabled = showFilterChips.read(reader);
+			const hadFocus = !!filterRow && DOM.isAncestorOfActiveElement(filterRow.element);
+			if (enabled !== this.filterChipsEnabled) {
 				sessionsControl.closeFind();
-				e.stopPropagation();
+				this.filterChipsEnabled = enabled;
+				(enabled ? findRow : header.row)?.appendChild(findWidgetContainer);
+				(enabled ? filterRow?.scopeContainer : inboxScopeContainer)?.appendChild(inboxScope.element);
+				this.updateHeaderLayout();
 			}
+			if (filterRowContainer) {
+				filterRowContainer.hidden = !enabled;
+			}
+			if (filterRow) {
+				filterRow.element.hidden = !enabled || this.isFindWidgetOpen;
+				if (!enabled && hadFocus) {
+					sessionsControl.focus();
+				}
+			}
+			this.layoutSidebarSplitView();
 		}));
 
 		// Sync workspace group capped context key with persisted state
 		this.workspaceGroupCappedContextKey?.set(sessionsControl.isWorkspaceGroupCapped());
-
-		this.registerSessionFilters(sessionsControl);
-		this.registerScheduledFilter(sessionsControl);
-		this.registerArchivedFilter(sessionsControl);
-		this.registerResetFiltersAction();
 
 		// Refresh sessions when window gets focus to compensate for missing events: while the list shows, else as it shows
 		let refreshWhenVisible = false;
@@ -1080,7 +1119,7 @@ export class SessionsView extends ViewPane {
 	}
 
 	private createSessionsHeader(parent: HTMLElement, phoneLayout: boolean, disposables: DisposableStore): ISessionsHeaderElements {
-		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.sessionsControl?.reportFilterMenuShown(), () => this.grouping);
+		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown());
 		this.sessionsHeaders.add(header);
 		disposables.add(toDisposable(() => this.sessionsHeaders.delete(header)));
 		this.updateHeaderLayout();
@@ -1273,7 +1312,7 @@ export class SessionsView extends ViewPane {
 		}));
 	}
 
-	private registerSessionFilters(sessionsControl: SessionsList): void {
+	private registerSessionFilters(sessionsControl: SessionsList) {
 		// The Worktrees filter, where worktree grouping is offered, whose picked folder opens a session of it once allowed to, as
 		// a click in the list does
 		const worktreeOpener = this._register(this.instantiationService.createInstance(SessionsWorktreeOpener,
@@ -1313,7 +1352,7 @@ export class SessionsView extends ViewPane {
 					environmentLabels.set(environment.id, environment.label);
 				}
 			}
-			const environmentPickedByBar = this.grouping === SessionsGrouping.Inbox || this.windowScope.barShown.read(reader);
+			const environmentPickedByBar = sessionsControl.ignoresEnvironmentExclusions(reader);
 			const isEnvironmentIncluded = (id: string) => environmentPickedByBar
 				? !sessionsControl.filters.inboxScope.environment || sessionsControl.filters.inboxScope.environment.id === id
 				: !sessionsControl.filters.isExcluded({ kind: 'environment', id });
@@ -1405,6 +1444,95 @@ export class SessionsView extends ViewPane {
 						}
 					}
 				}));
+			}
+		}));
+		return menuState;
+	}
+
+	private showFilterMenu(anchor: HTMLElement, onHide: () => void): void {
+		this.hoverService.hideHover(true);
+		this.sessionsControl?.reportFilterMenuShown();
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => getFlatContextMenuActions(this.menuService.getMenuActions(Menus.SessionsViewFilter, this.scopedContextKeyService)),
+			autoSelectItem: true,
+			onHide,
+		});
+	}
+
+	private bindFilterRow(
+		sessionsControl: SessionsList,
+		findWidgetContainer: HTMLElement,
+		searchFilterHint: HTMLElement,
+		filterRow: SessionsFilterRow | undefined,
+		filterOptions: IObservable<{ readonly options: readonly (ISessionFilterOption & { readonly checked: boolean })[] }>,
+		onFindOpen: (open: boolean) => void,
+	): void {
+		let filterCount = 0;
+		const updateSearchFilterHint = () => {
+			const count = this.searchOpen ? filterCount : 0;
+			searchFilterHint.hidden = count === 0;
+			searchFilterHint.textContent = count === 0 ? '' : count === 1 ? localize('oneFilterApplied', "1 filter applied") : localize('filtersApplied', "{0} filters applied", count);
+		};
+		if (filterRow) {
+			const changed = observableSignalFromEvent(this, Event.any(sessionsControl.onDidUpdate, sessionsControl.filters.onDidChange,
+				this.configurationService.onDidChangeConfiguration));
+			this._register(autorun(reader => {
+				changed.read(reader);
+				const { filters } = sessionsControl;
+				const ignoreEnvironment = sessionsControl.ignoresEnvironmentExclusions(reader);
+				let otherCount = 0;
+				let environmentCount = 0;
+				for (const { filter, checked } of filterOptions.read(reader).options) {
+					const checkedByDefault = filter.kind !== 'worktree' && !filters.isExcludedByDefault(filter);
+					if (checked !== checkedByDefault) {
+						if (filter.kind !== 'environment') {
+							otherCount++;
+						} else if (!ignoreEnvironment) {
+							environmentCount++;
+						}
+					}
+				}
+				otherCount += Number(sessionsControl.hasArchivedFilter());
+				otherCount += Number(filters.isScheduledOnly() && this.configurationService.getValue<boolean>(SESSIONS_SEND_LATER_ENABLED_SETTING));
+				for (const setting of [ChatConfiguration.ShowExternalAgentSessions, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING]) {
+					const { value, defaultValue } = this.configurationService.inspect(setting);
+					otherCount += Number(value !== defaultValue);
+				}
+				filterRow.setFiltering(otherCount > 0);
+				filterCount = otherCount + environmentCount + Number(filters.inboxScope.workspace !== undefined) + Number(!!filters.inboxScope.environment);
+				updateSearchFilterHint();
+			}));
+		}
+
+		this._register(sessionsControl.onDidChangeFindOpenState(open => {
+			this.isFindWidgetOpen = open;
+			if (filterRow) {
+				filterRow.element.hidden = !this.filterChipsEnabled || open;
+			}
+			onFindOpen(open);
+			findWidgetContainer.style.display = open ? '' : 'none';
+			if (this.findRow) {
+				this.findRow.style.display = this.searchOpen ? '' : 'none';
+			}
+			this.updateHeaderLayout();
+			updateSearchFilterHint();
+			this.layoutSidebarSplitView();
+			if (open && !searchFilterHint.hidden && searchFilterHint.textContent) {
+				status(searchFilterHint.textContent);
+			}
+			if (!open) {
+				const previousFocus = this.focusBeforeFind;
+				this.focusBeforeFind = undefined;
+				if (previousFocus?.isConnected && previousFocus.getClientRects().length > 0) {
+					previousFocus.focus();
+				}
+			}
+		}));
+		this._register(DOM.addDisposableListener(findWidgetContainer, 'keydown', (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				sessionsControl.closeFind();
+				e.stopPropagation();
 			}
 		}));
 	}
@@ -1571,14 +1699,23 @@ export class SessionsView extends ViewPane {
 		this.sessionsControl?.refresh();
 	}
 
-	openFind(): void {
+	openFind(initialPattern?: string): void {
+		if (!this.sessionsControl) {
+			return;
+		}
+		if (this.filterChipsEnabled && !this.isFindWidgetOpen) {
+			const focused = DOM.getActiveElement();
+			this.focusBeforeFind = DOM.isHTMLElement(focused) ? focused : undefined;
+		}
 		this.isFindWidgetOpen = true;
 		if (this.findWidgetContainer) {
-			// Show container before opening find so the widget can be focused
 			this.findWidgetContainer.style.display = '';
 		}
+		if (this.searchOpen && this.findRow) {
+			this.findRow.style.display = '';
+		}
 		this.updateHeaderLayout();
-		this.sessionsControl?.openFind();
+		this.sessionsControl.openFind(initialPattern);
 	}
 
 	private updateHeaderLayout(): void {
@@ -1590,8 +1727,7 @@ export class SessionsView extends ViewPane {
 			}
 			header.label.textContent = inbox ? localize('inboxHeader', "Inbox") : localize('sessionsHeader', "Sessions");
 			if (this.headerInTitle) {
-				// The title shows the label and the actions; the row only shows the find widget while it is open, at its full width
-				header.row.style.display = this.isFindWidgetOpen ? '' : 'none';
+				header.row.style.display = !this.filterChipsEnabled && this.isFindWidgetOpen ? '' : 'none';
 				header.label.style.display = this.isFindWidgetOpen ? 'none' : '';
 				header.actions.style.display = this.isFindWidgetOpen ? 'none' : '';
 				continue;
@@ -1603,7 +1739,7 @@ export class SessionsView extends ViewPane {
 				continue;
 			}
 
-			if (this.isFindWidgetOpen) {
+			if (!this.filterChipsEnabled && this.isFindWidgetOpen) {
 				header.label.style.display = 'none';
 				header.actions.style.display = 'none';
 				continue;

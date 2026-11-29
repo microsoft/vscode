@@ -359,6 +359,9 @@ interface ISessionsListControlOptions {
 	readonly pinnedCanvases?: IPinnedCanvasService;
 	readonly focusNewSessionInput?: () => void;
 	readonly findWidgetContainer?: HTMLElement;
+	readonly keepFindOpenOnNavigation?: () => boolean;
+	readonly openSearchOnType?: (text: string) => void;
+	readonly findAriaDescribedBy?: string;
 	readonly onDidScroll?: () => void;
 	/**
 	 * Whether the sessions providers list only the sessions of a scope, such as of the folders of the window's workspace:
@@ -369,6 +372,7 @@ interface ISessionsListControlOptions {
 	/** List-side window scope; providers retain their complete inventories. */
 	readonly sessionScope?: IObservable<ReadonlySet<string> | undefined>;
 	readonly pendingSessionScope?: IObservable<((item: IPendingSessionItem) => boolean) | undefined>;
+	readonly scopeChips?: IObservable<boolean>;
 	/**
 	 * Whether grouping by time lists the sessions without a workspace in the "Chats" section, flat, as the other groupings
 	 * do, rather than among the time sections; it does not by default. A {@link scoped} list has no Chats section at all.
@@ -788,17 +792,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return this.options.grouping() === SessionsGrouping.Inbox;
 	}
 
-	/** Whether the list shows only the sessions of its scope bar's picks: in Inbox Mode, and wherever the bar shows. */
-	private isScopedByBar(): boolean {
-		return this.isInboxLayout() || this.options.scopeBar?.get() === true;
-	}
-
-	/**
-	 * Whether the bar's environment picker replaces the Environment filter: wherever the bar shows. A fixed pick without
-	 * the bar keeps the Environment filter.
-	 */
-	private isEnvironmentPickedByBar(): boolean {
-		return this.isInboxLayout() || (this.options.scopeBar?.get() === true && this.options.scopePickFixed?.get() !== true);
+	/** Whether Inbox or an editable legacy scope bar replaces the Environment filter. */
+	ignoresEnvironmentExclusions(reader?: IReader): boolean {
+		return this.isInboxLayout() || (this.options.scopeBar?.read(reader) === true && !this.options.scopePickFixed?.read(reader));
 	}
 
 	/** The chat the main window shows, which its row reflects as the open one. */
@@ -1234,6 +1230,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.options.scopeBar) {
 			this._register(runOnChange(this.options.scopeBar, () => this.update()));
 		}
+		if (this.options.scopeChips) {
+			this._register(runOnChange(this.options.scopeChips, () => this.update()));
+		}
 		if (this.options.scopePickFixed) {
 			this._register(runOnChange(this.options.scopePickFixed, () => this.update()));
 		}
@@ -1408,6 +1407,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			},
 		}, {
 			findWidgetContainer: this.options.findWidgetContainer,
+			ariaDescribedBy: this.options.findAriaDescribedBy,
 			styles: defaultFindWidgetStyles,
 		}));
 		const focusedChatItemContext = SessionsListFocusedChatItemContext.bindTo(listContextKeyService);
@@ -1662,6 +1662,17 @@ export class SessionsList extends Disposable implements ISessionsList {
 		};
 
 		const searchOpenContext = SessionsListSearchOpenContext.bindTo(listContextKeyService);
+		const openSearchOnType = this.options.openSearchOnType;
+		if (openSearchOnType) {
+			const treeElement = this.tree.getHTMLElement();
+			this._register(DOM.addDisposableListener(treeElement, DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
+				if (!this.options.keepFindOpenOnNavigation?.() || event.target !== treeElement || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.key === ' ' || Array.from(event.key).length !== 1) {
+					return;
+				}
+				DOM.EventHelper.stop(event, true);
+				openSearchOnType(event.key);
+			}, true));
+		}
 		this._register(this.findController.onDidChangeOpenState(open => {
 			searchOpenContext.set(open);
 			this.findOpen.set(open, undefined);
@@ -1671,8 +1682,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// Only treat the find as "active" for layout purposes (bypassing workspace
 		// capping and per-group limits, expanding the rows with results) once the
 		// user has actually typed a word. Opening the empty find widget should not
-		// reorder the list, and closing find, which clears its pattern, should
-		// restore the capped layout. Reopening it restores its last pattern.
+		// reorder the list. Clearing its pattern restores the capped layout.
 		this._register(this.findController.onDidChangePattern(pattern => {
 			this.searchFilter.pattern = pattern;
 			const wasSearching = this.hasFindPattern;
@@ -1966,8 +1976,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const grouping = this.options.grouping();
 		const inbox = grouping === SessionsGrouping.Inbox;
 		const separateGroupsAndWorkspaces = this.isSeparateGroupsAndWorkspaces(grouping);
-		const scopedByBar = this.isScopedByBar();
-		const environmentPickedByBar = this.isEnvironmentPickedByBar();
+		const scopedByBar = inbox || this.appliesScopeFilters();
+		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
 		const nextNestedSessionResources = new Set(
 			this.sessions
 				.filter(session => getSessionListChats(session, undefined, false, this._hideSideChats.get()).length > 0)
@@ -1988,7 +1998,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			filtered = filtered.filter(s => scoped.has(s.providerId));
 		}
 		const unfiltered = filtered;
-		filtered = filtered.filter(session => this.filters.matches(session, environmentPickedByBar, availableWorktrees));
+		filtered = filtered.filter(session => this.filters.matches(session, ignoreEnvironmentExclusions, availableWorktrees));
 		if (filtered.length !== unfiltered.length && canLog(this.logService.getLevel(), LogLevel.Trace)) {
 			this.logFilteredSessions(unfiltered, filtered);
 		}
@@ -2656,10 +2666,15 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 
 		const draftsSection = this.options.pendingSections?.get().find(section => section.id === 'drafts');
+		const pendingFilters = {
+			applyScope: scopedByBar,
+			ignoreEnvironmentExclusions,
+			providerIds: scopedProviderIds,
+		};
 		const pendingItems = [
 			...(this.options.scheduledSessions?.get() ?? []),
 			...(scheduledOnly ? [] : draftsSection?.items ?? []),
-		].filter(item => matchesPendingSession(item, this.filters, scopedByBar, environmentPickedByBar, scopedProviderIds)
+		].filter(item => matchesPendingSession(item, this.filters, pendingFilters)
 			&& (this.options.pendingSessionScope?.get()?.(item) ?? true));
 		if (pendingItems.length > 0) {
 			const element: ISessionSection = { id: 'drafts', label: draftsSection?.label ?? localize('drafts', "Drafts"), sessions: [], pendingItems };
@@ -3552,7 +3567,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private revealOnboardingTarget(session: ISession, archiveAction: boolean): IDisposable & { readonly targetId: string } {
-		if (this.isScopedByBar() && !this.filters.matchesInboxScope(session)) {
+		if ((this.isInboxLayout() || this.appliesScopeFilters()) && !this.filters.matchesInboxScope(session)) {
 			// A fixed pick can't be reset: the pick is fixed only while the workspaces filter is off, so the user is pointed to it
 			if (this.options.scopePickFixed?.get()) {
 				throw new Error(localize('sessionsList.outsideFixedScope', "This session is outside the folders of this window. To reveal it, turn on the '{0}' setting and pick its workspace.", SESSIONS_LIST_WORKSPACES_FILTER_SETTING));
@@ -3723,7 +3738,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.navigationSections.some(section => section.id === AUTOMATIONS_SECTION_ID)) {
 			this.focusNavigationSection(AUTOMATIONS_SECTION_ID);
 		} else {
-			this.closeFind();
+			this.closeFindOnNavigation();
 			const section = this.tree.getNode().children.find(node => node.element && isSessionSection(node.element) && node.element.id === AUTOMATIONS_SECTION_ID)?.element;
 			if (section) {
 				this.tree.setFocus([section]);
@@ -3749,7 +3764,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private focusNavigationSection(sectionId: string): void {
-		this.closeFind();
+		this.closeFindOnNavigation();
 		const index = this.navigationSections.findIndex(section => section.id === sectionId);
 		if (!this.navigationList || index < 0) {
 			return;
@@ -3763,12 +3778,18 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.update();
 	}
 
-	openFind(): void {
-		this.findController.open();
+	openFind(initialPattern?: string): void {
+		this.findController.open(initialPattern);
 	}
 
 	closeFind(): void {
 		this.findController.close();
+	}
+
+	private closeFindOnNavigation(): void {
+		if (!this.options.keepFindOpenOnNavigation?.()) {
+			this.closeFind();
+		}
 	}
 
 	// -- Drag and drop --
@@ -4051,12 +4072,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 			element = chatRow.chatItem;
 		}
 		if (!this.tree.getNode(element).visible) {
-			if (!this.hasFindPattern) {
+			if (!this.hasFindPattern || this.options.keepFindOpenOnNavigation?.()) {
 				return false;
 			}
 			const activeElement = DOM.getActiveElement();
 			const hadFocus = DOM.isAncestorOfActiveElement(this.listContainer);
-			this.findController.close();
+			this.closeFind();
 			if (!hadFocus && DOM.isHTMLElement(activeElement)) {
 				activeElement.focus();
 			}
@@ -5640,7 +5661,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	/** The IDs of the sessions the providers list in the host's scope, or `undefined` while the list is not scoped. See {@link ISessionsListControlOptions.scoped}. */
 	private getHostScope(): ReadonlySet<string> | undefined {
-		if (!this.options.scoped?.get() && !this.options.sessionScope?.get() && !this.options.scopeBar?.get()) {
+		if (!this.options.scoped?.get() && !this.options.sessionScope?.get() && !this.appliesScopeFilters()) {
 			return undefined;
 		}
 		return new Set(this.sessions.filter(session => this.isSessionInScope(session)).map(session => session.sessionId));
@@ -5978,7 +5999,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** Whether the session is in the list's scope (the model, the window scope and the workspaces filter bar), before its source filters apply. */
 	isSessionInScope(session: ISession, reader?: IReader): boolean {
 		return this.isSessionInInventory(session, reader)
-			&& (!this.options.scopeBar?.read(reader) || this.filters.matchesInboxScope(session, reader));
+			&& (!this.appliesScopeFilters(reader) || this.filters.matchesInboxScope(session, reader));
+	}
+
+	private appliesScopeFilters(reader?: IReader): boolean {
+		return !!(this.options.scopePickFixed?.read(reader) || this.options.scopeBar?.read(reader) || this.options.scopeChips?.read(reader));
 	}
 
 	/** Whether the list includes the session before its workspaces filter bar and its source filters apply. */
@@ -6464,6 +6489,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	isExcludeArchived(): boolean {
 		return this._excludeArchived;
+	}
+
+	hasArchivedFilter(): boolean {
+		return this._excludeArchived !== this.excludesArchivedByDefault();
 	}
 
 	/** Records the archived filter choice; `undefined` follows {@link SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING} again. */

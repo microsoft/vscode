@@ -36,8 +36,8 @@ export class SessionsWindowScopeController extends Disposable {
 	readonly isScopeBarWindow: IObservable<boolean>;
 
 	/**
-	 * Whether the view shows the bar in every grouping: {@link SESSIONS_LIST_WORKSPACES_FILTER_SETTING} is on,
-	 * {@link isScopeBarWindow} holds and AI features are neither hidden nor disabled. Only then does the bar scope the window.
+	 * Whether an editable bar scopes the window in every grouping: the workspaces filter is on in a bar window, or the
+	 * experimental row is on in an Agents-mode folder window. Both require AI features to be available.
 	 */
 	readonly barShown: IObservable<boolean>;
 
@@ -64,6 +64,7 @@ export class SessionsWindowScopeController extends Disposable {
 	private readonly scopeBarFiltersListener = this._register(new MutableDisposable());
 
 	constructor(
+		filterRowShown: IObservable<boolean>,
 		@IWorkbenchWorkspaceContextService workspaceContextService: IWorkbenchWorkspaceContextService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
@@ -82,11 +83,14 @@ export class SessionsWindowScopeController extends Disposable {
 			return workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents || workspaceContextService.getWorkbenchState() === WorkbenchState.EMPTY;
 		});
 		const aiAvailable = derived(this, reader => !!chatEnabled.read(reader) && !chatEntitlementService.sentimentObs.read(reader).hidden);
-		this.barShown = derived(this, reader => enabled.read(reader) && this.isScopeBarWindow.read(reader) && aiAvailable.read(reader));
 		const inFolderAgentsMode = derived(this, reader => {
 			windowChanged.read(reader);
 			return agentsModeService.isActive && agentsModeService.windowFolders.length > 0;
 		});
+		this.barShown = derived(this, reader => aiAvailable.read(reader) && (
+			(enabled.read(reader) && this.isScopeBarWindow.read(reader)) ||
+			(inFolderAgentsMode.read(reader) && filterRowShown.read(reader))
+		));
 		this.scopesWindow = derived(this, reader => this.barShown.read(reader) || (inFolderAgentsMode.read(reader) && aiAvailable.read(reader)));
 		this.scopePickFixed = derived(this, reader => this.scopesWindow.read(reader) && !this.barShown.read(reader));
 		this.windowWorkspaces = derived(this, reader => this.scopesWindow.read(reader) ? agentsModeService.windowFolders.map(folder => SessionsListFilters.toLocalInboxWorkspace(folder)) : []);
@@ -98,7 +102,7 @@ export class SessionsWindowScopeController extends Disposable {
 		this._register(agentsModeService.onWillChange(active => {
 			const filters = this.scopeBarFilters.get();
 			// Only where the bar will show: a fixed pick is set below and is not the user's, so it must not replace theirs
-			const willShowBar = aiAvailable.get() && enabled.get();
+			const willShowBar = aiAvailable.get() && (enabled.get() || (filterRowShown.get() && agentsModeService.windowFolders.length > 0));
 			if (active && filters && willShowBar) {
 				filters.pickInboxWorkspace(this.getAgentsModeStartWorkspace());
 			}
