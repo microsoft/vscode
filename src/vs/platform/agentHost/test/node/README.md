@@ -64,3 +64,12 @@ All events use existing telemetry consent and assignment plumbing. No names, URL
 pnpm run build-fast --client-only
 ./scripts/test.sh --run src/vs/platform/agentHost/test/node/copilotMcpUsageTelemetry.test.ts --run src/vs/platform/agentHost/test/node/copilotAgentSession.test.ts --grep "Copilot MCP usage telemetry|MCP usage telemetry|MCP authentication telemetry|MCP routing|cached MCP tools|configured MCP server adds|tool-search"
 ```
+
+## Next Action Prediction against the live runtime
+
+`copilotNextActionPrediction.live.integrationTest.ts` drives VS Code's own agent-host code for Next Action Prediction (the production `CopilotAgent`, whose launcher builds the session options and whose sessions wire the bridge and hub, and the agent service's routing layer) against the bundled runtime and a real model. It checks the opt-in on create and resume, the hand-back reply and snapshot ordering, attribution of a sent reply in the runtime's outcome and telemetry logs, presence, input, activity, other sessions and edit decisions where the runtime records them, that nothing is shown or sent while VS Code's setting is off, and the autopilot harness's answered question and applied steer as VS Code labels them. It is skipped unless `VSCODE_NAP_LIVE=1` and a GitHub token are set, so CI never runs it. The token is passed only as an environment variable; each runtime gets an isolated Copilot home, kept for inspection with its `nap-live-notes.json` when `VSCODE_NAP_LIVE_HOME` names a directory:
+
+```bash
+VSCODE_NAP_LIVE=1 VSCODE_NAP_LIVE_GITHUB_TOKEN="$(gh auth token)" VSCODE_NAP_LIVE_HOME=<directory> \
+	./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/copilotNextActionPrediction.live.integrationTest.ts
+```
