@@ -117,6 +117,7 @@ suite('RemoteSessionInspector integration', () => {
 			const provider = upcastPartial<IAgentHostSessionsProvider>({
 				id: `agenthost-${authority}`, label: 'Disposable host', remoteAddress: address,
 				connectionStatus: constObservable(RemoteAgentHostConnectionStatus.connected),
+				sessionListVersion: constObservable(1),
 			});
 			instantiation.stub(IAgentHostConnectionsService, connections);
 			instantiation.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ getSessions: () => sessions }));

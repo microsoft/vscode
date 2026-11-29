@@ -45,6 +45,7 @@ export class RemoteSessionInspector {
 			this.connectionsService,
 			this.sessionsManagementService,
 			this.productService.urlProtocol,
+			this.providersService.getProviders({ includeSessionBackends: true }).filter(isAgentHostProvider),
 		);
 		const findProvider = (): IAgentHostSessionsProvider | undefined => {
 			for (const owner of this.providersService.getProviders({ includeSessionBackends: true })) {

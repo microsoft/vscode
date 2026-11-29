@@ -132,6 +132,7 @@ suite('RemoteSessionInspector', () => {
 		const providers = ['first', 'second'].map(address => upcastPartial<IAgentHostSessionsProvider>({
 			id: `agenthost-${address}`, label: address, remoteAddress: address,
 			connectionStatus: observableValue<RemoteAgentHostConnectionStatus>('status', { kind: 'connected' }),
+			sessionListVersion: observableValue('sessionListVersion', 1),
 		}));
 		const remoteService = new class extends mock<IRemoteAgentHostService>() {
 			override readonly onDidChangeConnections = changed.event;
@@ -304,6 +305,49 @@ suite('RemoteSessionInspector', () => {
 
 		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', resource)), /does not match any known session/);
 		assert.deepStrictEqual([first, second, local].map(connection => connection.subscribed), [[], [], []]);
+	});
+
+	test('a copied backend URL rejects incomplete initial discovery before checking uniqueness', async () => {
+		const { inspect, providers, first, second, setSessionResources } = setup();
+		const version = observableValue('sessionListVersion', 0);
+		providers[1] = { ...providers[1], sessionListVersion: version };
+		setSessionResources(resource);
+		const copiedLink = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession);
+
+		await assert.rejects(inspect(copiedLink), /session discovery is still in progress/i);
+		setSessionResources(resource, resource.with({ scheme: 'remote-second-copilotcli' }));
+		version.set(1, undefined);
+		await assert.rejects(inspect(copiedLink), /more than one host/);
+		assert.deepStrictEqual([first.subscribed, second.subscribed], [[], []]);
+	});
+
+	test('known-host links and offline hosts do not require unrelated initial discovery', async () => {
+		const { inspect, providers, setSessionResources } = setup();
+		providers[1] = { ...providers[1], sessionListVersion: observableValue('sessionListVersion', 0) };
+		setSessionResources(resource);
+		const expected = await inspect(resource.with({ fragment: 'peer' }).toString());
+		const qualified = await inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, 'peer', undefined, 'first'));
+		const frontend = await inspect(buildExternalOpenSessionLinkUri('vscode-insiders', resource, 'peer'));
+		providers[1] = { ...providers[1], connectionStatus: observableValue('status', RemoteAgentHostConnectionStatus.disconnected) };
+		const backend = await inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, 'peer'));
+
+		assert.deepStrictEqual([qualified, frontend, backend], [expected, expected, expected]);
+	});
+
+	test('initial discovery on a live local host prevents remote fallback but an inactive local host does not', async () => {
+		const { inspect, providers, setSessionResources } = setup();
+		const localProvider = upcastPartial<IAgentHostSessionsProvider>({
+			id: 'local-agent-host',
+			sessionListVersion: observableValue('sessionListVersion', 0),
+			getRootState: () => ({ agents: [] }),
+		});
+		providers.push(localProvider);
+		setSessionResources(resource);
+		const copiedLink = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession);
+
+		await assert.rejects(inspect(copiedLink), /session discovery is still in progress/i);
+		providers[2] = { ...localProvider, getRootState: () => undefined };
+		assert.deepStrictEqual(await inspect(copiedLink), await inspect());
 	});
 
 	test('a copied URL with no known session reports that it cannot identify the target', async () => {

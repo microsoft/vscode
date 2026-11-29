@@ -22,6 +22,7 @@ import { DEFAULT_CHAT_ID, getSessionChatResource, StateComponents, type ModelSel
 import { isAgentHostSessionResource } from '../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { IChat, ISession } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IAgentHostSessionsProvider } from '../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 
 export interface IRemoteSessionChat {
 	readonly session: ISession;
@@ -69,6 +70,7 @@ export async function resolveRemoteSessionInspectionReference(
 	connectionsService: IAgentHostConnectionsService,
 	sessionsManagementService: ISessionsManagementService,
 	productUrlProtocol: string,
+	providers: readonly IAgentHostSessionsProvider[],
 ): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
 	const linkUri = URI.parse(reference, true);
 	const isProductProtocol = linkUri.scheme === productUrlProtocol || linkUri.scheme === Schemas.vscode || linkUri.scheme === `${Schemas.vscode}-insiders` || linkUri.scheme === 'code-oss';
@@ -83,6 +85,14 @@ export async function resolveRemoteSessionInspectionReference(
 	}
 
 	const referenceIdentity = connectionsService.resolveSessionResourceIdentity(backendSession);
+	if (!referenceIdentity?.backendSessionIsAdvertised && providers.some(provider => {
+		const connected = provider.connectionStatus
+			? provider.connectionStatus.get().kind === 'connected'
+			: provider.sessionListVersion !== undefined && provider.getRootState() !== undefined;
+		return connected && (provider.sessionListVersion?.get() ?? 0) === 0;
+	})) {
+		throw new Error(localize('remoteInspection.discoveryPending', "Session discovery is still in progress. Try again after sessions finish loading, or use a host-qualified session or chat reference."));
+	}
 	const matchingHosts = new Map<string, IAgentHostSessionIdentity>();
 	for (const session of sessionsManagementService.getSessions({ includeHidden: true })) {
 		const identity = connectionsService.resolveSessionResourceIdentity(session.resource);
