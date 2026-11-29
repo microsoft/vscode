@@ -453,12 +453,6 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 					continue;
 				}
 
-				// Include pattern
-				if (this.filterOptions.includesMatcher.matches(marker.resource)) {
-					items.push(new MarkerTableItem(marker));
-					continue;
-				}
-
 				// Severity filter
 				const matchesSeverity = this.filterOptions.showErrors && MarkerSeverity.Error === marker.marker.severity ||
 					this.filterOptions.showWarnings && MarkerSeverity.Warning === marker.marker.severity ||
@@ -470,6 +464,12 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 
 				// Source filters
 				if (!this.filterOptions.matchesSourceFilters(marker.marker.source)) {
+					continue;
+				}
+
+				// Include pattern
+				if (this.filterOptions.includesMatcher.matches(marker.resource)) {
+					items.push(new MarkerTableItem(marker));
 					continue;
 				}
 
