@@ -5,11 +5,12 @@
 
 import assert from 'assert';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
-import { Emitter } from '../../../../../base/common/event.js';
-import { mockObject, MockObject } from '../../../../../base/test/common/mock.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { mockObject, MockObject, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { MemoryRangeType } from '../../common/debug.js';
-import { MemoryRegion } from '../../common/debugModel.js';
+import { DebugMemoryFileSystemProvider } from '../../browser/debugMemory.js';
+import { IDebugModel, IDebugService, IDebugSession, MemoryRangeType } from '../../common/debug.js';
+import { getUriForDebugMemory, MemoryRegion } from '../../common/debugModel.js';
 import { MockSession } from '../common/mockDebug.js';
 
 suite('Debug - Memory', () => {
@@ -21,7 +22,7 @@ suite('Debug - Memory', () => {
 		success: true,
 	};
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	suite('MemoryRegion', () => {
 		let memory: VSBuffer;
@@ -79,6 +80,22 @@ suite('Debug - Memory', () => {
 
 		teardown(() => {
 			region.dispose();
+		});
+
+		test('reads a full block from the memory file at a nonzero offset', async () => {
+			const debugSession = upcastPartial<IDebugSession>({ capabilities: {}, getMemory: () => region });
+			const provider = store.add(new DebugMemoryFileSystemProvider(upcastPartial<IDebugService>({
+				onDidEndSession: Event.None,
+				getModel: () => upcastPartial<IDebugModel>({ getSession: () => debugSession }),
+			})));
+			const fd = await provider.open(getUriForDebugMemory('session', 'ref'), { create: false });
+			try {
+				const bytes = new Uint8Array(4);
+				const count = await provider.read(fd, 4, bytes, 0, bytes.length);
+				assert.deepStrictEqual([count, [...bytes]], [4, [4, 5, 6, 7]]);
+			} finally {
+				await provider.close(fd);
+			}
 		});
 
 		test('reads a simple range', async () => {
