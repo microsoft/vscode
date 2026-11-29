@@ -1,0 +1,192 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
+import { mnemonicButtonLabel } from '../../../../base/common/labels.js';
+import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { ResourceSet } from '../../../../base/common/map.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { autorun, derived, IObservable, IReader, observableSignalFromEvent } from '../../../../base/common/observable.js';
+import { basename, isEqual } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { localize } from '../../../../nls.js';
+import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
+import { IChatWidget, IChatWidgetService } from '../../../../workbench/contrib/chat/browser/chat.js';
+import { IChatContextPickService } from '../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
+
+/**
+ * Offers Add Context's Folder... in a running chat whose session can work in more folders, and adds the folders the user
+ * picks to the chat. The chat's input shows the folders the chat works in besides its primary one as pills, also after
+ * a request, and removing a pill removes its folder from the chat.
+ */
+export class ChatFoldersContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.sessionsChatFolders';
+
+	/** The prefix of the ids of the pills of a running chat's folders, apart from the new-chat composer's pills. */
+	private static readonly PILL_ID_PREFIX = 'chat-folder:';
+
+	private readonly _widgets = this._register(new DisposableMap<IChatWidget>());
+
+	constructor(
+		@IChatContextPickService chatContextPickService: IChatContextPickService,
+		@IChatWidgetService chatWidgetService: IChatWidgetService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
+		@IFileDialogService private readonly fileDialogService: IFileDialogService,
+		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
+		@INotificationService private readonly notificationService: INotificationService,
+	) {
+		super();
+		this._register(chatContextPickService.registerChatContextItem({
+			type: 'valuePick',
+			label: localize('chatFolders.addFolder', "Folder..."),
+			icon: Codicon.folder,
+			isEnabled: widget => !!this._getTarget(widget, undefined),
+			asAttachment: async widget => {
+				// The chat's folders show as pills once the chat has them
+				await this._addFolders(widget);
+				return undefined;
+			},
+		}));
+		for (const widget of chatWidgetService.getAllWidgets()) {
+			this._showFolderPills(widget);
+		}
+		this._register(chatWidgetService.onDidAddWidget(widget => this._showFolderPills(widget)));
+		this._register(chatWidgetService.onDidRemoveWidget(widget => this._widgets.deleteAndDispose(widget)));
+	}
+
+	/** The running chat of the widget, while its session can add folders to it. A new chat's composer offers its own. */
+	private _getTarget(widget: IChatWidget, reader: IReader | undefined): { session: ISession; chat: IChat } | undefined {
+		const resource = widget.viewModel?.sessionResource;
+		const target = resource && this.sessionsManagementService.getSessionForChatResource(resource);
+		if (!target) {
+			return undefined;
+		}
+		const { session, chat } = target;
+		if (session.status.read(reader) === SessionStatus.Untitled || chat.status.read(reader) === SessionStatus.Untitled
+			|| session.isArchived.read(reader) || session.isQuickChat?.read(reader) || !session.capabilities.read(reader).supportsChatFolders) {
+			return undefined;
+		}
+		return target;
+	}
+
+	private async _addFolders(widget: IChatWidget): Promise<void> {
+		if (!this._getTarget(widget, undefined)) {
+			return;
+		}
+		const picked = await this.fileDialogService.showOpenDialog({
+			title: localize('chatFolders.addFolders.title', "Add Folders to Chat"),
+			canSelectFiles: false,
+			canSelectFolders: true,
+			canSelectMany: true,
+			openLabel: mnemonicButtonLabel(localize({ key: 'chatFolders.addFolders.open', comment: ['&& denotes a mnemonic'] }, "&&Add")),
+			// The chat's agent works on this computer, also in a window connected to a remote
+			availableFileSystems: [Schemas.file],
+		});
+		for (const folder of picked?.filter(folder => folder.scheme === Schemas.file) ?? []) {
+			// The chat may have ended while the user picked
+			const target = this._getTarget(widget, undefined);
+			if (!target) {
+				return;
+			}
+			// The agent works in the folder: ask to trust it first, as starting a session in it does
+			const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
+				uri: folder,
+				message: localize('chatFolders.trust', "The agent in this chat will read and change files in this folder."),
+			});
+			if (!trusted) {
+				continue;
+			}
+			try {
+				await this.sessionsManagementService.addChatFolder(target.session, target.chat.resource, folder);
+			} catch (error) {
+				this.notificationService.error(localize('chatFolders.addFailed', "Could not add the folder '{0}' to this chat: {1}", basename(folder), toErrorMessage(error)));
+			}
+		}
+	}
+
+	/**
+	 * Keeps the pills in the widget's input to the folders its running chat works in besides its primary one, which the
+	 * chat can't remove. A request clears the input's attachments, and switching chats or restoring a draft replaces them:
+	 * the pills come back from the chat's folders.
+	 */
+	private _showFolderPills(widget: IChatWidget): void {
+		if (this._widgets.has(widget)) {
+			return;
+		}
+		const store = new DisposableStore();
+		this._widgets.set(widget, store);
+		const input = widget.inputPart;
+		// The folders whose pills the user removed, until the chat no longer has them
+		const removing = new ResourceSet();
+		const onDidChangeChat = observableSignalFromEvent(this, widget.onDidChangeViewModel);
+		const onDidChangeSessions = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
+		const folders: IObservable<readonly URI[]> = derived(this, reader => {
+			onDidChangeChat.read(reader);
+			onDidChangeSessions.read(reader);
+			return this._getTarget(widget, reader)?.chat.ownWorkingDirectories?.read(reader)?.slice(1) ?? [];
+		});
+		const sync = () => {
+			const shown = folders.get().filter(folder => !removing.has(folder));
+			const pills = input.attachmentModel.attachments.filter(attachment => attachment.id.startsWith(ChatFoldersContribution.PILL_ID_PREFIX));
+			const stale = pills.filter(pill => !URI.isUri(pill.value) || !shown.some(folder => isEqual(folder, pill.value as URI)));
+			const missing = shown.filter(folder => !pills.some(pill => URI.isUri(pill.value) && isEqual(pill.value, folder)));
+			if (stale.length) {
+				input.attachmentModel.delete(...stale.map(pill => pill.id));
+			}
+			if (missing.length) {
+				input.attachmentModel.addContext(...missing.map(folder => ({
+					kind: 'directory' as const,
+					id: `${ChatFoldersContribution.PILL_ID_PREFIX}${folder.toString()}`,
+					name: basename(folder),
+					fullName: folder.fsPath,
+					value: folder,
+				})));
+			}
+		};
+		store.add(autorun(reader => {
+			folders.read(reader);
+			sync();
+		}));
+		// Once the change is handled: a user's removal of a pill changes the attachments before it says which pill it was
+		const syncAfterAttachmentChange = store.add(new RunOnceScheduler(sync, 0));
+		store.add(input.attachmentModel.onDidChange(() => syncAfterAttachmentChange.schedule()));
+		store.add(input.onDidChangeContext(({ removed }) => {
+			for (const pill of removed ?? []) {
+				if (pill.id.startsWith(ChatFoldersContribution.PILL_ID_PREFIX) && URI.isUri(pill.value)) {
+					const folder = pill.value;
+					removing.add(folder);
+					this._removeFolder(widget, folder).finally(() => {
+						removing.delete(folder);
+						if (!store.isDisposed) {
+							sync();
+						}
+					});
+				}
+			}
+		}));
+	}
+
+	private async _removeFolder(widget: IChatWidget, folder: URI): Promise<void> {
+		const target = this._getTarget(widget, undefined);
+		if (!target) {
+			return;
+		}
+		try {
+			await this.sessionsManagementService.removeChatFolder(target.session, target.chat.resource, folder);
+		} catch (error) {
+			this.notificationService.error(localize('chatFolders.removeFailed', "Could not remove the folder '{0}' from this chat: {1}", basename(folder), toErrorMessage(error)));
+		}
+	}
+}
+
+registerWorkbenchContribution2(ChatFoldersContribution.ID, ChatFoldersContribution, WorkbenchPhase.AfterRestored);
