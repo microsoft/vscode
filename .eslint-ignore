@@ -57,3 +57,4 @@
 # Vendored third-party libraries
 src/vs/base/common/lit-html/**
 src/vs/base/common/signals-core/**
+src/vs/workbench/services/textMate/browser/wasm/**
