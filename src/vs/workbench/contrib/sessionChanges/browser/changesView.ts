@@ -19,10 +19,10 @@ import { cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
-import { autorun, constObservable, derived, derivedObservableWithCache, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { autorun, constObservable, derived, derivedObservableWithCache, IObservable, IReader, keepObserved, observableFromEvent, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { CountBadge } from '../../../../base/browser/ui/countBadge/countBadge.js';
 import { ProgressBar } from '../../../../base/browser/ui/progressbar/progressbar.js';
-import { basename, isEqual } from '../../../../base/common/resources.js';
+import { basename, dirname, isEqual, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { IButtonConfig, MenuWorkbenchButtonBar, WorkbenchButtonBar } from '../../../../platform/actions/browser/buttonbar.js';
@@ -1684,6 +1684,16 @@ export class ChangesViewPane extends ViewPane {
 		});
 	}
 
+	/**
+	 * The accessible name of a changed file: its name, and, among the changes of the one repository several folders are in,
+	 * which are not grouped by folder, its folder relative to that repository, which tells files of the same name apart.
+	 */
+	private getChangesFileAriaLabel(element: IChangesFileItem, labelRoot: { readonly uri: URI | undefined; readonly isSharedRepository: boolean }): string {
+		const name = basename(element.uri);
+		const folder = !element.root && labelRoot.isSharedRepository && labelRoot.uri ? relativePath(labelRoot.uri, dirname(element.uri)) : undefined;
+		return folder ? localize('changesFileInFolderAria', "{0}, {1}", name, folder) : name;
+	}
+
 	private getTreeRootFolder(workspace: ISessionWorkspace | undefined): ISessionFolder | undefined {
 		return workspace?.folders.length === 1 ? workspace.folders[0] : undefined;
 	}
@@ -1851,24 +1861,29 @@ export class ChangesViewPane extends ViewPane {
 			() => this.getSessionDiscardRef(),
 			getSelection ?? (() => this.getTreeSelection()),
 		));
+		// The root the changes' labels are relative to: the one folder, or the one repository several folders are in, whose
+		// changes are not grouped; computed once for the workspace, not for each row
+		const labelRoot = derived(reader => {
+			const workspace = this.getActiveChangesetWorkspace(reader);
+			const folder = this.getTreeRootFolder(workspace);
+			return folder?.root.scheme === GITHUB_REMOTE_FILE_SCHEME
+				? { uri: URI.from({ scheme: Schemas.copilotPr, path: '/' }), isSharedRepository: false }
+				: folder ? { uri: folder.workingDirectory, isSharedRepository: false } : { uri: this.changesViewService.getSharedRepositoryRoot(workspace), isSharedRepository: true };
+		});
+		disposables.add(keepObserved(labelRoot));
 		return disposables.add(treeInstantiationService.createInstance(
 			WorkbenchCompressibleObjectTree<ChangesTreeElement>,
 			'ChangesViewTree',
 			container,
 			new ChangesTreeDelegate(),
 			[this.instantiationService.createInstance(ChangesTreeRenderer, resourceLabels, actionRunner,
-				() => {
-					// Pass in the tree root to be used to compute the label description
-					const folder = this.getTreeRootFolder(this.getActiveChangesetWorkspace(undefined));
-					return folder?.root.scheme === GITHUB_REMOTE_FILE_SCHEME
-						? URI.from({ scheme: Schemas.copilotPr, path: '/' })
-						: folder?.workingDirectory;
-				}, this.scope), new ChangesSectionRenderer()],
+				// Pass in the tree root to be used to compute the label description
+				() => labelRoot.get().uri, this.scope), new ChangesSectionRenderer()],
 			{
 				alwaysConsumeMouseWheel: false,
 				accessibilityProvider: {
 					getAriaLabel: (element: ChangesTreeElement) => isChangesFileItem(element)
-						? basename(element.uri)
+						? this.getChangesFileAriaLabel(element, labelRoot.get())
 						: isChangesSectionItem(element)
 							? getChangesSectionAriaLabel(element)
 							: isChangesRootItem(element) && element.failure

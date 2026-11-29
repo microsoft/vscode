@@ -9,15 +9,15 @@ import { structuralEquals } from '../../../../base/common/equals.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { LRUCache, ResourceMap } from '../../../../base/common/map.js';
 import { derived, derivedObservableWithCache, derivedOpts, IObservable, IReader, ISettableObservable, observableSignal, observableSignalFromEvent, observableValue, transaction } from '../../../../base/common/observable.js';
-import { basename, extUriBiasedIgnorePathCase, isEqual, relativePath } from '../../../../base/common/resources.js';
-import { findDeepestContainingWorkingDirectory } from '../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
+import { basename, isEqual, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, AGENT_HOST_MERGE_CHANGESET_OPERATION_ID } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
 import { bindContextKey } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { getMainWindowHost, ISessionHost, ISessionHostService } from '../../../services/sessions/browser/sessionHost.js';
-import { BRANCH_CHANGES_CHANGESET_ID, IChat, ISession, ISessionChangeset, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionGitRepository, ISessionWorkspace, SessionRepositoryKind, isSessionCreated, sessionFileChangesEqual, SESSION_CHANGES_CHANGESET_ID, SessionChangesetOperationScope } from '../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, IChat, ISession, ISessionChangeset, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, SessionRepositoryKind, isSessionCreated, sessionFileChangesEqual, SESSION_CHANGES_CHANGESET_ID, SessionChangesetOperationScope } from '../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../sessions/common/sessionsManagement.js';
 import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAgentFeedbackService } from '../../sessions/browser/agentFeedback.js';
 import { AgentFeedbackState } from '../../sessions/browser/agentFeedbackModel.js';
@@ -229,6 +229,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 	) {
 		super();
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
@@ -463,14 +464,19 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 		});
 
 		// Repositories
-		const repositoriesObs = derivedOpts<readonly IChangesRepository[]>({ equalsFn: (a, b) => this._changesRepositoriesEqual(a, b) }, reader => this._getChangesRepositories(activeSessionChangesetProjectionObs.read(reader).workspace, reader));
+		const repositoriesObs = derivedOpts<readonly IChangesRepository[]>({ equalsFn: (a, b) => this._changesRepositoriesEqual(a, b) }, reader => {
+			const projection = activeSessionChangesetProjectionObs.read(reader);
+			return this._getChangesRepositories(projection.workspace, projection.changeset?.folderFailures?.read(reader) ?? [], reader);
+		});
 		const repositoryObs = derived(reader => {
 			const session = sessionObs.read(reader);
 			const chat = session ? chatOf(reader) : undefined;
 			this._repositorySelectionChanged.read(reader);
 			const root = session && chat ? this._repositorySelectionsBySession.get(session.resource)?.get(chat.resource) : undefined;
-			// A repository the workspace no longer has shows all of them again
-			return this._findChangesRepository(repositoriesObs.read(reader), root);
+			// A repository the workspace no longer has shows all of them again; the one repository listed only to show
+			// why one of its folders failed is never shown on its own
+			const repositories = repositoriesObs.read(reader);
+			return repositories.length > 1 ? this._findChangesRepository(repositories, root) : undefined;
 		});
 		// The repository's own changeset, with its Git state, base branch and pull request; subscribed only while one is shown
 		const repositoryChangesetObs = derived(reader => {
@@ -881,47 +887,83 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			&& one.hasGitOperationInProgress === other.hasGitOperationInProgress && one.gitHubInfo === other.gitHubInfo;
 		return a.length === b.length && a.every((repository, index) => {
 			const other = b[index];
-			return isEqual(repository.root, other.root) && isEqual(repository.folder, other.folder) && repository.name === other.name && repository.description === other.description
+			return isEqual(repository.root, other.root) && isEqual(repository.folder, other.folder)
+				&& repository.folders.length === other.folders.length && repository.folders.every((folder, folderIndex) => isEqual(folder, other.folders[folderIndex]))
+				&& repository.name === other.name && repository.description === other.description
 				&& repository.kind === other.kind && gitStateEqual(repository.gitRepository, other.gitRepository);
 		});
 	}
 
 	/**
 	 * The repositories of a workspace that Changes are grouped by, in folder order: each folder's own repository, then those
-	 * found in it. A folder in no repository stands for itself. Empty for a workspace of fewer than two, whose Changes are
-	 * not grouped.
+	 * found in it. A folder in no repository stands for itself. Folders of one repository share its entry. Empty for a
+	 * workspace of fewer than two, whose Changes are not grouped, unless several of its folders share the one repository
+	 * and one of them failed (`failures`), which then shows why.
 	 */
-	private _getChangesRepositories(workspace: ISessionWorkspace | undefined, reader: IReader): readonly IChangesRepository[] {
+	private _getChangesRepositories(workspace: ISessionWorkspace | undefined, failures: readonly ISessionChangesetFolderFailure[], reader: IReader): readonly IChangesRepository[] {
 		if (!workspace) {
 			return [];
 		}
-		const repositories: IChangesRepository[] = [];
+		const extUri = this.uriIdentityService.extUri;
+		const repositories: (IChangesRepository & { folders: URI[] })[] = [];
+		const add = (repository: ISessionRepository, folder: ISessionFolder) => {
+			const listed = repositories.find(candidate => candidate.kind !== undefined && extUri.isEqual(candidate.root, repository.root));
+			if (listed) {
+				listed.folders.push(folder.workingDirectory);
+				return;
+			}
+			const isOwn = repository.kind === SessionRepositoryKind.Folder;
+			// A folder's own repository can have its root above the folder; it is named by its root then
+			const isFolder = isOwn && extUri.isEqual(repository.root, folder.workingDirectory);
+			repositories.push({
+				root: repository.root,
+				folder: folder.workingDirectory,
+				folders: [folder.workingDirectory],
+				name: isFolder ? folder.name : basename(repository.root),
+				description: isOwn ? undefined : relativePath(repository.folder, repository.root),
+				kind: repository.kind,
+				gitRepository: repository.gitRepository ?? (isOwn ? folder.gitRepository : undefined),
+			});
+		};
 		for (const folder of workspace.folders) {
-			const found = workspace.repositories?.filter(repository => extUriBiasedIgnorePathCase.isEqual(repository.folder, folder.workingDirectory));
-			if (!found?.length) {
-				// Without repository records each folder is its own repository, if any
-				const isRepository = !!folder.gitRepository && folder.gitRepository.isRepository?.read(reader) !== false;
-				repositories.push({ root: folder.workingDirectory, folder: folder.workingDirectory, name: folder.name, description: undefined, kind: isRepository ? SessionRepositoryKind.Folder : undefined, gitRepository: isRepository ? folder.gitRepository : undefined });
+			const found = workspace.repositories?.filter(repository => extUri.isEqual(repository.folder, folder.workingDirectory));
+			if (found?.length) {
+				found.forEach(repository => add(repository, folder));
 				continue;
 			}
-			for (const repository of found) {
-				const isOwn = repository.kind === SessionRepositoryKind.Folder;
-				repositories.push({
-					root: repository.root,
-					folder: folder.workingDirectory,
-					name: isOwn ? folder.name : basename(repository.root),
-					description: isOwn ? undefined : relativePath(folder.workingDirectory, repository.root),
-					kind: repository.kind,
-					gitRepository: repository.gitRepository ?? (isOwn ? folder.gitRepository : undefined),
-				});
+			// A host that records repositories lists one shared by several folders once, under the first, which a chat of
+			// some of the session's folders can leave out: a folder in a recorded repository is one of its folders
+			const containing = workspace.repositories && this._findDeepestContainingRepository(workspace.repositories, folder.workingDirectory);
+			if (containing) {
+				add(containing, folder);
+				continue;
+			}
+			// Without repository records each folder is its own repository, if any
+			const isRepository = !!folder.gitRepository && folder.gitRepository.isRepository?.read(reader) !== false;
+			repositories.push({ root: folder.workingDirectory, folder: folder.workingDirectory, folders: [folder.workingDirectory], name: folder.name, description: undefined, kind: isRepository ? SessionRepositoryKind.Folder : undefined, gitRepository: isRepository ? folder.gitRepository : undefined });
+		}
+		if (repositories.length > 1) {
+			return repositories;
+		}
+		const [only] = repositories;
+		return only && only.folders.length > 1 && this.findRepositoryFailure(only, failures) ? repositories : [];
+	}
+
+	/** The deepest of `repositories` whose root contains `resource`, compared by the case rules of its file system. */
+	private _findDeepestContainingRepository<T extends { readonly root: URI }>(repositories: readonly T[], resource: URI): T | undefined {
+		let deepest: T | undefined;
+		for (const repository of repositories) {
+			if (this.uriIdentityService.extUri.isEqualOrParent(resource, repository.root)
+				&& (!deepest || this.uriIdentityService.extUri.isEqualOrParent(repository.root, deepest.root))) {
+				deepest = repository;
 			}
 		}
-		return repositories.length > 1 ? repositories : [];
+		return deepest;
 	}
 
 	/** The repository `repositories` has with root `root`. */
 	private _findChangesRepository(repositories: readonly IChangesRepository[], root: URI | undefined): IChangesRepository | undefined {
-		return root ? repositories.find(repository => extUriBiasedIgnorePathCase.isEqual(repository.root, root)) : undefined;
+		return root ? repositories.find(repository => this.uriIdentityService.extUri.isEqual(repository.root, root)) : undefined;
 	}
 
 	/**
@@ -929,18 +971,34 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 	 * provider gives them, both in the client's space, so a resource of another host at the same path is in none.
 	 */
 	private _createRepositoryLookup(repositories: readonly IChangesRepository[]): (resource: URI) => IChangesRepository | undefined {
-		const roots = repositories.map(repository => repository.root);
-		return resource => {
-			const root = findDeepestContainingWorkingDirectory(resource, roots);
-			return root ? repositories[roots.indexOf(root)] : undefined;
-		};
+		return resource => this._findDeepestContainingRepository(repositories, resource);
+	}
+
+	getSharedRepositoryRoot(workspace: ISessionWorkspace | undefined): URI | undefined {
+		if (!workspace?.repositories || workspace.folders.length < 2) {
+			return undefined;
+		}
+		const extUri = this.uriIdentityService.extUri;
+		let shared: URI | undefined;
+		for (const folder of workspace.folders) {
+			// A folder's own repository, or the deepest recorded one it is in; a folder in none has no shared root
+			const repository = workspace.repositories.find(candidate => candidate.kind === SessionRepositoryKind.Folder && extUri.isEqual(candidate.folder, folder.workingDirectory))
+				?? this._findDeepestContainingRepository(workspace.repositories, folder.workingDirectory);
+			if (!repository || (shared && !extUri.isEqual(shared, repository.root))) {
+				return undefined;
+			}
+			shared = repository.root;
+		}
+		return shared;
 	}
 
 	/** Why the changes of `repository` could not be loaded, among the `failures` a changeset reports per folder, if they could not. */
 	findRepositoryFailure(repository: IChangesRepository, failures: readonly ISessionChangesetFolderFailure[]): ISessionChangesetFolderFailure | undefined {
-		// A host reports a folder's own repository by the folder, and one found in it by its root
-		return failures.find(failure => extUriBiasedIgnorePathCase.isEqual(failure.workingDirectory, repository.root)
-			|| repository.kind !== SessionRepositoryKind.Nested && extUriBiasedIgnorePathCase.isEqual(failure.workingDirectory, repository.folder));
+		// A host reports a folder's own repository by the folder, and one found in it by its root: the failure of a folder of
+		// the repository is its own, that of a folder above it, where the repository was found, is not
+		const extUri = this.uriIdentityService.extUri;
+		return failures.find(failure => extUri.isEqual(failure.workingDirectory, repository.root)
+			|| repository.folders.some(folder => extUri.isEqualOrParent(folder, repository.root) && extUri.isEqual(failure.workingDirectory, folder)));
 	}
 
 	/**
@@ -978,7 +1036,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 		const getRepository = this._createRepositoryLookup(repositories);
 		return changes.filter(change => {
 			const changeRepository = getRepository(getChangesEditorFileResource(change));
-			return !!changeRepository && extUriBiasedIgnorePathCase.isEqual(changeRepository.root, repository.root);
+			return !!changeRepository && this.uriIdentityService.extUri.isEqual(changeRepository.root, repository.root);
 		});
 	}
 }
@@ -990,7 +1048,8 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
  */
 export function bindChangesetContextKeys(changes: Pick<IChangesSessionObservables, 'changesetObs' | 'changesetOperationsObs' | 'changesObs' | 'repositoriesObs'>, contextKeyService: IContextKeyService): IDisposable {
 	const store = new DisposableStore();
-	store.add(bindContextKey<boolean>(ChangesHasRepositoriesContext, contextKeyService, reader => changes.repositoriesObs.read(reader).length > 0));
+	// One repository is listed only to show why one of its folders failed: there is none to pick
+	store.add(bindContextKey<boolean>(ChangesHasRepositoriesContext, contextKeyService, reader => changes.repositoriesObs.read(reader).length > 1));
 	store.add(bindContextKey<boolean>(ChangesetReviewSupportContext, contextKeyService, reader => {
 		const changeset = changes.changesetObs.read(reader);
 		return changeset?.capabilities?.review === true;
