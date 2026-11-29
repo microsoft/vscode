@@ -7199,6 +7199,10 @@ declare namespace monaco.languages {
 	}
 
 	export interface IAutoClosingPairConditional extends IAutoClosingPair {
+		/**
+		 * Exclude standard token types (`string`, `comment`, `regex`) or an exact TextMate scope (`scope:<name>`) of the typed character.
+		 * Scope exclusions are ignored when TextMate scopes are unavailable.
+		 */
 		notIn?: string[];
 		beforeText?: RegExp;
 	}

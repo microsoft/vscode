@@ -310,6 +310,14 @@ export class AutoClosingOpenCharTypeOperation {
 			if (!pair.shouldAutoClose(scopedLineTokens, beforeColumn - scopedLineTokens.firstCharOffset)) {
 				return null;
 			}
+			const excludedScopes = pair.notInScopes;
+			if (excludedScopes) {
+				// At an embedding boundary neither adjacent token necessarily describes the inserted character.
+				const scopes = model.tokenization.getTokenScopesAt(lineNumber, lineBefore + ch + lineAfter, beforeColumn - 1);
+				if (scopes?.some(scope => excludedScopes.has(scope))) {
+					return null;
+				}
+			}
 			// Typing for example a quote could either start a new string, in which case auto-closing is desirable
 			// or it could end a previously started string, in which case auto-closing is not desirable
 			//

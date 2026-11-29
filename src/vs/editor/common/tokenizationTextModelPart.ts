@@ -82,6 +82,9 @@ export interface ITokenizationTextModelPart {
 	*/
 	getTokenTypeIfInsertingCharacter(lineNumber: number, column: number, character: string): StandardTokenType;
 
+	/** Returns the lexical scopes at `offset` if `line` replaced the text on `lineNumber`. */
+	getTokenScopesAt(lineNumber: number, line: string, offset: number): readonly string[] | undefined;
+
 	/**
 	 * Tokens the lines as if they were inserted at [lineNumber, lineNumber).
 	 * @internal

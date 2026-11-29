@@ -11,7 +11,7 @@
 	],
 	"repository": {
 		"double_dollar_math_block": {
-			"name": "markup.math.block.markdown",
+			"name": "meta.math.block.double-dollar.markdown markup.math.block.markdown",
 			"contentName": "meta.embedded.math.markdown",
 			"begin": "(?<=^\\s*)(\\${2})(?![^$]*\\${2})",
 			"beginCaptures": {

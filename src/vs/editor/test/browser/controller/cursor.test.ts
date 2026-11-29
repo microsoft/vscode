@@ -1268,7 +1268,7 @@ suite('Editor Controller', () => {
 		}));
 	}
 
-	function setupAutoClosingLanguageTokenization() {
+	function setupAutoClosingLanguageTokenization(getTokenScopes?: ITokenizationSupport['getTokenScopes']) {
 		class BaseState implements IState {
 			constructor(
 				public readonly parent: State | null = null
@@ -1307,6 +1307,7 @@ suite('Editor Controller', () => {
 		const encodedLanguageId = languageService.languageIdCodec.encodeLanguageId(autoClosingLanguageId);
 		disposables.add(TokenizationRegistry.register(autoClosingLanguageId, {
 			getInitialState: () => new BaseState(),
+			getTokenScopes,
 			tokenize: undefined!,
 			tokenizeEncoded: function (line: string, hasEOL: boolean, _state: IState): EncodedTokenizationResult {
 				let state = <State>_state;
@@ -4917,6 +4918,34 @@ suite('Editor Controller', () => {
 				['begin', ['[2,6 -> 2,6]']],
 				['\tbegi', ['[2,6 -> 2,6]']],
 			]);
+		});
+	});
+
+	test('autoClosingPairs - check the scope of the inserted character, not the adjacent token', () => {
+		const scopeQueries: string[] = [];
+		setupAutoClosingLanguageTokenization((line, offset) => {
+			scopeQueries.push(line[offset]);
+			return line.slice(offset - 1, offset + 1) === '<<' ? ['source.test', 'keyword.operator.shift'] : undefined;
+		});
+		disposables.add(languageConfigurationService.register(autoClosingLanguageId, {
+			autoClosingPairs: [{ open: '<', close: '>', notIn: ['scope:keyword.operator.shift'] }, { open: '(', close: ')' }]
+		}));
+		usingCursor({ text: ['x <  1'], languageId: autoClosingLanguageId }, (editor, model, viewModel) => {
+			assertType(editor, model, viewModel, 1, 4, '<', '<', 'the second < makes a shift operator');
+			assertType(editor, model, viewModel, 1, 5, '<', '<>', 'unknown scopes leave pairing alone');
+			assertType(editor, model, viewModel, 1, 4, '(', '()', 'other pairs do not query scopes');
+			assert.deepStrictEqual(scopeQueries, ['<', '<']);
+		});
+	});
+
+	test('autoClosingPairs - unavailable scopes do not override standard token exclusions', () => {
+		setupAutoClosingLanguageTokenization();
+		disposables.add(languageConfigurationService.register(autoClosingLanguageId, {
+			autoClosingPairs: [{ open: '<', close: '>', notIn: ['scope:keyword.operator.shift', 'string'] }]
+		}));
+		usingCursor({ text: ['x < 1; "x  y"'], languageId: autoClosingLanguageId }, (editor, model, viewModel) => {
+			assertType(editor, model, viewModel, 1, 4, '<', '<>', 'without scope support the angle pair still closes');
+			assertType(editor, model, viewModel, 1, 11, '<', '<', 'the string exclusion still applies');
 		});
 	});
 
