@@ -1,0 +1,353 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { timeout } from '../../../../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../../../../base/common/event.js';
+import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../../../../base/common/observable.js';
+import { URI } from '../../../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
+import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
+import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import type { IHostService } from '../../../../../../services/host/browser/host.js';
+import type { IUserActivityCaptureService, IUserActivityEvent } from '../../../../../../services/userActivity/common/userActivityCapture.js';
+import { AgentHostNextActionPredictionContribution, batchTranscripts, isRuntimeSession, NAP_OWNER, presenceFor, replyIdForSend, reportForDraftResolution, reportForDraftState, reportForSuggestionState, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
+import type { IChatWidgetService } from '../../../../browser/chat.js';
+import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
+import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionObservedInfo, type IChatSessionObserverService } from '../../../../common/sessionObserver/chatSessionObserver.js';
+
+function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
+	return { id, kind: 'reply', text: `text ${id}`, trigger: 'handback', createdAt: '2026-11-28T00:00:00.000Z', ...overrides };
+}
+
+suite('AgentHostNextActionPrediction', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	suite('snapshot → nap-seams shapes', () => {
+		test('a plain reply is its text, for its turn', () => {
+			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { forTurnId: 't1' })), { id: 'r', validForTurn: 't1', text: 'text r' });
+		});
+
+		test('a legacy question\'s reply picks its options and adds its words, and an empty text never shows', () => {
+			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })),
+				{ id: 'r', answer: { questionId: 'ahp-1', selectedOptions: ['Blue'] } });
+			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ text: 'because' }] } })),
+				{ id: 'r', answer: { questionId: 'ahp-1', freeform: 'because' } });
+		});
+
+		test('a structured reply fills the carousel\'s pages by field name, in its order', () => {
+			assert.deepStrictEqual(toInputSuggestion(suggestion('r', {
+				answers: { request: 'elicitation', requestId: 'ahp-2', questionIds: ['color', 'size', 'note'], fields: [{ field: 'size', selectedOptions: ['L'] }, { field: 'note', text: 'thanks' }] },
+			})), { id: 'r', answer: { questionId: 'ahp-2', questions: [{}, { selectedOptions: ['L'] }, { freeform: 'thanks' }] } });
+			// Without the carousel's order, the runtime's (the request's property order).
+			assert.deepStrictEqual(toInputSuggestion(suggestion('r', {
+				answers: { request: 'elicitation', requestId: 'ahp-2', fields: [{ field: 'a', selectedOptions: ['x'] }, { field: 'b', text: 'y' }] },
+			})), { id: 'r', answer: { questionId: 'ahp-2', questions: [{ selectedOptions: ['x'] }, { freeform: 'y' }] } });
+		});
+
+		test('a plan review\'s reply suggests its action and feedback', () => {
+			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { answers: { request: 'exit_plan_mode', requestId: 'ahp-3', fields: [{ selectedOptions: ['Approve'], text: 'go ahead' }] } })),
+				{ id: 'r', answer: { reviewId: 'ahp-3', selectedOptions: ['Approve'], freeform: 'go ahead' } });
+		});
+
+		test('a steer is a NAP draft with its reason and the warning for a relayed instruction', () => {
+			const session = URI.parse('agent-host-copilot:/s');
+			const draft = toDraft(suggestion('s', { kind: 'steer', text: 'Run the tests', reason: 'They were skipped', externalInstruction: true }), session);
+			assert.deepStrictEqual({ ...draft, session: draft.session.toString() }, {
+				id: 's', owner: NAP_OWNER, session: session.toString(), text: 'Run the tests', label: 'Suggested by NAP', detail: 'They were skipped',
+				warning: 'Relays someone else\'s instruction: check it before sending', createdAt: Date.parse('2026-11-28T00:00:00.000Z'),
+			});
+		});
+	});
+
+	suite('outcomes → reports', () => {
+		const event = (state: IChatInputSuggestionEvent['state'], extra: Partial<IChatInputSuggestionEvent> = {}) => ({ id: 'r', state, ...extra });
+
+		test('N2, the reply', () => {
+			assert.deepStrictEqual(reportForSuggestionState(event('shown')), { suggestionId: 'r', action: 'shown' });
+			assert.deepStrictEqual(reportForSuggestionState(event('hidden', { reason: 'userTypedFirst' })), { suggestionId: 'r', action: 'hidden', hiddenReason: 'userTypedFirst' });
+			assert.deepStrictEqual(reportForSuggestionState(event('hidden', { reason: 'userTypingDisagreed' })), { suggestionId: 'r', action: 'hidden', hiddenReason: 'userTypingDisagreed' });
+			assert.strictEqual(reportForSuggestionState(event('hidden', { reason: 'other' })), undefined);
+			assert.deepStrictEqual(reportForSuggestionState(event('accepted', { acceptedChars: 12, selectedOptions: ['A', 'B'] })), { suggestionId: 'r', action: 'accepted', acceptedChars: 12, selectedOptions: 2 });
+			assert.deepStrictEqual(reportForSuggestionState(event('partiallyAccepted', { acceptedChars: 3 })), { suggestionId: 'r', action: 'partiallyAccepted', acceptedChars: 3 });
+			assert.deepStrictEqual(reportForSuggestionState(event('rejected')), { suggestionId: 'r', action: 'dismissed', reason: 'escape' });
+			assert.strictEqual(reportForSuggestionState(event('superseded')), undefined);
+			assert.strictEqual(reportForSuggestionState(event('invalidated')), undefined);
+		});
+
+		test('N3, the steer', () => {
+			const draft = { id: 's' };
+			assert.deepStrictEqual(reportForDraftState(draft, 'shown'), { suggestionId: 's', action: 'shown' });
+			assert.deepStrictEqual(reportForDraftState(draft, 'editing'), { suggestionId: 's', action: 'editing' });
+			assert.strictEqual(reportForDraftState(draft, 'hidden'), undefined);
+			const resolved = (outcome: 'steered' | 'queued' | 'sent' | 'discarded' | 'expired', reason?: string) => reportForDraftResolution({ draft: toDraft(suggestion('s', { kind: 'steer' }), URI.parse('s:/')), outcome, ...(reason ? { reason } : {}) });
+			assert.deepStrictEqual(resolved('discarded', 'escape'), { suggestionId: 's', action: 'dismissed', reason: 'escape' });
+			assert.deepStrictEqual(resolved('discarded', 'too_pushy'), { suggestionId: 's', action: 'dismissed', reason: 'too_pushy' });
+			assert.deepStrictEqual(resolved('discarded'), { suggestionId: 's', action: 'dismissed' });
+			for (const outcome of ['steered', 'queued', 'sent', 'expired'] as const) {
+				assert.strictEqual(resolved(outcome), undefined, outcome);
+			}
+		});
+
+		test('presence uses 0.6.7\'s exact labels', () => {
+			assert.strictEqual(shownInFor({ host: 'agentsWindow', windowKind: 'agents' }), undefined);
+			assert.strictEqual(shownInFor({ host: 'chatEditor', windowKind: 'editor' }), 'open in a chat editor');
+			assert.strictEqual(shownInFor({ host: 'quickChat', windowKind: 'editor' }), 'open in quick chat');
+			assert.strictEqual(shownInFor({ host: 'chatView', windowKind: 'editor' }), 'open in the Chat view');
+			const active: IActiveChatSession = { resource: URI.parse('s:/'), host: 'chatEditor', windowKind: 'editor', windowFocused: true, inputFocused: true };
+			assert.deepStrictEqual(presenceFor('c', active, true), { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'editor', shownIn: 'open in a chat editor' });
+			assert.deepStrictEqual(presenceFor('c', undefined, false), { chat: 'c', clientFocused: false, sessionVisible: false, inputFocused: false });
+		});
+
+		test('the take-and-still-starts-with rule', () => {
+			const taken = { id: 'r', inputAfterTake: 'Yes, please run   the Tests now', acceptedChars: 31 };
+			assert.strictEqual(replyIdForSend('yes, please run the tests now and commit', taken), 'r');
+			assert.strictEqual(replyIdForSend('Yes, please run the tests', taken), 'r');
+			assert.strictEqual(replyIdForSend('No, stop', taken), undefined);
+			// Only what Tab took counts, at most 20 characters of it.
+			assert.strictEqual(replyIdForSend('Yes, I changed my mind', { ...taken, acceptedChars: 3 }), 'r');
+			assert.strictEqual(replyIdForSend('anything', undefined), undefined);
+		});
+	});
+
+	suite('sessions the runtime doesn\'t run', () => {
+		const info: IChatSessionObservedInfo = {
+			resource: URI.parse('vscode-chat-session://local/1'), provider: 'local', title: 'Local', status: 'waiting', createdAt: 1, lastActivityAt: 2,
+			readState: { isRead: true }, archived: false, workspace: { folder: URI.file('/repo') },
+			capabilities: { steering: true, queueing: true, inputSuggestions: true, questions: true, planReview: true },
+			fidelity: { reasoning: 'none', toolOutput: 'truncated', diffs: 'none', timestamps: 'perTurn', modelCalls: false, liveWithoutWidget: false, liveLatencyMs: 0 },
+		};
+
+		test('the runtime\'s own sessions are never sent', () => {
+			assert.strictEqual(isRuntimeSession({ provider: 'agentHost', harness: 'copilot' }), true);
+			assert.strictEqual(isRuntimeSession({ provider: 'copilotCli' }), true);
+			assert.strictEqual(isRuntimeSession({ provider: 'agentHost', harness: 'claude' }), false);
+			assert.strictEqual(isRuntimeSession({ provider: 'local' }), false);
+			assert.strictEqual(isRuntimeSession({ provider: 'cloud' }), false);
+		});
+
+		test('infos and events are plain JSON in the session contract', () => {
+			const converted = toOutsideSessionInfo({ ...info, capabilities: { ...info.capabilities, nextActionPrediction: true } });
+			assert.strictEqual(converted.resource, 'vscode-chat-session://local/1');
+			assert.deepStrictEqual(converted.workspace, { folder: URI.file('/repo').toString() });
+			assert.deepStrictEqual(converted.capabilities, info.capabilities);
+
+			const message = { seq: 1, id: 'e1', at: 3, kind: 'userMessage', text: 'hi', origin: 'user', attachments: [{ kind: 'selection', label: 'a.ts', uri: URI.file('/a.ts'), range: { startLineNumber: 2, endLineNumber: 4 } }] };
+			assert.deepStrictEqual(toOutsideSessionEvent(message, true).attachments, [{ kind: 'selection', label: 'a.ts', uri: URI.file('/a.ts').toString(), range: { startLine: 2, endLine: 4 } }]);
+			const input = { seq: 2, id: 'e2', at: 4, kind: 'input', textLength: 5, text: 'draft' };
+			assert.deepStrictEqual(toOutsideSessionEvent(input, false), { seq: 2, id: 'e2', at: 4, kind: 'input', textLength: 5 });
+			assert.deepStrictEqual(toOutsideSessionEvent(input, true), input);
+		});
+
+		test('transcripts go in calls under the size limit, in order', () => {
+			const t = (resource: string, chars: number) => ({ resource, lastActivityAt: 1, from: 0, events: ['x'.repeat(chars)] });
+			const { batches, tooLarge } = batchTranscripts([t('a', 2000), t('b', 2000), t('c', 9000), t('d', 100)], 5000);
+			assert.deepStrictEqual(batches.map(b => b.map(x => x.resource)), [['a'], ['b', 'd']]);
+			assert.deepStrictEqual(tooLarge, ['c']);
+			assert.deepStrictEqual(batchTranscripts([]).batches, []);
+		});
+	});
+
+	test('activity kinds map as 0.6.7\'s', () => {
+		const e = (kind: IUserActivityEvent['kind']): IUserActivityEvent => ({ kind, time: 5, target: { area: 'editor', uri: URI.file('/a.ts'), line: 3, label: '' }, detail: {} });
+		assert.deepStrictEqual(toActivityEvent(e('selection'), 'w1'), { kind: 'select', at: 5, area: 'editor', uri: URI.file('/a.ts').toString(), line: 3, window: 'w1' });
+		assert.deepStrictEqual(['openEditor', 'sessionSwitch', 'windowFocus', 'paste'].map(k => toActivityEvent(e(k as IUserActivityEvent['kind']), 'w').kind), ['editor', 'session', 'window', 'paste']);
+	});
+
+	suite('the feeder', () => {
+		let resourceSeq = 0;
+
+		class FakeSuggestions implements Partial<IChatInputSuggestionService> {
+			readonly set: (IChatInputSuggestion | undefined)[] = [];
+			current: (IChatInputSuggestion & { owner: string }) | undefined;
+			accepts = true;
+			readonly state = new Emitter<IChatInputSuggestionEvent>();
+			readonly submit = new Emitter<IChatRequestSubmission>();
+			readonly onDidChangeSuggestionState = this.state.event;
+			readonly onDidSubmitRequest = this.submit.event;
+			setSuggestion(owner: string, _session: URI, s: IChatInputSuggestion | undefined): boolean {
+				if (s && !this.accepts) {
+					return false;
+				}
+				this.set.push(s);
+				this.current = s && { ...s, owner };
+				return true;
+			}
+			getSuggestion() { return this.current; }
+			dispose() { this.state.dispose(); this.submit.dispose(); }
+		}
+
+		function setup() {
+			const store = disposables.add(new DisposableStore());
+			const resource = URI.parse(`agent-host-copilot:/session-${++resourceSeq}`);
+			const chat = `ahp-chat:/chat-${resourceSeq}`;
+			const reports: IAgentHostNextActionPredictionReport[] = [];
+			const presence: (readonly IAgentHostNextActionPredictionPresence[])[] = [];
+			const changes = store.add(new Emitter<IAgentHostNextActionPredictionSnapshot>());
+			const connection = upcastPartial<IAgentConnection>({
+				clientId: 'window-1',
+				initializeResult: observableValue('init', { protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostNextActionPredictionCapabilityMetaKey]: true } } as never),
+				nextActionPrediction: {
+					onDidChange: changes.event,
+					get: async () => undefined,
+					suggest: async () => undefined,
+					report: async (_chat, r) => { reports.push(r); },
+					updatePresence: async p => { presence.push(p); },
+					reportActivity: async () => { },
+					reportSessions: async () => ({ wanted: [] }),
+				},
+			});
+			const suggestions = new FakeSuggestions();
+			store.add(toDisposable(() => suggestions.dispose()));
+			const drafts = store.add(new ChatDraftRequestService());
+			const notifications: string[] = [];
+			const notify: IChatSessionNotificationResult = { shown: false, reason: 'windowFocused', clicked: Promise.resolve(false) };
+			const attention = upcastPartial<IChatSessionAttentionService>({ notify: async (_owner, _session, n) => { notifications.push(n.body); return notify; } });
+			const activeSessions: IActiveChatSession[] = [];
+			const activeChanged = store.add(new Emitter<readonly IActiveChatSession[]>());
+			const observer = upcastPartial<IChatSessionObserverService>({
+				get activeSessions() { return activeSessions; },
+				onDidChangeActiveSessions: activeChanged.event,
+				onDidChangeSessions: Event.None,
+				getSessions: async () => [],
+			});
+			const feeder = store.add(new AgentHostNextActionPredictionContribution(
+				suggestions as unknown as IChatInputSuggestionService,
+				drafts,
+				attention,
+				observer,
+				upcastPartial<IChatWidgetService>({ getAllWidgets: () => [], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None }),
+				new TestConfigurationService(),
+				upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None }),
+				upcastPartial<IUserActivityCaptureService>({ onDidRecord: Event.None, start: () => toDisposable(() => { }) }),
+				upcastPartial<IInstantiationService>({ invokeFunction: () => { throw new Error('no agent hosts'); } }),
+				new NullLogService(),
+			));
+			agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
+			let revision = 0;
+			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string) => changes.fire({
+				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions,
+				state: { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } },
+				...(suggestionId ? { suggestionId } : {}),
+			});
+			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'id' | 'state'>) => suggestions.state.fire({ session: resource, owner: NAP_OWNER, host: 'chatView', ...e });
+			store.add(toDisposable(() => chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined)));
+			return { feeder, resource, chat, reports, presence, suggestions, drafts, notifications, activeSessions, activeChanged, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), fire };
+		}
+
+		test('renders the reply and reports each N2 outcome once', () => {
+			const { resource, reports, suggestions, push, fire } = setup();
+			push([suggestion('r1')]);
+			assert.deepStrictEqual(suggestions.set, [{ id: 'r1', text: 'text r1' }]);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
+
+			fire({ id: 'r1', state: 'shown' });
+			fire({ id: 'r1', state: 'shown' });
+			fire({ id: 'r1', state: 'hidden', reason: 'userTypingDisagreed' });
+			fire({ id: 'r1', state: 'partiallyAccepted', acceptedChars: 4 });
+			fire({ id: 'r1', state: 'rejected' });
+			fire({ id: 'r1', state: 'superseded' });
+			fire({ id: 'other', state: 'shown', owner: 'nap.nap-focus' });
+			assert.deepStrictEqual(reports, [
+				{ suggestionId: 'r1', action: 'shown' },
+				{ suggestionId: 'r1', action: 'hidden', hiddenReason: 'userTypingDisagreed' },
+				{ suggestionId: 'r1', action: 'partiallyAccepted', acceptedChars: 4 },
+				{ suggestionId: 'r1', action: 'dismissed', reason: 'escape' },
+			]);
+
+			// A reply the inputs can't take (they hold the user's words) is reported kept, and the superseded one cleared.
+			suggestions.accepts = false;
+			push([suggestion('r2')]);
+			assert.deepStrictEqual(reports.at(-1), { suggestionId: 'r2', action: 'hidden', hiddenReason: 'client_kept_input' });
+			assert.strictEqual(suggestions.set.at(-1), undefined);
+
+			// Withdrawn: cleared from the inputs.
+			suggestions.accepts = true;
+			push([suggestion('r3')]);
+			push([]);
+			assert.deepStrictEqual(suggestions.set.slice(-2), [{ id: 'r3', text: 'text r3' }, undefined]);
+		});
+
+		test('an answer from the suggestion is linked with used before it completes the request', () => {
+			const { resource, reports, suggestions, push } = setup();
+			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
+			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Blue', kind: 'answer', host: 'chatView', fromSuggestion: { id: 'q', owner: NAP_OWNER, acceptedChars: 0 } });
+			suggestions.submit.fire({ session: resource, requestId: 'y', text: 'Red', kind: 'answer', host: 'chatView' });
+			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'used', requestId: 'ahp-1' }]);
+		});
+
+		test('a send that took the reply carries its id; one that didn\'t carries none', () => {
+			const { resource, suggestions, push, fire } = setup();
+			push([suggestion('r', { text: 'Run the tests' })]);
+			fire({ id: 'r', state: 'accepted', acceptedChars: 13 });
+			// A queued message is built before the chat service accepts it: from the services' state.
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'run the tests please', 'queue'), 'r');
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'something else', 'queue'), undefined);
+			// A send is accepted first: its submission carries the suggestion.
+			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', host: 'chatView', fromSuggestion: { id: 'r', owner: NAP_OWNER, acceptedChars: 13 } });
+			suggestions.current = undefined;
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'Run the tests', 'send'), 'r');
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'Run the tests', 'send'), undefined);
+		});
+
+		test('renders the steer, notifies from one window, and reports each N3 outcome', async () => {
+			const { resource, reports, drafts, notifications, push } = setup();
+			push([suggestion('s1', { kind: 'steer', reason: 'Tests were skipped' })], 's1');
+			assert.deepStrictEqual(drafts.getDrafts(resource).map(d => [d.id, d.owner, d.detail]), [['s1', NAP_OWNER, 'Tests were skipped']]);
+			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, 'NAP drafted a steer: Tests were skipped');
+			await timeout(0);
+			assert.deepStrictEqual(notifications, ['NAP drafted a steer: Tests were skipped']);
+			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's1', action: 'notification', notification: { state: 'skipped', reason: 'windowFocused' } });
+
+			drafts.reportDraftState('s1', 'shown', 'chatView');
+			drafts.reportDraftState('s1', 'editing', 'chatView');
+			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'editing' }]);
+			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
+			push([]);
+			assert.strictEqual(drafts.editingDraft(resource)?.id, 's1');
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'Run the tests, edited', 'steer'), 's1');
+			assert.strictEqual(chatSessionAttentionRegistry.get(resource), undefined);
+
+			// A steer that's withdrawn before anyone took it expires; a discarded one reports why.
+			push([suggestion('s2', { kind: 'steer' })]);
+			push([]);
+			assert.strictEqual(drafts.getDraft('s2'), undefined);
+			push([suggestion('s3', { kind: 'steer' })]);
+			drafts.resolveDraft('s3', 'discarded', { reason: 'not_now' });
+			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's3', action: 'dismissed', reason: 'not_now' });
+			// A change that isn't about the steer, and a steer already notified, never notify.
+			assert.strictEqual(notifications.length, 1);
+		});
+
+		test('reports presence for the chats it shows', async () => {
+			const { resource, chat, presence, activeSessions, activeChanged, push } = setup();
+			push([]);
+			activeSessions.push({ resource, host: 'agentsWindow', windowKind: 'agents', windowFocused: true, inputFocused: true });
+			activeChanged.fire(activeSessions);
+			await timeout(80);
+			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'agents' });
+		});
+
+		test('a harness-only session renders nothing and reports nothing', () => {
+			const { reports, suggestions, drafts, resource, chat, pushSnapshot, fire } = setup();
+			pushSnapshot({
+				session: 'ahp-session:/s', chat, epoch: 9, revision: 1, suggestions: [suggestion('r'), suggestion('s', { kind: 'steer' })], suggestionId: 's',
+				state: { owned: true, active: true, userFacing: false, harness: { answerQuestions: true, applySteers: true } },
+			});
+			fire({ id: 'r', state: 'shown' });
+			assert.deepStrictEqual(suggestions.set, []);
+			assert.deepStrictEqual(drafts.getDrafts(resource), []);
+			assert.deepStrictEqual(reports, []);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
+		});
+	});
+});
