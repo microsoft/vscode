@@ -51,6 +51,23 @@ const stateValidator = vObj({
 
 export type IAgentHostNextActionPredictionState = ValidatorType<typeof stateValidator>;
 
+/** A client's own Next Action Prediction settings: its opt-in, apart from the session's stored policy. */
+export interface IAgentHostNextActionPredictionOptIn {
+	readonly enabled: boolean;
+	readonly answerQuestions: boolean;
+	readonly applySteers: boolean;
+}
+
+/**
+ * Whether a client sends its own data for a session: the user's moves, the other sessions it lists and their
+ * transcripts, edit decisions. A client's data belongs to that client (RUNTIME.md §10.3): only its own opt-in sends it,
+ * never the runtime's state alone, which a session resumed with another client's policy can have on. The opt-in is the
+ * client's `enabled`, or its own setting for a harness that acts on the session.
+ */
+export function sendsNextActionPredictionClientData(state: Pick<IAgentHostNextActionPredictionState, 'owned' | 'active' | 'harness'> | undefined, optIn: IAgentHostNextActionPredictionOptIn): boolean {
+	return !!state?.owned && state.active && (optIn.enabled || (optIn.answerQuestions && state.harness.answerQuestions) || (optIn.applySteers && state.harness.applySteers));
+}
+
 export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	session: vString(),
 	chat: vString(),

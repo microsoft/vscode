@@ -13,7 +13,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPredictionChange } from '../../common/agent.js';
-import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, NextActionPredictionSnapshot, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
+import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, NextActionPredictionSnapshot, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionClientSettings, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const ON: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
@@ -26,7 +26,8 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 	readonly reports: NextActionPredictionReportInteractionRequest[] = [];
 	readonly inputs: NextActionPredictionUpdateInputRequest[] = [];
 	readonly presence: NextActionPredictionUpdatePresenceRequest[] = [];
-	readonly activity: unknown[] = [];
+	readonly activity: { readonly events: readonly unknown[] }[] = [];
+	readonly sessions: unknown[] = [];
 	readonly optionUpdates: unknown[] = [];
 	getResult: NextActionPredictionGetResult = { epoch: 0, revision: 0, suggestions: [], active: true, state: ON };
 	reportResult: Promise<void> = Promise.resolve();
@@ -39,7 +40,7 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 			updateInput: async r => { this.inputs.push(r); },
 			updatePresence: async r => { this.presence.push(r); },
 			reportActivity: async r => { this.activity.push(r); },
-			reportSessions: async () => ({ wanted: [] }),
+			reportSessions: async r => { this.sessions.push(r); return { wanted: [] }; },
 		},
 		options: { update: async params => { this.optionUpdates.push(params); return { success: true }; } },
 	};
@@ -48,9 +49,10 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; includeText?: boolean; shown?: () => boolean; chat?: URI } = {}) {
+	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; includeText?: boolean; shown?: () => boolean; settings?: () => Partial<ICopilotNextActionPredictionClientSettings>; chat?: URI } = {}) {
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, () => ({ shown: options.shown?.() ?? true, includeUnsentInput: options.includeText ?? true }), new NullLogService()));
+		const settings = (): ICopilotNextActionPredictionClientSettings => ({ shown: options.shown?.() ?? true, includeUnsentInput: options.includeText ?? true, answerQuestions: false, applySteers: false, ...options.settings?.() });
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, settings, new NullLogService()));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));
 		return { bridge, changed, published };
@@ -158,6 +160,93 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.updateInput('w', { kind: 'composer', text: 'typing' });
 		assert.deepStrictEqual(session.inputs.at(-1)?.length, 6);
 		assert.strictEqual(session.inputs.at(-1)?.text, undefined);
+	});
+
+	test('VS Code\'s own data goes to the runtime only under VS Code\'s own opt-in, never because the runtime is active', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		// Resumed with another client's stored policy: active, a harness on, nothing user-facing here.
+		const state: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: true } };
+		session.getResult = { epoch: 1, revision: 1, suggestions: [], active: true, state };
+		let settings: Partial<ICopilotNextActionPredictionClientSettings> = { shown: false };
+		const { bridge } = createBridge(session, { state, settings: () => settings });
+		store.add(hub.register(bridge));
+		await bridge.start();
+		const send = async () => {
+			hub.reportActivity([{ kind: 'copy', at: 1, area: 'editor', text: 'secret' }]);
+			hub.reportEditDecision(CHAT, ['file:///a.ts'], 'kept');
+			await hub.reportSessions(CHAT, { sessions: [] });
+			return { activity: session.activity.length, sessions: session.sessions.length };
+		};
+		assert.strictEqual(bridge.takesClientData, false);
+		assert.deepStrictEqual(await send(), { activity: 0, sessions: 0 });
+		// VS Code's setting for a harness the session runs.
+		settings = { shown: false, answerQuestions: true };
+		assert.deepStrictEqual(await send(), { activity: 0, sessions: 0 });
+		settings = { shown: false, applySteers: true };
+		assert.deepStrictEqual(await send(), { activity: 2, sessions: 1 });
+		settings = { shown: true };
+		assert.deepStrictEqual(await send(), { activity: 4, sessions: 2 });
+	});
+
+	test('an input whose text may no longer be sent goes once more without it', async () => {
+		const session = new FakeSession();
+		let includeText = true;
+		let shown = true;
+		const { bridge } = createBridge(session, { settings: () => ({ shown, includeUnsentInput: includeText }) });
+		await bridge.start();
+		bridge.updateInput('w', { kind: 'composer', text: 'typing' });
+		assert.strictEqual(session.inputs.at(-1)?.text, 'typing');
+		const before = session.inputs.at(-1)!.version;
+		// includeUnsentInput off: the runtime still consumes the input, its length without its text.
+		includeText = false;
+		bridge.clientSettingsChanged();
+		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 6, text: undefined });
+		assert.ok(session.inputs.at(-1)!.version > before);
+		includeText = true;
+		bridge.clientSettingsChanged();
+		assert.strictEqual(session.inputs.at(-1)?.text, 'typing');
+		// VS Code's setting off and no harness consumes it: nothing may be sent, so it is emptied, once.
+		shown = false;
+		bridge.clientSettingsChanged();
+		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 0, text: undefined });
+		const count = session.inputs.length;
+		bridge.updateInput('w', { kind: 'composer', text: 'typing more' });
+		bridge.clientDisconnected('w');
+		assert.strictEqual(session.inputs.length, count);
+	});
+
+	test('an edit decision before the session\'s first turn since launch goes without a request id', async () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		await bridge.start();
+		bridge.reportEditDecision(['file:///a.ts'], 'kept');
+		bridge.recordTurn('interaction-1', 'turn-1');
+		bridge.reportEditDecision(['file:///a.ts'], 'undone');
+		assert.deepStrictEqual(session.activity.map(a => a.events), [
+			[{ kind: 'editDecision', uris: ['file:///a.ts'], decision: 'kept' }],
+			[{ kind: 'editDecision', uris: ['file:///a.ts'], decision: 'undone', requestId: 'interaction-1' }],
+		]);
+	});
+
+	test('a deleted chat is no longer listed as released', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const first = createBridge(new FakeSession()).bridge;
+		await first.start();
+		hub.register(first).dispose();
+		assert.strictEqual(hub.snapshots().length, 1);
+		hub.forgetChat(CHAT);
+		assert.deepStrictEqual(hub.snapshots(), []);
+		assert.strictEqual(await hub.get(CHAT), undefined);
+		// Deleted while its session still runs: the session's teardown leaves nothing behind.
+		const second = createBridge(new FakeSession()).bridge;
+		await second.start();
+		const registration = hub.register(second);
+		hub.forgetChat(CHAT);
+		registration.dispose();
+		assert.deepStrictEqual(hub.snapshots(), []);
 	});
 
 	test('the hub lists released chats as served until they resume', async () => {
@@ -299,7 +388,7 @@ suite('CopilotNextActionPrediction', () => {
 		const session = new FakeSession();
 		let includeText = true;
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(CHAT, {}, session, changed.event, ON, () => ({ shown: true, includeUnsentInput: includeText }), new NullLogService()));
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(CHAT, {}, session, changed.event, ON, () => ({ shown: true, includeUnsentInput: includeText, answerQuestions: false, applySteers: false }), new NullLogService()));
 		bridge.updateInput('a', { kind: 'composer', text: 'from a' });
 		includeText = false;
 		bridge.updateInput('b', { kind: 'composer', text: 'from b' });

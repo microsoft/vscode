@@ -10451,6 +10451,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (target && target !== early?.launch.session) {
 				await this._destroyLiveSession(target, true);
 			}
+			this.nextActionPrediction.forgetChat(chat);
 			const scoped = this._scopedClients.get(chatKey);
 			if (scoped) {
 				await scoped.stop();

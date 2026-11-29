@@ -13,7 +13,7 @@ import { ResourceMap } from '../../../../base/common/map.js';
 import { URI } from '../../../../base/common/uri.js';
 import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionState, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
+import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
 // Next Action Prediction from the Copilot runtime (CLIENTS.md §6.4): the only place in the agent host that calls
 // `session.rpc.nextActionPrediction.*`. One bridge per SDK session keeps the session's snapshot, maps the runtime's
@@ -195,6 +195,9 @@ export interface ICopilotNextActionPredictionClientSettings {
 	readonly shown: boolean;
 	/** `chat.nextActionPrediction.includeUnsentInput`. */
 	readonly includeUnsentInput: boolean;
+	/** `chat.nextActionPrediction.harness.answerQuestions` and `.applySteers`: VS Code's own opt-in to a harness. */
+	readonly answerQuestions: boolean;
+	readonly applySteers: boolean;
 }
 
 export function composerInputId(clientId: string): string {
@@ -245,6 +248,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _presence = new Map<string, IPresenceEntry>();
 	private _lastPresenceKey: string | undefined;
 	private readonly _inputs = new Map<string, ITrackedInput>();
+	/** Inputs whose last update the runtime got carried text. */
+	private readonly _textHeld = new Set<string>();
 	private _lastVersion = 0;
 
 	private readonly _onDidChange = this._register(new Emitter<IAgentNextActionPredictionChange>());
@@ -314,6 +319,12 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	private get _consumesInput(): boolean {
 		return this.userFacing || (this.owned && !!this._state?.harness.applySteers);
+	}
+
+	/** Whether VS Code sends its own data for the session: the user's moves, other sessions, edit decisions. */
+	get takesClientData(): boolean {
+		const settings = this._clientSettings();
+		return sendsNextActionPredictionClientData(this.state, { enabled: settings.shown, answerQuestions: settings.answerQuestions, applySteers: settings.applySteers });
 	}
 
 	/** Reads the snapshot and the settled state, and publishes them. */
@@ -567,8 +578,21 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			this._inputs.delete(inputId);
 		}
 		if (!this._consumesInput) {
+			// Nothing may be sent now, but the runtime keeps the last text it got until a newer update: withdrawn once.
+			if (this._textHeld.delete(inputId)) {
+				this._updateInput({ inputId, version: this._lastVersion, target, length: 0, focused: false });
+			}
 			return;
 		}
+		if (request.text !== undefined) {
+			this._textHeld.add(inputId);
+		} else {
+			this._textHeld.delete(inputId);
+		}
+		this._updateInput(request);
+	}
+
+	private _updateInput(request: NextActionPredictionUpdateInputRequest): void {
 		void this._session.rpc.nextActionPrediction.updateInput(request)
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
 	}
@@ -583,7 +607,10 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this.updatePresence(clientId, undefined);
 	}
 
-	/** After the state changed or the runtime connection did: the runtime has no presence or input of this host. */
+	/**
+	 * After the state or VS Code's settings changed: presence and inputs as they now may be sent. An input whose text
+	 * may no longer be sent goes again without it (CLIENTS.md §3.13).
+	 */
 	private _resendPresenceAndInputs(): void {
 		this._sendPresence(true);
 		for (const tracked of [...this._inputs.values()]) {
@@ -592,27 +619,28 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	reportActivity(events: ReportActivityRequest['events']): void {
-		if (!this.owned || !this._state?.active) {
+		if (!this.takesClientData) {
 			return;
 		}
 		void this._session.rpc.nextActionPrediction.reportActivity({ events })
 			.catch(error => this._logService.trace('[NAP] reportActivity dropped', error));
 	}
 
-	/** The user kept or undid edits: attributed to the chat's latest request, whose edits a decision is about in practice. */
+	/**
+	 * The user kept or undid edits: attributed to the chat's latest request, whose edits a decision is about in practice.
+	 * Before the session's first turn since it launched, the host doesn't know that request: the runtime takes the fact
+	 * without one.
+	 */
 	reportEditDecision(uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void {
-		if (this._lastInteractionId && uris.length) {
-			this.reportActivity([{ kind: 'editDecision', requestId: this._lastInteractionId, uris: [...uris], decision }]);
+		if (!uris.length) {
+			return;
 		}
-	}
-
-	/** Whether the bridge takes the user's moves for its runtime: the runtime fans them out to its sessions. */
-	get takesActivity(): boolean {
-		return this.owned && !!this._state?.active;
+		const fact = { kind: 'editDecision' as const, uris: [...uris], decision, ...(this._lastInteractionId ? { requestId: this._lastInteractionId } : {}) };
+		this.reportActivity([fact as ReportActivityRequest['events'][number]]);
 	}
 
 	async reportSessions(request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
-		if (!this.owned || !this._state?.active) {
+		if (!this.takesClientData) {
 			return { wanted: [] };
 		}
 		const result = await this._session.rpc.nextActionPrediction.reportSessions(request as ReportSessionsRequest);
@@ -682,6 +710,13 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		}
 	}
 
+	/** The chat was deleted: it isn't served any more, and a bridge still registered for it leaves no released entry. */
+	forgetChat(chat: URI): void {
+		this._bridges.delete(chat);
+		this._released.delete(chat);
+		this._inputs.delete(chat);
+	}
+
 	reportEditDecision(chat: URI, uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void {
 		this._bridges.get(chat)?.reportEditDecision(uris, decision);
 	}
@@ -737,7 +772,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		// Once per runtime: the runtime records the moves once and fans them out to its sessions (CLIENTS.md §3.12).
 		const reached = new Set<object>();
 		for (const bridge of this._bridges.values()) {
-			if (bridge.takesActivity && !reached.has(bridge.runtime)) {
+			if (bridge.takesClientData && !reached.has(bridge.runtime)) {
 				reached.add(bridge.runtime);
 				bridge.reportActivity(events as ReportActivityRequest['events']);
 			}
