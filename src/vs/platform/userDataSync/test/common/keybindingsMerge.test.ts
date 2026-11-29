@@ -484,6 +484,31 @@ suite('KeybindingsMerge - No Conflicts', () => {
 		assert.deepStrictEqual(actual, { mergeContent: expected, hasChanges: true, hasConflicts: false });
 	});
 
+	test('merge when remote updated an entry without command and local has a negated undefined command before it', async () => {
+		const baseContent = stringify([
+			{ key: 'alt+a', command: 'a' },
+			{ key: 'alt+u', command: '-undefined' },
+			{ key: 'ctrl+w' },
+		]);
+		const localContent = stringify([
+			{ key: 'alt+a', command: 'a', when: 'editorFocus' },
+			{ key: 'alt+u', command: '-undefined' },
+			{ key: 'ctrl+w' },
+		]);
+		const remoteContent = stringify([
+			{ key: 'alt+a', command: 'a' },
+			{ key: 'alt+u', command: '-undefined' },
+			{ key: 'ctrl+w', when: 'terminalFocus' },
+		]);
+		const expected = stringify([
+			{ key: 'alt+a', command: 'a', when: 'editorFocus' },
+			{ key: 'alt+u', command: '-undefined' },
+			{ key: 'ctrl+w', when: 'terminalFocus' },
+		]);
+		const actual = await mergeKeybindings(localContent, remoteContent, baseContent);
+		assert.deepStrictEqual(actual, { mergeContent: expected, hasChanges: true, hasConflicts: false });
+	});
+
 	test('merge when local and remote with one entry but different value', async () => {
 		const localContent = stringify([{ key: 'alt+d', command: 'a', when: 'editorTextFocus && !editorReadonly' }]);
 		const remoteContent = stringify([{ key: 'alt+c', command: 'a', when: 'editorTextFocus && !editorReadonly' }]);
