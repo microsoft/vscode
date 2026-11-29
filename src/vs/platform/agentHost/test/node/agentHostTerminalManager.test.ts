@@ -7,7 +7,7 @@ import assert from 'assert';
 import type { IPty, IPtyForkOptions, IWindowsPtyForkOptions } from 'node-pty';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
@@ -376,6 +376,53 @@ suite('AgentHostTerminalManager – command detection integration', () => {
 			whileSecondHeld: ['pause'],
 			afterRelease: ['pause', 'resume'],
 			unknownTerminal: undefined,
+		});
+	});
+
+	test('keeps output read in the same chunk once a hold starts and dispatches it in order on release', async () => {
+		const logService = new NullLogService();
+		const stateManager = disposables.add(new AgentHostStateManager(logService));
+		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+		const productService = { _serviceBrand: undefined, applicationName: 'vscode' } as IProductService;
+		const pty = new TestPty();
+		const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
+		const uri = 'agenthost-terminal://test/held-chunk';
+
+		const createTerminal = manager.createTerminal({
+			channel: uri,
+			claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
+			cwd: process.cwd(),
+			cols: 80,
+			rows: 24,
+		}, { shell: process.platform === 'win32' ? 'pwsh.exe' : '/bin/bash' });
+		await pty.dataListenerRegistered.p;
+		pty.fireData(osc633('A'));
+		await createTerminal;
+
+		// A client falls behind as soon as the first action of the chunk is dispatched.
+		const dispatched: string[] = [];
+		let hold: IDisposable | undefined;
+		disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+			if (action.type === ActionType.TerminalCommandExecuted) {
+				dispatched.push('executed');
+			} else if (action.type === ActionType.TerminalCommandFinished) {
+				dispatched.push('finished');
+			} else if (action.type === ActionType.TerminalData) {
+				dispatched.push(`data:${action.data}`);
+			} else {
+				return;
+			}
+			hold ??= manager.holdOutput(uri);
+		}));
+
+		pty.fireData(`${osc633('C')}one${osc633('D;0')}${osc633('C')}two${osc633('D;0')}`);
+		const whileHeld = [...dispatched];
+		hold?.dispose();
+
+		assert.deepStrictEqual({ whileHeld, dispatched, flowControl: pty.flowControl }, {
+			whileHeld: ['executed'],
+			dispatched: ['executed', 'data:one', 'finished', 'executed', 'data:two', 'finished'],
+			flowControl: ['pause', 'resume'],
 		});
 	});
 

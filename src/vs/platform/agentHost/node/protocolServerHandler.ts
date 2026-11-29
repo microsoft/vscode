@@ -767,6 +767,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private readonly _connectionDisposables = this._register(new DisposableMap<IProtocolTransport, DisposableStore>());
 	private readonly _onDidChangeQueuedCredentials = this._register(new Emitter<void>());
 	private readonly _connectionChannels = new Map<IProtocolTransport, AgentHostConnectionChannels>();
+	/** Output holds each connection's backlogged channels keep on their producers. */
+	private readonly _connectionOutputHolds = new Map<IProtocolTransport, DisposableMap<string>>();
 	private readonly _tcpBudget: AgentHostTcpBudget;
 
 	private readonly _onDidChangeConnectionCount = this._register(new Emitter<number>());
@@ -856,19 +858,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const channels = disposables.add(new AgentHostConnectionChannels(transport, this._tcpBudget, () => this._stateManager.serverSeq, this._logService, this._telemetryService));
 		this._connectionChannels.set(transport, channels);
 		disposables.add(toDisposable(() => this._connectionChannels.delete(transport)));
+		let client: IConnectedClient | undefined;
 		// While this client falls behind on a channel, ask its producer to hold output.
 		const outputHolds = disposables.add(new DisposableMap<string>());
+		this._connectionOutputHolds.set(transport, outputHolds);
+		disposables.add(toDisposable(() => this._connectionOutputHolds.delete(transport)));
 		disposables.add(channels.onDidChangeBacklog(({ channel, backlogged }) => {
-			if (!backlogged) {
-				outputHolds.deleteAndDispose(channel);
-			} else {
+			// Delete before disposing: releasing a hold dispatches held output, which can start a new hold right away.
+			outputHolds.deleteAndLeak(channel)?.dispose();
+			// Broadcasts go only to the client's newest connection, so a superseded one must not hold output.
+			if (backlogged && client && this._getActiveClient(client.clientId) === client) {
 				const hold = this._agentService.holdChannelOutput?.(channel);
 				if (hold) {
 					outputHolds.set(channel, hold);
 				}
 			}
 		}));
-		let client: IConnectedClient | undefined;
 		const liveness = disposables.add(new ProtocolLivenessMonitor({
 			pingIntervalMs: CLIENT_PING_INTERVAL,
 			timeoutMs: CLIENT_LIVENESS_TIMEOUT,
@@ -2132,6 +2137,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (existing?.state === 'active') {
 			existing.connections.push(client);
 			existing.clientInfo = client.clientInfo ?? existing.clientInfo;
+			// Older connections no longer receive broadcasts, so their backlog would hold output until they close.
+			for (const superseded of existing.connections.slice(0, -1)) {
+				this._connectionOutputHolds.get(superseded.transport)?.clearAndDisposeAll();
+			}
 		} else {
 			this._clients.set(clientId, { state: 'active', clientInfo: client.clientInfo ?? existing?.clientInfo, connections: [client] });
 		}

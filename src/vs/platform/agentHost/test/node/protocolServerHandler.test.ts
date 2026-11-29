@@ -265,6 +265,7 @@ class MockAgentService extends Disposable implements IAgentService {
 	prepareSessionWorktreeCleanup?: IAgentService['prepareSessionWorktreeCleanup'];
 	listManagedWorktrees?: IAgentService['listManagedWorktrees'];
 	cleanupManagedWorktree?: IAgentService['cleanupManagedWorktree'];
+	holdChannelOutput?: IAgentService['holdChannelOutput'];
 	private readonly _worktreeDiskUsage = this._register(new AgentHostWorktreeDiskUsageService(undefined, new class extends mock<IAgentHostDatabase>() { }(), new class extends mock<AgentHostStateManager>() { }()));
 
 	measureWorktreeDiskUsage(root: URI, token: CancellationToken, session?: URI): Promise<number | undefined> {
@@ -4348,6 +4349,34 @@ suite('ProtocolServerHandler', () => {
 		function receive(transport: MockProtocolTransport, method: string, params: object): void {
 			transport.simulateMessage(parseProtocolMessage(JSON.stringify(notification(method, params))));
 		}
+
+		test('releases the output holds of a connection that a reconnect supersedes', async () => {
+			stateManager.createSession(makeSessionSummary());
+			const holds: string[] = [];
+			agentService.holdChannelOutput = channel => {
+				holds.push(channel);
+				return toDisposable(() => holds.splice(holds.indexOf(channel), 1));
+			};
+			const first = connectClient('superseded-client');
+			const subscribed = waitForResponse(first, 2);
+			first.simulateMessage(request(2, 'subscribe', { channel: sessionUri, flowControl: { receive: { windowBytes: 1024, maxFrameBytes: 1024 } } }));
+			await subscribed;
+			await timeout(0);
+			// The client never credits, so these queue on the first connection until it falls behind.
+			for (let i = 0; i < 600; i++) {
+				stateManager.dispatchServerAction(sessionUri, { type: ActionType.SessionTitleChanged, title: `Title ${i}` });
+			}
+			const whileBehind = [...holds];
+
+			const second = connectClient('superseded-client');
+			await timeout(0);
+
+			assert.deepStrictEqual({ whileBehind, afterReconnect: holds, initialized: second.sent.some(message => isJsonRpcResponse(message) && message.id === 1) }, {
+				whileBehind: [sessionUri],
+				afterReconnect: [],
+				initialized: true,
+			});
+		});
 
 		test('responds before a fresh snapshot, applies client actions and stops on unsubscribe', async () => {
 			stateManager.createSession(makeSessionSummary());
