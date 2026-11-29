@@ -983,7 +983,6 @@ function createSessionsListActions(): DisposableStore {
 	const filterChipsEnabled = ContextKeyExpr.and(ContextKeyExpr.equals(`config.${SESSIONS_LIST_FILTER_CHIPS_SETTING}`, true), IsPhoneLayoutContext.negate())!;
 	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '1_groupBy', title: localize('groupBySection', "Group By") }));
 	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '2_orderBy', title: localize('orderBySection', "Order By") }));
-	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '3_view', title: localize('viewSection', "View") }));
 	const groupingMenuEntries = (grouping: SessionsGrouping, order: number) => [
 		{ id: Menus.SessionsViewGrouping, group: '1_group', order, when: ContextKeyExpr.and(sessionsViewOffersGrouping(grouping), filterChipsEnabled.negate()) },
 		{ id: Menus.SessionsViewGrouping, group: '1_groupBy', order, when: ContextKeyExpr.and(sessionsViewOffersGrouping(grouping), filterChipsEnabled) },
