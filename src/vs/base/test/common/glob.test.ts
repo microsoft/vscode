@@ -393,6 +393,10 @@ suite('Glob', () => {
 		assertNoGlobMatch(p, 'node_module');
 		assertNoGlobMatch(p, 'dtesting');
 
+		p = 'foo}bar';
+		assertGlobMatch(p, 'foo}bar');
+		assertNoGlobMatch(p, 'foobar');
+
 		p = '**/{foo,bar}';
 		assertGlobMatch(p, 'foo');
 		assertGlobMatch(p, 'bar');
@@ -580,6 +584,15 @@ suite('Glob', () => {
 
 		assertGlobMatch(p, 'foo.]');
 		assertGlobMatch(p, 'foo.-');
+
+		p = '**/[[]id].tsx';
+
+		assertGlobMatch(p, 'app/[id].tsx');
+		assertNoGlobMatch(p, 'app/[id.tsx');
+
+		p = 'foo]bar';
+
+		assertGlobMatch(p, 'foo]bar');
 	});
 
 	test('full path', function () {

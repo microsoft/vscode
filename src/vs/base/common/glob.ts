@@ -197,6 +197,11 @@ function parseRegExp(pattern: string): string {
 							continue;
 
 						case '}': {
+							if (!inBraces) {
+								regEx += escapeRegExpCharacters(char); // a `}` that closes no brace expansion is literal
+								break;
+							}
+
 							const choices = splitGlobAware(braceVal, ',');
 
 							// Converts {foo,bar} => [foo|bar]
@@ -211,6 +216,11 @@ function parseRegExp(pattern: string): string {
 						}
 
 						case ']': {
+							if (!inBrackets) {
+								regEx += escapeRegExpCharacters(char); // a `]` that closes no bracket expression is literal
+								break;
+							}
+
 							regEx += ('[' + bracketVal + ']');
 
 							inBrackets = false;
