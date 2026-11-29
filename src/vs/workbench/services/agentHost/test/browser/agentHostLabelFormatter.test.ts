@@ -14,7 +14,6 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { extUri } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { PathStyle } from '../../../../../platform/agentHost/common/state/protocol/common/commands.js';
-import { NullAgentsModeService } from '../../../agentsMode/common/agentsMode.js';
 
 suite('AgentHost label formatter', () => {
 
@@ -31,8 +30,7 @@ suite('AgentHost label formatter', () => {
 			new TestRemoteAgentService(),
 			disposables.add(new TestStorageService()),
 			disposables.add(new TestLifecycleService()),
-			uriIdentityService,
-			new NullAgentsModeService()
+			uriIdentityService
 		));
 		disposables.add(labelService.registerFormatter(AGENT_HOST_LABEL_FORMATTER));
 		return labelService;

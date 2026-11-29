@@ -228,8 +228,19 @@ suite('Folder Location in Window Title and Command Center', () => {
 			});
 		});
 
-		test('keeps the workspace label outside the mode', async () => {
-			assert.deepStrictEqual((await createAgentsModeWindowTitle(URI.file('/work/isolate-the-workspace'), 'agent-host-protocol', false)).labels().workspaceName, 'agents (Workspace)');
+		test('names the Agents window like an editor window in Agents mode', async () => {
+			// The Agents window's workspace is always the Agents workspace: the editor window's Agents mode is off there
+			const singleFolder = await createAgentsModeWindowTitle(URI.file('/work/agent-host-protocol.worktrees/isolate-the-workspace'), 'agent-host-protocol', false);
+			const multiRoot = await createAgentsModeWindowTitle(URI.file('/work/vscode'), 'vscode', false);
+			await multiRoot.agentsWorkspace.addFolders([{ uri: URI.file('/work/agent-host-protocol'), name: 'agent-host-protocol' }]);
+			const unnamed = multiRoot.labels().workspaceName;
+			await changes(multiRoot.title, () => multiRoot.agentsWorkspace.setWorkspaceName('VS Code Agent Host'));
+
+			assert.deepStrictEqual({ singleFolder: singleFolder.labels().workspaceName, unnamed, named: multiRoot.labels().workspaceName }, {
+				singleFolder: 'agent-host-protocol',
+				unnamed: 'Agents Window',
+				named: 'VS Code Agent Host',
+			});
 		});
 	});
 });

@@ -11,8 +11,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry, IWorkbenchContribution } from '../../../common/contributions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
-import { IWorkspaceContextService, IWorkspace, isWorkspace, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier, WORKSPACE_EXTENSION, isUntitledWorkspace, isTemporaryWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspace, isWorkspace, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier, WORKSPACE_EXTENSION, isUntitledWorkspace, isTemporaryWorkspace, WorkbenchMode } from '../../../../platform/workspace/common/workspace.js';
 import { basenameOrAuthority, basename, dirname, joinPath } from '../../../../base/common/resources.js';
 import { tildify, getPathLabel } from '../../../../base/common/labels.js';
 import { ILabelService, ResourceLabelFormatter, ResourceLabelFormatting, IFormatterChangeEvent, Verbosity, ResourceLabelTemplateFormatter, IWorkspaceLabelDecorator } from '../../../../platform/label/common/label.js';
@@ -174,7 +173,6 @@ export class LabelService extends Disposable implements ILabelService {
 		@IStorageService storageService: IStorageService,
 		@ILifecycleService lifecycleService: ILifecycleService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
-		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 	) {
 		super();
 
@@ -408,12 +406,13 @@ export class LabelService extends Disposable implements ILabelService {
 
 	getWorkspaceLabel(workspace: IWorkspace | IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | URI, options?: { verbose?: Verbosity; withLocation?: boolean }): string {
 		if (isWorkspace(workspace)) {
-			// An editor window in Agents mode is labeled like a folder window when exactly one folder is mounted,
-			// and by its name otherwise, if it has one: its workspace file is the Agents window's and never names it.
-			// The name is the one the workspace was given for its folders (see IWorkspaceEditingService.setWorkspaceName).
-			// The folder is labeled by the name the folder was mounted with. Re-mounting the folder with another name
-			// updates it and fires the workspace folders change event with the folder in `changed`.
-			if (this.agentsModeService.isActive) {
+			// The Agents workspace, in the Agents window and in an editor window in Agents mode, is labeled like a folder
+			// window when exactly one folder is mounted, and by its name otherwise, if it has one: its workspace file is
+			// the Agents window's and never names it. The name is the one the workspace was given for its folders (see
+			// IWorkspaceEditingService.setWorkspaceName). The folder is labeled by the name the folder was mounted with.
+			// Re-mounting the folder with another name updates it and fires the workspace folders change event with the
+			// folder in `changed`.
+			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents) {
 				if (workspace.folders.length === 1) {
 					const folder = workspace.folders[0];
 					return this.withFolderLocation(folder.uri, this.doGetSingleFolderWorkspaceLabel(folder.uri, options, folder.name), options);

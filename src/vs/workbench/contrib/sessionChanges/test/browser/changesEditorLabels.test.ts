@@ -14,7 +14,6 @@ import { getChangesEditorFileStats, getChangesEditorLabels } from '../../browser
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
-import { NullAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 
 suite('ChangesEditorLabels', () => {
 
@@ -31,8 +30,7 @@ suite('ChangesEditorLabels', () => {
 			new TestRemoteAgentService(),
 			disposables.add(new TestStorageService()),
 			disposables.add(new TestLifecycleService()),
-			uriIdentityService,
-			new NullAgentsModeService()
+			uriIdentityService
 		));
 		disposables.add(labelService.registerFormatter(AGENT_HOST_LABEL_FORMATTER));
 		return labelService;
