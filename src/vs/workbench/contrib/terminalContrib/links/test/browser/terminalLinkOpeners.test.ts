@@ -185,16 +185,23 @@ suite('Workbench - TerminalLinkOpeners', () => {
 			await rejects(createOpener({}).open(link), /ENOENT/);
 		});
 
-		test('opens the remote file at the selection without including the fragment in the resource', async () => {
-			fileService.setFiles([remoteUri]);
-			const text = `${link.text}#L42,3-L43,8`;
-			await createOpener({}).open({ ...link, text, uri: URI.parse(text) });
-			deepStrictEqual(activationResult, {
-				source: 'editor',
-				link: remoteUri.toString(),
-				selection: { startLineNumber: 42, startColumn: 3, endLineNumber: 43, endColumn: 8 }
+		for (const [fragment, endLineNumber, endColumn] of [
+			['L42,3-L43,8', 43, 8],
+			['42:3', undefined, undefined],
+			['42.3', undefined, undefined],
+			['42%3A3-43.8', 43, 8],
+		] as const) {
+			test(`opens the remote file at #${fragment} without including the fragment in the resource`, async () => {
+				fileService.setFiles([remoteUri]);
+				const text = `${link.text}#${fragment}`;
+				await createOpener({}).open({ ...link, text, uri: URI.parse(text) });
+				deepStrictEqual(activationResult, {
+					source: 'editor',
+					link: remoteUri.toString(),
+					selection: { startLineNumber: 42, startColumn: 3, endLineNumber, endColumn }
+				});
 			});
-		});
+		}
 
 		const customPtyImplementation = () => { throw new Error('not started in this test'); };
 		const taskAttachment = upcastPartial<NonNullable<IShellLaunchConfig['attachPersistentProcess']>>({ reconnectionProperties: { ownerId: 'Task', data: {} } });

@@ -27,8 +27,17 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { QueryBuilder } from '../../../../services/search/common/queryBuilder.js';
 import { ISearchService } from '../../../../services/search/common/search.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { detectLinks, getLinkSuffix } from './terminalLinkParsing.js';
+import { detectLinks, getLinkSuffix, ILinkSuffix } from './terminalLinkParsing.js';
 import { IShellLaunchConfig, ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
+
+function getSuffixSelection(suffix: ILinkSuffix | null | undefined): ITextEditorSelection | undefined {
+	return suffix?.row === undefined ? undefined : {
+		startLineNumber: suffix.row,
+		startColumn: suffix.col ?? 1,
+		endLineNumber: suffix.rowEnd,
+		endColumn: suffix.colEnd
+	};
+}
 
 export class TerminalLocalFileLinkOpener implements ITerminalLinkOpener {
 	constructor(
@@ -55,15 +64,7 @@ export class TerminalLocalFileLinkOpener implements ITerminalLinkOpener {
 			throw new Error('Tried to open file link without a resolved URI');
 		}
 		const linkSuffix = link.parsedLink ? link.parsedLink.suffix : getLinkSuffix(link.text);
-		let selection: ITextEditorSelection | undefined = link.selection;
-		if (!selection) {
-			selection = linkSuffix?.row === undefined ? undefined : {
-				startLineNumber: linkSuffix.row ?? 1,
-				startColumn: linkSuffix.col ?? 1,
-				endLineNumber: linkSuffix.rowEnd,
-				endColumn: linkSuffix.colEnd
-			};
-		}
+		const selection = link.selection ?? getSuffixSelection(linkSuffix);
 		await this._editorService.openEditor({
 			resource: link.uri,
 			options: { pinned: true, selection, revealIfOpened: true }
@@ -342,7 +343,11 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 			const remoteAuthority = this._fileRemoteAuthority;
 			const isWslInteropPath = isWindows && getRemoteName(remoteAuthority) === 'wsl' && /^\/[a-zA-Z]:(?:\/|$)/.test(link.uri.path);
 			if (remoteAuthority && !link.uri.authority && !isWslInteropPath) {
-				const { uri, selection } = extractSelection(toLocalResource(link.uri, remoteAuthority, Schemas.vscodeRemote));
+				const resource = toLocalResource(link.uri, remoteAuthority, Schemas.vscodeRemote);
+				const suffix = resource.fragment ? getLinkSuffix(`#${resource.fragment}`) : undefined;
+				const { uri, selection } = suffix?.suffix.index === 0
+					? { uri: resource.with({ fragment: '' }), selection: getSuffixSelection(suffix) }
+					: extractSelection(resource);
 				return this._openFileSchemeLink({ ...link, uri, selection: link.selection ?? selection });
 			}
 			try {
