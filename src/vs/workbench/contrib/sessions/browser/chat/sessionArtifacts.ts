@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { cancelOnDispose } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -578,6 +579,7 @@ function isPersistentCommitLookupFailure(error: unknown): boolean {
 class SessionGitHubCommitResolver extends Disposable {
 
 	private readonly _entries = new Map<string, ISessionGitHubCommitEntry>();
+	private readonly _retryScheduler = this._register(new RunOnceScheduler(() => this._resolveUnresolved(), 0));
 
 	constructor(
 		private readonly _gitHubService: ISessionsGitHubService,
@@ -586,7 +588,7 @@ class SessionGitHubCommitResolver extends Disposable {
 	) {
 		super();
 		// Another account, or a refreshed grant, may read what the previous one could not.
-		this._register(workbenchGitHubService.onDidChangeDefaultClient(() => this._retryPersistentFailures()));
+		this._register(workbenchGitHubService.onDidChangeDefaultClient(() => this._retryUnresolved()));
 	}
 
 	get(target: IGitHubCommitTarget): IObservable<GitHubCommit | undefined> {
@@ -634,14 +636,24 @@ class SessionGitHubCommitResolver extends Disposable {
 		});
 	}
 
-	private _retryPersistentFailures(): void {
+	private _retryUnresolved(): void {
 		for (const entry of this._entries.values()) {
-			if (entry.persistentFailures > 0) {
+			if (entry.value.get() === undefined) {
 				entry.persistentFailures = 0;
 				entry.retryAfter = 0;
-				if (!entry.store) {
-					this._resolve(entry);
-				}
+				// The account change aborts a lookup in flight; cancel it so its failure is not logged or counted.
+				entry.store?.dispose();
+				entry.store = undefined;
+			}
+		}
+		// Look up again only after every listener of the account change ran, so the request uses the new client.
+		this._retryScheduler.schedule();
+	}
+
+	private _resolveUnresolved(): void {
+		for (const entry of this._entries.values()) {
+			if (!entry.store && entry.value.get() === undefined) {
+				this._resolve(entry);
 			}
 		}
 	}

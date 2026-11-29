@@ -9,6 +9,7 @@ import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, observableValue, type IReader } from '../../../../../../base/common/observable.js';
@@ -1535,6 +1536,45 @@ suite('Session Artifacts', () => {
 		assert.deepStrictEqual({ beforeChange, afterChange: { attempts, label } }, {
 			beforeChange: { attempts: 1, label: 'Recorded commit' },
 			afterChange: { attempts: 2, label: 'Readable with the other account' },
+		});
+	});
+
+	test('looks a commit up again when the GitHub account changes during the lookup', async () => {
+		const link = URI.parse('https://github.com/microsoft/vscode/commit/abc123');
+		const onDidChangeDefaultClient = disposables.add(new Emitter<void>());
+		const pending: DeferredPromise<GitHubCommit>[] = [];
+		let attempts = 0;
+		const { presentation } = createPresentation([
+			{ id: 'commit', kind: SessionArtifactKind.Commit, label: 'Recorded commit', isArtifact: false, link, commitHash: 'abc123' },
+		], undefined, undefined, async () => {
+			attempts++;
+			if (attempts === 1) {
+				const request = new DeferredPromise<GitHubCommit>();
+				pending.push(request);
+				return request.p;
+			}
+			return {
+				sha: 'abc123',
+				message: 'Read with the new account',
+				url: link.toString(true),
+				author: { login: 'octocat' },
+				committedAt: '2026-09-22T12:00:00Z',
+			};
+		}, false, upcastPartial<IWorkbenchGitHubService>({ onDidChangeDefaultClient: onDidChangeDefaultClient.event, acquireDefaultAccountClient: () => new Promise(() => { }) }));
+		// Like the GitHub API client, abort the requests of the previous account when it changes.
+		disposables.add(onDidChangeDefaultClient.event(() => pending.splice(0).forEach(request => request.error(new CancellationError()))));
+		let label: string | undefined;
+		disposables.add(autorun(reader => {
+			label = presentation.referenceSections.read(reader).flatMap(section => section.entries)[0]?.label;
+		}));
+		await timeout(0);
+		const beforeChange = { attempts, label };
+		onDidChangeDefaultClient.fire();
+		await timeout(0);
+
+		assert.deepStrictEqual({ beforeChange, afterChange: { attempts, label } }, {
+			beforeChange: { attempts: 1, label: 'Recorded commit' },
+			afterChange: { attempts: 2, label: 'Read with the new account' },
 		});
 	});
 
