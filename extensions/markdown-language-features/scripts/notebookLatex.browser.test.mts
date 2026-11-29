@@ -12,7 +12,7 @@ import { chromium } from 'playwright';
 it('renders IPython Latex matrices without treating all LaTeX or Markdown as math', async () => {
 	const matrix = String.raw`\left[ \begin{matrix} 1 & 2 \\ 3 & 4 \end{matrix} \right]`;
 	const mixed = String.raw`Given : $\pi = 3.14$ , $\alpha = \frac{3\pi}{4}\, rad$`;
-	const invalid = String.raw`\left[ \gdef\testmarker{x}\unknowncommand{x} \right]`;
+	const invalid = String.raw`\left[ \gdef\testmarker{z}\gdef\failedmarker{z}\unknowncommand{x} \right]`;
 	const restricted = String.raw`\left[ \htmlClass{inert-test-marker}{x} \right]`;
 	const entries = [
 		'../notebook/index.ts',
@@ -32,8 +32,10 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					: route.fulfill({ status: 404 });
 		});
 		await page.goto('https://notebook.test/');
-		for (const trusted of [true, false]) {
-			const actual = await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted }) => {
+		const trustModes = [true, false];
+		const actual = [];
+		for (const trusted of trustModes) {
+			actual.push(await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted }) => {
 				const load = (name: string) => import(name);
 				const renderer = (await load('/markdown.js')).activate({ workspace: { isTrusted: trusted } });
 				await (await load('/katex.js')).activate({ getRenderer: async () => renderer });
@@ -49,6 +51,11 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					String.raw`\left\langle \begin{matrix} \left(\%\right) & 2 \\right & 3 % ignore \right]
 \end{matrix}\right\rangle`,
 				];
+				render(String.raw`\left[\gdef\testmarker{x}\def\testalias{y}x\right]`);
+				const readMacros = () => render(String.raw`$\testmarker\testalias$`).querySelector('.katex-html')?.textContent;
+				const beforeInvalid = readMacros();
+				const invalidMatchesMarkdown = render(invalid).innerHTML === render(invalid, 'text/markdown').innerHTML;
+				const afterInvalid = readMacros();
 				return {
 					matrixMatchesInline: !!inline.querySelector('.mtable') && bare.innerHTML === inline.innerHTML,
 					nestedMatricesMatchInline: nested.map(text => {
@@ -58,17 +65,18 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					displayModes: [bare, inline, render(`$$${matrix}$$`)].map(node => !!node.querySelector('.katex-display')),
 					proseMatchesMarkdown: [mixed, String.raw`\left[x\right] followed by \left[y\right]`].every(text => render(text).innerHTML === render(text, 'text/markdown').innerHTML),
 					markdownMath: !!render(matrix, 'text/markdown').querySelector('.katex'),
-					invalidMatchesMarkdown: render(invalid).innerHTML === render(invalid, 'text/markdown').innerHTML,
-					macroRemainsUndefined: !!render(String.raw`$\testmarker$`).querySelector('.katex-error'),
+					invalidMatchesMarkdown,
+					macroExpansion: [beforeInvalid, afterInvalid],
+					macroRemainsUndefined: !!render(String.raw`$\failedmarker$`).querySelector('.katex-error'),
 					restrictedClass: !!render(restricted).querySelector('.inert-test-marker'),
 					form: !!render('<form>Given $x$</form>').querySelector('form'),
 				};
-			}, { trusted, matrix, mixed, invalid, restricted });
-			assert.deepStrictEqual(actual, {
-				matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
-				markdownMath: false, invalidMatchesMarkdown: true, macroRemainsUndefined: true, restrictedClass: false, form: trusted,
-			});
+			}, { trusted, matrix, mixed, invalid, restricted }));
 		}
+		assert.deepStrictEqual(actual, trustModes.map(trusted => ({
+			matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
+			markdownMath: false, invalidMatchesMarkdown: true, macroExpansion: ['xy', 'xy'], macroRemainsUndefined: true, restrictedClass: false, form: trusted,
+		})));
 	} finally {
 		await browser.close();
 	}

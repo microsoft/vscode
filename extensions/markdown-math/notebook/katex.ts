@@ -47,19 +47,19 @@ export async function activate(ctx: RendererContext<void>) {
 	document.head.appendChild(styleTemplate);
 
 	const katex = require('@vscode/markdown-it-katex').default;
-	const macros = {};
+	const katexOptions = {
+		globalGroup: true,
+		enableBareBlocks: true,
+		enableFencedBlocks: true,
+		macros: {},
+	};
 	markdownItRenderer.extendMarkdownIt((md: markdownIt.MarkdownIt) => {
-		md.use(katex, {
-			globalGroup: true,
-			enableBareBlocks: true,
-			enableFencedBlocks: true,
-			macros,
-		});
+		md.use(katex, katexOptions);
 
 		const renderMarkdown = md.render;
 		md.render = function (source, env) {
 			if (env?.outputItem?.mime === 'text/latex') {
-				const math = renderBareLatex(source.trim(), macros);
+				const math = renderBareLatex(source.trim(), katexOptions);
 				if (math !== undefined) {
 					return math;
 				}
@@ -69,16 +69,19 @@ export async function activate(ctx: RendererContext<void>) {
 	});
 }
 
-function renderBareLatex(source: string, macros: KatexOptions['macros']): string | undefined {
+function renderBareLatex(source: string, options: KatexOptions): string | undefined {
 	if (!isStandaloneLeftRightPair(source)) {
 		return undefined;
 	}
+	// Publish definitions to markdown-it only after the optional parse succeeds.
+	const macros = { ...options.macros };
 	try {
-		// A failed parse must not change the macros seen by subsequent outputs.
-		return `<p>${renderToString(source, { macros: { ...macros } })}</p>\n`;
+		const html = renderToString(source, { ...options, macros });
+		options.macros = macros;
+		return `<p>${html}</p>\n`;
 	} catch (error) {
 		if (!(error instanceof ParseError) && !(error instanceof RangeError)) {
-			throw error;
+			console.error('Error rendering bare LaTeX', error);
 		}
 		return undefined;
 	}
