@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Terminal as RawXtermTerminal } from '@xterm/xterm';
-import { strictEqual } from 'assert';
+import { deepStrictEqual, strictEqual } from 'assert';
 import { Event } from '../../../../../../base/common/event.js';
+import { isLinux } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastDeepPartial, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -111,6 +112,7 @@ suite('TerminalClipboard', function () {
 		let clipboardService: TestClipboardService;
 		let contribution: TerminalClipboardContribution;
 		let pasted: string | undefined;
+		let mouseConfig: { middleClickBehavior: 'default' | 'paste' };
 
 		setup(async () => {
 			instantiationService = store.add(new TestInstantiationService());
@@ -119,7 +121,8 @@ suite('TerminalClipboard', function () {
 			}));
 			instantiationService.stub(IDialogService, new TestDialogService());
 			instantiationService.stub(INotificationService, new TestNotificationService());
-			instantiationService.stub(ITerminalConfigurationService, upcastPartial<ITerminalConfigurationService>({}));
+			mouseConfig = { middleClickBehavior: 'default' };
+			instantiationService.stub(ITerminalConfigurationService, upcastDeepPartial<ITerminalConfigurationService>({ config: mouseConfig }));
 			clipboardService = new TestClipboardService();
 			instantiationService.stub(IClipboardService, clipboardService);
 
@@ -148,6 +151,17 @@ suite('TerminalClipboard', function () {
 
 			await contribution.paste();
 			strictEqual(pasted, 'hello');
+		});
+		(isLinux ? test : test.skip)('explicit middle-click paste suppresses the native selection paste on release', async () => {
+			const element = document.createElement('div');
+			contribution.xtermOpen(upcastDeepPartial<IXtermTerminal & { raw: RawXtermTerminal }>({ raw: { element } }));
+			const release = () => element.dispatchEvent(new MouseEvent('mouseup', { button: 1, cancelable: true }));
+			const allowNative = release();
+			mouseConfig.middleClickBehavior = 'paste';
+			await clipboardService.writeText('ordinary clipboard');
+			const didPaste = Event.toPromise(contribution.onDidPaste);
+			await contribution.handleMouseEvent(new MouseEvent('mousedown', { button: 1 }));
+			deepStrictEqual([allowNative, release(), await didPaste], [true, false, 'ordinary clipboard']);
 		});
 		test('Clipboard resource fallback when text is empty', async () => {
 			await clipboardService.writeResources([URI.file('/foo/bar.png'), URI.file('/foo/baz.png')]);

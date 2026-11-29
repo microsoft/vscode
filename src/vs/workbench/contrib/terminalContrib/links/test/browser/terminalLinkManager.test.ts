@@ -5,6 +5,7 @@
 
 import { deepStrictEqual, strictEqual } from 'assert';
 import { equals } from '../../../../../../base/common/arrays.js';
+import { isLinux } from '../../../../../../base/common/platform.js';
 import { IEditorOptions } from '../../../../../../editor/common/config/editorOptions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -20,7 +21,8 @@ import { IDetectedLinks, TerminalLinkManager } from '../../browser/terminalLinkM
 import { ITerminalCapabilityImplMap, ITerminalCapabilityStore, TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { ITerminalConfiguration, ITerminalProcessManager } from '../../../../terminal/common/terminal.js';
 import { TestViewDescriptorService } from '../../../../terminal/test/browser/xterm/xtermTestUtils.js';
-import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
+import { TestProductService, TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import type { ILink, Terminal } from '@xterm/xterm';
 import { IXtermCore } from '../../../../terminal/browser/xterm-private.js';
 import { TerminalLinkResolver } from '../../browser/terminalLinkResolver.js';
@@ -65,6 +67,9 @@ class TestLinkManager extends TerminalLinkManager {
 	setLinks(links: IDetectedLinks): void {
 		this._links = links;
 	}
+	getDetectedWords(line: number): Promise<ILink[] | undefined> {
+		return super._getLinksForType(line, 'word');
+	}
 }
 
 suite('TerminalLinkManager', () => {
@@ -94,6 +99,7 @@ suite('TerminalLinkManager', () => {
 		instantiationService.stub(IContextMenuService, store.add(instantiationService.createInstance(ContextMenuService)));
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.set(IProductService, TestProductService);
 		instantiationService.stub(IStorageService, store.add(new TestStorageService()));
 		instantiationService.stub(IThemeService, themeService);
 		instantiationService.stub(IViewDescriptorService, viewDescriptorService);
@@ -110,6 +116,21 @@ suite('TerminalLinkManager', () => {
 				return undefined;
 			}
 		} as Partial<ITerminalCapabilityStore> as any, instantiationService.createInstance(TerminalLinkResolver)));
+	});
+
+	(isLinux ? test : test.skip)('middle-click on a word preserves native selection paste unless the application handles the mouse', async () => {
+		await new Promise<void>(resolve => xterm.write('printed', resolve));
+		const [word] = (await linkManager.getDetectedWords(1))!;
+		const middleClick = (modifiers?: MouseEventInit) => {
+			const event = new MouseEvent('mouseup', { button: 1, cancelable: true, ...modifiers });
+			word.activate(event, word.text);
+			return event.defaultPrevented;
+		};
+		const normal = middleClick();
+		await new Promise<void>(resolve => xterm.write('\x1b[?1000h', resolve));
+		const tracked = [middleClick(), middleClick({ shiftKey: true })];
+		xterm.options.mouseEventsRequireAlt = true;
+		deepStrictEqual([normal, tracked, [middleClick(), middleClick({ altKey: true })]], [false, [true, false], [false, true]]);
 	});
 
 	suite('registerExternalLinkProvider', () => {

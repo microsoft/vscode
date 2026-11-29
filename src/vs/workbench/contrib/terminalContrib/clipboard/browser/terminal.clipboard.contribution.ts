@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Terminal as RawXtermTerminal } from '@xterm/xterm';
+import { addDisposableListener, EventType } from '../../../../../base/browser/dom.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -71,6 +72,17 @@ export class TerminalClipboardContribution extends Disposable implements ITermin
 				}
 			}
 		}));
+	}
+
+	xtermOpen(xterm: IXtermTerminal & { raw: RawXtermTerminal }): void {
+		if (isLinux && xterm.raw.element) {
+			this._register(addDisposableListener(xterm.raw.element, EventType.MOUSE_UP, event => {
+				if (event.button === 1 && this._terminalConfigurationService.config.middleClickBehavior === 'paste') {
+					// The configured paste already read CLIPBOARD on mousedown; don't also paste PRIMARY.
+					event.preventDefault();
+				}
+			}));
+		}
 	}
 
 	async copySelection(asHtml?: boolean, command?: ITerminalCommand): Promise<void> {

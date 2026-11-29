@@ -6,7 +6,7 @@
 import { EventType } from '../../../../../base/browser/dom.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { DisposableStore, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { isMacintosh, OS } from '../../../../../base/common/platform.js';
+import { isLinux, isMacintosh, OS } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import * as nls from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -200,6 +200,14 @@ export class TerminalLinkManager extends DisposableStore {
 	private _setupLinkDetector(id: string, detector: ITerminalLinkDetector, isExternal: boolean = false): ILinkProvider {
 		const detectorAdapter = this.add(this._instantiationService.createInstance(TerminalLinkDetectorAdapter, detector));
 		this.add(detectorAdapter.onDidActivateLink(e => {
+			if (isLinux && e.event?.button === 1) {
+				// Let Chromium paste PRIMARY unless xterm reports this click to the application.
+				const forceSelection = this._xterm.options.mouseEventsRequireAlt ? !e.event.altKey : e.event.shiftKey;
+				if (this._xterm.modes.mouseTrackingMode !== 'none' && !forceSelection) {
+					e.event.preventDefault();
+				}
+				return;
+			}
 			// Prevent default electron link handling so Alt+Click mode works normally
 			e.event?.preventDefault();
 			// Require correct modifier on click unless event is coming from linkQuickPick selection
