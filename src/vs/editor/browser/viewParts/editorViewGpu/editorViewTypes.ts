@@ -127,12 +127,12 @@ export interface LineLabelInput {
 	marginRight?: number;
 }
 
-export type DecorationStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'wavy';
+export type DecorationStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'wavy' | 'double';
 export type DecorationKindInput =
 	| { kind: 'background'; color: number }
 	| { kind: 'foreground'; color: number }
 	| { kind: 'underline'; color: number; style?: DecorationStrokeStyle; width?: number; inside?: boolean }
-	| { kind: 'border'; color: number; style?: Exclude<DecorationStrokeStyle, 'wavy'>; width?: number };
+	| { kind: 'border'; color: number; style?: Exclude<DecorationStrokeStyle, 'wavy' | 'double'>; width?: number };
 
 export interface DecorationInput extends SelectionInput {
 	id: number;
@@ -268,6 +268,11 @@ export interface EditorView {
 	 * renderer's WebGPU device. Absent in npm 0.0.1, and `false` on WebGL2.
 	 */
 	readonly supportsSurfaces?: boolean;
+	/**
+	 * The stroke styles decorations can use; a renderer rejects a batch with
+	 * another. Absent in npm 0.0.3 and older, which lack `'double'`.
+	 */
+	readonly decorationStrokeStyles?: readonly DecorationStrokeStyle[];
 	attachSurface?(id: string, canvas: HTMLCanvasElement, width: number, height: number): void;
 	resizeSurface?(id: string, width: number, height: number): void;
 	detachSurface?(id: string): void;

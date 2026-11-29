@@ -202,10 +202,45 @@ suite('EditorViewDecorationResolver', () => {
 		]);
 	});
 
+	test('resolves a marker\'s box fill and double border in DOM paint order', () => {
+		const svg = encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 3" height="3" width="6">'
+			+ '<g fill="#00ff00"><polygon points="5.5,0 2.5,3 1.1,3 4.1,0"/>'
+			+ '<polygon points="4,0 6,2 6,0.6 5.4,0"/><polygon points="0,2 1,3 2.4,3 0,0.6"/></g></svg>'
+		);
+		// `.squiggly-error` with `editorError.border` and `editorError.background`.
+		const cssResolver = resolver(`
+			.monaco-editor .marker {
+				border-bottom: 4px double rgb(255, 0, 0);
+				background: url("data:image/svg+xml,${svg}") repeat-x bottom left;
+			}
+			.monaco-editor .marker::before {
+				display: block;
+				content: '';
+				width: 100%;
+				height: 100%;
+				background: rgba(255, 0, 0, 0.2);
+			}
+		`);
+
+		const wave = { kind: 'underline', color: 0x00ff00ff, style: 'wavy', width: 3, inside: true };
+		const fill = { kind: 'background', color: 0xff000033 };
+		assert.deepStrictEqual(cssResolver.resolve(decoration('marker'), 1, ['solid', 'double'])?.map(item => item.kind), [
+			wave,
+			{ kind: 'underline', color: 0xff0000ff, style: 'double', width: 4, inside: false },
+			fill,
+		]);
+		assert.deepStrictEqual(cssResolver.resolve(decoration('marker'), 4)?.map(item => item.kind), [
+			wave,
+			{ kind: 'underline', color: 0xff0000ff, style: 'solid', width: 1, inside: false },
+			fill,
+		], 'one stripe for renderers without double strokes');
+	});
+
 	test('keeps unsupported computed paint on the DOM fallback', () => {
 		const cssResolver = resolver(`
 			.monaco-editor .mixed-border { border-top: 1px solid red; border-bottom: 2px dashed blue; }
-			.monaco-editor .double-border { background-color: #123456; border-bottom: 4px double red; }
+			.monaco-editor .double-border { background-color: #123456; border: 4px double red; box-sizing: border-box; }
 			.monaco-editor .dashed-border { border: 1px dashed red; box-sizing: border-box; }
 			.monaco-editor .content-box-border { border: 1px solid red; }
 			.monaco-editor .pseudo::before { content: ""; display: block; background-color: red; }
@@ -213,10 +248,10 @@ suite('EditorViewDecorationResolver', () => {
 		`);
 
 		assert.strictEqual(cssResolver.resolve(decoration('mixed-border'), 1), undefined, 'mixed border sides');
-		assert.strictEqual(cssResolver.resolve(decoration('double-border'), 2), undefined, 'double border');
+		assert.strictEqual(cssResolver.resolve(decoration('double-border'), 2), undefined, 'full double border');
 		assert.strictEqual(cssResolver.resolve(decoration('dashed-border'), 3), undefined, 'full dashed border');
 		assert.strictEqual(cssResolver.resolve(decoration('content-box-border'), 3), undefined, 'content-box full border');
-		assert.strictEqual(cssResolver.resolve(decoration('pseudo'), 2), undefined, 'painted pseudo-element');
+		assert.strictEqual(cssResolver.resolve(decoration('pseudo'), 2), undefined, 'painted pseudo-element smaller than the box');
 		assert.strictEqual(cssResolver.resolve(decoration('pseudo-border'), 3), undefined, 'bordered pseudo-element');
 		assert.strictEqual(cssResolver.resolve(decoration('missing-rule'), 3), undefined, 'unknown CSS');
 	});

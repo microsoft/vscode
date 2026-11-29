@@ -155,6 +155,9 @@ export class EditorViewDecorationResolver {
 		this._baseline = document.createElement('div');
 		this._baseline.className = 'cdr';
 		this._probe = document.createElement('div');
+		// The size of a rendered `.cdr` box, which a `::before` can fill.
+		this._probe.style.width = '100px';
+		this._probe.style.height = '20px';
 		line.append(this._baseline, this._probe);
 		this._container.append(line);
 
@@ -471,7 +474,7 @@ export class EditorViewDecorationResolver {
 		return this.resolve(decoration, 0) !== undefined;
 	}
 
-	public resolve(decoration: ViewModelDecoration, firstId: number): readonly DecorationInput[] | undefined {
+	public resolve(decoration: ViewModelDecoration, firstId: number, strokeStyles?: readonly DecorationStrokeStyle[]): readonly DecorationInput[] | undefined {
 		const className = decoration.options.className?.trim();
 		if (!className) {
 			return undefined;
@@ -499,8 +502,20 @@ export class EditorViewDecorationResolver {
 		return paint.kinds.map((kind, index) => ({
 			id: firstId + index,
 			...range,
-			kind,
+			kind: this._drawableKind(kind, strokeStyles),
 		}));
+	}
+
+	/**
+	 * A renderer without `double` strokes (npm 0.0.3 and older) rejects them,
+	 * so it gets one of the two stripes.
+	 */
+	private _drawableKind(kind: DecorationKindInput, strokeStyles: readonly DecorationStrokeStyle[] | undefined): DecorationKindInput {
+		if (kind.kind !== 'underline' || kind.style !== 'double' || strokeStyles?.includes('double')) {
+			return kind;
+		}
+		const width = kind.width ?? 1;
+		return { ...kind, style: 'solid', width: width < 3 ? width : Math.floor((width + 1) / 3) };
 	}
 
 	private _resolvePaint(className: string): IResolvedDecorationPaint | undefined {
@@ -530,8 +545,11 @@ export class EditorViewDecorationResolver {
 			const after = window.getComputedStyle(this._probe, '::after');
 
 			if (this._hasUnsupportedPaint(style, baseline)
-				|| this._pseudoElementPaints(before)
 				|| this._pseudoElementPaints(after)) {
+				return undefined;
+			}
+			const boxFill = this._readBoxFill(style, before, window.getComputedStyle(this._baseline, '::before'));
+			if (boxFill === null) {
 				return undefined;
 			}
 
@@ -563,6 +581,10 @@ export class EditorViewDecorationResolver {
 			}
 			if (stroke) {
 				kinds.push(stroke);
+			}
+			// A child paints after its parent's background and border.
+			if (boxFill) {
+				kinds.push({ kind: 'background', color: this._packColor(boxFill) });
 			}
 			return kinds.length > 0 ? kinds : undefined;
 		} finally {
@@ -611,6 +633,49 @@ export class EditorViewDecorationResolver {
 			|| this._hasVisibleOutline(style);
 	}
 
+	/**
+	 * The color of a `::before` that only fills its decoration's box, as the
+	 * marker classes' `editorError.background` does (`.squiggly-error::before`).
+	 * `undefined` when it paints nothing, `null` when it paints anything else.
+	 */
+	private _readBoxFill(style: CSSStyleDeclaration, before: CSSStyleDeclaration, baselineBefore: CSSStyleDeclaration): Color | undefined | null {
+		if (!this._pseudoElementPaints(before)) {
+			return undefined;
+		}
+		const fill = this._visibleColor(before.backgroundColor);
+		const sides = ['top', 'right', 'bottom', 'left'];
+		const unchanged = [
+			'opacity',
+			'visibility',
+			'filter',
+			'transform',
+			'mix-blend-mode',
+			'clip-path',
+			'mask-image',
+			'border-radius',
+			'background-clip',
+			...sides.map(side => `padding-${side}`),
+			...sides.map(side => `margin-${side}`),
+		];
+		// Its resolved size is the decoration's, so it covers the line box: a
+		// border or padding inside a `border-box` decoration shrinks it.
+		if (!fill
+			|| (before.content !== '""' && before.content !== '\'\'')
+			|| before.display !== 'block'
+			|| before.position !== 'static'
+			|| before.float !== 'none'
+			|| before.width !== style.width
+			|| before.height !== style.height
+			|| before.backgroundImage !== 'none'
+			|| before.boxShadow !== 'none'
+			|| this._hasVisibleBorder(before)
+			|| this._hasVisibleOutline(before)
+			|| unchanged.some(property => before.getPropertyValue(property) !== baselineBefore.getPropertyValue(property))) {
+			return null;
+		}
+		return fill;
+	}
+
 	private _hasVisibleBorder(style: CSSStyleDeclaration): boolean {
 		return ['top', 'right', 'bottom', 'left'].some(side => {
 			const borderStyle = style.getPropertyValue(`border-${side}-style`);
@@ -640,7 +705,7 @@ export class EditorViewDecorationResolver {
 		}
 
 		const first = sides[0];
-		if (visibleCount !== 4 || !first || style.boxSizing !== 'border-box' || first.style === 'dashed'
+		if (visibleCount !== 4 || !first || style.boxSizing !== 'border-box' || first.style === 'dashed' || first.style === 'double'
 			|| sides.some(side => !side
 				|| side.width !== first.width
 				|| side.style !== first.style
@@ -657,7 +722,7 @@ export class EditorViewDecorationResolver {
 
 	private _readBorderSide(style: CSSStyleDeclaration, side: string): IBorderSide | undefined {
 		const borderStyle = style.getPropertyValue(`border-${side}-style`);
-		if (borderStyle !== 'solid' && borderStyle !== 'dotted' && borderStyle !== 'dashed') {
+		if (borderStyle !== 'solid' && borderStyle !== 'dotted' && borderStyle !== 'dashed' && borderStyle !== 'double') {
 			return undefined;
 		}
 		const width = Number.parseFloat(style.getPropertyValue(`border-${side}-width`));
