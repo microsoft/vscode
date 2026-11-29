@@ -3,7 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { win32 } from '../../../base/common/path.js';
 import type { ICommandResult } from './devContainerSamples.js';
+
+/** Whether an executable path names WSLc: its file name is `wslc` or `wslc.exe`, in any case and with either path separator. */
+export function isWslcExecutable(path: string): boolean {
+	return /^wslc(?:\.exe)?$/i.test(win32.basename(path));
+}
 
 /** A Docker CLI command converted for another container engine's CLI. */
 export interface IDevContainerEngineCommand {

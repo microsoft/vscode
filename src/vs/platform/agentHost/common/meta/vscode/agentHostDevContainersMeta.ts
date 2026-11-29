@@ -22,7 +22,10 @@ export function supportsAgentHostDevContainerEnvironments(result: InitializeResu
 	return supportsAgentHostDevContainers(result) && result?._meta?.[AgentHostDevContainerEnvironmentsCapabilityMetaKey] === true;
 }
 
-/** Whether the host lists the folder Dev Containers on its Docker engine and connects to them only while they run on request. */
+/**
+ * Whether the host lists the folder Dev Containers on its container engines, only Docker's on hosts without
+ * {@link supportsAgentHostDevContainerEngines}, and connects to them only while they run on request.
+ */
 export function supportsAgentHostDevContainerFolderContainers(result: InitializeResult | undefined): boolean {
 	return supportsAgentHostDevContainers(result) && result?._meta?.[AgentHostDevContainerFolderContainersCapabilityMetaKey] === true;
 }

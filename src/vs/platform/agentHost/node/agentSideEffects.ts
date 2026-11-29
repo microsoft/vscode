@@ -29,7 +29,7 @@ import { resolveAgentMessageProvenance } from '../common/agentMessageProvenance.
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { isRenameChatTool } from '../common/serverToolNames.js';
 import { type AgentHostPrewarmSkipReason, type CodexModelProvider, AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
-import { AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
+import { AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
 import { readCodexSessionModel, withCodexSessionModel } from '../common/meta/codexSessionModel.js';
 import { isPresentationOnlyToolCall, readToolCallMeta, toToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isAgentMergeMessage } from '../common/meta/agentMergeMessageMeta.js';
@@ -2373,7 +2373,7 @@ export class AgentSideEffects extends Disposable {
 				await this._discardPendingTurnStartCheckpoint(checkpointCapture, sessionChannel, chatUri, turnId);
 				return;
 			}
-			routed?.publish();
+			routed?.publish?.();
 			if (agent.id === CODEX_AGENT_PROVIDER_ID) {
 				const state = this._stateManager.getSessionState(sessionChannel);
 				if (state?.defaultChat === chat) {
@@ -2410,7 +2410,7 @@ export class AgentSideEffects extends Disposable {
 			this._turnTracker.markSendStage(turnChannel, turnId, 'attachments');
 			const resolvedAttachments = await this._resolveChatAttachments(message.attachments);
 			this._turnTracker.markSendStage(turnChannel, turnId, 'contributions');
-			const contribution = await this._chatContributions.outgoingTurn({ session: sessionChannel, chat, message, turnId, workingDirectories: resolvedWorkingDirectories });
+			const contribution = await this._chatContributions.outgoingTurn({ session: sessionChannel, chat, message, turnId, workingDirectories: resolvedWorkingDirectories, ...(routed?.decisions ? { modelDecisions: routed.decisions } : {}) });
 			const sendContext = {
 				...clientOperationContext,
 				originalMessageText: message.text,
@@ -2544,9 +2544,9 @@ export class AgentSideEffects extends Disposable {
 		};
 		if (!chosen) {
 			publish();
-			return undefined;
+			return { decisions: resolution.decisions };
 		}
-		return { selection: chosen, publish };
+		return { selection: chosen, publish, decisions: resolution.decisions };
 	}
 
 	private _routedTurnKey(channel: ProtocolURI, turnId: string): string {
@@ -2822,10 +2822,11 @@ function buildTurnFailureError(stage: AgentHostTurnFailureStage, err: unknown): 
 	return { errorType, message };
 }
 
-/** A routed turn's model, and the routing to publish once the chat is on it. */
+/** A routed turn's model, and the routing to publish once the chat is on it. A turn that keeps the chat's model has neither: its routing is published already. */
 interface IRoutedTurnModel {
-	readonly selection: ModelSelection;
-	publish(): void;
+	readonly selection?: ModelSelection;
+	publish?(): void;
+	readonly decisions?: readonly IAgentTurnModelDecision[];
 }
 
 function modelRouterOutcomeOf(routed: IModelRoutedInfo | undefined): ModelRouterOutcome {

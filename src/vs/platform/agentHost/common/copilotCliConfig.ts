@@ -68,6 +68,8 @@ export const enum CopilotCliConfigKey {
 	Opus48Prompt = 'opus48Prompt',
 	/** Send the system prompt in the runtime's stability-ordered prompt-cache layout. Off by default. */
 	StabilityOrderedPrompt = 'stabilityOrderedPrompt',
+	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
+	AdaptivePromptCache = 'adaptivePromptCache',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
 	ProgrammaticToolCalling = 'programmaticToolCalling',
 	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
@@ -156,6 +158,8 @@ export const CopilotLocalIndexEnabledSettingId = 'github.copilot.chat.localIndex
 export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Prompt.enabled';
 
 export const CopilotStabilityOrderedPromptEnabledSettingId = 'chat.copilot.stabilityOrderedPrompt.enabled';
+
+export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptivePromptCache.enabled';
 
 export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
 
@@ -391,6 +395,12 @@ export const copilotCliConfigSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.stabilityOrderedPrompt.title', "Stability-Ordered System Prompt"),
 		description: localize('agentHost.config.stabilityOrderedPrompt.description', "When enabled, Copilot SDK sessions order the system prompt by how often each section changes, so sessions with the same tools and workspace can reuse each other's prompt cache. This moves per-session sections, such as the environment and session folder, to the end of the system prompt."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.AdaptivePromptCache]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.adaptivePromptCache.title', "Adaptive Prompt Cache"),
+		description: localize('agentHost.config.adaptivePromptCache.description', "When enabled, Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime for each request, and keep the cache warm with small background requests while the session is idle or a tool is running."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgrammaticToolCalling]: schemaProperty<boolean>({

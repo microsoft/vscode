@@ -55,7 +55,7 @@ export class DevContainerAgentHostProtocolClient extends Disposable implements I
 		if (result.error) {
 			throw new Error('Invalid Dev Container folder containers response');
 		}
-		return result.content;
+		return result.content.flatMap(({ folder, running, engine }) => engine === undefined ? [{ folder, running }] : isDevContainerEngine(engine) ? [{ folder, running, engine }] : []);
 	}
 
 	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {

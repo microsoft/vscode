@@ -2133,6 +2133,22 @@ export interface IAgentTurnModelResolution {
 	readonly routed?: IModelRoutedInfo;
 	/** Short notices shown in the turn. */
 	readonly notices: readonly string[];
+	/** The decisions asked of a model to resolve this turn, which the host shows so a pick can be checked. */
+	readonly decisions?: readonly IAgentTurnModelDecision[];
+}
+
+/** A decision an agent asked a model for to resolve a turn's model, as a chat shows it. */
+export interface IAgentTurnModelDecision {
+	/** Who decided, by an id that stays the same across turns, such as a model router's name. A chat's decisions by one decider are shown together. */
+	readonly decider: string;
+	/** The decider's display name. */
+	readonly label: string;
+	/** What was done with the answer, such as "Picked quick". */
+	readonly outcome: string;
+	/** A finished turn: its message is what was sent, and its response is what came back. */
+	readonly turn: Turn;
+	/** The model did not answer. */
+	readonly failed?: boolean;
 }
 
 /** How {@link IAgent.setChatWorkingDirectory} changes a chat's folders. */

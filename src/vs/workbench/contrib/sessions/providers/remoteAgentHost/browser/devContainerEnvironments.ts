@@ -319,7 +319,7 @@ export class DevContainerEnvironments extends Disposable {
 		this._host.stageConnection(connector, state.uri, connection, sourceEntry && resolveRemoteAgentHostEntryAuthority(sourceEntry));
 		state.staged = true;
 		state.defaultDirectory = connection.defaultDirectory;
-		if (connection.engine && connection.engine !== state.engine) {
+		if (connection.engine !== state.engine) {
 			state.engine = connection.engine;
 			this._writeStored(this._readStored().map(stored => stored.id === state.stored.id ? { ...stored, engine: connection.engine } : stored));
 		}

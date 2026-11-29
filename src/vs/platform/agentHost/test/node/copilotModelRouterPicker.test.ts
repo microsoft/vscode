@@ -138,11 +138,18 @@ suite('DecisionsModelRouterPicker', () => {
 				{ kind: 'score', name: 'effort', score: 2.1, level: 'High', confidence: 0.7 },
 			],
 		});
-		const clear = await new DecisionsModelRouterPicker(async () => answers(false)).pick(pickRequest());
+		let asked: IAgentDecisionsRequest | undefined;
+		const { call, ...clear } = await new DecisionsModelRouterPicker(async request => { asked = request; return answers(false); }).pick(pickRequest());
 		const tie = await new DecisionsModelRouterPicker(async () => answers(true)).pick(pickRequest());
-		assert.deepStrictEqual([clear, { model: tie.model, confidence: tie.confidence }], [
+		// The call is what was sent and who answered; its duration is not compared.
+		assert.deepStrictEqual([clear, { model: tie.model, confidence: tie.confidence }, call && { ...call, durationMs: 0 }], [
 			{ model: 'opus', confidence: 0.8, probabilities: { opus: 0.8, haiku: 0.2 }, effortScore: 2.1 },
 			{ model: undefined, confidence: 0 },
+			{
+				decisionModel: 'gpt-6-luna-decisions', durationMs: 0, text: 'plan the migration', facts: [], recentTurns: [],
+				routes: asked?.questions.flatMap(question => question.kind === 'choice' ? question.options.map(option => ({ id: option.value, description: option.description })) : []),
+				questions: asked?.questions.map(question => ({ name: question.name, instructions: question.instructions })),
+			},
 		]);
 	});
 
