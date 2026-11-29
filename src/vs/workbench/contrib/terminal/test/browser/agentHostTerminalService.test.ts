@@ -18,7 +18,7 @@ import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHos
 import { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { TerminalClaimKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
-import type { ClientAnnotationsAction, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
+import type { ActionEnvelope, ClientAnnotationsAction, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IShellLaunchConfig, ITerminalChildProcess } from '../../../../../platform/terminal/common/terminal.js';
@@ -112,16 +112,28 @@ class TestAgentConnection extends mock<IAgentConnection>() {
 	}
 
 	override getSubscription<T>(): IReference<IAgentSubscription<T>> {
+		const onDidApplyAction = this._onDidApplyAction;
 		return {
 			object: {
 				value: { title: 'Test Terminal', content: [], claim: { kind: TerminalClaimKind.Client, clientId: this.clientId } },
 				verifiedValue: undefined,
 				onDidChange: Event.None,
 				onWillApplyAction: Event.None,
-				onDidApplyAction: Event.None,
+				onDidApplyAction: onDidApplyAction.event,
 			} as IAgentSubscription<T>,
 			dispose: () => { this.disposedSubscriptions++; },
 		};
+	}
+
+	private readonly _onDidApplyAction = new Emitter<ActionEnvelope>();
+
+	/** Delivers an action the host applied to a terminal, such as the end of a command its shell reported. */
+	fireTerminalAction(action: TerminalAction): void {
+		this._onDidApplyAction.fire({ channel: '', action, serverSeq: 1, origin: undefined });
+	}
+
+	disposeEmitters(): void {
+		this._onDidApplyAction.dispose();
 	}
 }
 
@@ -136,6 +148,7 @@ suite('AgentHostTerminalService', () => {
 	setup(() => {
 		terminalService = new TestTerminalService(store);
 		connection = new TestAgentConnection();
+		store.add({ dispose: () => connection.disposeEmitters() });
 		profileProviders = new Map();
 		remoteHosts = [];
 		service = store.add(new AgentHostTerminalService(
@@ -182,6 +195,28 @@ suite('AgentHostTerminalService', () => {
 			{ name: undefined, icon: undefined, hostLabel: isWeb ? undefined : 'devbox', isRemotePty: true },
 			{ name: undefined, icon: ThemeIcon.fromId(Codicon.chatSparkle.id), hostLabel: isWeb ? undefined : 'buildbox', isRemotePty: true },
 		]);
+	});
+
+	test('reports the exit code of each command the host reports finished in a terminal, also when it subscribes before the pty starts', async () => {
+		const otherConnection = new TestAgentConnection('other-client');
+		store.add({ dispose: () => otherConnection.disposeEmitters() });
+		const instance = await service.createTerminal(connection);
+		const other = await service.createTerminal(otherConnection);
+		const finished: (number | undefined)[] = [];
+		const otherFinished: (number | undefined)[] = [];
+		store.add(service.onDidFinishCommand(instance)!(exitCode => finished.push(exitCode)));
+		store.add(service.onDidFinishCommand(other)!(exitCode => otherFinished.push(exitCode)));
+		await terminalService.createPty(0).start();
+		await terminalService.createPty(1).start();
+
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'install', commandLine: 'sudo apt-get install -y bubblewrap', timestamp: 1 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandFinished, commandId: 'install', exitCode: 100, durationMs: 5 });
+
+		assert.deepStrictEqual({ finished, otherFinished, notAgentHost: service.onDidFinishCommand(store.add(new TestTerminalInstance())) }, {
+			finished: [100],
+			otherFinished: [],
+			notAgentHost: undefined,
+		});
 	});
 
 	test('instance disposal locally disposes a created PTY without deleting the host terminal', async () => {

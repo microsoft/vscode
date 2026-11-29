@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue, transaction } from '../../../../base/common/observable.js';
 import { isWeb } from '../../../../base/common/platform.js';
@@ -148,6 +149,13 @@ export interface IAgentHostTerminalService {
 	isCommandExecuting(instance: ITerminalInstance): boolean | undefined;
 
 	/**
+	 * Fires with the exit code of each shell command that finishes in the given agent host terminal, as its host
+	 * reports it: these terminals have no command detection of their own. Returns `undefined` when the terminal is
+	 * not an agent host terminal.
+	 */
+	onDidFinishCommand(instance: ITerminalInstance): Event<number | undefined> | undefined;
+
+	/**
 	 * Records that a command line is about to be submitted to the shell
 	 * prompt of the given agent host terminal, so that
 	 * {@link isCommandExecuting} reports it as busy until the shell reports
@@ -199,6 +207,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	 */
 	private readonly _creatingInstanceKeys = new Map<IShellLaunchConfig, IAgentHostTerminalRegistration>();
 	private readonly _pendingRevives = new Map<string, Promise<ITerminalInstance>>();
+	private readonly _onDidFinishPtyCommand = this._register(new Emitter<{ readonly key: string; readonly exitCode: number | undefined }>());
 
 	constructor(
 		@ITerminalService private readonly _terminalService: ITerminalService,
@@ -485,6 +494,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	/** Creates the registration that owns the pty produced for {@link key}. */
 	private _createPtyRegistration(key: string, clientId: string): IAgentHostPtyRegistration {
 		let pty: AgentHostPty | undefined;
+		let commandFinishedListener: IDisposable | undefined;
 		let isDisposed = false;
 		return {
 			setPty: value => {
@@ -493,6 +503,8 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					return;
 				}
 				pty = value;
+				commandFinishedListener?.dispose();
+				commandFinishedListener = value.onCommandFinished(e => this._onDidFinishPtyCommand.fire({ key, exitCode: e.exitCode }));
 				this._activePtys.set(key, { pty, clientId });
 			},
 			dispose: () => {
@@ -500,6 +512,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					return;
 				}
 				isDisposed = true;
+				commandFinishedListener?.dispose();
 				if (this._activePtys.get(key)?.pty === pty) {
 					this._activePtys.delete(key);
 				}
@@ -568,6 +581,15 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 
 	isCommandExecuting(instance: ITerminalInstance): boolean | undefined {
 		return this._getActivePty(instance)?.isCommandExecuting;
+	}
+
+	onDidFinishCommand(instance: ITerminalInstance): Event<number | undefined> | undefined {
+		const key = this._getRegistration(instance)?.key;
+		if (key === undefined) {
+			return undefined;
+		}
+		// The pty may start after the caller subscribes, and reconnection may replace it: follow the key, not one pty.
+		return Event.map(Event.filter(this._onDidFinishPtyCommand.event, e => e.key === key), e => e.exitCode);
 	}
 
 	markCommandPending(instance: ITerminalInstance): void {
