@@ -1011,13 +1011,11 @@ suite('workspace label decorator', () => {
 			named: verbosities.map(verbose => agentsModeLabelService.getWorkspaceLabel(named, { verbose })),
 			namedWithFolder: agentsModeLabelService.getWorkspaceLabel(namedWithFolder),
 			namedWithFolders: agentsModeLabelService.getWorkspaceLabel(namedWithFolders),
-			unnamed: agentsModeLabelService.getWorkspaceLabel(new Workspace('id', [])),
 			editorModeWithFolder: labelService.getWorkspaceLabel(namedWithFolder),
 		}, {
 			named: ['Agents Window', 'Agents Window', 'Agents Window', 'Agents Window'],
 			namedWithFolder: 'repo',
 			namedWithFolders: 'Agents Window',
-			unnamed: '',
 			editorModeWithFolder: 'agent-sessions (Workspace)',
 		});
 	});

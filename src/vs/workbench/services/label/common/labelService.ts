@@ -409,9 +409,14 @@ export class LabelService extends Disposable implements ILabelService {
 	getWorkspaceLabel(workspace: IWorkspace | IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | URI, options?: { verbose?: Verbosity; withLocation?: boolean }): string {
 		if (isWorkspace(workspace)) {
 			// An editor window in Agents mode is labeled like a folder window when exactly one folder is mounted,
-			// and by its name otherwise: its workspace file is the Agents window's and never names it
+			// and by its name otherwise, if it has one: its workspace file is the Agents window's and never names it
 			if (this.agentsModeService.isActive) {
-				return workspace.folders.length === 1 ? this.getWorkspaceLabel(workspace.folders[0].uri, options) : workspace.name ?? '';
+				if (workspace.folders.length === 1) {
+					return this.getWorkspaceLabel(workspace.folders[0].uri, options);
+				}
+				if (workspace.name) {
+					return workspace.name;
+				}
 			}
 
 			const identifier = toWorkspaceIdentifier(workspace);
