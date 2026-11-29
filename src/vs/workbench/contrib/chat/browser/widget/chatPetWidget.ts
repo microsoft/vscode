@@ -2230,7 +2230,7 @@ export class ChatPetWidget extends Disposable {
 			if (!enabled || !model) {
 				return;
 			}
-			observableSignalFromEvent(this, model.onDidChange).read(reader);
+			observableSignalFromEvent(this, Event.filter(model.onDidChange, e => e.kind === 'initialize' || e.kind === 'addRequest' || e.kind === 'removeRequest' || e.kind === 'addResponse')).read(reader);
 			const activeSubagentIds = new Set<string>();
 			let initializing = true;
 			for (const request of model.getRequests()) {
@@ -2280,6 +2280,15 @@ export class ChatPetWidget extends Disposable {
 				}));
 			}
 			initializing = false;
+			// Preserve the order of surviving identities when the request list changes.
+			const orderedIds = new Set([...this._activeSubagentIds].filter(id => activeSubagentIds.has(id)));
+			for (const id of activeSubagentIds) {
+				orderedIds.add(id);
+			}
+			activeSubagentIds.clear();
+			for (const id of orderedIds) {
+				activeSubagentIds.add(id);
+			}
 			this._updateSubagentPets(activeSubagentIds);
 		}));
 
@@ -2706,6 +2715,7 @@ export class ChatPetWidget extends Disposable {
 	}
 
 	private _updatePlatformPosition(): void {
+		this._scheduleSubagentPetResize();
 		if (this._enabled && this._subagentPets.size) {
 			this._settleSubagentPets(true);
 		}

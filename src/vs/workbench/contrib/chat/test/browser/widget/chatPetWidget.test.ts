@@ -27,7 +27,7 @@ import { TestStorageService } from '../../../../../test/common/workbenchTestServ
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { ChatResponseModelChangeReason, IChatModel, IChatProgressResponseContent, IChatRequestModel, IChatResponseModel, IResponse } from '../../../common/model/chatModel.js';
+import { ChatResponseModelChangeReason, IChatChangeEvent, IChatModel, IChatProgressResponseContent, IChatRequestModel, IChatResponseModel, IResponse } from '../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatPetJumpGameModel, IChatPetJumpPlatform, IChatPetJumpWall } from '../../../common/chatPetJumpGame.js';
 import { IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
@@ -3115,18 +3115,20 @@ suite('ChatPetWidget', () => {
 	test('subagent pets preserve waiting order when an earlier response changes', async () => {
 		const { widget, firstHost, overlay } = createHostTransitionHarness(true);
 		const changed = disposables.add(new Emitter<ChatResponseModelChangeReason>());
+		const modelChanged = disposables.add(new Emitter<IChatChangeEvent>());
 		const olderTools = Array.from({ length: 11 }, (_, index) => createSubagentTool(`older-${index}`));
 		const newerTools = [createSubagentTool('newer')];
+		let reads = 0;
 		const requests = [olderTools, newerTools].map((parts, index) => {
 			const response = new class extends mock<IChatResponseModel>() {
 				override readonly onDidChange = index === 0 ? changed.event : Event.None;
 				override readonly isPendingConfirmation = constObservable(undefined);
-				override readonly response = new class extends mock<IResponse>() { override readonly value = parts; }();
+				override readonly response = new class extends mock<IResponse>() { override get value(): IChatProgressResponseContent[] { reads++; return parts; } }();
 			}();
 			return new class extends mock<IChatRequestModel>() { override readonly id = `request-${index}`; override readonly response = response; }();
 		});
 		const model = new class extends mock<IChatModel>() {
-			override readonly onDidChange = Event.None;
+			override readonly onDidChange = modelChanged.event;
 			override readonly hasActiveRequest = constObservable(true);
 			override readonly lastRequestObs = constObservable(requests[1]);
 			override getRequests(): IChatRequestModel[] { return requests; }
@@ -3134,6 +3136,13 @@ suite('ChatPetWidget', () => {
 		widget.setHost({ ...firstHost, model: constObservable(model) });
 		olderTools.push(createSubagentTool('later'));
 		changed.fire({ reason: 'other' });
+		reads = 0;
+		modelChanged.fire({ kind: 'setCustomTitle', title: 'New title' });
+		modelChanged.fire({ kind: 'setSessionCost' });
+		assert.strictEqual(reads, 0);
+		modelChanged.fire({ kind: 'addRequest', request: requests[1] });
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify waiting order survives a request-list rebuild.
+		assert.deepStrictEqual([...widget['_activeSubagentIds']].slice(-2), [JSON.stringify(['request-1', 'newer']), JSON.stringify(['request-0', 'later'])]);
 		olderTools[0].toolSpecificData = { kind: 'subagent', isActive: false };
 		changed.fire({ reason: 'other' });
 		await waitForPetAnimation(() => overlay.querySelectorAll('.chat-subagent-pet').length === 10);
@@ -3667,6 +3676,22 @@ suite('ChatPetWidget', () => {
 			});
 		}
 	}
+
+	test('waiting subagent pets appear when a platform change creates space', () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const { widget, firstHost, overlay, firstParent, platformChanged } = createHostTransitionHarness(true);
+		let platformWidth = 20;
+		widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel([createSubagentTool('waiting')])), getPlatforms: () => {
+			const bounds = firstParent.getBoundingClientRect();
+			return [{ left: bounds.left + (bounds.width - platformWidth) / 2, right: bounds.left + (bounds.width + platformWidth) / 2, top: bounds.top - 30, isDefault: true }];
+		} });
+		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 0);
+		platformWidth = 400;
+		platformChanged.fire();
+		clock.tick(16);
+		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 1);
+	});
 
 	test('subagent pets keep a large initial group on the approval prompt', () => {
 		const { widget, firstHost, overlay, firstParent, button } = createHostTransitionHarness(true);
