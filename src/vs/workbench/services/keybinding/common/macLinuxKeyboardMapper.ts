@@ -5,7 +5,7 @@
 
 import { CharCode } from '../../../../base/common/charCode.js';
 import { KeyCode, KeyCodeUtils, IMMUTABLE_CODE_TO_KEY_CODE, IMMUTABLE_KEY_CODE_TO_CODE, ScanCode, ScanCodeUtils, isModifierKey } from '../../../../base/common/keyCodes.js';
-import { ResolvedKeybinding, KeyCodeChord, SingleModifierChord, ScanCodeChord, Keybinding, Chord } from '../../../../base/common/keybindings.js';
+import { ResolvedKeybinding, KeyCodeChord, SingleModifierChord, ScanCodeChord, Keybinding, Chord, Modifiers } from '../../../../base/common/keybindings.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { IKeyboardEvent } from '../../../../platform/keybinding/common/keybinding.js';
@@ -102,6 +102,16 @@ interface IScanCodeMapping {
 	withShiftAltGr: number;
 }
 
+function getProducedCharacter(mapping: IMacLinuxKeyMapping | undefined, { ctrlKey, shiftKey, altKey }: Pick<Modifiers, 'ctrlKey' | 'shiftKey' | 'altKey'>): string {
+	if (!mapping) {
+		return '';
+	}
+	if (ctrlKey && altKey) {
+		return shiftKey ? mapping.withShiftAltGr : mapping.withAltGr;
+	}
+	return shiftKey ? mapping.withShift : mapping.value;
+}
+
 class ScanCodeCombo {
 	public readonly ctrlKey: boolean;
 	public readonly shiftKey: boolean;
@@ -128,24 +138,8 @@ class ScanCodeCombo {
 		);
 	}
 
-	private getProducedCharCode(mapping: IMacLinuxKeyMapping): string {
-		if (!mapping) {
-			return '';
-		}
-		if (this.ctrlKey && this.shiftKey && this.altKey) {
-			return mapping.withShiftAltGr;
-		}
-		if (this.ctrlKey && this.altKey) {
-			return mapping.withAltGr;
-		}
-		if (this.shiftKey) {
-			return mapping.withShift;
-		}
-		return mapping.value;
-	}
-
 	public getProducedChar(mapping: IMacLinuxKeyMapping): string {
-		const charCode = MacLinuxKeyboardMapper.getCharCode(this.getProducedCharCode(mapping));
+		const charCode = MacLinuxKeyboardMapper.getCharCode(getProducedCharacter(mapping, this));
 		if (charCode === 0) {
 			return ' --- ';
 		}
@@ -359,9 +353,6 @@ class ScanCodeKeyCodeMapper {
 
 export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 
-	/**
-	 * used only for debug purposes.
-	 */
 	private readonly _codeInfo: IMacLinuxKeyMapping[];
 	/**
 	 * Maps ScanCode combos <-> KeyCode combos.
@@ -383,6 +374,10 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 		private readonly _OS: OperatingSystem,
 	) {
 		this._codeInfo = [];
+		if (_OS === OperatingSystem.Linux) {
+			this._codeInfo[ScanCode.CapsLock] = rawMappings.CapsLock;
+			this._codeInfo[ScanCode.Escape] = rawMappings.Escape;
+		}
 		this._scanCodeKeyCodeMapper = new ScanCodeKeyCodeMapper();
 		this._scanCodeToLabel = [];
 		this._scanCodeToDispatch = [];
@@ -781,6 +776,15 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 			return [new ScanCodeChord(chord.ctrlKey, chord.shiftKey, chord.altKey, chord.metaKey, ScanCode.Enter)];
 		}
 
+		// Expand the logical binding, not the incoming event: explicit [CapsLock] bindings stay physical.
+		if (chord.keyCode === KeyCode.Escape) {
+			const remap = this._getCapsLockEscapeMapping(chord);
+			if (remap) {
+				const capsLock = new ScanCodeChord(chord.ctrlKey, chord.shiftKey, chord.altKey, chord.metaKey, ScanCode.CapsLock);
+				return remap === 'replacement' ? [capsLock] : [new ScanCodeChord(chord.ctrlKey, chord.shiftKey, chord.altKey, chord.metaKey, ScanCode.Escape), capsLock];
+			}
+		}
+
 		const scanCodeCombos = this._scanCodeKeyCodeMapper.lookupKeyCodeCombo(
 			new KeyCodeCombo(chord.ctrlKey, chord.shiftKey, chord.altKey, chord.keyCode)
 		);
@@ -849,12 +853,24 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 		return result;
 	}
 
+	private _getCapsLockEscapeMapping(chord: Modifiers): 'additional' | 'replacement' | undefined {
+		if (getProducedCharacter(this._codeInfo[ScanCode.CapsLock], chord) !== '\x1b') {
+			return undefined;
+		}
+		const escapeMapping = this._codeInfo[ScanCode.Escape];
+		return !escapeMapping || getProducedCharacter(escapeMapping, chord) === '\x1b' ? 'additional' : 'replacement';
+	}
+
 	public getUserSettingsLabelForScanCodeChord(chord: ScanCodeChord | null): string | null {
 		if (!chord) {
 			return null;
 		}
 		if (chord.isDuplicateModifierCase()) {
 			return '';
+		}
+
+		if ((chord.scanCode === ScanCode.Escape || chord.scanCode === ScanCode.CapsLock) && this._getCapsLockEscapeMapping(chord)) {
+			return this._scanCodeToDispatch[chord.scanCode];
 		}
 
 		const immutableKeyCode = IMMUTABLE_CODE_TO_KEY_CODE[chord.scanCode];
@@ -895,6 +911,17 @@ export class MacLinuxKeyboardMapper implements IKeyboardMapper {
 	public getElectronAcceleratorLabelForScanCodeChord(chord: ScanCodeChord | null): string | null {
 		if (!chord) {
 			return null;
+		}
+
+		if (chord.scanCode === ScanCode.CapsLock || chord.scanCode === ScanCode.Escape) {
+			const remap = this._getCapsLockEscapeMapping(chord);
+			if (remap === 'replacement') {
+				return chord.scanCode === ScanCode.CapsLock ? KeyCodeUtils.toElectronAccelerator(KeyCode.Escape) : null;
+			}
+			// Electron cannot distinguish two physical positions producing the same accelerator.
+			if (remap === 'additional' && chord.scanCode === ScanCode.CapsLock) {
+				return null;
+			}
 		}
 
 		const immutableKeyCode = IMMUTABLE_CODE_TO_KEY_CODE[chord.scanCode];
