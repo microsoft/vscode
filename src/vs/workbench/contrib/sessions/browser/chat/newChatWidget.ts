@@ -3023,16 +3023,15 @@ export class NewChatWidget extends Disposable {
 	}
 
 	/**
-	 * Says what switching the draft to `environment` leaves out: a folder's Dev Container runs only the first folder of
-	 * a workspace of several folders.
+	 * Says what switching the draft to `environment` leaves out: a folder's Dev Container runs one folder, not all the
+	 * folders of a workspace of several folders.
 	 */
 	private _getEnvironmentDetail(environment: ISessionCreationEnvironment): string | undefined {
+		// Doesn't name the folder: which one the switch selects is only known once it resolves, which may probe availability
 		if (environment.kind !== 'container' || environment.id === this._environment.get()?.id || (this._session.get()?.workspace.get()?.folders.length ?? 0) < 2) {
 			return undefined;
 		}
-		// Names the folder that switching to it selects (see _selectEnvironment), which may be one last used in it rather than the draft's first
-		const folder = this._workspacePicker.getEnvironmentWorkspace(environment, undefined, this._environmentWorkspaces.get(environment.id))?.workspace.folders[0];
-		return folder && localize('newChatWidget.devContainerFirstFolderOnly', "Uses only '{0}'; the other folders of this workspace are not included", folder.name);
+		return localize('newChatWidget.devContainerOneFolderOnly', "Uses one folder; the other folders of this workspace are not included");
 	}
 
 	private async _selectEnvironment(environment: ISessionCreationEnvironment): Promise<void> {

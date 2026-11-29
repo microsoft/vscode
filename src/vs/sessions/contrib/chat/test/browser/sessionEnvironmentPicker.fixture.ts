@@ -49,7 +49,7 @@ async function renderEnvironmentPicker({ container: host, disposableStore, theme
 
 export default defineThemedFixtureGroup({ path: 'sessions/chat/environmentPicker/' }, {
 	DevContainerForSeveralFolders: defineComponentFixture({
-		render: context => renderEnvironmentPicker(context, 'Uses only \'alpha\'; the other folders of this workspace are not included'),
+		render: context => renderEnvironmentPicker(context, 'Uses one folder; the other folders of this workspace are not included'),
 	}),
 	DevContainerForOneFolder: defineComponentFixture({
 		render: context => renderEnvironmentPicker(context, undefined),
