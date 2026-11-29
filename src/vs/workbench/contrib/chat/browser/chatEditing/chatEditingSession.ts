@@ -1010,7 +1010,8 @@ export class ChatEditingSession extends Disposable implements IChatEditingSessio
 			} else {
 				entry = await this._getOrCreateModifiedFileEntry(snapshotEntry.resource, NotExistBehavior.Abort, snapshotEntry.telemetryInfo);
 				if (entry) {
-					const restoreToDisk = snapshotEntry.state === ModifiedFileEntryState.Modified;
+					const restoreToDisk = snapshotEntry.state === ModifiedFileEntryState.Modified
+						&& !(entry instanceof ChatEditingModifiedDocumentEntry && entry.hasDiskDivergedFromSnapshot(snapshotEntry));
 					await entry.restoreFromSnapshot(snapshotEntry, restoreToDisk);
 				}
 			}
