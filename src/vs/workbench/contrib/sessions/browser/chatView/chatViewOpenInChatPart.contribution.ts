@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { structuralEquals } from '../../../../../base/common/equals.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange, waitForState } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange, waitForState } from '../../../../../base/common/observable.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -27,7 +28,7 @@ import { localChatSessionType } from '../../../chat/common/chatSessionsService.j
 import { getChatSessionType, isUntitledChatSession } from '../../../chat/common/model/chatUri.js';
 import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
 import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
-import { IChatViewHostService } from '../../../chat/browser/chatViewHost.js';
+import { IChatViewHostService, IChatViewHostShownSession } from '../../../chat/browser/chatViewHost.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../chat/common/constants.js';
 import { ILocalChatAvailabilityService } from '../../../chat/common/localChatAvailability.js';
@@ -42,6 +43,7 @@ import { EditorsOrder } from '../../../../common/editor.js';
 import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ShownChatReadMarker } from '../shownChatReadMarker.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'chat',
@@ -57,6 +59,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: ChatViewSessionsOpenChatIn.ChatPanel,
 			tags: ['experimental'],
 			experiment: { mode: 'startup' },
+			agentsMode: { default: ChatViewSessionsOpenChatIn.ChatArea },
 			markdownDescription: localize('chat.viewSessions.openChatIn', "Controls where the chat of a session opens when it is selected in the sessions of the Chat view."),
 		},
 	},
@@ -68,13 +71,15 @@ type ChatDraftHandover = { readonly kind: 'draft'; readonly source: IChatWidget 
 /**
  * What moves to the other host as the chat part turns on or off: a session, a new chat with the input of the one it took
  * (`draft`), or a new chat (`none`). A local chat of the Chat view (`local`) leaves it for a new chat of the chat part
- * (`then`) only while local chats are hidden.
+ * (`then`) only while local chats are hidden. Returning to Agents mode, the chat part shows again the chat that stayed in it
+ * (`stayed`), which leaving hid, unless the user brought up another chat in the Chat view meanwhile.
  */
 type ChatHandover =
 	| { readonly kind: 'session'; readonly resource: URI }
 	| ChatDraftHandover
 	| { readonly kind: 'none' }
-	| { readonly kind: 'local'; readonly then: ChatDraftHandover };
+	| { readonly kind: 'local'; readonly then: ChatDraftHandover }
+	| { readonly kind: 'stayed' };
 
 /** The chat part docks beside the Chat view: the Agents viewlet docks it beside its own view, over this. */
 const CHAT_VIEW_ANCHOR_PRIORITY = 1;
@@ -138,6 +143,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		@IEditorService private readonly _editorService: IEditorService,
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
 		@IEditorWindowSessionsPresenterService presenterService: IEditorWindowSessionsPresenterService,
+		@IAgentsModeService agentsModeService: IAgentsModeService,
 	) {
 		super();
 
@@ -147,12 +153,16 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 
 		const openChatIn = observableConfigValue<string>(ChatConfiguration.ChatViewSessionsOpenChatIn, ChatViewSessionsOpenChatIn.ChatPanel, configurationService);
 		const orientation = observableConfigValue<unknown>(ChatConfiguration.ChatViewSessionsOrientation, 'sideBySide', configurationService);
+		// Side by side as configured; in Agents mode always, as its layout is the sessions beside the chat part: a stacked
+		// orientation, such as one that hiding the sessions sidebar outside the mode wrote to the user settings, does not apply
+		const agentsMode = observableFromEvent(this, agentsModeService.onDidChange, () => agentsModeService.isActive);
+		const sideBySide = derived(this, reader => agentsMode.read(reader) || orientation.read(reader) !== 'stacked');
 		// What the chat part's host needs to show chats: not with AI features disabled, nor with agents disabled
 		const available = ContextKeyExpr.and(ChatContextKeys.enabled, AgentsViewAvailable)!;
 		const availableKeys = new Set(available.keys());
 		const chatAvailable = observableFromEvent(this, Event.filter(_contextKeyService.onDidChangeContext, e => e.affectsSome(availableKeys)), () => _contextKeyService.contextMatchesRules(available));
 		// As configured: its setting, with the sessions side by side (not the width-based layout)
-		const configured = derived(this, reader => openChatIn.read(reader) === ChatViewSessionsOpenChatIn.ChatArea && orientation.read(reader) !== 'stacked');
+		const configured = derived(this, reader => openChatIn.read(reader) === ChatViewSessionsOpenChatIn.ChatArea && sideBySide.read(reader));
 		const enabled = derived(this, reader => configured.read(reader) && chatAvailable.read(reader));
 		// The chat of the active chat editor, with its session
 		const activeEditor = observableFromEvent(this, this._editorService.onDidActiveEditorChange, () => this._editorService.activeEditor);
@@ -208,7 +218,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		// chat part leaves to it, such as a local chat: the seam owns that rule.
 		const sessionsOnly = derived(this, reader => {
 			const setting = openChatIn.read(reader);
-			return (setting === ChatViewSessionsOpenChatIn.ChatArea || setting === ChatViewSessionsOpenChatIn.EditorArea) && orientation.read(reader) !== 'stacked' && chatAvailable.read(reader);
+			return (setting === ChatViewSessionsOpenChatIn.ChatArea || setting === ChatViewSessionsOpenChatIn.EditorArea) && sideBySide.read(reader) && chatAvailable.read(reader);
 		});
 		this._register(autorun(reader => {
 			if (sessionsOnly.read(reader)) {
@@ -228,11 +238,53 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		// As it is configured on or off while the window runs, the chat shown moves to the other host: not as the window starts,
 		// which restores each, nor as chat itself comes or goes
 		const handover = this._register(new MutableDisposable());
-		this._register(runOnChange(configured, toChatPart => {
+		// Whether chats moved to the chat part in Agents mode, such as by the mode's default of the setting. The mode's settings
+		// change before it reports the change, so this reads whether the window is in the mode, not its change event
+		let chatPartForAgentsMode = agentsModeService.isActive;
+		// Whether the chat stayed in the chat part as the window left Agents mode
+		let chatStayedForAgentsMode = false;
+		// Whether the user brought up a chat in the Chat view since the window left Agents mode, such as by picking a session in
+		// its sessions list, also the one it shows already, which it reports again: the mode then returns with that chat rather
+		// than the one that stayed in the chat part. Only while the Chat view hosts before and after, not as the host in use
+		// changes back to it, and not for a chat it restores
+		let chatOpenedOutsideAgentsMode = false;
+		const chatViewShownState = derivedOpts<{ hosts: boolean; shownSession: IChatViewHostShownSession | undefined }>({ owner: this, equalsFn: (a, b) => a.hosts === b.hosts && a.shownSession === b.shownSession }, reader => ({
+			hosts: this._chatViewHostService.chatViewHosts.read(reader),
+			shownSession: this._chatViewHostService.shownSession.read(reader),
+		}));
+		this._register(runOnChange(chatViewShownState, (value, previous) => {
+			const reason = value.shownSession?.reason;
+			if (chatStayedForAgentsMode && value.hosts && previous.hosts && value.shownSession !== previous.shownSession && (reason === 'open' || reason === 'keepFolder')) {
+				chatOpenedOutsideAgentsMode = true;
+			}
+		}));
+		const moveChat = (toChatPart: boolean) => {
+			const leavingAgentsMode = !toChatPart && chatPartForAgentsMode && !agentsModeService.isActive;
+			const returningToAgentsMode = toChatPart && chatStayedForAgentsMode && agentsModeService.isActive;
+			const chatOpenedSinceLeaving = chatOpenedOutsideAgentsMode;
+			chatPartForAgentsMode = toChatPart && agentsModeService.isActive;
+			chatStayedForAgentsMode = leavingAgentsMode;
+			chatOpenedOutsideAgentsMode = false;
+			// Leaving Agents mode, the chat stays in the chat part, which shows it as the mode returns: the Chat view taking it
+			// would open the secondary side bar that the mode hides as it leaves. So would a move into the chat part that is
+			// still on its way, as the window leaves the mode right after it entered it
+			if (leavingAgentsMode) {
+				handover.clear();
+				return;
+			}
 			if (!this._contextKeyService.contextMatchesRules(available)) {
 				return;
 			}
-			const taken = toChatPart ? this._takeFromChatView(chatViewShown) : this._takeFromChatPart();
+			// Returning to Agents mode, the chat part shows again the chat that stayed in it, not the Chat view's: unless it no longer
+			// has one, or the user brought up the Chat view's chat since the window left the mode
+			let taken: ChatHandover;
+			if (returningToAgentsMode && !chatOpenedSinceLeaving && this._chatPartService.hasChat()) {
+				taken = { kind: 'stayed' };
+			} else if (toChatPart) {
+				taken = this._takeFromChatView(chatViewShown);
+			} else {
+				taken = this._takeFromChatPart();
+			}
 			// A later move supersedes this one
 			const cts = new CancellationTokenSource();
 			handover.value = toDisposable(() => cts.dispose(true));
@@ -241,6 +293,22 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 					onUnexpectedError(error);
 				}
 			});
+		};
+		// One state of both, so that a change of the mode is handled after the change of the setting it comes with, however late
+		// the setting turned on: the window can also enter or leave the mode with the setting as the user configured it, which then
+		// does not change, so the chats stay where they are, and what the window did in or for the mode no longer applies
+		const state = derivedOpts<{ configured: boolean; agentsMode: boolean }>({ owner: this, equalsFn: structuralEquals }, reader => ({ configured: configured.read(reader), agentsMode: agentsMode.read(reader) }));
+		this._register(runOnChange(state, (value, previous) => {
+			if (value.configured !== previous.configured) {
+				moveChat(value.configured);
+			}
+			if (value.agentsMode !== previous.agentsMode) {
+				chatPartForAgentsMode = value.agentsMode && value.configured;
+				if (value.agentsMode) {
+					chatStayedForAgentsMode = false;
+					chatOpenedOutsideAgentsMode = false;
+				}
+			}
 		}));
 		this._hideMaximizeWhileSessionsOnly();
 	}
@@ -283,6 +351,10 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 	private async _handOver(handover: ChatHandover, toChatPart: boolean, token: CancellationToken): Promise<void> {
 		await waitForState(this._chatViewHostService.replaced, replaced => replaced === toChatPart, undefined, token);
 		if (token.isCancellationRequested) {
+			return;
+		}
+		if (handover.kind === 'stayed') {
+			await this._chatViewHostService.reveal(true);
 			return;
 		}
 		if (handover.kind === 'local') {

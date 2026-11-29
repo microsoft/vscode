@@ -46,6 +46,11 @@ export interface IEntitlementsData extends ILegacyQuotaSnapshotData {
 	readonly can_upgrade_plan?: boolean;
 	readonly cloud_sessions_enabled?: boolean;
 	readonly cloud_session_storage_enabled?: boolean;
+	/** Who pays for the user's Copilot (enterprise, organization or the user), when the server sends it. */
+	readonly billable_owner?: {
+		readonly universal_key: string;
+		readonly account_type: string;
+	} | null;
 	readonly quota_snapshots?: {
 		chat?: IQuotaSnapshotData;
 		completions?: IQuotaSnapshotData;
@@ -95,12 +100,18 @@ export interface IDefaultAccountAuthenticationProvider {
 	readonly enterprise: boolean;
 }
 
+/** A Copilot service that a Microsoft sign-in can use. */
+export type CopilotServiceKind = 'github' | 'm365';
+
 export interface IDefaultAccount {
 	readonly authenticationProvider: IDefaultAccountAuthenticationProvider;
 	readonly accountName: string;
 	readonly sessionId: string;
 	readonly enterprise: boolean;
 	readonly entitlementsData?: IEntitlementsData | null;
+
+	/** The Copilot service chosen for a remembered Microsoft account. */
+	readonly copilotService?: CopilotServiceKind;
 }
 
 /** The fields of a default account that identify its GitHub account and the authentication session to use for it. */

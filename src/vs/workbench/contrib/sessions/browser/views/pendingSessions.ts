@@ -21,7 +21,7 @@ import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.j
 import { UNKNOWN_SESSION_APPLICATION_ID } from '../../../../services/sessions/common/sessionApplication.js';
 import { getScheduledRequestTimeLabel, renderScheduledRequestTime } from '../../../chat/browser/widget/chatScheduledRequestTime.js';
 import { SessionsListFilters } from './sessionsListFilters.js';
-import type { SessionListItem } from './sessionsList.js';
+import type { SessionListItem } from './sessionsListCommon.js';
 
 /** Unsent work owned by the caller, never a provider-created session. */
 export interface IPendingSessionItem {
@@ -53,16 +53,20 @@ export function isPendingSessionItem(item: SessionListItem): item is IPendingSes
 	return 'pendingSession' in item && item.pendingSession === true;
 }
 
-export function matchesPendingSession(item: IPendingSessionItem, filters: SessionsListFilters, inbox: boolean, providerIds?: readonly string[]): boolean {
+/**
+ * Whether a pending session matches the list's filters. `scopedByBar` applies the bar's scope pick;
+ * `environmentPickedByBar` says the bar's environment picker replaces the Environment filter.
+ */
+export function matchesPendingSession(item: IPendingSessionItem, filters: SessionsListFilters, scopedByBar: boolean, environmentPickedByBar: boolean, providerIds?: readonly string[]): boolean {
 	if (providerIds && (!item.providerId || !providerIds.includes(item.providerId))) {
 		return false;
 	}
 	if (item.harness && filters.isExcluded({ kind: 'harness', id: item.harness })
-		|| !inbox && item.environmentId && filters.isExcluded({ kind: 'environment', id: item.environmentId })
+		|| !environmentPickedByBar && item.environmentId && filters.isExcluded({ kind: 'environment', id: item.environmentId })
 		|| item.applicationId && item.applicationId !== UNKNOWN_SESSION_APPLICATION_ID && item.environmentId && filters.isExcluded({ kind: 'application', environment: item.environmentId, id: item.applicationId })) {
 		return false;
 	}
-	if (inbox) {
+	if (scopedByBar) {
 		const { environment, workspace } = filters.inboxScope;
 		if (environment && item.environmentId !== environment.id) {
 			return false;
@@ -71,8 +75,8 @@ export function matchesPendingSession(item: IPendingSessionItem, filters: Sessio
 			return item.isQuickChat === true;
 		}
 		if (workspace) {
-			return item.isQuickChat !== true && item.environmentId === workspace.environment
-				&& !!item.folderUri && getComparisonKey(item.folderUri) === workspace.resource;
+			return item.isQuickChat !== true && !!item.folderUri && !!item.environmentId
+				&& filters.isSameInboxWorkspace({ environment: item.environmentId, resource: getComparisonKey(item.folderUri) }, workspace);
 		}
 	}
 	return true;

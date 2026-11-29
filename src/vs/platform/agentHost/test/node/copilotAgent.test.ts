@@ -118,7 +118,7 @@ import { createChatOwnerRef } from '../../node/agentChatContext.js';
 import { AgentHostStorageService } from '../../node/agentHostStorageService.js';
 import { AgentHostPromptCache, IAgentHostPromptCache } from '../../node/agentHostPromptCache.js';
 import { AgentHostSessionTitleSignal, IAgentHostSessionTitleSignal } from '../../node/agentHostSessionTitleSignal.js';
-import { IAgentHostGitService, type IAddWorktreeOptions } from '../../common/agentHostGitService.js';
+import { IAgentHostGitService, type IAddWorktreeOptions, type IAddWorktreeResult } from '../../common/agentHostGitService.js';
 import { TestAgentHostGitService as BaseTestAgentHostGitService } from '../common/testAgentHostGitService.js';
 import { IAgentHostTerminalManager } from '../../node/agentHostTerminalManager.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
@@ -150,8 +150,8 @@ import { basename, dirname, join } from '../../../../base/common/path.js';
 import { AgentHostGitHubEndpointService, IAgentHostGitHubEndpointService } from '../../node/agentHostGitHubEndpointService.js';
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
 import { createNoopCustomizationEnablementService } from './testCustomizationEnablementService.js';
-import { CopilotAgentSession, type ICopilotCanvasHandoff } from '../../node/copilot/copilotAgentSession.js';
-import { CopilotProjectExtensionLaunchPolicy, type ICopilotProjectExtensionLaunchAdmission, type ICopilotProjectExtensionTrustReconciliation } from '../../node/copilot/copilotProjectExtensionLaunchPolicy.js';
+import { CopilotAgentSession, CopilotProjectExtensionRevocationError, type ICopilotCanvasHandoff } from '../../node/copilot/copilotAgentSession.js';
+import { CopilotProjectExtensionLaunchPolicy, type ICopilotProjectExtensionLaunchAdmission, type ICopilotProjectExtensionTrustChange, type ICopilotProjectExtensionTrustReconciliation } from '../../node/copilot/copilotProjectExtensionLaunchPolicy.js';
 import { ModelCallTurnCorrelation, type IModelCallTurnCorrelationResult } from '../../node/copilot/modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation } from '../../node/copilot/turnInteractionCorrelation.js';
 import type { CompactionTurnCorrelation, ICompactionTurnCorrelationResult } from '../../node/copilot/compactionTurnCorrelation.js';
@@ -457,14 +457,16 @@ class TestAgentHostGitService extends BaseTestAgentHostGitService {
 	dirtyWorkingDirectories = new Set<string>();
 
 	override async getRepositoryRoot(): Promise<URI | undefined> { return this.repositoryRoot; }
-	override async addWorktree(repositoryRoot: URI, options: IAddWorktreeOptions): Promise<void> {
+	override async addWorktree(repositoryRoot: URI, options: IAddWorktreeOptions): Promise<IAddWorktreeResult> {
 		this.addedWorktrees.push({ repositoryRoot, options });
 		if (options.newBranchName) {
 			this.existingBranches.add(options.newBranchName);
 		}
+		return { gitLfsPointerFiles: false };
 	}
-	override async addExistingWorktree(repositoryRoot: URI, worktree: URI, branchName: string): Promise<void> {
+	override async addExistingWorktree(repositoryRoot: URI, worktree: URI, branchName: string): Promise<IAddWorktreeResult> {
 		this.addedExistingWorktrees.push({ repositoryRoot, worktree, branchName });
+		return { gitLfsPointerFiles: false };
 	}
 	override async isWorktreeRegistered(): Promise<boolean> { return false; }
 	override async removeWorktree(repositoryRoot: URI, worktree: URI): Promise<void> {
@@ -4457,8 +4459,12 @@ suite('CopilotAgent', () => {
 				const workspace = URI.file('/workspace');
 				const plugin = URI.file('/sdk-installed/native');
 				const source = URI.joinPath(plugin, '.mcp.json');
+				// Let the in-memory provider report these writes before the plugin watcher exists, or its publish can show the
+				// server as a plugin child before the runtime-first update below.
+				const written = Event.toPromise(fileService.onDidFilesChange);
 				await fileService.writeFile(URI.joinPath(plugin, '.plugin', 'plugin.json'), VSBuffer.fromString('{"name":"native"}'));
 				await fileService.writeFile(source, VSBuffer.fromString('{"mcpServers":{"native":{"command":"native-server"}}}'));
+				await written;
 				const client = new TestCopilotClient([]);
 				let discovered = false;
 				client.pluginInstallations = [{ id: 'opaque-plugin', rootPath: plugin.fsPath, name: 'native', marketplace: '', enabled: true }];
@@ -5962,6 +5968,35 @@ suite('CopilotAgent', () => {
 			}
 		});
 
+		test('reconciles project extensions when an exemption under a launch starts or ends, except while shutting down', async () => {
+			const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]) });
+			const internals = agent as unknown as {
+				_projectExtensionLaunchPolicy: CopilotProjectExtensionLaunchPolicy;
+				_projectExtensionTrustReconciler: Throttler;
+				_reconcileProjectExtensionsAfterTrustChange(change: ICopilotProjectExtensionTrustChange): Promise<void>;
+			};
+			const passes: ICopilotProjectExtensionTrustChange[] = [];
+			internals._reconcileProjectExtensionsAfterTrustChange = async change => { passes.push(change); };
+			// The policy fires this when a quick chat or an inheriting worktree session closes under a launch another session borrowed.
+			const exemptionChanges = (internals._projectExtensionLaunchPolicy as unknown as { _onDidChangeExemptions: Emitter<ICopilotProjectExtensionTrustChange> })._onDidChangeExemptions;
+			const settled = () => internals._projectExtensionTrustReconciler.queue(async () => { });
+			try {
+				exemptionChanges.fire({ expanded: false, contracted: true });
+				await settled();
+				const beforeShutdown = [...passes];
+				await agent.shutdown();
+				exemptionChanges.fire({ expanded: true, contracted: false });
+				await settled();
+
+				assert.deepStrictEqual({ beforeShutdown, duringShutdown: passes.slice(beforeShutdown.length) }, {
+					beforeShutdown: [{ expanded: false, contracted: true }],
+					duringShutdown: [],
+				});
+			} finally {
+				await disposeAgent(agent);
+			}
+		});
+
 		test('fails initialization only for a session that can\'t complete revoking project extensions after trust contracted during it', async () => {
 			const root = await fs.mkdtemp(`${os.tmpdir()}/trust-initialization-`);
 			const workspace = URI.file(join(root, 'workspace'));
@@ -6023,6 +6058,62 @@ suite('CopilotAgent', () => {
 			} finally {
 				await disposeAgent(agent);
 				await fs.rm(root, { recursive: true, force: true });
+			}
+		});
+
+		test('stops a session and fails its initialization when it can\'t confirm a revocation, before or after it registers', async () => {
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]) });
+			const internals = agent as unknown as {
+				_initializeAndRegisterSession(session: CopilotAgentSession, register: () => void, beforeRegistration?: () => void | Promise<void>): Promise<void>;
+			};
+			let trustedFolder = 0;
+			const changeTrust = () => configurationService.updateRootConfig({
+				[AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [`file:///trusted-${++trustedFolder}`] },
+			});
+			const initialize = async (changeTrustWhile: 'initializing' | 'registering') => {
+				const admission = new MutableDisposable();
+				let registered = false;
+				let destroyed = 0;
+				let requiresRestart = false;
+				const session = {
+					sessionId: `unconfirmed-revocation-${changeTrustWhile}`,
+					get requiresRestartAfterProjectExtensionRevocation() { return requiresRestart; },
+					markProjectExtensionRevocationRequiresRestart: () => { requiresRestart = true; },
+					canvasRuntimeEnabled: true,
+					onDidChangeRuntimePlugins: Event.None,
+					onDidReloadRuntimeContributions: Event.None,
+					workspacelessFolder: undefined,
+					createdWorktree: undefined,
+					extensionLaunchDirectories: [],
+					chatChannelUri: undefined,
+					setExtensionLaunchAdmission: (value: ICopilotProjectExtensionLaunchAdmission) => { admission.value = value; },
+					initializeSession: async () => {
+						if (changeTrustWhile === 'initializing') {
+							changeTrust();
+						}
+					},
+					reconcileProjectExtensionsAfterTrustChange: async () => { throw new CopilotProjectExtensionRevocationError(new Set(['revoked']), new Error('rpc.extensions.reload timed out')); },
+					destroySession: async () => { destroyed++; },
+					dispose: () => { },
+				} as unknown as CopilotAgentSession;
+				try {
+					// A trust change just before registration is reconciled once the session is live, as its caller starts using it.
+					const outcome = await internals._initializeAndRegisterSession(session, () => { registered = true; }, changeTrustWhile === 'registering' ? changeTrust : undefined)
+						.then(() => 'resolved', (error: Error) => error.name);
+					return { outcome, registered, destroyed };
+				} finally {
+					admission.dispose();
+				}
+			};
+
+			try {
+				const unconfirmed = 'CopilotProjectExtensionRevocationError';
+				assert.deepStrictEqual({ whileInitializing: await initialize('initializing'), whileRegistering: await initialize('registering') }, {
+					whileInitializing: { outcome: unconfirmed, registered: false, destroyed: 1 },
+					whileRegistering: { outcome: unconfirmed, registered: true, destroyed: 1 },
+				});
+			} finally {
+				await disposeAgent(agent);
 			}
 		});
 
@@ -6322,16 +6413,15 @@ suite('CopilotAgent', () => {
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
-					accounts: {
-						login: {
+					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
+						login: upcastPartial<CopilotSession['rpc']['accounts']['login']>({
 							begin: async () => ({ flowId: 'opaque-flow', step: { kind: 'awaiting' } }),
 							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
 							cancel: async () => { },
-						},
-						get: async () => ({ kind: 'activeAccount', account: { ...service, active: true, derivedFrom: 'runtime-base' } }),
-						enumerate: async () => ({ kind: 'accounts', items: [] }),
-						set: async () => { throw new Error('unexpected account switch'); },
-					},
+						}),
+						getActive: async () => ({ account: { ...service, active: true, derivedFrom: 'runtime-base' } }),
+						switchActive: async () => { throw new Error('unexpected account switch'); },
+					}),
 				}),
 				disconnect: async () => { },
 			});
@@ -10685,6 +10775,45 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('a retry reports a decline that the new runtime keeps without asking again', async () => {
+			const directory = URI.file(process.cwd());
+			const sdkId = 'kept-consent-sdk';
+			const { agent, launches } = setup(undefined, [sdkSession(sdkId, directory.fsPath)], [], { [AgentHostCanvasesEnabledConfigKey]: true });
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'scoped-kept-canvas-consent');
+			const chat = defaultChatUri(session);
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'sponsor', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			const open = (answer?: AgentCanvasOpenAnswer) => agent.openSessionCanvas(session, { canvasId: 'demo', extensionId: 'user:declined', instanceId: 'demo' }, chat, context, answer);
+			await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId: sdkId }));
+			await agent.chats.prepareTurn!(chat, 'first-turn', [directory], context);
+			const first = launches[launches.length - 1];
+			first.runtime.rpc.canvas.open = async params => {
+				const result = await first.config.permissions?.onRequest!({ kind: 'extension-env-access', extensionName: params.extensionId!, environmentVariables: ['BLACKBIRD_AUTH_METIS_API_KEY'] }, { sessionId: first.sessionId });
+				const kind = result?.kind === 'attributed' ? result.result.kind : result?.kind;
+				if (kind !== 'approve-once') {
+					throw new Error(`extension did not become ready: ${params.extensionId}`);
+				}
+				return { instanceId: params.instanceId, extensionId: params.extensionId!, canvasId: params.canvasId };
+			};
+			const asked = await open();
+			assert.strictEqual(asked.kind, 'consentRequired');
+			const declined = await open({ kind: 'consent', consentId: asked.consent.id, optionId: AgentExtensionConsentOption.NotNow });
+			// The replacement runtime restores the decline from the session and turns the extension away without asking.
+			const record = launches.push.bind(launches);
+			launches.push = (...added) => {
+				for (const launch of added) {
+					launch.runtime.rpc.canvas.open = async params => { throw new Error(`extension did not become ready: ${params.extensionId}`); };
+				}
+				return record(...added);
+			};
+			const retried = await open({ kind: 'retry' });
+			assert.deepStrictEqual({ declined, retried }, {
+				declined: { kind: 'consentDenied', consent: asked.consent, retryable: true },
+				retried: { kind: 'consentDenied', consent: asked.consent, retryable: false, keptForSession: true },
+			});
+		});
+
 		test('paged isolated history shares one replay across a moved chat and concurrent child transcripts without activation', async () => {
 			const data = disposables.add(new TestSessionDataService());
 			const owner = AgentSession.uri('copilotcli', 'history-owner');
@@ -13354,6 +13483,64 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('a chat-only move of a multi-root chat keeps its other folders only when the host passes them', async () => {
+			const root = await fs.mkdtemp(`${os.tmpdir()}/agent-set-cwd-keep-`);
+			const previous = URI.file(join(root, 'previous'));
+			const secondary = URI.file(join(root, 'secondary'));
+			const next = URI.file(join(root, 'next'));
+			await Promise.all([fs.mkdir(previous.fsPath), fs.mkdir(secondary.fsPath), fs.mkdir(next.fsPath)]);
+			const session = AgentSession.uri('copilotcli', 'test-session-1');
+			const chat = defaultChatUri(session);
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const db = sessionDataService.openDatabase(session);
+			await db.object.setMetadata('copilot.workingDirectory', previous.toString());
+			await db.object.setMetadata('copilot.workingDirectories', JSON.stringify([previous.toString(), secondary.toString()]));
+			db.dispose();
+			const { agent, instantiationService } = createTestAgentContext(disposables, { sessionDataService });
+			const mockSession = new MockCopilotSession();
+			const created = createAgentSessionThroughAgent(agent, instantiationService, { mockSession, workingDirectory: previous, additionalDirectories: [secondary] });
+			const activeClient = created.activeClient as { readonly pluginController: { readonly additionalDirectories: readonly URI[] } };
+			afterTest(async () => {
+				// The agent watches its folders' customizations; on Windows a folder it still watches cannot be removed
+				await disposeAgent(agent);
+				await fs.rm(root, { recursive: true, force: true });
+			});
+			await created.session.initializeSession();
+			(agent as unknown as {
+				_registerLiveChat(chat: URI, session: CopilotAgentSession, activeClient: unknown): void;
+			})._registerLiveChat(chat, created.session, created.activeClient);
+
+			let withoutFolders: string | undefined;
+			try {
+				await agent.setChatWorkingDirectory(chat, exactChatContext(session, chat, session), next);
+			} catch (error) {
+				withoutFolders = error instanceof Error ? error.message : String(error);
+			}
+			await agent.setChatWorkingDirectory(chat, exactChatContext(session, chat, session), next, { additionalDirectories: [secondary] });
+
+			const stored = sessionDataService.openDatabase(session);
+			const metadata = await stored.object.getMetadataObject({ 'copilot.workingDirectory': true, 'copilot.workingDirectories': true });
+			stored.dispose();
+			assert.deepStrictEqual({
+				withoutFolders,
+				sdkCalls: mockSession.workingDirectoryCalls,
+				liveWorkingDirectory: created.session.workingDirectory?.toString(),
+				liveAdditionalDirectories: created.session.appliedAdditionalDirectories.map(directory => directory.toString()),
+				pluginAdditionalDirectories: activeClient.pluginController.additionalDirectories.map(directory => directory.toString()),
+				metadata,
+			}, {
+				withoutFolders: `Cannot change the working directory for multi-root chat '${chat.toString()}'`,
+				sdkCalls: [next.fsPath],
+				liveWorkingDirectory: next.toString(),
+				liveAdditionalDirectories: [secondary.toString()],
+				pluginAdditionalDirectories: [secondary.toString()],
+				metadata: {
+					'copilot.workingDirectory': next.toString(),
+					'copilot.workingDirectories': JSON.stringify([next.toString(), secondary.toString()]),
+				},
+			});
+		});
+
 		suite('exact-chat working-directory conversion', () => {
 			async function createFixture(multiRoot = false, canvasesEnabled = false, session = AgentSession.uri('copilotcli', 'session-wide')) {
 				const root = await fs.mkdtemp('./.agent-session-cwd-');
@@ -13542,7 +13729,8 @@ suite('CopilotAgent', () => {
 						],
 						afterRevocation: [
 							{ lists: 1, reloads: 0, reconciles: 0, statuses: { stable: 'running' } },
-							{ lists: 1, reloads: 1, reconciles: 1, statuses: { revoked: 'failed', refused: 'running', disabled: 'disabled' } },
+							// Lists again after the reload to confirm the revoked extension stopped.
+							{ lists: 2, reloads: 1, reconciles: 1, statuses: { revoked: 'failed', refused: 'running', disabled: 'disabled' } },
 							{ lists: 0, reloads: 0, reconciles: 0, statuses: {} },
 						],
 					});
@@ -13622,6 +13810,159 @@ suite('CopilotAgent', () => {
 						lists: 1,
 						reloads: 1,
 						reconciles: 0,
+					});
+				} finally {
+					await fixture.dispose();
+				}
+			});
+
+			test('confirms a revoked project extension stopped by its process, retrying the reload once before giving up', async () => {
+				const fixture = await createFixture(false, true);
+				try {
+					await fixture.agent.chats.getMessages(fixture.chats[0], exactChatContext(fixture.session, fixture.chats[0], fixture.resources[0]));
+					const [sdk] = fixture.sdkSessions;
+					const live = (fixture.agent as unknown as { _allLiveSessions(): CopilotAgentSession[] })._allLiveSessions().find(session => session.sessionId === sdk.sessionId)!;
+					type Extension = MockCopilotSession['extensions'][number];
+					const revoked = (status: Extension['status'], pid?: number): Extension => ({ id: 'project:revoked', name: 'revoked', source: 'project', status, ...(pid ? { pid } : {}) });
+					// The inventory before the reload, whether each reload fails, and the inventories listed after it (the last repeats).
+					const scenarios: Record<string, { readonly before: Extension[]; readonly reloadFails?: boolean; readonly after: Extension[][] }> = {
+						stoppedAndRefused: { before: [revoked('running', 101)], after: [[revoked('failed')]] },
+						sameNameRelaunchedInNewProcess: { before: [revoked('running', 101)], after: [[revoked('running', 202)]] },
+						startingWithoutProcessThenRunningInNewOne: { before: [revoked('running', 101)], after: [[revoked('starting')], [revoked('running', 303)]] },
+						reloadFailedButStopped: { before: [revoked('running', 101)], reloadFails: true, after: [[revoked('failed')]] },
+						reloadFailedAndStillRunning: { before: [revoked('running', 101)], reloadFails: true, after: [[revoked('running', 101)]] },
+						reloadFailedForOneStartingWithoutProcess: { before: [revoked('starting')], reloadFails: true, after: [[revoked('failed')]] },
+						// The revoked extension had no process yet, so after a failed reload one running under its name may be it.
+						reloadFailedForOneStartingWithoutProcessThenRunning: { before: [revoked('starting')], reloadFails: true, after: [[revoked('running', 202)]] },
+						rowThisHostCannotRead: { before: [revoked('running', 101)], after: [[revoked('failed'), { id: 'project:unreadable' } as unknown as Extension]] },
+						// The revoked extension's row was unreadable before the reload, so a process listed after it may be the same one.
+						unreadableBeforeReloadFailedThenListed: { before: [{ id: 'project:revoked' } as unknown as Extension], reloadFails: true, after: [[revoked('running', 101)]] },
+						// A newer runtime may list the revoked process with a status or source this host doesn't know.
+						listedWithUnknownStatusBeforeReload: { before: [revoked('active' as never, 101)], after: [[revoked('failed')]] },
+						reloadFailedAndListedWithUnknownStatus: { before: [revoked('running', 101)], reloadFails: true, after: [[revoked('stopping' as never, 101)]] },
+						reloadFailedAndListedWithUnknownSource: { before: [revoked('running', 101)], reloadFails: true, after: [[{ ...revoked('running', 101), source: 'workspace' as never }]] },
+					};
+					const outcomes: Record<string, { outcome: string; reloads: number }> = {};
+					for (const [name, scenario] of Object.entries(scenarios)) {
+						const inventories = [scenario.before, ...scenario.after];
+						let lists = 0;
+						let reloads = 0;
+						Object.assign(sdk.rpc.extensions, {
+							list: async () => ({ extensions: inventories[Math.min(lists++, inventories.length - 1)] }),
+							reload: async () => {
+								reloads++;
+								if (scenario.reloadFails) {
+									throw new Error('rpc.extensions.reload timed out');
+								}
+							},
+						});
+						const outcome = await live.reconcileProjectExtensionsAfterTrustChange({ expanded: false, revokedExtensionNames: new Set(['revoked']) })
+							.then(() => 'confirmed', (error: Error) => error.name);
+						outcomes[name] = { outcome, reloads };
+					}
+
+					const unconfirmed = 'CopilotProjectExtensionRevocationError';
+					assert.deepStrictEqual(outcomes, {
+						stoppedAndRefused: { outcome: 'confirmed', reloads: 1 },
+						sameNameRelaunchedInNewProcess: { outcome: 'confirmed', reloads: 1 },
+						startingWithoutProcessThenRunningInNewOne: { outcome: 'confirmed', reloads: 1 },
+						reloadFailedButStopped: { outcome: 'confirmed', reloads: 1 },
+						reloadFailedAndStillRunning: { outcome: unconfirmed, reloads: 2 },
+						reloadFailedForOneStartingWithoutProcess: { outcome: 'confirmed', reloads: 1 },
+						reloadFailedForOneStartingWithoutProcessThenRunning: { outcome: unconfirmed, reloads: 2 },
+						rowThisHostCannotRead: { outcome: unconfirmed, reloads: 2 },
+						unreadableBeforeReloadFailedThenListed: { outcome: unconfirmed, reloads: 2 },
+						listedWithUnknownStatusBeforeReload: { outcome: 'confirmed', reloads: 1 },
+						reloadFailedAndListedWithUnknownStatus: { outcome: unconfirmed, reloads: 2 },
+						reloadFailedAndListedWithUnknownSource: { outcome: unconfirmed, reloads: 2 },
+					});
+				} finally {
+					await fixture.dispose();
+				}
+			});
+
+			test('restarts an idle session that can\'t confirm a revoked project extension stopped', async () => {
+				const fixture = await createFixture(false, true);
+				try {
+					await fixture.agent.chats.getMessages(fixture.chats[0], exactChatContext(fixture.session, fixture.chats[0], fixture.resources[0]));
+					const [sdk] = fixture.sdkSessions;
+					const internals = fixture.agent as unknown as {
+						_projectExtensionLaunchPolicy: CopilotProjectExtensionLaunchPolicy;
+						_allLiveSessions(): CopilotAgentSession[];
+						_reconcileProjectExtensionsAfterTrustChange(change: ICopilotProjectExtensionTrustChange): Promise<void>;
+					};
+					internals._projectExtensionLaunchPolicy.reconciliationFor = async () => ({ expanded: false, revokedExtensionNames: new Set(['revoked']) });
+					sdk.extensions.push({ id: 'project:revoked', name: 'revoked', source: 'project', status: 'running', pid: 101 });
+					Object.assign(sdk.rpc.extensions, {
+						reload: async () => {
+							sdk.extensionReloadCalls++;
+							throw new Error('rpc.extensions.reload timed out');
+						},
+					});
+					const disconnected = new DeferredPromise<void>();
+					Object.assign(sdk, {
+						disconnect: async () => {
+							sdk.disconnectCalls++;
+							disconnected.complete();
+						},
+					});
+					const isLive = () => internals._allLiveSessions().some(session => session.sessionId === sdk.sessionId);
+
+					await internals._reconcileProjectExtensionsAfterTrustChange({ expanded: false, contracted: true });
+					// Disconnecting the session stops the extensions it ran.
+					await disconnected.p;
+					await timeout(0);
+
+					assert.deepStrictEqual({ reloads: sdk.extensionReloadCalls, live: isLive(), disconnects: sdk.disconnectCalls }, {
+						reloads: 2,
+						live: false,
+						disconnects: 1,
+					});
+				} finally {
+					await fixture.dispose();
+				}
+			});
+
+			test('restarts a busy session that can\'t confirm a revoked project extension stopped only after its turn ends', async () => {
+				const fixture = await createFixture(false, true);
+				try {
+					await fixture.agent.chats.getMessages(fixture.chats[0], exactChatContext(fixture.session, fixture.chats[0], fixture.resources[0]));
+					const [sdk] = fixture.sdkSessions;
+					const internals = fixture.agent as unknown as {
+						_projectExtensionLaunchPolicy: CopilotProjectExtensionLaunchPolicy;
+						_allLiveSessions(): CopilotAgentSession[];
+						_reconcileProjectExtensionsAfterTrustChange(change: ICopilotProjectExtensionTrustChange): Promise<void>;
+						_onChatTurnEnded(): void;
+					};
+					const live = internals._allLiveSessions().find(session => session.sessionId === sdk.sessionId)!;
+					let busy = true;
+					Object.defineProperty(live, 'hasActiveTurn', { get: () => busy });
+					internals._projectExtensionLaunchPolicy.reconciliationFor = async () => ({ expanded: false, revokedExtensionNames: new Set(['revoked']) });
+					sdk.extensions.push({ id: 'project:revoked', name: 'revoked', source: 'project', status: 'running', pid: 101 });
+					Object.assign(sdk.rpc.extensions, {
+						reload: async () => {
+							sdk.extensionReloadCalls++;
+							throw new Error('rpc.extensions.reload timed out');
+						},
+					});
+					const disconnected = new DeferredPromise<void>();
+					Object.assign(sdk, {
+						disconnect: async () => {
+							sdk.disconnectCalls++;
+							disconnected.complete();
+						},
+					});
+
+					await internals._reconcileProjectExtensionsAfterTrustChange({ expanded: false, contracted: true });
+					// A busy session is only marked; its restart waits for the turn to end.
+					const duringTurn = { requiresRestart: live.requiresRestartAfterProjectExtensionRevocation, disconnects: sdk.disconnectCalls };
+					busy = false;
+					internals._onChatTurnEnded();
+					await disconnected.p;
+
+					assert.deepStrictEqual({ duringTurn, afterTurn: { disconnects: sdk.disconnectCalls } }, {
+						duringTurn: { requiresRestart: true, disconnects: 0 },
+						afterTurn: { disconnects: 1 },
 					});
 				} finally {
 					await fixture.dispose();
@@ -13810,9 +14151,10 @@ suite('CopilotAgent', () => {
 									await super.removeWorktree(repositoryRoot, worktree);
 									await fs.rm(worktree.fsPath, { recursive: true });
 								}
-								override async addExistingWorktree(repositoryRoot: URI, worktree: URI, branch: string): Promise<void> {
-									await super.addExistingWorktree(repositoryRoot, worktree, branch);
+								override async addExistingWorktree(repositoryRoot: URI, worktree: URI, branch: string): Promise<IAddWorktreeResult> {
+									const result = await super.addExistingWorktree(repositoryRoot, worktree, branch);
 									await fs.mkdir(worktree.fsPath, { recursive: true });
+									return result;
 								}
 							}();
 							git.existingBranches.add('session-branch');
@@ -13967,9 +14309,10 @@ suite('CopilotAgent', () => {
 								await super.removeWorktree(repositoryRoot, worktree);
 								await fs.rm(worktree.fsPath, { recursive: true });
 							}
-							override async addExistingWorktree(repositoryRoot: URI, worktree: URI, branch: string): Promise<void> {
-								await super.addExistingWorktree(repositoryRoot, worktree, branch);
+							override async addExistingWorktree(repositoryRoot: URI, worktree: URI, branch: string): Promise<IAddWorktreeResult> {
+								const result = await super.addExistingWorktree(repositoryRoot, worktree, branch);
 								await fs.mkdir(worktree.fsPath, { recursive: true });
+								return result;
 							}
 						}();
 						git.existingBranches.add('peer-branch');
@@ -14281,9 +14624,10 @@ suite('CopilotAgent', () => {
 								await super.removeWorktree(repositoryRoot, worktree);
 								await fs.rm(worktree.fsPath, { recursive: true });
 							}
-							override async addExistingWorktree(repositoryRoot: URI, worktree: URI, branch: string): Promise<void> {
-								await super.addExistingWorktree(repositoryRoot, worktree, branch);
+							override async addExistingWorktree(repositoryRoot: URI, worktree: URI, branch: string): Promise<IAddWorktreeResult> {
+								const result = await super.addExistingWorktree(repositoryRoot, worktree, branch);
 								await fs.mkdir(worktree.fsPath, { recursive: true });
+								return result;
 							}
 						}();
 						git.existingBranches.add('session-branch');
@@ -14370,6 +14714,26 @@ suite('CopilotAgent', () => {
 						'copilot.customizationDirectory': fixture.next.toString(),
 					}, before[2]],
 					anchor: fixture.previous.toString(), reanchors: [], sends: 0,
+				});
+			});
+
+			test('the next send of a live chat applies an additional folder replaced by its worktree, as isolate_session leaves it', async () => {
+				const fixture = await createFixture(true);
+				afterTest(() => fixture.dispose());
+				const { agent, session, chats, resources, previous, next, secondary } = fixture;
+				const context = exactChatContext(session, chats[1], resources[1]);
+				await agent.chats.sendMessage(chats[1], 'Read the secondary folder', [previous, secondary], undefined, undefined, undefined, context);
+				const appliedBefore = getPeerChatStub(agent, chats[1])?.appliedAdditionalDirectories.map(directory => directory.toString());
+
+				// `next` stands for the worktree that replaced `secondary` in the chat's folders.
+				await agent.chats.sendMessage(chats[1], 'Continue the task.', [previous, next], undefined, undefined, undefined, context);
+
+				assert.deepStrictEqual({
+					appliedBefore,
+					appliedAfter: getPeerChatStub(agent, chats[1])?.appliedAdditionalDirectories.map(directory => directory.toString()),
+				}, {
+					appliedBefore: [secondary.toString()],
+					appliedAfter: [next.toString()],
 				});
 			});
 
@@ -18678,6 +19042,79 @@ suite('CopilotAgent', () => {
 					await disposeAgent(agent);
 				}
 			}
+		});
+
+		test('keeps a canvas closed that was closed while telemetry revocation left its chat without a runtime', async () => {
+			const client = new StopCountingClient([]);
+			const telemetryService = disposables.add(new AgentHostTelemetryService(TelemetryService.createWithLevel({
+				telemetryLevel: TelemetryLevel.USAGE,
+				appenders: [],
+			}, TEST_PRODUCT_SERVICE)));
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const { agent } = createTestAgentContext(disposables, {
+				copilotClient: client,
+				telemetryService,
+				sessionDataService,
+				useRealResumePath: true,
+			});
+			afterTest(() => disposeAgent(agent));
+			const sessionId = 'canvas-revoke-close';
+			const sessionUri = AgentSession.uri('copilotcli', sessionId);
+			const chatUri = defaultChatUri(sessionUri);
+			const closed = URI.parse(`ahp-canvas:/${sessionId}/preview`);
+			const survivor = URI.parse(`ahp-canvas:/${sessionId}/survivor`);
+			const handoff: ICopilotCanvasHandoff = {
+				projections: [{
+					resource: closed,
+					canvas: { instanceId: 'preview', extensionId: 'project:preview', canvasId: 'preview' },
+				}, {
+					resource: survivor,
+					canvas: { instanceId: 'survivor', extensionId: 'project:preview', canvasId: 'preview' },
+				}],
+				pendingCloseInstanceIds: new Set<string>(),
+			};
+			const membership: string[][] = [];
+			disposables.add(agent.onDidChatProgress(signal => {
+				if (signal.kind === 'action' && signal.action.type === ActionType.ChatCanvasesChanged) {
+					membership.push(signal.action.canvases?.map(canvas => canvas.resource) ?? []);
+				}
+			}));
+			const internals = agent as unknown as {
+				_resumeSessionOnce: (id: string, chatChannelUri: URI, workspaceless: boolean, acquireClient: () => Promise<CopilotClient>) => Promise<CopilotAgentSession>;
+			};
+			await agent.authenticate('https://api.github.com', 'token');
+			const initialSession = {
+				requiresRestartAfterTelemetryRevocation: false,
+				markTelemetryRevocationRequiresRestart() { initialSession.requiresRestartAfterTelemetryRevocation = true; },
+				takeCanvasProjection: () => handoff,
+			};
+			setDefaultSessionStub(agent, sessionId, initialSession, chatUri);
+			telemetryService.updateTelemetryLevel(TelemetryLevel.NONE);
+			await timeout(0);
+
+			await agent.closeSessionCanvas(sessionUri, { resource: closed }, chatUri, exactChatContext(sessionUri, chatUri, sessionUri));
+			const membershipAfterClose = [...membership];
+			let adoptedPendingCloses: string[] | undefined;
+			internals._resumeSessionOnce = async (_id, _chatChannelUri, _workspaceless, acquireClient) => {
+				await acquireClient();
+				const replacement = {
+					send: async () => { },
+					dispose: () => { },
+					resetTurnState: () => { },
+					adoptCanvasHandoff: (candidate: ICopilotCanvasHandoff) => {
+						adoptedPendingCloses = [...(candidate.pendingCloseInstanceIds ?? [])];
+						return true;
+					},
+				};
+				setDefaultSessionStub(agent, sessionId, replacement, chatUri);
+				return replacement as unknown as CopilotAgentSession;
+			};
+			await agent.chats.sendMessage(chatUri, 'hello', [URI.file('/workspace')], undefined, 'turn-1', undefined, exactChatContext(sessionUri, chatUri, sessionUri));
+
+			assert.deepStrictEqual({ membershipAfterClose, adoptedPendingCloses }, {
+				membershipAfterClose: [[survivor.toString()]],
+				adoptedPendingCloses: ['preview'],
+			});
 		});
 
 		test('does not restart when an unrelated config key changes', async () => {
@@ -23294,7 +23731,7 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		test('setClientCustomizations publishes parsed agents in SessionCustomizationUpdated', async () => {
+		test('setClientCustomizations publishes parsed children with their client source URIs', async () => {
 			const root = await fs.mkdtemp(join(os.tmpdir(), 'copilot-source-meta-'));
 			const fileService = disposables.add(new FileService(new NullLogService()));
 			disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new TestDiskFileSystemProvider(new NullLogService()))));
@@ -23307,6 +23744,14 @@ suite('CopilotAgent', () => {
 				URI.joinPath(pluginDir, 'agents', 'helper.md'),
 				VSBuffer.fromString('---\nname: helper-agent\ndescription: helps out\n---\nbody'),
 			);
+			await fileService.createFolder(URI.joinPath(pluginDir, 'skills', 'review'));
+			await fileService.writeFile(
+				URI.joinPath(pluginDir, 'skills', 'review', 'SKILL.md'),
+				VSBuffer.fromString('---\nname: review\nuser-invocable: false\n---\nbody'),
+			);
+			const commandPath = 'commands/review.prompt.md';
+			await fileService.createFolder(URI.joinPath(pluginDir, 'commands'));
+			await fileService.writeFile(URI.joinPath(pluginDir, commandPath), VSBuffer.fromString('Review the changes.'));
 
 			class PluginDirSpyManager extends TestAgentPluginManager {
 				override async syncCustomizations(_clientId: string, customizations: ClientPluginCustomization[]): Promise<ISyncedCustomization[]> {
@@ -23348,14 +23793,27 @@ suite('CopilotAgent', () => {
 				.filter(a => (a.customization as PluginCustomization).children !== undefined);
 
 			assert.strictEqual(updatesWithChildren.length > 0, true, 'expected SessionCustomizationUpdated to carry parsed children');
-			const agentChildren = (updatesWithChildren.at(-1)!.customization as PluginCustomization).children!.filter(c => c.type === CustomizationType.Agent);
-			assert.deepStrictEqual(agentChildren, [{
+			const children = (updatesWithChildren.at(-1)!.customization as PluginCustomization).children;
+			assert.deepStrictEqual(children, [{
 				type: CustomizationType.Agent,
 				id: customizationId(URI.joinPath(pluginDir, 'agents', 'helper.md').toString()),
 				uri: URI.joinPath(pluginDir, 'agents', 'helper.md').toString(),
 				name: 'helper-agent',
 				description: 'helps out',
 				_meta: { 'vscode.sourceUri': URI.joinPath(sourceRoot, 'agents', 'helper.md').toString() },
+			}, {
+				type: CustomizationType.Skill,
+				id: customizationId(URI.joinPath(pluginDir, 'skills', 'review', 'SKILL.md').toString()),
+				uri: URI.joinPath(pluginDir, 'skills', 'review', 'SKILL.md').toString(),
+				name: 'review',
+				disableUserInvocation: true,
+				_meta: { 'vscode.sourceUri': URI.joinPath(sourceRoot, 'skills', 'review', 'SKILL.md').toString() },
+			}, {
+				type: CustomizationType.Prompt,
+				id: customizationId(URI.joinPath(pluginDir, commandPath).toString()),
+				uri: URI.joinPath(pluginDir, commandPath).toString(),
+				name: 'review',
+				_meta: { 'vscode.sourceUri': URI.joinPath(sourceRoot, commandPath).toString() },
 			}]);
 		});
 
@@ -26048,7 +26506,7 @@ suite('CopilotAgent', () => {
 				clientToken: undefined,
 				configToken: 'connector-session-token',
 				hasTokenProvider: false,
-				connectorFlags: { AUTO_APPROVAL: true, CATALOG_SEARCH: true, AGENT_FINDER_SKILL_INSTALL: true, AGENT_FINDER_PLUGIN_INSTALL: true, CONNECTORS: true, MCP_SKILLS: true, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, MANAGED_MCP_SERVERS: true },
+				connectorFlags: { AUTO_APPROVAL: true, CATALOG_SEARCH: true, AGENT_FINDER_SKILL_INSTALL: true, AGENT_FINDER_PLUGIN_INSTALL: true, CONNECTORS: true, MCP_SKILLS: true, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, MANAGED_MCP_SERVERS: true },
 			});
 		});
 
@@ -32610,7 +33068,7 @@ suite('CopilotAgent', () => {
 			}],
 		};
 
-		function startCanvasRefresh(options?: { readonly useRealResumePath?: boolean }) {
+		function startCanvasRefresh(options?: { readonly useRealResumePath?: boolean; readonly handoff?: ICopilotCanvasHandoff }) {
 			const agent = createTestAgent(disposables, { copilotClient: new TestCopilotClient([]), useRealResumePath: options?.useRealResumePath });
 			const sessionId = 'config-refresh-session';
 			const session = AgentSession.uri('copilotcli', sessionId);
@@ -32621,7 +33079,7 @@ suite('CopilotAgent', () => {
 					membership.push({ resource: signal.resource.toString(), action: signal.action });
 				}
 			}));
-			setDefaultSessionStub(agent, sessionId, { ...refreshSessionStub([]), requiresRestartAfterWorkingDirectoryChange: true, takeCanvasProjection: () => canvasHandoff });
+			setDefaultSessionStub(agent, sessionId, { ...refreshSessionStub([]), requiresRestartAfterWorkingDirectoryChange: true, takeCanvasProjection: () => options?.handoff ?? canvasHandoff });
 			agent.getOrCreateActiveClient(chat, session, { clientId: 'client' }).tools = [
 				{ name: 'new_tool', description: 'A newly registered tool', inputSchema: { type: 'object', properties: {} } },
 			];
@@ -32655,6 +33113,45 @@ suite('CopilotAgent', () => {
 				pendingHandoffs: 0,
 				membership: [],
 				resumedSends: ['hello'],
+			});
+		});
+
+		test('keeps a canvas closed that was closed while a configuration refresh replaces the runtime', async () => {
+			const closed = URI.parse('ahp-canvas:/config-refresh/closed');
+			const survivor = URI.parse('ahp-canvas:/config-refresh/survivor');
+			const { agent, sessionId, session, chat, membership, internals } = startCanvasRefresh({
+				handoff: {
+					projections: [{
+						resource: closed,
+						canvas: { instanceId: 'closed', extensionId: 'project:preview', canvasId: 'preview' },
+					}, {
+						resource: survivor,
+						canvas: { instanceId: 'survivor', extensionId: 'project:preview', canvasId: 'preview' },
+					}],
+				},
+			});
+			let membershipAtResume: unknown[] | undefined;
+			let adoptedPendingCloses: string[] | undefined;
+			internals._resumeSession = async () => {
+				await agent.closeSessionCanvas(session, { resource: closed }, chat, exactChatContext(session, chat, session));
+				membershipAtResume = [...membership];
+				const resumedSession = {
+					...refreshSessionStub([]),
+					adoptCanvasHandoff: (handoff: ICopilotCanvasHandoff) => {
+						adoptedPendingCloses = [...(handoff.pendingCloseInstanceIds ?? [])];
+						return true;
+					},
+				};
+				setDefaultSessionStub(agent, sessionId, resumedSession);
+				return resumedSession as unknown as CopilotAgentSession;
+			};
+
+			afterTest(() => disposeAgent(agent));
+			await agent.chats.sendMessage(chat, 'hello', undefined);
+
+			assert.deepStrictEqual({ membershipAtResume, adoptedPendingCloses }, {
+				membershipAtResume: [{ resource: chat.toString(), action: { type: ActionType.ChatCanvasesChanged, canvases: [{ resource: survivor.toString() }] } }],
+				adoptedPendingCloses: ['closed'],
 			});
 		});
 

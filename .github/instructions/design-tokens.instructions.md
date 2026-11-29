@@ -53,7 +53,11 @@ Follow the replacement declared by the owning registration rather than a copied 
 
 Choose the registered base or compact size by the icon's density and role. When using the compact size, use the matching compact glyph if one is registered; CSS scaling alone does not select it.
 
-Check the current [Codicon definitions](../../src/vs/base/common/codicons.ts) instead of maintaining a list of glyph exceptions. If no compact variant exists, retain the regular glyph at the compact size. When changing a glyph, also check selectors targeting its original class and keep them consistent.
+Check the current [Codicon definitions](../../src/vs/base/common/codicons.ts) instead of maintaining a list of glyph exceptions. Inspect aliases before declaring a variant missing: `pencil` can use `edit-compact` through the canonical `edit` icon.
+
+Use the owning layer's existing resolver, such as [getCompactCodicon](../../src/vs/workbench/contrib/chat/browser/chatIcons.ts) in Chat, preserving color and modifiers. If no compact variant exists, retain the original glyph. Do not invent a `-compact` ID or introduce a cross-layer import to reuse a feature-specific helper.
+
+When changing a glyph, audit selectors and tests keyed on its original class; update them or use a glyph-independent wrapper. For dynamic or composed icons, verify streaming updates, late tool metadata, restored history, and composite renderers, not only initial standalone rendering. A dependency bump and passing leaf-component tests do not prove every surface uses the new glyph.
 
 ## Stroke
 

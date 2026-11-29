@@ -22,7 +22,8 @@ import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../../browser/work
 import { EditorsVisibleContext, EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsNewChatSessionContext, IsPhoneLayoutContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { canStartNewSessionLike, getNewSessionSources, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionGroupIsComparisonContext, ISessionSection, ISessionGroupItem, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { canStartNewSessionLike, getNewSessionSources } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
+import { SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionGroupIsComparisonContext, ISessionSection, ISessionGroupItem, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
@@ -240,10 +241,14 @@ registerAction2(class NavigateNextSessionAction extends Action2 {
 	}
 });
 
-const SessionGroupingSectionContext = ContextKeyExpr.or(
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'repository'),
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'environment'),
+// A section of the grouping with sessions to start a new one like; the row of a workspace without any has none
+const SessionGroupingSectionContext = ContextKeyExpr.and(
+	ContextKeyExpr.or(
+		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
+		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'repository'),
+		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'environment'),
+	),
+	SessionSectionHasSessionsContext,
 );
 
 /**
@@ -355,15 +360,19 @@ registerAction2(class NewQuickChatAction extends Action2 {
 				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
 				when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext, EditorAreaFocusContext.negate()),
 			},
-			menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({
-				// Sole create affordance for quick chats: the "+" on the
-				// always-visible in-list "Chats" section header. Opens the
-				// composer; the session type is chosen via its inline picker.
+			menu: [...[SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({
+				// The "+" on the always-visible in-list "Chats" section header.
+				// Opens the composer; the session type is chosen via its inline picker.
 				id,
 				group: 'navigation',
 				order: 0,
 				when: ContextKeyExpr.and(QuickChatEnabledContext, ContextKeyExpr.equals(SessionSectionTypeContext.key, 'quickchats')),
-			}))
+			})), {
+				id: Menus.SidebarSessionsNew,
+				group: '1_new',
+				order: 10,
+				when: QuickChatEnabledContext,
+			}]
 		});
 	}
 	override run(accessor: ServicesAccessor): void {
