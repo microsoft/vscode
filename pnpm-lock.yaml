@@ -1448,9 +1448,6 @@ importers:
       '@types/vscode-notebook-renderer':
         specifier: ^1.72.0
         version: 1.72.4
-      mocha:
-        specifier: ^10.8.2
-        version: 10.8.2
       sinon:
         specifier: ^12.0.1
         version: 12.0.1
@@ -1617,6 +1614,9 @@ importers:
       '@vscode/markdown-it-katex':
         specifier: ^1.1.2
         version: 1.1.2
+      katex:
+        specifier: ^0.16.4
+        version: 0.16.21
     devDependencies:
       '@types/markdown-it':
         specifier: ^0.0.0
@@ -1738,9 +1738,6 @@ importers:
       jsdom:
         specifier: ^28.1.0
         version: 28.1.0
-      mocha:
-        specifier: ^10.8.2
-        version: 10.8.2
 
   extensions/npm:
     dependencies:

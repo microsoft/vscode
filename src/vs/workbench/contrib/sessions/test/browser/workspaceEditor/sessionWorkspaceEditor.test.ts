@@ -39,7 +39,7 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUp
 import { SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
 import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
-import { OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
 
@@ -477,6 +477,25 @@ suite('SessionWorkspaceEditor', () => {
 			remoteFolder: [],
 			// The row of sessions without a folder lists no workspace
 			unknown: [],
+		});
+	});
+
+	test('the sessions header\'s New menu offers New Workspace... apart from the ways to start a session, only while workspaces are on and AI features are enabled', () => {
+		const items = (workspaces: boolean, ai: boolean) => {
+			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			contextKeyService.createKey(ChatContextKeys.enabled.key, ai);
+			contextKeyService.createKey(SessionWorkspacesEnabledContext.key, workspaces);
+			contextKeyService.createKey(SessionWorkspaceEditorAvailableContext.key, true);
+			return MenuRegistry.getMenuItems(Menus.SidebarSessionsNew)
+				.filter(isIMenuItem)
+				.filter(item => item.command.id === NEW_SESSION_WORKSPACE_COMMAND_ID && contextKeyService.contextMatchesRules(item.when))
+				.map(item => `${item.group} ${item.command.id}`);
+		};
+
+		assert.deepStrictEqual({ on: items(true, true), workspacesOff: items(false, true), aiOff: items(true, false) }, {
+			on: [`2_workspace ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
+			workspacesOff: [],
+			aiOff: [],
 		});
 	});
 

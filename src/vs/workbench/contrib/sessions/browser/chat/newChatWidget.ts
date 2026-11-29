@@ -477,7 +477,7 @@ export class NewChatWidget extends Disposable {
 			sessionTypesChanged.read(reader);
 			return this._getWorkspaceOptOutTarget(this._environment.read(reader), this._session.read(reader));
 		});
-		this._environmentPicker = this._register(this.instantiationService.createInstance(SessionEnvironmentPicker, this._environments, this._environment, environment => this._selectEnvironment(environment), environment => this._workspacePicker.getEnvironmentActions(environment)));
+		this._environmentPicker = this._register(this.instantiationService.createInstance(SessionEnvironmentPicker, this._environments, this._environment, environment => this._selectEnvironment(environment), environment => this._workspacePicker.getEnvironmentActions(environment), environment => this._getEnvironmentDetail(environment)));
 
 		// On web (vscode.dev / insiders.vscode.dev), use {@link WebWorkspacePicker}
 		// which scopes recents to the active host and renders as a bottom
@@ -3020,6 +3020,18 @@ export class NewChatWidget extends Disposable {
 
 	get preserveOnSessionClear(): boolean {
 		return this._changingEnvironment || (this._workspaceOptOutEnabled.get() && !this._workspacePicker.selectedFolderUri);
+	}
+
+	/**
+	 * Says what switching the draft to `environment` leaves out: a folder's Dev Container runs one folder, not all the
+	 * folders of a workspace of several folders.
+	 */
+	private _getEnvironmentDetail(environment: ISessionCreationEnvironment): string | undefined {
+		// Doesn't name the folder: which one the switch selects is only known once it resolves, which may probe availability
+		if (environment.kind !== 'container' || environment.id === this._environment.get()?.id || (this._session.get()?.workspace.get()?.folders.length ?? 0) < 2) {
+			return undefined;
+		}
+		return localize('newChatWidget.devContainerOneFolderOnly', "Uses one folder; the other folders of this workspace are not included");
 	}
 
 	private async _selectEnvironment(environment: ISessionCreationEnvironment): Promise<void> {

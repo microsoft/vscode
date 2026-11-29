@@ -34,6 +34,7 @@ import { IChatScheduledRequest } from '../../../../../workbench/contrib/chat/com
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { IPendingSessionItem, IPendingSessionSection } from '../../../../../workbench/contrib/sessions/browser/views/pendingSessions.js';
 import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { getInboxWorkspaceFilter } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
 import { buildTestSession } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
 import { createListHarness, createTestSession, IListHarness } from './sessionsListTestUtils.js';
@@ -801,6 +802,52 @@ suite('Sessions - pending list items', () => {
 		const scoped = visible();
 		list.filters.setExcluded({ kind: 'environment', id: 'local' }, true);
 		assert.deepStrictEqual({ scoped, excluded: visible() }, { scoped: ['local-draft', 'local-scheduled'], excluded: [] });
+	});
+
+	test('pending rows keep the Environment filter when the bar\'s pick is fixed, and leave it to the bar otherwise, also when that changes', () => {
+		const harness = createListHarness(disposables, []);
+		const drafts = [item('local'), item('remote', { environmentId: 'remote' })];
+		const scopePickFixed = observableValue('scopePickFixed', true);
+		const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(400, 800), {
+			grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created,
+			pendingSections: constObservable<readonly IPendingSessionSection[]>([{ id: 'drafts', label: 'Drafts', items: drafts }]),
+			scopeBar: constObservable(true), scopePickFixed, onSessionOpen: () => { },
+		}));
+		list.filters.setExcluded({ kind: 'environment', id: 'remote' }, true);
+		list.setItemCollapsed({ section: 'drafts' }, false);
+		const visible = () => drafts.filter(item => !!list.getItemRow({ pendingSession: item.id })).map(item => item.id);
+		const fixed = visible();
+		scopePickFixed.set(false, undefined);
+		const picked = visible();
+		scopePickFixed.set(true, undefined);
+		assert.deepStrictEqual({ fixed, picked, fixedAgain: visible() }, { fixed: ['local'], picked: ['local', 'remote'], fixedAgain: ['local'] });
+	});
+
+	test('fixed folder scope and the Environment filter apply to regular and pending rows with filter chips enabled', () => {
+		const inside = buildTestSession({ id: 'inside', title: 'Inside', workspace: 'project' }).session;
+		const outside = buildTestSession({ id: 'outside', title: 'Outside', workspace: 'other' }).session;
+		const harness = createListHarness(disposables, [inside, outside]);
+		const workspace = getInboxWorkspaceFilter(inside)!;
+		const draft = item('draft', { folderUri: inside.workspace.get()!.folders[0].root });
+		const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(400, 800), {
+			grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created,
+			pendingSections: constObservable<readonly IPendingSessionSection[]>([{ id: 'drafts', label: 'Drafts', items: [draft] }]),
+			scopeChips: constObservable(true), scopeBar: constObservable(true), scopePickFixed: constObservable(true),
+			onSessionOpen: () => { },
+		}));
+		list.filters.setInboxScopeFixed(true);
+		list.filters.pickInboxWorkspace(workspace);
+		list.setItemCollapsed({ section: 'drafts' }, false);
+		const visible = () => ({
+			regular: [inside, outside].filter(session => list.getItemRow({ session: session.resource })).map(session => session.sessionId),
+			pending: !!list.getItemRow({ pendingSession: draft.id }),
+		});
+		const scoped = visible();
+		list.filters.setExcluded({ kind: 'environment', id: 'local' }, true);
+		assert.deepStrictEqual({ scoped, excluded: visible() }, {
+			scoped: { regular: [inside.sessionId], pending: true },
+			excluded: { regular: [], pending: false },
+		});
 	});
 
 	test('pending filtering composes harness, environment and application with strict Inbox workspace scope', () => {
