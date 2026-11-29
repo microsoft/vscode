@@ -188,14 +188,16 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 
 			if (options.remoteHostLabel) {
 				const remoteHostLabel = `\`${options.remoteHostLabel.replace(/`/g, '').replace(/\s+/g, ' ').trim()}\``;
-				markdownDetails.push(
-					localize('resourcesTrustRemoteEnvironment', "This folder is hosted on the remote agent environment {0}.", remoteHostLabel),
-					localize('resourcesTrustRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this folder on {1}. It does not change any trust settings on the remote environment.", this.productService.nameLong, remoteHostLabel)
+				markdownDetails.push(isFolders ? localize('resourcesTrustFoldersRemoteEnvironment', "These folders are hosted on the remote agent environment {0}.", remoteHostLabel)
+					: localize('resourcesTrustRemoteEnvironment', "This folder is hosted on the remote agent environment {0}.", remoteHostLabel),
+					isFolders ? localize('resourcesTrustFoldersRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in these folders on {1}. It does not change any trust settings on the remote environment.", this.productService.nameLong, remoteHostLabel)
+						: localize('resourcesTrustRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this folder on {1}. It does not change any trust settings on the remote environment.", this.productService.nameLong, remoteHostLabel)
 				);
 			} else if (options.uri.scheme === AGENT_HOST_SCHEME) {
-				markdownDetails.push(
-					localize('resourcesTrustUnnamedRemoteEnvironment', "This folder is hosted on a remote agent environment."),
-					localize('resourcesTrustUnnamedRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this folder. It does not change any trust settings on the remote environment.", this.productService.nameLong)
+				markdownDetails.push(isFolders ? localize('resourcesTrustFoldersUnnamedRemoteEnvironment', "These folders are hosted on a remote agent environment.")
+					: localize('resourcesTrustUnnamedRemoteEnvironment', "This folder is hosted on a remote agent environment."),
+					isFolders ? localize('resourcesTrustFoldersUnnamedRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in these folders. It does not change any trust settings on the remote environment.", this.productService.nameLong)
+						: localize('resourcesTrustUnnamedRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this folder. It does not change any trust settings on the remote environment.", this.productService.nameLong)
 				);
 			} else {
 				const sessionsTrustNote = getSessionsWindowTrustNote(this.environmentService, this.productService, false, isFolders);

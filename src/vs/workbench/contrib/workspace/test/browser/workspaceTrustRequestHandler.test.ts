@@ -141,6 +141,23 @@ suite('WorkspaceTrustRequestHandler', () => {
 		});
 	});
 
+	test('names the remote agent environment of several folders in the plural', async () => {
+		const folder = (path: string) => URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'box', path });
+		const details = await getResourcesTrustDetails({
+			uri: folder('/work/alpha'),
+			uris: [folder('/work/alpha'), folder('/work/beta')],
+			message: 'Message.',
+			remoteHostLabel: 'Dev Box',
+		});
+
+		assert.deepStrictEqual(details.slice(2), [
+			'`/work/alpha`',
+			'`/work/beta`',
+			'These folders are hosted on the remote agent environment `Dev Box`.',
+			'Your decision is saved in Code - OSS on this computer and lets agent sessions read, modify, and run commands in these folders on `Dev Box`. It does not change any trust settings on the remote environment.',
+		]);
+	});
+
 	test('the startup trust prompt names the folder it will trust while at an alternate location', async () => {
 		const primary = URI.file('/safe/project');
 		const alternate = URI.file('/external/checkouts/feature');
