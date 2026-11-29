@@ -6710,7 +6710,7 @@ export class CopilotAgentSession extends Disposable {
 				const recorder = this._currentTurn.value?.timingRecorder;
 				recorder?.markMilestone?.('permissionRequest');
 				return measureAgentProviderOperation(recorder, 'permissionRequest', () => this._handlePermissionRequest(request, invocation));
-			}, attributePermissionResult({ kind: 'reject' }, 'unattended_fallback'), 'permission', request => request.kind === 'extension-permission-access' || request.kind === 'extension-env-access' ? this._lifetimeCts.token : this._abortToken),
+			}, attributePermissionResult({ kind: 'reject' }, 'unattended_fallback'), 'permission', request => request.kind === 'extension-launch' || request.kind === 'extension-env-access' ? this._lifetimeCts.token : this._abortToken),
 			handleExitPlanModeRequest: this._guarded((request, invocation) => {
 				const recorder = this._currentTurn.value?.timingRecorder;
 				recorder?.markMilestone?.('exitPlanModeRequest');
@@ -9581,7 +9581,7 @@ export class CopilotAgentSession extends Disposable {
 		request: PermissionRequest,
 		invocation?: Parameters<PermissionHandler>[1],
 	): Promise<PermissionRequestResult | AttributedPermissionResult> {
-		if (request.kind === 'extension-permission-access' || request.kind === 'extension-env-access') {
+		if (request.kind === 'extension-launch' || request.kind === 'extension-env-access') {
 			return this._handleExtensionConsentRequest(request);
 		}
 		let sandboxRequestId: string | undefined;
@@ -10798,7 +10798,7 @@ export class CopilotAgentSession extends Disposable {
 	 * otherwise the request waits, without blocking resumes or turns, to be shown in the next turn or to a client opening
 	 * one of the extension's canvases, or a canvas whose extension must start, which the runtime holds back until then.
 	 */
-	private async _handleExtensionConsentRequest(request: Extract<PermissionRequest, { kind: 'extension-permission-access' | 'extension-env-access' }>): Promise<PermissionRequestResult | AttributedPermissionResult> {
+	private async _handleExtensionConsentRequest(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>): Promise<PermissionRequestResult | AttributedPermissionResult> {
 		// A plugin is named after its package, which another source can reuse, so its access to secrets is remembered only for the install it was granted to.
 		const pluginSource = request.kind === 'extension-env-access' && request.extensionName.startsWith('plugin:') ? await this._resolvePluginInstallIdentity(request.extensionName) : undefined;
 		const gate = this._createExtensionConsentGate(request, pluginSource);
@@ -10842,9 +10842,9 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/** @param pluginSource The install a plugin extension that asks for environment variables comes from, if it can be told. */
-	private _createExtensionConsentGate(request: Extract<PermissionRequest, { kind: 'extension-permission-access' | 'extension-env-access' }>, pluginSource: string | undefined): IExtensionConsentGate {
+	private _createExtensionConsentGate(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>, pluginSource: string | undefined): IExtensionConsentGate {
 		const environment = request.kind === 'extension-env-access';
-		const items = environment ? [...request.environmentVariables] : [...request.capabilities];
+		const items = environment ? [...request.environmentVariables] : [...(request.capabilities ?? [])];
 		const sorted = [...items].sort().join(', ');
 		const plugin = environment && request.extensionName.startsWith('plugin:');
 		const identity = environment

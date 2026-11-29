@@ -6409,7 +6409,7 @@ suite('CopilotAgent', () => {
 		const client = new TestCopilotClient([], []);
 		if (!options.failDiscovery) {
 			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', selectionId: 'opaque-emu' };
+			const service = { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
@@ -6419,7 +6419,7 @@ suite('CopilotAgent', () => {
 							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
 							cancel: async () => { },
 						}),
-						getActive: async () => ({ account: { ...service, active: true, derivedFrom: 'runtime-base' } }),
+						getActive: async () => ({ account: { ...service, active: true, supportsInference: true, derivedFrom: 'runtime-base' } }),
 						switchActive: async () => { throw new Error('unexpected account switch'); },
 					}),
 				}),

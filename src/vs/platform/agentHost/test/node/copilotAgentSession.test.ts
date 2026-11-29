@@ -1385,7 +1385,7 @@ type TestPermissionRequest = TestPermissionRequestBase & ({
 	readonly toolTitle: string;
 	readonly readOnly?: boolean;
 	readonly permissionRecommendation?: Extract<PermissionRequest, { kind: 'mcp' }>['permissionRecommendation'];
-} | Extract<PermissionRequest, { kind: 'hook' | 'extension-permission-access' | 'extension-env-access' }>);
+} | Extract<PermissionRequest, { kind: 'hook' | 'extension-launch' | 'extension-env-access' }>);
 
 function toPermissionRequest(request: TestPermissionRequest): PermissionRequest {
 	switch (request.kind) {
@@ -1409,7 +1409,7 @@ function toPermissionRequest(request: TestPermissionRequest): PermissionRequest 
 		case 'mcp':
 			return { readOnly: false, ...request };
 		case 'hook':
-		case 'extension-permission-access':
+		case 'extension-launch':
 		case 'extension-env-access':
 			return request;
 	}
@@ -6420,7 +6420,7 @@ suite('CopilotAgentSession', () => {
 					};
 				},
 			});
-			void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+			void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
 			const resource = handoff.projections[0].resource.toString();
 			assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 			const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
@@ -6502,7 +6502,7 @@ suite('CopilotAgentSession', () => {
 						};
 					},
 				});
-				void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+				void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
 				assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 				await timeout(0);
 				const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
@@ -6541,7 +6541,7 @@ suite('CopilotAgentSession', () => {
 						};
 					},
 				});
-				void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+				void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
 				assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 				const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
 				const asked = await replacement.session.openCanvas(request);
@@ -21919,8 +21919,8 @@ Use the attached image as context.
 		});
 
 		suite('extension permission consent', () => {
-			const request: Extract<PermissionRequest, { kind: 'extension-permission-access' }> = {
-				kind: 'extension-permission-access', extensionName: 'plugin:grove-agent-monitor:grove-agent-monitor', capabilities: ['register hooks'],
+			const request: Extract<PermissionRequest, { kind: 'extension-launch' }> = {
+				kind: 'extension-launch', extensionName: 'plugin:grove-agent-monitor:grove-agent-monitor', capabilities: ['register hooks'],
 			};
 			const identity = 'plugin:grove-agent-monitor:grove-agent-monitor (register hooks)';
 

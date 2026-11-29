@@ -450,10 +450,10 @@ async function readLoginOutcome(session: CopilotSession, result: CompletedLogin)
 function toServiceChoice(account: LoginAccount): ICopilotServiceChoice {
 	const service = account.kind === 'entraEmu' ? 'github' : account.kind === 'microsoft365Copilot' ? 'm365' : undefined;
 	const resource = service && copilotEntraResources.get(service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience);
-	if (!service || !resource || !account.selectionId || !account.host || !account.login) {
+	if (!service || !resource || !account.accountId || !account.host || !account.login) {
 		throw new Error('The runtime returned an unsupported Microsoft service choice.');
 	}
-	return { service, resource, selectionId: account.selectionId, host: account.host, accountName: account.login };
+	return { service, resource, selectionId: account.accountId, host: account.host, accountName: account.login };
 }
 
 function resourceForChoice(choice: ICopilotServiceChoice): ProtectedResourceMetadata {
@@ -464,13 +464,10 @@ function resourceForChoice(choice: ICopilotServiceChoice): ProtectedResourceMeta
 async function readActiveAccount(session: CopilotSession): Promise<ICopilotServiceChoice> {
 	const result = await session.rpc.accounts.getActive();
 	const account = result.account ?? undefined;
-	const authSelectionId = result.authSelectionId;
-	const selectionId = authSelectionId ?? account?.selectionId;
-	if (!account?.active || !selectionId || !account.derivedFrom
-		|| authSelectionId && account.selectionId && authSelectionId !== account.selectionId) {
+	if (!account?.active || !account.accountId || !account.derivedFrom) {
 		throw new ProtocolError(AhpErrorCodes.AuthRequired, 'The runtime did not confirm an active derived Copilot account.');
 	}
-	return toServiceChoice({ ...account, selectionId });
+	return toServiceChoice(account);
 }
 
 async function confirmAccount(session: CopilotSession, choice: ICopilotServiceChoice): Promise<void> {
