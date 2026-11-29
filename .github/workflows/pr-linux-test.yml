@@ -554,6 +554,11 @@ jobs:
         if: ${{ (env.BROWSER_TESTS == 'true' || env.REMOTE_TESTS == 'true') && (env.INTEGRATION_TESTS == 'true' || env.SMOKE_TESTS == 'true') }}
         run: node build/azure-pipelines/common/useRunnerNodeForServer.ts
 
+      - name: 🧪 Run notebook LaTeX renderer test (Browser, Chromium)
+        if: ${{ env.BROWSER_TESTS == 'true' && env.INTEGRATION_TESTS == 'true' }}
+        timeout-minutes: 5
+        run: node --test extensions/markdown-language-features/scripts/notebookLatex.browser.test.mts
+
       - name: 🧪 Run integration tests (Browser, Chromium)
         if: ${{ env.BROWSER_TESTS == 'true' && env.INTEGRATION_TESTS == 'true' }}
         timeout-minutes: 20

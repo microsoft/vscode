@@ -40,7 +40,9 @@ export interface IAgentsModeService {
 	readonly onWillChange: Event<boolean>;
 
 	/**
-	 * Fires after the window entered or left Agents mode.
+	 * Fires after the window entered or left Agents mode, whoever switches it, before {@link setActive} resolves. The
+	 * mode never switches the window's storage: when leaving the mode is part of entering another workspace, it fires
+	 * while the storage of the workspace the window leaves is still current.
 	 */
 	readonly onDidChange: Event<boolean>;
 

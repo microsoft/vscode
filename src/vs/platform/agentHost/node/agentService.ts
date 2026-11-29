@@ -60,6 +60,7 @@ import { getAgentHostChatId, isAhpAutomationCatalogChannel, isAhpAutomationRunCh
 import { readToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../common/meta/agentSnapshotAttachmentMeta.js';
 import { readEphemeralSessionMeta, withEphemeralSessionMeta } from '../common/meta/agentEphemeralSessionMeta.js';
+import { withWorkingDirectoryKeyPolicy, type WorkingDirectoryKeyPolicy } from '../common/meta/agentWorkingDirectoryKeyPolicyMeta.js';
 import { IAgentMessageDelegationMeta, toAgentMessageDelegationMeta } from '../common/meta/agentMessageDelegationMeta.js';
 import { toAgentMergeMessageMeta } from '../common/meta/agentMergeMessageMeta.js';
 import { readChatSurfaceMeta, withChatSurfaceMeta } from '../common/meta/agentChatSurfaceMeta.js';
@@ -209,6 +210,8 @@ class RestoredPeerChatUnavailableError extends Error {
 	}
 }
 const SESSION_GC_GRACE_MS = 30_000;
+/** The path-case policy of this host's working-directory keys for `file:` folders, published so clients on another OS derive the same keys. */
+const HOST_WORKING_DIRECTORY_KEY_POLICY: WorkingDirectoryKeyPolicy = extUriBiasedIgnorePathCase.ignorePathCasing(URI.file('/')) ? 'ignoreCase' : 'matchCase';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const EXTERNAL_SESSION_MAX_AGE_MS = 30 * DAY_MS;
 const RECENT_EXTERNAL_SESSION_LIMIT = 2;
@@ -796,7 +799,7 @@ function withChatWorkingDirectories(sessionWorkingDirectories: readonly string[]
 		return sessionWorkingDirectories?.slice();
 	}
 	const result = [...sessionWorkingDirectories];
-	const keys = new Set(result.map(getWorkingDirectoryKey));
+	const keys = new Set(result.map(directory => getWorkingDirectoryKey(directory)));
 	const chatSummaries = chats?.map((chat): ChatSummary => ({
 		resource: chat.uri,
 		title: chat.title ?? '',
@@ -822,7 +825,7 @@ function withPublishedWorkingDirectoryIdentities(meta: SessionSummaryMeta | unde
 		if (!scope?.length) {
 			return;
 		}
-		next = withWorkingDirectoryScopeId(next, scope);
+		next = withWorkingDirectoryScopeId(withWorkingDirectoryKeyPolicy(next, HOST_WORKING_DIRECTORY_KEY_POLICY), scope);
 		for (const directory of scope) {
 			next = withWorkingDirectoryKey(next, directory);
 		}
@@ -11733,7 +11736,7 @@ export class AgentService extends Disposable implements IAgentService {
 			config: config?.config,
 		};
 		try {
-			const resolved = await this._withHostSessionConfigContributions(provider.resolveChatConfig(this._toProviderConfig(params)), params);
+			const resolved = await this._withHostSessionConfigContributions(provider.resolveChatConfig(this._toProviderConfig(params)), params, config?.workingDirectories?.length ?? 0);
 			return { schema: resolved.schema, values: resolved.values };
 		} catch (err) {
 			this._logService.error(`[AgentService] Failed to resolve created session config for provider ${provider.id}`, err);
@@ -11749,19 +11752,20 @@ export class AgentService extends Disposable implements IAgentService {
 		if (!provider) {
 			throw new Error(`No agent provider registered for: ${params.provider ?? '(none)'}`);
 		}
-		return this._withHostSessionConfigContributions(provider.resolveChatConfig(this._toProviderConfig(params)), params);
+		// A session not yet created does not know its other folders, so its folder count is unknown
+		return this._withHostSessionConfigContributions(provider.resolveChatConfig(this._toProviderConfig(params)), params, undefined);
 	}
 
 	/** Resolves provider and host configuration concurrently before composing their contributions. */
-	private async _withHostSessionConfigContributions(providerConfig: Promise<ResolveSessionConfigResult>, params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult> {
-		const result = await this._withWorktreeConfigContribution(providerConfig, params);
+	private async _withHostSessionConfigContributions(providerConfig: Promise<ResolveSessionConfigResult>, params: IAgentResolveSessionConfigParams, folderCount: number | undefined): Promise<ResolveSessionConfigResult> {
+		const result = await this._withWorktreeConfigContribution(providerConfig, params, folderCount);
 		return this._withAgentMergeConfigContribution(result, params.config);
 	}
 
-	private async _withWorktreeConfigContribution(providerConfig: Promise<ResolveSessionConfigResult>, params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult> {
+	private async _withWorktreeConfigContribution(providerConfig: Promise<ResolveSessionConfigResult>, params: IAgentResolveSessionConfigParams, folderCount: number | undefined): Promise<ResolveSessionConfigResult> {
 		const [result, iso] = await Promise.all([
 			providerConfig,
-			this._worktree.resolveIsolationConfig({ workingDirectory: params.workingDirectory, config: params.config }),
+			this._worktree.resolveIsolationConfig({ workingDirectory: params.workingDirectory, config: params.config, folderCount }),
 		]);
 		if (!iso) {
 			return result;
@@ -14575,15 +14579,15 @@ export class AgentService extends Disposable implements IAgentService {
 			...(state?.chats.flatMap(chat => chat.workingDirectories ?? []) ?? []),
 			...getFolderOnlyAgentMergeRoots(this._stateManager, session).values(),
 		];
-		const sessionFolders = new Set(sessionWorkingDirectories.map(getWorkingDirectoryKey));
+		const sessionFolders = new Set(sessionWorkingDirectories.map(directory => getWorkingDirectoryKey(directory)));
 		const folders = mergeClientAgentMergeFolders(state?.config?.values, action.config[SessionConfigKey.AgentMergeFolders],
 			folderKey => sessionFolders.has(folderKey),
 			chat => chat === defaultChat || state?.chats.some(candidate => candidate.resource === chat) === true);
 		let meta = state?._meta;
 		for (const workingDirectory of sessionWorkingDirectories) {
-			meta = withWorkingDirectoryKey(meta, workingDirectory);
+			meta = withWorkingDirectoryKey(withWorkingDirectoryKeyPolicy(meta, HOST_WORKING_DIRECTORY_KEY_POLICY), workingDirectory);
 		}
-		if (meta !== state?._meta) {
+		if (!equals(meta, state?._meta)) {
 			this._stateManager.setSessionMeta(session, meta);
 		}
 		return { ...action, config: { ...action.config, [SessionConfigKey.AgentMergeFolders]: folders } };

@@ -81,6 +81,7 @@ import { SessionDatabase, sessionDatabaseMigrations } from '../../node/sessionDa
 import { ActionType, ActionEnvelope, isChatAction, NotificationType, type ChatAction, type ChatConfigChangedAction, type INotification, type SessionAction, type SessionSummaryChanges } from '../../common/state/sessionActions.js';
 import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, readSessionEhcliAdopted, AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, ChangesetStatus, CustomizationType, MessageAttachmentKind, MessageKind, SessionActiveClient, ResponsePartKind, ROOT_STATE_URI, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_FOLDER_PICKER_KEY, SESSION_META_MULTI_ROOT_KEY, SessionLifecycle, SessionSourceControlOutcome, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, createErrorResponsePart, customizationId, isMessageRequestHiddenFromTranscript, getAgentHostChatId, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, parseChatUri, parseSubagentSessionUri, readSessionCreationReference, readSessionEhcliAdoptable, readSessionExternal, readSessionGitHubData, readSessionGitHubState, readSessionGitState, readWorkingDirectoryKeys, readWorkingDirectoryScopeIds, SESSION_META_GITHUB_DATA_KEY, SESSION_META_GITHUB_KEY, readSessionMultiRootMetadata, readSessionFolderPickerDecision, readSessionSourceControlState, readSessionWorkspaceless, withSessionEhcliAdoptable, withSessionExternal, withSessionGitHubState, withSessionGitState, withSessionMultiRootMetadata, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, ChatOriginKind, type ChangesetState, type ISessionFolderPickerDecision, type ISessionGitHubState, type ISessionWithDefaultChat, type MarkdownResponsePart, type SessionState, type SessionSummary, type SessionSummaryMeta, type ChatState, type ToolCallCompletedState, type ToolCallResponsePart, type Turn, readSessionScratchFolders, withSessionScratchFolders, withFolderScopeGitState } from '../../common/state/sessionState.js';
+import { VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY } from '../../common/meta/vscode/agentWorkingDirectoryKeyPolicyMeta.js';
 import { BackgroundWorkKind, ChatInteractivity, McpServerStatus, PendingMessageKind, SessionOriginKind, type BackgroundWork, type Message, type MessageAttachment, TerminalClaimKind, type TerminalClaim, type SystemNotificationResponsePart } from '../../common/state/protocol/state.js';
 import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
 import { readAgentMessageDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
@@ -4469,6 +4470,60 @@ suite('AgentService (node dispatcher)', () => {
 		});
 	});
 
+	test('worktree folders choice is offered unless the session is known to start with one folder', async () => {
+		const workingDirectory = URI.file('/workspace/repo');
+		const otherDirectory = URI.file('/workspace/other');
+		const gitService = createNoopGitService();
+		gitService.getRepositoryRoot = async folder => folder;
+		gitService.revParse = async () => 'head';
+		gitService.getCurrentBranch = async () => 'main';
+		gitService.getHEAD = async () => ({ ref: 'refs/heads/main', name: 'main', kind: GitRefType.Head });
+		gitService.getDefaultBranch = async () => ({ name: 'main', startPoint: 'origin/main' });
+		const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, nullSessionDataService, { _serviceBrand: undefined } as IProductService, gitService));
+		setTestAgentHostWorktreeIsolation(localService, disposables.add(new WorktreeIsolation(
+			{ _serviceBrand: undefined, generateBranchName: async () => 'agents/test' },
+			gitService,
+			nullPullRequestResolver,
+			nullSessionDataService,
+			getTestSessionStateStore(localService),
+			new NullLogService(),
+		)));
+		class SeveralFoldersAgent extends MockAgent {
+			override getDescriptor() {
+				const base = super.getDescriptor();
+				return { ...base, capabilities: { ...base.capabilities, multipleWorkingDirectories: { immutablePrimary: true } } };
+			}
+		}
+		const agent = new SeveralFoldersAgent('copilot');
+		disposables.add(toDisposable(() => agent.dispose()));
+		registerTestAgentProvider(localService, agent);
+		const worktreeFolders = (config: ResolveSessionConfigResult | undefined) => ({
+			offered: !!config && Object.hasOwn(config.schema.properties, SessionConfigKey.WorktreeFolders),
+			value: config?.values[SessionConfigKey.WorktreeFolders],
+		});
+
+		const resolved = await localService.resolveSessionConfig({ provider: 'copilot', workingDirectory, config: { [SessionConfigKey.Isolation]: 'worktree' } });
+		const single = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } });
+		const singleAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
+		const several = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory, otherDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } });
+		const severalAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory, otherDirectory], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
+		const state = getStateManager(localService);
+
+		assert.deepStrictEqual({
+			resolved: worktreeFolders(resolved),
+			single: worktreeFolders(state.getSessionState(single.toString())?.config),
+			singleAll: worktreeFolders(state.getSessionState(singleAll.toString())?.config),
+			several: worktreeFolders(state.getSessionState(several.toString())?.config),
+			severalAll: worktreeFolders(state.getSessionState(severalAll.toString())?.config),
+		}, {
+			resolved: { offered: true, value: 'primary' },
+			single: { offered: false, value: undefined },
+			singleAll: { offered: false, value: undefined },
+			several: { offered: true, value: 'primary' },
+			severalAll: { offered: true, value: 'all' },
+		});
+	});
+
 	test('session config keeps host-owned values outside provider calls', async () => {
 		const workingDirectory = URI.file('/workspace/repo');
 		const gitService = createNoopGitService();
@@ -4792,7 +4847,7 @@ suite('AgentService (node dispatcher)', () => {
 		});
 
 		const sessionFolder = URI.file('/workspace/one').toString();
-		let expectedMeta: SessionSummaryMeta | undefined = withSessionExternal({ [SESSION_META_GITHUB_DATA_KEY]: { [getWorkingDirectoryKey(sessionFolder)]: github }, multiRoot }, false);
+		let expectedMeta: SessionSummaryMeta | undefined = withSessionExternal({ [SESSION_META_GITHUB_DATA_KEY]: { [getWorkingDirectoryKey(sessionFolder)]: github }, multiRoot, [VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY]: isLinux ? 'matchCase' : 'ignoreCase' }, false);
 		expectedMeta = withWorkingDirectoryKey(expectedMeta, URI.file('/workspace/one').toString());
 		expectedMeta = withWorkingDirectoryScopeId(expectedMeta, [URI.file('/workspace/one').toString()]);
 		expectedMeta = withSessionInitiator(expectedMeta, { name: 'vscode' });
@@ -8556,6 +8611,30 @@ suite('AgentService (node dispatcher)', () => {
 			});
 		});
 
+		test('does not republish unchanged session metadata for a client\'s Agent Merge write', async () => {
+			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
+			const agent = new MockAgent('copilot');
+			disposables.add(toDisposable(() => agent.dispose()));
+			registerTestAgentProvider(svc, agent);
+			const session = await svc.createSession({ legacyChatUris: true, provider: 'copilot', workingDirectories: [URI.file('/repo')] });
+			const stateManager = getStateManager(svc);
+			const setSessionMeta = stateManager.setSessionMeta;
+			let metaPublishes = 0;
+			stateManager.setSessionMeta = (resource, meta) => {
+				metaPublishes++;
+				setSessionMeta.call(stateManager, resource, meta);
+			};
+			const envelopePromise = Event.toPromise(Event.filter(svc.onDidAction, envelope => envelope.origin?.clientSeq === 1));
+
+			svc.dispatchAction(session.toString(), {
+				type: ActionType.SessionConfigChanged,
+				config: { [SessionConfigKey.AgentMergeFolders]: { [URI.file('/repo').toString()]: { enabled: true } } },
+			}, 'agents-window-client', 1, AgentHostClientType.AgentsWindow);
+			const envelope = await envelopePromise;
+
+			assert.deepStrictEqual({ rejectionReason: envelope.rejectionReason, metaPublishes }, { rejectionReason: undefined, metaPublishes: 0 });
+		});
+
 		test('accepts a client\'s Agent Merge write for a repository found in a session folder', async () => {
 			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
 			const agent = new MockAgent('copilot');
@@ -8908,8 +8987,10 @@ suite('AgentService (node dispatcher)', () => {
 				confirmed: getStateManager(svc).getSessionSummary(session.toString())?.workingDirectories,
 				workingDirectoryKeys: Object.fromEntries(readWorkingDirectoryKeys(getStateManager(svc).getSessionState(session.toString())?._meta)),
 				workingDirectoryScopeIds: Object.fromEntries(readWorkingDirectoryScopeIds(getStateManager(svc).getSessionState(session.toString())?._meta)),
+				workingDirectoryKeyPolicy: getStateManager(svc).getSessionState(session.toString())?._meta?.[VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY],
 			}, {
 				confirmed: [primary.toString(), secondary.toString()],
+				workingDirectoryKeyPolicy: isLinux ? 'matchCase' : 'ignoreCase',
 				workingDirectoryKeys: {
 					[primary.toString()]: getWorkingDirectoryKey(primary.toString()),
 					[secondary.toString()]: getWorkingDirectoryKey(secondary.toString()),
@@ -25506,7 +25587,7 @@ suite('AgentService (node dispatcher)', () => {
 			assert.deepStrictEqual(calls, [workingDirectory.fsPath, workingDirectory.fsPath]);
 			assert.deepStrictEqual(
 				getStateManager(localService).getSessionState(session.toString())?._meta,
-				withSessionInitiator(withWorkingDirectoryScopeId(withWorkingDirectoryKey(withSessionExternal({ git: gitState }, false), workingDirectory.toString()), [workingDirectory.toString()]), { name: 'vscode' }),
+				withSessionInitiator(withWorkingDirectoryScopeId(withWorkingDirectoryKey(withSessionExternal({ git: gitState, [VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY]: isLinux ? 'matchCase' : 'ignoreCase' }, false), workingDirectory.toString()), [workingDirectory.toString()]), { name: 'vscode' }),
 			);
 		});
 

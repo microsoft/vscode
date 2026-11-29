@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -20,7 +20,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { IRemoteAuthorityResolverService, WebSocketRemoteConnection } from '../../../../../platform/remote/common/remoteAuthorityResolver.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
-import { IWorkspaceContextService, toWorkspaceFolder, Workspace as BaseWorkspace, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, toWorkspaceFolder, Workspace as BaseWorkspace, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustInfo, IWorkspaceTrustManagementService, WorkspaceTrustUriResponse } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { Memento } from '../../../../common/memento.js';
@@ -32,7 +32,8 @@ import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../platform/agent
 import { TestContextService, TestStorageService, TestWorkspaceTrustEnablementService } from '../../../../test/common/workbenchTestServices.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Mutable } from '../../../../../base/common/types.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ICanonicalUriService } from '../../../../../platform/workspace/common/canonicalUri.js';
 import { CanonicalUriService } from '../../common/canonicalUriService.js';
 import { encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
@@ -40,6 +41,44 @@ import { INotificationService, NotificationMessage } from '../../../../../platfo
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+
+/**
+ * A workspace that changes from empty to a workspace without folders or a workspace file, like Agents mode does.
+ */
+class AgentsModeTestContextService extends TestContextService implements IDisposable {
+
+	private readonly workbenchStateEmitter = new Emitter<WorkbenchState>();
+	override get onDidChangeWorkbenchState(): Event<WorkbenchState> { return this.workbenchStateEmitter.event; }
+
+	private readonly workbenchModeEmitter = new Emitter<WorkbenchMode>();
+	override readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = this.workbenchModeEmitter.event;
+
+	private inMode = false;
+
+	override getWorkbenchState(): WorkbenchState {
+		return this.inMode ? WorkbenchState.WORKSPACE : super.getWorkbenchState();
+	}
+
+	/** Switches to the mode's workspace, which has `folders` mounted and no workspace file. */
+	enterAgentsMode(folders: URI[] = []): void {
+		this.inMode = true;
+		this.setWorkspace(new Workspace('agents-mode-workspace', folders.map(folder => toWorkspaceFolder(folder))));
+		this.workbenchStateEmitter.fire(WorkbenchState.WORKSPACE);
+		this.workbenchModeEmitter.fire(WorkbenchMode.Agents);
+	}
+
+	/** Switches back to the window's own `workspace`, which is in the same state and has the same folders as the mode's. */
+	leaveAgentsMode(workspace: Workspace): void {
+		this.inMode = false;
+		this.setWorkspace(workspace);
+		this.workbenchModeEmitter.fire(WorkbenchMode.Editor);
+	}
+
+	dispose(): void {
+		this.workbenchStateEmitter.dispose();
+		this.workbenchModeEmitter.dispose();
+	}
+}
 
 suite('Workspace Trust', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -188,6 +227,41 @@ suite('Workspace Trust', () => {
 			const testObject = await initializeTestObject();
 
 			assert.strictEqual(false, testObject.isWorkspaceTrusted());
+		});
+
+		test('entering Agents mode from a saved workspace without folders - trusted like an empty window', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			const modeWorkspaceService = store.add(new AgentsModeTestContextService(new Workspace('saved-workspace', [], URI.file('/saved.code-workspace'))));
+			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
+			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces') });
+			const testObject = await initializeTestObject();
+			const isTrustedBefore = testObject.isWorkspaceTrusted();
+			const trusted = Event.toPromise(testObject.onDidChangeTrust);
+
+			modeWorkspaceService.enterAgentsMode();
+
+			assert.deepStrictEqual({ isTrustedBefore, trusted: await trusted, isTrusted: testObject.isWorkspaceTrusted() }, { isTrustedBefore: false, trusted: true, isTrusted: true });
+		});
+
+		test('leaving Agents mode for a saved workspace with the same folders checks the workspace file\'s trust again', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, false));
+			const folder = URI.file('/repo');
+			const savedWorkspace = new Workspace('saved-workspace', [toWorkspaceFolder(folder)], URI.file('/saved.code-workspace'));
+			const modeWorkspaceService = store.add(new AgentsModeTestContextService(savedWorkspace));
+			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
+			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces') });
+			const testObject = await initializeTestObject();
+			modeWorkspaceService.enterAgentsMode([folder]);
+			await testObject.setUrisTrust([folder], true);
+			const isTrustedInMode = testObject.isWorkspaceTrusted();
+			const trustChanged = Event.toPromise(testObject.onDidChangeTrust);
+
+			modeWorkspaceService.leaveAgentsMode(savedWorkspace);
+
+			const notCheckedAgain = timeout(50);
+			const trustAfterLeaving = await Promise.race([trustChanged, notCheckedAgain.then(() => 'not checked again')]);
+			notCheckedAgain.cancel();
+			assert.deepStrictEqual({ isTrustedInMode, trustAfterLeaving, isTrusted: testObject.isWorkspaceTrusted() }, { isTrustedInMode: true, trustAfterLeaving: false, isTrusted: false });
 		});
 
 		suite('virtual repository source trust', () => {
