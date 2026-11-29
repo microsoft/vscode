@@ -25,6 +25,7 @@ import { INewSessionTarget } from '../parts/chatView.js';
 import { SessionIsArchivedContext, SessionIsCreatedContext, SessionItemIsMultiSelectionContext, SessionSupportsRenameContext } from '../../common/contextkeys.js';
 import { SessionItemContextMenuId } from '../views/sessionsListCommon.js';
 import { registerSessionsListActions } from '../views/sessionsListActions.js';
+import { ISessionSectionNewSessionOpener } from '../views/sessionsListNewSessionActions.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
@@ -235,6 +236,35 @@ export function registerAgentsViewNewSessionActions(): IDisposable {
 	}));
 
 	return store;
+}
+
+/**
+ * Starts a new session from a section of the Sessions list of an editor window in a composer: in the folder of the
+ * workspace of the session it is like, with its agent, or with `environmentOnly`, in the window's folder with its agent.
+ * Without a session, the composer keeps its own.
+ */
+export class EditorWindowSessionSectionNewSessionOpener implements ISessionSectionNewSessionOpener {
+	declare readonly _serviceBrand: undefined;
+
+	constructor(
+		@IEditorWindowSessionsPresenterService private readonly _presenterService: IEditorWindowSessionsPresenterService,
+		@IEditorWindowComposerFoldersService private readonly _composerFoldersService: IEditorWindowComposerFoldersService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IEditorService private readonly _editorService: IEditorService,
+	) { }
+
+	async open(like: ISession | undefined, environmentOnly: boolean): Promise<void> {
+		const folderUri = !environmentOnly ? like?.workspace.get()?.folders[0]?.root : undefined;
+		let target: INewSessionTarget | undefined;
+		if (like && folderUri) {
+			target = getNewSessionTarget(this._composerFoldersService, folderUri, like);
+		} else if (like) {
+			// A target without a folder is a chat without a workspace: the environment's session starts in the window's folder
+			const windowTarget = getEditorWindowComposerTarget(this._workspaceContextService, this._editorService);
+			target = windowTarget && { ...windowTarget, providerId: like.providerId };
+		}
+		await this._presenterService.presenter.get().openComposer(target, { newComposer: true });
+	}
 }
 
 /** The folder a session works in: its worktree or its folder. */

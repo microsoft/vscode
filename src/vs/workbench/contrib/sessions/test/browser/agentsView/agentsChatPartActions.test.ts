@@ -22,14 +22,17 @@ import { IChatViewHostService, IChatViewHostNewChatOptions, IChatViewNewChatTarg
 import { IAgentsViewProvidersService } from '../../../browser/agentsView/agentsViewProviders.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { IAgentsChatPartService } from '../../../browser/agentsView/agentsChatPart.js';
-import { AGENTS_CHAT_PART_CLOSE_ALL_CHATS_COMMAND_ID, AGENTS_CHAT_PART_CLOSE_CHAT_COMMAND_ID, AgentsChatPartVisibleContext, registerAgentsChatPartActions, registerAgentsViewNewSessionActions } from '../../../browser/agentsView/agentsChatPartActions.js';
+import { AGENTS_CHAT_PART_CLOSE_ALL_CHATS_COMMAND_ID, AGENTS_CHAT_PART_CLOSE_CHAT_COMMAND_ID, AgentsChatPartVisibleContext, EditorWindowSessionSectionNewSessionOpener, registerAgentsChatPartActions, registerAgentsViewNewSessionActions } from '../../../browser/agentsView/agentsChatPartActions.js';
+import { registerSessionsListActions } from '../../../browser/views/sessionsListActions.js';
+import { ISessionSectionNewSessionOpener } from '../../../browser/views/sessionsListNewSessionActions.js';
 import { InAgentsChatPartContext } from '../../../browser/agentsView/agentsChatPartContext.js';
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingsRegistry } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { Menus } from '../../../browser/menus.js';
 import { SessionIsCreatedContext, SessionSupportsRenameContext } from '../../../common/contextkeys.js';
 import { INewSessionTarget } from '../../../browser/parts/chatView.js';
-import { SessionItemContextMenuId } from '../../../browser/views/sessionsListCommon.js';
+import { ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, SessionItemContextMenuId, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionSectionToolbarMenuId, SessionSectionTypeContext } from '../../../browser/views/sessionsListCommon.js';
+import { WorkbenchModeContext } from '../../../../../common/contextkeys.js';
 import { buildTestSession } from '../../common/testSessionBuilder.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { isEqual, isEqualOrParent } from '../../../../../../base/common/resources.js';
@@ -67,6 +70,7 @@ suite('Agents chat part actions', () => {
 				return true;
 			},
 		}));
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({}));
 		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ registerReleaseParticipant: () => Disposable.None }));
 		const presenterService = store.add(instantiationService.createInstance(EditorWindowSessionsPresenterService));
 		if (chatPart) {
@@ -75,6 +79,8 @@ suite('Agents chat part actions', () => {
 			})));
 		}
 		instantiationService.stub(IEditorWindowSessionsPresenterService, presenterService);
+		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({}));
+		instantiationService.stub(ISessionSectionNewSessionOpener, instantiationService.createInstance(EditorWindowSessionSectionNewSessionOpener));
 		return instantiationService.invokeFunction(async accessor => {
 			await CommandsRegistry.getCommand(commandId)!.handler(accessor, arg);
 			return opened.map(({ target, newComposer }) => ({ folder: target?.folderUri?.path, providerId: target?.providerId, sessionTypeId: target?.sessionTypeId, noWorkspace: !!target && !target.folderUri, newComposer }));
@@ -124,6 +130,32 @@ suite('Agents chat part actions', () => {
 			inside: ['/work/repo'],
 			insideAliased: ['/links/feature'],
 			outside: ['the window\'s'],
+		});
+	});
+
+	test('a section of the sessions list has the Agents window\'s New Session in the Agents mode, which starts in the first folder of its workspace with its agent', async () => {
+		store.add(registerSessionsListActions());
+		const shows = (menu: MenuId, type: string, mode: string) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).some(item => item.command.id === NEW_SESSION_FOR_WORKSPACE_ACTION_ID && !!item.when?.evaluate({
+			getValue: <T>(key: string) => ({ [ChatContextKeys.enabled.key]: true, [SessionSectionHasNonCloudRepositoryContext.key]: true, [SessionSectionHasSessionsContext.key]: true, [SessionSectionTypeContext.key]: type, [WorkbenchModeContext.key]: mode })[key] as T,
+		}));
+		const sectionTypes = ['workspace', 'repository', 'environment', 'inbox', 'working', 'archived'];
+		const shownIn = (mode: string) => sectionTypes.filter(type => shows(SessionSectionToolbarMenuId, type, mode) && shows(Menus.SessionSectionContext, type, mode));
+		const folder = createSession('folder', '/work/app', '/work/app.worktrees/feature', 1);
+		// A session of a .code-workspace with two folders
+		const multiRoot = createSession('multiRoot', '/work/hello', '/work/hello', 1);
+		const codeWorkspace: ISession = { ...multiRoot, workspace: constObservable<ISessionWorkspace>({ ...multiRoot.workspace.get()!, uri: URI.file('/work/Hello.code-workspace'), folders: [URI.file('/work/hello'), URI.file('/work/world')].map(root => ({ root, workingDirectory: root, name: root.path, description: undefined, gitRepository: undefined })) }) };
+		const section = (session: ISession) => upcastPartial<ISessionSection>({ id: session.sessionId, label: session.sessionId, sessions: [session] });
+
+		assert.deepStrictEqual({
+			agentsMode: shownIn('agents'),
+			editorMode: shownIn('editor'),
+			folder: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section(folder)),
+			codeWorkspace: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section(codeWorkspace)),
+		}, {
+			agentsMode: ['workspace', 'repository', 'environment'],
+			editorMode: [],
+			folder: [{ folder: '/work/app', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
+			codeWorkspace: [{ folder: '/work/hello', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
 		});
 	});
 

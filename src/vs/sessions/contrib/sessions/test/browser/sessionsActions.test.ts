@@ -89,7 +89,8 @@ import { ICustomViewService, ICustomViewDescriptor } from '../../../../../workbe
 import { WindowCanvasInput, IWindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvas.js';
 import { ITestSessionsService, ITestSessionWithChat, ITestShownChat, stubMissingSessionHostsFromSessionsService, stubPaneHost, testGridPane, testGridPanes, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISessionGridPane, SessionGridPaneKind } from '../../../../../workbench/services/sessions/browser/sessionGridPane.js';
-import '../../browser/views/sessionsViewActions.js';
+import { AgentsWindowSessionSectionNewSessionOpener } from '../../browser/views/sessionsViewActions.js';
+import { ISessionSectionNewSessionOpener } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListNewSessionActions.js';
 
 suite('Sessions - Actions', () => {
 
@@ -2567,6 +2568,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionSectionNewSessionOpener, instantiationService.createInstance(AgentsWindowSessionSectionNewSessionOpener));
 		const command = CommandsRegistry.getCommand(NEW_SESSION_FOR_WORKSPACE_ACTION_ID);
 		assert.ok(command);
 		const request = command.handler(instantiationService, upcastPartial<ISessionSection>({ sessions: [session] }));
@@ -2633,6 +2635,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionSectionNewSessionOpener, instantiationService.createInstance(AgentsWindowSessionSectionNewSessionOpener));
 		const run = (commandId: string, ...args: unknown[]) => CommandsRegistry.getCommand(commandId)!.handler(instantiationService, ...args);
 
 		await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section);
@@ -2692,6 +2695,7 @@ suite('Sessions - Actions', () => {
 					}),
 				});
 				instantiationService.stub(ICommandService, new TestCommandService());
+				instantiationService.stub(ISessionSectionNewSessionOpener, instantiationService.createInstance(AgentsWindowSessionSectionNewSessionOpener));
 
 				const commands = grouping === 'repository'
 					? [NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID]
@@ -2763,6 +2767,7 @@ suite('Sessions - Actions', () => {
 				}),
 			});
 			instantiationService.stub(ICommandService, new TestCommandService());
+			instantiationService.stub(ISessionSectionNewSessionOpener, instantiationService.createInstance(AgentsWindowSessionSectionNewSessionOpener));
 			const run = (commandId: string, context: Partial<ISessionSection>) =>
 				CommandsRegistry.getCommand(commandId)!.handler(instantiationService, upcastPartial<ISessionSection>(context), environment.id);
 
@@ -2832,6 +2837,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionSectionNewSessionOpener, instantiationService.createInstance(AgentsWindowSessionSectionNewSessionOpener));
 		const run = (section: Partial<ISessionSection>) => CommandsRegistry.getCommand(NEW_SESSION_FOR_WORKSPACE_ACTION_ID)!.handler(instantiationService, upcastPartial<ISessionSection>(section));
 
 		// A repository section of only cloud sandbox sessions opens a new session in the composer's own workspace.
