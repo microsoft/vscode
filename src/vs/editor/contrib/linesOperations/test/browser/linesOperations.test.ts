@@ -12,7 +12,7 @@ import { Selection } from '../../../../common/core/selection.js';
 import { Handler } from '../../../../common/editorCommon.js';
 import { ITextModel } from '../../../../common/model.js';
 import { ViewModel } from '../../../../common/viewModel/viewModelImpl.js';
-import { CamelCaseAction, PascalCaseAction, DeleteAllLeftAction, DeleteAllRightAction, DeleteDuplicateLinesAction, DeleteLinesAction, IndentLinesAction, InsertLineAfterAction, InsertLineBeforeAction, JoinLinesAction, KebabCaseAction, LowerCaseAction, SnakeCaseAction, SortLinesAscendingAction, SortLinesDescendingAction, TitleCaseAction, TransposeAction, UpperCaseAction, ReverseLinesAction } from '../../browser/linesOperations.js';
+import { CamelCaseAction, CopyLinesDownAction, CopyLinesUpAction, PascalCaseAction, DeleteAllLeftAction, DeleteAllRightAction, DeleteDuplicateLinesAction, DeleteLinesAction, IndentLinesAction, InsertLineAfterAction, InsertLineBeforeAction, JoinLinesAction, KebabCaseAction, LowerCaseAction, SnakeCaseAction, SortLinesAscendingAction, SortLinesDescendingAction, TitleCaseAction, TransposeAction, UpperCaseAction, ReverseLinesAction } from '../../browser/linesOperations.js';
 import { withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../test/common/testTextModel.js';
 
@@ -30,6 +30,98 @@ function executeAction(action: EditorAction, editor: ICodeEditor): void {
 suite('Editor Contrib - Line Operations', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	suite('CopyLinesAction', () => {
+		test('copies each line once when multiple cursors share a line other than the first', () => {
+			withTestCodeEditor([
+				'foo',
+				'bar foo bar',
+				'baz',
+			], {}, editor => {
+				const model = editor.getModel()!;
+				const copyLinesDownAction = new CopyLinesDownAction();
+
+				editor.setSelections([
+					new Selection(1, 1, 1, 1),
+					new Selection(2, 1, 2, 1),
+					new Selection(2, 9, 2, 9),
+				]);
+				executeAction(copyLinesDownAction, editor);
+				assert.deepStrictEqual(
+					{ lines: model.getLinesContent(), selections: editor.getSelections() },
+					{
+						lines: [
+							'foo',
+							'foo',
+							'bar foo bar',
+							'bar foo bar',
+							'baz',
+						],
+						selections: [
+							new Selection(2, 1, 2, 1),
+							new Selection(4, 1, 4, 1),
+							new Selection(4, 9, 4, 9),
+						],
+					}
+				);
+			});
+		});
+
+		test('copies each line once upward when multiple cursors share a line other than the first', () => {
+			withTestCodeEditor([
+				'foo',
+				'bar foo bar',
+				'baz',
+			], {}, editor => {
+				const model = editor.getModel()!;
+				const copyLinesUpAction = new CopyLinesUpAction();
+
+				editor.setSelections([
+					new Selection(1, 1, 1, 1),
+					new Selection(2, 1, 2, 1),
+					new Selection(2, 9, 2, 9),
+				]);
+				executeAction(copyLinesUpAction, editor);
+				assert.deepStrictEqual(
+					{ lines: model.getLinesContent(), selections: editor.getSelections() },
+					{
+						lines: [
+							'foo',
+							'foo',
+							'bar foo bar',
+							'bar foo bar',
+							'baz',
+						],
+						selections: [
+							new Selection(1, 1, 1, 1),
+							new Selection(3, 1, 3, 1),
+							new Selection(3, 9, 3, 9),
+						],
+					}
+				);
+			});
+		});
+
+		test('copies every line of selections that end at the start of the next line', () => {
+			withTestCodeEditor([
+				'one',
+				'two',
+				'three',
+				'four',
+			], {}, editor => {
+				const model = editor.getModel()!;
+				const copyLinesDownAction = new CopyLinesDownAction();
+
+				// Like Expand Line Selection (Ctrl+L) on a cursor in each of lines 2 and 3
+				editor.setSelections([
+					new Selection(2, 1, 3, 1),
+					new Selection(3, 1, 4, 1),
+				]);
+				executeAction(copyLinesDownAction, editor);
+				assert.deepStrictEqual(model.getLinesContent(), ['one', 'two', 'two', 'three', 'three', 'four']);
+			});
+		});
+	});
 
 	suite('SortLinesAscendingAction', () => {
 		test('should sort selected lines in ascending order', function () {
