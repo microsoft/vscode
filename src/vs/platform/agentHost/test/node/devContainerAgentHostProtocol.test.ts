@@ -284,10 +284,14 @@ suite('DevContainerAgentHostProtocol', () => {
 	test('lists folder containers without workspace trust and forwards connecting only to a running one', async () => {
 		const trustRequests: string[] = [];
 		const { service, protocol } = setup(async workspace => { trustRequests.push(workspace); return true; });
-		service.folderContainers = [{ folder: 'file:///repo', running: true }];
+		service.folderContainers = [{ folder: 'file:///repo', running: true, engine: 'wslc' }];
 		const listed = await protocol.handleRequest(DevContainerListFolderContainersExtensionMethod, undefined);
 		await protocol.handleRequest(DevContainerConnectExtensionMethod, { ...config, requireRunning: true });
-		const responses: unknown[] = [[{ folder: 'file:///repo', running: false }], [{ folder: 'file:///repo' }]];
+		const responses: unknown[] = [
+			// Older hosts list Docker's containers without an engine, and newer hosts may list engines this client doesn't know.
+			[{ folder: 'file:///repo', running: false, engine: 'wslc' }, { folder: 'file:///docker', running: true }, { folder: 'file:///future', running: true, engine: 'future' }],
+			[{ folder: 'file:///repo' }],
+		];
 		const client = store.add(new DevContainerAgentHostProtocolClient(async <M extends keyof IAgentHostExtensionCommandMap>() => responses.shift() as IAgentHostExtensionCommandMap[M]['result']));
 		assert.deepStrictEqual({
 			listed,
@@ -296,11 +300,11 @@ suite('DevContainerAgentHostProtocol', () => {
 			clientListed: await client.listFolderContainers(),
 			invalid: await client.listFolderContainers().then(() => 'valid', (error: Error) => error.message),
 		}, {
-			listed: [{ folder: 'file:///repo', running: true }],
+			listed: [{ folder: 'file:///repo', running: true, engine: 'wslc' }],
 			// Only the connection requests trust.
 			trustRequests: 1,
 			requireRunning: true,
-			clientListed: [{ folder: 'file:///repo', running: false }],
+			clientListed: [{ folder: 'file:///repo', running: false, engine: 'wslc' }, { folder: 'file:///docker', running: true }],
 			invalid: 'Invalid Dev Container folder containers response',
 		});
 	});
