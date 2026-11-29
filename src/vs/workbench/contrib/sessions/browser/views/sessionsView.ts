@@ -1450,7 +1450,7 @@ export class SessionsView extends ViewPane {
 				this.configurationService.onDidChangeConfiguration));
 			this._register(autorun(reader => {
 				changed.read(reader);
-				filterRow.setChips(this.getFilterChips(sessionsControl, scopeChips.read(reader), filterOptions.read(reader).options));
+				filterRow.setChips(this.getFilterChips(sessionsControl, scopeChips.read(reader), filterOptions.read(reader).options, sessionsControl.ignoresEnvironmentExclusions(reader)));
 				updateSearchFilterHint();
 			}));
 		}
@@ -1486,11 +1486,14 @@ export class SessionsView extends ViewPane {
 		}));
 	}
 
-	private getFilterChips(sessionsControl: SessionsList, scopeChips: readonly ISessionsFilterChip[], options: readonly (ISessionFilterOption & { readonly checked: boolean })[]): ISessionsFilterChip[] {
+	private getFilterChips(sessionsControl: SessionsList, scopeChips: readonly ISessionsFilterChip[], options: readonly (ISessionFilterOption & { readonly checked: boolean })[], ignoreEnvironmentExclusions: boolean): ISessionsFilterChip[] {
 		const chips = [...scopeChips];
 		const { filters } = sessionsControl;
 		for (const option of options) {
 			const filter = option.filter;
+			if (filter.kind === 'environment' && ignoreEnvironmentExclusions) {
+				continue;
+			}
 			const checkedByDefault = filter.kind !== 'worktree' && !filters.isExcludedByDefault(filter);
 			if (option.checked === checkedByDefault) {
 				continue;

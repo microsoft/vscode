@@ -102,13 +102,17 @@ suite('Sessions - View Menu', () => {
 			const find = findRow.appendChild($('div'));
 			const hint = findRow.appendChild($('div', { id: 'sessions-test-filter-hint' }));
 			const harnessState = createListHarness(store, [buildTestSession({ id: 'matching', title: 'Needle' }).session]);
+			harnessState.instantiationService.stub(ISessionsListModelService, store.add(harnessState.instantiationService.createInstance(SessionsListModelService)));
+			let grouping = SessionsGrouping.Workspace;
+			const scopeBar = observableValue('scopeBar', false);
 			const list = store.add(harnessState.instantiationService.createInstance(TestSessionsList, container, {
-				grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created, onSessionOpen: () => { },
+				grouping: () => grouping, sorting: () => SessionsSorting.Created, onSessionOpen: () => { }, scopeBar,
 				findWidgetContainer: find, findAriaDescribedBy: hint.id,
 			}));
 			list.layout(400, 900);
 			const filters = list.filters;
 			const harness = { kind: 'harness', id: 'claude' } as const;
+			const environment = { kind: 'environment', id: 'remote' } as const;
 			const worktree = 'feature';
 			const availableWorktrees = new Set([worktree]);
 			const configurationService = new TestConfigurationService({
@@ -138,6 +142,7 @@ suite('Sessions - View Menu', () => {
 				get options(): FilterOptions['options'] {
 					return [
 						{ filter: harness, label: 'Claude', group: 'harness', checked: !filters.isExcluded(harness) },
+						{ filter: environment, label: 'Remote', group: 'environment', checked: !filters.isExcluded(environment) },
 						{ filter: { kind: 'worktree', id: worktree }, label: 'feature', group: 'worktrees', checked: filters.getSelectedWorktree(availableWorktrees) === worktree },
 					];
 				},
@@ -182,6 +187,25 @@ suite('Sessions - View Menu', () => {
 			button('Find Session').click();
 			find.querySelector<HTMLElement>('.monaco-tree-type-filter:not(.disabled) .codicon-close')!.click();
 			const after = { rowHidden: row.hidden, searchHidden: findRow.style.display === 'none', labels: labels(), scheduled: filters.isScheduledOnly(), worktree: filters.getSelectedWorktree(availableWorktrees), done: !list.isExcludeArchived() };
+			filters.setExcluded(environment, true);
+			view.openFind();
+			const environmentFilterState = () => ({ chip: labels().includes('Clear Hide Remote'), hint: hint.textContent });
+			const workspaceGrouping = environmentFilterState();
+			grouping = SessionsGrouping.Inbox;
+			list.update();
+			const inboxGrouping = environmentFilterState();
+			grouping = SessionsGrouping.Workspace;
+			scopeBar.set(true, undefined);
+			list.update();
+			const scopeBarShown = environmentFilterState();
+			scopeBar.set(false, undefined);
+			assert.deepStrictEqual({ workspaceGrouping, inboxGrouping, scopeBarShown, restored: environmentFilterState() }, {
+				workspaceGrouping: { chip: true, hint: '4 filters applied' },
+				inboxGrouping: { chip: false, hint: '3 filters applied' },
+				scopeBarShown: { chip: false, hint: '3 filters applied' },
+				restored: { chip: true, hint: '4 filters applied' },
+			});
+			list.closeFind();
 			await timeout(300);
 			Object.assign(view, { filterChipsEnabled: false });
 			container.appendChild(find);
@@ -900,9 +924,12 @@ suite('Sessions - View Menu', () => {
 		const before = snapshot();
 		await configurationService.updateValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, true);
 		const enabled = snapshot();
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(false);
+		const withoutChat = snapshot();
 		await configurationService.updateValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, false);
-		assert.deepStrictEqual([before, enabled, snapshot()], [
+		assert.deepStrictEqual([before, enabled, withoutChat, snapshot()], [
 			['Filter Sessions', 'Find Session'],
+			['Grouping'],
 			['Grouping'],
 			['Filter Sessions', 'Find Session'],
 		]);

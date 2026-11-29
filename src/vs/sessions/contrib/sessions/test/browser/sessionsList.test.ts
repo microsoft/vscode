@@ -13926,28 +13926,35 @@ suite('Sessions - SessionsList', () => {
 			}, { before: false, during: true, after: false, filterPreserved: true });
 		});
 
-		test('spotlights a filtered session row without revealing its archive action or retaining recycled targets', () => {
+		test('spotlights a filtered session row without revealing its archive action or retaining recycled targets', async () => {
 			const session = createTestSession('Running session', { status: SessionStatus.InProgress, harness: 'claude' }).session;
 			const replacement = createTestSession('Replacement').session;
 			const harness = createListHarness(disposables, [session, replacement]);
 			harness.instantiationService.stub(ICustomViewService, { hideCustomView: () => { }, activeCustomView: constObservable(undefined) });
 			const container = harness.createContainer();
+			const findWidgetContainer = append(container, $('div'));
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
 				grouping: () => SessionsGrouping.Date,
 				sorting: () => SessionsSorting.Created,
 				onSessionOpen: () => assert.fail('Revealing onboarding must not open the session'),
+				findWidgetContainer,
+				keepFindOpenOnNavigation: () => true,
 			}));
 			list.layout(300, 400);
 			list.filters.setExcluded({ kind: 'harness', id: 'claude' }, true);
 			list.collapseAllSections();
 			const before = list.reveal(session.resource);
+			list.openFind('does not match');
 			const target = harness.store.add(list.revealSessionForOnboarding(session));
 			const row = findOnboardingTarget(mainWindow, target.targetId);
 			const during = {
 				visible: row?.checkVisibility(),
 				title: row?.querySelector('.session-title')?.textContent,
 				archiveActionForced: container.querySelectorAll('.archive-onboarding').length,
+				findOpen: !!findWidgetContainer.querySelector('.monaco-tree-type-filter:not(.disabled)'),
 			};
+			list.closeFind();
+			await retry(async () => assert.strictEqual(findWidgetContainer.querySelector('.monaco-tree-type-filter'), null), 25, 30);
 			list.update();
 			const afterUpdate = !!findOnboardingTarget(mainWindow, target.targetId);
 			harness.managementService.sessions = [replacement];
@@ -13962,7 +13969,7 @@ suite('Sessions - SessionsList', () => {
 				filterPreserved: list.filters.isExcluded({ kind: 'harness', id: 'claude' }),
 			}, {
 				before: false,
-				during: { visible: true, title: 'Running session', archiveActionForced: 0 },
+				during: { visible: true, title: 'Running session', archiveActionForced: 0, findOpen: false },
 				afterUpdate: true,
 				afterRecycle: false,
 				afterRelease: false,

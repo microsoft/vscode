@@ -781,6 +781,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return this.options.grouping() === SessionsGrouping.Inbox;
 	}
 
+	ignoresEnvironmentExclusions(reader?: IReader): boolean {
+		return this.isInboxLayout() || !!this.options.scopeBar?.read(reader);
+	}
+
 	/** The chat the main window shows, which its row reflects as the open one. */
 	private readonly _mainWindowShown: IObservable<IShownChat | undefined>;
 	private readonly _workspacesEnabled: IObservable<boolean>;
@@ -1956,7 +1960,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			const scoped = new Set(scopedProviderIds);
 			filtered = filtered.filter(s => scoped.has(s.providerId));
 		}
-		filtered = filtered.filter(session => this.filters.matches(session, inbox || this.options.scopeBar?.get(), availableWorktrees));
+		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
+		filtered = filtered.filter(session => this.filters.matches(session, ignoreEnvironmentExclusions, availableWorktrees));
 		const scheduledOnly = this.options.schedulingEnabled?.get() && this.filters.isScheduledOnly();
 		if (scheduledOnly) {
 			filtered = filtered.filter(session => this.options.scheduledSessionResources?.get().has(session.resource.toString()));
@@ -2622,7 +2627,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const draftsSection = this.options.pendingSections?.get().find(section => section.id === 'drafts');
 		const pendingFilters = {
 			applyScope: inbox || this.appliesScopeFilters(),
-			ignoreEnvironmentExclusions: inbox || !!this.options.scopeBar?.get(),
+			ignoreEnvironmentExclusions,
 			providerIds: scopedProviderIds,
 		};
 		const pendingItems = [
@@ -3527,7 +3532,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				: localize('sessionsList.outsideSessionsScope', "This session is outside the current Sessions scope. Reset the scope to reveal it."));
 		}
 		this.customViewService.hideCustomView();
-		this.closeFindOnNavigation();
+		this.closeFind();
 		const target = { session, archiveAction };
 		this.onboardingTarget.set(target, undefined);
 		const release = toDisposable(() => {

@@ -989,7 +989,7 @@ function createSessionsListActions(): DisposableStore {
 			icon: Codicon.groupByRefType,
 			group: 'navigation',
 			order: 10,
-			when: ContextKeyExpr.and(titleContext, ChatContextKeys.enabled, filterChipsEnabled),
+			when: ContextKeyExpr.and(titleContext, filterChipsEnabled),
 		}));
 		store.add(MenuRegistry.appendMenuItem(menu, {
 			submenu: Menus.SessionsViewFilter,
