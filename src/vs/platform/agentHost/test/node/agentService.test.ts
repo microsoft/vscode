@@ -4469,6 +4469,60 @@ suite('AgentService (node dispatcher)', () => {
 		});
 	});
 
+	test('worktree folders choice is offered unless the session is known to start with one folder', async () => {
+		const workingDirectory = URI.file('/workspace/repo');
+		const otherDirectory = URI.file('/workspace/other');
+		const gitService = createNoopGitService();
+		gitService.getRepositoryRoot = async folder => folder;
+		gitService.revParse = async () => 'head';
+		gitService.getCurrentBranch = async () => 'main';
+		gitService.getHEAD = async () => ({ ref: 'refs/heads/main', name: 'main', kind: GitRefType.Head });
+		gitService.getDefaultBranch = async () => ({ name: 'main', startPoint: 'origin/main' });
+		const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, nullSessionDataService, { _serviceBrand: undefined } as IProductService, gitService));
+		setTestAgentHostWorktreeIsolation(localService, disposables.add(new WorktreeIsolation(
+			{ _serviceBrand: undefined, generateBranchName: async () => 'agents/test' },
+			gitService,
+			nullPullRequestResolver,
+			nullSessionDataService,
+			getTestSessionStateStore(localService),
+			new NullLogService(),
+		)));
+		class SeveralFoldersAgent extends MockAgent {
+			override getDescriptor() {
+				const base = super.getDescriptor();
+				return { ...base, capabilities: { ...base.capabilities, multipleWorkingDirectories: { immutablePrimary: true } } };
+			}
+		}
+		const agent = new SeveralFoldersAgent('copilot');
+		disposables.add(toDisposable(() => agent.dispose()));
+		registerTestAgentProvider(localService, agent);
+		const worktreeFolders = (config: ResolveSessionConfigResult | undefined) => ({
+			offered: !!config && Object.hasOwn(config.schema.properties, SessionConfigKey.WorktreeFolders),
+			value: config?.values[SessionConfigKey.WorktreeFolders],
+		});
+
+		const resolved = await localService.resolveSessionConfig({ provider: 'copilot', workingDirectory, config: { [SessionConfigKey.Isolation]: 'worktree' } });
+		const single = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } });
+		const singleAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
+		const several = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory, otherDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } });
+		const severalAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory, otherDirectory], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
+		const state = getStateManager(localService);
+
+		assert.deepStrictEqual({
+			resolved: worktreeFolders(resolved),
+			single: worktreeFolders(state.getSessionState(single.toString())?.config),
+			singleAll: worktreeFolders(state.getSessionState(singleAll.toString())?.config),
+			several: worktreeFolders(state.getSessionState(several.toString())?.config),
+			severalAll: worktreeFolders(state.getSessionState(severalAll.toString())?.config),
+		}, {
+			resolved: { offered: true, value: 'primary' },
+			single: { offered: false, value: undefined },
+			singleAll: { offered: false, value: undefined },
+			several: { offered: true, value: 'primary' },
+			severalAll: { offered: true, value: 'all' },
+		});
+	});
+
 	test('session config keeps host-owned values outside provider calls', async () => {
 		const workingDirectory = URI.file('/workspace/repo');
 		const gitService = createNoopGitService();
