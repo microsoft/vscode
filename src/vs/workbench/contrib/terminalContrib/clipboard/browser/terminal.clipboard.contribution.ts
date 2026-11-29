@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Terminal as RawXtermTerminal } from '@xterm/xterm';
-import { addDisposableListener, EventType, getWindow } from '../../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, getWindow, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable, type IDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -149,7 +149,8 @@ export class TerminalClipboardContribution extends Disposable implements ITermin
 				const pasteClipboard = this._terminalConfigurationService.config.middleClickBehavior === 'paste';
 				if (isLinux) {
 					const raw = this._xterm?.raw;
-					const reportMouse = raw && raw.modes.mouseTrackingMode !== 'none' && (raw.options.mouseEventsRequireAlt ? event.altKey : !event.shiftKey);
+					const reportMouse = raw && raw.modes.mouseTrackingMode !== 'none' && isHTMLElement(event.target) && raw.element?.contains(event.target)
+						&& (raw.options.mouseEventsRequireAlt ? event.altKey : !event.shiftKey);
 					if (pasteClipboard || reportMouse) {
 						// xterm routes on press; Chromium pastes PRIMARY on release, possibly with different modifiers.
 						this._suppressMiddleClickPaste(event);

@@ -116,6 +116,7 @@ suite('TerminalClipboard', function () {
 		let mouseConfig: { middleClickBehavior: 'default' | 'paste' };
 		let modes: { bracketedPasteMode: boolean; mouseTrackingMode: RawXtermTerminal['modes']['mouseTrackingMode'] };
 		let options: { mouseEventsRequireAlt: boolean };
+		let xtermElement: HTMLElement;
 
 		setup(async () => {
 			instantiationService = store.add(new TestInstantiationService());
@@ -137,9 +138,11 @@ suite('TerminalClipboard', function () {
 			contribution = store.add(instantiationService.createInstance(TerminalClipboardContribution, ctx));
 			modes = { bracketedPasteMode: false, mouseTrackingMode: 'none' };
 			options = { mouseEventsRequireAlt: false };
+			xtermElement = document.createElement('div');
 			contribution.xtermReady(upcastDeepPartial<IXtermTerminal & { raw: RawXtermTerminal }>({
 				onDidRequestCopyAsHtml: Event.None,
 				raw: {
+					element: xtermElement,
 					onSelectionChange: Event.None,
 					modes,
 					options,
@@ -158,9 +161,9 @@ suite('TerminalClipboard', function () {
 			await contribution.paste();
 			strictEqual(pasted, 'hello');
 		});
-		async function press(modifiers?: MouseEventInit): Promise<void> {
+		async function press(modifiers?: MouseEventInit, target = xtermElement): Promise<void> {
 			const event = new MouseEvent('mousedown', { button: 1, view: mainWindow, ...modifiers });
-			mainWindow.dispatchEvent(event);
+			target.dispatchEvent(event);
 			await contribution.handleMouseEvent(event);
 		}
 		function release(modifiers?: MouseEventInit): boolean {
@@ -192,6 +195,18 @@ suite('TerminalClipboard', function () {
 			await press();
 			mainWindow.dispatchEvent(new MouseEvent('mousedown', { button: 1 }));
 			strictEqual(release(), true);
+		});
+		(isLinux ? test : test.skip)('host background clicks use the configured clipboard but are not application mouse reports', async () => {
+			const host = document.createElement('div');
+			host.appendChild(xtermElement);
+			modes.mouseTrackingMode = 'vt200';
+			await press({}, host);
+			const allowNative = release();
+			mouseConfig.middleClickBehavior = 'paste';
+			await clipboardService.writeText('host clipboard');
+			const didPaste = Event.toPromise(contribution.onDidPaste);
+			await press({}, host);
+			deepStrictEqual([allowNative, release(), await didPaste], [true, false, 'host clipboard']);
 		});
 		test('Clipboard resource fallback when text is empty', async () => {
 			await clipboardService.writeResources([URI.file('/foo/bar.png'), URI.file('/foo/baz.png')]);

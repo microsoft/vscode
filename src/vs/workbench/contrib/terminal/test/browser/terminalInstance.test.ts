@@ -223,7 +223,7 @@ suite('Workbench - TerminalInstance', () => {
 			container.dispatchEvent(new DragEvent('drop', { dataTransfer }));
 		}
 
-		(isLinux ? test : test.skip)('only a middle press inside xterm routes focus to the terminal', async () => {
+		(isLinux ? test : test.skip)('middle clicks focus xterm and its exposed host background, but not a sibling input', async () => {
 			const instance = await createTerminalInstance();
 			const container = document.body.appendChild(document.createElement('div'));
 			store.add(toDisposable(() => container.remove()));
@@ -231,14 +231,15 @@ suite('Workbench - TerminalInstance', () => {
 			instance.setVisible(true);
 			const editor = container.appendChild(document.createElement('textarea'));
 			const menu = upcastPartial<IMenu>({});
-			const wasFocused = async (target: HTMLElement) => {
+			const editorKeepsFocus = async (target: HTMLElement) => {
 				editor.focus();
 				const event = new MouseEvent('mousedown', { button: 1 });
 				target.dispatchEvent(event);
 				await instance.handleMouseEvent(event, menu);
 				return document.activeElement === editor;
 			};
-			deepStrictEqual([await wasFocused(editor), await wasFocused(instance.xterm!.raw.element!)], [true, false]);
+			const xtermElement = instance.xterm!.raw.element!;
+			deepStrictEqual([await editorKeepsFocus(editor), await editorKeepsFocus(xtermElement), await editorKeepsFocus(xtermElement.parentElement!)], [true, false, false]);
 		});
 
 		test('icon reset restores the default without changing the terminal color', async () => {
