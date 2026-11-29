@@ -14,6 +14,7 @@ export interface EditorViewConfig {
 	/** Newer than 0.0.2, which ignores it. */
 	fontWeight?: number | string;
 	lineHeight: number;
+	letterSpacing?: number;
 	fontLigatures?: boolean;
 	monospaceWidth?: number;
 	/** Newer than 0.0.1, which ignores it. */
@@ -32,6 +33,8 @@ export interface EditorViewConfig {
 	spaceMarker?: string;
 	tabMarker?: string;
 	stopRenderingLineAfter?: number;
+	/** Newer than 0.0.3; defaults to rendering control-character badges. */
+	renderControlCharacters?: boolean;
 	gutterWidth?: number;
 	lineNumbersRight?: number;
 	foldingControlLeft?: number;

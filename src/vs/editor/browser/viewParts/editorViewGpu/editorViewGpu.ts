@@ -577,6 +577,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			fontSize: fontInfo.fontSize,
 			fontWeight: fontInfo.fontWeight,
 			lineHeight: fontInfo.lineHeight,
+			letterSpacing: options.get(EditorOption.letterSpacing),
 			fontLigatures,
 			monospaceWidth: !fontLigatures && hasVerifiedAsciiCellWidth ? fontInfo.spaceWidth : undefined,
 			glyphCache: this._glyphCache,
@@ -628,7 +629,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		};
 	}
 
-	private _whitespaceConfig(): Pick<EditorViewConfig, 'renderWhitespace' | 'whitespaceColor' | 'spaceMarker' | 'tabMarker' | 'stopRenderingLineAfter'> {
+	private _whitespaceConfig(): Pick<EditorViewConfig, 'renderWhitespace' | 'whitespaceColor' | 'spaceMarker' | 'tabMarker' | 'stopRenderingLineAfter' | 'renderControlCharacters'> {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
 		const spaceMarker = Math.abs(fontInfo.wsmiddotWidth - fontInfo.spaceWidth)
@@ -641,6 +642,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			spaceMarker,
 			tabMarker: fontInfo.canUseHalfwidthRightwardsArrow ? '\uffeb' : '\u2192',
 			stopRenderingLineAfter: options.get(EditorOption.stopRenderingLineAfter),
+			renderControlCharacters: options.get(EditorOption.renderControlCharacters),
 		};
 	}
 
