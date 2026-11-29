@@ -12,6 +12,7 @@ import { TerminalLinkResolver } from '../../browser/terminalLinkResolver.js';
 import { TerminalUriLinkDetector } from '../../browser/terminalUriLinkDetector.js';
 import { assertLinkHelper } from './linkTestUtils.js';
 import { createFileStat } from '../../../../../test/common/workbenchTestServices.js';
+import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import type { Terminal } from '@xterm/xterm';
 import { OperatingSystem } from '../../../../../../base/common/platform.js';
@@ -119,6 +120,17 @@ suite('Workbench - TerminalUriLinkDetector', () => {
 			{ range: [[16, 1], [29, 1]], uri: URI.parse('http://bar.foo') }
 		]);
 	});
+	test('uses the resolved remote resource for file URIs', async () => {
+		const remoteAuthority = 'ssh-remote+host';
+		const resource = URI.from({ scheme: Schemas.vscodeRemote, authority: remoteAuthority, path: '/src/test.ts' });
+		validResources = [resource];
+		detector = instantiationService.createInstance(TerminalUriLinkDetector, xterm, {
+			initialCwd: '/src', os: OperatingSystem.Linux, remoteAuthority, userHome: '/home'
+		}, instantiationService.createInstance(TerminalLinkResolver));
+		const text = 'file:///src/test.ts:12:3';
+		await assertLink(TerminalBuiltinLinkType.LocalFile, text, [{ range: [[1, 1], [text.length, 1]], uri: resource }]);
+	});
+
 	test('should detect file:// links with :line suffix', async () => {
 		validResources = [URI.file('c:/folder/file')];
 		await assertLink(TerminalBuiltinLinkType.LocalFile, 'file:///c:/folder/file:23', [
