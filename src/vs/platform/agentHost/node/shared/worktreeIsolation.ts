@@ -485,7 +485,10 @@ function prependPartsToFirstTurn(turns: readonly Turn[], parts: readonly Respons
 export interface IResolveIsolationConfigRequest {
 	readonly workingDirectory: URI | undefined;
 	readonly config: Record<string, unknown> | undefined;
-	/** Number of folders the session starts with (one when absent); `worktreeFolders` is offered only for two or more. */
+	/**
+	 * Number of folders the session starts with, or `undefined` when it is not known yet (a session not yet created).
+	 * `worktreeFolders` is offered unless the session is known to start with fewer than two folders.
+	 */
 	readonly folderCount?: number;
 }
 
@@ -1139,7 +1142,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			});
 		}
 
-		if (gitInfo && (request.folderCount ?? 1) > 1) {
+		if (gitInfo && (request.folderCount === undefined || request.folderCount > 1)) {
 			worktreeFoldersProperty = schemaProperty<'primary' | 'all'>({
 				type: 'string',
 				title: localize('agentHost.sessionConfig.worktreeFolders', "Worktree Folders"),

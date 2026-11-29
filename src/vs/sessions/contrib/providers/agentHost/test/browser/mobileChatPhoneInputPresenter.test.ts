@@ -1043,6 +1043,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 	});
 
 	for (const worktreeFolders of [false, true]) {
+		// Without the property (one folder) this is a control; with it, it guards the hidden choice
 		test(`Configure Session has no worktree folders rows for a session of ${worktreeFolders ? 'several folders' : 'one folder'}`, async () => {
 			const harness = createHarness(2, { approvals: true, unpublishedDraft: true, worktreeFolders });
 			const closed = harness.open(harness.session);

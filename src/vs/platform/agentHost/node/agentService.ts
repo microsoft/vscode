@@ -11733,7 +11733,7 @@ export class AgentService extends Disposable implements IAgentService {
 			config: config?.config,
 		};
 		try {
-			const resolved = await this._withHostSessionConfigContributions(provider.resolveChatConfig(this._toProviderConfig(params)), params, config?.workingDirectories?.length ?? 1);
+			const resolved = await this._withHostSessionConfigContributions(provider.resolveChatConfig(this._toProviderConfig(params)), params, config?.workingDirectories?.length ?? 0);
 			return { schema: resolved.schema, values: resolved.values };
 		} catch (err) {
 			this._logService.error(`[AgentService] Failed to resolve created session config for provider ${provider.id}`, err);
@@ -11749,17 +11749,17 @@ export class AgentService extends Disposable implements IAgentService {
 		if (!provider) {
 			throw new Error(`No agent provider registered for: ${params.provider ?? '(none)'}`);
 		}
-		// A session not yet created is resolved against its primary folder only
-		return this._withHostSessionConfigContributions(provider.resolveChatConfig(this._toProviderConfig(params)), params, 1);
+		// A session not yet created does not know its other folders, so its folder count is unknown
+		return this._withHostSessionConfigContributions(provider.resolveChatConfig(this._toProviderConfig(params)), params, undefined);
 	}
 
 	/** Resolves provider and host configuration concurrently before composing their contributions. */
-	private async _withHostSessionConfigContributions(providerConfig: Promise<ResolveSessionConfigResult>, params: IAgentResolveSessionConfigParams, folderCount: number): Promise<ResolveSessionConfigResult> {
+	private async _withHostSessionConfigContributions(providerConfig: Promise<ResolveSessionConfigResult>, params: IAgentResolveSessionConfigParams, folderCount: number | undefined): Promise<ResolveSessionConfigResult> {
 		const result = await this._withWorktreeConfigContribution(providerConfig, params, folderCount);
 		return this._withAgentMergeConfigContribution(result, params.config);
 	}
 
-	private async _withWorktreeConfigContribution(providerConfig: Promise<ResolveSessionConfigResult>, params: IAgentResolveSessionConfigParams, folderCount: number): Promise<ResolveSessionConfigResult> {
+	private async _withWorktreeConfigContribution(providerConfig: Promise<ResolveSessionConfigResult>, params: IAgentResolveSessionConfigParams, folderCount: number | undefined): Promise<ResolveSessionConfigResult> {
 		const [result, iso] = await Promise.all([
 			providerConfig,
 			this._worktree.resolveIsolationConfig({ workingDirectory: params.workingDirectory, config: params.config, folderCount }),

@@ -4469,7 +4469,7 @@ suite('AgentService (node dispatcher)', () => {
 		});
 	});
 
-	test('worktree folders choice is offered only for a session that starts with several folders', async () => {
+	test('worktree folders choice is offered unless the session is known to start with one folder', async () => {
 		const workingDirectory = URI.file('/workspace/repo');
 		const otherDirectory = URI.file('/workspace/other');
 		const gitService = createNoopGitService();
@@ -4503,6 +4503,7 @@ suite('AgentService (node dispatcher)', () => {
 
 		const resolved = await localService.resolveSessionConfig({ provider: 'copilot', workingDirectory, config: { [SessionConfigKey.Isolation]: 'worktree' } });
 		const single = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } });
+		const singleAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
 		const several = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory, otherDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } });
 		const severalAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory, otherDirectory], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
 		const state = getStateManager(localService);
@@ -4510,11 +4511,13 @@ suite('AgentService (node dispatcher)', () => {
 		assert.deepStrictEqual({
 			resolved: worktreeFolders(resolved),
 			single: worktreeFolders(state.getSessionState(single.toString())?.config),
+			singleAll: worktreeFolders(state.getSessionState(singleAll.toString())?.config),
 			several: worktreeFolders(state.getSessionState(several.toString())?.config),
 			severalAll: worktreeFolders(state.getSessionState(severalAll.toString())?.config),
 		}, {
-			resolved: { offered: false, value: undefined },
+			resolved: { offered: true, value: 'primary' },
 			single: { offered: false, value: undefined },
+			singleAll: { offered: false, value: undefined },
 			several: { offered: true, value: 'primary' },
 			severalAll: { offered: true, value: 'all' },
 		});
