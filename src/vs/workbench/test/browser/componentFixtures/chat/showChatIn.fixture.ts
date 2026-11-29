@@ -18,10 +18,11 @@ import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../../contr
 import '../../../../contrib/sessions/browser/chatView/chatViewOpenInChatPart.contribution.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../fixtureUtils.js';
 
-function renderShowChatIn({ container, disposableStore, theme }: ComponentFixtureContext): void {
+function renderShowChatIn({ container, disposableStore, theme }: ComponentFixtureContext, stacked = false): void {
 	const configuration = new TestConfigurationService({
 		[ChatConfiguration.AgentEnabled]: true,
-		[ChatConfiguration.ChatViewSessionsOpenChatIn]: ChatViewSessionsOpenChatIn.ChatPanel,
+		[ChatConfiguration.ChatViewSessionsOpenChatIn]: stacked ? ChatViewSessionsOpenChatIn.ChatArea : ChatViewSessionsOpenChatIn.ChatPanel,
+		[ChatConfiguration.ChatViewSessionsOrientation]: stacked ? 'stacked' : 'sideBySide',
 	});
 	const context = disposableStore.add(new ContextKeyService(configuration));
 	context.createKey('view', ChatViewId);
@@ -34,8 +35,9 @@ function renderShowChatIn({ container, disposableStore, theme }: ComponentFixtur
 	const menuService = disposableStore.add(instantiationService.createInstance(MenuService));
 	const submenu = menuService.getMenuActions(MenuId.ViewTitle, context).flatMap(([, actions]) => actions)
 		.find((action): action is SubmenuItemAction => action instanceof SubmenuItemAction && action.item.submenu === MenuId.ChatViewShowChatIn);
-	if (!submenu || submenu.actions.length !== 3 || !(submenu.actions[0] instanceof MenuItemAction) || !submenu.actions[0].checked) {
-		throw new Error('Expected the Show Chat In submenu with three choices and Chat Panel checked');
+	if (!submenu || submenu.actions.length !== 3 || !(submenu.actions[0] instanceof MenuItemAction) || !submenu.actions[0].checked
+		|| submenu.actions[1].enabled === stacked) {
+		throw new Error('Expected Chat Panel checked and Chat Area enabled only in the side-by-side layout');
 	}
 
 	container.classList.add('monaco-workbench');
@@ -57,6 +59,11 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 	ShowChatIn: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast'],
-		render: renderShowChatIn,
+		render: context => renderShowChatIn(context),
+	}),
+	ShowChatInStacked: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast'],
+		render: context => renderShowChatIn(context, true),
 	}),
 });

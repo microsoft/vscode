@@ -30,18 +30,23 @@ export function registerChatViewShowChatInActions(): IDisposable {
 	);
 	const locationSetting = ChatConfiguration.ChatViewSessionsOpenChatIn;
 	const orientationSetting = ChatConfiguration.ChatViewSessionsOrientation;
+	const stacked = ContextKeyExpr.equals(`config.${orientationSetting}`, 'stacked');
+	const chatAreaSelected = ContextKeyExpr.equals(`config.${locationSetting}`, ChatViewSessionsOpenChatIn.ChatArea);
 
 	for (const [order, { location, title, menuTitle }] of [
 		{ location: ChatViewSessionsOpenChatIn.ChatPanel, title: localize2('chat.showChatIn.chatPanel.command', "Show Chat in Chat Panel"), menuTitle: localize2('chat.showChatIn.chatPanel', "Chat Panel") },
 		{ location: ChatViewSessionsOpenChatIn.ChatArea, title: localize2('chat.showChatIn.chatArea.command', "Show Chat in Chat Area"), menuTitle: localize2('chat.showChatIn.chatArea', "Chat Area") },
 		{ location: ChatViewSessionsOpenChatIn.EditorArea, title: localize2('chat.showChatIn.editorArea.command', "Show Chat in Editor Area"), menuTitle: localize2('chat.showChatIn.editorArea', "Editor Area") },
 	].entries()) {
+		const selected = ContextKeyExpr.equals(`config.${locationSetting}`, location);
 		const command = {
 			id: `workbench.action.chat.showChatIn.${location}`,
 			title,
 			category: CHAT_CATEGORY,
-			precondition: available,
-			toggled: ContextKeyExpr.equals(`config.${locationSetting}`, location),
+			precondition: location === ChatViewSessionsOpenChatIn.ChatArea ? ContextKeyExpr.and(available, stacked.negate()) : available,
+			toggled: location === ChatViewSessionsOpenChatIn.ChatArea ? ContextKeyExpr.and(selected, stacked.negate())
+				: location === ChatViewSessionsOpenChatIn.ChatPanel ? ContextKeyExpr.or(selected, ContextKeyExpr.and(chatAreaSelected, stacked))
+					: selected,
 		};
 		store.add(registerAction2(class extends Action2 {
 			constructor() {
@@ -50,16 +55,16 @@ export function registerChatViewShowChatInActions(): IDisposable {
 
 			override async run(accessor: ServicesAccessor): Promise<void> {
 				const configurationService = accessor.get(IConfigurationService);
-				if (configurationService.getValue(locationSetting) === location) {
+				const configuredLocation = configurationService.getValue(locationSetting);
+				const isStacked = configurationService.getValue(orientationSetting) === 'stacked';
+				const effectiveLocation = isStacked && configuredLocation === ChatViewSessionsOpenChatIn.ChatArea
+					? ChatViewSessionsOpenChatIn.ChatPanel : configuredLocation;
+				if (effectiveLocation === location || (location === ChatViewSessionsOpenChatIn.ChatArea && isStacked)) {
 					return;
 				}
 
-				const updatePreference = (key: ChatConfiguration, value: string) => configurationService.updateValue(key, value,
-					configurationService.inspect(key).workspaceValue === undefined ? ConfigurationTarget.USER : ConfigurationTarget.WORKSPACE);
-				if (location === ChatViewSessionsOpenChatIn.ChatArea && configurationService.getValue(orientationSetting) === 'stacked') {
-					await updatePreference(orientationSetting, 'sideBySide');
-				}
-				await updatePreference(locationSetting, location);
+				await configurationService.updateValue(locationSetting, location,
+					configurationService.inspect(locationSetting).workspaceValue === undefined ? ConfigurationTarget.USER : ConfigurationTarget.WORKSPACE);
 			}
 		}));
 		store.add(MenuRegistry.appendMenuItem(MenuId.ChatViewShowChatIn, {

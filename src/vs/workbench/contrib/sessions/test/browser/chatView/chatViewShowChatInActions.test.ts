@@ -149,19 +149,56 @@ suite('Show Chat In', () => {
 		]);
 	});
 
-	test('writes only changed preferences, at their effective targets, with orientation first', async () => {
+	test('checks Chat Panel when the layout stacks, and rechecks Chat Area when side by side returns', async () => {
+		const { configuration, context, pick, updates } = setup(ChatViewSessionsOpenChatIn.ChatArea);
+		const choices = MenuRegistry.getMenuItems(MenuId.ChatViewShowChatIn).filter(isIMenuItem);
+		RemoteNameContext.bindTo(context).set('');
+		ProductQualityContext.bindTo(context).set('insider');
+		ChatContextKeys.enabled.bindTo(context).set(true);
+		ChatPartEnabledContext.bindTo(context).set(true);
+		const state = () => choices.map(item => {
+			const toggled = item.command.toggled;
+			return {
+				checked: context.contextMatchesRules(isICommandActionToggleInfo(toggled) ? toggled.condition : toggled),
+				enabled: context.contextMatchesRules(item.command.precondition),
+			};
+		});
+		const setOrientation = async (value: string) => {
+			await configuration.setUserConfiguration(orientationSetting, value);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+				affectedKeys: new Set([orientationSetting]),
+				affectsConfiguration: key => key === orientationSetting,
+			}));
+		};
+		const sideBySide = state();
+		await setOrientation('stacked');
+		const stacked = state();
+		await pick(ChatViewSessionsOpenChatIn.ChatArea);
+		await pick(ChatViewSessionsOpenChatIn.ChatPanel);
+		await setOrientation('sideBySide');
+		const selected = { checked: true, enabled: true };
+		const unselected = { checked: false, enabled: true };
+		assert.deepStrictEqual({ sideBySide, stacked, restored: state(), updates }, {
+			sideBySide: [unselected, selected, unselected],
+			stacked: [selected, { checked: false, enabled: false }, unselected],
+			restored: [unselected, selected, unselected],
+			updates: [],
+		});
+	});
+
+	test('writes only changed preferences at their effective targets without changing layout', async () => {
 		const user = setup();
-		const workspace = setup(ChatViewSessionsOpenChatIn.ChatPanel, 'stacked', [locationSetting]);
+		const workspace = setup(ChatViewSessionsOpenChatIn.ChatPanel, 'sideBySide', [locationSetting]);
+		const stacked = setup(ChatViewSessionsOpenChatIn.ChatPanel, 'stacked');
 		const unchanged = setup();
 		await user.pick(ChatViewSessionsOpenChatIn.EditorArea);
 		await workspace.pick(ChatViewSessionsOpenChatIn.ChatArea);
+		await stacked.pick(ChatViewSessionsOpenChatIn.ChatArea);
 		await unchanged.pick(ChatViewSessionsOpenChatIn.ChatPanel);
-		assert.deepStrictEqual({ user: user.updates, workspace: workspace.updates, unchanged: unchanged.updates }, {
+		assert.deepStrictEqual({ user: user.updates, workspace: workspace.updates, stacked: stacked.updates, unchanged: unchanged.updates }, {
 			user: [{ key: locationSetting, value: 'editorArea', target: ConfigurationTarget.USER }],
-			workspace: [
-				{ key: orientationSetting, value: 'sideBySide', target: ConfigurationTarget.USER },
-				{ key: locationSetting, value: 'chatArea', target: ConfigurationTarget.WORKSPACE },
-			],
+			workspace: [{ key: locationSetting, value: 'chatArea', target: ConfigurationTarget.WORKSPACE }],
+			stacked: [],
 			unchanged: [],
 		});
 	});
