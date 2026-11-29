@@ -3,11 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, append, clearNode, setVisibility } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, addStandardDisposableListener, append, EventType, getActiveElement, isHTMLElement, setVisibility, sharedMutationObserver } from '../../../../base/browser/dom.js';
+import { Button } from '../../../../base/browser/ui/button/button.js';
+import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
+import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { mnemonicButtonLabel } from '../../../../base/common/labels.js';
-import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { autorun, derived, IObservable, IReader, observableSignal, observableValue } from '../../../../base/common/observable.js';
@@ -196,25 +199,94 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			});
 		};
 
+		const attachments = widget.inputPart.attachmentsContainerElement;
 		const row = $('.chat-attachments-container.chat-folders-container', { role: 'group', 'aria-label': localize('chatFolders.pills', "Folders of this chat") });
-		const pills = append(row, $('.chat-attached-context'));
-		widget.inputPart.attachmentsContainerElement.before(row);
+		const pillsContainer = append(row, $('.chat-attached-context'));
+		attachments.before(row);
 		store.add(toDisposable(() => row.remove()));
-		const labels = store.add(this.instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		// The pills can't be used while the input can't, as its attachments
+		const updateInert = () => row.inert = attachments.inert;
+		updateInert();
+		store.add(sharedMutationObserver.observe(attachments, store, { attributes: true, attributeFilter: ['inert'] })(() => updateInert()));
+
+		// The pills of the shown chat's folders, kept while their folder stays so that a pill keeps its focus
+		let labels: ResourceLabels | undefined;
+		let pillsChat: URI | undefined;
+		const pills = store.add(new DisposableMap<string, { readonly element: HTMLElement } & IDisposable>());
+		const focusAfterRemoving = (element: HTMLElement) => {
+			if (!element.contains(getActiveElement())) {
+				return;
+			}
+			const next = [...pillsContainer.children].find(sibling => sibling !== element && sibling.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING)
+				?? [...pillsContainer.children].reverse().find(sibling => sibling !== element);
+			if (isHTMLElement(next)) {
+				next.focus();
+			} else {
+				widget.focusInput();
+			}
+		};
+		const createPill = (chatResource: URI, folder: URI) => {
+			const pillStore = new DisposableStore();
+			labels ??= store.add(this.instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+			// The pill's own removal says what removing it does, rather than the attachments' "Remove from context"
+			const pill = pillStore.add(this.instantiationService.createInstance(FileAttachmentWidget, folder, undefined, {
+				kind: 'directory',
+				id: folder.toString(),
+				name: basename(folder),
+				fullName: folder.fsPath,
+				value: folder,
+			}, undefined, undefined, { shouldFocusClearButton: false, supportsDeletion: false }, pillsContainer, labels));
+			pill.element.ariaLabel = localize('chatFolders.pill', "Folder of this chat, {0} (Delete to remove it from the chat)", basename(folder));
+			const onRemove = () => {
+				focusAfterRemoving(pill.element);
+				remove(chatResource, folder);
+			};
+			const removeButton = pillStore.add(new Button(pill.element, { supportIcons: true, hoverDelegate: pillStore.add(createInstantHoverDelegate()), title: localize('chatFolders.removeFolder', "Remove Folder from Chat") }));
+			removeButton.element.tabIndex = -1;
+			removeButton.icon = Codicon.closeCompact;
+			pill.element.prepend(removeButton.element);
+			pillStore.add(removeButton.onDidClick(() => onRemove()));
+			pillStore.add(addStandardDisposableListener(pill.element, EventType.KEY_DOWN, e => {
+				if (e.keyCode === KeyCode.Delete || e.keyCode === KeyCode.Backspace) {
+					e.preventDefault();
+					e.stopPropagation();
+					onRemove();
+				}
+			}));
+			pillStore.add(addDisposableListener(pill.element, EventType.AUXCLICK, e => {
+				if (e.button === 1) {
+					e.preventDefault();
+					e.stopPropagation();
+					onRemove();
+				}
+			}));
+			pillStore.add(toDisposable(() => pill.element.remove()));
+			return { element: pill.element, dispose: () => pillStore.dispose() };
+		};
 		store.add(autorun(reader => {
 			const shown = folders.read(reader);
-			clearNode(pills);
-			setVisibility(!!shown?.folders.length, row);
-			for (const folder of shown?.folders ?? []) {
-				const pill = reader.store.add(this.instantiationService.createInstance(FileAttachmentWidget, folder, undefined, {
-					kind: 'directory',
-					id: folder.toString(),
-					name: basename(folder),
-					fullName: folder.fsPath,
-					value: folder,
-				}, undefined, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, pills, labels));
-				reader.store.add(pill.onDidDelete(() => remove(shown!.chatResource, folder)));
+			if (!isEqual(shown?.chatResource, pillsChat)) {
+				pills.clearAndDisposeAll();
+				pillsChat = shown?.chatResource;
 			}
+			const keys = new Set(shown?.folders.map(folder => folder.toString()));
+			for (const key of [...pills.keys()]) {
+				if (!keys.has(key)) {
+					pills.deleteAndDispose(key);
+				}
+			}
+			shown?.folders.forEach((folder, index) => {
+				const key = folder.toString();
+				let pill = pills.get(key);
+				if (!pill) {
+					pill = createPill(shown.chatResource, folder);
+					pills.set(key, pill);
+				}
+				if (pillsContainer.children[index] !== pill.element) {
+					pillsContainer.insertBefore(pill.element, pillsContainer.children[index] ?? null);
+				}
+			});
+			setVisibility(!!shown?.folders.length, row);
 		}));
 	}
 

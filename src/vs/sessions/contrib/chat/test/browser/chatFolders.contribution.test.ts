@@ -4,13 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $, append } from '../../../../../base/browser/dom.js';
+import { $, append, getActiveElement } from '../../../../../base/browser/dom.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -83,11 +84,15 @@ suite('ChatFoldersContribution', () => {
 		const attachments: IChatRequestVariableEntry[] = [...options.attachments ?? []];
 		const input = $('.chat-input-container');
 		const attachmentsContainer = append(input, $('.chat-attachments-container'));
+		// Attached, so that the pills can take focus
+		mainWindow.document.body.append(input);
+		store.add(toDisposable(() => input.remove()));
 		const onDidChangeViewModel = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
 		let shownChat = chatResource;
 		const widget = upcastPartial<IChatWidget>({
 			get viewModel() { return upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: shownChat }); },
 			onDidChangeViewModel: onDidChangeViewModel.event,
+			focusInput: () => (getActiveElement() as HTMLElement | null)?.blur(),
 			inputPart: upcastPartial<ChatInputPart>({ attachmentModel: upcastPartial<ChatAttachmentModel>({ attachments, addContext: (...added: IChatRequestVariableEntry[]) => { attachments.push(...added); } }), attachmentsContainerElement: attachmentsContainer }),
 		});
 		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
@@ -144,6 +149,11 @@ suite('ChatFoldersContribution', () => {
 		const pills = () => pillElements().map(pill => pill.textContent);
 		/** The user removes the folder's pill with its close button. */
 		const removePill = (name: string) => pillElements().find(pill => pill.textContent === name)!.querySelector<HTMLElement>('.monaco-button')!.click();
+		const pill = (name: string) => pillElements().find(pill => pill.textContent === name)!;
+		/** The name of the focused pill, or 'input' when no pill has focus. */
+		const focused = () => pillElements().find(pill => pill.contains(getActiveElement()))?.textContent || 'input';
+		/** The user removes the focused pill with the Delete key. */
+		const deleteFocusedPill = () => getActiveElement()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', keyCode: 46, bubbles: true, cancelable: true }));
 		/** The widget shows another chat, with that chat's input. */
 		const showChat = (resource: URI) => {
 			const previousSessionResource = shownChat;
@@ -153,7 +163,7 @@ suite('ChatFoldersContribution', () => {
 		/** The user closes the widget; it keeps its view model. */
 		const closeWidget = () => onDidRemoveWidget.fire(widget);
 		const changeSessions = (event: Partial<ISessionsChangeEvent>) => onDidChangeSessions.fire({ added: [], removed: [], changed: [], ...event });
-		return { item: () => item!, widget, session, attachments, calls, errors, pills, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
+		return { item: () => item!, widget, session, attachments, attachmentsContainer, calls, errors, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
 	}
 
 	test('is offered only in a running chat whose session can work in more folders', async () => {
@@ -226,6 +236,55 @@ suite('ChatFoldersContribution', () => {
 		const composerPill: IChatRequestVariableEntry = { kind: 'directory', id: `session-folder:${gamma.toString()}`, name: 'gamma', value: gamma };
 		const { pills, attachments } = setup({ isQuickChat: true, folders: [alpha], attachments: [composerPill] });
 		assert.deepStrictEqual({ pills: pills(), attachments }, { pills: [], attachments: [composerPill] });
+	});
+
+	test('a pill says that it is a folder of the chat, and its removal removes the folder from the chat', () => {
+		const { pill } = setup({ folders: [alpha] });
+		const element = pill('alpha');
+		assert.deepStrictEqual({ ariaLabel: element.ariaLabel, removeButtons: element.querySelectorAll('.monaco-button').length }, {
+			ariaLabel: 'Folder of this chat, alpha (Delete to remove it from the chat)',
+			removeButtons: 1,
+		});
+	});
+
+	test('deleting the focused pill with the keyboard moves the focus to the next pill, then the previous one, then the input', async () => {
+		const { calls, pill, focused, deleteFocusedPill } = setup({ folders: [alpha, beta, gamma] });
+		const focusedAfterDeleting: string[] = [];
+		pill('beta').focus();
+		deleteFocusedPill();
+		await timeout(0);
+		focusedAfterDeleting.push(focused());
+		deleteFocusedPill();
+		await timeout(0);
+		focusedAfterDeleting.push(focused());
+		deleteFocusedPill();
+		await timeout(0);
+		focusedAfterDeleting.push(focused());
+		assert.deepStrictEqual({ calls, focusedAfterDeleting }, {
+			calls: ['remove /chat-1 /work/beta', 'remove /chat-1 /work/gamma', 'remove /chat-1 /work/alpha'],
+			focusedAfterDeleting: ['gamma', 'alpha', 'input'],
+		});
+	});
+
+	test('a pill keeps its focus when the chat\'s other folders change', async () => {
+		const { item, widget, pill, focused, removePill } = setup({ folders: [alpha, beta], picked: [gamma] });
+		const element = pill('alpha');
+		element.focus();
+		removePill('beta');
+		await item().asAttachment(widget);
+		await timeout(0);
+		assert.deepStrictEqual({ focused: focused(), samePill: pill('alpha') === element }, { focused: 'alpha', samePill: true });
+	});
+
+	test('the pills cannot be used while the input cannot', async () => {
+		const { attachmentsContainer, pill } = setup({ folders: [alpha] });
+		const row = pill('alpha').closest<HTMLElement>('.chat-folders-container')!;
+		attachmentsContainer.inert = true;
+		await timeout(0);
+		const disabled = row.inert;
+		attachmentsContainer.inert = false;
+		await timeout(0);
+		assert.deepStrictEqual({ disabled, enabled: row.inert }, { disabled: true, enabled: false });
 	});
 
 	test('does nothing when the user cancels the folder dialog', async () => {
