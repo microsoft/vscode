@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Schemas } from '../../../../../base/common/network.js';
-import { OperatingSystem } from '../../../../../base/common/platform.js';
+import { isWindows, OperatingSystem } from '../../../../../base/common/platform.js';
+import { toLocalResource } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ITextEditorSelection } from '../../../../../platform/editor/common/editor.js';
@@ -12,7 +13,9 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { getRemoteName } from '../../../../../platform/remote/common/remoteHosts.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import type { ITerminalProcessInfo } from '../../../terminal/common/terminal.js';
 import { ITerminalLinkOpener, ITerminalSimpleLink, TerminalBuiltinLinkType } from './links.js';
 import { osPathModule, updateLinkWithRelativeCwd } from './terminalLinkHelpers.js';
 import { getTerminalLinkType } from './terminalLocalLinkDetector.js';
@@ -310,7 +313,7 @@ interface IResourceMatch {
 
 export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 	constructor(
-		private readonly _isRemote: boolean,
+		private readonly _processInfo: Pick<ITerminalProcessInfo, 'backend' | 'remoteAuthority'>,
 		private readonly _localFileOpener: TerminalLocalFileLinkOpener,
 		private readonly _localFolderInWorkspaceOpener: TerminalLocalFolderInWorkspaceLinkOpener,
 		private readonly _localFolderOutsideWorkspaceOpener: TerminalLocalFolderOutsideWorkspaceLinkOpener,
@@ -329,12 +332,22 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 		}
 		// Handle file:// URIs by delegating to appropriate file/folder openers
 		if (link.uri.scheme === Schemas.file) {
-			return this._openFileSchemeLink(link);
+			// A custom pty can be local even when the window is remote.
+			const remoteAuthority = this._processInfo.backend?.remoteAuthority;
+			const isWslInteropPath = isWindows && getRemoteName(remoteAuthority) === 'wsl' && /^\/[a-zA-Z]:(?:\/|$)/.test(link.uri.path);
+			if (remoteAuthority && !link.uri.authority && !isWslInteropPath) {
+				return this._openFileSchemeLink({ ...link, uri: toLocalResource(link.uri, remoteAuthority, Schemas.vscodeRemote) });
+			}
+			try {
+				return await this._openFileSchemeLink(link);
+			} catch {
+				this._logService.warn('Open file via native file explorer');
+			}
 		}
 		// It's important to use the raw string value here to avoid converting pre-encoded values
 		// from the URL like `%2B` -> `+`.
-		this._openerService.open(link.text, {
-			allowTunneling: this._isRemote && this._configurationService.getValue('remote.forwardOnOpen'),
+		await this._openerService.open(link.text, {
+			allowTunneling: !!this._processInfo.remoteAuthority && this._configurationService.getValue('remote.forwardOnOpen'),
 			allowContributedOpeners: true,
 			openExternal: true
 		});
@@ -345,38 +358,14 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 			return;
 		}
 
-		try {
-			const stat = await this._fileService.stat(link.uri);
-			const isDirectory = stat.isDirectory;
-			const linkType = getTerminalLinkType(
-				link.uri,
-				isDirectory,
-				this._uriIdentityService,
-				this._workspaceContextService
-			);
-
-			// Delegate to appropriate opener based on link type
-			switch (linkType) {
-				case TerminalBuiltinLinkType.LocalFile:
-					await this._localFileOpener.open(link);
-					return;
-				case TerminalBuiltinLinkType.LocalFolderInWorkspace:
-					await this._localFolderInWorkspaceOpener.open(link);
-					return;
-				case TerminalBuiltinLinkType.LocalFolderOutsideWorkspace:
-					await this._localFolderOutsideWorkspaceOpener.open(link);
-					return;
-				case TerminalBuiltinLinkType.Url:
-					await this.open(link);
-					return;
-			}
-		} catch (error) {
-			this._logService.warn('Open file via native file explorer');
+		const stat = await this._fileService.stat(link.uri);
+		switch (getTerminalLinkType(link.uri, stat.isDirectory, this._uriIdentityService, this._workspaceContextService)) {
+			case TerminalBuiltinLinkType.LocalFile:
+				return this._localFileOpener.open(link);
+			case TerminalBuiltinLinkType.LocalFolderInWorkspace:
+				return this._localFolderInWorkspaceOpener.open(link);
+			case TerminalBuiltinLinkType.LocalFolderOutsideWorkspace:
+				return this._localFolderOutsideWorkspaceOpener.open(link);
 		}
-		this._openerService.open(link.text, {
-			allowTunneling: this._isRemote && this._configurationService.getValue('remote.forwardOnOpen'),
-			allowContributedOpeners: true,
-			openExternal: true
-		});
 	}
 }

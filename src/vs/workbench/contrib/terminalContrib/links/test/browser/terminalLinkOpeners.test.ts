@@ -3,9 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { deepStrictEqual } from 'assert';
+import { deepStrictEqual, rejects } from 'assert';
 import { Schemas } from '../../../../../../base/common/network.js';
-import { OperatingSystem } from '../../../../../../base/common/platform.js';
+import { isWindows, OperatingSystem } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { IResourceEditorInputIdentifier, ITextEditorSelection, ITextResourceEditorInput } from '../../../../../../platform/editor/common/editor.js';
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
@@ -17,7 +17,7 @@ import { IQuickInputService } from '../../../../../../platform/quickinput/common
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { CommandDetectionCapability } from '../../../../../../platform/terminal/common/capabilities/commandDetectionCapability.js';
 import { TerminalBuiltinLinkType } from '../../browser/links.js';
-import { TerminalLocalFileLinkOpener, TerminalLocalFolderInWorkspaceLinkOpener, TerminalSearchLinkOpener } from '../../browser/terminalLinkOpeners.js';
+import { TerminalLocalFileLinkOpener, TerminalLocalFolderInWorkspaceLinkOpener, TerminalLocalFolderOutsideWorkspaceLinkOpener, TerminalSearchLinkOpener, TerminalUrlLinkOpener } from '../../browser/terminalLinkOpeners.js';
 import { TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { TerminalCapabilityStore } from '../../../../../../platform/terminal/common/capabilities/terminalCapabilityStore.js';
 import { IEditorService, PreferredGroup } from '../../../../../services/editor/common/editorService.js';
@@ -27,9 +27,10 @@ import { TestContextService } from '../../../../../test/common/workbenchTestServ
 import type { Terminal } from '@xterm/xterm';
 import { IFileQuery, ISearchComplete, ISearchService } from '../../../../../services/search/common/search.js';
 import { SearchService } from '../../../../../services/search/common/searchService.js';
-import { ITerminalLogService } from '../../../../../../platform/terminal/common/terminal.js';
+import { ITerminalBackend, ITerminalLogService } from '../../../../../../platform/terminal/common/terminal.js';
 import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { TerminalCommand } from '../../../../../../platform/terminal/common/capabilities/commandDetection/terminalCommand.js';
 import type { IMarker } from '@xterm/headless';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -160,6 +161,54 @@ suite('Workbench - TerminalLinkOpeners', () => {
 			await opener.open({ text: 'foo', uri: URI.file('/foo'), type: TerminalBuiltinLinkType.LocalFile, bufferRange: { start: { x: 1, y: 1 }, end: { x: 3, y: 1 } } });
 			deepStrictEqual({ groups, revealed, notInOtherWindow: (openedInGroup as IEditorGroup | undefined)?.id }, { groups: [undefined, undefined, 2], revealed: 4, notInOtherWindow: 2 });
 		});
+	});
+
+	suite('TerminalUrlLinkOpener', () => {
+		const text = 'file:///home/test/remote%20file.txt';
+		const link = { text, uri: URI.parse(text), type: TerminalBuiltinLinkType.Url, bufferRange: { start: { x: 1, y: 1 }, end: { x: 5, y: 1 } } };
+		const remoteUri = URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/home/test/remote file.txt' });
+		let opener: TerminalUrlLinkOpener;
+		let backend: ITerminalBackend | undefined;
+
+		setup(() => {
+			backend = upcastPartial<ITerminalBackend>({ remoteAuthority: remoteUri.authority });
+			opener = instantiationService.createInstance(TerminalUrlLinkOpener, { remoteAuthority: remoteUri.authority, get backend() { return backend; } },
+				instantiationService.createInstance(TerminalLocalFileLinkOpener),
+				instantiationService.createInstance(TerminalLocalFolderInWorkspaceLinkOpener),
+				instantiationService.createInstance(TerminalLocalFolderOutsideWorkspaceLinkOpener));
+		});
+
+		test('opens an OSC 8 file link in the terminal file system', async () => {
+			fileService.setFiles([remoteUri]);
+			await opener.open(link);
+			deepStrictEqual(activationResult, { source: 'editor', link: remoteUri.toString() });
+		});
+
+		test('does not open a client file when the remote target is missing', async () => {
+			fileService.setFiles([link.uri]);
+			await rejects(opener.open(link), /ENOENT/);
+		});
+
+		test('keeps file links local for a custom pty in a remote window', async () => {
+			backend = undefined;
+			fileService.setFiles([link.uri, remoteUri]);
+			await opener.open(link);
+			deepStrictEqual(activationResult, { source: 'editor', link: link.uri.toString() });
+		});
+
+		if (isWindows) {
+			test('opens a Windows drive URI on the client for WSL interop but on the host for SSH', async () => {
+				const uri = URI.parse('file:///C:/repo/README.md');
+				const sshUri = uri.with({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+win' });
+				fileService.setFiles([uri, sshUri]);
+				const driveLink = { ...link, text: uri.toString(), uri };
+				await opener.open(driveLink);
+				const wslResult = activationResult?.link;
+				backend = upcastPartial<ITerminalBackend>({ remoteAuthority: sshUri.authority });
+				await opener.open(driveLink);
+				deepStrictEqual([wslResult, activationResult?.link], [uri.toString(), sshUri.toString()]);
+			});
+		}
 	});
 
 	suite('TerminalSearchLinkOpener', () => {

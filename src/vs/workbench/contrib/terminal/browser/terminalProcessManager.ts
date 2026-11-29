@@ -279,6 +279,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		let isLiveAttachment = false;
 
 		if (shellLaunchConfig.customPtyImplementation) {
+			this.backend = undefined;
 			this._processType = ProcessType.PsuedoTerminal;
 			newProcess = shellLaunchConfig.customPtyImplementation(this._instanceId, cols, rows);
 		} else {
