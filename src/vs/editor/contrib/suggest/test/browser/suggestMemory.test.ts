@@ -168,4 +168,16 @@ suite('SuggestMemories', function () {
 		assert.strictEqual(mem.select(buffer, { lineNumber: 1, column: 7 }, items), 2); // find substr
 	});
 
+	test('LRUMemory keeps the most recently used item after being restored', function () {
+		pos = { lineNumber: 2, column: 6 };
+		const mem = new LRUMemory();
+		mem.memorize(buffer, pos, items[0]);
+		mem.memorize(buffer, pos, items[1]);
+
+		const restored = new LRUMemory();
+		restored.fromJSON(JSON.parse(JSON.stringify(mem.toJSON())));
+
+		assert.deepStrictEqual([mem.select(buffer, pos, items), restored.select(buffer, pos, items)], [1, 1]);
+	});
+
 });
