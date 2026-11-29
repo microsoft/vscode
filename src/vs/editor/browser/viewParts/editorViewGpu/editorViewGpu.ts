@@ -576,7 +576,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			.filter(colors => colors.inactive !== undefined && !colors.inactive.isTransparent()
 				&& colors.active !== undefined && !colors.active.isTransparent());
 		return {
-			fontFamily: fontInfo.fontFamily,
+			// The DOM's family list, which ends in the default fonts, so a font
+			// that isn't installed falls back to the same font in both views.
+			fontFamily: fontInfo.getMassagedFontFamily(),
 			fontSize: fontInfo.fontSize,
 			fontWeight: fontInfo.fontWeight,
 			lineHeight: fontInfo.lineHeight,
