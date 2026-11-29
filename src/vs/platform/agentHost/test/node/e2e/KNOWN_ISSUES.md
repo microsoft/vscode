@@ -1049,6 +1049,7 @@ A test that checks only its final dispatch can miss an earlier action that was e
 | Freeform input | `textInputPrompt` | Codex | Codex `request_user_input` requires non-empty options, so a freeform answer cannot be requested through that tool. |
 | Multi-select input | `multiSelectInputPrompt` | Codex | Codex `request_user_input` exposes mutually exclusive choices and maps the answer to one selected option. |
 | Workspace-agent watching | `supportsWorkspaceAgentWatchE2E` | Codex | Initial workspace customization discovery runs, but adding, editing, or deleting an agent is not published live. |
+| Workspace-instruction watching | `supportsWorkspaceInstructionWatchE2E` | Codex | Codex discovers only fixed instruction files such as `AGENTS.md`, so it has no `.github/instructions` folder to watch. |
 | Plan mode | `planModeStyle` | Claude | Claude's plan-mode scenario remains disabled for the prompt limitation above; Codex uses the input-request style. |
 
 The entire Claude or Codex suite also skips when its bundled SDK package is unavailable; that is an environment prerequisite, not a product gap.
