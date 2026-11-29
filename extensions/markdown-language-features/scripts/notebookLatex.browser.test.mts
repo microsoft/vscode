@@ -44,8 +44,17 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				};
 				const bare = render(matrix);
 				const inline = render(`$${matrix}$`);
+				const nested = [
+					String.raw`\left[\begin{matrix}\left(1+2\right) & 3 \\ 4 & 5\end{matrix}\right]`,
+					String.raw`\left\langle \begin{matrix} \left(\%\right) & 2 \\right & 3 % ignore \right]
+\end{matrix}\right\rangle`,
+				];
 				return {
 					matrixMatchesInline: !!inline.querySelector('.mtable') && bare.innerHTML === inline.innerHTML,
+					nestedMatricesMatchInline: nested.map(text => {
+						const expected = render(`$${text}$`);
+						return !!expected.querySelector('.mtable') && render(text).innerHTML === expected.innerHTML;
+					}),
 					displayModes: [bare, inline, render(`$$${matrix}$$`)].map(node => !!node.querySelector('.katex-display')),
 					proseMatchesMarkdown: [mixed, String.raw`\left[x\right] followed by \left[y\right]`].every(text => render(text).innerHTML === render(text, 'text/markdown').innerHTML),
 					markdownMath: !!render(matrix, 'text/markdown').querySelector('.katex'),
@@ -56,7 +65,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				};
 			}, { trusted, matrix, mixed, invalid, restricted });
 			assert.deepStrictEqual(actual, {
-				matrixMatchesInline: true, displayModes: [false, false, true], proseMatchesMarkdown: true,
+				matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
 				markdownMath: false, invalidMatchesMarkdown: true, macroRemainsUndefined: true, restrictedClass: false, form: trusted,
 			});
 		}

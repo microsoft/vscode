@@ -70,10 +70,7 @@ export async function activate(ctx: RendererContext<void>) {
 }
 
 function renderBareLatex(source: string, macros: KatexOptions['macros']): string | undefined {
-	// IPython's Latex can emit a standalone \left ... \right pair, but %%latex
-	// also emits prose with embedded math. Don't consume prose between two pairs.
-	const pair = /^\\left\b[^$]*?\\right\b\s*(?:\\[a-zA-Z]+|\\?\S)/.exec(source);
-	if (pair?.[0] !== source) {
+	if (!isStandaloneLeftRightPair(source)) {
 		return undefined;
 	}
 	try {
@@ -85,4 +82,32 @@ function renderBareLatex(source: string, macros: KatexOptions['macros']): string
 		}
 		return undefined;
 	}
+}
+
+function isStandaloneLeftRightPair(source: string): boolean {
+	// %%latex also emits prose with embedded math. Match just one outer pair,
+	// not separate pairs with prose between them; let KaTeX validate the math.
+	const tokens = source.matchAll(/\\(?:[a-zA-Z@]+|.)|%[^\n]*|\S/gs);
+	if (tokens.next().value?.[0] !== '\\left') {
+		return false;
+	}
+	let depth = 1;
+	let hasClosingDelimiter = false;
+	for (const [token] of tokens) {
+		if (token.startsWith('%')) {
+			continue;
+		}
+		// Verbatim arguments can quote delimiter commands. Leave them to explicit math.
+		if (hasClosingDelimiter || token === '$' || token === '\\verb') {
+			return false;
+		}
+		if (depth === 0) {
+			hasClosingDelimiter = true;
+		} else if (token === '\\left') {
+			depth++;
+		} else if (token === '\\right') {
+			depth--;
+		}
+	}
+	return hasClosingDelimiter;
 }
