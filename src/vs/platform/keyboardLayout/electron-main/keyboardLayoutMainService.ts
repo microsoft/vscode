@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { app } from 'electron';
 import type * as nativeKeymap from 'native-keymap';
 import * as platform from '../../../base/common/platform.js';
 import { Emitter } from '../../../base/common/event.js';
@@ -67,7 +68,10 @@ export class KeyboardLayoutMainService extends Disposable implements INativeKeyb
 }
 
 function readKeyboardLayoutData(nativeKeymapMod: typeof nativeKeymap): IKeyboardLayoutData {
-	const keyboardMapping = nativeKeymapMod.getKeyMap();
-	const keyboardLayoutInfo = nativeKeymapMod.getCurrentKeyboardLayout();
+	// An X11 window can inherit WAYLAND_DISPLAY even though it receives the X server's keymap.
+	const useX11 = platform.isLinux && app.commandLine.getSwitchValue('ozone-platform') === 'x11' && process.env['NATIVE_KEYMAP_BACKEND'] !== 'wayland';
+	const backend = useX11 ? 'x11' : undefined;
+	const keyboardMapping = nativeKeymapMod.getKeyMap(backend);
+	const keyboardLayoutInfo = nativeKeymapMod.getCurrentKeyboardLayout(backend);
 	return { keyboardMapping, keyboardLayoutInfo };
 }
