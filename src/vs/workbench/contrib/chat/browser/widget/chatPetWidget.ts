@@ -3493,7 +3493,7 @@ export class ChatPetWidget extends Disposable {
 				get accessory() { return widget._selectedAccessory; },
 				get scale() { return widget._scale; },
 				random: this._random,
-				isAnimationVisible: element => this._isAnimationVisible(this._visual) && this._isAnimationVisible(element),
+				isAnimationVisible: element => this._isAnimationVisible(element),
 				observeAnimationVisibility: element => this._observeAnimationVisibility(element),
 				getDragBounds: () => this.dragBounds.getBoundingClientRect(),
 				getMovementBounds: () => this.movementBounds.getBoundingClientRect(),

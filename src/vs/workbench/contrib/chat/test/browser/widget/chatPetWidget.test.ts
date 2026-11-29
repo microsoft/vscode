@@ -3921,7 +3921,7 @@ suite('ChatPetWidget', () => {
 				visibilityObserver = this;
 			}
 		}
-		const { widget, firstHost, overlay } = createHostTransitionHarness(false, 'teleport', 'stable', VisibilityObserver);
+		const { widget, firstHost, overlay } = createHostTransitionHarness(false, 'teleport', 'stable', VisibilityObserver, undefined, false, undefined, { random: () => 0 });
 		const responseChanged = disposables.add(new Emitter<ChatResponseModelChangeReason>());
 		const tool = createSubagentTool('subagent', 'Subagent');
 		widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel([tool], responseChanged.event)) });
@@ -3943,7 +3943,10 @@ suite('ChatPetWidget', () => {
 		snapshots.push(draws.callCount);
 		clock.tick(800);
 		snapshots.push(draws.callCount);
+		clock.tick(600);
+		assert.ok(pet.querySelector('.chat-pet-eyes.blink'));
 		visibilityObserver.setVisible(false, pet);
+		assert.ok(!pet.querySelector('.chat-pet-eyes.blink'));
 		tool.toolSpecificData = { kind: 'subagent', isActive: false };
 		responseChanged.fire({ reason: 'other' });
 		const observedWhileDespawning = !unobserve.calledWith(pet);
