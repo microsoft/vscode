@@ -1770,15 +1770,15 @@ suite('Workspace Trust', () => {
 				bothThenSingle: await requestTogether([[alpha, beta], [alpha]], [true]),
 				sameTwice: await requestTogether([[alpha, beta], [alpha, beta]], [true]),
 				overlapping: await requestTogether([[alpha, beta], [alpha, gamma]], [true, true]),
-				singleDeclinedThenBoth: await requestTogether([[alpha], [alpha, beta]], [false, true]),
+				singleDeclinedThenBoth: await requestTogether([[alpha], [alpha, beta]], [false]),
 			}, {
 				// The batch waits for the dialog of the one folder, then asks for the folder that is still untrusted
 				singleThenBoth: { results: [true, true], shown: [['/alpha'], ['/beta']], trusted: ['/alpha', '/beta'] },
 				bothThenSingle: { results: [true, true], shown: [['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
 				sameTwice: { results: [true, true], shown: [['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
 				overlapping: { results: [true, true], shown: [['/alpha', '/beta'], ['/gamma']], trusted: ['/alpha', '/beta', '/gamma'] },
-				// Declining the one folder answers only for it: the batch shows both folders again
-				singleDeclinedThenBoth: { results: [false, true], shown: [['/alpha'], ['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
+				// The batch needs the folder the user just refused: it is not asked for again
+				singleDeclinedThenBoth: { results: [false, false], shown: [['/alpha']], trusted: [] },
 			});
 		});
 	});

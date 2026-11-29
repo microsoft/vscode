@@ -1013,7 +1013,7 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 			}
 
 			// A request asked for exactly these resources answers for them. One asked for some of them answers only for
-			// what it showed: the others are checked again once it is answered.
+			// what it showed: the others are checked again once it is answered, unless the user refused one of them.
 			const untrustedSet = new ResourceSet(untrusted);
 			const pending = [...this._resourcesTrustRequestUris].find(([, requested]) => requested.some(requestedUri => untrustedSet.has(requestedUri)));
 			if (pending) {
@@ -1022,7 +1022,9 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 				if (requested.length === untrustedSet.size && requested.every(requestedUri => untrustedSet.has(requestedUri))) {
 					return pendingPromise;
 				}
-				await pendingPromise;
+				if (await pendingPromise === false) {
+					return false;
+				}
 				continue;
 			}
 
