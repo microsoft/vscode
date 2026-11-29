@@ -541,12 +541,12 @@ suite('WorkspacePicker - Workspaces group', () => {
 	const formerProductUri = URI.file('/ws/old-product.code-workspace');
 	const gone: IRecentSessionWorkspace = { uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [docs], owned: true, missing: true };
 
-	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaces = [product, gone]) {
+	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaces = [product, gone], storage?: TestStorageService) {
 		const touched: URI[] = [];
 		const commands: [string, unknown][] = [];
 		const providersService = store.add(new MockSessionsProvidersService());
 		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
-		const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
+		const picker = createTestPicker(store, providersService, storage, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
 			restoreFromSessions: false,
 			allowedFolders,
 			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: enabled },
@@ -620,6 +620,22 @@ suite('WorkspacePicker - Workspaces group', () => {
 			{ folder: '/work/app', workspace: 'Product', config: '/ws/product.code-workspace', touched: ['/ws/product.code-workspace'] },
 			{ folder: '/work/docs', workspace: undefined, config: undefined },
 		]);
+	});
+
+	test('a restart restores a picked workspace, or only its folder once the workspace is gone', async () => {
+		// Folders its provider resolves, as a restart restores only folders a provider knows
+		const host: IRecentSessionWorkspace = { uri: URI.file('/ws/host.code-workspace'), name: 'Host', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true };
+		const storage = store.add(new TestStorageService());
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [host], storage);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		const selection = (restored: WorkspacePicker) => ({ folder: restored.selectedFolderUri?.path, workspace: restored.selectedSessionWorkspace?.name, config: restored.selectedWorkspaceConfig?.uri.path });
+		assert.deepStrictEqual({
+			restored: selection(setupPicker(true, undefined, undefined, [host], storage).picker),
+			workspaceGone: selection(setupPicker(true, undefined, undefined, [], storage).picker),
+		}, {
+			restored: { folder: '/agent-host/app', workspace: 'Host', config: '/ws/host.code-workspace' },
+			workspaceGone: { folder: '/agent-host/app', workspace: undefined, config: undefined },
+		});
 	});
 
 	test('a workspace pick that the picker refuses neither selects nor records the workspace for a later pick of its folder', async () => {

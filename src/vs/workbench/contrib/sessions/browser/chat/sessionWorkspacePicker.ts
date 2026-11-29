@@ -49,7 +49,7 @@ import { IGitHubInfo, isActiveSessionStatus, ISessionWorkspace, ISessionWorkspac
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { cloneRepository } from '../cloneRepository.js';
 import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
-import { ISessionsRecentWorkspacesService, isWorktreeWorkspaceUri } from '../sessionsRecentWorkspacesService.js';
+import { IRecentWorkspace, ISessionsRecentWorkspacesService, isWorktreeWorkspaceUri } from '../sessionsRecentWorkspacesService.js';
 import { IAgentHostSessionsProvider, isAgentHostEnvironmentAvailable, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
@@ -261,6 +261,8 @@ interface IRestoredWorkspaceSelection {
 	readonly resolved: IResolvedFolderWorkspace;
 	readonly source: NewSessionWorkspacePreselectionSource;
 	readonly origin: WorkspaceSelectionOrigin;
+	/** The workspace the checked folder was picked for. */
+	readonly sessionWorkspaceUri?: URI;
 }
 
 interface IWorkspacePickerTriggerElements {
@@ -795,7 +797,7 @@ export class WorkspacePicker extends Disposable {
 
 		// Restore selected workspace from storage
 		const restored = this._restoreSelectedWorkspace();
-		this._applySelection(restored?.resolved, restored?.source, restored?.origin);
+		this._applySelection(restored?.resolved, restored?.source, restored?.origin, restored?.sessionWorkspaceUri);
 		if (this._selectedResolved) {
 			this._watchForConnectionFailure(this._selectedResolved);
 		} else {
@@ -1740,7 +1742,7 @@ export class WorkspacePicker extends Disposable {
 		this._preselectionSource = source;
 		this._selectionOrigin = origin;
 		if (persist && this._shouldPersistSelection()) {
-			this.recentWorkspacesService.addRecentWorkspace(folderUri, resolved?.providerId, true);
+			this.recentWorkspacesService.addRecentWorkspace(folderUri, resolved?.providerId, true, sessionWorkspaceUri);
 		}
 		this._updateTriggerLabel();
 		this._onDidChangeSelection.fire();
@@ -1766,8 +1768,8 @@ export class WorkspacePicker extends Disposable {
 	 * Apply a restored selection without firing events or persisting. Used
 	 * during construction and after provider list changes.
 	 */
-	private _applySelection(resolved: IResolvedFolderWorkspace | undefined, source = NewSessionWorkspacePreselectionSource.None, origin = WorkspaceSelectionOrigin.None): void {
-		this._selectedSessionWorkspaceUri = undefined;
+	private _applySelection(resolved: IResolvedFolderWorkspace | undefined, source = NewSessionWorkspacePreselectionSource.None, origin = WorkspaceSelectionOrigin.None, sessionWorkspaceUri?: URI): void {
+		this._selectedSessionWorkspaceUri = resolved ? sessionWorkspaceUri : undefined;
 		this._watchSelectedWorkspaceFile();
 		this._addedSessionFolders = [];
 		this._selectedResolved = resolved;
@@ -3033,6 +3035,7 @@ export class WorkspacePicker extends Disposable {
 				resolved: checked,
 				source: NewSessionWorkspacePreselectionSource.CheckedWorkspace,
 				origin: WorkspaceSelectionOrigin.CheckedWorkspace,
+				sessionWorkspaceUri: checked.sessionWorkspaceUri,
 			};
 		}
 
@@ -3103,7 +3106,7 @@ export class WorkspacePicker extends Disposable {
 			this._preselectionSource = restored.source;
 			return false;
 		}
-		this._applySelection(restored.resolved, restored.source, restored.origin);
+		this._applySelection(restored.resolved, restored.source, restored.origin, restored.sessionWorkspaceUri);
 		this._updateTriggerLabel();
 		this._onDidChangeSelection.fire();
 		this._onDidSelectWorkspace.fire(this._selectedFolderUri);
@@ -3354,7 +3357,7 @@ export class WorkspacePicker extends Disposable {
 	 * trigger label reflects the connection state separately
 	 * (spinner / grayed).
 	 */
-	private _restoreCheckedWorkspace(): IResolvedFolderWorkspace | undefined {
+	private _restoreCheckedWorkspace(): IRecentWorkspace | undefined {
 		try {
 			return this.recentWorkspacesService.getRecentWorkspaces(false).find(recent => {
 				const folderUri = recent.workspace.folders[0]?.root;
