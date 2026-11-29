@@ -556,6 +556,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const layoutInfo = options.get(EditorOption.layoutInfo);
 		const wrappingInfo = options.get(EditorOption.wrappingInfo);
 		const fontLigatures = options.get(EditorOption.fontLigatures) !== EditorFontLigatures.OFF;
+		// An embedder that repaints the DOM backgrounds says which colors to paint.
+		const backgrounds = this._context.configuration.editorViewBackgrounds;
+		const background = this._context.theme.getColor(backgrounds?.content ?? editorBackground);
 		const hasVerifiedAsciiCellWidth =
 			fontInfo.isMonospace || fontInfo.fontFamily.trim().toLowerCase() === 'monospace';
 		const guideColors = [
@@ -606,11 +609,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				? -1
 				: wrappingInfo.wrappingColumn * fontInfo.typicalHalfwidthCharacterWidth,
 			...this._whitespaceConfig(),
-			background: this._packColor(this._context.theme.getColor(editorBackground), 0x1e1e1eff),
+			background: this._packColor(background, 0x1e1e1eff),
 			// `editorGutter.background` defaults to `editor.background`; mirror that
 			// fallback so the margin matches the DOM view in every theme.
 			gutterBackground: this._packColor(
-				this._context.theme.getColor(editorGutter) ?? this._context.theme.getColor(editorBackground),
+				this._context.theme.getColor(backgrounds?.gutter ?? editorGutter) ?? background,
 				0x1e1e1eff,
 			),
 			foreground: this._packColor(this._context.theme.getColor(editorForeground), 0xd4d4d4ff),
