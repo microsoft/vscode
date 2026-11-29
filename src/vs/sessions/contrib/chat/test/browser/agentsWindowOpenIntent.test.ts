@@ -120,7 +120,7 @@ suite('Agents Window open intent', () => {
 		const selection = (config: string | object, parentAuthority?: string) => getDefaultDevContainerSelection(devContainerUri(typeof config === 'string' ? config : JSON.stringify(config), parentAuthority).authority);
 		const wslFolder = '\\\\wsl.localhost\\Ubuntu\\home\\me\\project';
 		// Reopen in Container names the configuration file it opened, of a WSL folder by its Linux path.
-		const reopened = (hostPath: string, path: string, scheme = 'vscode-fileHost') => ({ hostPath, localDocker: false, configFile: { $mid: 1, path, scheme } });
+		const reopened = (hostPath: string, path: string, scheme = 'vscode-fileHost', authority?: string) => ({ hostPath, localDocker: false, configFile: { $mid: 1, path, scheme, ...authority ? { authority } : {} } });
 		assert.deepStrictEqual({
 			path: selection('/home/me/project'),
 			hostPath: selection({ hostPath: '/home/me/project' }),
@@ -128,6 +128,8 @@ suite('Agents Window open intent', () => {
 			wslRootConfiguration: selection(reopened(wslFolder, '/home/me/project/.devcontainer.json')),
 			wslOtherConfiguration: selection(reopened(wslFolder, '/home/me/project/.devcontainer/node/devcontainer.json')),
 			windows: selection(reopened('c:\\Users\\me\\project', '/C:/Users/me/project/.devcontainer/devcontainer.json', 'file')),
+			uncShare: selection(reopened('\\\\server\\share\\project', '/share/project/.devcontainer/devcontainer.json', 'vscode-fileHost', 'SERVER')),
+			uncShareOtherServer: selection(reopened('\\\\server\\share\\project', '/share/project/.devcontainer/devcontainer.json', 'vscode-fileHost', 'other')),
 			sshHost: selection(reopened('/home/me/project', '/home/me/project/.devcontainer/devcontainer.json'), 'ssh-remote+host'),
 			otherFolder: selection(reopened('/home/me/project', '/home/me/other/.devcontainer/devcontainer.json', 'file')),
 			dockerHost: selection({ hostPath: '/home/me/project', settings: { host: 'tcp://docker.example:2375' } }),
@@ -140,6 +142,8 @@ suite('Agents Window open intent', () => {
 			wslRootConfiguration: { configFile: '.devcontainer.json' },
 			wslOtherConfiguration: undefined,
 			windows: { configFile: '.devcontainer/devcontainer.json' },
+			uncShare: { configFile: '.devcontainer/devcontainer.json' },
+			uncShareOtherServer: undefined,
 			sshHost: { configFile: '.devcontainer/devcontainer.json' },
 			otherFolder: undefined,
 			dockerHost: undefined,

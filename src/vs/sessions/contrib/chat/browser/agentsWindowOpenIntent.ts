@@ -184,13 +184,18 @@ export function getDefaultDevContainerSelection(remoteAuthority: string): { read
 
 /** Which of its folder's default configuration files the configuration file of a Dev Containers authority, a URI as JSON, is. */
 function getDefaultConfigFile(hostPath: string, parentAuthority: string | undefined, configFile: unknown): DefaultDevContainerConfigFile | undefined {
-	const path = typeof configFile === 'object' && configFile !== null ? (configFile as { readonly path?: unknown }).path : undefined;
-	if (typeof path !== 'string') {
+	const { path, authority } = typeof configFile === 'object' && configFile !== null ? configFile as { readonly path?: unknown; readonly authority?: unknown } : { path: undefined, authority: undefined };
+	if (typeof path !== 'string' || (authority !== undefined && typeof authority !== 'string')) {
 		return undefined;
 	}
 	// Dev Containers names the configuration file of a WSL folder by its Linux path.
 	const wslSource = parentAuthority ? undefined : parseWSLHostPath(hostPath);
-	const folder = wslSource?.path ?? URI.file(hostPath.replace(/\\/g, '/')).path;
+	const source = URI.file(hostPath.replace(/\\/g, '/'));
+	// The configuration file of another UNC folder is on its server; that of others has no authority.
+	if (!equalsIgnoreCase(authority ?? '', wslSource ? '' : source.authority)) {
+		return undefined;
+	}
+	const folder = wslSource?.path ?? source.path;
 	const ignoreCase = /^\/[a-zA-Z]:\//.test(folder);
 	return (['.devcontainer/devcontainer.json', '.devcontainer.json'] as const)
 		.find(defaultConfigFile => {

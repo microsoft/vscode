@@ -389,8 +389,21 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 				workspaceSelector = prepared.cliArgs;
 			} else {
 				workspaceSelector = config.workspaceFolder;
-				const configuration = this._readDevContainerConfiguration(config.connectionId, config.workspaceFolder, tokenSource.token);
-				const folderContainer = new Lazy(() => this._findFolderContainer(config.workspaceFolder, configuration, engine, tokenSource.token));
+				let configuration: Promise<string>;
+				let folderContainer: Lazy<Promise<IDevContainerFolderContainer>>;
+				let idLabelArgs: readonly string[] = [];
+				if (this._isWsl()) {
+					// The CLI merges the configuration of an existing container from its metadata, rather than resolving its
+					// Features and image again, only if the read selects the container, which may have the WSL labels. So the
+					// container is found with the configuration file of a read without the merged configuration first.
+					const configurationFile = this._readDevContainerConfiguration(config.connectionId, config.workspaceFolder, [], tokenSource.token);
+					folderContainer = new Lazy(() => this._findFolderContainer(config.workspaceFolder, configurationFile, engine, tokenSource.token));
+					idLabelArgs = await this._getIdLabelArgs(folderContainer);
+					configuration = this._readDevContainerConfiguration(config.connectionId, config.workspaceFolder, [...idLabelArgs, '--include-merged-configuration'], tokenSource.token);
+				} else {
+					configuration = this._readDevContainerConfiguration(config.connectionId, config.workspaceFolder, ['--include-merged-configuration'], tokenSource.token);
+					folderContainer = new Lazy(() => this._findFolderContainer(config.workspaceFolder, configuration, engine, tokenSource.token));
+				}
 				const cacheMountArgs = await this._getServerCacheMountArgs(config.connectionId, configuration, tokenSource.token);
 				if (sandboxEnabled) {
 					const directory = await mkdtemp(join(this._environmentService.tmpDir.fsPath, 'vscode-dev-container-sandbox-'));
@@ -402,7 +415,6 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 					sandboxEnvironment = sandbox.environment;
 				}
 				const userStateMount = config.persistUserState ? await this._getUserStateMountArgs(config.connectionId, configuration, folderContainer, tokenSource.token) : { args: [], keepExistingFolders: true };
-				const idLabelArgs = this._isWsl() ? await this._getIdLabelArgs(folderContainer) : [];
 				const selectorArgs = [...typeof workspaceSelector === 'string' ? ['--workspace-folder', workspaceSelector] : workspaceSelector, ...idLabelArgs];
 				if (idLabelArgs.length) {
 					workspaceSelector = selectorArgs;
@@ -690,8 +702,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		}, sandboxEnabled, persistUserState);
 	}
 
-	private async _readDevContainerConfiguration(connectionId: string, workspaceFolder: string, token: CancellationToken): Promise<string> {
-		const result = await this._runDevContainer(connectionId, ['read-configuration', ...DEV_CONTAINER_LOG_ARGS, '--workspace-folder', workspaceFolder, '--include-merged-configuration'], token);
+	private async _readDevContainerConfiguration(connectionId: string, workspaceFolder: string, args: readonly string[], token: CancellationToken): Promise<string> {
+		const result = await this._runDevContainer(connectionId, ['read-configuration', ...DEV_CONTAINER_LOG_ARGS, '--workspace-folder', workspaceFolder, ...args], token);
 		if (result.code !== 0) {
 			throw new Error(`Cannot read Dev Container configuration (exit ${result.code}): ${result.stderr}`);
 		}

@@ -845,8 +845,9 @@ suite('Dev Container Agent Host Main Service', () => {
 			const connected = await service.connect({ connectionId: 'wsl', workspaceFolder: '/workspace', name: 'Project', persistUserState: true, requireRunning }).then(() => true, (error: Error) => error.message);
 			return {
 				connected,
-				// Each CLI call for the container passes its id labels, which also give `${devcontainerId}`.
-				cli: service.devContainerArgs.filter(args => args[0] !== 'read-configuration').map(args => `${args[0]}: ${idLabels(args)}`),
+				// Each CLI call for the container passes its id labels, which also give `${devcontainerId}`, and select the
+				// container whose metadata gives the merged configuration. A read without it gives the configuration file.
+				cli: service.devContainerArgs.map(args => `${args.includes('--include-merged-configuration') ? 'merged ' : ''}${args[0]}: ${idLabels(args)}`),
 				shell: service.shellSelectors.map(idLabels),
 				stateVolumes: [...service.volumes.keys()],
 			};
@@ -863,11 +864,11 @@ suite('Dev Container Agent Host Main Service', () => {
 			outsideWsl: await run({ [windowsFolder]: ['running'] }, { wsl: false }),
 			listed: (await listing.listFolderContainers()).map(container => ({ folder: URI.parse(container.folder).path, running: container.running })),
 		}, {
-			new: { connected: true, cli: [`up: ${extensionLabels}`, `run-user-commands: ${extensionLabels}`], shell: [extensionLabels], stateVolumes: [getDevContainerStateVolumeName(wslIdLabels)] },
-			earlier: { connected: true, cli: ['up: ', 'run-user-commands: '], shell: [''], stateVolumes: [] },
-			both: { connected: true, cli: [`up: ${extensionLabels}`, `run-user-commands: ${extensionLabels}`], shell: [extensionLabels], stateVolumes: [] },
-			extensionsStopped: { connected: 'The Dev Container for \'Project\' is not running.', cli: [], shell: [], stateVolumes: [] },
-			outsideWsl: { connected: true, cli: ['up: ', 'run-user-commands: '], shell: [''], stateVolumes: [getDevContainerStateVolumeName([`devcontainer.local_folder=${labelFolder}`, `devcontainer.config_file=${configFile.fsPath}`])] },
+			new: { connected: true, cli: ['read-configuration: ', `merged read-configuration: ${extensionLabels}`, `up: ${extensionLabels}`, `run-user-commands: ${extensionLabels}`], shell: [extensionLabels], stateVolumes: [getDevContainerStateVolumeName(wslIdLabels)] },
+			earlier: { connected: true, cli: ['read-configuration: ', 'merged read-configuration: ', 'up: ', 'run-user-commands: '], shell: [''], stateVolumes: [] },
+			both: { connected: true, cli: ['read-configuration: ', `merged read-configuration: ${extensionLabels}`, `up: ${extensionLabels}`, `run-user-commands: ${extensionLabels}`], shell: [extensionLabels], stateVolumes: [] },
+			extensionsStopped: { connected: 'The Dev Container for \'Project\' is not running.', cli: ['read-configuration: ', `merged read-configuration: ${extensionLabels}`], shell: [], stateVolumes: [] },
+			outsideWsl: { connected: true, cli: ['merged read-configuration: ', 'up: ', 'run-user-commands: '], shell: [''], stateVolumes: [getDevContainerStateVolumeName([`devcontainer.local_folder=${labelFolder}`, `devcontainer.config_file=${configFile.fsPath}`])] },
 			listed: [{ folder: '/workspace', running: true }],
 		});
 	});
