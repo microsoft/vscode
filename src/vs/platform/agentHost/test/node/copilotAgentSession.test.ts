@@ -30978,6 +30978,34 @@ Use the attached image as context.
 			}), { action: 'accept', content: { confirm: AgentHostAutoReplyAnswer } });
 		});
 
+		test('in autopilot, a question the runtime will answer is shown and waits, and the user may answer first', async () => {
+			const { session, runtime, signals } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' } });
+			session.resetTurnState('turn-marked');
+
+			assert.deepStrictEqual(await runtime.handleUserInputRequest({ question: 'Unmarked?' }, { sessionId: 'test-session-1' }), { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
+			signals.length = 0;
+
+			const marked = runtime.handleUserInputRequest({ question: 'Which color?', choices: ['Red', 'Blue'], requestId: 'rt-1', pendingAutoAnswer: 'next_action_prediction' }, { sessionId: 'test-session-1' });
+			const markedForm = runtime.handleElicitationRequest({
+				sessionId: 'test-session-1',
+				requestId: 'rt-2',
+				message: 'Pick one',
+				requestedSchema: { type: 'object', properties: { size: { type: 'string', enum: ['S', 'L'] } } },
+				pendingAutoAnswer: 'next_action_prediction',
+			});
+			await timeout(0);
+			const requests = getActions(signals).filter(a => a.type === ActionType.ChatInputRequested);
+			assert.strictEqual(requests.length, 2, 'both marked questions take the ask path');
+			assert.ok(!getActions(signals).some(a => a.type === ActionType.ChatInputCompleted), 'neither is auto-answered');
+
+			session.respondToUserInputRequest(getInputRequest(signals[0]).id, ChatInputResponseKind.Accept, { answer: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: 'Blue' } } });
+			session.respondToUserInputRequest(getInputRequest(signals[1]).id, ChatInputResponseKind.Accept, { size: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: 'L' } } });
+			assert.deepStrictEqual({ marked: await marked, markedForm: await markedForm }, {
+				marked: { answer: 'Blue', wasFreeform: false },
+				markedForm: { action: 'accept', content: { size: 'L' } },
+			});
+		});
+
 		test('autopilot auto-cancels without firing a progress event', async () => {
 			const { runtime, signals } = await createAgentSession(disposables, {
 				configValues: { [SessionConfigKey.Mode]: 'autopilot' },

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NamedProviderConfig, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType } from '@microsoft/copilot-sdk';
+import type { CopilotSession, ElicitationCompletedData, NamedProviderConfig, NextActionPredictionChangedData, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType, UserInputCompletedData } from '@microsoft/copilot-sdk';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -537,6 +537,22 @@ export class CopilotSessionWrapper extends Disposable {
 	private _onCommandsChanged: Event<SessionEventPayload<'commands.changed'>> | undefined;
 	get onCommandsChanged(): Event<SessionEventPayload<'commands.changed'>> {
 		return this._onCommandsChanged ??= this._sdkEvent('commands.changed');
+	}
+
+	private _onNextActionPredictionChanged: Event<NextActionPredictionChangedData> | undefined;
+	/** The runtime's Next Action Prediction snapshots (ephemeral, never replayed). */
+	get onNextActionPredictionChanged(): Event<NextActionPredictionChangedData> {
+		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent('next_action_prediction.changed'), e => e.data);
+	}
+
+	private _onUserInputCompleted: Event<UserInputCompletedData> | undefined;
+	get onUserInputCompleted(): Event<UserInputCompletedData> {
+		return this._onUserInputCompleted ??= Event.map(this._sdkEvent('user_input.completed'), e => e.data);
+	}
+
+	private _onElicitationCompleted: Event<ElicitationCompletedData> | undefined;
+	get onElicitationCompleted(): Event<ElicitationCompletedData> {
+		return this._onElicitationCompleted ??= Event.map(this._sdkEvent('elicitation.completed'), e => e.data);
 	}
 
 	private _sdkEvent<K extends SessionEventType>(eventType: K): Event<SessionEventPayload<K>> {
