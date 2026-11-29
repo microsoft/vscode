@@ -353,6 +353,7 @@ interface IMcpServerItemTemplateData {
 	renderedRowKey?: string;
 	/** What the actions currently show, so an unchanged status does not rebuild them. */
 	renderedStatusSignature?: string;
+	renderedConnectorError?: boolean;
 	currentElement?: IMcpInstalledEntry;
 }
 
@@ -530,6 +531,7 @@ export class McpServerItemRenderer extends Disposable implements IListRenderer<I
 			templateData.sourcePath.removeAttribute('aria-label');
 		}
 		templateData.sourcePath.tabIndex = source?.open && rowKey === this._focusedRowKey ? 0 : -1;
+		templateData.renderedConnectorError = false;
 		this.renderDescription(templateData, element, !!source);
 
 		if (element.type === 'provider-item') {
@@ -655,6 +657,14 @@ export class McpServerItemRenderer extends Disposable implements IListRenderer<I
 		const presentation = getMcpStatusPresentation(state, disabledReason);
 		templateData.sessionStartBadge.style.display = state === 'waitingForSessionStart' ? '' : 'none';
 		const activeSessionServer = currentEntry && getActiveSessionServer(currentEntry);
+		const isConnector = element.type === 'connector-item' || !!activeSessionServer?.connectorName;
+		if (isConnector || getActiveSessionServer(element)?.connectorName || templateData.renderedConnectorError) {
+			const message = isConnector && activeSessionServer?.state?.kind === McpServerStatus.Error
+				? getMcpErrorMessage(state, activeSessionServer.state.error.message)
+				: undefined;
+			templateData.renderedConnectorError = message !== undefined;
+			this.renderDescription(templateData, element, templateData.secondaryLine.classList.contains('has-source'), message);
+		}
 		const bundle = activeSessionServer?.skillBundle;
 		templateData.skillsLinkElement.style.display = bundle?.count ? '' : 'none';
 		if (bundle?.count && activeSessionServer) {
@@ -738,12 +748,12 @@ export class McpServerItemRenderer extends Disposable implements IListRenderer<I
 		}
 	}
 
-	private renderDescription(template: IMcpServerItemTemplateData, element: IMcpInstalledEntry, hasSource: boolean): void {
-		const description = hasSource || element.type === 'session-server-item'
+	private renderDescription(template: IMcpServerItemTemplateData, element: IMcpInstalledEntry, hasSource: boolean, error?: string): void {
+		const description = error ?? (hasSource || element.type === 'session-server-item'
 			? ''
 			: element.type === 'builtin-item' || element.type === 'connector-item' || element.type === 'provider-item'
 				? element.description
-				: element.server.description?.trim() ?? '';
+				: element.server.description?.trim() ?? '');
 		template.description.textContent = truncateToFirstLine(description);
 		template.description.style.display = description ? '' : 'none';
 		template.descriptionHover.update(description);
@@ -2049,7 +2059,7 @@ export class McpListWidget extends Disposable {
 	private readonly _onDidRequestShowPlugin = this._register(new Emitter<IAgentPluginItem>());
 	readonly onDidRequestShowPlugin = this._onDidRequestShowPlugin.event;
 
-	private readonly _onDidSelectConnector = this._register(new Emitter<ICopilotConnector>());
+	private readonly _onDidSelectConnector = this._register(new Emitter<{ connector: ICopilotConnector; error?: IObservable<string | undefined> }>());
 	readonly onDidSelectConnector = this._onDidSelectConnector.event;
 
 	private readonly _onDidRequestOpenMigrations = this._register(new Emitter<void>());
@@ -2390,16 +2400,7 @@ export class McpListWidget extends Disposable {
 				setRowLineHeight: false,
 				horizontalScrolling: false,
 				accessibilityProvider: {
-					getAriaLabel: entry => {
-						if (entry.type === 'group-header') {
-							return getCustomizationGroupAriaLabel(entry.label, entry.count, entry.description);
-						}
-						return entry.type === 'connector-item'
-							? localize('connectorMcpServerAriaLabel', "{0}. Connector.", entry.label)
-							: entry.type === 'marketplace-item'
-								? localize('marketplaceMcpServerRowAriaLabel', "{0}. Available to install from the MCP marketplace.", entry.server.label)
-								: this.getMcpEntryAriaLabel(entry);
-					},
+					getAriaLabel: entry => this.getMcpTreeEntryAriaLabel(entry),
 					getWidgetAriaLabel: () => localize('mcpServersListAriaLabel', "MCP Servers"),
 				},
 				openOnSingleClick: true,
@@ -2412,7 +2413,10 @@ export class McpListWidget extends Disposable {
 				return;
 			}
 			if (entry.type !== 'marketplace-item' && isConnectorMcpEntry(entry)) {
-				this._onDidSelectConnector.fire(entry.connector.connector);
+				this._onDidSelectConnector.fire({
+					connector: entry.connector.connector,
+					error: this.getConnectorDetailError(entry),
+				});
 				return;
 			}
 			this._onDidSelectServer.fire(entry.type === 'marketplace-item'
@@ -2796,6 +2800,15 @@ export class McpListWidget extends Disposable {
 		return undefined;
 	}
 
+	private getConnectorDetailError(entry: IMcpConnectorItemEntry): IObservable<string | undefined> {
+		const detailChanged = observableSignalFromEvent(this, this.onDidUpdateServerDetail);
+		const id = getMcpRowKey(entry);
+		return derived(this, reader => {
+			detailChanged.read(reader);
+			return this.getUpdatedServerDetail(id)?.error?.read(reader);
+		});
+	}
+
 	private createInstalledMcpServerDetailInput(entry: IMcpInstalledEntry): IMcpServerDetailInput {
 		const activeSessionServer = getActiveSessionServer(entry);
 		if (activeSessionServer) {
@@ -2845,10 +2858,21 @@ export class McpListWidget extends Disposable {
 		return { provenance, definitionUnavailable };
 	}
 
+	private getMcpTreeEntryAriaLabel(entry: IMcpSectionEntry): string | IObservable<string> {
+		if (entry.type === 'group-header') {
+			return getCustomizationGroupAriaLabel(entry.label, entry.count, entry.description);
+		}
+		if (entry.type === 'marketplace-item') {
+			return localize('marketplaceMcpServerRowAriaLabel', "{0}. Available to install from the MCP marketplace.", entry.server.label);
+		}
+		return this.getMcpEntryAriaLabel(entry);
+	}
+
 	private getMcpEntryAriaLabel(entry: IMcpInstalledEntry): IObservable<string> {
 		return derived(this, reader => {
 			this.agentHostCustomizationsChanged.read(reader);
-			const label = getMcpEntryLabelWithSource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService);
+			const labelWithSource = getMcpEntryLabelWithSource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService);
+			const label = entry.type === 'connector-item' ? localize('connectorMcpServerAriaLabel', "{0}, Connector", labelWithSource) : labelWithSource;
 			const compatibilityKind = this.getMcpServerCompatibilityKind(entry, reader);
 			const compatibility = getMcpRowMessagePresentation(compatibilityKind, this.isMcpServerMigratable(entry, reader));
 			const activeSessionResource = this.customizationHarnessService.activeSessionResource.read(reader);

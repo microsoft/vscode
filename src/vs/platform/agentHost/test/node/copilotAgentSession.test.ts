@@ -341,6 +341,12 @@ class MockCopilotSession {
 		apiVersion: 1, availability: 'enabled', runtimeServers: [], pendingConnections: 0,
 	};
 	readonly connectorReconcileCalls: Parameters<CopilotSession['rpc']['connectors']['reconcile']>[0][] = [];
+	readonly connectorReconnectCalls: Parameters<CopilotSession['rpc']['connectors']['reconnect']>[0][] = [];
+	readonly connectorContinueCalls: Parameters<CopilotSession['rpc']['connectors']['continueConnection']>[0][] = [];
+	connectorReconnectResult: Awaited<ReturnType<CopilotSession['rpc']['connectors']['reconnect']>> = {
+		kind: 'consent_required', continuationId: 'consent', consentUrl: 'https://example.test/consent',
+	};
+	connectorContinueResult = this.connectorReconnectResult;
 	onConnectorReconcile: (() => Promise<void>) | undefined;
 	onConnectorCapabilities: (() => Promise<void>) | undefined;
 	onMcpAuthenticationStateChanged: (() => void) | undefined;
@@ -907,6 +913,14 @@ class MockCopilotSession {
 			},
 			getAccount: async () => this.connectorAccount,
 			getStatus: async () => this.connectorStatus,
+			reconnect: async (request: Parameters<CopilotSession['rpc']['connectors']['reconnect']>[0]) => {
+				this.connectorReconnectCalls.push(request);
+				return this.connectorReconnectResult;
+			},
+			continueConnection: async (request: Parameters<CopilotSession['rpc']['connectors']['continueConnection']>[0]) => {
+				this.connectorContinueCalls.push(request);
+				return this.connectorContinueResult;
+			},
 			reconcile: async (request: Parameters<CopilotSession['rpc']['connectors']['reconcile']>[0]) => {
 				this.connectorReconcileCalls.push(request);
 				await this.onConnectorReconcile?.();
@@ -33688,8 +33702,10 @@ Use the attached image as context.
 			servers: new Map([['connector-workiq', { connectorName: 'workiqmcp', displayName: 'Work IQ' }]]),
 			authorizationRequired: true,
 		};
+		const brokenConnectorError = 'failed to initialize MCP client: JSON-RPC error: 1001: Connector connection requires reauthorization({"com.github/copilot-connector-errors":{"reason":"connection_broken","action":"reconnect","retryable":false}})';
+		const connectorReconnectMessage = 'Disconnect and reconnect Work IQ using the Copilot account for this session to reauthorize it. In VS Code, manage connected connectors under Chat: Open Customizations > MCP Servers or browse Copilot Connectors.';
 
-		async function createConnectorRoutingSession(options: { routingEnabled?: boolean; serverEnabled?: boolean; reconcile?: Promise<ICopilotConnectorServers | undefined> } = {}) {
+		async function createConnectorRoutingSession(options: { routingEnabled?: boolean; serverEnabled?: boolean; resolveServerEnabled?: () => boolean; reconcile?: Promise<ICopilotConnectorServers | undefined> } = {}) {
 			const activeClientToolSet = new ActiveClientToolSet();
 			activeClientToolSet.set('tool-search-client', globalMcpRoutingSnapshot.tools);
 			const created = await createAgentSession(disposables, {
@@ -33700,13 +33716,16 @@ Use the attached image as context.
 					[AgentHostMcpToolRoutingEnabledConfigKey]: options.routingEnabled !== false,
 					[AgentHostMcpConnectorsEnabledConfigKey]: true,
 				},
-				...(options.serverEnabled === false ? {
-					resolveCustomizationEnablement: () => ({
-						kind: 'resolved' as const,
-						enablement: [{ kind: CustomizationEnablementKind.Session, enabled: false }],
-						enabled: false,
-						workingDirectory: { kind: 'workspaceless' as const },
-					}),
+				...(options.serverEnabled === false || options.resolveServerEnabled ? {
+					resolveCustomizationEnablement: () => {
+						const enabled = options.resolveServerEnabled?.() ?? false;
+						return {
+							kind: 'resolved' as const,
+							enablement: [{ kind: CustomizationEnablementKind.Session, enabled }],
+							enabled,
+							workingDirectory: { kind: 'workspaceless' as const },
+						};
+					},
 				} : {}),
 				configureMockSession: mock => {
 					mock.connectorStatus = {
@@ -33734,6 +33753,361 @@ Use the attached image as context.
 			}
 			return created;
 		}
+
+		test('silently repairs an unconfigured broken Connector after the active turn ends', async () => {
+			const { session, mockSession } = await createConnectorRoutingSession();
+			session.resetTurnState('active-turn');
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'not_configured' });
+			mockSession.connectorStatus = {
+				...mockSession.connectorStatus,
+				runtimeServers: [{ connectorName: 'workiqmcp', runtimeServerId: 'connector-workiq', status: 'not_configured' }],
+			};
+			await session.refreshConnectors();
+			const whileActive = { pending: session.hasPendingConnectorRefresh, calls: [...mockSession.connectorReconnectCalls] };
+
+			mockSession.fire('session.idle', {});
+			mockSession.connectorReconnectResult = { kind: 'pending', continuationId: 'pending' };
+			mockSession.connectorContinueResult = {
+				kind: 'connected',
+				status: { ...mockSession.connectorStatus, authorizationRequirement: undefined, runtimeServers: [{ connectorName: 'workiqmcp', runtimeServerId: 'connector-workiq', status: 'connected' }] },
+			};
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'connected' }] };
+			await session.refreshConnectors();
+
+			assert.deepStrictEqual({
+				whileActive,
+				reconnects: mockSession.connectorReconnectCalls,
+				continuations: mockSession.connectorContinueCalls,
+				state: session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq')?.state,
+			}, {
+				whileActive: { pending: true, calls: [] },
+				reconnects: [{ accountId: 'session-account', connectorName: 'workiqmcp' }],
+				continuations: [{ continuationId: 'pending', maxAttempts: 1, pollIntervalMs: 1, deadlineMs: 1 }],
+				state: { kind: McpServerStatus.Ready },
+			});
+		});
+
+		for (const stoppedSibling of [false, true]) {
+			test(`keeps broken Connector guidance without retrying ${stoppedSibling ? 'when a sibling is stopped' : 'when consent is required'}`, async () => {
+				const { session, mockSession } = await createConnectorRoutingSession();
+				if (stoppedSibling) {
+					mockSession.connectorStatus = {
+						...mockSession.connectorStatus,
+						runtimeServers: [...mockSession.connectorStatus.runtimeServers, { connectorName: 'workiqmcp', runtimeServerId: 'sibling', status: 'stopped' }],
+					};
+				}
+				for (let i = 0; i < 2; i++) {
+					mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+					await session.refreshConnectors();
+				}
+				assert.deepStrictEqual({
+					reconnects: mockSession.connectorReconnectCalls.length,
+					continuations: mockSession.connectorContinueCalls,
+					state: session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq')?.state,
+				}, {
+					reconnects: stoppedSibling ? 0 : 1,
+					continuations: [],
+					state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: connectorReconnectMessage } },
+				});
+			});
+		}
+
+		test('a connected catalog and a healthy sibling do not clear a broken Connector or retry it', async () => {
+			const { session, mockSession } = await createConnectorRoutingSession();
+			mockSession.connectorReconnectResult = {
+				kind: 'connected',
+				status: { ...mockSession.connectorStatus, runtimeServers: [
+					{ connectorName: 'workiqmcp', runtimeServerId: 'connector-workiq', status: 'failed' },
+					{ connectorName: 'workiqmcp', runtimeServerId: 'sibling', status: 'connected' },
+				] },
+			};
+			mockSession.mcpListResult = { servers: [
+				{ name: 'connector-workiq', status: 'failed', error: brokenConnectorError },
+				{ name: 'sibling', status: 'connected' },
+			] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			await session.refreshConnectors();
+			await session.refreshConnectors();
+
+			assert.deepStrictEqual({
+				reconnects: mockSession.connectorReconnectCalls.length,
+				pending: session.hasPendingConnectorRefresh,
+				states: session.topLevelMcpCustomizations().map(server => [server.name, server.state.kind]),
+			}, {
+				reconnects: 1,
+				pending: false,
+				states: [['connector-workiq', McpServerStatus.Error], ['sibling', McpServerStatus.Ready]],
+			});
+		});
+
+		test('MCP routing preserves broken Connector guidance across startup and missing inventory', async () => {
+			const reconcile = new DeferredPromise<ICopilotConnectorServers | undefined>();
+			const { session, mockSession, waitForSignal } = await createConnectorRoutingSession({ reconcile: reconcile.p });
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'failed', error: brokenConnectorError }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'not_configured' }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'not_configured' });
+
+			await reconcile.complete({ ...workIqConnectors, authorizationRequired: false });
+			await session.refreshConnectors();
+			const server = session.topLevelMcpCustomizations().find(candidate => candidate.name === 'connector-workiq');
+			assert.ok(server);
+			const state = server.state;
+			mockSession.mcpStartServerError = new Error('no installed config to restart');
+			await assert.rejects(session.startMcpServer(server.id), { message: connectorReconnectMessage });
+
+			const [search, proxy] = mockSession.setToolsCalls.at(-1)!;
+			session.resetTurnState('broken-connector-search');
+			mockSession.fire('tool.execution_start', { toolCallId: 'find-broken-connector', toolName: search.name, arguments: { query: 'Work IQ' } });
+			const searchPromise = invokeClientToolHandler(search, 'find-broken-connector', { query: 'Work IQ' }, [
+				{ name: proxy.name, description: proxy.description!, deferLoading: true },
+			]);
+			const searchReady = await waitForSignal(signal => isAction(signal, ActionType.ChatToolCallReady)
+				&& signal.action.type === ActionType.ChatToolCallReady
+				&& signal.action.toolCallId === 'find-broken-connector');
+			assert.ok(isAction(searchReady, ActionType.ChatToolCallReady));
+			session.handleClientToolCallComplete('find-broken-connector', {
+				success: true, pastTenseMessage: 'Searched tools', content: [{ type: ToolResultContentType.Text, text: JSON.stringify([proxy.name]) }],
+			});
+			const searchResult = await searchPromise;
+			mockSession.mcpListResult = { servers: [] };
+			session.resetTurnState('broken-connector-route');
+			const result = await invokeClientToolHandler(proxy, 'broken-connector-route');
+			assert.deepStrictEqual({
+				state,
+				enabled: isCustomizationEnabled(server),
+				candidates: readToolCallMeta(searchReady.action as ChatToolCallReadyAction).toolSearchCandidates,
+				references: searchResult.toolReferences,
+				resultType: result.resultType,
+				error: result.error,
+				starts: mockSession.mcpStartServerCalls,
+			}, {
+				state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: connectorReconnectMessage } },
+				enabled: true,
+				candidates: [{ name: proxy.name, description: proxy.description }],
+				references: [proxy.name],
+				resultType: 'failure',
+				error: connectorReconnectMessage,
+				starts: [],
+			});
+		});
+
+		test('publishes broken Connector guidance when inventory disappears before ownership resolves', async () => {
+			const reconcile = new DeferredPromise<ICopilotConnectorServers | undefined>();
+			const { session, mockSession, waitForSignal } = await createConnectorRoutingSession({ reconcile: reconcile.p });
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			mockSession.mcpListResult = { servers: [] };
+			mockSession.fire('session.mcp_servers_loaded', { servers: [] });
+			await waitForSignal(signal => isAction(signal, ActionType.SessionCustomizationRemoved)
+				&& signal.action.type === ActionType.SessionCustomizationRemoved
+				&& signal.action.id.endsWith(':connector-workiq'));
+			const beforeOwnership = session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq');
+
+			await reconcile.complete(workIqConnectors);
+			await session.refreshConnectors();
+			assert.deepStrictEqual({
+				beforeOwnership,
+				afterOwnership: session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq')?.state,
+			}, {
+				beforeOwnership: undefined,
+				afterOwnership: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: connectorReconnectMessage } },
+			});
+		});
+
+		test('MCP routing waits for a reconnect in progress and clears broken Connector guidance when connected', async () => {
+			const { session, mockSession } = await createConnectorRoutingSession();
+			const [, proxy] = mockSession.setToolsCalls.at(-1)!;
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'failed', error: brokenConnectorError }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			const failedState = session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq')?.state;
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'pending' }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'pending' });
+			mockSession.mcpListResult = { servers: [] };
+
+			session.resetTurnState('reconnecting-connector-route');
+			const activation = invokeClientToolHandler(proxy, 'reconnecting-connector-route');
+			await timeout(0);
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'connected', toolsLoaded: true }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'connected' });
+			fireMcpToolsLoaded(mockSession, 'connector-workiq');
+			const result = await activation;
+			assert.deepStrictEqual({
+				failedState,
+				resultType: result.resultType,
+				starts: mockSession.mcpStartServerCalls,
+				discovered: mockSession.mcpListToolsCalls.some(call => call.serverName === 'connector-workiq'),
+			}, {
+				failedState: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: connectorReconnectMessage } },
+				resultType: 'success',
+				starts: [],
+				discovered: true,
+			});
+		});
+
+		test('MCP routing keeps a reconnecting broken Connector searchable after inventory disappears', async () => {
+			const { session, mockSession, waitForSignal } = await createConnectorRoutingSession();
+			const [search, proxy] = mockSession.setToolsCalls.at(-1)!;
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'not_configured' }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'not_configured' });
+			mockSession.fire('session.mcp_servers_loaded', { servers: [] });
+			await timeout(0);
+
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'pending' });
+			mockSession.mcpListResult = { servers: [] };
+			mockSession.fire('session.mcp_servers_loaded', { servers: [] });
+			await timeout(0);
+			const state = session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq')?.state;
+
+			session.resetTurnState('reconnecting-connector-search');
+			mockSession.fire('tool.execution_start', { toolCallId: 'find-reconnecting-connector', toolName: search.name, arguments: { query: 'Work IQ' } });
+			const searchPromise = invokeClientToolHandler(search, 'find-reconnecting-connector', { query: 'Work IQ' }, [
+				{ name: proxy.name, description: proxy.description!, deferLoading: true },
+			]);
+			const searchReady = await waitForSignal(signal => isAction(signal, ActionType.ChatToolCallReady)
+				&& signal.action.type === ActionType.ChatToolCallReady
+				&& signal.action.toolCallId === 'find-reconnecting-connector');
+			assert.ok(isAction(searchReady, ActionType.ChatToolCallReady));
+			session.handleClientToolCallComplete('find-reconnecting-connector', {
+				success: true, pastTenseMessage: 'Searched tools', content: [{ type: ToolResultContentType.Text, text: JSON.stringify([proxy.name]) }],
+			});
+			const result = await searchPromise;
+			assert.deepStrictEqual({
+				state,
+				candidates: readToolCallMeta(searchReady.action as ChatToolCallReadyAction).toolSearchCandidates,
+				references: result.toolReferences,
+			}, {
+				state: { kind: McpServerStatus.Starting, blocking: true },
+				candidates: [{ name: proxy.name, description: proxy.description }],
+				references: [proxy.name],
+			});
+		});
+
+		test('replaces an inventory-only broken Connector failure with a later failure', async () => {
+			const { session, mockSession, waitForSignal } = await createConnectorRoutingSession();
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'failed', error: brokenConnectorError }] };
+			mockSession.fire('session.mcp_servers_loaded', { servers: [] });
+			await waitForSignal(signal => isAction(signal, ActionType.SessionCustomizationUpdated)
+				&& signal.action.type === ActionType.SessionCustomizationUpdated
+				&& signal.action.customization.type === CustomizationType.McpServer
+				&& signal.action.customization.state.kind === McpServerStatus.Error
+				&& signal.action.customization.state.error.message === connectorReconnectMessage);
+			const first = session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq')?.state;
+
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'pending' }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'pending' });
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'failed' }] };
+			mockSession.fire('session.mcp_servers_loaded', { servers: [] });
+			await waitForSignal(signal => isAction(signal, ActionType.SessionCustomizationUpdated)
+				&& signal.action.type === ActionType.SessionCustomizationUpdated
+				&& signal.action.customization.type === CustomizationType.McpServer
+				&& signal.action.customization.state.kind === McpServerStatus.Error
+				&& signal.action.customization.state.error.message === 'MCP server failed to start');
+			const replacement = session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq')?.state;
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'not_configured' });
+			const server = session.topLevelMcpCustomizations().find(candidate => candidate.name === 'connector-workiq');
+			assert.ok(server);
+			mockSession.mcpStartServerError = new Error('ordinary start failure');
+			await assert.rejects(session.startMcpServer(server.id), { message: 'ordinary start failure' });
+			assert.deepStrictEqual({ first, replacement }, {
+				first: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: connectorReconnectMessage } },
+				replacement: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: 'MCP server failed to start' } },
+			});
+		});
+
+		test('stopping a broken Connector clears reconnect guidance', async () => {
+			const { session, mockSession } = await createConnectorRoutingSession();
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'failed', error: brokenConnectorError }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			const server = session.topLevelMcpCustomizations().find(candidate => candidate.name === 'connector-workiq');
+			assert.ok(server);
+			const failedState = server.state;
+			await session.stopMcpServer(server.id);
+			mockSession.mcpStartServerError = new Error('ordinary start failure');
+			await assert.rejects(session.startMcpServer(server.id), { message: 'ordinary start failure' });
+			assert.deepStrictEqual({
+				failedState,
+				stopCalls: mockSession.mcpStopServerCalls,
+				startCalls: mockSession.mcpStartServerCalls,
+			}, {
+				failedState: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: connectorReconnectMessage } },
+				stopCalls: [{ serverName: 'connector-workiq' }],
+				startCalls: [{ serverName: 'connector-workiq' }],
+			});
+		});
+
+		test('disabling a broken Connector clears reconnect guidance', async () => {
+			let enabled = true;
+			const { session, mockSession } = await createConnectorRoutingSession({ resolveServerEnabled: () => enabled });
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'failed', error: brokenConnectorError }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			enabled = false;
+			session.markConnectorConfigurationChanged();
+			await session.refreshConnectors();
+			const server = session.topLevelMcpCustomizations().find(candidate => candidate.name === 'connector-workiq');
+			assert.ok(server);
+			const disabledState = server.state;
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'not_configured' });
+			mockSession.mcpStartServerError = new Error('ordinary start failure');
+			await assert.rejects(session.startMcpServer(server.id), { message: 'ordinary start failure' });
+			assert.deepStrictEqual({ disabledState, disableCalls: mockSession.mcpDisableCalls }, {
+				disabledState: { kind: McpServerStatus.Stopped },
+				disableCalls: [{ serverName: 'connector-workiq' }],
+			});
+		});
+
+		test('removing a broken Connector clears reconnect guidance before it is added again', async () => {
+			const { session, mockSession } = await createConnectorRoutingSession();
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'failed', error: brokenConnectorError }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+			mockSession.connectorStatus = { ...mockSession.connectorStatus, runtimeServers: [] };
+			mockSession.mcpListResult = { servers: [] };
+			session.markConnectorConfigurationChanged();
+			await session.refreshConnectors();
+			const removed = session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq');
+
+			mockSession.connectorStatus = {
+				...mockSession.connectorStatus,
+				runtimeServers: [{ connectorName: 'workiqmcp', runtimeServerId: 'connector-workiq', status: 'not_configured' }],
+			};
+			mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'not_configured' }] };
+			session.markConnectorConfigurationChanged();
+			await session.refreshConnectors();
+			assert.deepStrictEqual({
+				removed,
+				readded: session.topLevelMcpCustomizations().find(server => server.name === 'connector-workiq')?.state,
+			}, {
+				removed: undefined,
+				readded: { kind: McpServerStatus.Stopped },
+			});
+		});
+
+		test('MCP routing does not classify unrelated or non-Connector errors as broken connections', async () => {
+			const cases = [
+				{ connector: true, error: 'failed ({"com.github/copilot-connector-errors":{"reason":"connection_broken","action":"retry","retryable":true}})' },
+				{ connector: true, error: 'failed ({"com.github/copilot-connector-errors":invalid})' },
+				{ connector: false, error: brokenConnectorError },
+			];
+			const states: McpServerCustomization['state'][] = [];
+			for (const testCase of cases) {
+				const { session, mockSession } = testCase.connector ? await createConnectorRoutingSession() : await createMcpRoutingSession();
+				const name = testCase.connector ? 'connector-workiq' : 'docs';
+				mockSession.mcpListResult = { servers: [{ name, status: 'failed', error: testCase.error }] };
+				mockSession.fire('session.mcp_server_status_changed', { serverName: name, status: 'failed', error: testCase.error });
+				const server = session.topLevelMcpCustomizations().find(candidate => candidate.name === name);
+				assert.ok(server);
+				const state = server.state;
+				mockSession.mcpListResult = { servers: [{ name, status: 'not_configured' }] };
+				mockSession.fire('session.mcp_server_status_changed', { serverName: name, status: 'not_configured' });
+				mockSession.mcpStartServerError = new Error('ordinary start failure');
+				await assert.rejects(session.startMcpServer(server.id), { message: 'ordinary start failure' });
+				states.push(state);
+			}
+			assert.deepStrictEqual(states, cases.map(testCase => ({
+				kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: testCase.error },
+			})));
+		});
 
 		test('MCP routing registers searchable deferred Connector proxies after asynchronous launch discovery', async () => {
 			const reconcile = new DeferredPromise<ICopilotConnectorServers | undefined>();
@@ -33780,7 +34154,7 @@ Use the attached image as context.
 			});
 		});
 
-		for (const timing of ['statusOnly', 'statusWhileStarting', 'sdkCallback'] as const) {
+		for (const timing of ['statusOnly', 'statusWhileStarting', 'sdkCallback', 'afterBrokenConnection'] as const) {
 			test(`MCP routing requests Connector authorization only on selection (${timing})`, async () => {
 				const { session, runtime, mockSession, signals, waitForSignal } = await createConnectorRoutingSession();
 				let authentication: ReturnType<typeof runtime.handleMcpAuthRequest> | undefined;
@@ -33797,6 +34171,10 @@ Use the attached image as context.
 				if (timing === 'statusWhileStarting') {
 					mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'pending', source: 'managed' }] };
 					mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'pending' });
+				}
+				if (timing === 'afterBrokenConnection') {
+					mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'failed', error: brokenConnectorError });
+					mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'needs-auth' });
 				}
 				const [, proxy] = mockSession.setToolsCalls.at(-1)!;
 				session.resetTurnState('connector-route');

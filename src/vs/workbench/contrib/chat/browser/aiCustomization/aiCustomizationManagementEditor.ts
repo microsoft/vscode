@@ -24,7 +24,7 @@ import { DisposableStore, IDisposable, IReference, MutableDisposable, toDisposab
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
-import { autorun } from '../../../../../base/common/observable.js';
+import { autorun, IObservable } from '../../../../../base/common/observable.js';
 import { Orientation, Sizing, SplitView } from '../../../../../base/browser/ui/splitview/splitview.js';
 import { Color } from '../../../../../base/common/color.js';
 import { localize } from '../../../../../nls.js';
@@ -1378,8 +1378,8 @@ export class AICustomizationManagementEditor extends EditorPane {
 
 			this.connectorDetailContainer = DOM.append(contentInner, $('.connector-detail-container'));
 			this.createEmbeddedConnectorDetail();
-			this.editorDisposables.add(this.mcpListWidget.onDidSelectConnector(connector => {
-				this.showEmbeddedConnectorDetail(connector);
+			this.editorDisposables.add(this.mcpListWidget.onDidSelectConnector(({ connector, error }) => {
+				this.showEmbeddedConnectorDetail(connector, error);
 			}));
 
 			this.editorDisposables.add(this.mcpListWidget.onDidRequestOpenMigrations(() => {
@@ -6289,13 +6289,13 @@ export class AICustomizationManagementEditor extends EditorPane {
 		this.editorDisposables.add(DOM.addDisposableListener(backButton, 'click', () => this.goBackFromConnectorDetail()));
 	}
 
-	private showEmbeddedConnectorDetail(connector: ICopilotConnector): void {
+	private showEmbeddedConnectorDetail(connector: ICopilotConnector, error?: IObservable<string | undefined>): void {
 		if (!this.embeddedConnectorDetail) {
 			return;
 		}
 		this.viewMode = 'connectorDetail';
 		this.updateContentVisibility();
-		this.embeddedConnectorDetail.setInput(connector);
+		this.embeddedConnectorDetail.setInput(connector, error);
 		if (this.dimension) {
 			this.layout(this.dimension);
 		}

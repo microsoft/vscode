@@ -10,6 +10,7 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -93,6 +94,38 @@ suite('Connector presentation', () => {
 			{ status: 'Connection failed', action: 'Try Again' },
 			{ status: 'Currently unavailable', action: undefined },
 		]);
+	});
+
+	test('detail displays live Connector errors without replacing its action', () => {
+		const container = DOM.append(document.body, DOM.$('.connector-detail-test'));
+		disposables.add(toDisposable(() => container.remove()));
+		const service = new class extends mock<ICopilotConnectorsService>() {
+			override readonly onDidChange = Event.None;
+		}();
+		const detail = disposables.add(new EmbeddedConnectorDetail(
+			container, () => { }, service, new class extends mock<INotificationService>() { }(), new class extends mock<IOpenerService>() { }(), NullHoverService,
+		));
+		const error = observableValue<string | undefined>('connectorError', undefined);
+		detail.setInput(connector('connected'), error);
+		const button = container.querySelector('.embedded-detail-title-actions .monaco-button');
+		const read = () => ({
+			message: container.querySelector('.mcp-detail-diagnostic-message')?.textContent,
+			display: container.querySelector<HTMLElement>('.mcp-detail-diagnostic-section')?.style.display,
+			sameButton: container.querySelector('.embedded-detail-title-actions .monaco-button') === button,
+		});
+		const initial = read();
+		error.set('Disconnect and reconnect Mail', undefined);
+		const failed = read();
+		error.set(undefined, undefined);
+		const recovered = read();
+		detail.clearInput();
+		error.set('Stale error', undefined);
+		assert.deepStrictEqual({ initial, failed, recovered, cleared: read() }, {
+			initial: { message: '', display: 'none', sameButton: true },
+			failed: { message: 'Disconnect and reconnect Mail', display: '', sameButton: true },
+			recovered: { message: '', display: 'none', sameButton: true },
+			cleared: { message: '', display: 'none', sameButton: false },
+		});
 	});
 
 	test('detail links the connector homepage and Copilot Connectors source', async () => {

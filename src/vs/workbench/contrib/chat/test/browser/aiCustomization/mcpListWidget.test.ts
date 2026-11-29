@@ -2487,6 +2487,7 @@ suite('mcpListWidget', () => {
 		function createRenderer(server: AgentHostMcpServer, isSessionsWindow = true, useRealManagementActions = false, authenticate = () => Promise.resolve(true), compatibilityKind: Parameters<typeof getMcpCompatibilityPresentation>[0] = undefined, migratable = false) {
 			const store = new DisposableStore();
 			const onDidChangeCustomizations = store.add(new Emitter<void>());
+			const onDidUpdateServerDetail = store.add(new Emitter<void>());
 			const sessionResource = URI.parse('vscode-agent-session:///session-1');
 			const activeSessionResource = observableValue('activeSessionResource', sessionResource);
 			let servers: AgentHostMcpServer[] = [server];
@@ -2613,7 +2614,9 @@ suite('mcpListWidget', () => {
 			const widget = Object.create(McpListWidget.prototype) as {
 				createInstalledMcpServerDetailInput(entry: Entry): ReturnType<typeof createInstalledMcpServerDetailInput>;
 				getUpdatedServerDetail(id: string): ReturnType<typeof createInstalledMcpServerDetailInput> | undefined;
+				getConnectorDetailError(entry: Extract<Entry, { type: 'connector-item' }>): IObservable<string | undefined>;
 				installedEntries: { entry: Entry }[];
+				getMcpTreeEntryAriaLabel(entry: Entry): string | IObservable<string>;
 				getMcpEntryAriaLabel(entry: Entry): IObservable<string>;
 				isMcpServerMigratable(entry: Entry, reader?: IReader): boolean;
 				getMcpServerActions(entry: Entry, store: DisposableStore): IAction[];
@@ -2630,6 +2633,7 @@ suite('mcpListWidget', () => {
 				labelService,
 				hoverService,
 				agentHostCustomizationsChanged: observableSignalFromEvent('customizationsChanged', onDidChangeCustomizations.event),
+				onDidUpdateServerDetail: onDidUpdateServerDetail.event,
 				mcpServerCompatibility: observableValue<ReadonlyMap<string, CustomizationMcpServerCompatibilityKind>>(widget, new Map(compatibilityKind ? [['native', compatibilityKind]] : [])),
 				getMcpServerCompatibilityKind: () => compatibilityKind,
 				isMcpServerMigratable: () => migratable,
@@ -2656,10 +2660,12 @@ suite('mcpListWidget', () => {
 				menuActions: () => menuActions,
 				activeSessionResource,
 				detailInput: (entry: Entry) => widget.createInstalledMcpServerDetailInput(entry),
+				connectorDetailError: (entry: Extract<Entry, { type: 'connector-item' }>) => widget.getConnectorDetailError(entry),
 				updatedDetail: (entries: readonly Entry[], id: string) => {
 					widget.installedEntries = entries.map(entry => ({ entry }));
 					return widget.getUpdatedServerDetail(id);
 				},
+				notifyDetailUpdated: () => onDidUpdateServerDetail.fire(),
 				setAriaProvider: (provider: (entry: Entry) => IObservable<string>) => { widget.getMcpEntryAriaLabel = provider; },
 				setRuntimeServers: (next: readonly IMcpServer[]) => runtimeServers.set(next, undefined),
 				menu: (entry: Entry, localServer?: IMcpServer) => {
@@ -2695,8 +2701,8 @@ suite('mcpListWidget', () => {
 				render: (entry: Entry = createBuiltinActiveSessionMcpEntries([server])[0]) => {
 					renderer.renderElement(entry, 0, templateData);
 					renderer.setFocusedRowKey(getMcpRowKey(entry));
-					const label = widget.getMcpEntryAriaLabel(entry);
-					ariaSubscription.value = autorun(reader => { ariaLabel = label.read(reader); });
+					const label = widget.getMcpTreeEntryAriaLabel(entry);
+					ariaSubscription.value = autorun(reader => { ariaLabel = typeof label === 'string' ? label : label.read(reader); });
 				},
 				read: () => ({
 					text: templateData.description.textContent,
@@ -3727,6 +3733,94 @@ suite('mcpListWidget', () => {
 			}, {
 				text: '', error: false, display: 'none', hover: '', ariaLabel: 'Server One, Error, Updated error',
 				sameButton: true, focused: true, clicks: ['more'],
+			});
+		});
+
+		for (const kind of ['connector-item', 'session-server-item'] as const) {
+			test(`${kind} shows Connector errors and restores its description after recovery`, () => {
+				const message = 'The Work IQ connector requires reauthorization. Disconnect and reconnect it.';
+				const server = createAgentHostServer({
+					name: 'connector-workiq', displayName: 'Work IQ', connectorName: 'workiqmcp',
+					status: McpServerStatus.Error, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } },
+				});
+				const connector: ICopilotConnector = {
+					name: 'workiqmcp', displayName: 'Work IQ', description: 'Search work', tags: [], keywords: [],
+					capabilities: [], representativeQueries: [], connectionStatus: 'connected', scopes: [],
+					mcpServers: [{ name: 'connector-workiq', type: 'http' }],
+				};
+				const entry: Entry = kind === 'connector-item'
+					? { type: kind, id: 'connector-workiq', label: 'Work IQ', description: 'Connector', connector: { id: 'workiqmcp:connector-workiq', connector, serverName: 'connector-workiq' }, activeSessionServer: server }
+					: { type: kind, server };
+				const ctx = createRenderer(server);
+				disposables.add(ctx.store);
+				ctx.render(entry);
+				const initial = ctx.read();
+				const button = ctx.actionNode();
+				const updatedMessage = 'Updated reconnect guidance';
+				ctx.setServers([createAgentHostServer({ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: updatedMessage } } })]);
+				ctx.notifyUnchanged();
+				const updated = { ...ctx.read(), sameButton: ctx.actionNode() === button };
+				ctx.setServers([createAgentHostServer({ ...server, status: McpServerStatus.Ready, state: { kind: McpServerStatus.Ready } })]);
+				ctx.notifyUnchanged();
+				const recovered = ctx.read();
+				const name = kind === 'connector-item' ? 'Work IQ, Connector' : 'Work IQ (Connector)';
+				const description = kind === 'connector-item' ? 'Connector' : '';
+				assert.deepStrictEqual({ initial, updated, recovered }, {
+					initial: { text: message, error: false, display: '', hover: message, ariaLabel: `${name}, Error, ${message}` },
+					updated: { text: updatedMessage, error: false, display: '', hover: updatedMessage, ariaLabel: `${name}, Error, ${updatedMessage}`, sameButton: true },
+					recovered: { text: description, error: false, display: description ? '' : 'none', hover: description, ariaLabel: `${name}, Running` },
+				});
+			});
+		}
+
+		test('open Connector detail follows an active server discovered later', () => {
+			const server = createAgentHostServer({
+				name: 'connector-workiq', displayName: 'Work IQ', connectorName: 'workiqmcp',
+				status: McpServerStatus.Error, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: 'Reconnect Work IQ' } },
+			});
+			const connector: ICopilotConnector = {
+				name: 'workiqmcp', displayName: 'Work IQ', description: 'Search work', tags: [], keywords: [],
+				capabilities: [], representativeQueries: [], connectionStatus: 'connected', scopes: [],
+				mcpServers: [{ name: 'connector-workiq', type: 'http' }],
+			};
+			const entry: Extract<Entry, { type: 'connector-item' }> = {
+				type: 'connector-item', id: 'workiqmcp:connector-workiq', label: 'Work IQ', description: 'Connector',
+				connector: { id: 'workiqmcp:connector-workiq', connector, serverName: 'connector-workiq' },
+			};
+			const ctx = createRenderer(server);
+			disposables.add(ctx.store);
+			const id = getMcpRowKey(entry);
+			ctx.updatedDetail([entry], id);
+			const observed: (string | undefined)[] = [];
+			const error = ctx.connectorDetailError(entry);
+			disposables.add(autorun(reader => { observed.push(error.read(reader)); }));
+			ctx.updatedDetail([{ ...entry, activeSessionServer: server }], id);
+			ctx.notifyDetailUpdated();
+			ctx.setServers([{ ...server, status: McpServerStatus.Ready, state: { kind: McpServerStatus.Ready } }]);
+			ctx.notifyUnchanged();
+
+			assert.deepStrictEqual(observed, [undefined, 'Reconnect Work IQ', undefined]);
+		});
+
+		test('clears a Connector error when late ownership metadata disappears', () => {
+			const server = createAgentHostServer({ name: 'connector-workiq', displayName: 'Work IQ' });
+			const entry: Entry = { type: 'session-server-item', server };
+			const ctx = createRenderer(server);
+			disposables.add(ctx.store);
+			ctx.render(entry);
+
+			const message = 'Disconnect and reconnect Work IQ';
+			ctx.setServers([createAgentHostServer({
+				...server, connectorName: 'workiqmcp', status: McpServerStatus.Error,
+				state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } },
+			})]);
+			ctx.notifyUnchanged();
+			const error = ctx.read();
+			ctx.setServers([server]);
+			ctx.notifyUnchanged();
+			assert.deepStrictEqual({ error, recovered: ctx.read() }, {
+				error: { text: message, error: false, display: '', hover: message, ariaLabel: `Work IQ (Connector), Error, ${message}` },
+				recovered: { text: '', error: false, display: 'none', hover: '', ariaLabel: 'Work IQ (Connector), Running' },
 			});
 		});
 

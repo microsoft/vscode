@@ -784,6 +784,16 @@ const reconciledConnectorMcpServers: FixtureAgentHostMcpServer[] = [
 	{ ...activeSessionMcpServers[1], id: 'session/github-copilot-connector-94d26095770df60673dd', name: 'github-copilot-connector-94d26095770df60673dd', displayName: 'Azure Data Explorer', source: 'managed', sourceUri: undefined },
 ];
 
+const brokenConnectorMcpServer: FixtureAgentHostMcpServer = {
+	...activeSessionMcpServers[0],
+	id: 'session/workiq-mail-mcp',
+	name: 'workiq-mail-mcp',
+	displayName: 'Work IQ Mail',
+	connectorName: 'workiq-mail',
+	status: McpServerStatus.Error,
+	state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: 'Disconnect and reconnect Work IQ Mail using the Copilot account for this session to reauthorize it. In VS Code, manage connected connectors under Chat: Open Customizations > MCP Servers or browse Copilot Connectors.' } },
+};
+
 // Organization managed-settings states for the agent-host harness.
 const organizationManagedMcpServers: FixtureAgentHostMcpServer[] = [
 	{ ...activeSessionMcpServers[0], id: 'session/contoso-tickets', name: 'contoso-tickets', displayName: 'Contoso Tickets', source: 'managed', sourceUri: undefined },
@@ -5377,6 +5387,44 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 			openFirstItem: true,
 			openItemLabel: 'Work IQ Mail',
 		}),
+	}),
+
+	BrokenConnectorRow: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The Work IQ Mail Connector row shows an error icon and reconnect guidance beneath its name, alongside its actions.'],
+		render: async ctx => {
+			await renderEditor(ctx, {
+				sessionResource: localSessionResource,
+				isSessionsWindow: true,
+				selectedSection: AICustomizationManagementSection.McpServers,
+				copilotConnectorsEnabled: true,
+				activeSessionMcpServers: [brokenConnectorMcpServer],
+				mcpSearchQuery: 'workiq',
+			});
+			const row = ctx.container.querySelector('.mcp-server-item');
+			assert(row !== null && row.textContent?.includes('Disconnect and reconnect Work IQ Mail') === true, 'The Connector row must show the reconnect guidance.');
+			const icon = row.querySelector<HTMLImageElement>('.mcp-server-icon img');
+			assert(icon !== null, 'The Connector row must render its catalog icon.');
+			await icon.decode();
+		},
+	}),
+
+	BrokenConnectorDetail: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The Work IQ Mail detail shows the full reconnect guidance and the Disconnect action together.'],
+		render: async ctx => {
+			await renderEditor(ctx, {
+				sessionResource: localSessionResource,
+				isSessionsWindow: true,
+				selectedSection: AICustomizationManagementSection.McpServers,
+				copilotConnectorsEnabled: true,
+				activeSessionMcpServers: [brokenConnectorMcpServer],
+				mcpSearchQuery: 'workiq',
+				openFirstItem: true,
+				openItemLabel: 'Work IQ Mail',
+			});
+			assert(ctx.container.querySelector('.mcp-detail-diagnostic-message')?.textContent?.includes('Disconnect and reconnect Work IQ Mail') === true, 'The Connector detail must show the reconnect guidance.');
+		},
 	}),
 
 	ConnectorDetailNarrow: defineComponentFixture({

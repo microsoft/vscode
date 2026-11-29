@@ -9,6 +9,7 @@ import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { autorun, IObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
@@ -70,6 +71,8 @@ export class EmbeddedConnectorDetail extends Disposable {
 	private readonly statusBadgeEl: HTMLElement;
 	private readonly titleActionsEl: HTMLElement;
 	private readonly descriptionEl: HTMLElement;
+	private readonly errorSection: HTMLElement;
+	private readonly errorMessageEl: HTMLElement;
 	private readonly detailsEl: HTMLElement;
 	private readonly factsEl: HTMLElement;
 	private readonly containsEl: HTMLElement;
@@ -78,6 +81,7 @@ export class EmbeddedConnectorDetail extends Disposable {
 	private readonly otherInfoFactsEl: HTMLElement;
 	private readonly emptyEl: HTMLElement;
 	private readonly renderDisposables = this._register(new DisposableStore());
+	private readonly errorDisposables = this._register(new DisposableStore());
 	private readonly factHoverGroupId = generateUuid();
 	private readonly narrowLayoutUpdate = this._register(new MutableDisposable());
 	private readonly actionCancellation = this._register(new MutableDisposable<CancellationTokenSource>());
@@ -123,6 +127,16 @@ export class EmbeddedConnectorDetail extends Disposable {
 
 		this.descriptionEl = DOM.append(this.root, $('.embedded-detail-description'));
 
+		this.errorSection = DOM.append(this.root, $('section.mcp-detail-diagnostic-section'));
+		const errorCard = DOM.append(this.errorSection, $('.mcp-detail-diagnostic-card.error'));
+		const errorHeader = DOM.append(errorCard, $('.mcp-detail-diagnostic-header'));
+		const errorIcon = DOM.append(errorHeader, $('.mcp-detail-diagnostic-icon.codicon.codicon-error'));
+		errorIcon.setAttribute('aria-hidden', 'true');
+		DOM.append(errorHeader, $('.mcp-detail-diagnostic-summary')).textContent = localize('connectorDetailError', "This connector reported an error");
+		const errorDetails = DOM.append(errorCard, $('.mcp-detail-diagnostic-details'));
+		this.errorMessageEl = DOM.append(errorDetails, $('p.mcp-detail-diagnostic-message'));
+		this.errorSection.style.display = 'none';
+
 		this.detailsEl = DOM.append(this.root, $('.embedded-detail-section.connector-detail-facts'));
 		DOM.append(this.detailsEl, $('h3.embedded-detail-section-title')).textContent = localize('connectorDetailsTitle', "Details");
 		this.factsEl = DOM.append(this.detailsEl, $('.embedded-detail-facts.plugin-detail-flat-list'));
@@ -156,11 +170,12 @@ export class EmbeddedConnectorDetail extends Disposable {
 		return this.primaryActionButton;
 	}
 
-	setInput(connector: ICopilotConnector): void {
+	setInput(connector: ICopilotConnector, error?: IObservable<string | undefined>): void {
 		this.actionCancellation.value?.cancel();
 		this.actionCancellation.clear();
 		this.pendingAction = undefined;
 		this.current = connector;
+		this.bindError(error);
 		this.renderItem();
 	}
 
@@ -169,7 +184,21 @@ export class EmbeddedConnectorDetail extends Disposable {
 		this.actionCancellation.clear();
 		this.pendingAction = undefined;
 		this.current = undefined;
+		this.bindError(undefined);
 		this.renderItem();
+	}
+
+	private bindError(error: IObservable<string | undefined> | undefined): void {
+		this.errorDisposables.clear();
+		this.errorSection.style.display = 'none';
+		this.errorMessageEl.textContent = '';
+		if (error) {
+			this.errorDisposables.add(autorun(reader => {
+				const message = error.read(reader);
+				this.errorMessageEl.textContent = message ?? '';
+				this.errorSection.style.display = message ? '' : 'none';
+			}));
+		}
 	}
 
 	override dispose(): void {

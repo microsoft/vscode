@@ -31,13 +31,16 @@ export async function reconcileCopilotConnectors(
 	logService: ILogService,
 	options: {
 		readonly forceConnectorName?: string;
+		readonly reconnect?: string;
 		readonly canReconcile?: () => boolean;
 		readonly preserveStoppedServers?: boolean;
+		readonly canRestartUnconfiguredServer?: (serverName: string) => boolean;
 		readonly token?: CancellationToken;
-		readonly onReconcileRequested?: (rpc: Promise<ConnectorStatus>) => void;
+		readonly onReconcileRequested?: (rpc: Promise<unknown>) => void;
 	} = {},
 ): Promise<{ readonly reconciled: boolean; readonly connectorServers?: ICopilotConnectorServers }> {
-	const { forceConnectorName, canReconcile = () => true, token = CancellationToken.None } = options;
+	const { forceConnectorName, reconnect, canReconcile = () => true, token = CancellationToken.None } = options;
+	const connectorName = reconnect ?? forceConnectorName;
 	let status: ConnectorStatus;
 	let reconciled = false;
 	try {
@@ -71,12 +74,33 @@ export async function reconcileCopilotConnectors(
 				return { reconciled };
 			}
 			if (current.runtimeServers.some(server =>
-				(forceConnectorName === undefined || server.connectorName === forceConnectorName)
-				&& (server.status === 'stopped' || server.status === 'not_configured' || server.status === 'disabled')
+				(connectorName === undefined || server.connectorName === connectorName)
+				&& (server.status === 'stopped' || server.status === 'disabled'
+					|| (server.status === 'not_configured' && !options.canRestartUnconfiguredServer?.(server.runtimeServerId)))
 			)) {
 				logService.info(`[Copilot:${session.sessionId}] Deferring Connector MCP reconciliation to preserve stopped or disabled servers`);
 				return { reconciled, connectorServers: copilotConnectorServers(current) };
 			}
+		}
+		if (reconnect !== undefined) {
+			const request = session.rpc.connectors.reconnect({ accountId: account.accountId, connectorName: reconnect });
+			options.onReconcileRequested?.(request);
+			let result = await raceCancellationError(request, token);
+			if (result.kind === 'pending' && canReconcile() && capabilities.consentContinuation) {
+				const continuation = session.rpc.connectors.continueConnection({
+					continuationId: result.continuationId,
+					maxAttempts: Math.min(5, capabilities.maxPollAttempts),
+					pollIntervalMs: Math.min(1_000, capabilities.maxPollIntervalMs),
+					deadlineMs: Math.min(10_000, capabilities.maxDeadlineMs),
+				});
+				options.onReconcileRequested?.(continuation);
+				result = await raceCancellationError(continuation, token);
+			}
+			if (result.kind !== 'connected') {
+				logService.info(`[Copilot:${session.sessionId}] Silent Connector reconnect did not complete: ${result.kind}`);
+				return { reconciled };
+			}
+			return { reconciled: true, connectorServers: copilotConnectorServers(result.status) };
 		}
 		const reconcile = session.rpc.connectors.reconcile({
 			accountId: account.accountId,
