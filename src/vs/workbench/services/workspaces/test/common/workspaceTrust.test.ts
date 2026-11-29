@@ -56,13 +56,12 @@ class AgentsModeTestContextService extends TestContextService implements IDispos
 	private readonly workbenchModeEmitter = new Emitter<WorkbenchMode>();
 	override readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = this.workbenchModeEmitter.event;
 
-	private inMode = false;
-
 	/** The window's Agents mode, active while the window is in the mode. */
-	readonly agentsModeService: IAgentsModeService = (() => {
-		const isActive = () => this.inMode;
-		return { _serviceBrand: undefined, isSupported: true, windowFolders: [], get isActive() { return isActive(); }, onWillChange: Event.None, onDidChange: Event.None, setActive: async () => { } };
-	})();
+	readonly agentsModeService = new class extends NullAgentsModeService {
+		override isActive = false;
+	};
+
+	private get inMode(): boolean { return this.agentsModeService.isActive; }
 
 	override getWorkbenchState(): WorkbenchState {
 		return this.inMode ? WorkbenchState.WORKSPACE : super.getWorkbenchState();
@@ -74,7 +73,7 @@ class AgentsModeTestContextService extends TestContextService implements IDispos
 
 	/** Switches to the mode's workspace, which has `folders` mounted and the Agents window's workspace file. */
 	enterAgentsMode(folders: URI[] = []): void {
-		this.inMode = true;
+		this.agentsModeService.isActive = true;
 		this.setWorkspace(new Workspace('agents-mode-workspace', folders.map(folder => toWorkspaceFolder(folder)), agentSessionsWorkspace));
 		this.workbenchStateEmitter.fire(WorkbenchState.WORKSPACE);
 		this.workbenchModeEmitter.fire(WorkbenchMode.Agents);
@@ -82,7 +81,7 @@ class AgentsModeTestContextService extends TestContextService implements IDispos
 
 	/** Switches back to the window's own `workspace`, which is in the same state and has the same folders as the mode's. */
 	leaveAgentsMode(workspace: Workspace): void {
-		this.inMode = false;
+		this.agentsModeService.isActive = false;
 		this.setWorkspace(workspace);
 		this.workbenchModeEmitter.fire(WorkbenchMode.Editor);
 	}

@@ -74,19 +74,15 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 
 	/**
 	 * An editor window in Agents mode carries the Agents window's workspace file, which must never be associated with
-	 * this window's profile: for profiles the window stays the empty window it was opened as.
+	 * this window's profile: for profiles the window is identified by its workspace id only.
 	 */
-	private isAgentsModeEditorWindow(): boolean {
-		return this.agentsModeService.isActive;
-	}
-
 	private getWorkspaceIdentifier(): IAnyWorkspaceIdentifier {
 		const workspace = this.workspaceContextService.getWorkspace();
-		return this.isAgentsModeEditorWindow() ? { id: workspace.id } : toWorkspaceIdentifier(workspace);
+		return this.agentsModeService.isActive ? { id: workspace.id } : toWorkspaceIdentifier(workspace);
 	}
 
 	private getWorkspaceUri(): URI | undefined {
-		return this.isAgentsModeEditorWindow() ? undefined : this.workspaceContextService.getWorkspace().uri;
+		return this.agentsModeService.isActive ? undefined : this.workspaceContextService.getWorkspace().uri;
 	}
 
 	private getProfileToUseForCurrentWorkspace(): IUserDataProfile {

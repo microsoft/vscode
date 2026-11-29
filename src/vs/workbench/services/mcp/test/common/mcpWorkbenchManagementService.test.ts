@@ -38,6 +38,7 @@ import { IUserDataProfileService } from '../../../userDataProfile/common/userDat
 import { UserDataProfileService } from '../../../userDataProfile/common/userDataProfileService.js';
 import { IRemoteUserDataProfilesService } from '../../../userDataProfile/common/remoteUserDataProfiles.js';
 import { WorkbenchMcpManagementService, WorkspaceMcpConfigKind } from '../../common/mcpWorkbenchManagementService.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../agentsMode/common/agentsMode.js';
 import { IMcpWorkspaceInstallTargetService, McpWorkspaceInstallTargetService } from '../../common/mcpWorkspaceInstallTargetService.js';
 
 suite('WorkbenchMcpManagementService - workspace configurations', () => {
@@ -106,6 +107,7 @@ suite('WorkbenchMcpManagementService - workspace configurations', () => {
 				onDidChangeWorkspaceFolders: foldersChanged.event,
 				onDidChangeWorkbenchState: Event.None,
 			})],
+			[IAgentsModeService, new NullAgentsModeService()],
 		);
 		const instantiationService = store.add(new TestInstantiationService(services));
 		const createChannel = (managementService: IMcpManagementService): IChannel => {

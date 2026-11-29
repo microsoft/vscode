@@ -5,11 +5,13 @@
 
 import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
 import { toWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
+import { IAgentsModeService } from '../../../agentsMode/common/agentsMode.js';
 import { McpWorkspaceInstallTargetService } from '../../common/mcpWorkspaceInstallTargetService.js';
 
 suite('MCP workspace install targets', () => {
@@ -31,7 +33,7 @@ suite('MCP workspace install targets', () => {
 		const folders = [URI.file('/project'), URI.file('/tools')];
 		const targetsIn = (mode: WorkbenchMode, folderCount: number) => {
 			const workspace = new Workspace('id', folders.slice(0, folderCount).map(folder => toWorkspaceFolder(folder)), URI.file('/agent-sessions.code-workspace'));
-			return new McpWorkspaceInstallTargetService(new TestWorkspaceContextService(workspace, mode)).getTargets()
+			return new McpWorkspaceInstallTargetService(new TestWorkspaceContextService(workspace, mode), upcastPartial<IAgentsModeService>({ isActive: mode === WorkbenchMode.Agents })).getTargets()
 				.map(target => target === ConfigurationTarget.WORKSPACE ? 'workspace file' : target.uri.path);
 		};
 
