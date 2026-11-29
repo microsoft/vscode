@@ -8,7 +8,7 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import { jupyterCellOutputToCellOutput, jupyterNotebookModelToNotebookData } from '../deserializers';
-import { createMarkdownCellFromNotebookCell, getCellMetadata } from '../serializers';
+import { createMarkdownCellFromNotebookCell, getCellMetadata, serializeNotebookToString } from '../serializers';
 
 function deepStripProperties(obj: any, props: string[]) {
 	for (const prop in obj) {
@@ -180,6 +180,19 @@ suite(`ipynb serializer`, () => {
 			},
 			id: '123'
 		});
+	});
+
+	test('Serialize does not store the language of cells that use the kernel language', () => {
+		const notebook = jupyterNotebookModelToNotebookData({
+			cells: [{ cell_type: 'code', execution_count: null, id: '1', metadata: {}, outputs: [], source: ['x <- 1'] }],
+			metadata: { language_info: { name: 'R' } },
+			nbformat: 4,
+			nbformat_minor: 5
+		}, 'r');
+
+		const cells = JSON.parse(serializeNotebookToString(notebook)).cells;
+
+		assert.deepStrictEqual(cells.map((cell: nbformat.ICell) => cell.metadata), [{}]);
 	});
 
 	suite('Outputs', () => {

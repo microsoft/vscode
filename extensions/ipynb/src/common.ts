@@ -65,6 +65,26 @@ export interface CellMetadata {
 	execution_count?: number | null;
 }
 
+const jupyterLanguageToMonacoLanguageMapping = new Map([
+	['c#', 'csharp'],
+	['f#', 'fsharp'],
+	['q#', 'qsharp'],
+	['c++11', 'c++'],
+	['c++12', 'c++'],
+	['c++14', 'c++']
+]);
+
+/**
+ * Converts the language of a Jupyter kernel (for example `R` or `C#`) to a VS Code language id.
+ */
+export function translateKernelLanguageToMonaco(language: string): string {
+	language = language.toLowerCase();
+	if (language.length === 2 && language.endsWith('#')) {
+		return `${language.substring(0, 1)}sharp`;
+	}
+	return jupyterLanguageToMonacoLanguageMapping.get(language) || language;
+}
+
 
 
 type KeysOfUnionType<T> = T extends T ? keyof T : never;
