@@ -42,8 +42,10 @@ import { TestNotificationService } from '../../../../../platform/notification/te
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 
+const agentSessionsWorkspace = URI.file('/agent-sessions.code-workspace');
+
 /**
- * A workspace that changes from empty to a workspace without folders or a workspace file, like Agents mode does.
+ * An editor window that switches into Agents mode, whose workspace carries the Agents window's workspace file.
  */
 class AgentsModeTestContextService extends TestContextService implements IDisposable {
 
@@ -59,10 +61,14 @@ class AgentsModeTestContextService extends TestContextService implements IDispos
 		return this.inMode ? WorkbenchState.WORKSPACE : super.getWorkbenchState();
 	}
 
-	/** Switches to the mode's workspace, which has `folders` mounted and no workspace file. */
+	override getWorkbenchMode(): WorkbenchMode {
+		return this.inMode ? WorkbenchMode.Agents : super.getWorkbenchMode();
+	}
+
+	/** Switches to the mode's workspace, which has `folders` mounted and the Agents window's workspace file. */
 	enterAgentsMode(folders: URI[] = []): void {
 		this.inMode = true;
-		this.setWorkspace(new Workspace('agents-mode-workspace', folders.map(folder => toWorkspaceFolder(folder))));
+		this.setWorkspace(new Workspace('agents-mode-workspace', folders.map(folder => toWorkspaceFolder(folder)), agentSessionsWorkspace));
 		this.workbenchStateEmitter.fire(WorkbenchState.WORKSPACE);
 		this.workbenchModeEmitter.fire(WorkbenchMode.Agents);
 	}
@@ -233,7 +239,7 @@ suite('Workspace Trust', () => {
 			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
 			const modeWorkspaceService = store.add(new AgentsModeTestContextService(new Workspace('saved-workspace', [], URI.file('/saved.code-workspace'))));
 			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
-			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces') });
+			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
 			const testObject = await initializeTestObject();
 			const isTrustedBefore = testObject.isWorkspaceTrusted();
 			const trusted = Event.toPromise(testObject.onDidChangeTrust);
@@ -243,13 +249,28 @@ suite('Workspace Trust', () => {
 			assert.deepStrictEqual({ isTrustedBefore, trusted: await trusted, isTrusted: testObject.isWorkspaceTrusted() }, { isTrustedBefore: false, trusted: true, isTrusted: true });
 		});
 
+		test('entering Agents mode from an empty window - untrusted like an empty window', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, false));
+			const modeWorkspaceService = store.add(new AgentsModeTestContextService(new Workspace('empty-workspace')));
+			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
+			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
+			const testObject = await initializeTestObject();
+			const trustChanges: boolean[] = [];
+			store.add(testObject.onDidChangeTrust(trusted => trustChanges.push(trusted)));
+
+			modeWorkspaceService.enterAgentsMode();
+			await timeout(50);
+
+			assert.deepStrictEqual({ trustChanges, isTrusted: testObject.isWorkspaceTrusted() }, { trustChanges: [], isTrusted: false });
+		});
+
 		test('leaving Agents mode for a saved workspace with the same folders checks the workspace file\'s trust again', async () => {
 			await configurationService.setUserConfiguration('security', getUserSettings(true, false));
 			const folder = URI.file('/repo');
 			const savedWorkspace = new Workspace('saved-workspace', [toWorkspaceFolder(folder)], URI.file('/saved.code-workspace'));
 			const modeWorkspaceService = store.add(new AgentsModeTestContextService(savedWorkspace));
 			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
-			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces') });
+			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
 			const testObject = await initializeTestObject();
 			modeWorkspaceService.enterAgentsMode([folder]);
 			await testObject.setUrisTrust([folder], true);
