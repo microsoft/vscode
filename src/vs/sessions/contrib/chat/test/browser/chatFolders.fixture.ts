@@ -9,7 +9,9 @@ import { constObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { IChatContextPickService } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
@@ -52,6 +54,8 @@ async function renderRunningChatWithAddedFolders(context: ComponentFixtureContex
 				upcastPartial<IWorkspaceTrustRequestService>({}),
 				upcastPartial<INotificationService>({}),
 				instantiationService,
+				instantiationService.invokeFunction(accessor => accessor.get(ILabelService)),
+				instantiationService.invokeFunction(accessor => accessor.get(IUriIdentityService)),
 			));
 		},
 	});

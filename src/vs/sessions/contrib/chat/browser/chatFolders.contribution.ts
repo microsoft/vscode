@@ -14,12 +14,14 @@ import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable }
 import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { autorun, derived, IObservable, IReader, observableSignal, observableValue } from '../../../../base/common/observable.js';
-import { basename, isEqual } from '../../../../base/common/resources.js';
+import { basename, dirname, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILabelService } from '../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../workbench/browser/labels.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
@@ -53,6 +55,8 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@ILabelService private readonly labelService: ILabelService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 	) {
 		super();
 		this._register(chatContextPickService.registerChatContextItem({
@@ -183,7 +187,7 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 				return;
 			}
 			if (!chatRemovals) {
-				chatRemovals = new ResourceSet();
+				chatRemovals = new ResourceSet(folder => this.uriIdentityService.extUri.getComparisonKey(folder));
 				removing.set(chatResource, chatRemovals);
 			}
 			chatRemovals.add(folder);
@@ -236,7 +240,8 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 				fullName: folder.fsPath,
 				value: folder,
 			}, undefined, undefined, { shouldFocusClearButton: false, supportsDeletion: false }, pillsContainer, labels));
-			pill.element.ariaLabel = localize('chatFolders.pill', "Folder of this chat, {0} (Delete to remove it from the chat)", basename(folder));
+			// The parent folder tells apart folders of the same name
+			pill.element.ariaLabel = localize('chatFolders.pill', "Folder of this chat, {0} in {1} (Delete to remove it from the chat)", basename(folder), this.labelService.getUriLabel(dirname(folder)));
 			const onRemove = () => {
 				focusAfterRemoving(pill.element);
 				remove(chatResource, folder);
@@ -269,14 +274,17 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 				pills.clearAndDisposeAll();
 				pillsChat = shown?.chatResource;
 			}
-			const keys = new Set(shown?.folders.map(folder => folder.toString()));
-			for (const key of [...pills.keys()]) {
+			const keyOf = (folder: URI) => this.uriIdentityService.extUri.getComparisonKey(folder);
+			const keys = new Set(shown?.folders.map(keyOf));
+			for (const [key, pill] of [...pills]) {
 				if (!keys.has(key)) {
+					// Also when the folder goes elsewhere, e.g. another window removes it
+					focusAfterRemoving(pill.element);
 					pills.deleteAndDispose(key);
 				}
 			}
 			shown?.folders.forEach((folder, index) => {
-				const key = folder.toString();
+				const key = keyOf(folder);
 				let pill = pills.get(key);
 				if (!pill) {
 					pill = createPill(shown.chatResource, folder);

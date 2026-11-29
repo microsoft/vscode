@@ -15,6 +15,8 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../../../workbench/contrib/chat/browser/chat.js';
@@ -84,6 +86,7 @@ suite('ChatFoldersContribution', () => {
 		const attachments: IChatRequestVariableEntry[] = [...options.attachments ?? []];
 		const input = $('.chat-input-container');
 		const attachmentsContainer = append(input, $('.chat-attachments-container'));
+		const editor = append(input, $<HTMLTextAreaElement>('textarea.input'));
 		// Attached, so that the pills can take focus
 		mainWindow.document.body.append(input);
 		store.add(toDisposable(() => input.remove()));
@@ -92,7 +95,7 @@ suite('ChatFoldersContribution', () => {
 		const widget = upcastPartial<IChatWidget>({
 			get viewModel() { return upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: shownChat }); },
 			onDidChangeViewModel: onDidChangeViewModel.event,
-			focusInput: () => (getActiveElement() as HTMLElement | null)?.blur(),
+			focusInput: () => editor.focus(),
 			inputPart: upcastPartial<ChatInputPart>({ attachmentModel: upcastPartial<ChatAttachmentModel>({ attachments, addContext: (...added: IChatRequestVariableEntry[]) => { attachments.push(...added); } }), attachmentsContainerElement: attachmentsContainer }),
 		});
 		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
@@ -142,6 +145,8 @@ suite('ChatFoldersContribution', () => {
 			}),
 			upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); return undefined!; } }),
 			instantiationService,
+			instantiationService.invokeFunction(accessor => accessor.get(ILabelService)),
+			instantiationService.invokeFunction(accessor => accessor.get(IUriIdentityService)),
 		));
 
 		const pillElements = () => [...input.querySelectorAll<HTMLElement>('.chat-folders-container .chat-attached-context-attachment')];
@@ -150,8 +155,8 @@ suite('ChatFoldersContribution', () => {
 		/** The user removes the folder's pill with its close button. */
 		const removePill = (name: string) => pillElements().find(pill => pill.textContent === name)!.querySelector<HTMLElement>('.monaco-button')!.click();
 		const pill = (name: string) => pillElements().find(pill => pill.textContent === name)!;
-		/** The name of the focused pill, or 'input' when no pill has focus. */
-		const focused = () => pillElements().find(pill => pill.contains(getActiveElement()))?.textContent || 'input';
+		/** The name of the focused pill, 'input' when the input has focus, or 'none'. */
+		const focused = () => getActiveElement() === editor ? 'input' : pillElements().find(pill => pill.contains(getActiveElement()))?.textContent ?? 'none';
 		/** The user removes the focused pill with the Delete key. */
 		const deleteFocusedPill = () => getActiveElement()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', keyCode: 46, bubbles: true, cancelable: true }));
 		/** The widget shows another chat, with that chat's input. */
@@ -163,7 +168,9 @@ suite('ChatFoldersContribution', () => {
 		/** The user closes the widget; it keeps its view model. */
 		const closeWidget = () => onDidRemoveWidget.fire(widget);
 		const changeSessions = (event: Partial<ISessionsChangeEvent>) => onDidChangeSessions.fire({ added: [], removed: [], changed: [], ...event });
-		return { item: () => item!, widget, session, attachments, attachmentsContainer, calls, errors, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
+		/** Another window changes the chat's folders. */
+		const setFolders = (folders: URI[]) => folderSetter(chatResource).set([primary, ...folders], undefined);
+		return { item: () => item!, widget, session, attachments, attachmentsContainer, setFolders, pillElements, calls, errors, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
 	}
 
 	test('is offered only in a running chat whose session can work in more folders', async () => {
@@ -238,13 +245,21 @@ suite('ChatFoldersContribution', () => {
 		assert.deepStrictEqual({ pills: pills(), attachments }, { pills: [], attachments: [composerPill] });
 	});
 
-	test('a pill says that it is a folder of the chat, and its removal removes the folder from the chat', () => {
-		const { pill } = setup({ folders: [alpha] });
-		const element = pill('alpha');
-		assert.deepStrictEqual({ ariaLabel: element.ariaLabel, removeButtons: element.querySelectorAll('.monaco-button').length }, {
-			ariaLabel: 'Folder of this chat, alpha (Delete to remove it from the chat)',
-			removeButtons: 1,
-		});
+	test('a pill says which folder of the chat it is, and that removing it removes the folder from the chat', () => {
+		const { pillElements } = setup({ folders: [alpha, URI.file('/other/alpha')] });
+		assert.deepStrictEqual(pillElements().map(element => ({ ariaLabel: element.ariaLabel, removeButtons: element.querySelectorAll('.monaco-button').length })), [
+			{ ariaLabel: 'Folder of this chat, alpha in ~/work (Delete to remove it from the chat)', removeButtons: 1 },
+			{ ariaLabel: 'Folder of this chat, alpha in ~/other (Delete to remove it from the chat)', removeButtons: 1 },
+		]);
+	});
+
+	test('when another window removes the focused pill\'s folder, the focus moves to the next pill, then the input', async () => {
+		const { pill, focused, setFolders } = setup({ folders: [alpha, beta] });
+		pill('alpha').focus();
+		setFolders([beta]);
+		const afterFirst = focused();
+		setFolders([]);
+		assert.deepStrictEqual([afterFirst, focused()], ['beta', 'input']);
 	});
 
 	test('deleting the focused pill with the keyboard moves the focus to the next pill, then the previous one, then the input', async () => {
