@@ -989,18 +989,39 @@ suite('Sessions - View Menu', () => {
 		]);
 	});
 
-	test('desktop filter row moves Ordering, Collapse All Groups and Compact View into Grouping', async () => {
-		const { configurationService, snapshot, contextKeyService } = createMenu();
-		const actions = (menu: MenuId) => snapshot(menu).filter(item => item.submenu === Menus.SessionsViewOrdering.id || item.title === 'Collapse All Groups' || item.title === 'Compact View').map(item => item.title);
-		const placement = () => ({ filter: actions(Menus.SessionsViewFilter), grouping: actions(Menus.SessionsViewGrouping), title: actions(Menus.SidebarSessionsHeader) });
+	test('desktop filter row shows titled Grouping sections with inline ordering and view options', async () => {
+		const { configurationService, snapshot, contextKeyService, grouping, sorting } = createMenu();
+		bindSessionsViewGroupings(contextKeyService, DEFAULT_SESSIONS_GROUPINGS);
+		grouping.set(SessionsGrouping.Workspace);
+		sorting.set(SessionsSorting.Created);
+		SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(true);
+		const actions = (menu: MenuId) => snapshot(menu).filter(item => ['Ordering', 'Separate Groups and Workspaces', 'Collapse All Groups', 'Compact View'].includes(item.title)).map(item => item.title);
+		const placement = () => ({ filter: actions(Menus.SessionsViewFilter), title: actions(Menus.SidebarSessionsHeader) });
 		const legacy = placement();
+		const legacyHeadings = snapshot(Menus.SessionsViewGrouping).map(item => MenuRegistry.getMenuGroup(Menus.SessionsViewGrouping, item.group!)?.title);
 		await configurationService.updateValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, true);
 		const desktop = placement();
+		const entries = snapshot(Menus.SessionsViewGrouping).map(item => [MenuRegistry.getMenuGroup(Menus.SessionsViewGrouping, item.group!)?.title, item.title, item.checked]);
+		sorting.set(SessionsSorting.Updated);
+		const updated = snapshot(Menus.SessionsViewGrouping).filter(item => item.group === '2_orderBy').map(item => [item.title, item.checked]);
 		IsPhoneLayoutContext.bindTo(contextKeyService).set(true);
-		assert.deepStrictEqual({ legacy, desktop, phone: placement() }, {
-			legacy: { filter: ['Ordering'], grouping: [], title: ['Compact View', 'Collapse All Groups'] },
-			desktop: { filter: [], grouping: ['Ordering', 'Collapse All Groups', 'Compact View'], title: [] },
-			phone: { filter: ['Ordering'], grouping: [], title: ['Collapse All Groups'] },
+		assert.deepStrictEqual({ legacy, legacyHeadings, desktop, entries, updated, phone: placement() }, {
+			legacy: { filter: ['Ordering'], title: ['Compact View', 'Separate Groups and Workspaces', 'Collapse All Groups'] },
+			legacyHeadings: [undefined, undefined, undefined, undefined],
+			desktop: { filter: [], title: [] },
+			entries: [
+				['Group By', 'Time', false],
+				['Group By', 'Workspace', true],
+				['Group By', 'Repository', false],
+				['Group By', 'Environment', false],
+				['Order By', 'Created', true],
+				['Order By', 'Updated', false],
+				['View', 'Separate Groups and Workspaces', false],
+				['View', 'Collapse All Groups', undefined],
+				['View', 'Compact View', false],
+			],
+			updated: [['Created', false], ['Updated', true]],
+			phone: { filter: ['Ordering'], title: ['Collapse All Groups'] },
 		});
 	});
 

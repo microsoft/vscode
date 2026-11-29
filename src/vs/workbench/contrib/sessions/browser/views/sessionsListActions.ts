@@ -981,6 +981,13 @@ function createSessionsListActions(): DisposableStore {
 	}));
 
 	const filterChipsEnabled = ContextKeyExpr.and(ContextKeyExpr.equals(`config.${SESSIONS_LIST_FILTER_CHIPS_SETTING}`, true), IsPhoneLayoutContext.negate())!;
+	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '1_groupBy', title: localize('groupBySection', "Group By") }));
+	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '2_orderBy', title: localize('orderBySection', "Order By") }));
+	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '3_view', title: localize('viewSection', "View") }));
+	const groupingMenuEntries = (grouping: SessionsGrouping, order: number) => [
+		{ id: Menus.SessionsViewGrouping, group: '1_group', order, when: ContextKeyExpr.and(sessionsViewOffersGrouping(grouping), filterChipsEnabled.negate()) },
+		{ id: Menus.SessionsViewGrouping, group: '1_groupBy', order, when: ContextKeyExpr.and(sessionsViewOffersGrouping(grouping), filterChipsEnabled) },
+	];
 	for (const menu of [Menus.SidebarSessionsHeader, MenuId.ViewTitle]) {
 		const titleContext = menu === MenuId.ViewTitle ? ChatViewSessionsListTitleContext : undefined;
 		store.add(MenuRegistry.appendMenuItem(menu, {
@@ -1007,15 +1014,13 @@ function createSessionsListActions(): DisposableStore {
 		}));
 	}
 
-	for (const menu of [Menus.SessionsViewFilter, Menus.SessionsViewGrouping]) {
-		store.add(MenuRegistry.appendMenuItem(menu, {
-			submenu: Menus.SessionsViewOrdering,
-			title: localize2('ordering', "Ordering"),
-			group: menu === Menus.SessionsViewFilter ? '1_presentation' : '2_organize',
-			order: 0,
-			when: menu === Menus.SessionsViewFilter ? filterChipsEnabled.negate() : filterChipsEnabled,
-		}));
-	}
+	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
+		submenu: Menus.SessionsViewOrdering,
+		title: localize2('ordering', "Ordering"),
+		group: '1_presentation',
+		order: 0,
+		when: filterChipsEnabled.negate(),
+	}));
 	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
 		submenu: Menus.SessionsViewGrouping,
 		title: localize2('grouping', "Grouping"),
@@ -1200,7 +1205,10 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('created', "Created"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Created),
-				menu: [{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 0 }]
+				menu: [
+					{ id: Menus.SessionsViewGrouping, group: '2_orderBy', order: 0, when: filterChipsEnabled },
+					{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 0 },
+				]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1216,7 +1224,10 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('updated', "Updated"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Updated),
-				menu: [{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 1 }]
+				menu: [
+					{ id: Menus.SessionsViewGrouping, group: '2_orderBy', order: 1, when: filterChipsEnabled },
+					{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 1 },
+				]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1232,7 +1243,7 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('workspace', "Workspace"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Workspace),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 1, when: sessionsViewOffersGrouping(SessionsGrouping.Workspace) }]
+				menu: groupingMenuEntries(SessionsGrouping.Workspace, 1)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1248,7 +1259,7 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('repository', "Repository"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Repository),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 2, when: sessionsViewOffersGrouping(SessionsGrouping.Repository) }]
+				menu: groupingMenuEntries(SessionsGrouping.Repository, 2)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1264,7 +1275,7 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('time', "Time"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Date),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 0, when: sessionsViewOffersGrouping(SessionsGrouping.Date) }]
+				menu: groupingMenuEntries(SessionsGrouping.Date, 0)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1280,7 +1291,7 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('groupByEnvironment', "Environment"),
 				category: SessionsCategories.Sessions,
 				toggled: SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Environment),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 3, when: sessionsViewOffersGrouping(SessionsGrouping.Environment) }],
+				menu: groupingMenuEntries(SessionsGrouping.Environment, 3),
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1308,7 +1319,7 @@ function createSessionsListActions(): DisposableStore {
 					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext, filterChipsEnabled.negate()),
 				}, {
 					id: Menus.SessionsViewGrouping,
-					group: '2_organize',
+					group: '3_view',
 					order: 2,
 					when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled),
 				}]
@@ -1335,7 +1346,12 @@ function createSessionsListActions(): DisposableStore {
 					id: Menus.SidebarSessionsHeader,
 					group: '1_view',
 					order: 1,
-					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate()),
+					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate(), filterChipsEnabled.negate()),
+				}, {
+					id: Menus.SessionsViewGrouping,
+					group: '3_view',
+					order: 0,
+					when: ContextKeyExpr.and(when, filterChipsEnabled),
 				}]
 			});
 		}
@@ -1398,7 +1414,7 @@ function createSessionsListActions(): DisposableStore {
 				menu: [
 					{ id: Menus.SidebarSessionsHeader, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled.negate()) },
 					{ id: MenuId.ViewTitle, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatViewSessionsListTitleContext, filterChipsEnabled.negate()) },
-					{ id: Menus.SessionsViewGrouping, group: '2_organize', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled) },
+					{ id: Menus.SessionsViewGrouping, group: '3_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled) },
 				]
 			});
 		}
