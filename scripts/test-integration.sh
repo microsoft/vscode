@@ -380,6 +380,8 @@ should_run_suite colorize && add_suite colorize colorize 30 "Colorize tests" sui
 should_run_suite terminal-suggest && add_suite terminal-suggest terminal-suggest 6 "Terminal Suggest tests" suite_terminal_suggest
 should_run_suite typescript && add_suite typescript typescript 5 "TypeScript tests" suite_typescript
 should_run_suite markdown && add_suite markdown markdown 14 "Markdown tests" suite_markdown
+# Typing and undo target the focused editor and cannot share display focus with another suite.
+run_group_alone markdown
 should_run_suite emmet && add_suite emmet emmet 21 "Emmet tests" suite_emmet
 should_run_suite git && add_suite git git 12 "Git tests" suite_git
 should_run_suite git-base && add_suite git-base git-base 5 "Git Base tests" suite_git_base

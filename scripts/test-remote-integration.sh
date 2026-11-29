@@ -152,6 +152,8 @@ add_suite api api-workspace 6 "API tests (workspace)" suite_api_workspace
 run_group_alone api
 add_suite typescript typescript 6 "TypeScript tests" suite_typescript
 add_suite markdown markdown 21 "Markdown tests" suite_markdown
+# Typing and undo target the focused editor and cannot share display focus with another suite.
+run_group_alone markdown
 add_suite emmet emmet 37 "Emmet tests" suite_emmet
 add_suite git git 33 "Git tests" suite_git
 add_suite ipynb ipynb 6 "Ipynb tests" suite_ipynb

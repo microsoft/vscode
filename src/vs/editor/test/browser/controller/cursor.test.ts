@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -4947,6 +4948,29 @@ suite('Editor Controller', () => {
 			assertType(editor, model, viewModel, 1, 4, '<', '<>', 'without scope support the angle pair still closes');
 			assertType(editor, model, viewModel, 1, 11, '<', '<', 'the string exclusion still applies');
 		});
+	});
+
+	test('autoClosingPairs - scope queries share the typing budget across cursors', () => {
+		const clock = sinon.useFakeTimers({ toFake: ['performance'] });
+		try {
+			const budgets: number[] = [];
+			setupAutoClosingLanguageTokenization((_line, _offset, _state, timeLimit) => {
+				budgets.push(timeLimit);
+				clock.tick(budgets.length === 1 ? 1 : timeLimit);
+				return undefined;
+			});
+			disposables.add(languageConfigurationService.register(autoClosingLanguageId, {
+				autoClosingPairs: [{ open: '<', close: '>', notIn: ['scope:keyword.operator.shift'] }]
+			}));
+			usingCursor({ text: ['a', 'b', 'c'], languageId: autoClosingLanguageId }, (_editor, model, viewModel) => {
+				model.tokenization.forceTokenization(3);
+				viewModel.setSelections('test', [1, 2, 3].map(line => new Selection(line, 2, line, 2)));
+				viewModel.type('<', 'keyboard');
+				assert.deepStrictEqual({ budgets, lines: model.getLinesContent() }, { budgets: [5, 4], lines: ['a<>', 'b<>', 'c<>'] });
+			});
+		} finally {
+			clock.restore();
+		}
 	});
 
 	test('autoClosingPairs - beforeText', () => {

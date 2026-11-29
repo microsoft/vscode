@@ -214,8 +214,8 @@ export class TokenizationTextModelPart extends TextModelPart implements ITokeniz
 		return this.tokens.get().getTokenTypeIfInsertingCharacter(lineNumber, column, character);
 	}
 
-	public getTokenScopesAt(lineNumber: number, line: string, offset: number): readonly string[] | undefined {
-		return this.tokens.get().getTokenScopesAt?.(lineNumber, line, offset);
+	public getTokenScopesAt(lineNumber: number, line: string, offset: number, timeLimit: number): readonly string[] | undefined {
+		return this.tokens.get().getTokenScopesAt?.(lineNumber, line, offset, timeLimit);
 	}
 
 	public tokenizeLinesAt(lineNumber: number, lines: string[]): LineTokens[] | null {

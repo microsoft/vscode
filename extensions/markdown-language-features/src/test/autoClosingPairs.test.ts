@@ -21,24 +21,31 @@ suite('Markdown source editor auto-closing pairs', () => {
 		await vscode.workspace.fs.writeFile(file, new TextEncoder().encode(lines.join('\n').replaceAll('|', '')));
 		try {
 			const document = await vscode.workspace.openTextDocument(file);
-			const editor = await vscode.window.showTextDocument(document);
 			await vscode.commands.executeCommand('_workbench.colorizeTextMateTokens', file);
 
-			const results: string[] = [];
 			for (const [lineNumber, line] of lines.entries()) {
 				const offset = line.indexOf('|');
 				if (offset === -1) {
 					continue;
 				}
 				const position = new vscode.Position(lineNumber, offset);
-				editor.selection = new vscode.Selection(position, position);
+				await vscode.window.showTextDocument(document, { selection: new vscode.Range(position, position), preview: false, preserveFocus: false });
 				await vscode.commands.executeCommand('type', { text: '<' });
-				results.push(document.lineAt(lineNumber).text);
 			}
 
+			// Read the saved file rather than racing the remote extension host's document-change notifications.
+			assert.ok(await document.save());
+			const savedLines = new TextDecoder().decode(await vscode.workspace.fs.readFile(file)).split(/\r?\n/);
+			const results = savedLines.filter((_, i) => lines[i]?.includes('|'));
 			assert.deepStrictEqual(results, ['$x < y$', 'x < y', '$x$<>', 'x <> y', 'Type <> here']);
 		} finally {
-			await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs)
+				.filter(tab => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === file.toString());
+			const document = vscode.workspace.textDocuments.find(doc => doc.uri.toString() === file.toString());
+			if (document?.isDirty) {
+				await document.save();
+			}
+			await vscode.window.tabGroups.close(tabs);
 			await vscode.workspace.fs.delete(file);
 		}
 	});

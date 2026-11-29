@@ -308,7 +308,7 @@ export class TokenizerSyntaxTokenBackend extends AbstractSyntaxTokenBackend {
 		return this._tokenizer.getTokenTypeIfInsertingCharacter(position, character);
 	}
 
-	public override getTokenScopesAt(lineNumber: number, line: string, offset: number): readonly string[] | undefined {
+	public override getTokenScopesAt(lineNumber: number, line: string, offset: number, timeLimit: number): readonly string[] | undefined {
 		const tokenizer = this._tokenizer;
 		if (!tokenizer?.tokenizationSupport.getTokenScopes) {
 			return undefined;
@@ -317,7 +317,7 @@ export class TokenizerSyntaxTokenBackend extends AbstractSyntaxTokenBackend {
 		const state = tokenizer.getStartState(lineNumber);
 		if (state) {
 			try {
-				return tokenizer.tokenizationSupport.getTokenScopes(line, offset, state.clone());
+				return tokenizer.tokenizationSupport.getTokenScopes(line, offset, state.clone(), timeLimit);
 			} catch (error) {
 				onUnexpectedError(error);
 			}

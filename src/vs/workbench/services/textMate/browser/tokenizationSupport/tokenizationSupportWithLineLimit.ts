@@ -35,8 +35,8 @@ export class TokenizationSupportWithLineLimit extends Disposable implements ITok
 		throw new Error('Not supported!');
 	}
 
-	getTokenScopes(line: string, offset: number, state: IState): readonly string[] | undefined {
-		return line.length < this._maxTokenizationLineLength.get() ? this._actual.getTokenScopes?.(line, offset, state) : undefined;
+	getTokenScopes(line: string, offset: number, state: IState, timeLimit: number): readonly string[] | undefined {
+		return line.length < this._maxTokenizationLineLength.get() ? this._actual.getTokenScopes?.(line, offset, state, timeLimit) : undefined;
 	}
 
 	tokenizeEncoded(line: string, hasEOL: boolean, state: IState): EncodedTokenizationResult {
