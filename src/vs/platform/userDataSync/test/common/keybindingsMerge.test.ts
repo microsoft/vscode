@@ -447,6 +447,7 @@ suite('KeybindingsMerge - No Conflicts', () => {
 		]);
 		const remoteContent = stringify([
 			{ key: 'alt+a', command: 'a' },
+			{ key: 'ctrl+w' },
 			{ key: 'alt+b', command: 'b' },
 		]);
 		const expected = stringify([
