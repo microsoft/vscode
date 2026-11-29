@@ -37,6 +37,8 @@ import { ChatViewHostService } from '../../../../chat/browser/widgetHosts/viewPa
 import { IAgentsChatPartService } from '../../../browser/agentsView/agentsChatPart.js';
 import { IAgentsChatPartFrame } from '../../../browser/agentsView/agentsChatPartFrame.js';
 import { IAgentsViewProvidersService } from '../../../browser/agentsView/agentsViewProviders.js';
+import { EditorWindowSessionsService } from '../../../browser/agentsView/editorWindowSessionsService.js';
+import { storeUserSelectedSessionType } from '../../../../chat/common/chatSessionTypePreference.js';
 import { IEditorWindowSessionsPresenter, IEditorWindowSessionsPresenterService } from '../../../browser/editorWindow/editorWindowSessionsPresenter.js';
 import { ChatEditorInput } from '../../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
@@ -163,8 +165,10 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			onDidChangeWorkspaceFolders: Event.None,
 		});
 		instantiationService.stub(IWorkspaceContextService, workspaceContextService);
-		instantiationService.stub(IStorageService, store.add(new TestStorageService()));
-		instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
+		const storageService = store.add(new TestStorageService());
+		instantiationService.stub(IStorageService, storageService);
+		const chatSessionsService = new MockChatSessionsService();
+		instantiationService.stub(IChatSessionsService, chatSessionsService);
 		instantiationService.stub(IAgentHostEnablementService, upcastPartial<IAgentHostEnablementService>({ enabled: constObservable(true), managedSandboxEnforced: constObservable(false) }));
 		instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
 		instantiationService.stub(ILanguageModelsService, upcastPartial<ILanguageModelsService>({}));
@@ -190,6 +194,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		}));
 		const presenters: IEditorWindowSessionsPresenter[] = [];
 		instantiationService.stub(IEditorWindowSessionsPresenterService, upcastPartial<IEditorWindowSessionsPresenterService>({
+			presenter: derived(() => presenters.at(-1)!),
 			registerPresenter: presenter => { presenters.push(presenter); return toDisposable(() => presenters.splice(presenters.indexOf(presenter), 1)); },
 		}));
 		// The chat editors that are open, the active one last, with the chat they show
@@ -330,7 +335,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			}
 			activeEditorChanged.fire();
 		};
-		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode, defaultFolder, composerFolder, foldersAtOpen, errors };
+		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode, defaultFolder, composerFolder, foldersAtOpen, errors, instantiationService, storageService, chatSessionsService };
 	}
 
 	test('switching to Editor Area opens the shown session as a pinned editor from either chat host', async () => {
@@ -479,6 +484,19 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			[SessionType.AgentHostCopilot, fixture.composerFolder.path],
 			[SessionType.AgentHostCopilot, fixture.defaultFolder.path],
 		]);
+	});
+
+	test('Editor Area opens the remembered Cloud chat from plain New, but rejects an explicitly requested folder', async () => {
+		const fixture = setup({ chatOpenIn: 'editorArea' });
+		fixture.chatSessionsService.setContributions([{ type: SessionType.CopilotCloud, name: 'cloud', displayName: 'Cloud', description: 'Cloud' }]);
+		storeUserSelectedSessionType(fixture.storageService, SessionType.CopilotCloud);
+		const sessionsService = store.add(fixture.instantiationService.createInstance(EditorWindowSessionsService));
+		await sessionsService.openNewSession();
+		await sessionsService.openNewSession({ folderUri: fixture.defaultFolder });
+		assert.deepStrictEqual({
+			opened: fixture.editorOpens.map(open => open.resource.scheme),
+			errors: fixture.errors.map(message => message.includes(fixture.defaultFolder.path) && message.includes('does not accept a folder')),
+		}, { opened: [SessionType.CopilotCloud], errors: [true] });
 	});
 
 	test('Editor Area reports unsupported folders and Dev Containers without opening a draft', async () => {

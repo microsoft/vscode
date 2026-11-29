@@ -271,7 +271,7 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 			const target = folderUri
 				? { folderUri, providerId: options?.providerId, sessionTypeId: options?.sessionTypeId, modelId: options?.modelId, modeId: options?.modeId, requireDevContainer: options?.requireDevContainer }
 				: undefined;
-			await this._presenter.openComposer(target, { sideBySide: options?.toSide });
+			await this._presenter.openComposer(target, { sideBySide: options?.toSide, implicitFolder: !!folderUri && !options?.folderUri });
 			return { session: undefined, trustDeclined: false };
 		}
 

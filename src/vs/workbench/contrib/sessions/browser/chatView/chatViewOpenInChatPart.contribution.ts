@@ -135,7 +135,8 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 				return;
 			}
 			const workspace = this._workspaceContextService.getWorkspace();
-			if (folder && !workspace.folders.some(candidate => this._uriIdentityService.extUri.isEqual(candidate.uri, folder))) {
+			const folderInWorkspace = folder && workspace.folders.some(candidate => this._uriIdentityService.extUri.isEqual(candidate.uri, folder));
+			if (folder && !folderInWorkspace && !options?.implicitFolder) {
 				this._notificationService.error(localize('editorArea.folderOutsideWorkspace', "Cannot start a chat in {0} in Editor Area because it is not a workspace folder in this window. Switch Show Chat In to Chat Area to use another folder.", this._labelService.getUriLabel(folder)));
 				return;
 			}
@@ -147,13 +148,14 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 				this._agentHostEnablementService.enabled.get(), { explicitOverride, localChatHidden: this._localChatAvailabilityService.hidden.get() },
 				this._agentHostEnablementService.managedSandboxEnforced.get(), requiresCopilotAgentHost(this._managedSettingsService, this._configurationService),
 			);
-			if (folder && (!isAgentHostTarget(resolved.sessionType) || isRemoteAgentHostTarget(resolved.sessionType))) {
+			const editorSupportsFolder = isAgentHostTarget(resolved.sessionType) && !isRemoteAgentHostTarget(resolved.sessionType);
+			if (folder && !editorSupportsFolder && !options?.implicitFolder) {
 				const provider = offered ? offered.sessionType.label : this._chatSessionsService.getChatSessionContribution(resolved.sessionType)?.displayName ?? resolved.sessionType;
 				this._notificationService.error(localize('editorArea.providerFolder', "Cannot start a chat in {0} in Editor Area because the {1} chat editor does not accept a folder. Switch Show Chat In to Chat Area to choose a folder and a supported provider.", this._labelService.getUriLabel(folder), provider));
 				return;
 			}
 			const resource = getNewChatSessionResource(resolved.sessionType);
-			if (folder) {
+			if (folder && folderInWorkspace && editorSupportsFolder) {
 				this._draftFolders.setFolder(resource, folder, { updateDefault: false });
 			}
 			const widget = await this._chatWidgetService.openSession(resource, options?.sideBySide ? SIDE_GROUP : ACTIVE_GROUP, {
