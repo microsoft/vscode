@@ -164,6 +164,14 @@ suite('Preferences Validation', () => {
 			halfIntegers.accepts('1.5');
 			halfIntegers.rejects('1.51');
 		}
+		{
+			const tenths = new Tester({ multipleOf: 0.1, type: 'number' });
+			tenths.accepts('0.3');
+			tenths.accepts('0.7');
+			tenths.accepts('2');
+			tenths.accepts(1.1);
+			tenths.rejects('0.35');
+		}
 	});
 
 	test('integer type correctly adds a validation', () => {

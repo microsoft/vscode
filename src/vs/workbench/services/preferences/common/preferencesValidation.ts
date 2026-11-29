@@ -188,6 +188,15 @@ function getStringValidators(prop: IConfigurationPropertySchema) {
 	].filter(validation => validation.enabled);
 }
 
+function isMultipleOf(value: number, multipleOf: number): boolean {
+	if (Number.isInteger(multipleOf)) {
+		return value % multipleOf === 0;
+	}
+	// `%` is unreliable for decimal steps, e.g. `0.3 % 0.1` is not `0`, so allow for floating point errors in the quotient
+	const quotient = value / multipleOf;
+	return Math.abs(quotient - Math.round(quotient)) < 1e-9;
+}
+
 function getNumericValidators(prop: IConfigurationPropertySchema): Validator<number>[] {
 	const type: (string | undefined)[] = Array.isArray(prop.type) ? prop.type : [prop.type];
 
@@ -236,7 +245,7 @@ function getNumericValidators(prop: IConfigurationPropertySchema): Validator<num
 		},
 		{
 			enabled: prop.multipleOf !== undefined,
-			isValid: ((value: number) => value % prop.multipleOf! === 0),
+			isValid: ((value: number) => isMultipleOf(value, prop.multipleOf!)),
 			message: nls.localize('validations.multipleOf', "Value must be a multiple of {0}.", prop.multipleOf)
 		},
 		{
