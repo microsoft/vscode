@@ -481,7 +481,16 @@ export class AgentHostSandboxNotification extends Disposable {
 		const message = new MarkdownString().appendText(profile
 			? localize('agentHost.sandboxLocalNetworkProfile', "Sandboxing requires local network access on this agent host, which uses the profile \"{0}\".", profile.name)
 			: localize('agentHost.sandboxLocalNetworkRequiredDetail', "Sandboxing requires local network access on this agent host."));
-		if (!connection || profile === undefined || (profile && (!this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled) || profile.sandbox.allowLocalNetwork === true))) {
+		if (profile === undefined) {
+			const root = connection?.rootState.value;
+			if (root && !(root instanceof Error)) {
+				const command = 'workbench.action.openSettings';
+				message.isTrusted = { enabledCommands: [command] };
+				return message.appendText(' ').appendLink(createCommandUri(command, `@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`).toString(), localize('agentHost.openLocalNetworkSettings', "Open Local Network Settings"));
+			}
+			return message;
+		}
+		if (profile && (!this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled) || profile.sandbox.allowLocalNetwork === true)) {
 			return message;
 		}
 		message.isTrusted = { enabledCommands: [this._enableNetworkCommandId] };

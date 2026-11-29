@@ -1801,6 +1801,35 @@ suite('AgentHostSandboxNotification', () => {
 		});
 	});
 
+	test('offers local network Settings for a host without profile support only after its root state loads', () => {
+		const host = store.add(new TestSandboxProfilesHost(false));
+		assert.ok(resolution);
+		resolution = { ...resolution, connection: host };
+		const root = host.rootState.value;
+		let loaded = false;
+		stub(host.rootState, 'value').get(() => loaded ? root : undefined);
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue();
+		subscription.setLocalNetworkRequired(true);
+		const service = new NotificationService();
+		createNotification(resource, subscription, service);
+		const getLinks = () => {
+			const message = [...service.notifications.values()][0].message;
+			assert.ok(isMarkdownString(message));
+			const clicked: string[] = [];
+			const rendered = store.add(renderMarkdown(message, { actionHandler: url => clicked.push(url) }));
+			rendered.element.querySelectorAll('a').forEach(link => link.click());
+			return clicked.map(url => {
+				const uri = URI.parse(url);
+				return [uri.path, JSON.parse(decodeURIComponent(uri.query))];
+			});
+		};
+		assert.deepStrictEqual(getLinks(), []);
+		loaded = true;
+		subscription.setLocalNetworkRequired(true);
+		assert.deepStrictEqual(getLinks(), [['workbench.action.openSettings', [`@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`]]]);
+	});
+
 	async function verifyLocalNetworkProfileGrant(saved: boolean) {
 		const host = store.add(new TestSandboxProfilesHost());
 		assert.ok(resolution);
