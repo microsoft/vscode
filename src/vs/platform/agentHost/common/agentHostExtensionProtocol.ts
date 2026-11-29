@@ -41,6 +41,8 @@ import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/c
 import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCopilotExtensionsMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
+import { AgentHostNextActionPredictionCapabilityMetaKey } from './meta/agentNextActionPredictionMeta.js';
+import type { agentHostNextActionPredictionActivityParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, agentHostNextActionPredictionSuggestParamsValidator, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
 export { StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, supportsAgentHostCreateSessionImport };
@@ -158,6 +160,23 @@ export const UnregisterGitHubEnvironmentExtensionMethod = 'vscode/unregisterGitH
  * unregistered it. Sent before the response of the request that caused it; params are an `IAgentHostGitHubEnvironmentStatus`.
  */
 export const GitHubEnvironmentChangedNotification = 'vscode/githubEnvironment/changed';
+/**
+ * Host → client: a chat's Next Action Prediction snapshot changed (`IAgentHostNextActionPredictionSnapshot`, with the
+ * host's ids). Sent to the clients that may see the chat, when the host advertises `vscode.nextActionPrediction`.
+ */
+export const NextActionPredictionChangedNotification = 'vscode/nextActionPrediction/changed';
+/** Client → host, under `vscode.nextActionPrediction`: a chat's current snapshot, or null when the runtime doesn't serve it. */
+export const NextActionPredictionGetExtensionMethod = 'vscode/nextActionPrediction/get';
+/** Asks the runtime for a suggestion now (a manual trigger). */
+export const NextActionPredictionSuggestExtensionMethod = 'vscode/nextActionPrediction/suggest';
+/** What the user did with a suggestion; `used` is registered before the host processes any later message of the client. */
+export const NextActionPredictionReportExtensionMethod = 'vscode/nextActionPrediction/report';
+/** Where the client's window shows the chats the host serves; the host aggregates every window's per chat. */
+export const NextActionPredictionPresenceExtensionMethod = 'vscode/nextActionPrediction/presence';
+/** The user's moves in the client's window; the host reports them once to each runtime. */
+export const NextActionPredictionActivityExtensionMethod = 'vscode/nextActionPrediction/activity';
+/** The sessions the client lists beside a chat that the runtime doesn't run, and their transcripts. */
+export const NextActionPredictionSessionsExtensionMethod = 'vscode/nextActionPrediction/sessions';
 export const registerGitHubEnvironmentParamsValidator = vObj({ accountId: vString(), credential: vString(), name: vOptionalProp(vString()) });
 export const unregisterGitHubEnvironmentParamsValidator = vObj({ accountId: vString() });
 /**
@@ -240,6 +259,8 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostAutomationHistoryDeletionStateCapabilityMetaKey]?: true;
 	/** Present when scheduled chats can target an existing chat. */
 	readonly [AgentHostScheduledChatExistingConversationCapabilityMetaKey]?: true;
+	/** Present when the host serves Next Action Prediction from the Copilot runtime (`vscode/nextActionPrediction/*`). */
+	readonly [AgentHostNextActionPredictionCapabilityMetaKey]?: true;
 }
 
 /** Standard AHP initialize response with typed VS Code-specific capability metadata. */
@@ -476,6 +497,12 @@ export interface IAgentHostExtensionCommandMap {
 		/** `stopped` is false when the work had already finished or the host no longer tracks it. */
 		result: { stopped: boolean };
 	};
+	[NextActionPredictionGetExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionChatParamsValidator>; result: IAgentHostNextActionPredictionSnapshot | null };
+	[NextActionPredictionSuggestExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSuggestParamsValidator>; result: IAgentHostNextActionPredictionSuggestResult | null };
+	[NextActionPredictionReportExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionReportParamsValidator>; result: void };
+	[NextActionPredictionPresenceExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionPresenceParamsValidator>; result: void };
+	[NextActionPredictionActivityExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionActivityParamsValidator>; result: void };
+	[NextActionPredictionSessionsExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>; result: IAgentHostNextActionPredictionSessionsResult };
 	[AnswerShellAuthenticationExtensionMethod]: {
 		params: ValidatorType<typeof answerShellAuthenticationParamsValidator>;
 		/** `delivered` is false when the prompt had already ended, for example because its command finished. */
@@ -527,6 +554,7 @@ export interface IAgentHostExtensionCommandMap {
 export interface IAgentHostExtensionNotificationMap {
 	[ArtifactIntegrationUpdateNotification]: ArtifactIntegrationUpdate;
 	[GitHubEnvironmentChangedNotification]: IAgentHostGitHubEnvironmentStatus;
+	[NextActionPredictionChangedNotification]: IAgentHostNextActionPredictionSnapshot;
 	[DevContainerRelayMessageNotification]: ValidatorType<typeof devContainerRelayMessageValidator>;
 	[DevContainerRelayCloseNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;
 	[DevContainerCloseConnectionNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;
