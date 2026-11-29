@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { execFile, exec } from 'child_process';
-import { promisify } from 'util';
 import { AutoOpenBarrier, ProcessTimeRunOnceScheduler, Promises, Queue, timeout } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -521,8 +520,16 @@ export class PtyService extends Disposable implements IPtyService {
 		if (direction === 'win-to-unix') {
 			if (isLinux) {
 				// Use this distro's mount configuration; the remote shell handles quoting.
-				const { stdout } = await promisify(execFile)('wslpath', ['-u', original]);
-				return stdout.replace(/\n$/, '');
+				return new Promise<string>(resolve => {
+					execFile('wslpath', ['-u', original], (error, stdout) => {
+						if (error) {
+							this._logService.warn('wslpath failed to convert a Windows path; using the original path', error.code ?? error.signal);
+							resolve(original);
+						} else {
+							resolve(stdout.replace(/\n$/, ''));
+						}
+					});
+				});
 			}
 			if (!isWindows) {
 				return original;
