@@ -14,7 +14,7 @@ import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace
 import { IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { IChatContextPickService } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IChat, ISession, ISessionCapabilities, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ChatInteractivity, IChat, ISession, ISessionCapabilities, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ComponentFixtureContext, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { renderChatWidget } from '../../../../../workbench/test/browser/componentFixtures/chat/chatWidget.fixture.js';
 import { ChatFoldersContribution } from '../../browser/chatFolders.contribution.js';
@@ -45,7 +45,7 @@ async function renderRunningChatWithAddedFolders(context: ComponentFixtureContex
 					onDidChangeSessions: Event.None,
 					getSessionForChatResource: resource => ({
 						session,
-						chat: upcastPartial<IChat>({ resource, status: constObservable(SessionStatus.Completed), ownWorkingDirectories: constObservable([PRIMARY_FOLDER, ...folders]) }),
+						chat: upcastPartial<IChat>({ resource, status: constObservable(SessionStatus.Completed), isArchived: constObservable(false), interactivity: constObservable(ChatInteractivity.Full), ownWorkingDirectories: constObservable([PRIMARY_FOLDER, ...folders]) }),
 					}),
 				}),
 				upcastPartial<IFileDialogService>({}),

@@ -8,9 +8,9 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { mnemonicButtonLabel } from '../../../../base/common/labels.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { ResourceSet } from '../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { autorun, derived, IObservable, IReader, observableSignalFromEvent } from '../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
@@ -21,7 +21,12 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { IChatWidget, IChatWidgetService } from '../../../../workbench/contrib/chat/browser/chat.js';
 import { IChatContextPickService } from '../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
+import { ChatInteractivity, effectiveChatInteractivity, IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
+
+interface ITarget {
+	readonly session: ISession;
+	readonly chat: IChat;
+}
 
 /**
  * Offers Add Context's Folder... in a running chat whose session can work in more folders, and adds the folders the user
@@ -50,7 +55,7 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			type: 'valuePick',
 			label: localize('chatFolders.addFolder', "Folder..."),
 			icon: Codicon.folder,
-			isEnabled: widget => !!this._getTarget(widget, undefined),
+			isEnabled: widget => !!this._getTarget(widget.viewModel?.sessionResource, undefined),
 			asAttachment: async widget => {
 				// The chat's folders show as pills once the chat has them
 				await this._addFolders(widget);
@@ -64,23 +69,28 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		this._register(chatWidgetService.onDidRemoveWidget(widget => this._widgets.deleteAndDispose(widget)));
 	}
 
-	/** The running chat of the widget, while its session can add folders to it. A new chat's composer offers its own. */
-	private _getTarget(widget: IChatWidget, reader: IReader | undefined): { session: ISession; chat: IChat } | undefined {
-		const resource = widget.viewModel?.sessionResource;
-		const target = resource && this.sessionsManagementService.getSessionForChatResource(resource);
-		if (!target) {
-			return undefined;
-		}
-		const { session, chat } = target;
-		if (session.status.read(reader) === SessionStatus.Untitled || chat.status.read(reader) === SessionStatus.Untitled
-			|| session.isArchived.read(reader) || session.isQuickChat?.read(reader) || !session.capabilities.read(reader).supportsChatFolders) {
-			return undefined;
-		}
-		return target;
+	/** The session and chat of the chat resource, while the session can add folders to the running chat. */
+	private _getTarget(chatResource: URI | undefined, reader: IReader | undefined): ITarget | undefined {
+		const target = chatResource && this.sessionsManagementService.getSessionForChatResource(chatResource);
+		return target && this._canAddFolders(target, reader) ? target : undefined;
+	}
+
+	/** Whether the chat is running, the user can send to it, and its session can add folders to it. A new chat's composer offers its own. */
+	private _canAddFolders({ session, chat }: ITarget, reader: IReader | undefined): boolean {
+		return session.status.read(reader) !== SessionStatus.Untitled && chat.status.read(reader) !== SessionStatus.Untitled
+			&& effectiveChatInteractivity(session.isArchived.read(reader) || chat.isArchived.read(reader), chat.interactivity.read(reader)) === ChatInteractivity.Full
+			&& !session.isQuickChat?.read(reader) && !!session.capabilities.read(reader).supportsChatFolders;
+	}
+
+	/** The running chat the widget shows, while it is the chat the user added folders from and can still add folders to. */
+	private _getTargetOfWidget(widget: IChatWidget, chatResource: URI): ITarget | undefined {
+		return isEqual(widget.viewModel?.sessionResource, chatResource) ? this._getTarget(chatResource, undefined) : undefined;
 	}
 
 	private async _addFolders(widget: IChatWidget): Promise<void> {
-		if (!this._getTarget(widget, undefined)) {
+		// The folders go to the chat the user picked them for, and only while the widget still shows it
+		const chatResource = widget.viewModel?.sessionResource;
+		if (!chatResource || !this._getTarget(chatResource, undefined)) {
 			return;
 		}
 		const picked = await this.fileDialogService.showOpenDialog({
@@ -93,9 +103,7 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			availableFileSystems: [Schemas.file],
 		});
 		for (const folder of picked?.filter(folder => folder.scheme === Schemas.file) ?? []) {
-			// The chat may have ended while the user picked
-			const target = this._getTarget(widget, undefined);
-			if (!target) {
+			if (!this._getTargetOfWidget(widget, chatResource)) {
 				return;
 			}
 			// The agent works in the folder: ask to trust it first, as starting a session in it does
@@ -105,6 +113,11 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			});
 			if (!trusted) {
 				continue;
+			}
+			// The user may have switched chats, or the chat may have ended, while trusting
+			const target = this._getTargetOfWidget(widget, chatResource);
+			if (!target) {
+				return;
 			}
 			try {
 				await this.sessionsManagementService.addChatFolder(target.session, target.chat.resource, folder);
@@ -126,17 +139,38 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		const store = new DisposableStore();
 		this._widgets.set(widget, store);
 		const input = widget.inputPart;
-		// The folders whose pills the user removed, until the chat no longer has them
-		const removing = new ResourceSet();
-		const onDidChangeChat = observableSignalFromEvent(this, widget.onDidChangeViewModel);
-		const onDidChangeSessions = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
+		// The folders whose pills the user removed, by chat, until the chat no longer has them
+		const removing = new ResourceMap<ResourceSet>();
+		// The session and chat of the chat the widget shows, looked up again only when the chat or its session changes
+		const shownChat = observableValue<ITarget | undefined>(this, undefined);
+		const lookUpShownChat = () => {
+			const resource = widget.viewModel?.sessionResource;
+			const found = resource && this.sessionsManagementService.getSessionForChatResource(resource);
+			const current = shownChat.get();
+			if (found?.session !== current?.session || found?.chat !== current?.chat) {
+				shownChat.set(found || undefined, undefined);
+			}
+		};
+		lookUpShownChat();
+		store.add(widget.onDidChangeViewModel(() => lookUpShownChat()));
+		store.add(this.sessionsManagementService.onDidChangeSessions(({ added, removed, changed }) => {
+			const current = shownChat.get();
+			// A chat can appear in any added session, or in a changed one while it has none; it can go with its session
+			const affected = current
+				? added.length > 0 || removed.includes(current.session) || (changed.includes(current.session) && !current.session.chats.get().includes(current.chat))
+				: added.length > 0 || changed.length > 0;
+			if (affected) {
+				lookUpShownChat();
+			}
+		}));
 		const folders: IObservable<readonly URI[]> = derived(this, reader => {
-			onDidChangeChat.read(reader);
-			onDidChangeSessions.read(reader);
-			return this._getTarget(widget, reader)?.chat.ownWorkingDirectories?.read(reader)?.slice(1) ?? [];
+			const target = shownChat.read(reader);
+			return target && this._canAddFolders(target, reader) ? target.chat.ownWorkingDirectories?.read(reader)?.slice(1) ?? [] : [];
 		});
 		const sync = () => {
-			const shown = folders.get().filter(folder => !removing.has(folder));
+			const target = shownChat.get();
+			const chatRemovals = target && removing.get(target.chat.resource);
+			const shown = folders.get().filter(folder => !chatRemovals?.has(folder));
 			const pills = input.attachmentModel.attachments.filter(attachment => attachment.id.startsWith(ChatFoldersContribution.PILL_ID_PREFIX));
 			const stale = pills.filter(pill => !URI.isUri(pill.value) || !shown.some(folder => isEqual(folder, pill.value as URI)));
 			const missing = shown.filter(folder => !pills.some(pill => URI.isUri(pill.value) && isEqual(pill.value, folder)));
@@ -162,11 +196,21 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		store.add(input.attachmentModel.onDidChange(() => syncAfterAttachmentChange.schedule()));
 		store.add(input.onDidChangeContext(({ removed }) => {
 			for (const pill of removed ?? []) {
-				if (pill.id.startsWith(ChatFoldersContribution.PILL_ID_PREFIX) && URI.isUri(pill.value)) {
+				const target = shownChat.get();
+				if (pill.id.startsWith(ChatFoldersContribution.PILL_ID_PREFIX) && URI.isUri(pill.value) && target) {
 					const folder = pill.value;
-					removing.add(folder);
-					this._removeFolder(widget, folder).finally(() => {
-						removing.delete(folder);
+					const chatResource = target.chat.resource;
+					let chatRemovals = removing.get(chatResource);
+					if (!chatRemovals) {
+						chatRemovals = new ResourceSet();
+						removing.set(chatResource, chatRemovals);
+					}
+					chatRemovals.add(folder);
+					this._removeFolder(chatResource, folder).finally(() => {
+						chatRemovals.delete(folder);
+						if (!chatRemovals.size && removing.get(chatResource) === chatRemovals) {
+							removing.delete(chatResource);
+						}
 						if (!store.isDisposed) {
 							sync();
 						}
@@ -176,8 +220,8 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		}));
 	}
 
-	private async _removeFolder(widget: IChatWidget, folder: URI): Promise<void> {
-		const target = this._getTarget(widget, undefined);
+	private async _removeFolder(chatResource: URI, folder: URI): Promise<void> {
+		const target = this._getTarget(chatResource, undefined);
 		if (!target) {
 			return;
 		}
