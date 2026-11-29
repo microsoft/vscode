@@ -29,8 +29,9 @@ export interface IAgentsModeService {
 	readonly windowFolders: readonly URI[];
 
 	/**
-	 * The folder or `.code-workspace` file whose sessions the window starts on
-	 * in Agents mode, when it was opened as an empty window to show them.
+	 * The folder whose sessions the window starts on in Agents mode, when it was
+	 * opened as an empty window to show them. Set for the window's lifetime; a
+	 * window restored after a restart has none.
 	 */
 	readonly startScope: URI | undefined;
 

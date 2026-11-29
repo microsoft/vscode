@@ -109,8 +109,7 @@ export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions {
 
 	/**
 	 * Opens the new empty window in Agents mode, showing the sessions of this
-	 * folder or `.code-workspace` file. Ignored where the window can't switch
-	 * into Agents mode.
+	 * folder. Ignored where the window can't switch into Agents mode.
 	 */
 	readonly agentsModeScope?: URI;
 }
@@ -693,8 +692,8 @@ export interface INativeWindowConfiguration extends IWindowConfiguration, Native
 	agentsMode?: boolean;
 
 	/**
-	 * The folder or `.code-workspace` file whose sessions an empty window that
-	 * was opened in Agents mode starts on.
+	 * The folder whose sessions an empty window that was opened in Agents mode
+	 * starts on.
 	 */
 	agentsModeScope?: UriComponents;
 }

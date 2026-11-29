@@ -63,16 +63,18 @@ suite('SessionsWindowScopeController', () => {
 		const contextKeyService = new MockContextKeyService();
 		contextKeyService.createKey(ChatContextKeys.enabled.key, chatEnabled);
 		const sentiment = observableValue<IChatSentiment>('sentiment', { hidden });
-		const controller = store.add(new SessionsWindowScopeController(constObservable(false), workspace, configuration, identity, contextKeyService, upcastPartial<IChatEntitlementService>({ sentimentObs: sentiment }),
-			upcastPartial<IAgentsModeService>({ windowFolders, startScope, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event })));
 		const storage = store.add(new InMemoryStorageService());
+		// Each Sessions view of the window creates its own controller
+		const createController = () => store.add(new SessionsWindowScopeController(constObservable(false), workspace, configuration, identity, contextKeyService, upcastPartial<IChatEntitlementService>({ sentimentObs: sentiment }),
+			upcastPartial<IAgentsModeService>({ windowFolders, startScope, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event }), storage));
+		const controller = createController();
 		const filters = () => store.add(new SessionsListFilters(storage, store.add(new NullLogService()), configuration, identity));
 		const setEnabled = async (value: boolean) => {
 			const key = SESSIONS_LIST_WORKSPACES_FILTER_SETTING;
 			await configuration.setUserConfiguration(key, value);
 			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: section => section === key, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] }, source: ConfigurationTarget.USER });
 		};
-		return { controller, workspace, configuration, filters, sentiment, setAgentsMode, setEnabled, scopeWrites };
+		return { controller, createController, workspace, configuration, filters, sentiment, setAgentsMode, setEnabled, scopeWrites };
 	}
 
 	test('the window scope follows the bar pick and is released when the setting turns off or the controller is disposed', async () => {
@@ -338,6 +340,21 @@ suite('SessionsWindowScopeController', () => {
 			// Any other empty window in the mode is unchanged: all sessions
 			noScope: { picked: 'all', scope: undefined, offered: [] },
 		});
+	});
+
+	test('an empty window opened in Agents mode for a folder starts on it only once: views opened later keep the user\'s pick', () => {
+		const { controller, createController, filters } = createScope({ kind: 'empty', enabled: true, restoredInMode: true, startScope: URI.file('/work/scope') });
+		const picked = (bar: SessionsListFilters) => {
+			const workspace = bar.inboxScope.workspace;
+			return workspace === undefined ? 'all' : workspace === 'none' ? 'none' : workspace.label;
+		};
+		const firstView = filters();
+		controller.setScopeBarFilters(firstView);
+		const started = picked(firstView);
+		firstView.pickInboxWorkspace(undefined);
+		const laterView = filters();
+		createController().setScopeBarFilters(laterView);
+		assert.deepStrictEqual({ started, firstView: picked(firstView), laterView: picked(laterView) }, { started: 'scope', firstView: 'all', laterView: 'all' });
 	});
 
 	test('the bar offers the window\'s own folders while the pick scopes the window, also before they have sessions', () => {

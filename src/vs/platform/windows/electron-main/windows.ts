@@ -124,8 +124,7 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
 	readonly remoteAuthority?: string;
 	readonly forceProfile?: string;
 	/**
-	 * Opens an empty window in Agents mode, showing the sessions of this
-	 * folder or `.code-workspace` file.
+	 * Opens an empty window in Agents mode, showing the sessions of this folder.
 	 */
 	readonly agentsModeScope?: URI;
 	readonly forceTempProfile?: boolean;

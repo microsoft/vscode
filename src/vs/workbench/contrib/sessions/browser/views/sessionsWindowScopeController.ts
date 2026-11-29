@@ -10,6 +10,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { observableConfigValue, observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
@@ -24,9 +25,12 @@ import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilter
  * it while the bar shows and while a window with folders of its own is in Agents mode: All Workspaces scopes it to no
  * workspace. A window has one Sessions view, which creates this. On dispose, or once the pick no longer scopes the window,
  * it scopes the window back, unless something else changed the scope since. When the window enters Agents mode, it starts
- * the pick on the window's own folder. An empty window opened in Agents mode for a folder treats that folder as its own.
+ * the pick on the window's own folder. An empty window opened in Agents mode for a folder treats that folder as its own, and
+ * starts the pick on it once.
  */
 export class SessionsWindowScopeController extends Disposable {
+
+	private static readonly AGENTS_MODE_START_SCOPE_PICKED_STORAGE_KEY = 'sessions.agentsModeStartScopePicked';
 
 	/**
 	 * Whether this window is one that shows the bar: the Agents window and empty editor windows. Folder and multi-root editor
@@ -71,6 +75,7 @@ export class SessionsWindowScopeController extends Disposable {
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
 		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
+		@IStorageService private readonly storageService: IStorageService,
 	) {
 		super();
 		const enabled = observableConfigValue<boolean>(SESSIONS_LIST_WORKSPACES_FILTER_SETTING, false, configurationService);
@@ -196,10 +201,15 @@ export class SessionsWindowScopeController extends Disposable {
 
 	/** Sets the filters of the view's bar, whose workspace pick scopes the window while {@link scopesWindow}. */
 	setScopeBarFilters(filters: SessionsListFilters): void {
-		// An empty window opened in Agents mode for a folder entered the mode before the view existed, so the pick was not
-		// seeded as the window entered it: start it on that folder, unless the window already has a pick of its own
-		if (this.agentsModeService.isActive && this.agentsModeService.startScope && !filters.hasInboxScope) {
-			filters.pickInboxWorkspace(this.getAgentsModeStartWorkspace());
+		// An empty window opened in Agents mode for a folder entered the mode before any view existed, so the pick was not
+		// seeded as the window entered it: start it on that folder, unless the window already has a pick of its own. Once per
+		// window, recorded in the window's storage: All Workspaces stores no pick, so a view opened later would start it again
+		if (this.agentsModeService.isActive && this.agentsModeService.startScope
+			&& !this.storageService.getBoolean(SessionsWindowScopeController.AGENTS_MODE_START_SCOPE_PICKED_STORAGE_KEY, StorageScope.WORKSPACE, false)) {
+			this.storageService.store(SessionsWindowScopeController.AGENTS_MODE_START_SCOPE_PICKED_STORAGE_KEY, true, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			if (!filters.hasInboxScope) {
+				filters.pickInboxWorkspace(this.getAgentsModeStartWorkspace());
+			}
 		}
 		this.scopeBarFiltersListener.value = filters.onDidChange(() => this.scopeBarPickChanged.trigger(undefined));
 		this.scopeBarFilters.set(filters, undefined);
