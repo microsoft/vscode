@@ -93,13 +93,22 @@ function getRangeOrSelection(lineNumber: number | undefined) {
 		: vscode.window.activeTextEditor?.selection;
 }
 
+/**
+ * Returns the last line of a range. A selection of whole lines, for example made with the line
+ * numbers or by triple-clicking, ends at the start of the line after them, which isn't selected.
+ */
+function getEndLine(range: vscode.Range): number {
+	return range.end.character === 0 && range.end.line > range.start.line ? range.end.line - 1 : range.end.line;
+}
+
 export function rangeString(range: vscode.Range | undefined) {
 	if (!range) {
 		return '';
 	}
 	let hash = `#L${range.start.line + 1}`;
-	if (range.start.line !== range.end.line) {
-		hash += `-L${range.end.line + 1}`;
+	const endLine = getEndLine(range);
+	if (range.start.line !== endLine) {
+		hash += `-L${endLine + 1}`;
 	}
 	return hash;
 }
@@ -114,8 +123,9 @@ export function notebookCellRangeString(index: number | undefined, range: vscode
 	}
 
 	let hash = `#C${index + 1}:L${range.start.line + 1}`;
-	if (range.start.line !== range.end.line) {
-		hash += `-L${range.end.line + 1}`;
+	const endLine = getEndLine(range);
+	if (range.start.line !== endLine) {
+		hash += `-L${endLine + 1}`;
 	}
 	return hash;
 }
