@@ -1703,14 +1703,24 @@ suite('Workspace Trust', () => {
 			const alpha = URI.file('/alpha');
 			const beta = URI.file('/beta');
 			const changes: { uris: string[]; trusted: boolean }[] = [];
+			const trustedPaths = new Set<string>([trusted.path]);
 			instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
-				override async getUriTrustInfo(uri: URI) { return { uri, trusted: uri.toString() === trusted.toString() }; }
-				override async setUrisTrust(uris: URI[], trusted: boolean) { changes.push({ uris: uris.map(uri => uri.path), trusted }); }
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trustedPaths.has(uri.path) }; }
+				override async setUrisTrust(uris: URI[], value: boolean) {
+					changes.push({ uris: uris.map(uri => uri.path), trusted: value });
+					for (const uri of uris) {
+						if (value) {
+							trustedPaths.add(uri.path);
+						}
+					}
+				}
 			});
 			const requests = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
 			const asked: { uri: string; uris: string[] | undefined }[] = [];
 			store.add(requests.onDidInitiateResourcesTrustRequest(options => asked.push({ uri: options.uri.path, uris: options.uris?.map(uri => uri.path) })));
 			const answer = async (response: WorkspaceTrustUriResponse) => {
+				trustedPaths.clear();
+				trustedPaths.add(trusted.path);
 				const request = requests.requestResourcesTrust({ uri: trusted, uris: [trusted, alpha, beta] });
 				await Event.toPromise(requests.onDidInitiateResourcesTrustRequest);
 				await requests.completeResourcesTrustRequest(alpha, response);
@@ -1830,6 +1840,79 @@ suite('Workspace Trust', () => {
 			single: true,
 			both: false,
 			shown: [['/beta'], ['/alpha']],
+		});
+	});
+
+	test('a request checks the resources it did not show again once its dialog is answered', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const trusted = new Set<string>(['/alpha']);
+		instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
+			override async setUrisTrust(uris: URI[], value: boolean) {
+				for (const uri of uris) {
+					if (value) {
+						trusted.add(uri.path);
+					}
+				}
+			}
+		});
+		const service = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+		const shown: string[][] = [];
+		store.add(service.onDidInitiateResourcesTrustRequest(options => shown.push((options.uris ?? [options.uri]).map(uri => uri.path))));
+
+		// Only beta is shown, alpha being trusted, which it is no longer when beta's dialog is answered
+		const request = service.requestResourcesTrust({ uri: alpha, uris: [alpha, beta] });
+		await Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		trusted.delete('/alpha');
+		const alphaAsked = Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		await service.completeResourcesTrustRequest(beta, WorkspaceTrustUriResponse.Open);
+		await alphaAsked;
+		await service.completeResourcesTrustRequest(alpha, WorkspaceTrustUriResponse.Open);
+
+		assert.deepStrictEqual({ result: await request, shown, trusted: [...trusted].sort() }, {
+			result: true,
+			shown: [['/beta'], ['/alpha']],
+			trusted: ['/alpha', '/beta'],
+		});
+	});
+
+	test('a request waiting for a dialog of some of its resources checks all of them again once that dialog is answered', async () => {
+		const alpha = URI.file('/alpha');
+		const gamma = URI.file('/gamma');
+		const xray = URI.file('/xray');
+		const trusted = new Set<string>(['/xray']);
+		instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
+			override async setUrisTrust(uris: URI[], value: boolean) {
+				for (const uri of uris) {
+					if (value) {
+						trusted.add(uri.path);
+					}
+				}
+			}
+		});
+		const service = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+		const shown: string[][] = [];
+		store.add(service.onDidInitiateResourcesTrustRequest(options => shown.push((options.uris ?? [options.uri]).map(uri => uri.path))));
+
+		// Alpha is asked for; the request for alpha, gamma and xray, xray being trusted, waits for that dialog
+		const single = service.requestResourcesTrust({ uri: alpha, uris: [alpha] });
+		await Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		const waiting = service.requestResourcesTrust({ uri: alpha, uris: [alpha, gamma, xray] });
+		await timeout(0);
+		// Xray is no longer trusted when alpha's dialog is answered
+		trusted.delete('/xray');
+		const restAsked = Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		await service.completeResourcesTrustRequest(alpha, WorkspaceTrustUriResponse.Open);
+		await restAsked;
+		await service.completeResourcesTrustRequest(gamma, WorkspaceTrustUriResponse.Open);
+
+		assert.deepStrictEqual({ single: await single, waiting: await waiting, shown, trusted: [...trusted].sort() }, {
+			single: true,
+			waiting: true,
+			shown: [['/alpha'], ['/gamma', '/xray']],
+			trusted: ['/alpha', '/gamma', '/xray'],
 		});
 	});
 

@@ -1005,45 +1005,41 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 	async requestResourcesTrust(options: ResourceTrustRequestOptions): Promise<boolean | undefined> {
 		const uris = options.uris ?? [options.uri];
 		for (; ;) {
-			// Check if all resources are already trusted
+			// The only answer that trusts: all the resources asked for are trusted, as checked now
 			const resourcesTrustInfo = await Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri)));
 			const untrusted = uris.filter((_, index) => !resourcesTrustInfo[index].trusted);
 			if (untrusted.length === 0) {
 				return true;
 			}
 
-			// A request asked for exactly these resources answers for them. One asked for some of them answers only for
-			// what it showed: the others are checked again once it is answered, unless the user refused one of them.
+			// The dialog for exactly the untrusted resources: one already shown for them, or a new one when none of them
+			// is asked for yet. Once it is answered yes, all the resources are checked again.
 			const untrustedSet = new ResourceSet(untrusted);
 			const overlapping = [...this._resourcesTrustRequestUris].filter(([, requested]) => requested.some(requestedUri => untrustedSet.has(requestedUri)));
 			const same = overlapping.find(([, requested]) => requested.length === untrustedSet.size && requested.every(requestedUri => untrustedSet.has(requestedUri)));
-			if (same) {
-				// Its dialog answers for these: once they are trusted, the others asked for are checked again
-				const answer = await this._resourcesTrustRequestPromises.get(same[0]);
+			let dialog = same && this._resourcesTrustRequestPromises.get(same[0]);
+			if (!overlapping.length) {
+				const uri = untrusted[0];
+				dialog = new Promise<boolean | undefined>(resolve => {
+					this._resourcesTrustRequestResolvers.set(uri, resolve);
+				});
+				this._resourcesTrustRequestPromises.set(uri, dialog);
+				this._resourcesTrustRequestUris.set(uri, untrusted);
+				this._onDidInitiateResourcesTrustRequest.fire(options.uris ? { ...options, uri, uris: untrusted } : options);
+			}
+			if (dialog) {
+				const answer = await dialog;
 				if (answer !== true) {
 					return answer;
 				}
 				continue;
 			}
-			if (overlapping.length) {
-				// Each request answers for what its dialog showed: one the user refused answers for these too
-				const answers = await Promise.all(overlapping.map(([pendingUri]) => this._resourcesTrustRequestPromises.get(pendingUri)));
-				if (answers.includes(false)) {
-					return false;
-				}
-				continue;
+
+			// Dialogs for some of them: each answers for what it showed, and one the user refused answers for these too
+			const answers = await Promise.all(overlapping.map(([pendingUri]) => this._resourcesTrustRequestPromises.get(pendingUri)));
+			if (answers.includes(false)) {
+				return false;
 			}
-
-			// Create a new promise for the first of these resources, which asks for the untrusted resources only
-			const uri = untrusted[0];
-			const promise = new Promise<boolean | undefined>(resolve => {
-				this._resourcesTrustRequestResolvers.set(uri, resolve);
-			});
-			this._resourcesTrustRequestPromises.set(uri, promise);
-			this._resourcesTrustRequestUris.set(uri, untrusted);
-			this._onDidInitiateResourcesTrustRequest.fire(options.uris ? { ...options, uri, uris: untrusted } : options);
-
-			return promise;
 		}
 	}
 
