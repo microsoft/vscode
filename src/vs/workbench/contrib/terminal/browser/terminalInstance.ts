@@ -2570,9 +2570,16 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	async handleMouseEvent(event: MouseEvent, contextMenu: IMenu): Promise<{ cancelContextMenu: boolean } | void> {
 		if (OS === OperatingSystem.Linux && event.button === 1) {
 			const xtermElement = this.xterm?.raw.element;
-			// Keep clicks on the exposed host background, but not on sibling widgets such as inline chat.
-			if (!xtermElement || !dom.isHTMLElement(event.target) || (!xtermElement.contains(event.target) && !event.target.contains(xtermElement))) {
+			if (!xtermElement || !dom.isHTMLElement(event.target)) {
 				return;
+			}
+			if (!xtermElement.contains(event.target)) {
+				if (!event.target.contains(xtermElement)) {
+					return; // Sibling widgets own their own paste and focus handling.
+				}
+				// Unlike xterm's own mousedown handler, the non-focusable host would leave focus on the document.
+				event.preventDefault();
+				this.focus(true);
 			}
 		}
 		// Don't handle mouse event if it was on the scroll bar

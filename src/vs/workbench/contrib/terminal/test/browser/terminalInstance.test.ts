@@ -231,15 +231,19 @@ suite('Workbench - TerminalInstance', () => {
 			instance.setVisible(true);
 			const editor = container.appendChild(document.createElement('textarea'));
 			const menu = upcastPartial<IMenu>({});
-			const editorKeepsFocus = async (target: HTMLElement) => {
+			const middlePress = async (target: HTMLElement) => {
 				editor.focus();
-				const event = new MouseEvent('mousedown', { button: 1 });
+				const event = new MouseEvent('mousedown', { button: 1, cancelable: true });
 				target.dispatchEvent(event);
 				await instance.handleMouseEvent(event, menu);
-				return document.activeElement === editor;
+				return { editorKeepsFocus: document.activeElement === editor, defaultPrevented: event.defaultPrevented };
 			};
 			const xtermElement = instance.xterm!.raw.element!;
-			deepStrictEqual([await editorKeepsFocus(editor), await editorKeepsFocus(xtermElement), await editorKeepsFocus(xtermElement.parentElement!)], [true, false, false]);
+			deepStrictEqual([await middlePress(editor), await middlePress(xtermElement), await middlePress(xtermElement.parentElement!)], [
+				{ editorKeepsFocus: true, defaultPrevented: false },
+				{ editorKeepsFocus: false, defaultPrevented: true },
+				{ editorKeepsFocus: false, defaultPrevented: true }
+			]);
 		});
 
 		test('icon reset restores the default without changing the terminal color', async () => {
