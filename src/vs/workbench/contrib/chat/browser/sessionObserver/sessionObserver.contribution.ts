@@ -26,6 +26,7 @@ import { ChatViewContainerId, IChatWidget, IChatWidgetService } from '../chat.js
 import { ChatDraftRequestService } from './chatDraftRequestService.js';
 import { ChatInputSuggestionService } from './chatInputSuggestionService.js';
 import { ChatSessionObserverService } from './chatSessionObserverService.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIncludeUnsentInputConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
 /**
  * The feature flag for Next Action Prediction (NAP), the built-in extension `nap.nap-focus` that drafts the next message
@@ -33,17 +34,56 @@ import { ChatSessionObserverService } from './chatSessionObserverService.js';
  * dogfooded, and experiments can turn it on at startup. NAP reads it and stays dormant while it is off.
  */
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
+/** Whether the text the user typed but hasn't sent reaches NAP, so it can complete it. */
+export const NextActionPredictionIncludeUnsentInputSettingId = 'chat.nextActionPrediction.includeUnsentInput';
+/** Whether a new steer for a session out of view raises a notification. */
+export const NextActionPredictionNotificationsSettingId = 'chat.nextActionPrediction.notifications.enabled';
+/** In autopilot, whether NAP answers the agent's questions for the user, and applies its steers itself. */
+export const NextActionPredictionHarnessAnswerQuestionsSettingId = 'chat.nextActionPrediction.harness.answerQuestions';
+export const NextActionPredictionHarnessApplySteersSettingId = 'chat.nextActionPrediction.harness.applySteers';
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'chat',
 	properties: {
 		[NextActionPredictionEnabledSettingId]: {
 			type: 'boolean',
-			markdownDescription: localize('chat.nextActionPrediction.enabled', "Enable Next Action Prediction, which drafts the next message to your agent sessions and suggests a correction while they run. Takes effect after a reload."),
+			markdownDescription: localize('chat.nextActionPrediction.enabled', "Enable Next Action Prediction, which drafts the next message to your agent sessions and suggests a correction while they run. Copilot sessions in the agent host take it up at once; other sessions after a reload."),
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'startup' },
+			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey },
+		},
+		[NextActionPredictionIncludeUnsentInputSettingId]: {
+			type: 'boolean',
+			markdownDescription: localize('chat.nextActionPrediction.includeUnsentInput', "Let Next Action Prediction read what you have typed but not sent, so its suggestion can complete it. When off, it sees only how long the text is."),
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			agentHost: { key: AgentHostNextActionPredictionIncludeUnsentInputConfigKey },
+		},
+		[NextActionPredictionNotificationsSettingId]: {
+			type: 'boolean',
+			markdownDescription: localize('chat.nextActionPrediction.notifications.enabled', "Show a notification when Next Action Prediction suggests a correction for a session you aren't looking at."),
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+		},
+		[NextActionPredictionHarnessAnswerQuestionsSettingId]: {
+			type: 'boolean',
+			markdownDescription: localize('chat.nextActionPrediction.harness.answerQuestions', "In autopilot, let Next Action Prediction answer the agent's questions with the reply it predicts for you, instead of telling the agent you are away. Copilot sessions in the agent host only."),
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey },
+		},
+		[NextActionPredictionHarnessApplySteersSettingId]: {
+			type: 'boolean',
+			markdownDescription: localize('chat.nextActionPrediction.harness.applySteers', "In autopilot, let Next Action Prediction send its suggested corrections to the running agent itself. Copilot sessions in the agent host only."),
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey },
 		},
 	},
 });

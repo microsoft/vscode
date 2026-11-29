@@ -570,6 +570,17 @@ export const AgentHostAutoReplyEnabledConfigKey = 'autoReplyEnabled';
 
 export const AgentHostAutoReplyAnswer = 'The user is not available to answer your question. Choose a pragmatic option best aligned with the context of the request.';
 
+/**
+ * Root config keys forwarded from the renderer's `chat.nextActionPrediction.*` settings. A Copilot session asks the
+ * runtime for Next Action Prediction with them (`execution.nextActionPrediction`): the suggestions a client shows, and
+ * in autopilot the harness answering the agent's questions and applying its steers. The unsent input's text reaches
+ * the runtime only while {@link AgentHostNextActionPredictionIncludeUnsentInputConfigKey} is on.
+ */
+export const AgentHostNextActionPredictionEnabledConfigKey = 'nextActionPredictionEnabled';
+export const AgentHostNextActionPredictionIncludeUnsentInputConfigKey = 'nextActionPredictionIncludeUnsentInput';
+export const AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey = 'nextActionPredictionHarnessAnswerQuestions';
+export const AgentHostNextActionPredictionHarnessApplySteersConfigKey = 'nextActionPredictionHarnessApplySteers';
+
 export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
 /**
@@ -1013,6 +1024,30 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.autoReplyEnabled.description', "Whether VS Code's auto-reply setting is enabled. When `true`, `ask_user` questions are auto-answered instead of blocking on the user, mirroring autopilot mode."),
 		default: false,
 	}),
+	[AgentHostNextActionPredictionEnabledConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionEnabled.title', "Next Action Prediction"),
+		description: localize('agentHost.config.nextActionPredictionEnabled.description', "Whether VS Code's `chat.nextActionPrediction.enabled` setting is on. When `true`, Copilot sessions ask the runtime for suggestions of the user's next message and for steers while they run."),
+		default: false,
+	}),
+	[AgentHostNextActionPredictionIncludeUnsentInputConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionIncludeUnsentInput.title', "Next Action Prediction: Unsent Input"),
+		description: localize('agentHost.config.nextActionPredictionIncludeUnsentInput.description', "Whether the text the user typed but hasn't sent reaches Next Action Prediction, so it can complete it. When `false`, only its length does."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.title', "Next Action Prediction: Answer Questions in Autopilot"),
+		description: localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.description', "Whether, in autopilot, Next Action Prediction answers the agent's questions with the reply it predicts, instead of telling the agent the user is not available."),
+		default: false,
+	}),
+	[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionHarnessApplySteers.title', "Next Action Prediction: Apply Steers in Autopilot"),
+		description: localize('agentHost.config.nextActionPredictionHarnessApplySteers.description', "Whether, in autopilot, Next Action Prediction sends its steers to the running agent itself."),
+		default: false,
+	}),
 	[AgentHostSystemProxyEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.systemProxyEnabled.title', "System Proxy Discovery"),
@@ -1285,4 +1320,6 @@ export const clientOwnedApprovalRootConfigKeys: ReadonlySet<string> = new Set([
 	AgentHostAutoReplyEnabledConfigKey,
 	AgentHostWorkspaceTrustConfigKey,
 	AgentHostAssistedApprovalInstructionsConfigKey,
+	AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey,
+	AgentHostNextActionPredictionHarnessApplySteersConfigKey,
 ]);
