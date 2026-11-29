@@ -1515,6 +1515,47 @@ suite('NewChatWidget', () => {
 			assert.strictEqual(picked.get(), cloud);
 		});
 
+		test('a restored workspace that resolves after its draft\'s configuration synced the folder recreates the draft in the workspace, keeping the input', async () => {
+			const folder = URI.file('/work/app');
+			const workspaceConfig: ISessionWorkspaceConfig = { uri: URI.file('/work/app.code-workspace'), name: 'App', folders: [folder, URI.file('/work/lib')] };
+			// The folder-only draft created at startup, before the workspace's file was known
+			const draft = upcastPartial<ISession>({ sessionId: 'draft', providerId: 'local', status: constObservable(SessionStatus.Untitled), workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: [upcastPartial<ISessionFolder>({ root: folder })] })) });
+			// The picker's selection as its tests show it through the draft's sync and the catalog's arrival
+			const selected = observableValue<ISessionWorkspaceConfig | undefined>('selectedWorkspaceConfig', undefined);
+			const synced: unknown[] = [];
+			const recreated: (string | undefined)[] = [];
+			const widget = Object.assign(Object.create(NewChatWidget.prototype), {
+				_session: constObservable(draft),
+				_environment: constObservable(undefined),
+				_workspaceOptOutEnabled: constObservable(false),
+				uriIdentityService: { extUri },
+				sessionsProvidersService: { getProvider: () => undefined },
+				_workspacePicker: {
+					selectedFolderUri: folder,
+					selectedResolved: { providerId: 'local' },
+					get selectedWorkspaceConfig() { return selected.get(); },
+					addedSessionFolderUris: [],
+					setSelectedWorkspace: (folderUri: URI, options: { sessionWorkspaceUri?: URI; origin?: WorkspaceSelectionOrigin }) => { synced.push({ folder: folderUri.path, sessionWorkspaceUri: options.sessionWorkspaceUri, origin: options.origin }); },
+				},
+				_onWorkspaceSelected: async () => { recreated.push(selected.get()?.uri.path); },
+				// Only focused: a selection that recreates the draft leaves what the user typed
+				_newChatInput: { focus: () => { } },
+			});
+			const sync = Reflect.get(NewChatWidget.prototype, '_syncWorkspacePickerDevContainerMode') as (this: unknown, session: ISession, persist: boolean, origin: WorkspaceSelectionOrigin) => URI | undefined;
+
+			// The draft's configuration resolves before the workspace's file is known
+			sync.call(widget, draft, false, WorkspaceSelectionOrigin.SessionSync);
+			await handleWorkspaceSelection.call(widget, folder, true);
+			// The picker announces its restored selection again once the workspace's file is known
+			selected.set(workspaceConfig, undefined);
+			await handleWorkspaceSelection.call(widget, folder, true);
+
+			assert.deepStrictEqual({ synced, recreated }, {
+				synced: [{ folder: '/work/app', sessionWorkspaceUri: undefined, origin: WorkspaceSelectionOrigin.SessionSync }],
+				recreated: ['/work/app.code-workspace'],
+			});
+		});
+
 		function createHarness(compatible: boolean, onSelect: () => Promise<void> = async () => { }) {
 			const calls: string[] = [];
 			let selectedFolder: URI | undefined = folder;

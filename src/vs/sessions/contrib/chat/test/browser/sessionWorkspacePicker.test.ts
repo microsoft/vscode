@@ -633,7 +633,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 		await picker.dispatchItem(workspaceRows()[0].item!);
 		const selection = (restored: WorkspacePicker) => ({ folder: restored.selectedFolderUri?.path, workspace: restored.selectedSessionWorkspace?.name, config: restored.selectedWorkspaceConfig?.folders.map(folder => folder.path) });
 		// As VS Code's recent workspace files load after startup, and a workspace file goes missing
-		const restoreThen = (initial: readonly IRecentSessionWorkspace[], later: readonly IRecentSessionWorkspace[], pick?: URI) => {
+		const restoreThen = (initial: readonly IRecentSessionWorkspace[], later: readonly IRecentSessionWorkspace[], pick?: URI, syncedDraft?: URI) => {
 			const catalog = observableValue<readonly IRecentSessionWorkspace[]>('catalog', initial);
 			const restored = setupPicker(true, undefined, undefined, catalog, storage).picker;
 			const before = selection(restored);
@@ -641,6 +641,10 @@ suite('WorkspacePicker - Workspaces group', () => {
 			store.add(restored.onDidSelectWorkspace(folder => announced.push(folder?.path)));
 			if (pick) {
 				restored.setSelectedWorkspace(pick, { fireEvent: false, origin: WorkspaceSelectionOrigin.User, persist: false });
+			}
+			if (syncedDraft) {
+				// As the composer syncs the folder of its draft when the draft's configuration resolves
+				restored.setSelectedWorkspace(syncedDraft, { fireEvent: false, providerId: 'local-agent-host', persist: false, preferDevContainer: false, origin: WorkspaceSelectionOrigin.SessionSync, sessionWorkspaceUri: undefined, sessionFolders: [syncedDraft] });
 			}
 			catalog.set(later, undefined);
 			return { before, after: selection(restored), announced };
@@ -654,12 +658,16 @@ suite('WorkspacePicker - Workspaces group', () => {
 			missingLater: restoreThen([host], [missingHost]),
 			editedLater: restoreThen([host], [editedHost]),
 			pickedBeforeKnown: restoreThen([], [host], URI.file('/agent-host/other')),
+			draftSyncedBeforeKnown: restoreThen([], [host], undefined, URI.file('/agent-host/app')),
+			otherDraftSyncedBeforeKnown: restoreThen([], [host], undefined, URI.file('/agent-host/other')),
 		}, {
 			known: inHost(),
 			missing: appOnly(),
 			knownLater: { before: appOnly(), after: inHost(), announced: ['/agent-host/app'] },
 			missingLater: { before: inHost(), after: appOnly(), announced: ['/agent-host/app'] },
 			editedLater: { before: inHost(), after: inHost(['/agent-host/app', '/agent-host/docs']), announced: ['/agent-host/app'] },
+			draftSyncedBeforeKnown: { before: appOnly(), after: inHost(), announced: ['/agent-host/app'] },
+			otherDraftSyncedBeforeKnown: { before: appOnly(), after: { folder: '/agent-host/other', workspace: undefined, config: undefined }, announced: [] },
 			pickedBeforeKnown: { before: appOnly(), after: { folder: '/agent-host/other', workspace: undefined, config: undefined }, announced: [] },
 		});
 	});

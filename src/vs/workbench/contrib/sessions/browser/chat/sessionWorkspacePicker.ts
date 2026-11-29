@@ -340,7 +340,7 @@ export class WorkspacePicker extends Disposable {
 	private readonly _selectedWorkspaceFileWatch = this._register(new MutableDisposable());
 	private _watchedSelectedWorkspaceUri: URI | undefined;
 	/**
-	 * The folders the restored workspace resolved to when its selection was last announced, until the user picks. The
+	 * The folders the restored workspace resolved to when its selection was last announced, until another selection. The
 	 * workspace may resolve later or differently: VS Code's recent workspace files load after startup, and the files of
 	 * the Agents' own workspaces are read again after their stored folders.
 	 */
@@ -1591,6 +1591,8 @@ export class WorkspacePicker extends Disposable {
 		const addedSessionFolders = keepsSession
 			? this._addedSessionFolders
 			: this._getAddedSessionFolders(folderUri, sessionWorkspaceUri, options?.sessionFolders);
+		// The draft of a restored selection syncing its folder keeps the selection following its workspace
+		const restoredSessionWorkspaceFolders = keepsSession && !options?.sessionWorkspaceUri ? this._restoredSessionWorkspaceFolders : undefined;
 		this._selectFolder(
 			folderUri,
 			options?.fireEvent ?? true,
@@ -1602,6 +1604,7 @@ export class WorkspacePicker extends Disposable {
 			// Before the selection's events, so that its pills never go away meanwhile
 			addedSessionFolders,
 		);
+		this._restoredSessionWorkspaceFolders = restoredSessionWorkspaceFolders;
 	}
 
 	/** The folders of a session besides its folder and its workspace's folders. */
@@ -1801,7 +1804,7 @@ export class WorkspacePicker extends Disposable {
 	 */
 	private _reannounceRestoredSessionWorkspace(): void {
 		const previous = this._restoredSessionWorkspaceFolders;
-		if (previous === undefined || this._userHasPicked) {
+		if (previous === undefined) {
 			return;
 		}
 		const folders = this._getSelectedSessionWorkspaceFolders();
