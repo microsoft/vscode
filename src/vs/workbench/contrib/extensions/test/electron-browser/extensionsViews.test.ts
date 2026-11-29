@@ -504,6 +504,14 @@ suite('ExtensionsViews Tests', () => {
 			assert.strictEqual(result.length, 1, 'Unexpected number of results for @disabled query with quoted category inlcuding space');
 			assert.strictEqual(result.get(0).name, localDisabledLanguage.manifest.name, 'Unexpected extension for @disabled query with quoted category including space.');
 		});
+
+		const excludedThemes = await testableView.show('@installed category:-themes');
+		const excludedThemesNames = Array.from({ length: excludedThemes.length }, (_, i) => excludedThemes.get(i).name);
+		assert.deepStrictEqual(excludedThemesNames, [
+			localRandom.manifest.name,
+			localEnabledLanguage.manifest.name,
+			localDisabledLanguage.manifest.name,
+		]);
 	});
 
 	test('Test local query with sorting order', async () => {
