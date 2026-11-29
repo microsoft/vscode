@@ -2156,7 +2156,8 @@ suite('Sessions - Actions', () => {
 		assert.deepStrictEqual({
 			header: header && { group: header.group, order: header.order, when: header.when?.serialize() },
 			newSessionInHeader: MenuRegistry.getMenuItems(Menus.SidebarSessionsHeader).filter(isIMenuItem).some(item => item.command.id === NEW_SESSION_ACTION_ID),
-			menu: MenuRegistry.getMenuItems(Menus.SidebarSessionsNew).filter(isIMenuItem).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(item => item.command.id),
+			// The ways to start a session; other groups, such as New Workspace..., register with their own contributions
+			menu: MenuRegistry.getMenuItems(Menus.SidebarSessionsNew).filter(isIMenuItem).filter(item => item.group === '1_new').sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(item => item.command.id),
 		}, {
 			header: { group: 'navigation', order: 0, when: SessionsListRearrangeContext.negate().serialize() },
 			newSessionInHeader: false,

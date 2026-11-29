@@ -589,9 +589,13 @@ function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number
 	}
 }
 
-/** The workspace group label a session belongs to (matches {@link groupByWorkspace}). */
+/**
+ * The workspace group label a session belongs to (matches {@link groupByWorkspace}): the name of the `.code-workspace` file it
+ * was created in, else its workspace's label, which a provider can keep as its default folder's.
+ */
 export function sessionWorkspaceLabel(session: ISession): string {
-	return session.workspace.get()?.label || localize('unknown', "Unknown");
+	const workspace = session.workspace.get();
+	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
 }
 
 export function groupByWorkspace(sessions: ISession[]): ISessionSection[] {
@@ -722,6 +726,11 @@ export function isGroupingSpecificCollapseStateId(id: string): boolean {
 }
 
 function workspaceCollapseStateId(sessions: readonly ISession[]): string | undefined {
+	// Sessions created in a workspace file list under the name they recorded, and keep their state under their section's id: their
+	// workspace's resource can be their default folder's, and one file can have sections of several names
+	if (sessions.some(session => session.workspace.get()?.workspaceConfig)) {
+		return undefined;
+	}
 	const resource = sessions[0]?.workspace.get()?.uri.toString();
 	return resource && sessions.every(session => session.workspace.get()?.uri.toString() === resource)
 		? `workspace:${resource}`
