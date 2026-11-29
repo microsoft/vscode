@@ -6358,6 +6358,45 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
+	test('openNewSession asks to trust every folder of the session in turn, and stops at the first the user declines', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		// The trust service answers at once for a folder that is already trusted
+		const trustedFolder = URI.file('/trusted');
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const open = async (folders: readonly URI[], declined?: URI) => {
+			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+			};
+			const prompted: string[] = [];
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+					prompted.push(options.uri.path);
+					return options.uri.toString() !== declined?.toString();
+				}
+			};
+			const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
+			const result = await view.openNewSession({ folderUri: alpha, folders });
+			return { prompted, trustDeclined: result.trustDeclined };
+		};
+
+		assert.deepStrictEqual({
+			allTrusted: await open([alpha, trustedFolder, beta]),
+			betaDeclined: await open([alpha, beta, trustedFolder], beta),
+			alphaDeclined: await open([alpha, beta], alpha),
+		}, {
+			allTrusted: { prompted: ['/alpha', '/trusted', '/beta'], trustDeclined: false },
+			betaDeclined: { prompted: ['/alpha', '/beta'], trustDeclined: true },
+			alphaDeclined: { prompted: ['/alpha'], trustDeclined: true },
+		});
+	});
+
 	test('cancelled openNewSession does not replace a newer draft after workspace trust resolves', async () => {
 		const staleFolder = URI.file('/stale');
 		const latestFolder = URI.file('/latest');

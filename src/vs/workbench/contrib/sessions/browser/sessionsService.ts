@@ -2179,16 +2179,19 @@ export class SessionsService extends Disposable implements ISessionsService {
 			// reflects the workspace that is actually about to be created.
 			const resolved = this.sessionsManagementService.resolveWorkspace(folderUri, options?.providerId);
 			if (resolved?.workspace.requiresWorkspaceTrust) {
-				const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
-					uri: folderUri,
-					message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-					remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
-				});
-				if (token.isCancellationRequested) {
-					return { session: undefined, trustDeclined: false };
-				}
-				if (!trusted) {
-					return { session: undefined, trustDeclined: true };
+				// The agent works in every folder of the session, not only its first: each is asked for in turn (no-op when trusted)
+				for (const folder of options?.folders ?? options?.workspaceConfig?.folders ?? [folderUri]) {
+					const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
+						uri: folder,
+						message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+						remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
+					});
+					if (token.isCancellationRequested) {
+						return { session: undefined, trustDeclined: false };
+					}
+					if (!trusted) {
+						return { session: undefined, trustDeclined: true };
+					}
 				}
 			}
 
