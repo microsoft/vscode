@@ -425,6 +425,31 @@ suite('SyncedCustomizationBundler', () => {
 		});
 	});
 
+	test('applies skill .gitignore files without re-including base exclusions or ignoring case on case-sensitive sources', async () => {
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/triage/SKILL.md', 'skill content');
+		await seedFile('/skills/triage/.gitignore', '!.git\n!node_modules/\ncache/\n');
+		await seedFile('/skills/triage/.git', 'gitdir: ../../.git/worktrees/triage');
+		await seedFile('/skills/triage/node_modules/pkg/index.js', 'module');
+		await seedFile('/skills/triage/cache/data.ndjson', 'cached');
+		await seedFile('/skills/triage/Cache/asset.txt', 'asset');
+
+		await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+
+		const synced = (path: string) => fileService.exists(URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/skills/triage/${path}` }));
+		assert.deepStrictEqual({
+			git: await synced('.git'),
+			nodeModules: await synced('node_modules/pkg/index.js'),
+			cache: await synced('cache/data.ndjson'),
+			differentlyCasedAsset: await synced('Cache/asset.txt'),
+		}, {
+			git: false,
+			nodeModules: false,
+			cache: false,
+			differentlyCasedAsset: true,
+		});
+	});
+
 	test('includes a symlinked SKILL.md entrypoint but excludes nested symlinks', async () => {
 		const bundler = createBundler();
 		const skill = await seedFile('/skills/symlinks/SKILL.md', 'skill content');

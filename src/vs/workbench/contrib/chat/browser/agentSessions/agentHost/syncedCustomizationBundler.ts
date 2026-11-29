@@ -12,7 +12,7 @@ import { ResourceMap } from '../../../../../../base/common/map.js';
 import { basename, dirname, extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { hash, hashAsync, StringSHA1 } from '../../../../../../base/common/hash.js';
-import { IFileService, IFileStat, IFileStatWithPartialMetadata } from '../../../../../../platform/files/common/files.js';
+import { FileSystemProviderCapabilities, IFileService, IFileStat, IFileStatWithPartialMetadata } from '../../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
@@ -95,7 +95,7 @@ class DrainingFileOperationLimiter implements IDisposable {
 	}
 }
 
-async function collectDirectoryFiles(fileService: IFileService, logService: ILogService, root: URI, directory: URI, queueFileOperation: QueueFileOperation, parentIgnore = SKILL_DIRECTORY_IGNORE): Promise<IFileStatWithPartialMetadata[]> {
+async function collectDirectoryFiles(fileService: IFileService, logService: ILogService, root: URI, directory: URI, queueFileOperation: QueueFileOperation, parentIgnore?: IgnoreFile): Promise<IFileStatWithPartialMetadata[]> {
 	const stat = await queueFileOperation(() => fileService.resolve(directory));
 	const ignore = await readSkillDirectoryIgnore(fileService, logService, root, directory, stat.children, queueFileOperation, parentIgnore);
 	const children = (await Promise.all((stat.children ?? []).map(async child => {
@@ -114,7 +114,9 @@ async function collectDirectoryFiles(fileService: IFileService, logService: ILog
 		if (relativePath === undefined) {
 			throw new Error(`Unable to resolve skill resource path: ${child.resource.toString()}`);
 		}
-		if (child.isSymbolicLink || !ignore.isPathIncludedInTraversal(`/${relativePath}`, child.isDirectory)) {
+		// Checked separately so a skill's negated ignore rules cannot re-include these.
+		const path = `/${relativePath}`;
+		if (child.isSymbolicLink || !SKILL_DIRECTORY_IGNORE.isPathIncludedInTraversal(path, child.isDirectory) || (ignore && !ignore.isPathIncludedInTraversal(path, child.isDirectory))) {
 			return [];
 		}
 		if (child.isDirectory) {
@@ -128,9 +130,10 @@ async function collectDirectoryFiles(fileService: IFileService, logService: ILog
 /**
  * Layers a `.gitignore` found in {@link directory} on top of {@link parent},
  * so data a skill keeps next to its instructions (caches, build output) is
- * not synced to agent hosts.
+ * not synced to agent hosts. Rules match case-insensitively only when the
+ * source file system is case-insensitive.
  */
-async function readSkillDirectoryIgnore(fileService: IFileService, logService: ILogService, root: URI, directory: URI, children: readonly IFileStat[] | undefined, queueFileOperation: QueueFileOperation, parent: IgnoreFile): Promise<IgnoreFile> {
+async function readSkillDirectoryIgnore(fileService: IFileService, logService: ILogService, root: URI, directory: URI, children: readonly IFileStat[] | undefined, queueFileOperation: QueueFileOperation, parent: IgnoreFile | undefined): Promise<IgnoreFile | undefined> {
 	const gitignore = children?.find(child => child.name === '.gitignore' && child.isFile && !child.isSymbolicLink);
 	if (!gitignore) {
 		return parent;
@@ -141,7 +144,8 @@ async function readSkillDirectoryIgnore(fileService: IFileService, logService: I
 	}
 	try {
 		const content = await queueFileOperation(() => fileService.readFile(gitignore.resource));
-		return new IgnoreFile(content.value.toString(), `/${relativeDirectory}`, parent, true);
+		const ignoreCase = !fileService.hasCapability(gitignore.resource, FileSystemProviderCapabilities.PathCaseSensitive);
+		return new IgnoreFile(content.value.toString(), `/${relativeDirectory}`, parent, ignoreCase);
 	} catch (error) {
 		if (isCancellationError(error)) {
 			throw error;
