@@ -4353,33 +4353,50 @@ suite('ProtocolServerHandler', () => {
 		test('releases the output holds of a connection that a reconnect supersedes, and restores them if it becomes active again', async () => {
 			stateManager.createSession(makeSessionSummary());
 			const holds: string[] = [];
+			const events: string[] = [];
+			let nextHold = 0;
 			agentService.holdChannelOutput = channel => {
+				const id = ++nextHold;
 				holds.push(channel);
-				return toDisposable(() => holds.splice(holds.indexOf(channel), 1));
+				events.push(`hold ${id}`);
+				return toDisposable(() => {
+					holds.splice(holds.indexOf(channel), 1);
+					events.push(`release ${id}`);
+				});
+			};
+			const subscribeSlowly = async (transport: MockProtocolTransport, id: number) => {
+				const subscribed = waitForResponse(transport, id);
+				transport.simulateMessage(request(id, 'subscribe', { channel: sessionUri, flowControl: { receive: { windowBytes: 1024, maxFrameBytes: 1024 } } }));
+				await subscribed;
+				await timeout(0);
+			};
+			// The client never credits, so these queue on its active connection until it falls behind.
+			const fallBehind = (from: number) => {
+				for (let i = from; i < from + 600; i++) {
+					stateManager.dispatchServerAction(sessionUri, { type: ActionType.SessionTitleChanged, title: `Title ${i}` });
+				}
 			};
 			const first = connectClient('superseded-client');
-			const subscribed = waitForResponse(first, 2);
-			first.simulateMessage(request(2, 'subscribe', { channel: sessionUri, flowControl: { receive: { windowBytes: 1024, maxFrameBytes: 1024 } } }));
-			await subscribed;
-			await timeout(0);
-			// The client never credits, so these queue on the first connection until it falls behind.
-			for (let i = 0; i < 600; i++) {
-				stateManager.dispatchServerAction(sessionUri, { type: ActionType.SessionTitleChanged, title: `Title ${i}` });
-			}
+			await subscribeSlowly(first, 2);
+			fallBehind(0);
 			const whileBehind = [...holds];
 
 			const second = connectClient('superseded-client');
 			await timeout(0);
 			const afterReconnect = [...holds];
 			const initialized = second.sent.some(message => isJsonRpcResponse(message) && message.id === 1);
+			await subscribeSlowly(second, 2);
+			fallBehind(600);
 			second.simulateClose();
 			await timeout(0);
 
-			assert.deepStrictEqual({ whileBehind, afterReconnect, initialized, afterNewerCloses: holds }, {
+			// The first connection's hold must be restored before the second's is released, so no output slips through in between.
+			assert.deepStrictEqual({ whileBehind, afterReconnect, initialized, afterNewerCloses: holds, events }, {
 				whileBehind: [sessionUri],
 				afterReconnect: [],
 				initialized: true,
 				afterNewerCloses: [sessionUri],
+				events: ['hold 1', 'release 1', 'hold 2', 'hold 3', 'release 2'],
 			});
 		});
 

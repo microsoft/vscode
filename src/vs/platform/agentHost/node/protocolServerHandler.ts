@@ -1050,9 +1050,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					const subscriptionCount = client.subscriptions.size;
 					const chatViews = this._chatViews(client);
 					record.connections.splice(connectionIndex, 1);
+					// Restore first: releasing this connection's holds can send held output to the connection that is active again.
+					this._restoreOutputHolds(record);
 					this._releaseClientSubscriptions(client, record);
 					this._rejectPendingReverseRequestsForConnection(client);
-					this._restoreOutputHolds(record);
 					if (record.connections.length === 0) {
 						this._logService.info(`[ProtocolServer] Client disconnected: ${client.clientId}, subscriptions=${subscriptionCount}`);
 						this._clients.set(client.clientId, {
@@ -2175,9 +2176,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const connectionIndex = record.connections.indexOf(client);
 			if (connectionIndex !== -1) {
 				record.connections.splice(connectionIndex, 1);
+				this._restoreOutputHolds(record);
 				this._releaseClientSubscriptions(client, record);
 				this._rejectPendingReverseRequestsForConnection(client);
-				this._restoreOutputHolds(record);
 			}
 			if (record.connections.length === 0) {
 				if (previousRecord?.state === 'grace') {
