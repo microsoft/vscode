@@ -1118,7 +1118,7 @@ function createSessionsListActions(): DisposableStore {
 			if (folderUri) {
 				await accessor.get(IHostService).openWindow([{ folderUri }], {
 					forceNewWindow: true,
-					agentsMode: accessor.get(IAgentsModeService).isActive || undefined,
+					startInAgentsMode: accessor.get(IAgentsModeService).isActive || undefined,
 				});
 			}
 		}

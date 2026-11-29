@@ -36,4 +36,18 @@ suite('WindowsMainService - Open in Agents mode', () => {
 			targetMatches: true, remoteAuthority: undefined, agentsMode: undefined, openedChat: undefined,
 		});
 	});
+
+	test('reveals an existing folder or workspace without changing its mode and hands off the session', async () => {
+		const session = 'agent-host-copilotcli:/selected';
+		assert.deepStrictEqual([
+			await ipcRenderer.invoke('vscode:test-open-window-agents-mode', 'folder', true, session, true),
+			await ipcRenderer.invoke('vscode:test-open-window-agents-mode', 'workspace', true, session, true),
+		], Array(2).fill({ loaded: false, focused: true, agentsMode: false, openedChat: session, providerAware: true }));
+	});
+
+	test('does not opt a local workspace file with a virtual folder into Agents mode', async () => {
+		assert.deepStrictEqual(await ipcRenderer.invoke('vscode:test-open-window-agents-mode', 'mixedWorkspace', true), {
+			targetMatches: true, remoteAuthority: undefined, agentsMode: undefined, openedChat: undefined,
+		});
+	});
 });

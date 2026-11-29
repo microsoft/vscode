@@ -34,10 +34,11 @@ CommandsRegistry.registerCommand('_remoteCLI.openExternal', function (accessor: 
 
 CommandsRegistry.registerCommand('_remoteCLI.windowOpen', function (accessor: ServicesAccessor, toOpen: IWindowOpenable[], options: IOpenWindowOptions) {
 	const commandService = accessor.get(ICommandService);
+	const windowOptions = options ? { ...options, startInAgentsMode: undefined } : options;
 	if (!toOpen.length) {
-		return commandService.executeCommand('_files.newWindow', options);
+		return commandService.executeCommand('_files.newWindow', windowOptions);
 	}
-	return commandService.executeCommand('_files.windowOpen', toOpen, options);
+	return commandService.executeCommand('_files.windowOpen', toOpen, windowOptions);
 });
 
 CommandsRegistry.registerCommand('_remoteCLI.getSystemStatus', function (accessor: ServicesAccessor): Promise<string | undefined> {

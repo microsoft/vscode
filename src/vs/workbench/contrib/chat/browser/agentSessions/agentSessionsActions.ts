@@ -47,7 +47,11 @@ import { AICustomizationManagementCommands } from '../../common/aiCustomizationW
 import { AgentsModeActive } from './agentsModeActions.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
-import { ISession } from '../../../../services/sessions/common/session.js';
+import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
+import { IFileService, FileOperationError, FileOperationResult } from '../../../../../platform/files/common/files.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWindowOpenable } from '../../../../../platform/window/common/window.js';
+import { isWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier } from '../../../../../platform/workspace/common/workspace.js';
 
 const AGENT_SESSIONS_CATEGORY = localize2('chatSessions', "Chat Agent Sessions");
 
@@ -1058,6 +1062,7 @@ abstract class BaseOpenAgentSessionAction extends BaseAgentSessionAction {
 		}
 	}
 
+	/** Opens the chat using this action's editor target and options. */
 	protected async openChatInTargetGroup(chatWidgetService: IChatWidgetService, resource: URI): Promise<void> {
 		await chatWidgetService.openSession(resource, this.getTargetGroup(), {
 			...this.getOptions(),
@@ -1187,28 +1192,61 @@ export class OpenAgentSessionInNewWindowAction extends BaseOpenAgentSessionActio
 			return super.run(accessor, sessionContext);
 		}
 
-		// Only the shared Sessions list passes full session rows with workspace and main chat information.
-		const sessions: readonly ISession[] = sessionContext;
-		if (sessions.some(session => typeof session?.workspace?.get !== 'function' || typeof session.mainChat?.get !== 'function')) {
+		const candidates: readonly { readonly resource: URI }[] = sessionContext;
+		if (!this.isSessionsListContext(candidates)) {
 			return super.run(accessor, sessionContext);
 		}
 
 		const hostService = accessor.get(IHostService);
 		const chatWidgetService = accessor.get(IChatWidgetService);
+		const agentSessionsService = accessor.get(IAgentSessionsService);
+		const fileService = accessor.get(IFileService);
+		const extUri = accessor.get(IUriIdentityService).extUri;
+		const sessions = candidates.filter(session => {
+			const legacy = agentSessionsService.getSession(session.resource);
+			return legacy && (this.supportsChildSessions || !isAgentSessionChild(legacy));
+		});
+		const openedTargets: URI[][] = [];
 		for (const session of sessions) {
 			const workspace = session.workspace.get();
 			const workspaceUri = workspace?.workspaceConfig?.uri;
-			const folderUri = workspace?.folders[0]?.root;
-			const toOpen = workspaceUri?.scheme === Schemas.file ? { workspaceUri }
-				: folderUri?.scheme === Schemas.file ? { folderUri }
-					: undefined;
+			const resources = workspaceUri?.scheme === Schemas.file ? [workspaceUri] : workspace?.folders.map(folder => folder.workingDirectory) ?? [];
+			const toOpen: IWindowOpenable[] = workspaceUri?.scheme === Schemas.file ? [{ workspaceUri }] : resources.map(folderUri => ({ folderUri }));
 			const chatResource = session.mainChat.get().resource;
-			if (toOpen) {
-				await hostService.openWindow([toOpen], { forceNewWindow: true, agentsMode: true, chatSessionToOpen: chatResource });
-			} else {
+			if (!isSessionCreated(session) || !resources.length || resources.some(resource => resource.scheme !== Schemas.file)) {
 				await this.openChatInTargetGroup(chatWidgetService, chatResource);
+				continue;
 			}
+			if (openedTargets.some(target => target.length === resources.length && target.every((resource, index) => extUri.isEqual(resource, resources[index])))) {
+				continue;
+			}
+			let missing = false;
+			try {
+				await Promise.all(resources.map(resource => fileService.resolve(resource)));
+			} catch (error) {
+				if (!(error instanceof FileOperationError) || error.fileOperationResult !== FileOperationResult.FILE_NOT_FOUND) {
+					throw error;
+				}
+				missing = true;
+			}
+			// A folder or workspace opens in at most one window: when one already has it, the main process reveals
+			// that window instead of creating a new one, so keep the session in the auxiliary chat window instead.
+			const windows = await hostService.getWindows({ includeAuxiliaryWindows: false });
+			const alreadyOpen = resources.length === 1 && windows.some(window => {
+				const uri = isWorkspaceIdentifier(window.workspace) ? window.workspace.configPath : isSingleFolderWorkspaceIdentifier(window.workspace) ? window.workspace.uri : undefined;
+				return extUri.isEqual(uri, resources[0]);
+			});
+			if (missing || alreadyOpen) {
+				await this.openChatInTargetGroup(chatWidgetService, chatResource);
+				continue;
+			}
+			await hostService.openWindow(toOpen, { forceNewWindow: true, startInAgentsMode: true, chatSessionToOpen: session.resource });
+			openedTargets.push(resources);
 		}
+	}
+
+	private isSessionsListContext(context: readonly { readonly resource: URI }[]): context is readonly ISession[] {
+		return context.every(candidate => 'sessionId' in candidate && typeof candidate.sessionId === 'string');
 	}
 
 	protected getTargetGroup(): PreferredGroup {

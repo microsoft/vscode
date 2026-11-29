@@ -70,7 +70,7 @@ export const openWindowCommand = (accessor: ServicesAccessor, toOpen: IWindowOpe
 			return openable;
 		});
 
-		hostService.openWindow(toOpen, options);
+		hostService.openWindow(toOpen, options ? { ...options, startInAgentsMode: undefined } : undefined);
 	}
 };
 

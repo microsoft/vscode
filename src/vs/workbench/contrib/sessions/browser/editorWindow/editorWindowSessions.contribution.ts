@@ -90,6 +90,10 @@ import { WorkspaceFolderManagementContribution } from '../workspaceFolderManagem
 import { AgentsModeEditorHistoryContribution } from './agentsModeEditorHistory.js';
 import { SessionsWorkspaceFolderLabelService } from '../sessionsWorkspaceFolderLabelService.js';
 import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
+import { registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { OpenSessionInAgentsModeAction } from './editorWindowSessionActions.js';
+
+registerAction2(OpenSessionInAgentsModeAction);
 
 // The sessions services of an editor window, for the sessions features it can host. Every one is created only as it is
 // first used, and nothing in the window uses them until such a feature does.

@@ -17,7 +17,24 @@ import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../browser/fileConstants.js';
 import { IExplorerService } from '../../browser/files.js';
 import { ExplorerView } from '../../browser/views/explorerView.js';
 import { SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../../common/files.js';
-import '../../browser/fileCommands.js';
+import { openWindowCommand } from '../../browser/fileCommands.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { IOpenWindowOptions } from '../../../../../platform/window/common/window.js';
+
+suite('File window open command', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	test('does not allow external callers to opt a window into Agents mode', () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		const opened: (IOpenWindowOptions | undefined)[] = [];
+		instantiationService.stub(IEnvironmentService, {});
+		instantiationService.stub(IHostService, upcastPartial<IHostService>({
+			openWindow: async (_toOpen?: unknown, options?: IOpenWindowOptions) => { opened.push(options); },
+		}));
+		instantiationService.invokeFunction(openWindowCommand, [{ folderUri: URI.file('/workspace') }], { forceNewWindow: true, startInAgentsMode: true });
+		assert.deepStrictEqual(opened, [{ forceNewWindow: true, startInAgentsMode: undefined }]);
+	});
+});
 
 suite('Reveal in Explorer command', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

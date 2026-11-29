@@ -59,7 +59,7 @@ suite('Sessions list actions', () => {
 			instantiationService.stub(IHostService, upcastPartial<IHostService>({
 				openWindow: async (toOpen?: unknown, options?: IOpenWindowOptions) => {
 					for (const window of toOpen as IWindowOpenable[]) {
-						opened.push({ folder: (window as IFolderToOpen).folderUri.toString(), forceNewWindow: options?.forceNewWindow, agentsMode: options?.agentsMode });
+						opened.push({ folder: (window as IFolderToOpen).folderUri.toString(), forceNewWindow: options?.forceNewWindow, agentsMode: options?.startInAgentsMode });
 					}
 				},
 			}));

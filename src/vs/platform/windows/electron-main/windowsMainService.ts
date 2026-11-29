@@ -970,11 +970,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			}
 		}
 
-		if (openConfig.urisToOpen?.length && openConfig.agentsMode && openConfig.forceNewWindow && !openConfig.forceReuseWindow) {
-			pathsToOpen = pathsToOpen.map(path => {
-				const uri = isWorkspaceIdentifier(path.workspace) ? path.workspace.configPath : path.workspace?.uri;
-				return uri?.scheme === Schemas.file && !path.remoteAuthority ? { ...path, agentsMode: true } : path;
-			});
+		if (openConfig.urisToOpen?.length && openConfig.startInAgentsMode && openConfig.forceNewWindow && !openConfig.forceReuseWindow) {
+			pathsToOpen = await Promise.all(pathsToOpen.map(async path => {
+				if (path.remoteAuthority) {
+					return path;
+				}
+				if (isSingleFolderWorkspacePathToOpen(path)) {
+					return path.workspace.uri.scheme === Schemas.file ? { ...path, agentsMode: true } : path;
+				}
+				if (isWorkspacePathToOpen(path) && path.workspace.configPath.scheme === Schemas.file) {
+					const workspace = await this.workspacesManagementMainService.resolveLocalWorkspace(path.workspace.configPath);
+					return workspace?.folders.every(folder => folder.uri.scheme === Schemas.file) ? { ...path, agentsMode: true } : path;
+				}
+				return path;
+			}));
 		}
 
 		// The paths that were asked for, without windows restored next to them
