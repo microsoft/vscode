@@ -386,6 +386,19 @@ suite('AgentsModeWorkspaceService', () => {
 		]);
 	}));
 
+	test('a folder window that mounts its own folder under another name in the mode hears the folder change on leaving', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folderUri = joinPath(ROOT, 'folder');
+		const folderObject = await createWindowWithFolderSetting({ id: 'folder-window', uri: folderUri }, folderUri);
+		await folderObject.setAgentsMode(true);
+		await folderObject.addFolders([{ uri: folderUri, name: 'repository' }]);
+		const events: { added: string[]; removed: string[]; changed: string[]; name: string }[] = [];
+		disposables.add(folderObject.onDidChangeWorkspaceFolders(e => events.push({ added: e.added.map(f => f.name), removed: e.removed.map(f => f.name), changed: e.changed.map(f => f.name), name: folderObject.getWorkspace().folders[0].name })));
+
+		await folderObject.setAgentsMode(false);
+
+		assert.deepStrictEqual(events, [{ added: [], removed: [], changed: ['repository'], name: 'folder' }]);
+	}));
+
 	test('editors open in a folder of a multi-root window hear that its folder settings stop and start applying', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const [first, second] = [joinPath(ROOT, 'first'), joinPath(ROOT, 'second')];
 		await fileService.createFolder(second);

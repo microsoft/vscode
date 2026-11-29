@@ -7,7 +7,6 @@ import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { extUri } from '../../../../../base/common/resources.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -61,10 +60,10 @@ suite('Folder Location in Window Title and Command Center', () => {
 		return { title, locationService, onDidChangeLocation, workspace };
 	}
 
-	async function changes(title: WindowTitle, action: () => void): Promise<number> {
+	async function changes(title: WindowTitle, action: () => unknown): Promise<number> {
 		let count = 0;
 		const listener = title.onDidChange(() => count++);
-		action();
+		await action();
 		await new Promise(resolve => setTimeout(resolve, 10));
 		listener.dispose();
 		return count;
@@ -174,7 +173,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 		// a plain folder with its directory's name
 		async function createAgentsModeWindowTitle(uri: URI, name: string, agentsModeActive: boolean) {
 			const instantiationService = workbenchInstantiationService({}, disposables);
-			const agentsWorkspace = disposables.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, new class extends mock<IUriIdentityService>() { override readonly extUri = extUri; }()));
+			const agentsWorkspace = disposables.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, instantiationService.get(IUriIdentityService)));
 			await agentsWorkspace.addFolders([{ uri, name }]);
 			instantiationService.stub(IConfigurationService, new TestConfigurationService({ window: { title: '${rootName}|${rootNameShort}', titleSeparator: ' - ' } }));
 			instantiationService.stub(IWorkspaceContextService, agentsWorkspace);
@@ -192,14 +191,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
 			const labels = () => ({ title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }), workspaceName: title.workspaceName });
 			// Like the sessions folder management when the folder's session loads: the folder is mounted again with a new name
-			const rename = async (newName: string) => {
-				let count = 0;
-				const listener = title.onDidChange(() => count++);
-				await agentsWorkspace.updateFolders(0, 1, [{ uri, name: newName }]);
-				await new Promise(resolve => setTimeout(resolve, 10));
-				listener.dispose();
-				return count;
-			};
+			const rename = (newName: string) => changes(title, () => agentsWorkspace.updateFolders(0, 1, [{ uri, name: newName }]));
 			return { title, labels, rename };
 		}
 

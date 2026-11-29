@@ -9,6 +9,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationData, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOptions, IConfigurationUpdateOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, IConfigurationNode, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
@@ -296,9 +297,23 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 
 	private compareFolders(from: IWorkspace, to: IWorkspace): IWorkspaceFoldersChangeEvent | undefined {
 		const extUri = this.services.uriIdentityService.extUri;
-		const added = to.folders.filter(folder => !from.folders.some(existing => extUri.isEqual(existing.uri, folder.uri)));
-		const removed = from.folders.filter(folder => !to.folders.some(existing => extUri.isEqual(existing.uri, folder.uri)));
-		return added.length || removed.length ? { added, removed, changed: [] } : undefined;
+		const notKept = new ResourceMap<IWorkspaceFolder>(from.folders.map(folder => [folder.uri, folder] as const), uri => extUri.getComparisonKey(uri));
+		const added: IWorkspaceFolder[] = [];
+		// A kept folder changes when the other side names it differently or has it at another index
+		const changed: IWorkspaceFolder[] = [];
+		for (const folder of to.folders) {
+			const current = notKept.get(folder.uri);
+			if (!current) {
+				added.push(folder);
+				continue;
+			}
+			notKept.delete(folder.uri);
+			if (folder.name !== current.name || folder.index !== current.index) {
+				changed.push(current);
+			}
+		}
+		const removed = [...notKept.values()];
+		return added.length || removed.length || changed.length ? { added, removed, changed } : undefined;
 	}
 
 	/** The keys each language identifier sets in a `[lang]` block, across all configuration models of the given configurations. */

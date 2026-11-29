@@ -21,7 +21,7 @@ import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
-import { extUri, joinPath } from '../../../../../base/common/resources.js';
+import { joinPath } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -163,6 +163,7 @@ suite('Files - ExplorerView', () => {
 		let controllers: Map<ExplorerItem, ICompressedNavigationController[]>;
 		let refreshGate: DeferredPromise<void> | undefined;
 		let contextService: SwitchingContextService;
+		let uriIdentityService: IUriIdentityService;
 		let agentsModeActive: boolean;
 
 		setup(async () => {
@@ -217,6 +218,7 @@ suite('Files - ExplorerView', () => {
 			instantiationService.stub(IOpenerService, {});
 			contextService = new SwitchingContextService(ds.add(new Emitter<WorkbenchState>()), ds.add(new Emitter<IWorkspaceFoldersChangeEvent>()));
 			instantiationService.stub(IWorkspaceContextService, contextService);
+			uriIdentityService = instantiationService.get(IUriIdentityService);
 			instantiationService.stub(IAgentsModeService, new class extends mock<IAgentsModeService>() {
 				override readonly onWillChange = Event.None;
 				override readonly onDidChange = Event.None;
@@ -324,7 +326,7 @@ suite('Files - ExplorerView', () => {
 			// The folders are mounted in the Agents workspace with their session folders' names: a worktree with its
 			// repository's name, a plain folder with its directory's name
 			const mount = async (uri: URI, name: string) => {
-				const agentsWorkspace = ds.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, new class extends mock<IUriIdentityService>() { override readonly extUri = extUri; }));
+				const agentsWorkspace = ds.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, uriIdentityService));
 				ds.add(agentsWorkspace.onDidChangeWorkspaceFolders(e => contextService.foldersChange.fire(e)));
 				await agentsWorkspace.addFolders([{ uri, name }]);
 				contextService.switchState(WorkbenchState.WORKSPACE, agentsWorkspace.getWorkspace());
