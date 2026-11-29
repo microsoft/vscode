@@ -2416,11 +2416,15 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 				// Recompute settings-derived security config before each turn; draft picks and
 				// Agents-window request config layer on top.
-				const sessionConfig = {
+				const sessionConfig: Record<string, unknown> = {
 					...this._getSensitiveEditLocationsUpdate(sessionKey, request.sessionResource, existingState),
 					...this._config.resolveInitialSessionConfig?.(request.sessionResource),
 					...request.agentHostSessionConfig,
 				};
+				// A draft is offered the worktree folders before the host knows its folders; the created session may not be
+				if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, SessionConfigKey.WorktreeFolders)) {
+					delete sessionConfig[SessionConfigKey.WorktreeFolders];
+				}
 				if (Object.keys(sessionConfig).length > 0) {
 					this._dispatchAction(resolvedSession, {
 						type: ActionType.SessionConfigChanged,
