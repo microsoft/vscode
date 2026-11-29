@@ -1591,8 +1591,10 @@ export class WorkspacePicker extends Disposable {
 		const addedSessionFolders = keepsSession
 			? this._addedSessionFolders
 			: this._getAddedSessionFolders(folderUri, sessionWorkspaceUri, options?.sessionFolders);
-		// The draft of a restored selection syncing its folder keeps the selection following its workspace
-		const restoredSessionWorkspaceFolders = keepsSession && !options?.sessionWorkspaceUri ? this._restoredSessionWorkspaceFolders : undefined;
+		// The draft of a restored selection syncing its folder, and the workspace it was created in, keeps the selection
+		// following its workspace: its folders may have been known only as they were stored
+		const keepsRestoredWorkspace = keepsSession && (!options?.sessionWorkspaceUri || this.uriIdentityService.extUri.isEqual(options.sessionWorkspaceUri, this._selectedSessionWorkspaceUri));
+		const restoredSessionWorkspaceFolders = keepsRestoredWorkspace ? this._restoredSessionWorkspaceFolders : undefined;
 		this._selectFolder(
 			folderUri,
 			options?.fireEvent ?? true,
@@ -1650,6 +1652,7 @@ export class WorkspacePicker extends Disposable {
 		this._connectionStatusWatch.clear();
 		this._selectedFolderUri = undefined;
 		this._selectedResolved = undefined;
+		this._restoredSessionWorkspaceFolders = undefined;
 		this._noWorkspaceSelected = false;
 		this._noWorkspaceUnpersisted = false;
 		this._preselectionSource = NewSessionWorkspacePreselectionSource.None;
