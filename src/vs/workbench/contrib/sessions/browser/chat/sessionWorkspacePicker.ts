@@ -346,9 +346,9 @@ export class WorkspacePicker extends Disposable {
 	 */
 	private _restoredSessionWorkspaceFolders: string | undefined;
 	/**
-	 * The workspace restored with the selected folder while it is not known yet, such as one of VS Code's recent workspace
-	 * files, which load after startup. It is selected once known, and forgotten when its file is missing or VS Code's
-	 * history loads without it: a workspace that is not known is never selected, as a session cannot be created in it.
+	 * The workspace restored with the selected folder while it is not known, such as one of VS Code's recent workspace
+	 * files before they load, one no longer listed, or one whose file is missing. It is selected while it is known: a
+	 * workspace that is not known is never selected, as a session cannot be created in it. Another selection forgets it.
 	 */
 	private _pendingRestoredSessionWorkspaceUri: URI | undefined;
 	/** The folders the user added to the session of the selection, besides its folder and its workspace's folders. */
@@ -750,7 +750,7 @@ export class WorkspacePicker extends Disposable {
 				workspaceFolders.set(this._selectedSessionWorkspaceUri, previousFolders);
 			}
 			if (initialized) {
-				this._resolvePendingRestoredSessionWorkspace(historyLoadState !== 'loading');
+				this._resolvePendingRestoredSessionWorkspace();
 				const workspaceUri = this._selectedSessionWorkspaceUri;
 				const folders = workspaceUri && workspaceFolders.get(workspaceUri);
 				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && !this._isSameFolderList(previousFolders, folders);
@@ -1814,8 +1814,9 @@ export class WorkspacePicker extends Disposable {
 		this._selectedFolderUri = resolved?.workspace.folders[0]?.root;
 		// A restored workspace is selected only as it is known, with this folder first, and its file not missing
 		const restoredWorkspace = this.selectedSessionWorkspace;
-		this._pendingRestoredSessionWorkspaceUri = this._selectedSessionWorkspaceUri && !restoredWorkspace ? this._selectedSessionWorkspaceUri : undefined;
-		if (this._selectedSessionWorkspaceUri && (!restoredWorkspace || restoredWorkspace.missing)) {
+		const known = !!restoredWorkspace && !restoredWorkspace.missing;
+		this._pendingRestoredSessionWorkspaceUri = this._selectedSessionWorkspaceUri && !known ? this._selectedSessionWorkspaceUri : undefined;
+		if (this._selectedSessionWorkspaceUri && !known) {
 			this._selectedSessionWorkspaceUri = undefined;
 			this._watchSelectedWorkspaceFile();
 		}
@@ -1850,6 +1851,8 @@ export class WorkspacePicker extends Disposable {
 			return;
 		}
 		if (!listed || this.selectedSessionWorkspace?.missing) {
+			// Its folder alone, until the workspace is known again
+			this._pendingRestoredSessionWorkspaceUri = workspaceUri;
 			this._selectedSessionWorkspaceUri = undefined;
 			this._restoredSessionWorkspaceFolders = undefined;
 			this._watchSelectedWorkspaceFile();
@@ -1861,26 +1864,14 @@ export class WorkspacePicker extends Disposable {
 		this._onDidChangeSelectedWorkspaceFolders.fire(workspaceUri);
 	}
 
-	/**
-	 * Selects the workspace restored with the selected folder once it is known, and forgets it when its file is missing,
-	 * it no longer starts with that folder, or VS Code's history (`historyLoaded`) loaded without it.
-	 */
-	private _resolvePendingRestoredSessionWorkspace(historyLoaded: boolean): void {
+	/** Selects the workspace restored with the selected folder once it is known, with that folder first and its file not missing. */
+	private _resolvePendingRestoredSessionWorkspace(): void {
 		const uri = this._pendingRestoredSessionWorkspaceUri;
-		if (!uri || !this._selectedFolderUri) {
-			return;
-		}
-		const workspace = this._workspacesEnabled.get() ? this.sessionWorkspacesService.getWorkspace(uri) : undefined;
-		if (!workspace) {
-			if (historyLoaded) {
-				this._pendingRestoredSessionWorkspaceUri = undefined;
-			}
+		const workspace = uri && this._selectedFolderUri && this._workspacesEnabled.get() ? this.sessionWorkspacesService.getWorkspace(uri) : undefined;
+		if (!uri || !workspace || workspace.missing || !this.uriIdentityService.extUri.isEqual(workspace.folders[0], this._selectedFolderUri)) {
 			return;
 		}
 		this._pendingRestoredSessionWorkspaceUri = undefined;
-		if (workspace.missing || !this.uriIdentityService.extUri.isEqual(workspace.folders[0], this._selectedFolderUri)) {
-			return;
-		}
 		this._selectedSessionWorkspaceUri = uri;
 		this._watchSelectedWorkspaceFile();
 		this._restoredSessionWorkspaceFolders = this._getSelectedSessionWorkspaceFolders();

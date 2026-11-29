@@ -693,7 +693,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 		});
 	});
 
-	test('a restart never selects a restored workspace that is not known, so the composer can send in its folder', async () => {
+	test('a restart selects a restored workspace only while it is known, so the composer can always send in its folder', async () => {
 		const host: IRecentSessionWorkspace = { uri: URI.file('/ws/host.code-workspace'), name: 'Host', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: false };
 		const storage = store.add(new TestStorageService());
 		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [host], storage);
@@ -708,21 +708,27 @@ suite('WorkspacePicker - Workspaces group', () => {
 
 		// Known when restored, then deleted: VS Code's history no longer lists it
 		const listed = observableValue<readonly IRecentSessionWorkspace[]>('listed', [host]);
+		// As VS Code's history caps and filters what it lists, a listed workspace can go and come back
 		const deleted = setupPicker(true, undefined, undefined, listed, storage).picker;
 		await deleted.whenWorkspaceRestored(CancellationToken.None);
 		const followed: string[] = [];
 		store.add(deleted.onDidChangeSelectedWorkspaceFolders(workspace => followed.push(workspace.path)));
 		const known = deleted.selectedSessionWorkspace?.name;
 		listed.set([], undefined);
+		const afterDelete = { folder: deleted.selectedFolderUri?.path, workspace: deleted.selectedSessionWorkspace?.name, unavailable: deleted.isSelectedWorkspaceUnavailable };
+		listed.set([host], undefined);
 		assert.deepStrictEqual({
 			loading, afterHistory,
-			afterDelete: { known, folder: deleted.selectedFolderUri?.path, workspace: deleted.selectedSessionWorkspace?.name, unavailable: deleted.isSelectedWorkspaceUnavailable, followed },
+			known, afterDelete, afterReturn: { workspace: deleted.selectedSessionWorkspace?.name, unavailable: deleted.isSelectedWorkspaceUnavailable }, followed,
 		}, {
 			loading: { folder: '/agent-host/app', unavailable: false },
-			// Forgotten once the history loaded without it
-			afterHistory: { workspace: undefined, unavailable: false },
-			// Its folder alone, as the draft is replaced keeping its choices
-			afterDelete: { known: 'Host', folder: '/agent-host/app', workspace: undefined, unavailable: false, followed: ['/ws/host.code-workspace'] },
+			// Selected once listed, also after the history loaded
+			afterHistory: { workspace: 'Host', unavailable: false },
+			known: 'Host',
+			// Its folder alone while not listed, and the workspace again once listed again: each time the draft is replaced keeping its choices
+			afterDelete: { folder: '/agent-host/app', workspace: undefined, unavailable: false },
+			afterReturn: { workspace: 'Host', unavailable: false },
+			followed: ['/ws/host.code-workspace', '/ws/host.code-workspace'],
 		});
 	});
 
