@@ -5,6 +5,7 @@
 
 import type { Terminal as RawXtermTerminal } from '@xterm/xterm';
 import { deepStrictEqual, strictEqual } from 'assert';
+import { mainWindow } from '../../../../../../base/browser/window.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { isLinux } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -113,6 +114,8 @@ suite('TerminalClipboard', function () {
 		let contribution: TerminalClipboardContribution;
 		let pasted: string | undefined;
 		let mouseConfig: { middleClickBehavior: 'default' | 'paste' };
+		let modes: { bracketedPasteMode: boolean; mouseTrackingMode: RawXtermTerminal['modes']['mouseTrackingMode'] };
+		let options: { mouseEventsRequireAlt: boolean };
 
 		setup(async () => {
 			instantiationService = store.add(new TestInstantiationService());
@@ -132,11 +135,14 @@ suite('TerminalClipboard', function () {
 				})
 			});
 			contribution = store.add(instantiationService.createInstance(TerminalClipboardContribution, ctx));
+			modes = { bracketedPasteMode: false, mouseTrackingMode: 'none' };
+			options = { mouseEventsRequireAlt: false };
 			contribution.xtermReady(upcastDeepPartial<IXtermTerminal & { raw: RawXtermTerminal }>({
 				onDidRequestCopyAsHtml: Event.None,
 				raw: {
 					onSelectionChange: Event.None,
-					modes: { bracketedPasteMode: false },
+					modes,
+					options,
 					paste: () => { }
 				}
 			}));
@@ -152,16 +158,40 @@ suite('TerminalClipboard', function () {
 			await contribution.paste();
 			strictEqual(pasted, 'hello');
 		});
+		async function press(modifiers?: MouseEventInit): Promise<void> {
+			const event = new MouseEvent('mousedown', { button: 1, view: mainWindow, ...modifiers });
+			mainWindow.dispatchEvent(event);
+			await contribution.handleMouseEvent(event);
+		}
+		function release(modifiers?: MouseEventInit): boolean {
+			return mainWindow.dispatchEvent(new MouseEvent('mouseup', { button: 1, cancelable: true, ...modifiers }));
+		}
 		(isLinux ? test : test.skip)('explicit middle-click paste suppresses the native selection paste on release', async () => {
-			const element = document.createElement('div');
-			contribution.xtermOpen(upcastDeepPartial<IXtermTerminal & { raw: RawXtermTerminal }>({ raw: { element } }));
-			const release = () => element.dispatchEvent(new MouseEvent('mouseup', { button: 1, cancelable: true }));
+			await press();
 			const allowNative = release();
 			mouseConfig.middleClickBehavior = 'paste';
 			await clipboardService.writeText('ordinary clipboard');
 			const didPaste = Event.toPromise(contribution.onDidPaste);
-			await contribution.handleMouseEvent(new MouseEvent('mousedown', { button: 1 }));
+			await press();
 			deepStrictEqual([allowNative, release(), await didPaste], [true, false, 'ordinary clipboard']);
+		});
+		(isLinux ? test : test.skip)('changing Shift or Alt while held does not change who owns the middle click', async () => {
+			modes.mouseTrackingMode = 'vt200';
+			await press();
+			const tracked = release({ shiftKey: true });
+			await press({ shiftKey: true });
+			const local = release();
+			options.mouseEventsRequireAlt = true;
+			await press({ altKey: true });
+			const altTracked = release();
+			await press();
+			deepStrictEqual([tracked, local, altTracked, release({ altKey: true })], [false, true, false, true]);
+		});
+		(isLinux ? test : test.skip)('a missed middle release does not cancel the next click outside the terminal', async () => {
+			modes.mouseTrackingMode = 'vt200';
+			await press();
+			mainWindow.dispatchEvent(new MouseEvent('mousedown', { button: 1 }));
+			strictEqual(release(), true);
 		});
 		test('Clipboard resource fallback when text is empty', async () => {
 			await clipboardService.writeResources([URI.file('/foo/bar.png'), URI.file('/foo/baz.png')]);

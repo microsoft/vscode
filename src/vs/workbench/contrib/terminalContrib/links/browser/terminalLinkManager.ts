@@ -201,11 +201,7 @@ export class TerminalLinkManager extends DisposableStore {
 		const detectorAdapter = this.add(this._instantiationService.createInstance(TerminalLinkDetectorAdapter, detector));
 		this.add(detectorAdapter.onDidActivateLink(e => {
 			if (isLinux && e.event?.button === 1) {
-				// Let Chromium paste PRIMARY unless xterm reports this click to the application.
-				const forceSelection = this._xterm.options.mouseEventsRequireAlt ? !e.event.altKey : e.event.shiftKey;
-				if (this._xterm.modes.mouseTrackingMode !== 'none' && !forceSelection) {
-					e.event.preventDefault();
-				}
+				// This release belongs to the terminal's middle-click gesture, not link activation.
 				return;
 			}
 			// Prevent default electron link handling so Alt+Click mode works normally

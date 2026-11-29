@@ -118,19 +118,12 @@ suite('TerminalLinkManager', () => {
 		} as Partial<ITerminalCapabilityStore> as any, instantiationService.createInstance(TerminalLinkResolver)));
 	});
 
-	(isLinux ? test : test.skip)('middle-click on a word preserves native selection paste unless the application handles the mouse', async () => {
+	(isLinux ? test : test.skip)('middle-click on a detected word leaves the selection paste to the terminal', async () => {
 		await new Promise<void>(resolve => xterm.write('printed', resolve));
 		const [word] = (await linkManager.getDetectedWords(1))!;
-		const middleClick = (modifiers?: MouseEventInit) => {
-			const event = new MouseEvent('mouseup', { button: 1, cancelable: true, ...modifiers });
-			word.activate(event, word.text);
-			return event.defaultPrevented;
-		};
-		const normal = middleClick();
-		await new Promise<void>(resolve => xterm.write('\x1b[?1000h', resolve));
-		const tracked = [middleClick(), middleClick({ shiftKey: true })];
-		xterm.options.mouseEventsRequireAlt = true;
-		deepStrictEqual([normal, tracked, [middleClick(), middleClick({ altKey: true })]], [false, [true, false], [false, true]]);
+		const event = new MouseEvent('mouseup', { button: 1, cancelable: true });
+		word.activate(event, word.text);
+		strictEqual(event.defaultPrevented, false);
 	});
 
 	suite('registerExternalLinkProvider', () => {
