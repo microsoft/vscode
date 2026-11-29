@@ -12,6 +12,8 @@ import { ContextMenuService } from '../../../../../../platform/contextview/brows
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { ITerminalLogService } from '../../../../../../platform/terminal/common/terminal.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
@@ -300,6 +302,19 @@ suite('TerminalLinkManager', () => {
 	});
 
 	suite('getLinks and open recent link', () => {
+		test('should return web links when file links are disabled', async () => {
+			await configurationService.setUserConfiguration('terminal.integrated', { ...defaultTerminalConfig, enableFileLinks: 'off' });
+			instantiationService.stub(ITerminalLogService, new NullLogService());
+			instantiationService.stub(IProductService, { urlProtocol: 'vscode' });
+			const manager = store.add(instantiationService.createInstance(TerminalLinkManager, xterm,
+				upcastPartial<ITerminalProcessManager>({ initialCwd: '/src' }), upcastPartial<ITerminalCapabilityStore>({}),
+				instantiationService.createInstance(TerminalLinkResolver)));
+			const url = 'https://vscode.dev';
+			await new Promise<void>(resolve => xterm.write(url, resolve));
+			const links = await manager.getLinks();
+			deepStrictEqual(links.viewport.webLinks?.map(link => link.text), [url]);
+		});
+
 		test('should return no links', async () => {
 			const links = await linkManager.getLinks();
 			equals(links.viewport.webLinks, []);

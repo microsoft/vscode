@@ -356,13 +356,15 @@ export class TerminalLinkManager extends DisposableStore {
 				return (await new Promise<ILink[] | undefined>(r => this._standardLinkProviders.get(TerminalWordLinkDetector.id)?.provideLinks(y, r)));
 			case 'url':
 				return (await new Promise<ILink[] | undefined>(r => this._standardLinkProviders.get(TerminalUriLinkDetector.id)?.provideLinks(y, r)));
-			case 'localFile': {
-				const links = (await new Promise<ILink[] | undefined>(r => this._standardLinkProviders.get(TerminalLocalLinkDetector.id)?.provideLinks(y, r)));
-				return links?.filter(link => (link as TerminalLink).type === TerminalBuiltinLinkType.LocalFile);
-			}
+			case 'localFile':
 			case 'localFolder': {
-				const links = (await new Promise<ILink[] | undefined>(r => this._standardLinkProviders.get(TerminalLocalLinkDetector.id)?.provideLinks(y, r)));
-				return links?.filter(link => (link as TerminalLink).type === TerminalBuiltinLinkType.LocalFolderInWorkspace);
+				const provider = this._standardLinkProviders.get(TerminalLocalLinkDetector.id);
+				if (!provider) {
+					return undefined;
+				}
+				const links = await new Promise<ILink[] | undefined>(resolve => provider.provideLinks(y, resolve));
+				const linkType = type === 'localFile' ? TerminalBuiltinLinkType.LocalFile : TerminalBuiltinLinkType.LocalFolderInWorkspace;
+				return links?.filter(link => (link as TerminalLink).type === linkType);
 			}
 		}
 	}
