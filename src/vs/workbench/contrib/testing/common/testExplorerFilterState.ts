@@ -143,6 +143,10 @@ export class TestExplorerFilterState extends Disposable implements ITestExplorer
 		let globText = '';
 		let lastIndex = 0;
 		for (const match of text.matchAll(tagRe)) {
+			if (match.index < lastIndex) {
+				continue;
+			}
+
 			let nextIndex = match.index + match[0].length;
 
 			const tag = match[0];

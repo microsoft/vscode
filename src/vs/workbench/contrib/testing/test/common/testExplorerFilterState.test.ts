@@ -74,6 +74,14 @@ suite('TestExplorerFilterState', () => {
 		assert.deepStrictEqual(t.excludeTags, new Set());
 	});
 
+	test('does not interpret filter terms inside a quoted tag', () => {
+		t.setText('@ctrl:"check @failed cases" @doc');
+		assert.deepStrictEqual({
+			tags: [...t.includeTags], globs: t.globList,
+			failed: t.isFilteringFor(TestFilterTerm.Failed), currentDoc: t.isFilteringFor(TestFilterTerm.CurrentDoc),
+		}, { tags: ['ctrl\0check @failed cases'], globs: [], failed: false, currentDoc: true });
+	});
+
 	test('parses quotes with escapes', () => {
 		t.setText('@hello:"world\\"1" foo');
 		assert.deepStrictEqual(t.globList, [{ text: 'foo', include: true }]);
