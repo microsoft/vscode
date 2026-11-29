@@ -3151,6 +3151,47 @@ suite('ChatPetWidget', () => {
 		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet-despawning').length, 0);
 	});
 
+	for (const completion of ['animation', 'error', 'timer'] as const) {
+		test(`subagent pet disappearance releases its slot once when ${completion} completes first`, async () => {
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			disposables.add(toDisposable(() => clock.restore()));
+			let visibilityObserver: TestIntersectionObserver | undefined;
+			class VisibilityObserver extends TestIntersectionObserver {
+				constructor(callback: IntersectionObserverCallback) {
+					super(callback);
+					visibilityObserver = this;
+				}
+			}
+			const { widget, firstHost, overlay } = createHostTransitionHarness(false, 'teleport', 'stable', VisibilityObserver);
+			const changed = disposables.add(new Emitter<ChatResponseModelChangeReason>());
+			const tools = Array.from({ length: 12 }, (_, index) => createSubagentTool(`subagent-${index}`));
+			widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel(tools, changed.event)) });
+			assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 10);
+			tools[0].toolSpecificData = { kind: 'subagent', isActive: false };
+			changed.fire({ reason: 'other' });
+			const disappearing = overlay.querySelector<HTMLElement>('.chat-subagent-pet-despawning')!;
+			const image = disappearing.querySelector<HTMLImageElement>('img')!;
+			await whenSpriteLoaded(image);
+			if (completion === 'animation') {
+				const now = mainWindow.performance.now();
+				const performanceNow = sinon.stub(mainWindow.performance, 'now').returns(now + 5_000);
+				disposables.add(toDisposable(() => performanceNow.restore()));
+				visibilityObserver!.setVisible(true, disappearing);
+			} else if (completion === 'error') {
+				image.dispatchEvent(new mainWindow.Event('error'));
+			} else {
+				clock.tick(800);
+			}
+			assert.ok(!disappearing.isConnected);
+			// Neither a late image error nor the fallback timer may release another slot.
+			image.dispatchEvent(new mainWindow.Event('error'));
+			clock.tick(1_000);
+			// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Check the slot count after competing completion paths.
+			assert.strictEqual(widget['_despawningSubagentPetCount'], 0);
+			assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet, .chat-subagent-pet-despawning').length, 10);
+		});
+	}
+
 	test('subagent pets preserve waiting order when an earlier response changes', async () => {
 		const { widget, firstHost, overlay } = createHostTransitionHarness(true);
 		const changed = disposables.add(new Emitter<ChatResponseModelChangeReason>());
