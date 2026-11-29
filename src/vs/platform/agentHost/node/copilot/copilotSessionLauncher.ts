@@ -170,11 +170,23 @@ export function toSdkReasoningEffort(effort: AgentHostReasoningEffort | undefine
  * Builds the SDK `expAssignments` that carries only VS Code's ExP assignment context, since VS Code resolves its own treatments.
  * `expAssignments` is `@internal` in the SDK, so it is absent from the published config types.
  */
-function toSdkExpAssignments(assignmentContext: unknown): { assignments?: CopilotExpAssignmentResponse } {
-	if (typeof assignmentContext !== 'string' || !assignmentContext) {
+/** The runtime's ExP flag that selects its adaptive Anthropic prompt-cache policy. */
+const ADAPTIVE_PROMPT_CACHE_EXP_FLAG = 'copilot_cli_anthropic_adaptive_prompt_cache_ttl';
+/** The arm that picks a cache lifetime per request and keeps the cache warm while idle. */
+const ADAPTIVE_PROMPT_CACHE_ENABLED_ARM = 'ttl_select_refresh_keepalive';
+
+/**
+ * The ExP assignment VS Code supplies for a session. The runtime skips its own
+ * ExP fetch when a host supplies one, so host-owned runtime experiments, such
+ * as the adaptive prompt cache, must be carried here.
+ */
+function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean): { assignments?: CopilotExpAssignmentResponse } {
+	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
+	if (!context && !adaptivePromptCache) {
 		return {};
 	}
-	return { assignments: { Features: [], Flights: {}, Configs: [], AssignmentContext: assignmentContext } };
+	const configs = adaptivePromptCache ? [{ Id: 'default', Parameters: { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } }] : [];
+	return { assignments: { Features: [], Flights: {}, Configs: configs, AssignmentContext: context } };
 }
 
 /** Copilot runtime feature flag that stores memories in the repository's `.github/copilot-memories.jsonl`. */
@@ -1887,7 +1899,10 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				// HydraFusion, which Auto's service-provided tiers can route to, needs experimental mode.
 				enableExperimentalMode: true,
 				flags: featureFlags,
-				...toSdkExpAssignments(this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey]),
+				...toSdkExpAssignments(
+					this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey],
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
+				),
 			},
 			github: {
 				...(enableSessionTelemetry ? {} : { telemetryEnabled: false }),

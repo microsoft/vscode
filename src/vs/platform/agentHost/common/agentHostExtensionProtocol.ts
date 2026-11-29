@@ -17,8 +17,10 @@ import { AgentHostArtifactRemovalCapabilityMetaKey } from './meta/agentHostArtif
 import { AgentHostSessionImportCapabilityMetaKey } from './meta/agentHostSessionImportMeta.js';
 import { AgentHostSessionMoveCapabilityMetaKey } from './meta/agentHostSessionMoveMeta.js';
 import { AgentHostSavedChatCapabilityMetaKey, AgentHostSavedChatContinuationCapabilityMetaKey } from './meta/agentHostSavedChatMeta.js';
-import { AgentHostDevContainerEnvironmentsCapabilityMetaKey, AgentHostDevContainerFolderContainersCapabilityMetaKey, AgentHostDevContainersCapabilityMetaKey } from './meta/agentHostDevContainersMeta.js';
+import { AgentHostDevContainerEnginesCapabilityMetaKey, AgentHostDevContainerEnvironmentsCapabilityMetaKey, AgentHostDevContainerFolderContainersCapabilityMetaKey, AgentHostDevContainersCapabilityMetaKey } from './meta/agentHostDevContainersMeta.js';
 import { AgentHostClientProxyCapabilityMetaKey } from './meta/agentHostClientProxyMeta.js';
+import { AgentHostClientForwardingCapabilityMetaKey } from './meta/agentHostClientForwardingMeta.js';
+import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, clientGitConfigResultValidator, ClientGitCredentialExtensionMethod, clientGitCredentialParamsValidator, clientGitCredentialResultValidator, ClientGpgKeysExtensionMethod, clientGpgKeysResultValidator, DescribeClientForwardingExtensionMethod, describeClientForwardingResultValidator, OpenClientForwardingExtensionMethod, openClientForwardingParamsValidator } from './clientForwardingProtocol.js';
 import { AgentHostTimingCapabilityMetaKey, ChatUserInteractionCapability } from './meta/agentHostTimingMeta.js';
 import type { IAgentHostFirstResponseDiagnostic } from './otel/agentHostTiming.js';
 import type { IChatUserInteractionTiming } from '../../otel/common/chatUserInteraction.js';
@@ -42,10 +44,12 @@ import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IA
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
 export { StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, supportsAgentHostCreateSessionImport };
-export { supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainerFolderContainers, supportsAgentHostDevContainers } from './meta/agentHostDevContainersMeta.js';
+export { supportsAgentHostDevContainerEngines, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainerFolderContainers, supportsAgentHostDevContainers } from './meta/agentHostDevContainersMeta.js';
 export { supportsAgentHostSessionMove } from './meta/agentHostSessionMoveMeta.js';
 
 export const DevContainerIsDockerAvailableExtensionMethod = 'vscode/devContainers/isDockerAvailable';
+/** Requires {@link supportsAgentHostDevContainerEngines}; hosts without it only support Docker. */
+export const DevContainerGetEnginesExtensionMethod = 'vscode/devContainers/getEngines';
 export const DevContainerConnectExtensionMethod = 'vscode/devContainers/connect';
 export const DevContainerDisconnectExtensionMethod = 'vscode/devContainers/disconnect';
 export const DevContainerStopExtensionMethod = 'vscode/devContainers/stop';
@@ -63,13 +67,19 @@ export const DevContainerUserStateNotification = 'vscode/devContainers/userState
 export const DevContainerConnectFailureNotification = 'vscode/devContainers/connectFailure';
 
 export const devContainerConnectionParamsValidator = vObj({ connectionId: vString() });
-export const devContainerConnectParamsValidator = vObj({ connectionId: vString(), workspaceFolder: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), requireRunning: vOptionalProp(vBoolean()) });
-export const devContainerConnectEnvironmentParamsValidator = vObj({ connectionId: vString(), environmentId: vString(), image: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()) });
+const devContainerEngineValidator = vEnum('docker', 'wslc');
+export const devContainerConnectParamsValidator = vObj({ connectionId: vString(), workspaceFolder: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), requireRunning: vOptionalProp(vBoolean()), engine: vOptionalProp(devContainerEngineValidator) });
+export const devContainerConnectEnvironmentParamsValidator = vObj({ connectionId: vString(), environmentId: vString(), image: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), engine: vOptionalProp(devContainerEngineValidator) });
+/** Selects the workspace or the environment whose existing engine to report; without either, only the available engines are reported. */
+export const devContainerGetEnginesParamsValidator = vObj({ workspaceFolder: vOptionalProp(vString()), environmentId: vOptionalProp(vString()) });
+/** Engine names are not validated, so clients can ignore engines that newer hosts add. */
+export const devContainerEnginesResultValidator = vObj({ available: vArray(vString()), existing: vOptionalProp(vString()) });
 export const devContainerEnvironmentParamsValidator = vObj({ environmentId: vString() });
 export const devContainerWorkspaceParamsValidator = vObj({ workspaceFolder: vString() });
 export const devContainerRelayMessageValidator = vObj({ connectionId: vString(), data: vString() });
 export const devContainerSandboxSupportValidator = vObj({ connectionId: vString(), supported: vBoolean() });
-export const devContainerFolderContainersValidator = vArray(vObj({ folder: vString(), running: vBoolean() }));
+/** Engine names are not validated, so clients can ignore the containers of engines that newer hosts add. */
+export const devContainerFolderContainersValidator = vArray(vObj({ folder: vString(), running: vBoolean(), engine: vOptionalProp(vString()) }));
 export const devContainerUserStateValidator = vObj({
 	connectionId: vString(),
 	stage: vEnum('mount', 'up', 'link', 'userCommands'),
@@ -207,10 +217,14 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostDevContainerEnvironmentsCapabilityMetaKey]?: true;
 	/** Present when the host accepts `vscode/devContainers/listFolderContainers` and `requireRunning` in `vscode/devContainers/connect`. */
 	readonly [AgentHostDevContainerFolderContainersCapabilityMetaKey]?: true;
+	/** Present when the host accepts `vscode/devContainers/getEngines` and an `engine` when connecting. */
+	readonly [AgentHostDevContainerEnginesCapabilityMetaKey]?: true;
 	readonly [AgentHostTimingCapabilityMetaKey]?: true;
 	readonly [ChatUserInteractionCapability]?: true;
 	/** Present when the host serves the client's proxy support and accepts `vscode/clientProxyChanged`. */
 	readonly [AgentHostClientProxyCapabilityMetaKey]?: true;
+	/** Present when the host forwards the client's agents and Git credentials to the processes it runs. */
+	readonly [AgentHostClientForwardingCapabilityMetaKey]?: true;
 	readonly [AgentHostCopilotExtensionsCapabilityMetaKey]?: true;
 	/** Present when this direct client may register the host as a GitHub environment; the host's current status. */
 	readonly [AgentHostGitHubEnvironmentCapabilityMetaKey]?: IAgentHostGitHubEnvironmentStatus;
@@ -255,7 +269,7 @@ export function getAgentHostExtensionInitializeResultMeta(artifactRemoval = true
 		...(savedChatContinuation ? { [AgentHostSavedChatContinuationCapabilityMetaKey]: true as const } : {}),
 		...(sessionImport ? { [AgentHostSessionImportCapabilityMetaKey]: true as const } : {}),
 		...(sessionMove ? { [AgentHostSessionMoveCapabilityMetaKey]: true as const } : {}),
-		...(devContainers ? { [AgentHostDevContainersCapabilityMetaKey]: true as const, [AgentHostDevContainerEnvironmentsCapabilityMetaKey]: true as const, [AgentHostDevContainerFolderContainersCapabilityMetaKey]: true as const } : {}),
+		...(devContainers ? { [AgentHostDevContainersCapabilityMetaKey]: true as const, [AgentHostDevContainerEnvironmentsCapabilityMetaKey]: true as const, [AgentHostDevContainerFolderContainersCapabilityMetaKey]: true as const, [AgentHostDevContainerEnginesCapabilityMetaKey]: true as const } : {}),
 		...(timing ? { [AgentHostTimingCapabilityMetaKey]: true as const } : {}),
 		...(timing ? { [ChatUserInteractionCapability]: true as const } : {}),
 		...(artifactIntegrations ? { [AgentHostArtifactIntegrationsCapabilityMetaKey]: 1 as const, [AgentHostArtifactNoticesCapabilityMetaKey]: 1 as const } : {}),
@@ -439,6 +453,7 @@ export interface IAgentHostExtensionCommandMap {
 	[ListAgentExtensionsExtensionMethod]: { params: ValidatorType<typeof listAgentExtensionsParamsValidator> | undefined; result: IAgentHostAgentExtensionInventoryResult };
 	[SetAgentExtensionEnabledExtensionMethod]: { params: ValidatorType<typeof setAgentExtensionEnabledParamsValidator>; result: void };
 	[DevContainerIsDockerAvailableExtensionMethod]: { params: undefined; result: boolean };
+	[DevContainerGetEnginesExtensionMethod]: { params: ValidatorType<typeof devContainerGetEnginesParamsValidator>; result: ValidatorType<typeof devContainerEnginesResultValidator> };
 	[DevContainerConnectExtensionMethod]: { params: ValidatorType<typeof devContainerConnectParamsValidator>; result: IDevContainerAgentHostConnectResult };
 	[DevContainerDisconnectExtensionMethod]: { params: ValidatorType<typeof devContainerConnectionParamsValidator>; result: void };
 	[DevContainerStopExtensionMethod]: { params: ValidatorType<typeof devContainerWorkspaceParamsValidator>; result: boolean };
@@ -519,6 +534,8 @@ export interface IAgentHostExtensionNotificationMap {
 	[DevContainerSandboxSupportNotification]: ValidatorType<typeof devContainerSandboxSupportValidator>;
 	[DevContainerUserStateNotification]: ValidatorType<typeof devContainerUserStateValidator>;
 	[DevContainerConnectFailureNotification]: ValidatorType<typeof devContainerConnectFailureValidator>;
+	[ClientForwardingDataNotification]: ValidatorType<typeof clientForwardingDataParamsValidator>;
+	[ClientForwardingCloseNotification]: ValidatorType<typeof clientForwardingCloseParamsValidator>;
 }
 
 export interface IAgentHostWorkspaceTrustRequest {
@@ -562,4 +579,9 @@ export interface IAgentHostExtensionServerCommandMap {
 		params: IAgentHostMcpAuthenticationRequest;
 		result: { authenticated: boolean };
 	};
+	[DescribeClientForwardingExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof describeClientForwardingResultValidator> };
+	[OpenClientForwardingExtensionMethod]: { params: ValidatorType<typeof openClientForwardingParamsValidator>; result: Record<string, never> };
+	[ClientGitCredentialExtensionMethod]: { params: ValidatorType<typeof clientGitCredentialParamsValidator>; result: ValidatorType<typeof clientGitCredentialResultValidator> };
+	[ClientGpgKeysExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof clientGpgKeysResultValidator> };
+	[ClientGitConfigExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof clientGitConfigResultValidator> };
 }

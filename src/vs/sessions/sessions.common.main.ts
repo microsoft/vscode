@@ -75,6 +75,7 @@ import '../workbench/services/dialogs/common/dialogService.js';
 import '../workbench/services/progress/browser/progressService.js';
 import '../workbench/services/editor/browser/codeEditorService.js';
 import '../workbench/services/preferences/browser/preferencesService.js';
+import '../workbench/services/agentsMode/browser/browserAgentsModeService.js';
 import '../workbench/services/configuration/common/jsonEditingService.js';
 import '../workbench/services/textmodelResolver/common/textModelResolverService.js';
 import '../workbench/services/editor/browser/editorService.js';
@@ -506,6 +507,7 @@ import '../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEd
 import './contrib/canvases/browser/pinnedCanvases.contribution.js';
 import './contrib/sessions/browser/customizationsToolbar.contribution.js';
 import './contrib/changes/browser/changes.contribution.js';
+import './contrib/changes/browser/changesRepositoryPicker.contribution.js';
 import './contrib/codeReview/browser/codeReview.contributions.js';
 import './contrib/files/browser/files.contribution.js';
 import './contrib/github/browser/github.contribution.js';

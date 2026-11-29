@@ -25,7 +25,7 @@ import { Workbench } from '../../../../browser/workbench.js';
 import { ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { AICustomizationShortcutsWidget } from '../../../../../workbench/contrib/sessions/browser/aiCustomizationShortcutsWidget.js';
-import { DEFAULT_SESSIONS_GROUPINGS, getCustomizationsPresentation, getStoredSessionsGrouping, SessionsView, SessionsViewGroupingContext, SessionsViewGroupingState } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { DEFAULT_SESSIONS_GROUPINGS, getCustomizationsPresentation, getStoredSessionsGrouping, SessionsView, SessionsViewGroupingContext, SessionsViewGroupingState, SessionsViewSeparateGroupsAndWorkspacesContext, SessionsViewSortingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatViewSessionsGroupingState, EDITOR_WINDOW_SESSIONS_GROUPINGS } from '../../../../../workbench/contrib/sessions/browser/agentsView/editorWindowSessionsList.js';
 import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
@@ -220,6 +220,13 @@ suite('Sessions - SessionsViewPane', () => {
 			chatEntitlementService: { sentiment: { hidden }, onDidChangeSentiment: sentimentChanged.event },
 			sentimentChanged,
 			groupingContextKey: SessionsViewGroupingContext.bindTo(contextKeyService),
+			currentSorting: SessionsSorting.Created,
+			currentInboxSorting: SessionsSorting.Updated,
+			sortingContextKey: SessionsViewSortingContext.bindTo(contextKeyService),
+			get sorting(): SessionsSorting { return Reflect.get(SessionsView.prototype, 'sorting', this); },
+			restoreSorting: Reflect.get(SessionsView.prototype, 'restoreSorting') as () => void,
+			readStoredSorting: Reflect.get(SessionsView.prototype, 'readStoredSorting') as (key: string) => SessionsSorting | undefined,
+			setSorting: SessionsView.prototype.setSorting,
 			_register: <T extends IDisposable>(disposable: T): T => disposables.add(disposable),
 			get grouping(): SessionsGrouping { return Reflect.get(SessionsView.prototype, 'grouping', this); },
 			get offeredGroupings(): readonly SessionsGrouping[] { return Reflect.get(SessionsView.prototype, 'offeredGroupings', this); },
@@ -237,6 +244,7 @@ suite('Sessions - SessionsViewPane', () => {
 			initializeGrouping: Reflect.get(SessionsView.prototype, 'initializeGrouping') as () => void,
 			followProfileSwitches: Reflect.get(SessionsView.prototype, 'followProfileSwitches') as () => void,
 			restoreStoredGrouping: Reflect.get(SessionsView.prototype, 'restoreStoredGrouping') as () => void,
+			showSeparateGroupsAndWorkspaces: Reflect.get(SessionsView.prototype, 'showSeparateGroupsAndWorkspaces') as () => void,
 			updateInboxAvailability: Reflect.get(SessionsView.prototype, 'updateInboxAvailability') as () => void,
 			leaveInbox: Reflect.get(SessionsView.prototype, 'leaveInbox') as () => void,
 			setGrouping: SessionsView.prototype.setGrouping,
@@ -244,9 +252,39 @@ suite('Sessions - SessionsViewPane', () => {
 			updateHeaderLayout: () => { },
 		};
 		host.initializeGrouping();
+		host.restoreSorting();
 		host.groupingContextKey.set(host.grouping);
+		host.sortingContextKey.set(host.sorting);
 		return host;
 	}
+
+	test('Inbox and the other groupings each remember their own sorting, Inbox by Updated unless chosen otherwise, across reloads', () => {
+		const configurationService = new TestConfigurationService({ [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const host = createGroupingHost(configurationService);
+		const shown = () => ({ grouping: host.grouping, sorting: host.sorting, checked: host.sortingContextKey.get() });
+		const defaults = [shown()];
+		host.toggleInbox();
+		defaults.push(shown());
+		host.setSorting(SessionsSorting.Created);
+		const inboxChosen = shown();
+		host.toggleInbox();
+		host.setSorting(SessionsSorting.Updated);
+		const ordinaryChosen = shown();
+		host.toggleInbox();
+		const backInInbox = shown();
+		const reloaded = createGroupingHost(configurationService, host.storageService);
+		assert.deepStrictEqual({ defaults, inboxChosen, ordinaryChosen, backInInbox, reloaded: { grouping: reloaded.grouping, sorting: reloaded.sorting } }, {
+			defaults: [
+				{ grouping: SessionsGrouping.Workspace, sorting: SessionsSorting.Created, checked: SessionsSorting.Created },
+				{ grouping: SessionsGrouping.Inbox, sorting: SessionsSorting.Updated, checked: SessionsSorting.Updated },
+			],
+			inboxChosen: { grouping: SessionsGrouping.Inbox, sorting: SessionsSorting.Created, checked: SessionsSorting.Created },
+			ordinaryChosen: { grouping: SessionsGrouping.Workspace, sorting: SessionsSorting.Updated, checked: SessionsSorting.Updated },
+			backInInbox: { grouping: SessionsGrouping.Inbox, sorting: SessionsSorting.Created, checked: SessionsSorting.Created },
+			reloaded: { grouping: SessionsGrouping.Inbox, sorting: SessionsSorting.Created },
+		});
+	});
 
 	test('enabling Inbox leaves the current mode unchanged and disabling it restores the previous grouping', async () => {
 		const configurationService = new TestConfigurationService();
@@ -430,6 +468,123 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	});
 
+	test('a stored choice of the former Workspaces & Groups grouping opens as Group by Workspace with groups and workspaces separate, also as the grouping Inbox returns to and while workspaces are off, and an explicit off stays otherwise, with a missing or invalid choice taken as the default', () => {
+		const configurationService = new TestConfigurationService({ [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		// Workspaces are off: the host's context has no workspaces enabled
+		// `separate` is the stored choice, or null for none
+		const open = (grouping: string | undefined, nonInboxGrouping?: string, separate: string | null = 'false', storageService = disposables.add(new InMemoryStorageService())) => {
+			for (const [key, value] of [['sessionsViewPane.grouping', grouping], ['sessionsViewPane.nonInboxGrouping', nonInboxGrouping], ['sessionsViewPane.separateGroupsAndWorkspaces', separate]] as const) {
+				if (value !== undefined && value !== null) {
+					storageService.store(key, value, StorageScope.PROFILE, StorageTarget.USER);
+				}
+			}
+			const host = createGroupingHost(configurationService, storageService);
+			return {
+				shown: host.grouping,
+				stored: storageService.get('sessionsViewPane.grouping', StorageScope.PROFILE),
+				nonInbox: storageService.get('sessionsViewPane.nonInboxGrouping', StorageScope.PROFILE),
+				separate: host.groupingState.separateGroupsAndWorkspaces,
+			};
+		};
+
+		const migratedStorage = disposables.add(new InMemoryStorageService());
+		const migrated = open('workspacesAndGroups', undefined, 'false', migratedStorage);
+
+		assert.deepStrictEqual({
+			migrated,
+			// Once migrated, opening again changes nothing
+			reopened: open(undefined, undefined, null, migratedStorage),
+			inInbox: open(SessionsGrouping.Inbox, 'workspacesAndGroups'),
+			explicitOff: open(SessionsGrouping.Workspace),
+			offWithoutGrouping: open(undefined),
+			unset: open(SessionsGrouping.Workspace, undefined, null),
+			invalid: open(SessionsGrouping.Workspace, undefined, 'maybe'),
+		}, {
+			migrated: { shown: SessionsGrouping.Workspace, stored: SessionsGrouping.Workspace, nonInbox: undefined, separate: true },
+			inInbox: { shown: SessionsGrouping.Inbox, stored: SessionsGrouping.Inbox, nonInbox: SessionsGrouping.Workspace, separate: true },
+			reopened: { shown: SessionsGrouping.Workspace, stored: SessionsGrouping.Workspace, nonInbox: undefined, separate: true },
+			explicitOff: { shown: SessionsGrouping.Workspace, stored: SessionsGrouping.Workspace, nonInbox: undefined, separate: false },
+			offWithoutGrouping: { shown: SessionsGrouping.Workspace, stored: undefined, nonInbox: undefined, separate: false },
+			unset: { shown: SessionsGrouping.Workspace, stored: SessionsGrouping.Workspace, nonInbox: undefined, separate: false },
+			invalid: { shown: SessionsGrouping.Workspace, stored: SessionsGrouping.Workspace, nonInbox: undefined, separate: false },
+		});
+	});
+
+	test('two views of one profile, such as in two windows, show the same choice to separate groups and workspaces: the checkmark and the list follow the other view\'s toggle', () => {
+		const configurationService = new TestConfigurationService();
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const storageService = disposables.add(new InMemoryStorageService());
+		const createView = () => {
+			const contextKeyService = disposables.add(new ContextKeyService(configurationService));
+			const view = {
+				grouping: SessionsGrouping.Workspace,
+				groupingState: new SessionsViewGroupingState(undefined, storageService, configurationService),
+				separateGroupsAndWorkspacesContextKey: SessionsViewSeparateGroupsAndWorkspacesContext.bindTo(contextKeyService),
+				updates: 0,
+				sessionsControl: { update: () => view.updates++ },
+				_store: disposables.add(new DisposableStore()),
+				_register: <T extends IDisposable>(disposable: T): T => disposables.add(disposable),
+				showSeparateGroupsAndWorkspaces: Reflect.get(SessionsView.prototype, 'showSeparateGroupsAndWorkspaces') as () => void,
+				followSeparateGroupsAndWorkspaces: Reflect.get(SessionsView.prototype, 'followSeparateGroupsAndWorkspaces') as () => void,
+				setSeparateGroupsAndWorkspaces: SessionsView.prototype.setSeparateGroupsAndWorkspaces,
+				toggleSeparateGroupsAndWorkspaces: SessionsView.prototype.toggleSeparateGroupsAndWorkspaces,
+			};
+			view.separateGroupsAndWorkspacesContextKey.set(view.groupingState.separateGroupsAndWorkspaces);
+			view.followSeparateGroupsAndWorkspaces();
+			return view;
+		};
+		const [a, b] = [createView(), createView()];
+		const state = () => [a, b].map(view => ({ checked: view.separateGroupsAndWorkspacesContextKey.get(), updates: view.updates }));
+		a.toggleSeparateGroupsAndWorkspaces();
+		const onInA = state();
+		b.toggleSeparateGroupsAndWorkspaces();
+
+		assert.deepStrictEqual({ onInA, offInB: state(), stored: a.groupingState.separateGroupsAndWorkspaces }, {
+			onInA: [{ checked: true, updates: 1 }, { checked: true, updates: 1 }],
+			offInB: [{ checked: false, updates: 2 }, { checked: false, updates: 2 }],
+			stored: false,
+		});
+	});
+
+	test('the phone sheet offers Separate Groups and Workspaces, checked as stored, only while grouped by workspace with workspaces on, and toggles it', async () => {
+		const offered = async (grouping: SessionsGrouping, workspacesEnabled: boolean) => {
+			const container = mainWindow.document.createElement('div');
+			const configurationService = new TestConfigurationService();
+			disposables.add(configurationService.onDidChangeConfigurationEmitter);
+			const chosen = new DeferredPromise<string>();
+			const host = {
+				layoutService: { mainContainer: container },
+				grouping,
+				workspacesEnabled,
+				groupingState: { separateGroupsAndWorkspaces: true },
+				currentSorting: SessionsSorting.Created,
+				configurationService,
+				chatEntitlementService: { sentiment: { hidden: false } },
+				toggleSeparateGroupsAndWorkspaces: () => chosen.complete('toggled'),
+				setGrouping: () => chosen.complete('grouping'),
+				setSorting: () => chosen.complete('sorting'),
+			};
+			const openSheet = Reflect.get(SessionsView.prototype, 'openSortGroupSheet') as (this: typeof host) => void;
+			openSheet.call(host);
+			const row = [...container.querySelectorAll<HTMLButtonElement>('.mobile-sort-group-sheet-item')].find(candidate => candidate.textContent?.trim() === 'Separate Groups and Workspaces');
+			const checked = row?.getAttribute('aria-selected');
+			// Without the row, the first row, a sorting, closes the sheet
+			(row ?? container.querySelector<HTMLButtonElement>('.mobile-sort-group-sheet-item'))!.click();
+			return { checked, chosen: await chosen.p };
+		};
+
+		assert.deepStrictEqual({
+			workspace: await offered(SessionsGrouping.Workspace, true),
+			workspacesOff: await offered(SessionsGrouping.Workspace, false),
+			byRepository: await offered(SessionsGrouping.Repository, true),
+		}, {
+			workspace: { checked: 'true', chosen: 'toggled' },
+			workspacesOff: { checked: undefined, chosen: 'sorting' },
+			byRepository: { checked: undefined, chosen: 'sorting' },
+		});
+	});
+
 	test('the Chat view and the Agents window each remember their own grouping and Inbox Mode, across reloads', () => {
 		const configurationService = new TestConfigurationService({ [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
@@ -499,6 +654,37 @@ suite('Sessions - SessionsViewPane', () => {
 			toB: { whileChatStarts: SessionsGrouping.Inbox, grouping: SessionsGrouping.Inbox, written: [], reloads: 2 },
 			noDelta: { whileChatStarts: SessionsGrouping.Environment, grouping: SessionsGrouping.Environment, written: [], reloads: 3 },
 			agents: SessionsGrouping.Inbox,
+		});
+	});
+
+	test('as the window switches to a profile in the same grouping, the Chat view shows the sorting that profile remembers, else the default rather than the previous profile\'s, without storing it', () => {
+		const configurationService = new TestConfigurationService({ [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const storageService = disposables.add(new class extends InMemoryStorageService {
+			profile = 'a';
+			override hasScope(scope: IAnyWorkspaceIdentifier | IUserDataProfile): boolean { return (scope as IUserDataProfile).id === this.profile; }
+		});
+		const chatView = createGroupingHost(configurationService, storageService, CHAT_GROUPINGS, false, true, true);
+		let updates = 0;
+		chatView.sessionsControl = { filters: { reload: () => { } }, resetSectionCollapseState: () => { }, update: () => updates++ };
+		chatView.followProfileSwitches();
+		chatView.setSorting(SessionsSorting.Updated);
+		const before = { grouping: chatView.grouping, sorting: chatView.sorting, checked: chatView.sortingContextKey.get(), updates };
+		// As a real switch does: the extension host stops, the profile changes, the storage switches to B, which stores no sorting, and the extension host starts
+		chatView.chatEnabled.set(false);
+		const previous = chatView.userDataProfileService.currentProfile;
+		chatView.userDataProfileService.currentProfile = toUserDataProfile('b', 'B', URI.file('/profiles/b'), URI.file('/cache'));
+		chatView.profileChange.fire({ previous, profile: chatView.userDataProfileService.currentProfile, join: () => { } });
+		storageService.profile = 'b';
+		storageService.remove('sessionsViewPane.sorting', StorageScope.PROFILE);
+		const written: string[] = [];
+		const listener = storageService.onDidChangeValue(StorageScope.PROFILE, undefined, disposables.add(new DisposableStore()))(e => written.push(e.key));
+		chatView.chatEnabled.set(true);
+		listener.dispose();
+		assert.deepStrictEqual({ before, after: { grouping: chatView.grouping, sorting: chatView.sorting, checked: chatView.sortingContextKey.get(), updates }, written }, {
+			before: { grouping: SessionsGrouping.Date, sorting: SessionsSorting.Updated, checked: SessionsSorting.Updated, updates: before.updates },
+			after: { grouping: SessionsGrouping.Date, sorting: SessionsSorting.Created, checked: SessionsSorting.Created, updates: before.updates + 1 },
+			written: [],
 		});
 	});
 
