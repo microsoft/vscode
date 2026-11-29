@@ -895,17 +895,28 @@ suite('ChatMarkdownContentPart', () => {
 
 			createMarkdownPart('Plain text');
 			createMarkdownPart(new MarkdownString('$x^2$', { supportHtml: true }));
+			createMarkdownPart(new MarkdownString('\\(x^2\\)', { supportHtml: true }));
 			const loadsWithoutMath = loadExtension.callCount;
-			const part = createMarkdownPart('$x^2$');
+			const dollarPart = createMarkdownPart('$x^2$');
+			const latexInlinePart = createMarkdownPart('Formula: \\(x^2\\)');
+			const latexBlockPart = createMarkdownPart('\\[x^2\\]');
 			const loadsWithMath = loadExtension.callCount;
 			getExtension.returns(extension);
 			await loaded.complete(extension);
 			await timeout(0);
 
-			assert.deepStrictEqual({ loadsWithoutMath, loadsWithMath, math: !!part.domNode.querySelector('.katex') }, {
+			assert.deepStrictEqual({
+				loadsWithoutMath,
+				loadsWithMath,
+				dollarMath: !!dollarPart.domNode.querySelector('.katex'),
+				latexInlineMath: !!latexInlinePart.domNode.querySelector('.katex'),
+				latexBlockMath: !!latexBlockPart.domNode.querySelector('.katex-display'),
+			}, {
 				loadsWithoutMath: 0,
-				loadsWithMath: 1,
-				math: true,
+				loadsWithMath: 3,
+				dollarMath: true,
+				latexInlineMath: true,
+				latexBlockMath: true,
 			});
 		});
 
@@ -959,27 +970,69 @@ suite('ChatMarkdownContentPart', () => {
 		});
 
 		test('theme icons do not change the math source attribute', () => {
-			const domNode = createMarkdownPart(new MarkdownString('$$\n\\verb|$(check)|\n$$', { supportThemeIcons: true })).domNode;
+			const dollarDom = createMarkdownPart(new MarkdownString('$$\n\\verb|$(check)|\n$$', { supportThemeIcons: true })).domNode;
+			const latexDom = createMarkdownPart(new MarkdownString('\\(\\verb|$(check)|\\)', { supportThemeIcons: true })).domNode;
 			assert.deepStrictEqual({
-				latex: domNode.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
-				math: !!domNode.querySelector('.katex-html [style]'),
-			}, { latex: '\\verb|$(check)|', math: true });
+				dollarLatex: dollarDom.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
+				dollarMath: !!dollarDom.querySelector('.katex-html [style]'),
+				latexAttr: latexDom.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
+				latexMath: !!latexDom.querySelector('.katex-html [style]'),
+			}, { dollarLatex: '\\verb|$(check)|', dollarMath: true, latexAttr: '\\verb|$(check)|', latexMath: true });
 		});
 
-		test('renders LaTeX inline and display math', () => {
+		test('renders LaTeX inline and display math while keeping escaped text literal', () => {
 			const inlineDomNode = createMarkdownPart(new MarkdownString('Formula: \\( \\frac{1}{2} \\)')).domNode;
-			assert.deepStrictEqual({
-				latex: inlineDomNode.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
-				math: !!inlineDomNode.querySelector('.katex-html [style]'),
-				isDisplay: !!inlineDomNode.querySelector('.katex-display'),
-			}, { latex: '\\frac{1}{2}', math: true, isDisplay: false });
-
 			const displayDomNode = createMarkdownPart(new MarkdownString('\\[\n\\int_{-\\infty}^{\\infty} e^{-x^2} dx = \\sqrt{\\pi}\n\\]')).domNode;
+			const escapedDomNode = createMarkdownPart(new MarkdownString().appendText('Retry (optional) (v1.2) (foo_bar) (#123) [1] [file.ts]')).domNode;
+			const rawEscapedDomNode = createMarkdownPart(new MarkdownString('Retry \\(optional\\) and \\[1\\]')).domNode;
+			const unsafeDomNode = createMarkdownPart(new MarkdownString('\\(\\invalid{<img src=x onerror=alert(1)>}\\) and \\[<script>alert(1)</script>\\]')).domNode;
+
 			assert.deepStrictEqual({
-				latex: displayDomNode.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
-				math: !!displayDomNode.querySelector('.katex-html [style]'),
-				isDisplay: !!displayDomNode.querySelector('.katex-display'),
-			}, { latex: '\\int_{-\\infty}^{\\infty} e^{-x^2} dx = \\sqrt{\\pi}', math: true, isDisplay: true });
+				inline: {
+					latex: inlineDomNode.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
+					math: !!inlineDomNode.querySelector('.katex-html [style]'),
+					isDisplay: !!inlineDomNode.querySelector('.katex-display'),
+				},
+				display: {
+					latex: displayDomNode.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
+					math: !!displayDomNode.querySelector('.katex-html [style]'),
+					isDisplay: !!displayDomNode.querySelector('.katex-display'),
+					scrollable: !!displayDomNode.querySelector('.monaco-scrollable-element .katex-display'),
+				},
+				escaped: {
+					math: !!escapedDomNode.querySelector('.katex'),
+					text: escapedDomNode.textContent?.trim(),
+				},
+				rawEscaped: {
+					math: !!rawEscapedDomNode.querySelector('.katex'),
+					text: rawEscapedDomNode.textContent?.trim(),
+				},
+				unsafe: {
+					scripts: unsafeDomNode.querySelectorAll('script').length,
+					imgs: unsafeDomNode.querySelectorAll('img').length,
+				},
+			}, {
+				inline: { latex: '\\frac{1}{2}', math: true, isDisplay: false },
+				display: { latex: '\\int_{-\\infty}^{\\infty} e^{-x^2} dx = \\sqrt{\\pi}', math: true, isDisplay: true, scrollable: true },
+				escaped: { math: false, text: 'Retry\u00a0(optional)\u00a0(v1.2)\u00a0(foo_bar)\u00a0(#123)\u00a0[1]\u00a0[file.ts]' },
+				rawEscaped: { math: false, text: 'Retry (optional) and [1]' },
+				unsafe: { scripts: 0, imgs: 0 },
+			});
+		});
+
+		test('renders streamed LaTeX updates when incremental rendering finishes', async () => {
+			(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(ChatConfiguration.IncrementalRendering, true);
+			(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'paragraph');
+			const part = createMarkdownPart('Compute \\(', createRenderContext(false), true);
+			assert.strictEqual(part.tryIncrementalUpdate({ kind: 'markdownContent', content: new MarkdownString('Compute \\(a^2 + b^2 = c^2\\) and:\n\\[\nE = mc^2\n\\]') }), true);
+			const drained = part.isRenderComplete ? Promise.resolve() : Event.toPromise(part.onDidFinishRendering);
+			part.updateStreamRate(0, true);
+			await drained;
+
+			assert.deepStrictEqual(
+				[...part.domNode.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
+				['a^2 + b^2 = c^2', 'E = mc^2']
+			);
 		});
 	});
 

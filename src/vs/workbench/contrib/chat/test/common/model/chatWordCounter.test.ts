@@ -110,9 +110,19 @@ suite('ChatWordCounter', () => {
 				['a \\(x + y\\) b', 3, 'a \\(x + y\\) b'],
 				['a \\(\\frac{1}{2} + \\sqrt{x^2 + y^2}\\) b', 3, 'a \\(\\frac{1}{2} + \\sqrt{x^2 + y^2}\\) b'],
 				['a \\[x + y\\] b', 3, 'a \\[x + y\\] b'],
+				['a \\(\\) and \\(x\\) b', 5, 'a \\(\\) and \\(x\\) b'],
+				['Retry \\(see details\\) end', 2, 'Retry \\(see'],
+				['See \\(v1.2\\) and \\[1.2\\] now', 3, 'See \\(v1.2\\) and'],
+				['中文\\(x + y\\) Retry \\(see details\\) end', 6, '中文\\(x + y\\) Retry \\(see details\\)'],
 			];
 
 			cases.forEach(([str, nWords, result]) => doTest(str, nWords, result));
+
+			const repeatedOpeners = '\\(a '.repeat(20_000);
+			const start = Date.now();
+			const partialResult = getNWords(repeatedOpeners, 5);
+			assert.ok(Date.now() - start < 1000, 'counting unfinished LaTeX openers must remain linear');
+			assert.strictEqual(partialResult.returnedWordCount, 5);
 		});
 	});
 });

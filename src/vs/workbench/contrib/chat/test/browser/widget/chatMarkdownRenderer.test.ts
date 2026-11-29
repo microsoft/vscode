@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
+import { mainWindow } from '../../../../../../base/browser/window.js';
 import { allowedMarkdownHtmlAttributes } from '../../../../../../base/browser/markdownRenderer.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
@@ -585,5 +586,49 @@ suite('ChatMarkdownRenderer', () => {
 		assert.ok(codeEl, `Expected a <code> element in: ${result.element.outerHTML}`);
 		assert.strictEqual(codeEl!.textContent, 'xyz');
 		assert.ok(!result.element.textContent?.includes('`'), `Rendered text should not contain a bare backtick, got: ${result.element.textContent}`);
+	});
+
+	test('renders LaTeX delimiters with chat extensions while keeping literal tilde and escaped text', async () => {
+		const katexExtension = await MarkedKatexSupport.loadExtension(mainWindow, { throwOnError: false });
+		try {
+			const result = store.add(testRenderer.render(
+				new MarkdownString('Approx ~10 and \\(a ~ b\\) and \\[E = mc^2\\]'),
+				{
+					markedExtensions: [katexExtension],
+					sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
+						allowedTags: allowedChatMarkdownHtmlTags,
+						allowedAttributes: allowedMarkdownHtmlAttributes,
+					}),
+				}
+			));
+			const escaped = store.add(testRenderer.render(
+				new MarkdownString().appendText('Retry (optional) (arr[0]) [1]'),
+				{
+					markedExtensions: [katexExtension],
+					sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
+						allowedTags: allowedChatMarkdownHtmlTags,
+						allowedAttributes: allowedMarkdownHtmlAttributes,
+					}),
+				}
+			));
+
+			assert.deepStrictEqual({
+				latex: [...result.element.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
+				hasDel: !!result.element.querySelector('del'),
+				escapedLatex: escaped.element.querySelectorAll('.vscode-katex-container').length,
+				escapedText: escaped.element.textContent?.trim(),
+			}, {
+				latex: ['a ~ b', 'E = mc^2'],
+				hasDel: false,
+				escapedLatex: 0,
+				escapedText: 'Retry\u00a0(optional)\u00a0(arr[0])\u00a0[1]',
+			});
+		} finally {
+			for (const element of [...mainWindow.document.head.children]) {
+				if (element.classList.contains('katex')) {
+					element.remove();
+				}
+			}
+		}
 	});
 });

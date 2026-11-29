@@ -266,7 +266,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 			// comes from the renderer: not for Markdown with raw HTML, nor trusted Markdown with raw spans.
 			const content = this.markdown.content;
 			const renderMath = enableMath && !content.supportHtml && !(content.isTrusted && /<span/i.test(content.value));
-			const hasMath = renderMath && content.value.includes('$');
+			const hasMath = renderMath && (content.value.includes('$') || content.value.includes('\\(') || content.value.includes('\\['));
 			const markedExtensions: MarkedExtension[] = hasMath
 				? coalesce([MarkedKatexSupport.getExtension(dom.getWindow(context.container), {
 					throwOnError: false

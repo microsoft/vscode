@@ -50,9 +50,22 @@ export function getNWords(str: string, numWordsToCount: number): IWordCountResul
 	// One or more + - =, handled so that code like "a=1+2-3" is broken up better
 	// One or more characters that aren't whitepace or any of the above
 	const backtick = '`';
-
-	const wordRegExp = new RegExp('(?:' + linkPattern + ')|(?:' + markedKatexExtension.mathInlineRegExp.source + r`)|\p{sc=Han}|=+|\++|-+|[^\s\|\p{sc=Han}|=|\+|\-|${backtick}]+`, 'gu');
-	const allWordMatches = Array.from(str.matchAll(wordRegExp));
+	const nonMathWordPattern = r`(?:` + linkPattern + r`)|\p{sc=Han}|=+|\++|-+|[^\s\|\p{sc=Han}|=|\+|\-|` + backtick + r`]+`;
+	const wordRegExp = new RegExp('(?:' + markedKatexExtension.mathInlineRegExp.source + ')|' + nonMathWordPattern, 'gu');
+	let fallbackWordRegExp: RegExp | undefined;
+	const allWordMatches: RegExpExecArray[] = [];
+	for (const match of str.matchAll(wordRegExp)) {
+		if ((match[0].startsWith('\\(') || match[0].startsWith('\\[')) && !markedKatexExtension.isInlineKatexMath(match[0])) {
+			fallbackWordRegExp ??= new RegExp(nonMathWordPattern, 'gu');
+			fallbackWordRegExp.lastIndex = 0;
+			for (const subMatch of match[0].matchAll(fallbackWordRegExp)) {
+				subMatch.index += match.index;
+				allWordMatches.push(subMatch);
+			}
+		} else {
+			allWordMatches.push(match);
+		}
+	}
 
 	const targetWords = allWordMatches.slice(0, numWordsToCount);
 
