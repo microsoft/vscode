@@ -3095,6 +3095,24 @@ suite('ChatPetWidget', () => {
 		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 1);
 	});
 
+	test('waiting subagent pets retry when the main pet moves aside', () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const { widget, firstHost, firstParent, button, overlay, service } = createSubagentPetTestHarness({ subagentPetArrivalDelay: 120 }, true);
+		service.setScale(2);
+		firstParent.style.width = '160px';
+		widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel([createSubagentTool('waiting')])) });
+		button.style.left = '32px';
+		clock.tick(120);
+		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 0);
+		// A drag or throw commits its position before settling on the platform.
+		button.style.left = '0px';
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Exercise the same position update as landing.
+		widget['_setHorizontalPosition'](0);
+		clock.tick(120);
+		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 1);
+	});
+
 	test('subagent pet arrivals stop when disabled or the model changes', () => {
 		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		disposables.add(toDisposable(() => clock.restore()));

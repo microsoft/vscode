@@ -3624,7 +3624,11 @@ export class ChatPetWidget extends Disposable {
 		if (!bounds) {
 			return false;
 		}
-		return this._applyHorizontalPosition(left, bounds, true);
+		const clamped = this._applyHorizontalPosition(left, bounds, true);
+		if (this._activeSubagentIds.size > this._subagentPets.size + this._despawningSubagentPetCount && !this._subagentPetArrivalScheduler.isScheduled()) {
+			this._subagentPetArrivalScheduler.schedule(this._subagentPetArrivalDelay);
+		}
+		return clamped;
 	}
 
 	private _setAnchoredHorizontalPosition(): void {
