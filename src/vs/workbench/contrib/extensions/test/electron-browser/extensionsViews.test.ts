@@ -512,6 +512,19 @@ suite('ExtensionsViews Tests', () => {
 			assert.strictEqual(result.get(0).name, localDisabledLanguage.manifest.name, 'Unexpected default sort order of extensions for @recentlyUpdate query');
 		});
 
+		const recentlyUpdatedLower = await testableView.show('@recentlyupdated');
+		const installedUpper = await testableView.show('@INSTALLED');
+		assert.deepStrictEqual(
+			{
+				recentlyUpdatedLower: Array.from({ length: recentlyUpdatedLower.length }, (_, i) => recentlyUpdatedLower.get(i).name),
+				installedUpperCount: installedUpper.length,
+			},
+			{
+				recentlyUpdatedLower: [localDisabledLanguage.manifest.name],
+				installedUpperCount: 5,
+			}
+		);
+
 		await testableView.show('@installed @sort:updateDate').then(result => {
 			assert.strictEqual(result.length, 5, 'Unexpected number of results for @sort:updateDate. Expected all localy installed Extension which are not builtin');
 			const actual = [result.get(0).local?.installedTimestamp, result.get(1).local?.installedTimestamp, result.get(2).local?.installedTimestamp, result.get(3).local?.installedTimestamp, result.get(4).local?.installedTimestamp];
