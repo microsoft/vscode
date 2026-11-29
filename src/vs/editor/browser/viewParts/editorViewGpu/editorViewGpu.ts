@@ -977,6 +977,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			// The DOM `LineNumbersOverlay` draws decorated labels above the canvas.
 			return '';
 		}
+		if (this._context.configuration.options.get(EditorOption.renderFinalNewline) === 'off' && this._isFinalNewlineLine(viewLineNumber)) {
+			return '';
+		}
 		const converter = this._context.viewModel.coordinatesConverter;
 		const modelPosition = converter.convertViewPositionToModelPosition(new Position(viewLineNumber, 1));
 		if (modelPosition.column !== 1) {
@@ -1007,6 +1010,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			default:
 				return String(modelLineNumber);
 		}
+	}
+
+	/**
+	 * Whether a 1-based view line is the empty line after a file's final
+	 * newline, whose label `editor.renderFinalNewline` hides or dims, as in
+	 * `LineNumbersOverlay`.
+	 */
+	private _isFinalNewlineLine(viewLineNumber: number): boolean {
+		const viewModel = this._context.viewModel;
+		return viewLineNumber === viewModel.getLineCount() && viewModel.getLineLength(viewLineNumber) === 0;
 	}
 
 	/** Model line number of the primary cursor (for relative/interval labels). */
