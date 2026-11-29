@@ -40,7 +40,7 @@
 			"close": ">",
 			"notIn": [
 				"string",
-				"scope:markup.math.inline.markdown",
+				"scope:meta.math.inline.delimited.markdown",
 				"scope:meta.math.block.double-dollar.markdown"
 			]
 		},

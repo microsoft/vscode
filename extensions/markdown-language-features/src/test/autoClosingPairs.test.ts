@@ -16,6 +16,9 @@ suite('Markdown source editor auto-closing pairs', () => {
 			'$x$|', '',
 			// This checks current host pairing, not how fenced LaTeX should pair in the future.
 			'```latex', 'x | y', '```', '',
+			'Let $$x | y$$ here', '',
+			'The shell expands $$ to its PID; type | here', '',
+			'a $$', '    x', '    $$|', '',
 			'$HOME is your home directory.', '', 'Type | here',
 		];
 		await vscode.workspace.fs.writeFile(file, new TextEncoder().encode(lines.join('\n').replaceAll('|', '')));
@@ -23,8 +26,9 @@ suite('Markdown source editor auto-closing pairs', () => {
 			const document = await vscode.workspace.openTextDocument(file);
 			await vscode.commands.executeCommand('_workbench.colorizeTextMateTokens', file);
 
-			for (const [lineNumber, line] of lines.entries()) {
-				const offset = line.indexOf('|');
+			// A typed character can change how a delimiter tokenizes the following lines.
+			for (let lineNumber = lines.length - 1; lineNumber >= 0; lineNumber--) {
+				const offset = lines[lineNumber].indexOf('|');
 				if (offset === -1) {
 					continue;
 				}
@@ -37,7 +41,11 @@ suite('Markdown source editor auto-closing pairs', () => {
 			assert.ok(await document.save());
 			const savedLines = new TextDecoder().decode(await vscode.workspace.fs.readFile(file)).split(/\r?\n/);
 			const results = savedLines.filter((_, i) => lines[i]?.includes('|'));
-			assert.deepStrictEqual(results, ['$x < y$', 'x < y', '$x$<>', 'x <> y', 'Type <> here']);
+			assert.deepStrictEqual(results, [
+				'$x < y$', 'x < y', '$x$<>', 'x <> y',
+				'Let $$x < y$$ here', 'The shell expands $$ to its PID; type <> here', '    $$<>',
+				'Type <> here',
+			]);
 		} finally {
 			const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs)
 				.filter(tab => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === file.toString());

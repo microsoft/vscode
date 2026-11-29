@@ -21,7 +21,7 @@
 					"name": "punctuation.definition.math.begin.markdown"
 				},
 				"2": {
-					"name": "meta.embedded.math.markdown",
+					"name": "meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 					"patterns": [
 						{
 							"include": "text.html.markdown.math#math"
@@ -41,7 +41,7 @@
 					"name": "punctuation.definition.math.begin.markdown"
 				},
 				"2": {
-					"name": "meta.embedded.math.markdown",
+					"name": "meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 					"patterns": [
 						{
 							"include": "text.html.markdown.math#math"
