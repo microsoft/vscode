@@ -98,4 +98,15 @@ suite('TMGrammarFactory', () => {
 			json: [9, 42],
 		});
 	});
+
+	test('embedded language tokens keep their language id when it equals the id of the language that loaded the shared grammar (#298730)', async () => {
+		const result = await getLanguageIdsOfTokens([
+			{ languageId: 'properties', encodedLanguageId: 42, scopeName: 'source.ini' },
+			{ languageId: 'ini', encodedLanguageId: 8, scopeName: 'source.ini' },
+		]);
+		assert.deepStrictEqual(result, {
+			properties: [42, 42],
+			ini: [8, 42],
+		});
+	});
 });

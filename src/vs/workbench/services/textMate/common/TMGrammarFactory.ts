@@ -36,8 +36,8 @@ export class TMGrammarFactory extends Disposable {
 	private readonly _grammarRegistry: Registry;
 	/**
 	 * The registry creates a single grammar per scope name, and that grammar writes the
-	 * language id of whichever language loaded it first into its tokens. Remember which
-	 * language that was, so other languages sharing the scope can be given their own id.
+	 * language id it was loaded with into its tokens. Remember which id that was, so
+	 * other languages sharing the scope can be given their own id.
 	 */
 	private readonly _grammarsByScope = new Map<string, { encodedLanguageId: number; grammar: Promise<IGrammar | null> }>();
 
@@ -145,11 +145,12 @@ export class TMGrammarFactory extends Disposable {
 
 		let loaded = this._grammarsByScope.get(scopeName);
 		if (!loaded) {
+			const grammarLanguageId = this._getGrammarLanguageId(scopeName, encodedLanguageId, embeddedLanguages);
 			loaded = {
-				encodedLanguageId,
+				encodedLanguageId: grammarLanguageId,
 				grammar: this._grammarRegistry.loadGrammarWithConfiguration(
 					scopeName,
-					encodedLanguageId,
+					grammarLanguageId,
 					{
 						embeddedLanguages,
 						// eslint-disable-next-line local/code-no-any-casts
@@ -177,7 +178,7 @@ export class TMGrammarFactory extends Disposable {
 		}
 
 		if (grammar && loaded.encodedLanguageId !== encodedLanguageId) {
-			// Another language that shares this scope name loaded the grammar first (#298730)
+			// The grammar was loaded for another language that shares this scope name (#298730)
 			grammar = new LanguageIdRemappingGrammar(grammar, loaded.encodedLanguageId, encodedLanguageId);
 		}
 
@@ -188,6 +189,34 @@ export class TMGrammarFactory extends Disposable {
 			containsEmbeddedLanguages: containsEmbeddedLanguages,
 			sourceExtensionId: grammarDefinition.sourceExtensionId,
 		};
+	}
+
+	/**
+	 * The language id the grammar of a scope is loaded with, which it writes into all tokens
+	 * that are not in an embedded language. Languages that share the scope get their own id
+	 * by replacing this one, so it must differ from the ids of the embedded languages, or their
+	 * tokens would be replaced too.
+	 */
+	private _getGrammarLanguageId(scopeName: string, encodedLanguageId: number, embeddedLanguages: IValidEmbeddedLanguagesMap): number {
+		const embeddedLanguageIds = new Set(Object.values(embeddedLanguages));
+		if (!embeddedLanguageIds.has(encodedLanguageId)) {
+			return encodedLanguageId;
+		}
+		let languagesWithScope = 0;
+		for (const scope of this._languageToScope.values()) {
+			if (scope === scopeName) {
+				languagesWithScope++;
+			}
+		}
+		if (languagesWithScope < 2) {
+			return encodedLanguageId;
+		}
+		for (let languageId = MetadataConsts.LANGUAGEID_MASK >>> MetadataConsts.LANGUAGEID_OFFSET; languageId > 0; languageId--) {
+			if (!embeddedLanguageIds.has(languageId)) {
+				return languageId;
+			}
+		}
+		return encodedLanguageId;
 	}
 }
 
