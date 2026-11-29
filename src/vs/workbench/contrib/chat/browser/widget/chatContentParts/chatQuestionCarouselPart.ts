@@ -1442,7 +1442,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			listItem.appendChild(marker);
 			const current = listItem.getAttribute('aria-label') ?? label;
 			listItem.setAttribute('aria-label', localize('chat.questionCarousel.suggestedAria', "{0} (suggested)", current));
-			this._suggestions?.reportAnswerInteraction(this.sessionResource!, 'shown');
+			this._suggestions?.reportAnswerInteraction(this.sessionResource!, 'shown', undefined, this.carousel.questions.indexOf(question));
 		}
 	}
 
@@ -1491,7 +1491,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			initialValue,
 			sessionResource: this._options.sessionResource ?? this._context?.element?.sessionResource,
 			overflowWidgetsDomNode: this._options.editorOverflowWidgetsDomNode,
-			question: { index: this.carousel.questions.indexOf(question), count: this.carousel.questions.length },
+			question: { index: this.carousel.questions.indexOf(question), count: this.carousel.questions.length, ...(this.carousel.resolveId ? { requestId: this.carousel.resolveId } : {}) },
 		}));
 		this._inputBoxes.add(editor.onDidChangeHeight(() => this._onDidChangeHeight.fire()));
 		this._inputBoxes.add(editor.onDidPressEnter(() => this.handleNextOrSubmit()));

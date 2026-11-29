@@ -11,7 +11,7 @@ import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import type { IAgentHostNextActionActivityEvent, IAgentHostNextActionOutsideTranscript, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionState, IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionActivityEvent, IAgentHostNextActionOutsideTranscript, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionState, IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -247,8 +247,62 @@ export function fitTranscript(resource: string, lastActivityAt: number, from: nu
 	if (!count) {
 		return undefined;
 	}
+	// Strictly before the info's time, so the runtime, which asks while it holds older than that, asks for the rest.
 	const at = events[count - 1].at;
-	return { resource, lastActivityAt: typeof at === 'number' ? Math.min(at, lastActivityAt) : lastActivityAt, from, events: events.slice(0, count) };
+	return { resource, lastActivityAt: Math.min(typeof at === 'number' ? at : lastActivityAt, lastActivityAt - 1), from, events: events.slice(0, count) };
+}
+
+/**
+ * One `reportSessions` run (CLIENTS.md §3.19): the list, then the transcripts the runtime asks for, read one at a time
+ * and sent in calls under the size cap, until it asks for nothing new. Each (resource, from) is tried once per run:
+ * asking for it again means the runtime dropped what was sent (a log now shorter than what it holds, say), and sending
+ * the same again would never end.
+ */
+export async function reportOutsideSessions(
+	report: (request: IAgentHostNextActionPredictionSessionsRequest) => Promise<IAgentHostNextActionPredictionSessionsResult>,
+	infos: readonly IChatSessionObservedInfo[],
+	read: (info: IChatSessionObservedInfo, from: number) => Promise<IAgentHostNextActionOutsideTranscript | undefined>,
+	unreadable: Map<string, number>,
+): Promise<void> {
+	const byResource = new Map(infos.map(i => [i.resource.toString(), i]));
+	let { wanted } = await report({ sessions: infos.map(toOutsideSessionInfo) });
+	const tried = new Set<string>();
+	const key = (w: { readonly resource: string; readonly from: number }) => `${w.resource}\u0000${w.from}`;
+	while (wanted.length) {
+		let next = wanted;
+		let batch: IAgentHostNextActionOutsideTranscript[] = [];
+		let size = 0;
+		const flush = async () => {
+			if (batch.length) {
+				next = (await report({ transcripts: batch })).wanted;
+				batch = [];
+				size = 0;
+			}
+		};
+		for (const w of wanted) {
+			if (tried.has(key(w))) {
+				continue;
+			}
+			tried.add(key(w));
+			const info = byResource.get(w.resource);
+			if (!info || unreadable.get(w.resource) === info.lastActivityAt) {
+				continue;
+			}
+			const transcript = await read(info, w.from);
+			if (!transcript) {
+				unreadable.set(w.resource, info.lastActivityAt);
+				continue;
+			}
+			const bytes = transcriptBytes(transcript);
+			if (size + bytes + REPORT_SESSIONS_ENVELOPE_BYTES > REPORT_SESSIONS_MAX_BYTES) {
+				await flush();
+			}
+			batch.push(transcript);
+			size += bytes;
+		}
+		await flush();
+		wanted = next.filter(w => !tried.has(key(w)));
+	}
 }
 
 /** A recorded move as the runtime's `reportActivity` takes it (0.6.7's `toActivityEvent`). */
@@ -342,6 +396,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _taken = new Map<string, number>();
 	private readonly _submissions: ISubmission[] = [];
 	private readonly _lastPresence = new Map<IAgentConnection, string>();
+	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
+	private readonly _generations = new Map<IAgentConnection, number>();
 	/** Connections that (re)connected since this window last sent them its presence: it sends its drafts with it. */
 	private readonly _resendDrafts = new Set<IAgentConnection>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(false), PRESENCE_DEBOUNCE_MS));
@@ -369,6 +425,13 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		super();
 		const registry = agentHostNextActionPredictionRegistry;
 		this._register(registry.registerAttribution((resource, text, kind) => this.attributionFor(resource, text, kind)));
+		this._register(registry.registerEditDecisions((resource, uris, decision) => {
+			const entry = this._entryForResource(resource);
+			if (entry?.state?.active && this._supports(entry.connection)) {
+				entry.connection.nextActionPrediction!.reportEditDecision(URI.parse(entry.chat), uris.map(uri => entry.connection.resourceUris.toAgentHost(uri)), decision)
+					.catch(error => this._logService.trace('[NAP] editDecision dropped', error));
+			}
+		}));
 		this._register(registry.onDidBind(binding => {
 			this._watchConnection(binding.connection);
 			void this._fetch(binding.connection, binding.chat);
@@ -460,13 +523,16 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		// A new connection (an initialize, or a reconnect): the host dropped this window's presence and drafts, so send
 		// them again, the drafts with new versions, and re-read (CLIENTS.md §3.14).
 		const reconnected = () => {
+			this._generations.set(connection, (this._generations.get(connection) ?? 0) + 1);
 			this._lastPresence.delete(connection);
 			this._resendDrafts.add(connection);
+			// A restarted host counts its publishes from the start again.
 			for (const entry of this._entries.values()) {
 				if (entry.connection === connection) {
-					void this._fetch(connection, entry.chat);
+					entry.seq = -1;
 				}
 			}
+			void this._list(connection);
 			this._presenceScheduler.schedule();
 		};
 		store.add(autorun(reader => {
@@ -485,6 +551,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				wasAvailable = available;
 			}));
 		}
+		store.add(toDisposable(() => this._generations.delete(connection)));
 		this._connections.set(connection, store);
 	}
 
@@ -492,14 +559,67 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!this._supports(connection)) {
 			return;
 		}
+		const generation = this._generations.get(connection);
 		try {
 			const snapshot = await connection.nextActionPrediction!.get(URI.parse(chat));
+			if (generation !== this._generations.get(connection)) {
+				return;
+			}
 			if (snapshot) {
 				this._onSnapshot(connection, snapshot);
+			} else {
+				this._forget(chat, connection);
 			}
 		} catch (error) {
 			this._logService.trace('[NAP] get failed', error);
 		}
+	}
+
+	/**
+	 * Reads every chat the host serves, rather than waiting for its push on connect, which can come before this
+	 * window listens: a session served but inactive must read as served (CLIENTS.md §6.10). Chats it no longer serves
+	 * are forgotten.
+	 */
+	private async _list(connection: IAgentConnection): Promise<void> {
+		if (!this._supports(connection)) {
+			return;
+		}
+		const generation = this._generations.get(connection);
+		let snapshots: readonly IAgentHostNextActionPredictionSnapshot[];
+		try {
+			snapshots = await connection.nextActionPrediction!.list();
+		} catch (error) {
+			this._logService.trace('[NAP] list failed', error);
+			return;
+		}
+		if (generation !== this._generations.get(connection)) {
+			return;
+		}
+		const listed = new Set(snapshots.map(snapshot => snapshot.chat));
+		for (const entry of [...this._entries.values()]) {
+			if (entry.connection === connection && !listed.has(entry.chat)) {
+				this._forget(entry.chat, connection);
+			}
+		}
+		for (const snapshot of snapshots) {
+			this._onSnapshot(connection, snapshot);
+		}
+	}
+
+	/** The host doesn't serve the chat (any more): nothing on offer here, and not served. */
+	private _forget(chat: string, connection: IAgentConnection): void {
+		const entry = this._entries.get(chat);
+		if (!entry || entry.connection !== connection) {
+			return;
+		}
+		const resource = this._resourceFor(entry);
+		entry.suggestions = [];
+		entry.state = undefined;
+		if (resource) {
+			this._render(entry, resource, undefined);
+			agentHostNextActionPredictionRegistry.setServed(resource, false);
+		}
+		this._entries.delete(chat);
 	}
 
 	private _entryForResource(resource: URI): ChatEntry | undefined {
@@ -639,7 +759,10 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const report = reportForSuggestionState(e);
 		if (report) {
-			this._report(entry, report, e.state === 'accepted' || e.state === 'partiallyAccepted');
+			// The page acted on, by the form field it answers: a structured question's only (§2.5.1).
+			const answers = entry.suggestions.find(s => s.id === e.id)?.answers;
+			const field = e.questionIndex !== undefined && answers?.request === 'elicitation' ? answers.questionIds?.[e.questionIndex] : undefined;
+			this._report(entry, { ...report, ...(field ? { field } : {}) }, e.state === 'accepted' || e.state === 'partiallyAccepted');
 		}
 	}
 
@@ -648,7 +771,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!entry.state?.userFacing || !entry.connection.nextActionPrediction) {
 			return;
 		}
-		const key = `${report.suggestionId}\u0000${report.action}\u0000${report.hiddenReason ?? ''}`;
+		const key = `${report.suggestionId}\u0000${report.action}\u0000${report.hiddenReason ?? ''}\u0000${report.field ?? ''}`;
 		if (!repeatable) {
 			if (this._reported.has(key)) {
 				return;
@@ -720,7 +843,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const focused = this._hostService.hasFocus;
 		for (const entry of this._entries.values()) {
 			const resource = agentHostNextActionPredictionRegistry.forChat(entry.chat)?.resource;
-			if (!entry.state?.userFacing || !resource || !this._supports(entry.connection)) {
+			// A harness session that applies steers needs the window's input and its focus too: the guardrail (CLIENTS.md §4.8).
+			if (!(entry.state?.userFacing || entry.state?.harness.applySteers) || !resource || !this._supports(entry.connection)) {
 				continue;
 			}
 			const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
@@ -815,47 +939,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const nap = entry.connection.nextActionPrediction!;
 		const chat = URI.parse(entry.chat);
 		const infos = (await this._observer.getSessions(Date.now() - 30 * DAY)).filter(i => !isRuntimeSession(i));
-		const byResource = new Map(infos.map(i => [i.resource.toString(), i]));
-		let { wanted } = await nap.reportSessions(chat, { sessions: infos.map(toOutsideSessionInfo) });
 		const includeUnsentInput = this._configurationService.getValue<boolean>(NextActionPredictionIncludeUnsentInputSettingId) !== false;
-		// Where each transcript was last sent from in this run: the runtime asking from there again dropped it.
-		const sentFrom = new Map<string, number>();
-		while (wanted.length) {
-			let next = wanted;
-			let batch: IAgentHostNextActionOutsideTranscript[] = [];
-			let size = 0;
-			const flush = async () => {
-				if (batch.length) {
-					next = (await nap.reportSessions(chat, { transcripts: batch })).wanted;
-					batch = [];
-					size = 0;
-				}
-			};
-			// Read one transcript at a time, and send each call once it is full.
-			for (const w of wanted) {
-				const info = byResource.get(w.resource);
-				if (!info || (sentFrom.get(w.resource) ?? -1) >= w.from || this._unreadable.get(w.resource) === info.lastActivityAt) {
-					continue;
-				}
-				const transcript = await this._readTranscript(info, w.from, includeUnsentInput);
-				if (!transcript) {
-					this._unreadable.set(w.resource, info.lastActivityAt);
-					continue;
-				}
-				sentFrom.set(w.resource, transcript.from);
-				const bytes = transcriptBytes(transcript);
-				if (size + bytes + REPORT_SESSIONS_ENVELOPE_BYTES > REPORT_SESSIONS_MAX_BYTES) {
-					await flush();
-				}
-				batch.push(transcript);
-				size += bytes;
-			}
-			await flush();
-			if (next === wanted) {
-				return;
-			}
-			wanted = next.filter(w => (sentFrom.get(w.resource) ?? -1) < w.from);
-		}
+		await reportOutsideSessions(params => nap.reportSessions(chat, params), infos, (info, from) => this._readTranscript(info, from, includeUnsentInput), this._unreadable);
 	}
 
 	/** The part of a session's log the runtime wants, as much as fits in one call; a log too short for the tail is sent whole. */

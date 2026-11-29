@@ -5748,39 +5748,59 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/**
 	 * Publishes the text typed in a question's answer boxes as the request's answer drafts (`chat/inputAnswerChanged`),
-	 * which Next Action Prediction reads as unsent input (CLIENTS.md §3.10). Only for sessions the runtime serves.
+	 * which Next Action Prediction reads as unsent input (CLIENTS.md §3.10): only this request's boxes, while it is open
+	 * and the runtime serves the session.
 	 */
-	private _syncAnswerBoxDrafts(inputReq: InputRequestResponsePart['request'], store: DisposableStore, opts: IObserveTurnOptions): void {
+	private _syncAnswerBoxDrafts(part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): void {
+		const inputReq = part$.get().request;
 		const questions = inputReq.questions ?? [];
-		if (!questions.length || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource)) {
+		if (!questions.length) {
 			return;
 		}
-		const watched = new Set<ITextModel>();
-		const watch = (model: ITextModel) => {
-			const position = model.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME && isEqual(getChatQuestionAnswerSessionResource(model.uri), opts.sessionResource)
-				? getChatQuestionAnswerQuestion(model.uri) : undefined;
-			const question = position && position.count === questions.length ? questions[position.index] : undefined;
-			if (!question || watched.has(model)) {
+		const watching = store.add(new MutableDisposable<DisposableStore>());
+		const update = () => {
+			if (part$.get().response !== undefined || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource)) {
+				watching.clear();
 				return;
 			}
-			watched.add(model);
-			const delayer = store.add(new Delayer<void>(NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
-			const listener = store.add(model.onDidChangeContent(() => {
-				const text = model.getValue();
-				delayer.trigger(() => this._dispatchAction(opts.backendSession, {
-					type: ActionType.ChatInputAnswerChanged,
-					requestId: inputReq.id,
-					questionId: question.id,
-					answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
-				}, opts.chatURI)).catch(() => { /* delayer disposed */ });
-			}));
-			store.add(model.onWillDispose(() => {
-				listener.dispose();
-				watched.delete(model);
-			}));
+			if (watching.value) {
+				return;
+			}
+			const watchStore = new DisposableStore();
+			const watch = (model: ITextModel) => {
+				const position = model.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME && isEqual(getChatQuestionAnswerSessionResource(model.uri), opts.sessionResource)
+					? getChatQuestionAnswerQuestion(model.uri) : undefined;
+				const question = position?.requestId === inputReq.id && position.count === questions.length ? questions[position.index] : undefined;
+				if (!question) {
+					return;
+				}
+				const modelStore = new DisposableStore();
+				const delayer = modelStore.add(new Delayer<void>(NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
+				modelStore.add(model.onDidChangeContent(() => {
+					const text = model.getValue();
+					delayer.trigger(() => this._dispatchAction(opts.backendSession, {
+						type: ActionType.ChatInputAnswerChanged,
+						requestId: inputReq.id,
+						questionId: question.id,
+						answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
+					}, opts.chatURI)).catch(() => { /* delayer disposed */ });
+				}));
+				modelStore.add(model.onWillDispose(() => modelStore.dispose()));
+				watchStore.add(modelStore);
+			};
+			this._modelService.getModels().forEach(watch);
+			watchStore.add(this._modelService.onModelAdded(watch));
+			watching.value = watchStore;
 		};
-		this._modelService.getModels().forEach(watch);
-		store.add(this._modelService.onModelAdded(watch));
+		store.add(autorun(reader => {
+			part$.read(reader);
+			update();
+		}));
+		store.add(agentHostNextActionPredictionRegistry.onDidChangeServed(resource => {
+			if (isEqual(resource, opts.sessionResource)) {
+				update();
+			}
+		}));
 	}
 
 	private _setupInputRequestPart(
@@ -5793,7 +5813,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// it while an observer is rendering it. This covers all render
 		// paths below, since each is reached only through this method.
 		store.add(this._markInputRequestRendered(opts.chatURI, inputReq.id, opts.sessionResource));
-		this._syncAnswerBoxDrafts(inputReq, store, opts);
+		this._syncAnswerBoxDrafts(part$, store, opts);
 		const planReview = readAgentPlanReview(inputReq);
 		if (planReview) {
 			this._setupPlanReviewInputRequest(part$, planReview, store, opts);

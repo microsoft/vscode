@@ -8,10 +8,11 @@ import { timeout } from '../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
-import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -19,7 +20,7 @@ import type { IInstantiationService } from '../../../../../../../platform/instan
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import type { IUserActivityCaptureService, IUserActivityEvent } from '../../../../../../services/userActivity/common/userActivityCapture.js';
-import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, replyIdForSend, reportForDraftResolution, reportForDraftState, reportForSuggestionState, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, replyIdForSend, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
@@ -157,6 +158,23 @@ suite('AgentHostNextActionPrediction', () => {
 			const part = fitTranscript('r', 99, 2, events.slice(2), 2_200);
 			assert.deepStrictEqual({ from: part?.from, count: part?.events.length, lastActivityAt: part?.lastActivityAt }, { from: 2, count: 1, lastActivityAt: 30 });
 			assert.strictEqual(fitTranscript('r', 99, 0, events, 1_500), undefined);
+			// A part is stamped before the info's time even when its last event isn't, so the runtime asks for the rest.
+			assert.strictEqual(fitTranscript('r', 25, 0, events, 4_400)?.lastActivityAt, 24);
+		});
+
+		test('each part the runtime asks for is sent once per run, so a runtime that keeps asking ends the run (D)', async () => {
+			const unreadable = { ...info, resource: URI.parse('vscode-chat-session://local/2') };
+			const events = [{ seq: 1, id: 'e1', at: 1, kind: 'agentText', text: 'a', final: true }];
+			const calls: IAgentHostNextActionPredictionSessionsRequest[] = [];
+			const reads: string[] = [];
+			// It holds 5 events of a log that now has 1 (an edited request): it keeps asking from 5, and for the unreadable one.
+			const wanted = [{ resource: info.resource.toString(), from: 5 }, { resource: unreadable.resource.toString(), from: 0 }];
+			await reportOutsideSessions(async request => { calls.push(request); return { wanted }; }, [info, unreadable], async (i, from) => {
+				reads.push(`${i.resource.toString()}@${from}`);
+				return isEqual(i.resource, info.resource) ? fitTranscript(i.resource.toString(), i.lastActivityAt, 0, events) : undefined;
+			}, new Map());
+			assert.deepStrictEqual(calls.map(c => c.sessions ? 'list' : c.transcripts?.map(t => `${t.resource}@${t.from}`)), ['list', [`${info.resource.toString()}@0`]]);
+			assert.deepStrictEqual(reads, [`${info.resource.toString()}@5`, `${unreadable.resource.toString()}@0`]);
 		});
 	});
 
@@ -189,26 +207,43 @@ suite('AgentHostNextActionPrediction', () => {
 			dispose() { this.state.dispose(); this.submit.dispose(); }
 		}
 
-		function setup() {
+		interface ISetupOptions {
+			/** The connection is the window's ambient one, watched from the start. */
+			readonly ambient?: boolean;
+			/** The window's agent host serves sessions it doesn't show: the chat isn't bound here. */
+			readonly unbound?: boolean;
+			readonly get?: () => IAgentHostNextActionPredictionSnapshot | undefined;
+			readonly list?: (chat: string) => readonly IAgentHostNextActionPredictionSnapshot[];
+		}
+
+		function setup(options: ISetupOptions = {}) {
 			const store = disposables.add(new DisposableStore());
 			const resource = URI.parse(`agent-host-copilot:/session-${++resourceSeq}`);
 			const chat = `ahp-chat:/chat-${resourceSeq}`;
 			const reports: IAgentHostNextActionPredictionReport[] = [];
 			const presence: (readonly IAgentHostNextActionPredictionPresence[])[] = [];
 			const changes = store.add(new Emitter<IAgentHostNextActionPredictionSnapshot>());
+			// What the host holds: the last snapshot it pushed, which a get or a list reads when it gets to it.
+			let last: IAgentHostNextActionPredictionSnapshot | undefined;
+			store.add(changes.event(snapshot => last = snapshot));
+			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostNextActionPredictionCapabilityMetaKey]: true } }) as never;
+			const initializeResult = observableValue('init', initialized());
 			const connection = upcastPartial<IAgentConnection>({
 				clientId: 'window-1',
-				initializeResult: observableValue('init', { protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostNextActionPredictionCapabilityMetaKey]: true } } as never),
+				initializeResult,
 				nextActionPrediction: {
 					onDidChange: changes.event,
-					get: async () => undefined,
+					get: async () => { await Promise.resolve(); return options.get ? options.get() : last; },
+					list: async () => { await Promise.resolve(); return options.list ? options.list(chat) : last ? [last] : []; },
 					suggest: async () => undefined,
 					report: async (_chat, r) => { reports.push(r); },
 					updatePresence: async p => { presence.push(p); },
 					reportActivity: async () => { },
 					reportSessions: async () => ({ wanted: [] }),
+					reportEditDecision: async () => { },
 				},
 			});
+			const connections = { ambientConnection: connection, findSessionResource: () => resource };
 			const suggestions = new FakeSuggestions();
 			store.add(toDisposable(() => suggestions.dispose()));
 			const drafts = store.add(new ChatDraftRequestService());
@@ -232,10 +267,19 @@ suite('AgentHostNextActionPrediction', () => {
 				new TestConfigurationService(),
 				upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None }),
 				upcastPartial<IUserActivityCaptureService>({ onDidRecord: Event.None, start: () => toDisposable(() => { }) }),
-				upcastPartial<IInstantiationService>({ invokeFunction: () => { throw new Error('no agent hosts'); } }),
+				upcastPartial<IInstantiationService>({
+					invokeFunction: ((fn: (accessor: { get(): unknown }) => unknown) => {
+						if (!options.ambient) {
+							throw new Error('no agent hosts');
+						}
+						return fn({ get: () => connections });
+					}) as never,
+				}),
 				new NullLogService(),
 			));
-			agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
+			if (!options.unbound) {
+				agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
+			}
 			let revision = 0;
 			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string) => changes.fire({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions,
@@ -244,7 +288,9 @@ suite('AgentHostNextActionPrediction', () => {
 			});
 			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'id' | 'state'>) => suggestions.state.fire({ session: resource, owner: NAP_OWNER, host: 'chatView', ...e });
 			store.add(toDisposable(() => chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined)));
-			return { feeder, resource, chat, reports, presence, suggestions, drafts, notifications, activeSessions, activeChanged, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), fire };
+			// A new connection to the host (a reconnect, or a restarted host).
+			const reinitialize = () => initializeResult.set(initialized(), undefined);
+			return { feeder, connection, resource, chat, reports, presence, suggestions, drafts, notifications, activeSessions, activeChanged, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), fire, reinitialize };
 		}
 
 		test('renders the reply and reports each N2 outcome once', () => {
@@ -361,6 +407,46 @@ suite('AgentHostNextActionPrediction', () => {
 			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, state });
 			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 4, suggestions: [], seq: 12, state });
 			assert.deepStrictEqual(suggestions.set.map(x => x?.answer?.questionId), ['rt-1', 'ahp-1']);
+		});
+
+		test('a window opened after the host published reads a served, inactive session it doesn\'t show as served (A)', async () => {
+			const state = { owned: true, active: false, reason: 'policy', userFacing: false, harness: { answerQuestions: false, applySteers: false } };
+			const { resource } = setup({ ambient: true, unbound: true, list: chat => [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 3, state }] });
+			await timeout(0);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
+		});
+
+		test('after a reconnect to a restarted host, its lower publish counter is taken, and a chat it no longer serves is forgotten (B)', async () => {
+			let served = true;
+			const { resource, chat, suggestions, pushSnapshot, reinitialize } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'off_arm', userFacing: false, harness: { answerQuestions: false, applySteers: false } } }] : [] });
+			const on = { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [suggestion('r')], seq: 40, state: on });
+			assert.deepStrictEqual(suggestions.set.map(x => x?.id), ['r']);
+			// The restarted host counts from 1 again; its first snapshot says the session is now off.
+			reinitialize();
+			await timeout(0);
+			assert.deepStrictEqual(suggestions.set.map(x => x?.id), ['r', undefined]);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
+			served = false;
+			reinitialize();
+			await timeout(0);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), false);
+		});
+
+		test('a get that finds no bridge clears what the window holds and the served flag (B)', async () => {
+			let served = true;
+			const { resource, chat, connection } = setup({
+				ambient: true, unbound: true,
+				get: () => undefined,
+				list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'policy', userFacing: false, harness: { answerQuestions: false, applySteers: false } } }] : [],
+			});
+			await timeout(0);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
+			// The session ended in the host; the window then opens the chat and reads it.
+			served = false;
+			agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
+			await timeout(0);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), false);
 		});
 
 		test('a harness-only session renders nothing and reports nothing', () => {

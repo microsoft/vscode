@@ -62,6 +62,8 @@ interface ISuggestionItem extends InlineCompletion {
 	readonly text: string;
 	/** Whether the input is a question's answer box, not the chat input. */
 	readonly answerBox: boolean;
+	/** For an answer box: the index of its carousel's question. */
+	readonly questionIndex?: number;
 }
 
 interface ISuggestionList extends InlineCompletions<ISuggestionItem> {
@@ -402,22 +404,23 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
-	reportAnswerInteraction(session: URI, state: 'shown' | 'accepted', acceptedChars?: number): void {
+	reportAnswerInteraction(session: URI, state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void {
 		const e = this.entries.get(session);
 		if (!e?.suggestion.answer) {
 			return;
 		}
+		const page = questionIndex !== undefined ? { questionIndex } : {};
 		if (state === 'shown') {
 			if (!e.shown) {
 				e.shown = true;
-				this.fire(session, e, 'shown');
+				this.fire(session, e, 'shown', page);
 			}
 			return;
 		}
 		const words = answerWords(e.suggestion.answer);
 		const chars = acceptedChars ?? words.length;
 		e.accepted = { chars, text: words.slice(0, chars) };
-		this.fire(session, e, 'accepted', { acceptedChars: chars });
+		this.fire(session, e, 'accepted', { acceptedChars: chars, ...page });
 	}
 
 	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void {
@@ -427,7 +430,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
-	private fire(session: URI, e: IEntry, state: ChatInputSuggestionState, details?: { acceptedChars?: number; reason?: string; selectedOptions?: readonly string[] }): void {
+	private fire(session: URI, e: IEntry, state: ChatInputSuggestionState, details?: { acceptedChars?: number; reason?: string; selectedOptions?: readonly string[]; questionIndex?: number }): void {
 		this._onDidChangeSuggestionState.fire({ id: e.suggestion.id, session, owner: e.owner, state, host: this.hostFor(session), ...details });
 	}
 
@@ -476,6 +479,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			prefixLength: current.length,
 			text,
 			answerBox: !!answerSession,
+			...(answerSession ? { questionIndex: getChatQuestionAnswerQuestion(model.uri)?.index } : {}),
 		};
 		return { items: [item], enableForwardStability: true };
 	}
@@ -488,7 +492,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		const e = this.entries.get(item.session);
 		if (e && e.suggestion.id === item.suggestionId && !e.shown) {
 			e.shown = true;
-			this.fire(item.session, e, 'shown');
+			this.fire(item.session, e, 'shown', item.questionIndex !== undefined ? { questionIndex: item.questionIndex } : undefined);
 		}
 	}
 
@@ -497,7 +501,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (e && e.suggestion.id === item.suggestionId) {
 			const accepted = Math.max(0, chars);
 			e.accepted = { chars: accepted, text: item.text.slice(0, item.prefixLength + accepted) };
-			this.fire(item.session, e, partial ? 'partiallyAccepted' : 'accepted', { acceptedChars: accepted });
+			this.fire(item.session, e, partial ? 'partiallyAccepted' : 'accepted', { acceptedChars: accepted, ...(item.questionIndex !== undefined ? { questionIndex: item.questionIndex } : {}) });
 		}
 	}
 

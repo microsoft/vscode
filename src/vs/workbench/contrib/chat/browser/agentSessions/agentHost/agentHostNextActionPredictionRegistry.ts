@@ -29,6 +29,7 @@ class AgentHostNextActionPredictionRegistry {
 	private readonly byChat = new Map<string, IAgentHostNextActionPredictionBinding>();
 	private readonly served = new ResourceMap<true>();
 	private attribution: ((resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind) => string | undefined) | undefined;
+	private editDecisions: ((resource: URI, uris: readonly URI[], decision: 'kept' | 'undone') => void) | undefined;
 
 	private readonly _onDidBind = new Emitter<IAgentHostNextActionPredictionBinding>();
 	readonly onDidBind = this._onDidBind.event;
@@ -78,6 +79,20 @@ class AgentHostNextActionPredictionRegistry {
 				this.attribution = undefined;
 			}
 		});
+	}
+
+	registerEditDecisions(onDecision: (resource: URI, uris: readonly URI[], decision: 'kept' | 'undone') => void): IDisposable {
+		this.editDecisions = onDecision;
+		return toDisposable(() => {
+			if (this.editDecisions === onDecision) {
+				this.editDecisions = undefined;
+			}
+		});
+	}
+
+	/** The user kept or undid the agent's edits of `uris` in the session (an `editDecision` fact, CLIENTS.md §3.12). */
+	reportEditDecision(resource: URI, uris: readonly URI[], decision: 'kept' | 'undone'): void {
+		this.editDecisions?.(resource, uris, decision);
 	}
 
 	/** The suggestion a message the window sends to the session came from, by the take-and-still-starts-with rule (CLIENTS.md §3.9). */

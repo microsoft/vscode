@@ -258,6 +258,8 @@ export interface IChatInputSuggestionEvent {
 	readonly acceptedChars?: number;
 	/** For an answer: the options the user picked when it was accepted. */
 	readonly selectedOptions?: readonly string[];
+	/** For an answer: the index of the carousel's question (page) acted on, when one was. */
+	readonly questionIndex?: number;
 	readonly host: ActiveChatSessionHost;
 	readonly reason?: string;
 }
@@ -293,8 +295,8 @@ export interface IChatInputSuggestionService {
 	reportAnswer(session: URI, answer: { readonly kind: 'answer' | 'planDecision'; readonly selected: readonly string[]; readonly text: string }): void;
 	/** An open question carousel or plan review takes the session's answer while it is shown; the chat input defers to it. */
 	claimAnswerSurface(session: URI): IDisposable;
-	/** An answer surface showed the suggestion (a marked option, a placeholder) or inserted its free-form text. */
-	reportAnswerInteraction(session: URI, state: 'shown' | 'accepted', acceptedChars?: number): void;
+	/** An answer surface showed the suggestion (a marked option, a placeholder) or inserted its free-form text, on a question of its carousel if `questionIndex`. */
+	reportAnswerInteraction(session: URI, state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void;
 }
 
 // ---- N5: annotations on a session's timeline (proposed API `chatSessionAnnotations`) ----------

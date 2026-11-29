@@ -52,9 +52,9 @@ export function getChatQuestionAnswerSessionResource(uri: URI): URI | undefined 
  * Which question of its carousel a {@link ChatQuestionAnswerEditor} model answers, when it was created for one:
  * its index and the carousel's number of questions.
  */
-export function getChatQuestionAnswerQuestion(uri: URI): { readonly index: number; readonly count: number } | undefined {
-	const m = uri.scheme === CHAT_QUESTION_ANSWER_SCHEME ? /^q(\d+)of(\d+)$/.exec(uri.fragment) : null;
-	return m ? { index: Number(m[1]), count: Number(m[2]) } : undefined;
+export function getChatQuestionAnswerQuestion(uri: URI): { readonly index: number; readonly count: number; readonly requestId?: string } | undefined {
+	const m = uri.scheme === CHAT_QUESTION_ANSWER_SCHEME ? /^q(\d+)of(\d+)(?:@(.+))?$/.exec(uri.fragment) : null;
+	return m ? { index: Number(m[1]), count: Number(m[2]), ...(m[3] ? { requestId: decodeURIComponent(m[3]) } : {}) } : undefined;
 }
 
 export interface IChatQuestionAnswerEditorOptions {
@@ -68,7 +68,7 @@ export interface IChatQuestionAnswerEditorOptions {
 	/** Node that hosts the editor's overflow widgets (e.g. suggest) so they aren't clipped by the container. */
 	readonly overflowWidgetsDomNode?: HTMLElement;
 	/** The carousel question this editor answers, so a suggestion can offer each question its own words. */
-	readonly question?: { readonly index: number; readonly count: number };
+	readonly question?: { readonly index: number; readonly count: number; readonly requestId?: string };
 }
 
 /**
@@ -162,7 +162,7 @@ export class ChatQuestionAnswerEditor extends Disposable {
 			scheme: CHAT_QUESTION_ANSWER_SCHEME,
 			path: generateUuid(),
 			query: options.sessionResource ? options.sessionResource.toString() : undefined,
-			fragment: options.question ? `q${options.question.index}of${options.question.count}` : undefined,
+			fragment: options.question ? `q${options.question.index}of${options.question.count}${options.question.requestId ? `@${encodeURIComponent(options.question.requestId)}` : ''}` : undefined,
 		});
 		this._placeholder = options.placeholder;
 		this._value = options.initialValue ?? '';
