@@ -4,15 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
-import { FindMatch, ITextBuffer, ValidAnnotatedEditOperation } from '../../../../../../editor/common/model.js';
+import { EndOfLinePreference, FindMatch, ITextBuffer, ValidAnnotatedEditOperation } from '../../../../../../editor/common/model.js';
 import { USUAL_WORD_SEPARATORS } from '../../../../../../editor/common/core/wordHelper.js';
 import { ILanguageService } from '../../../../../../editor/common/languages/language.js';
 import { FindReplaceState } from '../../../../../../editor/contrib/find/browser/findState.js';
 import { IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { NotebookFindFilters } from '../../../browser/contrib/find/findFilters.js';
 import { CellFindMatchModel, FindModel } from '../../../browser/contrib/find/findModel.js';
+import { NotebookFindContrib } from '../../../browser/contrib/find/notebookFindWidget.js';
 import { IActiveNotebookEditor, ICellModelDecorations, ICellModelDeltaDecorations } from '../../../browser/notebookBrowser.js';
 import { NotebookViewModel } from '../../../browser/viewModel/notebookViewModelImpl.js';
 import { CellEditType, CellKind } from '../../../common/notebookCommon.js';
@@ -264,6 +269,49 @@ suite('Notebook Find', () => {
 				assert.strictEqual(model.currentMatch, -1);
 				assert.strictEqual(model.findMatches.length, 0);
 			});
+	});
+
+	test('Replace All uses the current query when notebook search is pending', async () => {
+		await withTestNotebook([
+			['\\[a\\] and \\(b\\)', 'markdown', CellKind.Markup, [], {}],
+			['\\[c\\]', 'markdown', CellKind.Markup, [], {}],
+		], async (editor, viewModel, store, accessor) => {
+			accessor.stub(IHoverService, NullHoverService);
+			const container = mainWindow.document.createElement('div');
+			editor.getDomNode = () => container;
+			editor.addClassName = name => container.classList.add(name);
+			editor.removeClassName = name => container.classList.remove(name);
+			const widget = store.add(accessor.createInstance(NotebookFindContrib, editor)).widget;
+			const edited = new DeferredPromise<string[][]>();
+			viewModel.replaceAll = async matches => {
+				await edited.complete(matches.map(({ cell, contentMatches }) =>
+					contentMatches.map(match => cell.textBuffer.getValueInRange(match.range, EndOfLinePreference.TextDefined))));
+			};
+
+			widget.replace('\\', '$$');
+			await widget.findModel.research();
+			widget.replace('\\]', '$$');
+			container.querySelector<HTMLElement>('[aria-label="Replace All"]')!.click();
+			const replaced = await edited.p;
+			await widget.findModel.research();
+			assert.deepStrictEqual(replaced, [['\\]'], ['\\]']]);
+		});
+	});
+
+	test('A pending Replace All is superseded by a new search or another Replace All', async () => {
+		await withTestNotebook([['\\[a\\]', 'markdown', CellKind.Markup, [], {}]], async (editor, _viewModel, store) => {
+			const state = store.add(new FindReplaceState<NotebookFindFilters>());
+			const model = store.add(new FindModel(editor, state, configurationService));
+			state.change({ isRevealed: true, searchString: '\\' }, false);
+			const previousQuery = model.getMatchesForReplaceAll();
+			state.change({ searchString: '\\]' }, false);
+			const firstClick = model.getMatchesForReplaceAll();
+			const secondClick = model.getMatchesForReplaceAll();
+			const matches = await Promise.all([previousQuery, firstClick, secondClick]);
+			assert.deepStrictEqual(matches.map(result => result.flatMap(cell => cell.contentMatches.map(match => match.range))), [
+				[], [], [new Range(1, 4, 1, 6)],
+			]);
+		});
 	});
 
 	test('CellFindMatchModel', async function () {
