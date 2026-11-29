@@ -374,7 +374,7 @@ describe('replace_string_in_file - applyEdit', () => {
 	// Note: Whitespace-flexible matching only triggers when:
 	// 1. No exact match exists
 	// 2. No fuzzy match exists (fuzzy allows trailing spaces but not leading/different indentation)
-	// 3. Trimmed lines match exactly AND there's an empty line after the match
+	// 3. Trimmed lines match exactly
 	describe('whitespace-flexible matching', () => {
 		test('matches when file has empty line after content', async () => {
 			// File has content followed by empty line, with varying indentation
@@ -445,9 +445,22 @@ describe('replace_string_in_file - applyEdit', () => {
 			expect(result.updatedFile).toBe('if (x) {\n        x2();\n        y2();\n\n}\n');
 		});
 
-		test('empty line in haystack required for whitespace-flexible match', async () => {
+		test('matches lines that are not followed by an empty line', async () => {
+			const input = 'function f() {\n\ta();\n\tb();\n}';
+			setText(input);
+			const replaced = await doApplyEdit('  a();\n  b();', '  a();\n  c();');
+			const atEnd = await doApplyEdit('  b();\n}', '  b();\n}\n\nf();');
+			expect({
+				replaced: applyTextEdits(input, replaced.edits),
+				atEnd: applyTextEdits(input, atEnd.edits),
+			}).toEqual({
+				replaced: 'function f() {\n\ta();\n  c();\n}',
+				atEnd: 'function f() {\n\ta();\n\tb();\n}\n\nf();',
+			});
+		});
+
+		test('matches lines followed by an empty line', async () => {
 			setText('line1\n  \tline2\n\n\t  line3');
-			// Search with trailing newline - empty line in haystack matches empty needle element
 			const result = await doApplyEdit('line1\nline2\n', 'new1\nnew2\n');
 			expect(result.updatedFile).toContain('new1');
 			expect(result.updatedFile).toContain('new2');
