@@ -768,6 +768,8 @@ suite('Agent Host Session Config Picker', () => {
 			{ workspacesEnabled: false, repositories: ['/repo', '/other'] },
 			{ workspacesEnabled: true, repositories: ['/repo', '/repo'] },
 			{ workspacesEnabled: true, repositories: ['/repo', undefined] },
+			// A draft of one folder, whose host offers the choice as it does not know the draft's folders
+			{ workspacesEnabled: true, repositories: ['/repo'] },
 		]) {
 			const services = setupServices(store);
 			await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, workspacesEnabled);
@@ -784,6 +786,7 @@ suite('Agent Host Session Config Picker', () => {
 		const notOffered = { values: ['folder', 'worktree'], label: 'New Worktree' };
 		assert.deepStrictEqual(offers, [
 			{ values: ['folder', 'worktree', 'worktree:allFolders'], label: 'New Worktree' },
+			notOffered,
 			notOffered,
 			notOffered,
 			notOffered,
@@ -840,7 +843,7 @@ suite('Agent Host Session Config Picker', () => {
 		const kept = await state();
 		assert.deepStrictEqual({ offered, kept, writes: services.provider.setSessionConfigValueArguments }, {
 			offered: { label: 'New Worktree for All Folders', properties: [SessionConfigKey.Isolation, SessionConfigKey.Branch], item: { checked: true, disabled: false, focusable: false, detail: 'Creates a separate copy of each Git folder for this session' } },
-			kept: { label: 'New Worktree for All Folders', properties: [SessionConfigKey.Isolation, SessionConfigKey.Branch, SessionConfigKey.WorktreeFolders], item: { checked: true, disabled: true, focusable: true, detail: 'Saved choice; not available here' } },
+			kept: { label: 'New Worktree for All Folders', properties: [SessionConfigKey.Isolation, SessionConfigKey.Branch], item: { checked: true, disabled: true, focusable: true, detail: 'Saved choice; not available here' } },
 			writes: [],
 		});
 	});
@@ -994,7 +997,7 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	});
 
-	test('keeps the Worktree Folders picker unless the isolation choice offers and writes worktrees for all folders', async () => {
+	test('never shows a Worktree Folders picker, whether or not the isolation choice offers worktrees for all folders', async () => {
 		const shown = [];
 		for (const { isolation, repositories } of [
 			{ isolation: { enum: ['folder', 'worktree', 'sandbox'] }, repositories: ['/repo', '/other'] },
@@ -1014,7 +1017,7 @@ suite('Agent Host Session Config Picker', () => {
 			const { container } = renderPicker(store, services);
 			shown.push(Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).some(element => element.dataset.sessionConfigProperty === SessionConfigKey.WorktreeFolders));
 		}
-		assert.deepStrictEqual(shown, [true, true, true, true, false]);
+		assert.deepStrictEqual(shown, [false, false, false, false, false]);
 	});
 
 	test('counts a repository once across case variants of its path on a case-insensitive platform', async () => {

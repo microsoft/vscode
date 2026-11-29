@@ -702,9 +702,6 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			if (!this._shouldRenderProperty(property, schema, isNewSession)) {
 				continue;
 			}
-			if (property === SessionConfigKey.WorktreeFolders && this._isolationOffersWorktreeForAllFolders(provider, session.sessionId)) {
-				continue;
-			}
 			const value = this._getPickerValue(provider, session.sessionId, property, schema, resolvedConfig.values[property] ?? schema.default);
 			const presentation = getSessionConfigPresentationKey(property, resolvedConfig.schema);
 			const isReadOnly = this._isReadOnlyChip(property, schema, isNewSession);
@@ -1414,8 +1411,8 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	}
 
 	/**
-	 * Whether the new session's writable isolation choice offers worktrees for all folders, and
-	 * so replaces the {@link SessionConfigKey.WorktreeFolders} picker.
+	 * Whether the new session's writable isolation choice offers worktrees for all folders, the only choice of
+	 * {@link SessionConfigKey.WorktreeFolders}, which never gets a picker of its own.
 	 */
 	private _isolationOffersWorktreeForAllFolders(provider: IAgentHostSessionsProvider, sessionId: string): boolean {
 		const config = this._getSessionConfig(provider, sessionId);
