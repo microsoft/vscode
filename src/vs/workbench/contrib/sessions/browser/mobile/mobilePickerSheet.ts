@@ -44,6 +44,8 @@ export interface IMobilePickerSheetItem {
 	/** Optional badge displayed beside the label and included in its accessible name. */
 	readonly badge?: string;
 	readonly description?: string;
+	/** Wraps the description onto further lines instead of truncating it, for a description that must be read in full. */
+	readonly wrapDescription?: boolean;
 	readonly icon?: ThemeIcon;
 	readonly checked?: boolean;
 	readonly disabled?: boolean;
@@ -149,6 +151,12 @@ export interface IMobilePickerSheetOptions {
 	 * a picker whose session is switched or closed underneath it.
 	 */
 	readonly dismissToken?: CancellationToken;
+
+	/**
+	 * Receives a check for whether the keyboard focus is in the open sheet.
+	 * The sheet does not trap Tab, so a hardware keyboard can move the focus out.
+	 */
+	readonly onDidCreateHasFocus?: (hasFocus: () => boolean) => void;
 }
 
 /**
@@ -318,6 +326,7 @@ export function showMobilePickerSheet(
 			onHeaderAction: actionId => finish(`${MOBILE_PICKER_SHEET_HEADER_ACTION_PREFIX}${actionId}`),
 		});
 		const { sheet, disposables } = shell;
+		options?.onDidCreateHasFocus?.(() => !resolved && DOM.isAncestorOfActiveElement(shell.overlay));
 		if (options?.cancellationToken) {
 			disposables.add(options.cancellationToken.onCancellationRequested(() => finish(undefined)));
 		}
@@ -486,7 +495,7 @@ export function showMobilePickerSheet(
 		};
 		const focusItem = (id: string | undefined) => {
 			const row = id ? [...rowsBySection.values()].flat().find(entry => entry.id === id && !entry.row.disabled)?.row : undefined;
-			(row ?? renderState.firstCheckedRow ?? renderState.firstRow)?.focus();
+			(row ?? renderState.firstCheckedRow ?? renderState.firstRow ?? shell.doneButton)?.focus();
 		};
 		const refreshItems = (change: IMobilePickerSheetItemsChangeEvent | void) => {
 			itemsChangedWhileSelecting = false;
@@ -779,6 +788,8 @@ interface IMobileSheetShell {
 	readonly sheet: HTMLElement;
 	/** Disposable store tied to the sheet's lifetime; cleared on close. */
 	readonly disposables: DisposableStore;
+	/** The Done button, unless the sheet hides it. */
+	readonly doneButton: HTMLElement | undefined;
 	setBodyFocusTargets(targets: readonly HTMLElement[]): void;
 	/**
 	 * Play the close animation, dispose listeners, and remove the DOM
@@ -909,8 +920,9 @@ function buildMobileSheetShell(
 		}
 	}
 
+	let doneButton: HTMLButtonElement | undefined;
 	if (!options.hideDoneButton) {
-		const doneBtn = DOM.append(titleRow, $('button.mobile-picker-sheet-done', { type: 'button' })) as HTMLButtonElement;
+		const doneBtn = doneButton = DOM.append(titleRow, $('button.mobile-picker-sheet-done', { type: 'button' })) as HTMLButtonElement;
 		const closeLabel = localize('mobilePickerSheet.doneAriaLabel', "Close {0}", title);
 		headerFocusTargets.push(doneBtn);
 		doneBtn.setAttribute('aria-label', closeLabel);
@@ -1035,7 +1047,7 @@ function buildMobileSheetShell(
 		options.onDismiss();
 	}));
 
-	return { overlay, backdrop, sheet, disposables, close, setBodyFocusTargets: targets => { bodyFocusTargets = targets; } };
+	return { overlay, backdrop, sheet, disposables, doneButton, close, setBodyFocusTargets: targets => { bodyFocusTargets = targets; } };
 }
 
 /** Mutable bookkeeping passed through {@link renderRow} so we can track section dividers and the row to focus. */
@@ -1093,9 +1105,12 @@ function renderRow(
 		row.disabled = true;
 		row.setAttribute('aria-disabled', 'true');
 	}
-	state.firstRow ??= row;
-	if (item.checked && !state.firstCheckedRow) {
-		state.firstCheckedRow = row;
+	// A disabled row cannot take focus, so the sheet focuses only rows the user can pick
+	if (!item.disabled) {
+		state.firstRow ??= row;
+		if (item.checked) {
+			state.firstCheckedRow ??= row;
+		}
 	}
 
 	// Icon slot — square tile so rows align even when an item has no icon.
@@ -1119,7 +1134,7 @@ function renderRow(
 			: localize('mobilePickerSheet.itemAriaLabelWithBadge', "{0}, {1}", item.label, item.badge));
 	}
 	if (item.description) {
-		DOM.append(textCol, $('span.mobile-picker-sheet-description')).textContent = item.description;
+		DOM.append(textCol, $(item.wrapDescription ? 'span.mobile-picker-sheet-description.wraps' : 'span.mobile-picker-sheet-description')).textContent = item.description;
 	}
 
 	// Trailing affordance. Navigational rows show a chevron (tap drills

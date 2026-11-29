@@ -3,8 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { IObservable, observableFromEvent } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 
 export const CHANGES_VIEW_ID = 'workbench.view.agentSessions.changes';
 export const CHANGES_VIEW_CONTAINER_ID = 'workbench.view.agentSessions.changesContainer';
@@ -32,6 +35,38 @@ export const VIEW_SESSION_CHANGES_COMMAND_ID = 'workbench.agentSessions.action.v
  * This setting is registered (and only meaningful) in the Agents app.
  */
 export const SESSIONS_CHANGES_OPEN_SINGLE_FILE_DIFF_SETTING = 'sessions.changes.openSingleFileDiff';
+export const SESSIONS_CHANGES_TEST_FILE_PATTERNS_SETTING = 'sessions.changes.testFilePatterns';
+
+/** Glob patterns of the test files of popular ecosystems, keyed like `files.exclude`. */
+export const DEFAULT_SESSIONS_CHANGES_TEST_FILE_PATTERNS: Readonly<Record<string, boolean>> = {
+	'**/{test,tests,__tests__,Tests}/**': true,
+	'**/*.{test,spec}.*': true,
+	'**/{test_*,*_test,conftest}.py': true,
+	'**/*_test.{go,rs,c,cc,cpp}': true,
+	'**/*_{spec,test}.rb': true,
+	'**/*.Tests/**': true,
+	'**/*{Test,Tests}.{cs,java,kt,php,swift}': true,
+};
+
+const sessionsChangesTestFilesSeparatedStorageKey = 'sessions.changes.testFilesSeparated';
+
+export const SessionChangesTestFilesSeparatedContext = new RawContextKey<boolean>('sessions.changesTestFilesSeparated', false, localize('sessionChangesTestFilesSeparated', "Whether the Changes view shows test files in their own section"));
+
+export function observableSessionChangesTestFilesSeparated(owner: object, storageService: IStorageService, store: DisposableStore): IObservable<boolean> {
+	return observableFromEvent(
+		owner,
+		storageService.onDidChangeValue(StorageScope.PROFILE, sessionsChangesTestFilesSeparatedStorageKey, store),
+		() => storageService.getBoolean(sessionsChangesTestFilesSeparatedStorageKey, StorageScope.PROFILE, false),
+	);
+}
+
+export function toggleSessionChangesTestFilesSeparated(storageService: IStorageService): void {
+	if (storageService.getBoolean(sessionsChangesTestFilesSeparatedStorageKey, StorageScope.PROFILE, false)) {
+		storageService.remove(sessionsChangesTestFilesSeparatedStorageKey, StorageScope.PROFILE);
+	} else {
+		storageService.store(sessionsChangesTestFilesSeparatedStorageKey, true, StorageScope.PROFILE, StorageTarget.USER);
+	}
+}
 
 export function getSessionChangesFileCountLabel(changeCount: number): string {
 	return changeCount === 1
