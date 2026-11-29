@@ -36,6 +36,7 @@ import { AICustomizationManagementCommands, AICustomizationManagementSection } f
 import { AGENT_HOST_SCHEME, createAgentHostResourceUriMapper, type IAgentHostResourceUriMapper, toAgentHostContentUri, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostElementAttachmentDisplayKind, getElementAttachmentCorrelationId } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
+import { isAnsweredByNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { SessionServerToolName } from '../../../../../../platform/agentHost/common/serverToolNames.js';
 import { getAgentFeedbackAttachmentMetadata, isAgentFeedbackAnnotationsAttachment, isAgentFeedbackAttachment } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { getBrowserViewAttachmentMetadata, isBrowserViewAttachment } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
@@ -507,7 +508,8 @@ export function inputRequestResponsePartToProgress(part: InputRequestResponsePar
 	carousel.data = answers ?? {};
 	carousel.isUsed = true;
 	carousel.autoReply = containsAutomaticReplyAnswer(inputReq.answers);
-	carousel.answeredExternally = part.response === ChatInputResponseKind.Accept && (carousel.autoReply || !answers);
+	carousel.answeredByAssistant = isAnsweredByNextActionPrediction(inputReq);
+	carousel.answeredExternally = part.response === ChatInputResponseKind.Accept && (carousel.autoReply || carousel.answeredByAssistant || !answers);
 	return carousel;
 }
 

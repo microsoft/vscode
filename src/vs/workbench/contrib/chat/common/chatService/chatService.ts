@@ -582,6 +582,8 @@ export interface IChatQuestionCarousel {
 	answeredExternally?: boolean;
 	/** True when Copilot supplied the answer through automatic reply. */
 	autoReply?: boolean;
+	/** True when Next Action Prediction answered the question for the user, in autopilot: never shown as the user's answer. */
+	answeredByAssistant?: boolean;
 	/** Top-level message shown above the questions (e.g. from MCP elicitation message) */
 	message?: string | IMarkdownString;
 	/** Source attribution (e.g. MCP server) */

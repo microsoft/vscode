@@ -19,7 +19,7 @@ import type { IInstantiationService } from '../../../../../../../platform/instan
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import type { IUserActivityCaptureService, IUserActivityEvent } from '../../../../../../services/userActivity/common/userActivityCapture.js';
-import { AgentHostNextActionPredictionContribution, batchTranscripts, isRuntimeSession, NAP_OWNER, presenceFor, replyIdForSend, reportForDraftResolution, reportForDraftState, reportForSuggestionState, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, replyIdForSend, reportForDraftResolution, reportForDraftState, reportForSuggestionState, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
@@ -148,12 +148,15 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(toOutsideSessionEvent(input, true), input);
 		});
 
-		test('transcripts go in calls under the size limit, in order', () => {
-			const t = (resource: string, chars: number) => ({ resource, lastActivityAt: 1, from: 0, events: ['x'.repeat(chars)] });
-			const { batches, tooLarge } = batchTranscripts([t('a', 2000), t('b', 2000), t('c', 9000), t('d', 100)], 5000);
-			assert.deepStrictEqual(batches.map(b => b.map(x => x.resource)), [['a'], ['b', 'd']]);
-			assert.deepStrictEqual(tooLarge, ['c']);
-			assert.deepStrictEqual(batchTranscripts([]).batches, []);
+		test('a transcript too large for one call is sent in parts the runtime asks for in turn', () => {
+			const events = [1, 2, 3, 4].map(n => ({ seq: n, id: `e${n}`, at: n * 10, kind: 'agentText', text: 'x'.repeat(1000), final: true }));
+			// All of it fits: it brings the transcript to the info's time.
+			assert.deepStrictEqual(fitTranscript('r', 99, 0, events, 10_000)?.events.length, 4);
+			assert.strictEqual(fitTranscript('r', 99, 0, events, 10_000)?.lastActivityAt, 99);
+			// A part brings it to its last event's time, so the runtime wants the rest from where it ends.
+			const part = fitTranscript('r', 99, 2, events.slice(2), 2_200);
+			assert.deepStrictEqual({ from: part?.from, count: part?.events.length, lastActivityAt: part?.lastActivityAt }, { from: 2, count: 1, lastActivityAt: 30 });
+			assert.strictEqual(fitTranscript('r', 99, 0, events, 1_500), undefined);
 		});
 	});
 
@@ -335,6 +338,29 @@ suite('AgentHostNextActionPrediction', () => {
 			activeChanged.fire(activeSessions);
 			await timeout(80);
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'agents' });
+		});
+
+		test('a served session reads as served while it is inactive, from its first snapshot', () => {
+			const { resource, chat, suggestions, pushSnapshot } = setup();
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'flag_off', userFacing: false, harness: { answerQuestions: false, applySteers: false } } });
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
+			// The same snapshot again (a window's reconnect) changes nothing, and still reads as served.
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'flag_off', userFacing: false, harness: { answerQuestions: false, applySteers: false } } });
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
+			assert.deepStrictEqual(suggestions.set, []);
+		});
+
+		test('takes a republish of the same (epoch, revision) with a higher publish counter, and nothing older', () => {
+			const { chat, suggestions, pushSnapshot } = setup();
+			const state = { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
+			const reply = (requestId: string) => suggestion('q', { text: '', answers: { request: 'user_input', requestId, fields: [{ selectedOptions: ['Blue'] }] } });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, state });
+			// The host linked the runtime's request id to its own: the same pair, published again.
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('ahp-1')], seq: 11, state });
+			// A late get of the earlier publish changes nothing.
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, state });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 4, suggestions: [], seq: 12, state });
+			assert.deepStrictEqual(suggestions.set.map(x => x?.answer?.questionId), ['rt-1', 'ahp-1']);
 		});
 
 		test('a harness-only session renders nothing and reports nothing', () => {

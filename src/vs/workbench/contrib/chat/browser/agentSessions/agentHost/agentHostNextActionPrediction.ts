@@ -214,32 +214,41 @@ export function toOutsideSessionEvent(event: object, includeUnsentInput: boolean
 
 const encoder = new TextEncoder();
 
-/** Groups transcripts into calls of at most `maxBytes` each, in order; one that alone exceeds it is left out. */
-export function batchTranscripts(transcripts: readonly IAgentHostNextActionOutsideTranscript[], maxBytes = REPORT_SESSIONS_MAX_BYTES): { readonly batches: IAgentHostNextActionOutsideTranscript[][]; readonly tooLarge: string[] } {
-	const batches: IAgentHostNextActionOutsideTranscript[][] = [];
-	const tooLarge: string[] = [];
-	let current: IAgentHostNextActionOutsideTranscript[] = [];
-	let size = 0;
-	// The request's own envelope: `{"chat":"…","transcripts":[…]}`.
-	const envelope = 1024;
-	for (const t of transcripts) {
-		const bytes = encoder.encode(JSON.stringify(t)).byteLength + 1;
-		if (bytes + envelope > maxBytes) {
-			tooLarge.push(t.resource);
-			continue;
+/** The bytes a transcript adds to a `reportSessions` call. */
+export function transcriptBytes(transcript: IAgentHostNextActionOutsideTranscript): number {
+	return encoder.encode(JSON.stringify(transcript)).byteLength + 1;
+}
+
+/** Room for the rest of a `reportSessions` call: `{"chat":"…","transcripts":[…]}`. */
+const REPORT_SESSIONS_ENVELOPE_BYTES = 1024;
+
+/**
+ * A session's events from `from` on, as much of them as fits in a call of `maxBytes`. All of them bring the
+ * transcript to the info's `lastActivityAt`; a part brings it to its last event's time, so the runtime still wants
+ * the rest and asks for it from where the part ends. Undefined when not even one event fits.
+ */
+export function fitTranscript(resource: string, lastActivityAt: number, from: number, events: readonly Record<string, unknown>[], maxBytes = REPORT_SESSIONS_MAX_BYTES): IAgentHostNextActionOutsideTranscript | undefined {
+	const budget = maxBytes - REPORT_SESSIONS_ENVELOPE_BYTES;
+	const whole = { resource, lastActivityAt, from, events: [...events] };
+	if (transcriptBytes(whole) <= budget) {
+		return whole;
+	}
+	const header = transcriptBytes({ resource, lastActivityAt, from, events: [] });
+	let size = header;
+	let count = 0;
+	while (count < events.length) {
+		const bytes = encoder.encode(JSON.stringify(events[count])).byteLength + 1;
+		if (size + bytes > budget) {
+			break;
 		}
-		if (size + bytes + envelope > maxBytes && current.length) {
-			batches.push(current);
-			current = [];
-			size = 0;
-		}
-		current.push(t);
 		size += bytes;
+		count++;
 	}
-	if (current.length) {
-		batches.push(current);
+	if (!count) {
+		return undefined;
 	}
-	return { batches, tooLarge };
+	const at = events[count - 1].at;
+	return { resource, lastActivityAt: typeof at === 'number' ? Math.min(at, lastActivityAt) : lastActivityAt, from, events: events.slice(0, count) };
 }
 
 /** A recorded move as the runtime's `reportActivity` takes it (0.6.7's `toActivityEvent`). */
@@ -265,31 +274,49 @@ export function toActivityEvent(e: IUserActivityEvent, window?: string): IAgentH
 class ChatEntry {
 	epoch = -1;
 	revision = -1;
+	/** The host's publish counter: orders the host's republishes of one `(epoch, revision)` and its state changes. */
+	seq = -1;
 	suggestions: readonly IAgentHostNextActionSuggestion[] = [];
 	state: IAgentHostNextActionPredictionState | undefined;
+	notifier: string | undefined;
+	/** What the input-suggestion service holds of the reply, so a republish with new request ids sets it again. */
+	replyKey: string | undefined;
 	replyId: string | undefined;
 	steerId: string | undefined;
 
 	constructor(readonly chat: string, readonly session: string, readonly connection: IAgentConnection) { }
 
+	/** True when what to render changed. */
 	accept(snapshot: IAgentHostNextActionPredictionSnapshot): boolean {
-		const stateChanged = !!snapshot.state && JSON.stringify(snapshot.state) !== JSON.stringify(this.state);
-		if (snapshot.state) {
-			this.state = snapshot.state;
+		const seq = snapshot.seq ?? -1;
+		const later = snapshot.seq === undefined || seq > this.seq;
+		let changed = false;
+		if (later) {
+			if (snapshot.state) {
+				changed = JSON.stringify(snapshot.state) !== JSON.stringify(this.state);
+				this.state = snapshot.state;
+			}
+			this.notifier = snapshot.notifier;
 		}
-		if (!snapshot.state?.active && snapshot.state) {
-			// No engine: nothing on offer; the high-water mark stays, as the next start's epoch is higher.
-			const had = this.suggestions.length > 0;
-			this.suggestions = [];
-			return had || stateChanged;
+		if (snapshot.state && !snapshot.state.active) {
+			if (later && this.suggestions.length) {
+				// No engine: nothing on offer; the high-water mark stays, as the next start's epoch is higher.
+				this.suggestions = [];
+				changed = true;
+			}
+			this.seq = Math.max(this.seq, seq);
+			return changed;
 		}
-		const newer = snapshot.epoch > this.epoch || (snapshot.epoch === this.epoch && snapshot.revision > this.revision);
+		// §3.2 against the runtime's pair; the host's counter only orders its republishes of the same pair.
+		const newer = snapshot.epoch > this.epoch || (snapshot.epoch === this.epoch && (snapshot.revision > this.revision || (snapshot.revision === this.revision && seq > this.seq)));
 		if (newer) {
 			this.epoch = snapshot.epoch;
 			this.revision = snapshot.revision;
 			this.suggestions = snapshot.suggestions;
+			changed = true;
 		}
-		return newer || stateChanged;
+		this.seq = Math.max(this.seq, seq);
+		return changed;
 	}
 
 	get reply() { return this.suggestions.find(s => s.kind === 'reply' && !s.applied); }
@@ -315,6 +342,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _taken = new Map<string, number>();
 	private readonly _submissions: ISubmission[] = [];
 	private readonly _lastPresence = new Map<IAgentConnection, string>();
+	/** Connections that (re)connected since this window last sent them its presence: it sends its drafts with it. */
+	private readonly _resendDrafts = new Set<IAgentConnection>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(false), PRESENCE_DEBOUNCE_MS));
 	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._reportSessionsForAll(), REPORT_SESSIONS_DEBOUNCE_MS));
 	private readonly _clearedChecks = this._register(new DisposableMap<string>());
@@ -428,19 +457,34 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const store = new DisposableStore();
 		store.add(connection.nextActionPrediction.onDidChange(snapshot => this._onSnapshot(connection, snapshot)));
-		// A new initialize result is a new connection: the host dropped this window's presence, so send it again and re-read.
+		// A new connection (an initialize, or a reconnect): the host dropped this window's presence and drafts, so send
+		// them again, the drafts with new versions, and re-read (CLIENTS.md §3.14).
+		const reconnected = () => {
+			this._lastPresence.delete(connection);
+			this._resendDrafts.add(connection);
+			for (const entry of this._entries.values()) {
+				if (entry.connection === connection) {
+					void this._fetch(connection, entry.chat);
+				}
+			}
+			this._presenceScheduler.schedule();
+		};
 		store.add(autorun(reader => {
 			const result = connection.initializeResult.read(reader);
 			if (result && supportsAgentHostNextActionPrediction(result)) {
-				this._lastPresence.delete(connection);
-				for (const entry of this._entries.values()) {
-					if (entry.connection === connection) {
-						void this._fetch(connection, entry.chat);
-					}
-				}
-				this._presenceScheduler.schedule();
+				reconnected();
 			}
 		}));
+		let wasAvailable = connection.connectionAvailable?.get() ?? true;
+		if (connection.connectionAvailable) {
+			store.add(autorun(reader => {
+				const available = connection.connectionAvailable!.read(reader);
+				if (available && !wasAvailable && this._supports(connection)) {
+					reconnected();
+				}
+				wasAvailable = available;
+			}));
+		}
 		this._connections.set(connection, store);
 	}
 
@@ -475,15 +519,16 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			this._entries.set(snapshot.chat, entry);
 		}
 		const wasActive = !!entry.state?.active;
-		if (!entry.accept(snapshot)) {
-			return;
-		}
+		const changed = entry.accept(snapshot);
 		const resource = this._resourceFor(entry);
-		if (!resource) {
+		// Served whether or not it is active (a policy, flag or arm may keep it off): the extension stands down (CLIENTS.md §6.10).
+		if (resource) {
+			agentHostNextActionPredictionRegistry.setServed(resource, !!entry.state?.owned);
+		}
+		if (!changed || !resource) {
 			return;
 		}
-		agentHostNextActionPredictionRegistry.setServed(resource, !!entry.state?.owned);
-		this._render(entry, resource, snapshot.suggestionId, snapshot.notifier);
+		this._render(entry, resource, snapshot.suggestionId);
 		this._presenceScheduler.schedule();
 		this._syncActivityCapture();
 		if (entry.state?.active && !wasActive) {
@@ -491,17 +536,25 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	private _render(entry: ChatEntry, resource: URI, aboutId: string | undefined, notifier: string | undefined): void {
+	/** Whether this window speaks for the chat where several show it: it notifies and lists the other sessions (CLIENTS.md §3.17). */
+	private _speaksFor(entry: ChatEntry): boolean {
+		return !entry.notifier || entry.notifier === entry.connection.clientId;
+	}
+
+	private _render(entry: ChatEntry, resource: URI, aboutId: string | undefined): void {
 		const bound = !!agentHostNextActionPredictionRegistry.forChat(entry.chat);
 		const userFacing = !!entry.state?.userFacing;
 		const reply = userFacing && bound ? entry.reply : undefined;
 		const steer = userFacing && bound ? entry.steer : undefined;
 
-		// N2, the reply.
-		if (reply && reply.id !== entry.replyId) {
+		// N2, the reply. A republish of the same reply with the host's request ids now linked sets it again.
+		const replySuggestion = reply && toInputSuggestion(reply);
+		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
+		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
 			const previous = entry.replyId;
-			if (this._suggestions.setSuggestion(NAP_OWNER, resource, toInputSuggestion(reply))) {
+			if (this._suggestions.setSuggestion(NAP_OWNER, resource, replySuggestion)) {
 				entry.replyId = reply.id;
+				entry.replyKey = replyKey;
 			} else {
 				// The inputs hold the user's words, which the new reply wouldn't keep (0.6.7 `decide.ts`).
 				this._report(entry, { suggestionId: reply.id, action: 'hidden', hiddenReason: 'client_kept_input' });
@@ -511,6 +564,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 					this._suggestions.setSuggestion(NAP_OWNER, resource, undefined);
 				}
 				entry.replyId = undefined;
+				entry.replyKey = undefined;
 			}
 		} else if (!reply && entry.replyId) {
 			const current = this._suggestions.getSuggestion(resource);
@@ -518,6 +572,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				this._suggestions.setSuggestion(NAP_OWNER, resource, undefined);
 			}
 			entry.replyId = undefined;
+			entry.replyKey = undefined;
 		}
 
 		// N3, the steer.
@@ -535,8 +590,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._updateMark(resource);
 
 		// N6, the notification: only for a change about this very steer, from one window (CLIENTS.md §3.7, §3.17).
-		const notifyHere = !notifier || notifier === entry.connection.clientId;
-		if (steer && aboutId === steer.id && notifyHere && !this._notified.has(steer.id)) {
+		if (steer && aboutId === steer.id && this._speaksFor(entry) && !this._notified.has(steer.id)) {
 			this._notified.add(steer.id);
 			void this._notify(entry, resource, steer);
 		}
@@ -671,8 +725,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 			const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
 			const list = byConnection.get(entry.connection) ?? [];
-			list.push(presenceFor(entry.chat, active, focused));
+			const draft = this._resendDrafts.has(entry.connection) ? this._draftOf(resource) : undefined;
+			list.push({ ...presenceFor(entry.chat, active, focused), ...(draft ? { draft } : {}) });
 			byConnection.set(entry.connection, list);
+		}
+		for (const connection of byConnection.keys()) {
+			this._resendDrafts.delete(connection);
 		}
 		for (const [connection, presence] of byConnection) {
 			const key = JSON.stringify(presence);
@@ -683,6 +741,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			connection.nextActionPrediction!.updatePresence(presence)
 				.catch(error => this._logService.trace('[NAP] presence dropped', error));
 		}
+	}
+
+	/** The window's unsent composer text for a session. */
+	private _draftOf(resource: URI): string | undefined {
+		const widget = this._widgets.getAllWidgets().find(w => w.viewModel && isEqual(w.viewModel.sessionResource, resource));
+		return widget?.inputEditor.getModel()?.getValue() || undefined;
 	}
 
 	// ---- activity (CLIENTS.md §3.12) ----
@@ -737,7 +801,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	private async _reportSessionsForAll(): Promise<void> {
 		for (const entry of this._entries.values()) {
-			if (entry.state?.active && this._supports(entry.connection) && agentHostNextActionPredictionRegistry.forChat(entry.chat)) {
+			if (entry.state?.active && this._supports(entry.connection) && agentHostNextActionPredictionRegistry.forChat(entry.chat) && this._speaksFor(entry)) {
 				try {
 					await this._reportSessions(entry);
 				} catch (error) {
@@ -754,40 +818,59 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const byResource = new Map(infos.map(i => [i.resource.toString(), i]));
 		let { wanted } = await nap.reportSessions(chat, { sessions: infos.map(toOutsideSessionInfo) });
 		const includeUnsentInput = this._configurationService.getValue<boolean>(NextActionPredictionIncludeUnsentInputSettingId) !== false;
-		const sent = new Set<string>();
+		// Where each transcript was last sent from in this run: the runtime asking from there again dropped it.
+		const sentFrom = new Map<string, number>();
 		while (wanted.length) {
-			const transcripts: IAgentHostNextActionOutsideTranscript[] = [];
+			let next = wanted;
+			let batch: IAgentHostNextActionOutsideTranscript[] = [];
+			let size = 0;
+			const flush = async () => {
+				if (batch.length) {
+					next = (await nap.reportSessions(chat, { transcripts: batch })).wanted;
+					batch = [];
+					size = 0;
+				}
+			};
+			// Read one transcript at a time, and send each call once it is full.
 			for (const w of wanted) {
 				const info = byResource.get(w.resource);
-				if (!info || sent.has(w.resource) || this._unreadable.get(w.resource) === info.lastActivityAt) {
+				if (!info || (sentFrom.get(w.resource) ?? -1) >= w.from || this._unreadable.get(w.resource) === info.lastActivityAt) {
 					continue;
 				}
-				sent.add(w.resource);
-				try {
-					const transcript = await this._observer.observe(info.resource);
-					try {
-						const events = transcript.events;
-						const from = w.from > 0 && events.length >= w.from ? w.from : 0;
-						transcripts.push({ resource: w.resource, lastActivityAt: info.lastActivityAt, from, events: events.slice(from).map(e => toOutsideSessionEvent(e, includeUnsentInput)) });
-					} finally {
-						transcript.dispose();
-					}
-				} catch {
+				const transcript = await this._readTranscript(info, w.from, includeUnsentInput);
+				if (!transcript) {
 					this._unreadable.set(w.resource, info.lastActivityAt);
+					continue;
 				}
+				sentFrom.set(w.resource, transcript.from);
+				const bytes = transcriptBytes(transcript);
+				if (size + bytes + REPORT_SESSIONS_ENVELOPE_BYTES > REPORT_SESSIONS_MAX_BYTES) {
+					await flush();
+				}
+				batch.push(transcript);
+				size += bytes;
 			}
-			if (!transcripts.length) {
+			await flush();
+			if (next === wanted) {
 				return;
 			}
-			const { batches, tooLarge } = batchTranscripts(transcripts);
-			for (const resource of tooLarge) {
-				this._unreadable.set(resource, byResource.get(resource)?.lastActivityAt ?? 0);
+			wanted = next.filter(w => (sentFrom.get(w.resource) ?? -1) < w.from);
+		}
+	}
+
+	/** The part of a session's log the runtime wants, as much as fits in one call; a log too short for the tail is sent whole. */
+	private async _readTranscript(info: IChatSessionObservedInfo, wantedFrom: number, includeUnsentInput: boolean): Promise<IAgentHostNextActionOutsideTranscript | undefined> {
+		try {
+			const transcript = await this._observer.observe(info.resource);
+			try {
+				const events = transcript.events;
+				const from = wantedFrom > 0 && events.length >= wantedFrom ? wantedFrom : 0;
+				return fitTranscript(info.resource.toString(), info.lastActivityAt, from, events.slice(from).map(e => toOutsideSessionEvent(e, includeUnsentInput)));
+			} finally {
+				transcript.dispose();
 			}
-			let next: readonly { readonly resource: string; readonly from: number }[] = [];
-			for (const batch of batches) {
-				next = (await nap.reportSessions(chat, { transcripts: batch })).wanted;
-			}
-			wanted = next.filter(w => !sent.has(w.resource));
+		} catch {
+			return undefined;
 		}
 	}
 

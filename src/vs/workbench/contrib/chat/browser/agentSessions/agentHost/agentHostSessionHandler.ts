@@ -186,7 +186,8 @@ import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuth
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
 import { agentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
-import { readNextActionSuggestionId, withNextActionSuggestionId } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
+import { isAnsweredByNextActionPrediction, readNextActionSuggestionId, withNextActionSuggestionId } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
 /**
@@ -5745,6 +5746,43 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 	}
 
+	/**
+	 * Publishes the text typed in a question's answer boxes as the request's answer drafts (`chat/inputAnswerChanged`),
+	 * which Next Action Prediction reads as unsent input (CLIENTS.md §3.10). Only for sessions the runtime serves.
+	 */
+	private _syncAnswerBoxDrafts(inputReq: InputRequestResponsePart['request'], store: DisposableStore, opts: IObserveTurnOptions): void {
+		const questions = inputReq.questions ?? [];
+		if (!questions.length || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource)) {
+			return;
+		}
+		const watched = new Set<ITextModel>();
+		const watch = (model: ITextModel) => {
+			const position = model.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME && isEqual(getChatQuestionAnswerSessionResource(model.uri), opts.sessionResource)
+				? getChatQuestionAnswerQuestion(model.uri) : undefined;
+			const question = position && position.count === questions.length ? questions[position.index] : undefined;
+			if (!question || watched.has(model)) {
+				return;
+			}
+			watched.add(model);
+			const delayer = store.add(new Delayer<void>(NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
+			const listener = store.add(model.onDidChangeContent(() => {
+				const text = model.getValue();
+				delayer.trigger(() => this._dispatchAction(opts.backendSession, {
+					type: ActionType.ChatInputAnswerChanged,
+					requestId: inputReq.id,
+					questionId: question.id,
+					answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
+				}, opts.chatURI)).catch(() => { /* delayer disposed */ });
+			}));
+			store.add(model.onWillDispose(() => {
+				listener.dispose();
+				watched.delete(model);
+			}));
+		};
+		this._modelService.getModels().forEach(watch);
+		store.add(this._modelService.onModelAdded(watch));
+	}
+
 	private _setupInputRequestPart(
 		part$: IObservable<InputRequestResponsePart>,
 		store: DisposableStore,
@@ -5755,6 +5793,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// it while an observer is rendering it. This covers all render
 		// paths below, since each is reached only through this method.
 		store.add(this._markInputRequestRendered(opts.chatURI, inputReq.id, opts.sessionResource));
+		this._syncAnswerBoxDrafts(inputReq, store, opts);
 		const planReview = readAgentPlanReview(inputReq);
 		if (planReview) {
 			this._setupPlanReviewInputRequest(part$, planReview, store, opts);
@@ -5803,7 +5842,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			carousel.isUsed = true;
 			carousel.answeredExternally = part.response === ChatInputResponseKind.Accept && !carouselAnswers;
 			carousel.autoReply = containsAutomaticReplyAnswer(protocolAnswers);
-			carousel.answeredExternally ||= carousel.autoReply;
+			carousel.answeredByAssistant = isAnsweredByNextActionPrediction(part.request);
+			carousel.answeredExternally ||= carousel.autoReply || carousel.answeredByAssistant;
 			carousel.draftAnswers = undefined;
 			carousel.draftCurrentIndex = undefined;
 			carousel.draftCollapsed = undefined;
