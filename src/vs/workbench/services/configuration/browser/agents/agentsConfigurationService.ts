@@ -165,14 +165,15 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 
 	async initialize(): Promise<void> {
 		const workspace = this.workspaceService.getWorkspace() as Workspace;
+		const workspaceSettingsFile = this.getWorkspaceSettingsFile();
 		// Policy definitions depend on the initialized default configuration.
 		await this.defaultConfiguration.initialize();
 		const [, initialUserModel, applicationModel] = await Promise.all([
 			this.policyConfiguration.initialize(),
 			this.userConfiguration.initialize(),
 			this.applicationConfiguration ? this.applicationConfiguration.initialize() : Promise.resolve(ConfigurationModel.createEmptyModel(this.logService)),
-			// An empty workspace has no workspace file, so its workspace settings stay empty
-			workspace.configuration ? this.workspaceConfiguration.initialize({ id: workspace.id, configPath: workspace.configuration }, true) : Promise.resolve(),
+			// Without a workspace settings file, the workspace settings stay empty
+			workspaceSettingsFile ? this.workspaceConfiguration.initialize({ id: workspace.id, configPath: workspaceSettingsFile }, true) : Promise.resolve(),
 		]);
 		this.workspaceConfiguration.reparseWorkspaceSettings({ exclude: [...this.readOnlyKeys] });
 		const userModel = this.applicationConfiguration ? this.userConfiguration.reparse(this.getUserParseOptions(applicationModel)) : initialUserModel;
@@ -232,15 +233,15 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 			: isConfigurationOverrides(arg3) ? { resource: arg3.resource, overrideIdentifiers: arg3.overrideIdentifier ? [arg3.overrideIdentifier] : undefined } : undefined;
 		let target: ConfigurationTarget | undefined = (overrides ? arg4 : arg3) as ConfigurationTarget | undefined;
 
-		const hasWorkspaceFile = !!this.workspaceService.getWorkspace().configuration;
+		const hasWorkspaceSettingsFile = !!this.getWorkspaceSettingsFile();
 
 		// Always update chat.disableAIFeatures at workspace scope in the agents window
-		if (key === ChatAIDisabledSettingId && hasWorkspaceFile) {
+		if (key === ChatAIDisabledSettingId && hasWorkspaceSettingsFile) {
 			target = ConfigurationTarget.WORKSPACE;
 		}
 
 		// Without a workspace file there is nowhere to store workspace settings: fail like an empty window does
-		if (target === ConfigurationTarget.WORKSPACE && !hasWorkspaceFile) {
+		if (target === ConfigurationTarget.WORKSPACE && !hasWorkspaceSettingsFile) {
 			throw new ConfigurationEditingError(localize('errorNoWorkspaceSettings', "Unable to write {0} to Workspace Settings because Workspace Settings are not available in this window.", key), ConfigurationEditingErrorCode.ERROR_NO_WORKSPACE_OPENED);
 		}
 
@@ -324,9 +325,17 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		return [definedTargets[0] || ConfigurationTarget.USER];
 	}
 
+	/**
+	 * The workspace file that holds this window's Workspace settings. An editor window in Agents mode has none:
+	 * its workspace file is the Agents window's, which it never reads settings from or writes settings to.
+	 */
+	private getWorkspaceSettingsFile(): URI | undefined {
+		return this.agentsMode ? undefined : this.workspaceService.getWorkspace().configuration ?? undefined;
+	}
+
 	private isWorkspaceConfigurationResource(resource: URI): boolean {
-		const workspace = this.workspaceService.getWorkspace();
-		return !!(workspace.configuration && this.uriIdentityService.extUri.isEqual(workspace.configuration, resource));
+		const workspaceSettingsFile = this.getWorkspaceSettingsFile();
+		return !!(workspaceSettingsFile && this.uriIdentityService.extUri.isEqual(workspaceSettingsFile, resource));
 	}
 
 	private getSettingsResource(key: string, target: ConfigurationTarget | undefined, resource: URI | undefined): URI {
@@ -339,9 +348,9 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 			}
 		}
 		if (target === ConfigurationTarget.WORKSPACE) {
-			const workspace = this.workspaceService.getWorkspace();
-			if (workspace.configuration) {
-				return workspace.configuration;
+			const workspaceSettingsFile = this.getWorkspaceSettingsFile();
+			if (workspaceSettingsFile) {
+				return workspaceSettingsFile;
 			}
 		}
 		if (this.applicationSettingsResource && this.isSettingAppliedForAllProfiles(key)) {

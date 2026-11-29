@@ -222,8 +222,9 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 				return;
 			}
 			if (enabled) {
-				// The mode's workspace is empty, with the window's current id (it changes when the window enters a workspace), so its configuration and files never change
-				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id }, this.services.uriIdentityService);
+				// The mode's workspace keeps the window's current id (it changes when the window enters a workspace), so its storage doesn't move.
+				// Its workspace file is the Agents window's, so consumers that expect a workspace to have one keep working; its settings are never read or written here.
+				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id, configPath: this.services.environmentService.agentSessionsWorkspace }, this.services.uriIdentityService);
 				this.agents.value = await this.createAgentsDelegates(workspace);
 			}
 			this._onWillChangeAgentsMode.fire(enabled);

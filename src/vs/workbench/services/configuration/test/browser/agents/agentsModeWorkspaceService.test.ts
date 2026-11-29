@@ -253,11 +253,11 @@ suite('AgentsModeWorkspaceService', () => {
 		assert.deepStrictEqual({ folders: testObject.getWorkspace().folders.map(f => f.uri.toString()), folderEvents }, { folders: [folder.toString()], folderEvents: [] });
 	}));
 
-	test('keeps the empty window identity with one mounted folder in the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+	test('keeps the empty window id with one mounted folder in the mode, with the Agents window\'s workspace file', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		await testObject.setAgentsMode(true);
 		await testObject.addFolders([{ uri: joinPath(ROOT, 'folder') }]);
 
-		assert.deepStrictEqual(toWorkspaceIdentifier(testObject.getWorkspace()), { id: 'empty-window' });
+		assert.deepStrictEqual(toWorkspaceIdentifier(testObject.getWorkspace()), { id: 'empty-window', configPath: TestEnvironmentService.agentSessionsWorkspace });
 	}));
 
 	test('leaving the mode unmounts a moved folder without moving it back first or clearing history', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -349,8 +349,8 @@ suite('AgentsModeWorkspaceService', () => {
 
 		assert.deepStrictEqual({ before, inMode, after, folderSettingEvents }, {
 			before: { workspaceId: 'folder-window', configuration: undefined, folders: [folderUri.toString()], state: WorkbenchState.FOLDER, windowFolders: [folderUri.toString()], folderSetting: 'folder' },
-			// Same identity (storage, backups), with no workspace file of its own: the folders follow the sessions
-			inMode: { workspaceId: 'folder-window', configuration: undefined, folders: [], state: WorkbenchState.WORKSPACE, windowFolders: [folderUri.toString()], folderSetting: 'default' },
+			// Same id (storage, backups), with the Agents window's workspace file: the folders follow the sessions
+			inMode: { workspaceId: 'folder-window', configuration: TestEnvironmentService.agentSessionsWorkspace.toString(), folders: [], state: WorkbenchState.WORKSPACE, windowFolders: [folderUri.toString()], folderSetting: 'default' },
 			after: { workspaceId: 'folder-window', configuration: undefined, folders: [folderUri.toString()], state: WorkbenchState.FOLDER, windowFolders: [folderUri.toString()], folderSetting: 'folder' },
 			folderSettingEvents: ['default', 'folder'],
 		});

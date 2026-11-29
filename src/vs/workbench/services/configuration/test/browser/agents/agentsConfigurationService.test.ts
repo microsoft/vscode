@@ -10,6 +10,7 @@ import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { deepClone } from '../../../../../../base/common/objects.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, IConfigurationNode, IConfigurationPropertySchema } from '../../../../../../platform/configuration/common/configurationRegistry.js';
+import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -1063,6 +1064,29 @@ suite('AgentsConfigurationService', () => {
 		const defaultValue = testObject.getValue('sessionsConfigurationService.agentsModeDefault');
 		await testObject.updateValue('sessionsConfigurationService.agentsModeDefault', 'userValue');
 		assert.deepStrictEqual({ defaultValue, written: testObject.getValue('sessionsConfigurationService.agentsModeDefault') }, { defaultValue: 'agentsDefault', written: 'userValue' });
+	}));
+
+	test('in Agents mode the workspace file is neither read nor written as Workspace settings', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const workspaceFileContent = JSON.stringify({ folders: [], settings: { 'sessionsConfigurationService.testSetting': 'workspaceValue' } });
+		await fileService.writeFile(workspaceConfigResource, VSBuffer.fromString(workspaceFileContent));
+		const agentsModeService = disposables.add(new AgentsConfigurationService(userDataProfileService, workspaceService, uriIdentityService, fileService, new NullPolicyService(), logService, nullConfigurationCache, TestEnvironmentService, { agentsMode: true }));
+		agentsModeService.acquireInstantiationService(createInstantiationService(agentsModeService));
+		await agentsModeService.initialize();
+
+		const workspaceWrite = await agentsModeService.updateValue('sessionsConfigurationService.testSetting', 'newValue', ConfigurationTarget.WORKSPACE).then(() => 'written', (error: ConfigurationEditingError) => error.code);
+		await agentsModeService.updateValue(ChatAIDisabledSettingId, true);
+
+		assert.deepStrictEqual({
+			workspaceValue: agentsModeService.inspect('sessionsConfigurationService.testSetting').workspaceValue,
+			workspaceWrite,
+			aiDisabled: agentsModeService.inspect(ChatAIDisabledSettingId).userValue,
+			workspaceFile: (await fileService.readFile(workspaceConfigResource)).value.toString(),
+		}, {
+			workspaceValue: undefined,
+			workspaceWrite: ConfigurationEditingErrorCode.ERROR_NO_WORKSPACE_OPENED,
+			aiDisabled: true,
+			workspaceFile: workspaceFileContent,
+		});
 	}));
 
 	test('agentsWindow.default is reflected in inspect', () => {
