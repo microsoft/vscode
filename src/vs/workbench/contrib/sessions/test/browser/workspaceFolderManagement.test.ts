@@ -36,6 +36,7 @@ import { FocusedSessionHostService } from '../../browser/sessionHostService.js';
 import { SessionsWorkspaceFolderLabelService } from '../../browser/sessionsWorkspaceFolderLabelService.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { WorkspaceFolderManagementContribution } from '../../browser/workspaceFolderManagement.js';
+import { sessionWorkspaceLabel } from '../../browser/views/sessionsListHelpers.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat } from './sessionHostTestUtils.js';
 
 const stubChat = {
@@ -843,7 +844,7 @@ suite('WorkspaceFolderManagementContribution', () => {
 			const nameIn = async (window: 'agentsWindow' | 'editorWindow') => {
 				const { activeSession, setMode, workspaceEditing, agentsWorkspace } = createContribution(window === 'agentsWindow' ? { agentsWorkspace: true } : { mode: WorkbenchMode.Editor, sessionLabels: true });
 				const name = () => agentsWorkspace ? agentsWorkspace.getWorkspace().name : workspaceEditing.workspaceNames.at(-1);
-				const workspace = showChatWorkspace(activeSession, makeWorkspace(folders, false));
+				const workspace = showChatWorkspace(activeSession, { ...makeWorkspace(folders, false), label: 'vscode' });
 				await settle();
 				if (window === 'editorWindow') {
 					setMode(WorkbenchMode.Agents);
@@ -863,8 +864,30 @@ suite('WorkspaceFolderManagementContribution', () => {
 			};
 
 			assert.deepStrictEqual({ agentsWindow: await nameIn('agentsWindow'), editorWindow: await nameIn('editorWindow') }, {
-				agentsWindow: { beforeSessionLoads: 'Agents Window', multiRoot: 'VS Code Agent Host', folder: 'Agents Window', noSession: 'Agents Window' },
-				editorWindow: { beforeSessionLoads: undefined, multiRoot: 'VS Code Agent Host', folder: undefined, noSession: undefined },
+				// Before the workspace file arrives, the folders are named as ad-hoc folders are
+				agentsWindow: { beforeSessionLoads: 'vscode', multiRoot: 'VS Code Agent Host', folder: 'Agents Window', noSession: 'Agents Window' },
+				editorWindow: { beforeSessionLoads: 'vscode', multiRoot: 'VS Code Agent Host', folder: undefined, noSession: undefined },
+			});
+		});
+
+		test('names the workspace of two or more folders without a workspace file by the session\'s group in the sessions list, in the Agents window and in an editor window in Agents mode', async () => {
+			// A provider labels a workspace of ad-hoc folders by its default folder
+			const adHoc: ISessionWorkspace = { ...makeWorkspace([localFolder('/work/vscode'), localFolder('/work/agent-host-protocol')], false), label: 'vscode' };
+			const nameIn = async (window: 'agentsWindow' | 'editorWindow') => {
+				const { activeSession, setMode, workspaceEditing, agentsWorkspace } = createContribution(window === 'agentsWindow' ? { agentsWorkspace: true } : { mode: WorkbenchMode.Editor, sessionLabels: true });
+				const session = makeActiveSession('session', adHoc);
+				activeSession.set(session, undefined);
+				await settle();
+				if (window === 'editorWindow') {
+					setMode(WorkbenchMode.Agents);
+					await settle();
+				}
+				return { name: agentsWorkspace ? agentsWorkspace.getWorkspace().name : workspaceEditing.workspaceNames.at(-1), group: sessionWorkspaceLabel(session) };
+			};
+
+			assert.deepStrictEqual({ agentsWindow: await nameIn('agentsWindow'), editorWindow: await nameIn('editorWindow') }, {
+				agentsWindow: { name: 'vscode', group: 'vscode' },
+				editorWindow: { name: 'vscode', group: 'vscode' },
 			});
 		});
 

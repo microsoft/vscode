@@ -22,6 +22,7 @@ import { ensureSessionWorktreesTrusted } from '../../../services/sessions/browse
 import { ISessionWorkspace } from '../../../services/sessions/common/session.js';
 import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../services/workspaces/common/workspaceFolderLabelService.js';
+import { sessionWorkspaceGroupLabel } from './views/sessionsListHelpers.js';
 
 export class WorkspaceFolderManagementContribution extends Disposable implements IWorkbenchContribution {
 
@@ -108,8 +109,9 @@ class SessionWorkspaceFolderMount extends Disposable {
 			return;
 		}
 
-		// A session created in a workspace file names the workspace by it, as the sessions list does
-		const workspaceName = workspace?.workspaceConfig?.name;
+		// The workspace is named as the sessions list groups the session: by the workspace file it was created in, and with
+		// two or more folders and no workspace file, by its workspace's label. One folder names the window itself.
+		const workspaceName = activeSessionFolders.length > 1 ? sessionWorkspaceGroupLabel(workspace) : workspace?.workspaceConfig?.name;
 		if (currentFolders.length === 0) {
 			await this.workspaceEditingService.addFolders(activeSessionFolders, true);
 			this.workspaceEditingService.setWorkspaceName?.(workspaceName);
