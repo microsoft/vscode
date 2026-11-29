@@ -34,6 +34,7 @@ import { CodeWindow } from '../../../../base/browser/window.js';
 import { IDecorationsService } from '../../../services/decorations/common/decorations.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { IWorkspaceFolderLocationService } from '../../../../platform/workspace/common/folderLocations.js';
+import { IWorkspaceFolderLabelService } from '../../../services/workspaces/common/workspaceFolderLabelService.js';
 
 const enum WindowSettingNames {
 	titleSeparator = 'window.titleSeparator',
@@ -70,7 +71,14 @@ export class WindowTitle extends Disposable {
 	readonly onDidChange = this.onDidChangeEmitter.event;
 
 	get value() { return this.title ?? ''; }
-	get workspaceName() { return this.labelService.getWorkspaceLabel(this.contextService.getWorkspace()); }
+	get workspaceName() { return this.getWorkspaceLabel(); }
+
+	private getWorkspaceLabel(options?: { verbose: LabelVerbosity }): string {
+		const workspace = this.contextService.getWorkspace();
+		// In Agents mode, a single mounted folder is named like its session, e.g. a worktree by its repository
+		const folderLabel = this.agentsModeService.isActive && workspace.folders.length === 1 ? this.workspaceFolderLabelService.getWorkspaceFolderLabel(workspace.folders[0]) : undefined;
+		return folderLabel ?? this.labelService.getWorkspaceLabel(workspace, options);
+	}
 
 	/** The label of the alternate folder location, or an empty string while the folder is at its primary location. */
 	get folderLocation(): string {
@@ -143,7 +151,8 @@ export class WindowTitle extends Disposable {
 		@IDecorationsService private readonly decorationsService: IDecorationsService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IWorkspaceFolderLocationService private readonly folderLocationService: IWorkspaceFolderLocationService,
-		@IAgentsModeService private readonly agentsModeService: IAgentsModeService
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
+		@IWorkspaceFolderLabelService private readonly workspaceFolderLabelService: IWorkspaceFolderLabelService
 	) {
 		super();
 
@@ -411,8 +420,8 @@ export class WindowTitle extends Disposable {
 		const activeFolderShort = editorFolderResource ? basename(editorFolderResource) : '';
 		const activeFolderMedium = editorFolderResource ? this.labelService.getUriLabel(editorFolderResource, { relative: true }) : '';
 		const activeFolderLong = editorFolderResource ? this.labelService.getUriLabel(editorFolderResource) : '';
-		const rootName = this.labelService.getWorkspaceLabel(workspace);
-		const rootNameShort = this.labelService.getWorkspaceLabel(workspace, { verbose: LabelVerbosity.SHORT });
+		const rootName = this.getWorkspaceLabel();
+		const rootNameShort = this.getWorkspaceLabel({ verbose: LabelVerbosity.SHORT });
 		const rootPath = root ? this.labelService.getUriLabel(root) : '';
 		const folderName = folder ? folder.name : '';
 		const folderPath = folder ? this.labelService.getUriLabel(folder.uri) : '';

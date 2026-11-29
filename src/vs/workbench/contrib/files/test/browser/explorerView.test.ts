@@ -20,7 +20,7 @@ import { TestEnvironmentService, workbenchInstantiationService } from '../../../
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IWorkspace, IWorkspaceContextService, toWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, toWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
@@ -35,6 +35,8 @@ import { IExplorerService } from '../../browser/files.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { testIWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
 
 class TestExplorerView extends ExplorerView {
 	lastTreeInput: Promise<void> | undefined;
@@ -155,6 +157,8 @@ suite('Files - ExplorerView', () => {
 		let controllers: Map<ExplorerItem, ICompressedNavigationController[]>;
 		let refreshGate: DeferredPromise<void> | undefined;
 		let contextService: SwitchingContextService;
+		let agentsModeActive: boolean;
+		let repositoryNames: Map<string, string>;
 
 		setup(async () => {
 			const createItem = (path: string, isDirectory = false) => new ExplorerItem(URI.file(path), fileService, configService, NullFilesConfigurationService, undefined, isDirectory);
@@ -172,6 +176,8 @@ suite('Files - ExplorerView', () => {
 			opened = [];
 			controllers = new Map();
 			refreshGate = undefined;
+			agentsModeActive = false;
+			repositoryNames = new Map();
 
 			const instantiationService = workbenchInstantiationService({
 				configurationService: () => new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } }),
@@ -207,6 +213,15 @@ suite('Files - ExplorerView', () => {
 			instantiationService.stub(IOpenerService, {});
 			contextService = new SwitchingContextService(ds.add(new Emitter<WorkbenchState>()));
 			instantiationService.stub(IWorkspaceContextService, contextService);
+			instantiationService.stub(IAgentsModeService, new class extends mock<IAgentsModeService>() {
+				override readonly onWillChange = Event.None;
+				override readonly onDidChange = Event.None;
+				override get isActive() { return agentsModeActive; }
+			}());
+			// Like the sessions label service: a worktree is named by its repository, any other folder by its name
+			instantiationService.stub(IWorkspaceFolderLabelService, new class extends mock<IWorkspaceFolderLabelService>() {
+				override getWorkspaceFolderLabel(folder: IWorkspaceFolder) { return repositoryNames.get(folder.uri.path) ?? folder.name; }
+			}());
 
 			view = ds.add(instantiationService.createInstance(TestExplorerView, {
 				id: 'testExplorerContextMenu',
@@ -299,6 +314,20 @@ suite('Files - ExplorerView', () => {
 			const inMode = title();
 			contextService.switchState(WorkbenchState.FOLDER, folderWorkspace);
 			assert.deepStrictEqual({ folderWindow, inMode, afterLeaving: title() }, { folderWindow: 'workspace', inMode: 'agents (Workspace)', afterLeaving: 'workspace' });
+		});
+
+		test('in Agents mode, names a single worktree folder by its repository and any other folder by its name', () => {
+			repositoryNames.set('/work/isolate-the-workspace', 'agent-host-protocol');
+			const names = (uri: URI) => {
+				contextService.switchState(WorkbenchState.WORKSPACE, new Workspace('agents', [toWorkspaceFolder(uri)], URI.file('/agents/agents.code-workspace')));
+				agentsModeActive = false;
+				const outsideMode = view.name;
+				agentsModeActive = true;
+				return { outsideMode, inMode: view.name };
+			};
+			assert.deepStrictEqual(
+				{ worktree: names(URI.file('/work/isolate-the-workspace')), folder: names(URI.file('/work/project')) },
+				{ worktree: { outsideMode: 'agents (Workspace)', inMode: 'agent-host-protocol' }, folder: { outsideMode: 'agents (Workspace)', inMode: 'project' } });
 		});
 
 		test('waits for a newly queued tree refresh before selecting a folder', async () => {
