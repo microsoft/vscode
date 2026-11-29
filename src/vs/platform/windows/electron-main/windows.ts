@@ -106,7 +106,6 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
 	readonly waitMarkerFileURI?: URI;
 	readonly preferNewWindow?: boolean;
 	readonly forceNewWindow?: boolean;
-	readonly startInAgentsMode?: boolean;
 	readonly forceNewTabbedWindow?: boolean;
 	readonly forceReuseWindow?: boolean;
 	readonly forceEmpty?: boolean;
@@ -124,6 +123,11 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
 	 */
 	readonly remoteAuthority?: string;
 	readonly forceProfile?: string;
+	/**
+	 * Opens an empty window in Agents mode, showing the sessions of this
+	 * folder or `.code-workspace` file.
+	 */
+	readonly agentsModeScope?: URI;
 	readonly forceTempProfile?: boolean;
 	/**
 	 * A chat session to open in the window that opens the only

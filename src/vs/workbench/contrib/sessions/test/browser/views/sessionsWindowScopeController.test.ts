@@ -32,7 +32,7 @@ suite('SessionsWindowScopeController', () => {
 	type WindowKind = 'agents' | 'empty' | 'folder' | 'multiRoot';
 
 	/** A window of `kind`, whose own folders are `windowFolders`, which turns into the Agents mode while it is in Agents mode. */
-	function createScope({ chatEnabled = true, hidden = false, kind = 'agents' as WindowKind, enabled = true, windowFolders = [] as URI[], restoredInMode = false } = {}) {
+	function createScope({ chatEnabled = true, hidden = false, kind = 'agents' as WindowKind, enabled = true, windowFolders = [] as URI[], restoredInMode = false, startScope = undefined as URI | undefined } = {}) {
 		const folder = URI.file('/work/repo');
 		// Like the workbench workspace, each mode keeps its own scope
 		const scopes = new Map<WorkbenchMode, URI | undefined>([[WorkbenchMode.Editor, folder], [WorkbenchMode.Agents, folder]]);
@@ -64,7 +64,7 @@ suite('SessionsWindowScopeController', () => {
 		contextKeyService.createKey(ChatContextKeys.enabled.key, chatEnabled);
 		const sentiment = observableValue<IChatSentiment>('sentiment', { hidden });
 		const controller = store.add(new SessionsWindowScopeController(constObservable(false), workspace, configuration, identity, contextKeyService, upcastPartial<IChatEntitlementService>({ sentimentObs: sentiment }),
-			upcastPartial<IAgentsModeService>({ windowFolders, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event })));
+			upcastPartial<IAgentsModeService>({ windowFolders, startScope, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event })));
 		const storage = store.add(new InMemoryStorageService());
 		const filters = () => store.add(new SessionsListFilters(storage, store.add(new NullLogService()), configuration, identity));
 		const setEnabled = async (value: boolean) => {
@@ -303,6 +303,40 @@ suite('SessionsWindowScopeController', () => {
 			// The bar showing in the mode starts on the folder, as when entering with the setting on, not on the pick from before
 			// The scope stays on the folder meanwhile: it never moves to the pick from before, not even for a moment
 			settingTurnedOnInMode: { restored: 'other', entered: 'repo', settingOn: 'repo', settingOnWrites: [], left: 'repo' },
+		});
+	});
+
+	test('an empty window opened in Agents mode for a folder starts on it and is scoped to it, also without the bar', () => {
+		const run = ({ enabled, startScope, storedPick }: { enabled: boolean; startScope?: URI; storedPick?: boolean }) => {
+			const { controller, workspace, filters } = createScope({ kind: 'empty', enabled, restoredInMode: true, startScope });
+			const bar = filters();
+			if (storedPick) {
+				bar.setInboxWorkspace({ environment: 'local', resource: 'file:///work/other', label: 'other' });
+			}
+			controller.setScopeBarFilters(bar);
+			const picked = bar.inboxScope.workspace;
+			return {
+				picked: picked === undefined ? 'all' : picked === 'none' ? 'none' : picked.label,
+				scope: workspace.getWorkbenchScope()?.path,
+				offered: controller.windowWorkspaces.get().map(workspace => workspace.label),
+			};
+		};
+		const repo = URI.file('/work/scope');
+		assert.deepStrictEqual({
+			settingOff: run({ enabled: false, startScope: repo }),
+			settingOffStoredPick: run({ enabled: false, startScope: repo, storedPick: true }),
+			settingOn: run({ enabled: true, startScope: repo }),
+			settingOnStoredPick: run({ enabled: true, startScope: repo, storedPick: true }),
+			noScope: run({ enabled: true }),
+		}, {
+			// Without the bar the pick is fixed on the folder
+			settingOff: { picked: 'scope', scope: '/work/scope', offered: ['scope'] },
+			settingOffStoredPick: { picked: 'scope', scope: '/work/scope', offered: ['scope'] },
+			// With the bar the window starts on the folder, but keeps a pick the user made in it
+			settingOn: { picked: 'scope', scope: '/work/scope', offered: ['scope'] },
+			settingOnStoredPick: { picked: 'other', scope: '/work/other', offered: ['scope'] },
+			// Any other empty window in the mode is unchanged: all sessions
+			noScope: { picked: 'all', scope: undefined, offered: [] },
 		});
 	});
 

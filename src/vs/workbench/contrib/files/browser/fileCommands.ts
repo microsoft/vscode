@@ -70,13 +70,14 @@ export const openWindowCommand = (accessor: ServicesAccessor, toOpen: IWindowOpe
 			return openable;
 		});
 
-		hostService.openWindow(toOpen, options ? { ...options, startInAgentsMode: undefined } : undefined);
+		hostService.openWindow(toOpen, options);
 	}
 };
 
 export const newWindowCommand = (accessor: ServicesAccessor, options?: IOpenEmptyWindowOptions) => {
 	const hostService = accessor.get(IHostService);
-	hostService.openWindow(options);
+	// Only the Sessions view opens a window in Agents mode, not callers of this command
+	hostService.openWindow(options && { ...options, agentsModeScope: undefined });
 };
 
 // Command registration

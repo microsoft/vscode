@@ -18,31 +18,6 @@ import { SESSION_OPEN_WAIT_TIMEOUT, waitForSession, waitForSessionChat } from '.
 import { ISessionsProvidersService } from '../../browser/sessionsProvidersService.js';
 import { ISessionChange, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { buildTestSession } from '../common/testSessionBuilder.js';
-import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
-import { ChatViewPaneTarget, IChatWidgetService } from '../../../chat/browser/chat.js';
-import { OpenSessionInAgentsModeAction } from '../../browser/editorWindow/editorWindowSessionActions.js';
-import { ISessionsService } from '../../browser/sessionsService.js';
-
-suite('Native session handoff', () => {
-	const store = ensureNoDisposablesAreLeakedInTestSuite();
-	for (const active of [true, false]) {
-		test(`opens through ${active ? 'provider-aware session navigation' : 'normal chat navigation when unsupported'}`, async () => {
-			const instantiationService = store.add(new TestInstantiationService());
-			const resource = URI.parse('agent-host-copilotcli:/selected');
-			const calls: object[] = [];
-			instantiationService.stub(IAgentsModeService, { isActive: active });
-			instantiationService.stub(ISessionsService, {
-				openSession: async (resource, options) => { calls.push({ navigation: resource, source: options?.source }); },
-			});
-			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
-				openSession: async (resource, target) => { calls.push({ chat: resource, target }); return undefined; },
-			}));
-			await instantiationService.invokeFunction(accessor => new OpenSessionInAgentsModeAction().run(accessor, resource));
-			assert.deepStrictEqual(calls, active ? [{ navigation: resource, source: 'link' }] : [{ chat: resource, target: ChatViewPaneTarget }]);
-		});
-	}
-});
 
 suite('waitForSession', () => {
 

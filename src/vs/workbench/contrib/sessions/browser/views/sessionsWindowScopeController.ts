@@ -24,7 +24,7 @@ import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilter
  * it while the bar shows and while a window with folders of its own is in Agents mode: All Workspaces scopes it to no
  * workspace. A window has one Sessions view, which creates this. On dispose, or once the pick no longer scopes the window,
  * it scopes the window back, unless something else changed the scope since. When the window enters Agents mode, it starts
- * the pick on the window's own folder.
+ * the pick on the window's own folder. An empty window opened in Agents mode for a folder treats that folder as its own.
  */
 export class SessionsWindowScopeController extends Disposable {
 
@@ -85,7 +85,7 @@ export class SessionsWindowScopeController extends Disposable {
 		const aiAvailable = derived(this, reader => !!chatEnabled.read(reader) && !chatEntitlementService.sentimentObs.read(reader).hidden);
 		const inFolderAgentsMode = derived(this, reader => {
 			windowChanged.read(reader);
-			return agentsModeService.isActive && agentsModeService.windowFolders.length > 0;
+			return agentsModeService.isActive && this.getAgentsModeFolders().length > 0;
 		});
 		this.barShown = derived(this, reader => aiAvailable.read(reader) && (
 			(enabled.read(reader) && this.isScopeBarWindow.read(reader)) ||
@@ -93,7 +93,7 @@ export class SessionsWindowScopeController extends Disposable {
 		));
 		this.scopesWindow = derived(this, reader => this.barShown.read(reader) || (inFolderAgentsMode.read(reader) && aiAvailable.read(reader)));
 		this.scopePickFixed = derived(this, reader => this.scopesWindow.read(reader) && !this.barShown.read(reader));
-		this.windowWorkspaces = derived(this, reader => this.scopesWindow.read(reader) ? agentsModeService.windowFolders.map(folder => SessionsListFilters.toLocalInboxWorkspace(folder)) : []);
+		this.windowWorkspaces = derived(this, reader => this.scopesWindow.read(reader) ? this.getAgentsModeFolders().map(folder => SessionsListFilters.toLocalInboxWorkspace(folder)) : []);
 
 		// Agents mode starts the bar on the window's own folder, or an empty window on all sessions. The pick is seeded as the
 		// window is about to enter the mode: switching fires the events the scope below follows, so seeding after it would scope
@@ -175,18 +175,32 @@ export class SessionsWindowScopeController extends Disposable {
 	}
 
 	/**
-	 * Where the bar starts when the window enters Agents mode: the first folder of the window's own workspace, also of a
+	 * The folders the window treats as its own in Agents mode: those of its own workspace, else the folder an empty window
+	 * was opened in the mode for.
+	 */
+	private getAgentsModeFolders(): readonly URI[] {
+		const { windowFolders, startScope } = this.agentsModeService;
+		return windowFolders.length > 0 ? windowFolders : startScope ? [startScope] : [];
+	}
+
+	/**
+	 * Where the bar starts when the window enters Agents mode: the first of {@link getAgentsModeFolders}, also of a
 	 * multi-root workspace, or All Workspaces in an empty window.
 	 */
 	private getAgentsModeStartWorkspace(): IInboxWorkspaceFilter | undefined {
 		// TEMPORARY: a multi-root workspace starts on its first folder, as the Agents window has no multi-root workspaces
 		// to pick yet. Revisit once it has them; starting on All Workspaces for more than one folder is the alternative.
-		const folder = this.agentsModeService.windowFolders.at(0);
+		const folder = this.getAgentsModeFolders().at(0);
 		return folder && SessionsListFilters.toLocalInboxWorkspace(folder);
 	}
 
 	/** Sets the filters of the view's bar, whose workspace pick scopes the window while {@link scopesWindow}. */
 	setScopeBarFilters(filters: SessionsListFilters): void {
+		// An empty window opened in Agents mode for a folder entered the mode before the view existed, so the pick was not
+		// seeded as the window entered it: start it on that folder, unless the window already has a pick of its own
+		if (this.agentsModeService.isActive && this.agentsModeService.startScope && !filters.hasInboxScope) {
+			filters.pickInboxWorkspace(this.getAgentsModeStartWorkspace());
+		}
 		this.scopeBarFiltersListener.value = filters.onDidChange(() => this.scopeBarPickChanged.trigger(undefined));
 		this.scopeBarFilters.set(filters, undefined);
 	}

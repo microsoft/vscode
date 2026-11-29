@@ -5,15 +5,12 @@
 
 import assert from 'assert';
 import { getActiveDocument } from '../../../../../../base/browser/dom.js';
-import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { isMacintosh, OperatingSystem, OS } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
 import { decodeKeybinding } from '../../../../../../base/common/keybindings.js';
 import { MarshalledId } from '../../../../../../base/common/marshallingIds.js';
-import { constObservable } from '../../../../../../base/common/observable.js';
-import { extUri } from '../../../../../../base/common/resources.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
@@ -25,18 +22,12 @@ import { InputFocusedContext } from '../../../../../../platform/contextkey/commo
 import { RawWorkbenchListFocusContextKey } from '../../../../../../platform/list/browser/listService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
-import { FileOperationError, FileOperationResult, IFileService, IFileStatWithMetadata } from '../../../../../../platform/files/common/files.js';
 import { KeybindingsRegistry } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { KeybindingResolver } from '../../../../../../platform/keybinding/common/keybindingResolver.js';
 import { ResolvedKeybindingItem } from '../../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
-import { IOpenedMainWindow, IOpenWindowOptions } from '../../../../../../platform/window/common/window.js';
-import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IsSessionsWindowContext } from '../../../../../common/contextkeys.js';
-import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
-import { IHostService } from '../../../../../services/host/browser/host.js';
-import { GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { IWorkbenchLayoutService, Parts, Position } from '../../../../../services/layout/browser/layoutService.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../../common/views.js';
@@ -193,7 +184,6 @@ suite('AgentSessionsActions', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const opened: { resource: string; group: unknown; auxiliary: boolean }[] = [];
 		const session = upcastPartial<IAgentSession>({ resource: URI.parse('agent-host-copilot:/selected-session'), isArchived: () => false });
-		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		instantiationService.stub(IAgentSessionsService, upcastPartial<IAgentSessionsService>({
 			getSession: (resource: URI) => resource.toString() === session.resource.toString() ? session : undefined,
 		}));
@@ -226,138 +216,6 @@ suite('AgentSessionsActions', () => {
 		}));
 		await instantiationService.invokeFunction(accessor => new OpenAgentSessionCustomizationsAction().run(accessor, listRow));
 		assert.deepStrictEqual(calls, [{ commandId: AICustomizationManagementCommands.OpenEditor, target: { sessionResource: session.resource } }]);
-	});
-
-	suite('Open in New Window from the Sessions list', () => {
-		const sessionResource = URI.parse('agent-host-copilotcli:/selected-session');
-		const chatResource = sessionResource.with({ fragment: 'chat' });
-		const folderUri = URI.file('/work/project');
-		const workspaceUri = URI.file('/work/project.code-workspace');
-		const cloudUri = URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: '/microsoft/vscode/HEAD' });
-
-		async function openFromList(agentsMode: boolean, root?: URI, workspaceFile?: URI, options: { missing?: boolean; existingWindow?: 'current' | 'other'; provisional?: boolean; multiple?: boolean; unknown?: boolean; child?: boolean; worktree?: boolean; multiFolder?: boolean } = {}) {
-			const instantiationService = disposables.add(new TestInstantiationService());
-			const nativeOpens: { toOpen: unknown; options: IOpenWindowOptions | undefined }[] = [];
-			const chatOpens: { resource: URI; group: unknown; auxiliary: boolean }[] = [];
-			const secondResource = sessionResource.with({ path: '/second-session' });
-			const legacySession = upcastPartial<IAgentSession>({ resource: chatResource, parentSession: options.child ? { resource: sessionResource.with({ path: '/parent' }), label: 'parent' } : undefined });
-			instantiationService.stub(IAgentsModeService, { isActive: agentsMode });
-			instantiationService.stub(IUriIdentityService, { extUri });
-			instantiationService.stub(IAgentSessionsService, {
-				getSession: resource => !options.unknown && [sessionResource, chatResource, secondResource].some(known => extUri.isEqual(resource, known)) ? legacySession : undefined,
-			});
-			instantiationService.stub(IViewsService, { getActiveViewWithId: () => null });
-			instantiationService.stub(IHostService, upcastPartial<IHostService>({
-				getWindows: async () => options.existingWindow ? [upcastPartial<IOpenedMainWindow>({ id: options.existingWindow === 'current' ? mainWindow.vscodeWindowId : mainWindow.vscodeWindowId + 1, workspace: workspaceFile ? { id: 'workspace', configPath: workspaceFile } : { id: 'folder', uri: root! } })] : [],
-				openWindow: async (toOpen?: unknown, options?: IOpenWindowOptions) => {
-					nativeOpens.push({ toOpen, options });
-				},
-			}));
-			instantiationService.stub(IFileService, {
-				resolve: async () => {
-					if (options.missing) {
-						throw new FileOperationError('Missing', FileOperationResult.FILE_NOT_FOUND);
-					}
-					return upcastPartial<IFileStatWithMetadata>({});
-				},
-			});
-			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
-				openSession: async (resource, group, options) => {
-					chatOpens.push({ resource, group, auxiliary: !!options?.auxiliary });
-					return undefined;
-				},
-			}));
-			const workspace = root && upcastPartial<ISessionWorkspace>({
-				folders: [
-					{ root, workingDirectory: options.worktree ? URI.file('/work/worktrees/selected') : root, name: 'project', description: undefined, gitRepository: undefined },
-					...(options.multiFolder ? [{ root: URI.file('/work/second'), workingDirectory: URI.file('/work/second'), name: 'second', description: undefined, gitRepository: undefined }] : []),
-				],
-				workspaceConfig: workspaceFile && { uri: workspaceFile, name: 'Project', folders: [root] },
-			});
-			const session = upcastPartial<ISession>({
-				sessionId: 'selected',
-				resource: sessionResource,
-				status: constObservable(options.provisional ? SessionStatus.Untitled : SessionStatus.Completed),
-				workspace: constObservable(workspace),
-				mainChat: constObservable(upcastPartial<IChat>({ resource: chatResource })),
-			});
-
-			const sessions = options.multiple ? [session, { ...session, resource: secondResource, sessionId: 'second', mainChat: constObservable(upcastPartial<IChat>({ resource: secondResource.with({ fragment: 'chat' }) })) }] : [session];
-			await instantiationService.invokeFunction(accessor => new OpenAgentSessionInNewWindowAction().run(accessor, sessions));
-			return { nativeOpens, chatOpens };
-		}
-
-		for (const workspaceFile of [undefined, workspaceUri]) {
-			test(`opens the local ${workspaceFile ? 'workspace file' : 'workspace root'} in Agents mode and hands off the selected chat`, async () => {
-				assert.deepStrictEqual(await openFromList(true, folderUri, workspaceFile), {
-					nativeOpens: [{
-						toOpen: [workspaceFile ? { workspaceUri: workspaceFile } : { folderUri }],
-						options: { forceNewWindow: true, startInAgentsMode: true, chatSessionToOpen: sessionResource },
-					}],
-					chatOpens: [],
-				});
-			});
-		}
-
-		for (const options of [{ existingWindow: 'current' as const }, { existingWindow: 'other' as const }, { missing: true }, { provisional: true }]) {
-			for (const workspaceFile of [undefined, workspaceUri]) {
-				test(`falls back to the auxiliary chat for ${JSON.stringify(options)} (${workspaceFile ? 'workspace' : 'folder'})`, async () => {
-					assert.deepStrictEqual(await openFromList(true, folderUri, workspaceFile, options), {
-						nativeOpens: [],
-						chatOpens: [{ resource: chatResource, group: AUX_WINDOW_GROUP, auxiliary: true }],
-					});
-				});
-			}
-		}
-
-		test('opens a shared target once and focuses the first selected session', async () => {
-			assert.deepStrictEqual(await openFromList(true, folderUri, undefined, { multiple: true }), {
-				nativeOpens: [{
-					toOpen: [{ folderUri }],
-					options: { forceNewWindow: true, startInAgentsMode: true, chatSessionToOpen: sessionResource },
-				}],
-				chatOpens: [],
-			});
-		});
-
-		for (const options of [{ unknown: true }, { child: true }]) {
-			test(`keeps the legacy filtering for ${JSON.stringify(options)}`, async () => {
-				assert.deepStrictEqual(await openFromList(true, folderUri, undefined, options), { nativeOpens: [], chatOpens: [] });
-			});
-		}
-
-		test('opens the working directory of a worktree session', async () => {
-			assert.deepStrictEqual(await openFromList(true, folderUri, undefined, { worktree: true }), {
-				nativeOpens: [{
-					toOpen: [{ folderUri: URI.file('/work/worktrees/selected') }],
-					options: { forceNewWindow: true, startInAgentsMode: true, chatSessionToOpen: sessionResource },
-				}],
-				chatOpens: [],
-			});
-		});
-
-		test('opens one window on the first working folder of a multi-folder session and hands off the session', async () => {
-			assert.deepStrictEqual(await openFromList(true, folderUri, undefined, { multiFolder: true }), {
-				nativeOpens: [{
-					toOpen: [{ folderUri }],
-					options: { forceNewWindow: true, startInAgentsMode: true, chatSessionToOpen: sessionResource },
-				}],
-				chatOpens: [],
-			});
-		});
-
-		for (const { title, agentsMode, root } of [
-			{ title: 'a local session outside Agents mode', agentsMode: false, root: folderUri },
-			{ title: 'a folderless session in Agents mode', agentsMode: true, root: undefined },
-			{ title: 'a cloud-only folder in Agents mode', agentsMode: true, root: cloudUri },
-		]) {
-			test(`keeps a separate chat window for ${title}`, async () => {
-				assert.deepStrictEqual(await openFromList(agentsMode, root), {
-					nativeOpens: [],
-					chatOpens: [{ resource: chatResource, group: AUX_WINDOW_GROUP, auxiliary: true }],
-				});
-			});
-		}
 	});
 
 	test('scopes read and unread shortcuts to the editor Sessions list on every platform', () => {

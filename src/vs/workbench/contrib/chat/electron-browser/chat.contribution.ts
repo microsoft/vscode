@@ -62,7 +62,6 @@ import { AgentsWindowInvitationContribution } from './agentSessions/agentsWindow
 import { AgentHostEditorActivity, IAgentHostEditorActivityService } from './agentSessions/agentHostEditorActivity.js';
 import { NativeBuiltinToolsContribution } from './builtInTools/tools.js';
 import { NativePluginGitCommandService } from './pluginGitCommandService.js';
-import { OPEN_SESSION_IN_AGENTS_MODE_COMMAND_ID } from '../../../common/chatSessionCommands.js';
 
 // Override the browser PluginGitCommandService with the native one that always
 // runs git locally via the shared process. See the decision matrix on the
@@ -109,9 +108,7 @@ class ChatCommandLineHandler extends Disposable {
 			this.logService.trace('vscode:openChatSession', sessionUriString);
 
 			const sessionResource = URI.parse(sessionUriString);
-			Promise.resolve(args[1] === true
-				? this.commandService.executeCommand(OPEN_SESSION_IN_AGENTS_MODE_COMMAND_ID, sessionResource)
-				: this.chatWidgetService.openSession(sessionResource, ChatViewPaneTarget))
+			Promise.resolve(this.chatWidgetService.openSession(sessionResource, ChatViewPaneTarget))
 				.catch(err => this.logService.error('vscode:openChatSession failed', err));
 		};
 		ipcRenderer.on('vscode:openChatSession', handleOpenChatSession);

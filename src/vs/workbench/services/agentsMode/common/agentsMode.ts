@@ -29,6 +29,12 @@ export interface IAgentsModeService {
 	readonly windowFolders: readonly URI[];
 
 	/**
+	 * The folder or `.code-workspace` file whose sessions the window starts on
+	 * in Agents mode, when it was opened as an empty window to show them.
+	 */
+	readonly startScope: URI | undefined;
+
+	/**
 	 * Whether the window is in Agents mode.
 	 */
 	readonly isActive: boolean;
@@ -65,6 +71,7 @@ export class NullAgentsModeService implements IAgentsModeService {
 
 	readonly isSupported = false;
 	readonly windowFolders: readonly URI[] = [];
+	readonly startScope = undefined;
 	readonly isActive = false;
 	readonly onWillChange: Event<boolean> = Event.None;
 	readonly onDidChange: Event<boolean> = Event.None;

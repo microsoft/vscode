@@ -61,9 +61,6 @@ export interface IOpenWindowOptions extends IBaseOpenWindowsOptions {
 	readonly forceNewWindow?: boolean;
 	readonly preferNewWindow?: boolean;
 
-	/** With {@link forceNewWindow}, request that a local folder or workspace window start in Agents mode if supported. */
-	readonly startInAgentsMode?: boolean;
-
 	readonly noRecentEntry?: boolean;
 
 	readonly addMode?: boolean;
@@ -108,7 +105,15 @@ export function isOpenedAuxiliaryWindow(candidate: IOpenedMainWindow | IOpenedAu
 	return typeof (candidate as IOpenedAuxiliaryWindow).parentId === 'number';
 }
 
-export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions { }
+export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions {
+
+	/**
+	 * Opens the new empty window in Agents mode, showing the sessions of this
+	 * folder or `.code-workspace` file. Ignored where the window can't switch
+	 * into Agents mode.
+	 */
+	readonly agentsModeScope?: URI;
+}
 
 /** A multi-root workspace of an editor window. */
 export interface IAgentsWindowWorkspace {
@@ -686,6 +691,12 @@ export interface INativeWindowConfiguration extends IWindowConfiguration, Native
 	 * across reloads and restarts.
 	 */
 	agentsMode?: boolean;
+
+	/**
+	 * The folder or `.code-workspace` file whose sessions an empty window that
+	 * was opened in Agents mode starts on.
+	 */
+	agentsModeScope?: UriComponents;
 }
 
 /**

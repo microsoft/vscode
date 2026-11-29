@@ -4,20 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { mkdtemp, stat, writeFile } from 'fs/promises';
+import { mkdtemp } from 'fs/promises';
 import { tmpdir } from 'os';
-import sinon from 'sinon';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { Schemas } from '../../../../base/common/network.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { join } from '../../../../base/common/path.js';
-import { extUri } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Promises } from '../../../../base/node/pfs.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { IAuxiliaryWindowsMainService } from '../../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
 import { IBackupMainService } from '../../../backup/electron-main/backup.js';
-import { IWorkspaceBackupInfo } from '../../../backup/common/backup.js';
 import { IConfigurationService } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { ICSSDevelopmentService } from '../../../cssDev/node/cssDevService.js';
@@ -43,10 +39,7 @@ import { InMemoryTestStateMainService } from '../../../test/electron-main/workbe
 import { IThemeMainService } from '../../../theme/electron-main/themeMainService.js';
 import { toUserDataProfile } from '../../../userDataProfile/common/userDataProfile.js';
 import { IUserDataProfilesMainService } from '../../../userDataProfile/electron-main/userDataProfile.js';
-import { INativeWindowConfiguration, IWindowOpenable } from '../../../window/common/window.js';
-import { isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, WorkspaceFolder } from '../../../workspace/common/workspace.js';
-import { ICodeWindow } from '../../../window/electron-main/window.js';
-import { getSingleFolderWorkspaceIdentifier } from '../../../workspaces/node/workspaces.js';
+import { INativeWindowConfiguration } from '../../../window/common/window.js';
 import { IWorkspacesHistoryMainService } from '../../../workspaces/electron-main/workspacesHistoryMainService.js';
 import { IWorkspacesManagementMainService } from '../../../workspaces/electron-main/workspacesManagementMainService.js';
 import { IFolderLocationsMainService } from '../../electron-main/folderLocationsMainService.js';
@@ -54,25 +47,14 @@ import { CodeWindow } from '../../electron-main/windowImpl.js';
 import { IWindowsMainService } from '../../electron-main/windows.js';
 import { WindowsMainService } from '../../electron-main/windowsMainService.js';
 
-/** Opens a target through the native main-process services without creating a browser window. */
-export async function openWindowForAgentsModeTest(kind: 'folder' | 'workspace' | 'remoteFolder' | 'virtualFolder' | 'mixedWorkspace', startInAgentsMode?: boolean, chatSessionToOpen?: string, reuseExistingWindow = false) {
+/**
+ * Opens an empty window through the native main-process services without creating a browser window,
+ * optionally scoped in Agents mode to `agentsModeScope`, and returns the configuration the window loads with.
+ */
+export async function openEmptyWindowForAgentsModeTest(agentsModeScope?: string) {
 	const store = new DisposableStore();
 	const testDir = await mkdtemp(join(tmpdir(), 'openWindowAgentsMode-'));
-	function registerWorkspaceBackup(workspaceInfo: IWorkspaceBackupInfo): string;
-	function registerWorkspaceBackup(workspaceInfo: IWorkspaceBackupInfo, migrateFrom: string): Promise<string>;
-	function registerWorkspaceBackup(_workspaceInfo: IWorkspaceBackupInfo, migrateFrom?: string): string | Promise<string> {
-		return migrateFrom === undefined ? testDir : Promise.resolve(testDir);
-	}
 	try {
-		const isWorkspace = kind === 'workspace' || kind === 'mixedWorkspace';
-		const target = isWorkspace ? URI.file(join(testDir, 'project.code-workspace'))
-			: kind === 'remoteFolder' ? URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+test', path: '/work/repo' })
-				: kind === 'virtualFolder' ? URI.from({ scheme: 'test-virtual', authority: 'test', path: '/work/repo' })
-					: URI.file(testDir);
-		if (isWorkspace) {
-			await writeFile(target.fsPath, '{"folders": []}');
-		}
-		const openable: IWindowOpenable = isWorkspace ? { workspaceUri: target } : { folderUri: target };
 		const services = store.add(new TestInstantiationService());
 		const home = URI.file(testDir);
 		const defaultProfile = toUserDataProfile('default', 'Default', home, home);
@@ -86,13 +68,9 @@ export async function openWindowForAgentsModeTest(kind: 'folder' | 'workspace' |
 		services.stub(IEnvironmentMainService, { args: { _: [] }, userHome: home, tmpDir: home, logsHome: home });
 		services.stub(IUserDataProfilesMainService, { defaultProfile, profiles: [defaultProfile], profilesHome: home, getProfileForWorkspace: () => undefined, setProfileForWorkspace: async () => { } });
 		services.stub(ILifecycleMainService, { onBeforeCloseWindow: Event.None, onBeforeShutdown: Event.None, onWillShutdown: Event.None, onWillLoadWindow: Event.None, registerWindow: () => { } });
-		services.stub(IBackupMainService, { registerFolderBackup: () => testDir, registerWorkspaceBackup });
-		services.stub(IWorkspacesHistoryMainService, {});
-		services.stub(IWorkspacesManagementMainService, {
-			onDidEnterWorkspace: Event.None, resolveLocalWorkspace: async configPath => ({
-				id: 'workspace', configPath, folders: kind === 'mixedWorkspace' ? [new WorkspaceFolder({ uri: URI.parse('test-virtual:/folder'), name: 'virtual', index: 0 })] : [],
-			})
-		});
+		services.stub(IBackupMainService, { registerEmptyWindowBackup: () => testDir });
+		services.stub(IWorkspacesHistoryMainService, { addRecentlyOpened: async () => { } });
+		services.stub(IWorkspacesManagementMainService, { onDidEnterWorkspace: Event.None });
 		services.stub(IDialogMainService, {});
 		services.stub(IFileService, {});
 		services.stub(IProtocolMainService, {});
@@ -121,18 +99,6 @@ export async function openWindowForAgentsModeTest(kind: 'folder' | 'workspace' |
 			removeAllListeners: () => webContents,
 		});
 		let configuration: INativeWindowConfiguration | undefined;
-		let openedChat: string | undefined;
-		let providerAware = false;
-		let focused = false;
-		const sendWhenReady: ICodeWindow['sendWhenReady'] = (channel, _token, resource, handoff) => {
-			if (channel === 'vscode:openFiles') {
-				return;
-			}
-			assert.strictEqual(channel, 'vscode:openChatSession');
-			assert.ok(typeof resource === 'string');
-			openedChat = resource;
-			providerAware = handoff === true;
-		};
 		services.stubInstance(CodeWindow, {
 			id: 1,
 			onDidSignalReady: Event.None, onDidClose: onDidClose.event, onDidDestroy: Event.None,
@@ -140,35 +106,16 @@ export async function openWindowForAgentsModeTest(kind: 'folder' | 'workspace' |
 			onDidEnterFullScreen: Event.None, onDidLeaveFullScreen: Event.None, onDidChangeAlwaysOnTop: Event.None, onDidTriggerSystemContextMenu: Event.None,
 			win: upcastPartial<Electron.BrowserWindow>({ webContents }),
 			load: value => configuration = value,
-			sendWhenReady,
 		});
-		if (reuseExistingWindow) {
-			const existing = upcastPartial<ICodeWindow>({
-				id: 2, openedWorkspace: isWorkspace ? { id: 'workspace', configPath: target } : getSingleFolderWorkspaceIdentifier(target, await stat(target.fsPath)),
-				isReady: true, isExtensionDevelopmentHost: false,
-				config: upcastPartial<INativeWindowConfiguration>({ agentsMode: false }),
-				sendWhenReady,
-				focus: () => focused = true,
-			});
-			const stub = sinon.stub(windowsMainService, 'getWindows').returns([existing]);
-			store.add(toDisposable(() => stub.restore()));
-		}
 
 		const nativeHost = store.add(services.createInstance<NativeHostMainService>(new SyncDescriptor(NativeHostMainService)));
 		try {
-			const options = { forceNewWindow: true, noRecentEntry: true, startInAgentsMode, chatSessionToOpen: chatSessionToOpen ? URI.parse(chatSessionToOpen) : undefined };
-			await nativeHost.openWindow(undefined, [openable], options);
-			if (reuseExistingWindow) {
-				return { loaded: !!configuration, focused, agentsMode: windowsMainService.getWindows()[0].config?.agentsMode, openedChat, providerAware };
-			}
+			await nativeHost.openWindow(undefined, { agentsModeScope: agentsModeScope ? URI.parse(agentsModeScope) : undefined });
 			assert.ok(configuration, 'The requested window was loaded');
-			const workspace = configuration.workspace;
-			const openedTarget = isWorkspaceIdentifier(workspace) ? workspace.configPath : isSingleFolderWorkspaceIdentifier(workspace) ? workspace.uri : undefined;
 			return {
-				targetMatches: extUri.isEqual(openedTarget, target),
-				remoteAuthority: configuration.remoteAuthority,
+				empty: !configuration.workspace,
 				agentsMode: configuration.agentsMode,
-				openedChat,
+				agentsModeScope: configuration.agentsModeScope ? URI.revive(configuration.agentsModeScope).toString() : undefined,
 			};
 		} finally {
 			onDidClose.fire();
