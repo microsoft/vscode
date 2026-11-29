@@ -38,10 +38,11 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CellMatch, NotebookCompatibleFileMatch } from '../../browser/notebookSearch/notebookSearchModel.js';
 import { INotebookFileInstanceMatch } from '../../browser/notebookSearch/notebookSearchModelBase.js';
-import { ISearchResult, ISearchTreeFolderMatch, isSearchTreeFolderMatchNoRoot, MATCH_PREFIX } from '../../browser/searchTreeModel/searchTreeCommon.js';
+import { ISearchResult, ISearchTreeFolderMatch, ISearchTreeMatch, isSearchTreeFolderMatchNoRoot, MATCH_PREFIX } from '../../browser/searchTreeModel/searchTreeCommon.js';
 import { FolderMatchImpl } from '../../browser/searchTreeModel/folderMatch.js';
 import { SearchResultImpl } from '../../browser/searchTreeModel/searchResult.js';
 import { MatchImpl } from '../../browser/searchTreeModel/match.js';
+import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 
 const lineOneRange = new OneLineRange(1, 0, 1);
 
@@ -510,6 +511,22 @@ suite('SearchResult', () => {
 		sinon.assert.calledWith(replaceSpy.firstCall, firstExpectedMatch);
 		sinon.assert.calledWith(replaceSpy.secondCall, fileMatch);
 		sinon.assert.calledWith(replaceSpy.thirdCall, match);
+	});
+
+	test('batchReplace replaces several matches on the same line', async function () {
+		const model = store.add(createTextModel('Foo Foo Foo Foo'));
+		instantiationService.stub(IReplaceService, 'replace', (match: ISearchTreeMatch) => {
+			model.applyEdits([{ range: match.range(), text: 'Bartholomew' }]);
+			return Promise.resolve();
+		});
+		const testObject = aSearchResult();
+		addToSearchResult(testObject, [
+			aRawMatch('/1',
+				new TextSearchMatch('Foo Foo Foo Foo', [new OneLineRange(0, 0, 3), new OneLineRange(0, 4, 7), new OneLineRange(0, 8, 11)]))]);
+
+		await testObject.batchReplace(testObject.matches()[0].matches());
+
+		assert.strictEqual(model.getValue(), 'Bartholomew Bartholomew Bartholomew Foo');
 	});
 
 	test('Creating a model with nested folders should create the correct structure', function () {
