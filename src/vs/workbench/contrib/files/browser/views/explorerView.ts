@@ -58,7 +58,6 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
-import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
 
 
 function hasExpandedRootChild(tree: WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>, treeInput: ExplorerItem[]): boolean {
@@ -245,8 +244,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		@IOpenerService openerService: IOpenerService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IEnvironmentService private readonly environmentService: IEnvironmentService,
-		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
-		@IWorkspaceFolderLabelService private readonly workspaceFolderLabelService: IWorkspaceFolderLabelService
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
@@ -280,10 +278,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 	get name(): string {
 		// The folder's location shows in the window title and the status bar, not here
-		const workspace = this.contextService.getWorkspace();
-		// In Agents mode, a single mounted folder is named like its session, e.g. a worktree by its repository
-		const folderLabel = this.agentsModeService.isActive && workspace.folders.length === 1 ? this.workspaceFolderLabelService.getWorkspaceFolderLabel(workspace.folders[0]) : undefined;
-		return folderLabel ?? this.labelService.getWorkspaceLabel(workspace);
+		return this.labelService.getWorkspaceLabel(this.contextService.getWorkspace());
 	}
 
 	override get title(): string {

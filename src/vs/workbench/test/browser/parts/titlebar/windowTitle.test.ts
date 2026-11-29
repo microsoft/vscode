@@ -13,7 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IFolderLocationChangeEvent, IResolvedFolderLocation, IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
-import { IWorkspaceContextService, IWorkspaceFolder, Workspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, Workspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { Workspace as DerivedIdentityWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { defaultWindowTitle, WindowTitle } from '../../../../browser/parts/titlebar/windowTitle.js';
 import { TestContextService } from '../../../common/workbenchTestServices.js';
@@ -24,7 +24,8 @@ import { IUserDataProfileService } from '../../../../services/userDataProfile/co
 import { IUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
-import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { LabelService } from '../../../../services/label/common/labelService.js';
 
 suite('Folder Location in Window Title and Command Center', () => {
 
@@ -166,11 +167,15 @@ suite('Folder Location in Window Title and Command Center', () => {
 
 	suite('in Agents mode with a single folder', () => {
 
-		function render(uri: URI, agentsModeActive: boolean) {
-			const workspace = new DerivedIdentityWorkspace('agents', [new WorkspaceFolder({ uri, index: 0, name: 'folder' })], URI.file('/agents/agents.code-workspace'));
+		// The folder is mounted with its session folder's name, e.g. a worktree with its repository's name
+		function createAgentsModeWindowTitle(uri: URI, name: string, agentsModeActive: boolean) {
+			const workspace = new DerivedIdentityWorkspace('agents', [new WorkspaceFolder({ uri, index: 0, name })], URI.file('/agents/agents.code-workspace'));
+			const onDidChangeWorkspaceFolders = disposables.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 			const instantiationService = workbenchInstantiationService({}, disposables);
 			instantiationService.stub(IConfigurationService, new TestConfigurationService({ window: { title: '${rootName}|${rootNameShort}', titleSeparator: ' - ' } }));
-			instantiationService.stub(IWorkspaceContextService, new TestContextService(workspace));
+			instantiationService.stub(IWorkspaceContextService, new class extends TestContextService {
+				override get onDidChangeWorkspaceFolders() { return onDidChangeWorkspaceFolders.event; }
+			}(workspace));
 			instantiationService.stub(IWorkspaceFolderLocationService, new class extends mock<IWorkspaceFolderLocationService>() {
 				override readonly onDidChangeLocation = Event.None;
 				override getLocation() { return undefined; }
@@ -181,25 +186,35 @@ suite('Folder Location in Window Title and Command Center', () => {
 				override readonly onDidChange = Event.None;
 				override readonly isActive = agentsModeActive;
 			}());
-			// Like the sessions label service: a worktree is named by its repository, any other folder by its name
-			instantiationService.stub(IWorkspaceFolderLabelService, new class extends mock<IWorkspaceFolderLabelService>() {
-				override getWorkspaceFolderLabel(folder: IWorkspaceFolder) { return folder.uri.path === '/work/isolate-the-workspace' ? 'agent-host-protocol' : folder.name; }
-			}());
+			instantiationService.stub(ILabelService, disposables.add(instantiationService.createInstance(LabelService)));
 			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
-			return { title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }), workspaceName: title.workspaceName };
+			const labels = () => ({ title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }), workspaceName: title.workspaceName });
+			// Like the sessions folder management when the folder's session loads: the folder is mounted again with a new name
+			const rename = (newName: string) => {
+				workspace.folders = [new WorkspaceFolder({ uri, index: 0, name: newName })];
+				onDidChangeWorkspaceFolders.fire({ added: [], removed: [], changed: workspace.folders });
+			};
+			return { title, labels, rename };
 		}
 
-		test('names a worktree by its repository and any other folder by its name in the window title and the command center', () => {
-			assert.deepStrictEqual(
-				{ worktree: render(URI.file('/work/isolate-the-workspace'), true), folder: render(URI.file('/work/project'), true) },
-				{
-					worktree: { title: 'agent-host-protocol|agent-host-protocol', commandCenter: 'agent-host-protocol|agent-host-protocol', workspaceName: 'agent-host-protocol' },
-					folder: { title: 'folder|folder', commandCenter: 'folder|folder', workspaceName: 'folder' },
-				});
+		test('names the window by the folder\'s mounted name, also after it changes as sessions load', async () => {
+			const worktree = createAgentsModeWindowTitle(URI.file('/work/isolate-the-workspace'), 'isolate-the-workspace', true);
+			const beforeSessionsLoad = worktree.labels();
+			const count = await changes(worktree.title, () => worktree.rename('agent-host-protocol'));
+			const plainFolder = createAgentsModeWindowTitle(URI.file('/work/vscode2'), 'vscode', true);
+
+			assert.deepStrictEqual({ beforeSessionsLoad, count, updatedTitle: worktree.title.value, afterSessionsLoad: worktree.labels(), plainFolder: plainFolder.labels() }, {
+				beforeSessionsLoad: { title: 'isolate-the-workspace|isolate-the-workspace', commandCenter: 'isolate-the-workspace|isolate-the-workspace', workspaceName: 'isolate-the-workspace' },
+				count: 1,
+				updatedTitle: 'agent-host-protocol|agent-host-protocol',
+				afterSessionsLoad: { title: 'agent-host-protocol|agent-host-protocol', commandCenter: 'agent-host-protocol|agent-host-protocol', workspaceName: 'agent-host-protocol' },
+				// A plain folder is named like its session folder, which can differ from its directory's name
+				plainFolder: { title: 'vscode|vscode', commandCenter: 'vscode|vscode', workspaceName: 'vscode' },
+			});
 		});
 
 		test('keeps the workspace label outside the mode', () => {
-			assert.deepStrictEqual(render(URI.file('/work/isolate-the-workspace'), false).workspaceName, 'agents (Workspace)');
+			assert.deepStrictEqual(createAgentsModeWindowTitle(URI.file('/work/isolate-the-workspace'), 'agent-host-protocol', false).labels().workspaceName, 'agents (Workspace)');
 		});
 	});
 });

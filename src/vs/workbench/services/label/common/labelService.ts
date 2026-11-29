@@ -409,10 +409,13 @@ export class LabelService extends Disposable implements ILabelService {
 	getWorkspaceLabel(workspace: IWorkspace | IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | URI, options?: { verbose?: Verbosity; withLocation?: boolean }): string {
 		if (isWorkspace(workspace)) {
 			// An editor window in Agents mode is labeled like a folder window when exactly one folder is mounted,
-			// and by its name otherwise, if it has one: its workspace file is the Agents window's and never names it
+			// and by its name otherwise, if it has one: its workspace file is the Agents window's and never names it.
+			// The folder is labeled by its mounted name, which names a session's folder like the sessions list does,
+			// e.g. a worktree by its repository; changing that name fires the workspace folders change event.
 			if (this.agentsModeService.isActive) {
 				if (workspace.folders.length === 1) {
-					return this.getWorkspaceLabel(workspace.folders[0].uri, options);
+					const folder = workspace.folders[0];
+					return this.withFolderLocation(folder.uri, this.doGetSingleFolderWorkspaceLabel(folder.uri, options, folder.name), options);
 				}
 				if (workspace.name) {
 					return workspace.name;
@@ -512,7 +515,7 @@ export class LabelService extends Disposable implements ILabelService {
 		});
 	}
 
-	private doGetSingleFolderWorkspaceLabel(folderUri: URI, options?: { verbose?: Verbosity }): string {
+	private doGetSingleFolderWorkspaceLabel(folderUri: URI, options?: { verbose?: Verbosity }, name?: string): string {
 		let label: string;
 		switch (options?.verbose) {
 			case Verbosity.LONG:
@@ -521,7 +524,7 @@ export class LabelService extends Disposable implements ILabelService {
 			case Verbosity.SHORT:
 			case Verbosity.MEDIUM:
 			default:
-				label = basename(folderUri) || posix.sep;
+				label = name || basename(folderUri) || posix.sep;
 				break;
 		}
 

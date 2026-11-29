@@ -1022,6 +1022,44 @@ suite('workspace label decorator', () => {
 		});
 	});
 
+	test('an editor window in Agents mode labels its single folder by the folder\'s mounted name, keeping the suffix, verbosity and location', () => {
+		const workspaceFile = URI.file('/user/agent-sessions.code-workspace');
+		const agentsModeLabelService = disposables.add(new LabelService(
+			TestEnvironmentService,
+			new TestContextService(),
+			new TestPathService(),
+			new TestRemoteAgentService(),
+			disposables.add(new TestStorageService()),
+			disposables.add(new TestLifecycleService()),
+			uriIdentityService,
+			upcastPartial<IAgentsModeService>({ isActive: true })
+		));
+		agentsModeLabelService.registerFormatter({ scheme: 'vscode-remote', formatting: { label: '${path}', separator: '/', workspaceSuffix: 'SSH: host' } });
+		const worktree = URI.file('/work/isolate-the-workspace');
+		disposables.add(agentsModeLabelService.registerWorkspaceLabelDecorator({ onDidChange: Event.None, getFolderLocationLabel: uri => uri.toString() === worktree.toString() ? 'wt' : undefined }));
+		const labels = (uri: URI, name: string) => {
+			const workspace = new BaseWorkspace('id', [new WorkspaceFolder({ uri, index: 0, name })], false, workspaceFile, () => false, 'Agents Window');
+			return {
+				rootName: agentsModeLabelService.getWorkspaceLabel(workspace),
+				rootNameShort: agentsModeLabelService.getWorkspaceLabel(workspace, { verbose: Verbosity.SHORT }),
+				long: agentsModeLabelService.getWorkspaceLabel(workspace, { verbose: Verbosity.LONG }),
+				withLocation: agentsModeLabelService.getWorkspaceLabel(workspace, { withLocation: true }),
+			};
+		};
+
+		assert.deepStrictEqual({
+			// A worktree is mounted with its repository's name
+			worktree: labels(worktree, 'agent-host-protocol'),
+			// A plain folder is mounted with its session folder's name, which can differ from its directory's name
+			plainFolder: labels(URI.file('/work/vscode2'), 'vscode'),
+			remoteFolder: labels(URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/work/repo' }), 'repo'),
+		}, {
+			worktree: { rootName: 'agent-host-protocol', rootNameShort: 'agent-host-protocol', long: agentsModeLabelService.getUriLabel(worktree), withLocation: 'agent-host-protocol (wt)' },
+			plainFolder: { rootName: 'vscode', rootNameShort: 'vscode', long: agentsModeLabelService.getUriLabel(URI.file('/work/vscode2')), withLocation: 'vscode' },
+			remoteFolder: { rootName: 'repo [SSH: host]', rootNameShort: 'repo', long: '/work/repo [SSH: host]', withLocation: 'repo [SSH: host]' },
+		});
+	});
+
 	test('a decorator change fires the formatters change event', () => {
 		const onDidChange = disposables.add(new Emitter<URI>());
 		register(new Map(), onDidChange);
