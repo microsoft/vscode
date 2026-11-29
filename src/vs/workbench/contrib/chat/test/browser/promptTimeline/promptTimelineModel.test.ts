@@ -69,14 +69,14 @@ suite('PromptTimelineModel', () => {
 			viewportHeight,
 			scrollHeight,
 			getElementTop: item => tops.get(item),
-			// Like the list: scrolls the item to the top, as far as the content allows.
-			reveal: (item: ChatTreeItem) => {
+			// Like the list: scrolls the item to the top, as far as the content allows. A test's own `reveal` wins.
+			reveal: overrides?.reveal ?? ((item: ChatTreeItem) => {
 				const next = Math.min(tops.get(item) ?? 0, scrollHeight - viewportHeight);
 				if (next !== scrollTop) {
 					scrollTop = next;
 					onDidScroll.fire();
 				}
-			},
+			}),
 		});
 		return {
 			widget,
