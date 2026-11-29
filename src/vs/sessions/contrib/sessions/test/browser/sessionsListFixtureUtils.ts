@@ -24,7 +24,7 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { ICommandAction } from '../../../../../platform/action/common/action.js';
 import { IActionViewItemFactory, IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
-import { IMenu, IMenuActionOptions, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { getMenuActionGroupTitle, IMenu, IMenuActionOptions, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
@@ -104,7 +104,7 @@ import { SessionInboxAction } from '../../../../../workbench/contrib/sessions/co
 import { NEW_SESSION_BUTTON_STYLE_SETTING, NEW_SESSION_BUTTON_STYLE_TREATMENT, NewSessionActionViewItemContribution, type NewSessionButtonStyle } from '../../browser/sessionsActions.js';
 import { SessionsList, SessionsListItemReference } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { SessionChatItem, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
-import { ISessionsHeaderElements, ISessionsViewLocator, ISessionsViewOptions, renderSessionsHeader, SessionsView, SessionsViewGroupingContext, SessionsViewId, SessionsViewLocator } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { ISessionsHeaderElements, ISessionsViewLocator, ISessionsViewOptions, renderSessionsHeader, SessionsView, SessionsViewGroupingContext, SessionsViewId, SessionsViewLocator, SessionsViewSeparateGroupsAndWorkspacesContext, SessionsViewSortingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { SessionsArchiveActionsContribution, getSessionsArchiveActionConstructors } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import '../../browser/views/sessionsViewActions.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
@@ -374,6 +374,7 @@ export class FixtureContextMenuService extends Disposable implements IContextMen
 			context: delegate.getActionsContext?.() ?? null,
 			actionRunner,
 			getKeyBinding: delegate.getKeyBinding ?? (action => this.keybindingService.lookupKeybinding(action.id)),
+			getGroupTitle: getMenuActionGroupTitle,
 		}, defaultMenuStyles));
 		store.add(menu.onDidCancel(() => this.shownMenu.clear()));
 		store.add(actionRunner.onDidRun(event => {
@@ -421,10 +422,17 @@ class SessionsListFixtureMenuService extends MenuService {
 	override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
 		if (id === Menus.SidebarSessionsHeader) {
 			const newSession = new MenuItemAction({ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add }, undefined, undefined, undefined, undefined, contextKeyService, this.commandService);
+			const menu = super.createMenu(id, contextKeyService, options);
 			return {
-				onDidChange: Event.None,
-				getActions: () => SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [['navigation', [newSession]]],
-				dispose: () => { },
+				onDidChange: menu.onDidChange,
+				getActions: actionOptions => {
+					const actions: Array<MenuItemAction | SubmenuItemAction> = SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [newSession];
+					for (const [, entries] of menu.getActions(actionOptions)) {
+						actions.push(...entries.filter(entry => entry instanceof SubmenuItemAction && entry.item.submenu === Menus.SessionsViewGrouping));
+					}
+					return actions.length ? [['navigation', actions]] : [];
+				},
+				dispose: () => menu.dispose(),
 			};
 		}
 		const menu = super.createMenu(id, contextKeyService, options);
@@ -831,6 +839,12 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 	SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(!!state.workspaces);
 	SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(!!state.workspaces);
 	SessionsViewGroupingContext.bindTo(contextKeyService).set(view.grouping ?? SessionsGrouping.Workspace);
+	if (view.sorting !== undefined) {
+		SessionsViewSortingContext.bindTo(contextKeyService).set(view.sorting);
+	}
+	if (view.separateGroupsAndWorkspaces !== undefined) {
+		SessionsViewSeparateGroupsAndWorkspacesContext.bindTo(contextKeyService).set(view.separateGroupsAndWorkspaces);
+	}
 	SessionsListRearrangeContext.bindTo(contextKeyService).set(header?.navigationShortcuts ?? false);
 	// Phone layout drives both the visual CSS class and the tree delegate's row heights.
 	if (view.phone) {
