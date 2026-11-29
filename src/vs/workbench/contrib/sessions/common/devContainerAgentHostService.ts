@@ -98,8 +98,8 @@ export interface IDevContainerAgentHostConnection {
 	/** Native source path reported by the host that launched the container. */
 	readonly hostWorkspaceFolder?: string;
 	readonly repository?: IDevContainerRepository;
-	/** The container engine that runs the container. */
-	readonly engine?: DevContainerEngine;
+	/** The container engine that runs the container, which later connections to it request. */
+	readonly engine: DevContainerEngine;
 	/**
 	 * Whether this computer's Docker engine has the volume of a Dev Container environment on a WSL host, so the Dev
 	 * Containers extension, which cannot address the distribution for a volume, opens it there.
@@ -144,7 +144,7 @@ export interface IDevContainerAgentHostConnector {
 	isAvailable(workspaceUri: URI): Promise<boolean>;
 	/** Whether a container engine, Docker or WSLc, is available on this computer, regardless of settings. */
 	isLocalContainerEngineAvailable?(): Promise<boolean>;
-	/** The folder Dev Containers on this computer's Docker engine, regardless of settings. */
+	/** The folder Dev Containers on this computer's container engines, Docker and WSLc, regardless of settings. */
 	listLocalFolderContainers?(): Promise<readonly IDevContainerHostFolderContainer[]>;
 	createConnection(workspaceUri: URI, address: string, token: CancellationToken, options?: IDevContainerAgentHostConnectionOptions): Promise<IDevContainerAgentHostConnection>;
 	stopContainer?(workspaceUri: URI): Promise<boolean>;

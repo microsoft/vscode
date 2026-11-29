@@ -35,6 +35,8 @@ export const enum AgentSystemNotificationKind {
 	ManagedPluginPreparationFailure = 'managedPluginPreparationFailure',
 	/** A note from the model router about what it did for this turn. */
 	ModelRouterSuggestion = 'modelRouterSuggestion',
+	/** Part of what a model router sent its decision model: a summary line, and details that open under it. */
+	ModelRouterDecisionDetail = 'modelRouterDecisionDetail',
 	/** Something a user-configured hook did, or that happened to it; see {@link IAgentSystemNotificationHookMeta}. */
 	Hook = 'hook',
 }
@@ -98,6 +100,7 @@ const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.ByokToolLimitExceeded,
 	AgentSystemNotificationKind.ManagedPluginPreparationFailure,
 	AgentSystemNotificationKind.ModelRouterSuggestion,
+	AgentSystemNotificationKind.ModelRouterDecisionDetail,
 	AgentSystemNotificationKind.Hook,
 ]);
 

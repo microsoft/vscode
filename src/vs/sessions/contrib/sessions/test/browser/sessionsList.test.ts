@@ -90,7 +90,7 @@ import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultiple
 import { WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
-import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService, type ICustomViewDescriptor } from '../../../../../workbench/contrib/sessions/browser/customView.js';
@@ -4164,6 +4164,55 @@ suite('Sessions - SessionsList', () => {
 
 	suite('groupByWorkspace', () => {
 
+		test('sessions of one workspace file under the names they recorded before and after its rename list apart, each section keeping its own collapse state, also as the other comes and goes', () => {
+			const alpha = URI.file('/work/alpha');
+			const file = URI.file('/work/team.code-workspace');
+			// A workspace file of the user's, renamed in place
+			const before = createTestSession('before rename', { workspaceLabel: 'alpha', workspaceResource: alpha, folders: [alpha], workspaceFile: file, recordedWorkspaceName: 'Team' }).session;
+			const after = createTestSession('after rename', { workspaceLabel: 'alpha', workspaceResource: alpha, folders: [alpha], workspaceFile: file, recordedWorkspaceName: 'Team (renamed)' });
+			const harness = createListHarness(disposables, [before, after.session]);
+			// Each list reads the saved collapse state anew, as after a reload
+			const createList = () => {
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 800), {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					onSessionOpen: () => { },
+				}));
+				list.layout(800, 400);
+				return list;
+			};
+			const sections = (list: SessionsList) => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.id.startsWith('workspace:') ? [`${node.label}${node.collapsed ? ' (collapsed)' : ''}`] : []);
+			createList().setHeaderCollapsed('workspace:Team', true);
+			const both = sections(createList());
+			// The renamed workspace's only session is archived, then restored
+			after.isArchived.set(true, undefined);
+			const alone = sections(createList());
+			after.isArchived.set(false, undefined);
+
+			assert.deepStrictEqual({ both, alone, restored: sections(createList()) }, {
+				both: ['Team (collapsed)', 'Team (renamed)'],
+				alone: ['Team (collapsed)'],
+				restored: ['Team (collapsed)', 'Team (renamed)'],
+			});
+		});
+
+		test('a session created in a workspace file lists under the workspace\'s name, not its default folder\'s, which a provider keeps as its label', () => {
+			const alpha = URI.file('/work/alpha');
+			const file = URI.file('/user/AgentsWorkspaces/AB.code-workspace');
+			// As the agent host provider has them: the resource and label of the default folder, and the workspace file it was created in
+			const inAB = createTestSession('in AB', { workspaceLabel: 'alpha', workspaceResource: alpha, folders: [alpha, URI.file('/work/beta')], workspaceFile: file, recordedWorkspaceName: 'AB' }).session;
+			const inAlpha = createTestSession('in alpha', { workspaceLabel: 'alpha', workspaceResource: alpha, folders: [alpha] }).session;
+
+			assert.deepStrictEqual({
+				// Each keeps its own collapse state
+				sections: groupByWorkspace([inAB, inAlpha]).map(section => `${section.label}: ${section.sessions.map(session => session.title.get()).join(', ')} (${section.collapseStateId})`),
+				ids: [inAB, inAlpha].map(session => getSessionGroupingSectionId(session, SessionsGrouping.Workspace)),
+			}, {
+				sections: ['AB: in AB (undefined)', `alpha: in alpha (workspace:${alpha.toString()})`],
+				ids: ['workspace:AB', 'workspace:alpha'],
+			});
+		});
+
 		test('groups are sorted alphabetically regardless of insertion order', () => {
 			const sessions = [
 				createSession('1', { workspaceLabel: 'Zebra' }),
@@ -4305,8 +4354,8 @@ suite('Sessions - SessionsList', () => {
 			const workspaces = new TestSessionWorkspacesService([agents, empty, docsFolder]);
 			const sessions = [
 				createTestSession('in agents', { folders: [vscode, docs], workspaceFile: agents.uri }).session,
-				// Created before the workspace was renamed
-				createTestSession('in agents before rename', { folders: [vscode], workspaceFile: URI.file('/user/AgentsWorkspaces/Old.code-workspace') }).session,
+				// Created before the workspace was renamed: it records the former name, which the row does not show
+				createTestSession('in agents before rename', { folders: [vscode], workspaceFile: URI.file('/user/AgentsWorkspaces/Old.code-workspace'), recordedWorkspaceName: 'Old' }).session,
 				createTestSession('in docs', { folders: [docs] }).session,
 				createTestSession('in an unknown folder', { folders: [notes] }).session,
 				createTestSession('without folder', { workspaceLabel: 'none' }).session,
@@ -4951,7 +5000,7 @@ suite('Sessions - SessionsList', () => {
 				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 1400), {
 					grouping: () => SessionsGrouping.Workspace,
 					sorting: () => SessionsSorting.Updated,
-					offersWorktreeFilter,
+					offersWorktreeFilter: offersWorktreeFilter === undefined ? undefined : constObservable(offersWorktreeFilter),
 					onSessionOpen: () => { },
 				}));
 				list.layout(1400, 400);
@@ -7662,7 +7711,7 @@ suite('Sessions - SessionsList', () => {
 				session => session === failing || session === waiting ? InboxNotificationPriority.Now : InboxNotificationPriority.Later);
 			assert.deepStrictEqual(sections.map(section => [section.id, section.label, section.sessions.map(session => session.sessionId)]), [
 				['pinned', 'Pinned', ['pinned']],
-				['inbox:readyForYou', 'Inbox', ['failing', 'waiting', 'finished', 'idle']],
+				['inbox:readyForYou', 'Inbox', ['waiting', 'failing', 'finished', 'idle']],
 				['inbox:working', 'Working', ['working']],
 				['inbox:onHold', 'On hold', ['snoozed']],
 				['inbox:acknowledged', 'Acknowledged', ['done']],
@@ -7681,6 +7730,31 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual([order(SessionsSorting.Created), order(SessionsSorting.Updated)], [
 				['urgent', 'newer', 'older'], ['urgent', 'older', 'newer'],
 			]);
+		});
+
+		test('inbox gives attention priorities a head start over recent activity when sorted by Updated, unless strict, but always lists sessions waiting for input first', () => {
+			const now = Date.now();
+			const at = (msAgo: number) => ({ createdAt: new Date(now - msAgo), updatedAt: new Date(now - msAgo) });
+			const hour = 60 * 60 * 1000;
+			const staleWaiting = createTestSession('staleWaiting', { status: SessionStatus.NeedsInput, ...at(5 * 24 * hour) }).session;
+			const staleFailing = createSession('staleFailing', at(10 * 24 * hour));
+			const freshFailing = createSession('freshFailing', at(2 * hour));
+			const merged = createSession('merged', at(3 * hour));
+			const recent = createSession('recent', at(3 * 60 * 1000));
+			const priorities = new Map<ISession, InboxNotificationPriority>([[staleWaiting, InboxNotificationPriority.Now], [staleFailing, InboxNotificationPriority.Now], [freshFailing, InboxNotificationPriority.Now], [merged, InboxNotificationPriority.Next]]);
+			const order = (sorting: SessionsSorting, priorityOrder: InboxPriorityOrder) => groupSessionsForList([staleFailing, freshFailing, merged, recent, staleWaiting], SessionsGrouping.Inbox, sorting, () => false,
+				undefined, undefined, true, [], () => SessionInboxSection.ReadyForYou, session => priorities.get(session) ?? InboxNotificationPriority.Later,
+				false, true, undefined, priorityOrder)
+				.find(section => section.id === SessionInboxSection.ReadyForYou)!.sessions.map(session => session.sessionId);
+			assert.deepStrictEqual({
+				headStart: order(SessionsSorting.Updated, InboxPriorityOrder.HeadStart),
+				strict: order(SessionsSorting.Updated, InboxPriorityOrder.Strict),
+				created: order(SessionsSorting.Created, InboxPriorityOrder.HeadStart),
+			}, {
+				headStart: ['staleWaiting', 'freshFailing', 'recent', 'merged', 'staleFailing'],
+				strict: ['freshFailing', 'staleWaiting', 'staleFailing', 'merged', 'recent'],
+				created: ['freshFailing', 'staleWaiting', 'staleFailing', 'merged', 'recent'],
+			});
 		});
 
 		test('inbox displays the session timestamps used to order rows with no attention notifications', () => {
@@ -7902,7 +7976,7 @@ suite('Sessions - SessionsList', () => {
 		test('inbox renders historical and explicit triage state and restores custom placement when leaving the mode', async () => {
 			const grouped = createTestSession('grouped');
 			const running = createTestSession('running', { status: SessionStatus.InProgress, updatedAt: new Date(1) });
-			const ready = createTestSession('ready', { updatedAt: new Date(3) });
+			const ready = createTestSession('ready', { updatedAt: new Date(Date.now() - 1000) });
 			const pinned = createTestSession('pinned', { status: SessionStatus.InProgress });
 			const items = [grouped.session, running.session, ready.session, pinned.session];
 			const group: ISessionGroup = { id: 'later', name: 'Later', createdAt: 1 };
@@ -7962,7 +8036,7 @@ suite('Sessions - SessionsList', () => {
 					{ id: SessionInboxSection.ReadyForYou, sessions: ['ready'] },
 					{ id: SessionInboxSection.Working, sessions: ['running'] },
 				],
-				readyForYou: ['ready', 'running'], restored: ['grouped'], archived: false, tracking: [1, 0, 1, 0, 0],
+				readyForYou: ['running', 'ready'], restored: ['grouped'], archived: false, tracking: [1, 0, 1, 0, 0],
 			});
 		});
 
@@ -8034,6 +8108,34 @@ suite('Sessions - SessionsList', () => {
 				stillScoped: [{ id: SessionInboxSection.ReadyForYou, sessions: [] }],
 				resetPins: ['other-pinned', 'pinned', 'remote-pinned'],
 				active: 'other-pinned',
+			});
+		});
+
+		test('revealing a session outside a fixed pick does not ask to reset the scope, which the user can\'t do', () => {
+			const workspaceResource = URI.file('/projects/app');
+			const inside = createTestSession('inside', { workspaceResource }).session;
+			const outside = createTestSession('outside').session;
+			const harness = createListHarness(disposables, [inside, outside]);
+			const scopePickFixed = observableValue('scopePickFixed', true);
+			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+				grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+				scopeBar: constObservable(true), scopePickFixed,
+			}));
+			list.layout(800, 320);
+			list.filters.setInboxWorkspace(getInboxWorkspaceFilter(inside));
+			const message = () => {
+				try {
+					list.revealSessionForOnboarding(outside).dispose();
+					return undefined;
+				} catch (error) {
+					return error instanceof Error ? error.message : undefined;
+				}
+			};
+			const fixed = message();
+			scopePickFixed.set(false, undefined);
+			assert.deepStrictEqual({ fixed, picked: message() }, {
+				fixed: 'This session is outside the folders of this window. To reveal it, turn on the \'sessions.list.workspacesFilter.enabled\' setting and pick its workspace.',
+				picked: 'This session is outside the current Sessions scope. Reset the scope to reveal it.',
 			});
 		});
 
@@ -10971,6 +11073,17 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('finds a session by the name of the workspace file it was created in, which Group by Workspace lists it under', async () => {
+			const { search, closeSearch } = renderSearch([
+				createSession('Fix the build', { test: { workspaceLabel: 'alpha', workspaceFile: URI.file('/work/AB.code-workspace'), recordedWorkspaceName: 'AB' } }),
+				createSession('Write the docs', { test: { workspaceLabel: 'alpha' } }),
+			], {}, SessionsGrouping.Workspace);
+			const found = search('AB');
+			await closeSearch();
+
+			assert.deepStrictEqual(found, ['AB', '  Fix the build']);
+		});
+
 		test('names a folder or repository that neither the row nor its section headers show', async () => {
 			const sessions = () => [
 				createSession('Update README', { gitHub: true }),
@@ -11184,7 +11297,7 @@ suite('Sessions - SessionsList', () => {
 			'Judge: Copilot · Claude Opus 5', 'Synthesizer: Copilot · Claude Opus 5',
 		].join('\n');
 
-		function renderComparison(verdict?: ISessionComparison['verdict'], sessionVariant: 'all' | 'attempt1' | 'none' | 'launching' = 'all', pinnedSessionIds: ReadonlySet<string> = new Set(), includeOrdinaryWorkspace = false, grouping = SessionsGrouping.Workspace, sectionParent?: ISessionGroup, configure?: (harness: ReturnType<typeof createListHarness>) => void, mixedHarnesses = false, presentation: { compact?: boolean; phone?: boolean; originatingChatResource?: URI; folderless?: boolean; groupParentId?: string; findWidgetContainer?: HTMLElement } = {}) {
+		function renderComparison(verdict?: ISessionComparison['verdict'], sessionVariant: 'all' | 'attempt1' | 'none' | 'launching' = 'all', pinnedSessionIds: ReadonlySet<string> = new Set(), includeOrdinaryWorkspace = false, grouping = SessionsGrouping.Workspace, sectionParent?: ISessionGroup, configure?: (harness: ReturnType<typeof createListHarness>) => void, mixedHarnesses = false, presentation: { compact?: boolean; phone?: boolean; originatingChatResource?: URI; folderless?: boolean; groupParentId?: string; findWidgetContainer?: HTMLElement; sorting?: SessionsSorting } = {}) {
 			const attempt1 = createTestSession('Stored attempt one', { resourceId: 'attempt-1', status: SessionStatus.InProgress, isQuickChat: presentation.folderless });
 			const attempt2 = createTestSession('Stored attempt two', { resourceId: 'attempt-2', status: SessionStatus.InProgress, application: 'github/cli', isQuickChat: presentation.folderless });
 			const judge = createTestSession('Judge', { resourceId: 'judge', status: SessionStatus.InProgress, application: 'github/cli', isQuickChat: presentation.folderless });
@@ -11297,7 +11410,7 @@ suite('Sessions - SessionsList', () => {
 			container.style.setProperty('--vscode-strokeThickness', '1px');
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
 				grouping: () => grouping,
-				sorting: () => SessionsSorting.Created,
+				sorting: () => presentation.sorting ?? SessionsSorting.Created,
 				compact: () => presentation.compact ?? false,
 				findWidgetContainer: presentation.findWidgetContainer,
 				onSessionOpen: () => { },
@@ -11580,6 +11693,29 @@ suite('Sessions - SessionsList', () => {
 				resumed: [[SessionInboxSection.ReadyForYou, ['group:comparison-group']], [SessionInboxSection.Acknowledged, ['recent']]],
 			});
 		});
+
+		for (const priorityOrder of [InboxPriorityOrder.HeadStart, InboxPriorityOrder.Strict]) {
+			test(`inbox orders comparison groups and ordinary sessions alike by attention priority and activity (${priorityOrder})`, async () => {
+				const { list, attempt1 } = renderComparison(undefined, 'all', new Set(), false, SessionsGrouping.Inbox, undefined, harness => {
+					harness.managementService.sessions.push(
+						createTestSession('Stale review', { resourceId: 'stale', updatedAt: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000) }).session,
+						createTestSession('Recent', { resourceId: 'recent' }).session,
+					);
+					harness.instantiationService.stub(ISessionAttentionService, {
+						sessionAttention: constObservable(new Map<string, IInboxSessionAttention>([['stale', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['review'], isHistoricalCompletion: false }]])),
+						acquireSessionAttention: () => toDisposable(() => { }),
+					});
+					harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+					void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, priorityOrder);
+				}, false, { sorting: SessionsSorting.Updated });
+				attempt1.status.set(SessionStatus.NeedsInput, undefined);
+				list.update(true);
+				const readyForYou = list.getTreeSnapshot().flatMap(node => node.type === 'section' && node.id === SessionInboxSection.ReadyForYou ? node.children.map(child => child.type === 'session' ? child.session.sessionId : child.id) : []);
+				assert.deepStrictEqual(readyForYou, priorityOrder === InboxPriorityOrder.HeadStart
+					? ['group:comparison-group', 'recent', 'stale']
+					: ['group:comparison-group', 'stale', 'recent']);
+			});
+		}
 
 		for (const outcome of ['success', 'cancelled', 'disabled', 'reduced motion', 'failure'] as const) {
 			test(`group Mark All as Done confetti: ${outcome}`, async () => {

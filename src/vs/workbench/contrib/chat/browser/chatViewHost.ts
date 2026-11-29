@@ -209,7 +209,8 @@ export interface IChatViewHostService extends IChatViewHost {
 	/**
 	 * The chat that the host that showed a chat last shows: the one that opened or started a chat last, the Chat view for the
 	 * chats the host in use leaves to it, or the one that restored its chat last. None while that host does not report one
-	 * ({@link IChatViewHost.shownSession}).
+	 * ({@link IChatViewHost.shownSession}). Each report of the host is a new object, also of the chat it shows already, and
+	 * passes through as it is: consumers tell reports apart by identity, so a new object only ever marks a new report.
 	 */
 	readonly shownSession: IObservable<IChatViewHostShownSession | undefined>;
 

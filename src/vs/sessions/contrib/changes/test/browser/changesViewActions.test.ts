@@ -58,7 +58,7 @@ import { ITestSessionWithChat, stubSessionHosts, stubSessionHostsFromSessionsSer
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IChat, ISessionChangeset, ISessionChangesetBaseBranchCandidates, ISessionChangesetBaseBranchSelection, ISessionChangesSummary, ISessionFolder, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ActiveSessionContextKeys, ChangesContextKeys, ChangesViewMode } from '../../../../../workbench/contrib/sessions/common/changes.js';
+import { ActiveSessionContextKeys, ChangesContextKeys, ChangesViewMode, SessionChangesTestFilesSeparatedContext } from '../../../../../workbench/contrib/sessions/common/changes.js';
 import { IChangesSessionObservables, IChangesSessionScope, IChangesViewService, NoChangesEditorScope } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { IsPhoneLayoutContext, SessionArtifactIntegrationsEnabledContext, SessionHasChangesContext, SessionHasWorkspaceContext, SessionIsCreatedContext, SessionWorkspaceIsVirtualContext, DesktopChangesEditorTransitionContext, DesktopDiffEditorInputActiveContext, DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { activeSessionCIFixRequested, hasActiveSessionFailedCIChecks } from '../../../../../workbench/contrib/sessions/browser/fixCIChecks.js';
@@ -1470,6 +1470,10 @@ suite('Changes View Actions', () => {
 		assert.strictEqual(getChangesAccessibilityHelp().includes('The floating Files widget remains available alongside Markdown Editor and Markdown previews.'), true);
 	});
 
+	test('Changes accessibility help describes separating test files and its setting', () => {
+		assert.strictEqual(getChangesAccessibilityHelp().includes('The dropdown beside Toggle Details in the Changes editor, Files View in the More Actions menu of the editor title area, and the Changes view title menu also contain Separate Test Files. When it is selected, files whose paths match the glob patterns of the `sessions.changes.testFilePatterns` setting appear in a collapsible Test Files section at the end of the Changes view'), true);
+	});
+
 	test('Changes accessibility help describes where to switch the view mode and its selection state', () => {
 		const content = getChangesAccessibilityHelp();
 		assert.deepStrictEqual({
@@ -1586,6 +1590,7 @@ suite('Changes View Actions', () => {
 	test('Files View shows both modes and selects only the active mode', () => {
 		const items = MenuRegistry.getMenuItems(Menus.ChangesFilesView)
 			.filter(isIMenuItem)
+			.filter(item => item.group === '1_viewMode')
 			.map(item => {
 				const getState = (mode: ChangesViewMode) => {
 					const context = new Context(1, null);
@@ -1624,6 +1629,36 @@ suite('Changes View Actions', () => {
 			inListMode: { visible: true, selected: false },
 			inTreeMode: { visible: true, selected: true },
 		}]);
+	});
+
+	test('Toggle Details, Files View, and the Changes view title menu offer Separate Test Files as a checkable option after the view modes', () => {
+		const menuService = disposables.add(new MenuService(NullCommandService, new MockKeybindingService(), disposables.add(new TestStorageService())));
+		const render = (menuId: MenuId, separated: boolean, activeEditor: string = SessionChangesEditor.ID) => {
+			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			contextKeyService.createKey(IsSessionsWindowContext.key, true);
+			contextKeyService.createKey(ActiveEditorContext.key, activeEditor);
+			contextKeyService.createKey(SessionChangesTestFilesSeparatedContext.key, separated);
+			return menuService.getMenuActions(menuId, contextKeyService)
+				.map(([group, actions]) => [group, actions.map(action => `${action.label}${action.checked ? ' ✓' : ''}`)] as const);
+		};
+		const groupOf = (menuId: MenuId, groupName: string, separated: boolean, activeEditor?: string) =>
+			render(menuId, separated, activeEditor).filter(([group]) => group === groupName);
+
+		assert.deepStrictEqual({
+			filesView: render(Menus.ChangesFilesView, false),
+			filesViewSeparated: groupOf(Menus.ChangesFilesView, '2_organize', true),
+			toggleDetailsForChanges: render(Menus.DetailsToggle, false).filter(([group]) => group.startsWith('1_')),
+			toggleDetailsSeparated: groupOf(Menus.DetailsToggle, '1_viewOptions', true),
+			toggleDetailsForTextEditor: groupOf(Menus.DetailsToggle, '1_viewOptions', true, TEXT_FILE_EDITOR_ID),
+			changesViewTitleSeparated: groupOf(MenuId.ChatEditingSessionTitleToolbar, '2_organize', true),
+		}, {
+			filesView: [['1_viewMode', ['View as List', 'View as Tree']], ['2_organize', ['Separate Test Files']]],
+			filesViewSeparated: [['2_organize', ['Separate Test Files ✓']]],
+			toggleDetailsForChanges: [['1_viewMode', ['View as List', 'View as Tree']], ['1_viewOptions', ['Separate Test Files']]],
+			toggleDetailsSeparated: [['1_viewOptions', ['Separate Test Files ✓']]],
+			toggleDetailsForTextEditor: [],
+			changesViewTitleSeparated: [['2_organize', ['Separate Test Files ✓']]],
+		});
 	});
 
 	test('Files View & Position is in the editor title overflow for multi diff editors with a file list in a chat window', () => {

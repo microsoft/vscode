@@ -76,10 +76,12 @@ minimumReleaseAgeExclude:
   - '@vscode/*'
   - '@xterm/*'
   - electron
+  - native-keymap
   - node-pty
   - playwright*
   - typescript
   - vscode-*-languageservice
+  - vscode-textmate
 strictDepBuilds: true
 sideEffectsCache: false
 verifyDepsBeforeRun: false

@@ -36,7 +36,7 @@ import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, Resour
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
 import { ISession } from '../../../../../../services/sessions/common/session.js';
 import { ISessionChangeEvent, ISessionsProvider } from '../../../../common/sessionsProvider.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, IDevContainerAgentHostConnector, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
 import { DevContainerAgentHostService } from '../../browser/devContainerAgentHostService.js';
 import { IRemoteAgentHostSessionsProviderConfig, RemoteAgentHostSessionsProvider } from '../../browser/remoteAgentHostSessionsProvider.js';
 
@@ -403,7 +403,7 @@ suite('Dev Container Agent Host Service', () => {
 		const unavailable = [...service.environmentHosts.get()];
 
 		options.localDocker = true;
-		await configurationService.setUserConfiguration('dev.containers.dockerPath', 'wslc');
+		await configurationService.setUserConfiguration('dev.containers.dockerPath', 'podman');
 		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === 'dev.containers.dockerPath' }));
 		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
 
@@ -609,7 +609,7 @@ suite('Dev Container Agent Host Service', () => {
 				onDidChangeSandboxSupport: changes.event,
 				createConnection: async (_workspace, address) => {
 					changes.fire({ workspaceUri: source, supported });
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker' };
 				},
 				stopContainer: async () => true,
 			}));
@@ -635,7 +635,7 @@ suite('Dev Container Agent Host Service', () => {
 				onDidChangeSandboxSupport: changes.event,
 				createConnection: async (_workspace, address) => {
 					connectorCalls++;
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported: initialSupport };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: initialSupport };
 				},
 				stopContainer: async () => true,
 			}));
@@ -664,7 +664,7 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address) => ({
 					address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }),
-					transportFactory: () => undefined as never, sandboxSupported: !sandboxEnabled,
+					transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: !sandboxEnabled,
 				}),
 				stopContainer: async () => true,
 				removeContainer: async () => true,
@@ -684,7 +684,7 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address, _token, requested) => {
 					options.push(requested!);
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported: sandboxEnabled };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: sandboxEnabled };
 				},
 				stopContainer: async () => true,
 			}));
@@ -708,7 +708,7 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address, _token, requested) => {
 					options.push(requested!);
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported: options.length === 1 ? !sandboxEnabled : sandboxEnabled };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: options.length === 1 ? !sandboxEnabled : sandboxEnabled };
 				},
 				stopContainer: async () => true,
 				removeContainer: async () => true,
@@ -736,14 +736,15 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address, _token, requested) => {
 					options.push(requested!);
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported: options.length === 1 ? !sandboxEnabled : sandboxEnabled };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: options.length === 1 ? !sandboxEnabled : sandboxEnabled };
 				},
 				stopContainer: async () => true,
 			}));
 			const target = await service.connect(source, CancellationToken.None, { sandboxEnabled });
 			remoteService.reconnect(devContainerAddress(source));
 			await remoteService.waitForConnection(devContainerAddress(source));
-			assert.deepStrictEqual(options, [{ resume: true, sandboxEnabled }, { resume: true, sandboxEnabled }]);
+			// The rebuilt connection requests the engine of the first.
+			assert.deepStrictEqual(options, [{ resume: true, sandboxEnabled }, { resume: true, sandboxEnabled, engine: 'docker' }]);
 			assert.strictEqual(service.getSandboxSupported(source), sandboxEnabled);
 			await target.release();
 		});
@@ -762,7 +763,7 @@ suite('Dev Container Agent Host Service', () => {
 			showLog: async () => { },
 			createConnection: async (_workspace, address) => ({
 				address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }),
-				transportFactory: () => undefined as never, sandboxSupported: ++calls === 1 ? true : undefined,
+				transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: ++calls === 1 ? true : undefined,
 			}),
 			stopContainer: async () => true,
 		}));
@@ -787,7 +788,7 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address, _token, requested) => {
 					options.push(requested!);
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported };
 				},
 				stopContainer: async () => true,
 			}));
@@ -833,6 +834,7 @@ suite('Dev Container Agent Host Service', () => {
 					address,
 					name: 'Source Dev Container',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					transportDisposable: toDisposable(() => transportDisposed = true),
 					workspaceUri: remoteWorkspace,
 				};
@@ -951,6 +953,7 @@ suite('Dev Container Agent Host Service', () => {
 				address: stagedAddress,
 				name: 'Source Dev Container',
 				transportFactory: () => undefined as never,
+				engine: 'docker',
 				workspaceUri: remoteWorkspace,
 			}),
 		}));
@@ -986,6 +989,7 @@ suite('Dev Container Agent Host Service', () => {
 					address: stagedAddress,
 					name: 'Source Dev Container',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					workspaceUri: remoteWorkspace,
 				};
 			},
@@ -1063,6 +1067,7 @@ suite('Dev Container Agent Host Service', () => {
 					address: stagedAddress,
 					name: 'Source Dev Container',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					workspaceUri: URI.from({
 						scheme: AGENT_HOST_SCHEME,
 						authority: agentHostAuthority(address),
@@ -1133,6 +1138,30 @@ suite('Dev Container Agent Host Service', () => {
 		});
 	});
 
+	test('remembers the engine of a new workspace whose first session appears after it connected', async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const sourceWorkspace = URI.file('/source');
+		const address = devContainerAddress(sourceWorkspace);
+		const instantiationService = store.add(new TestInstantiationService());
+		const service = store.add(new TestDevContainerAgentHostService(instantiationService, store.add(new TestRemoteAgentHostService()), store.add(new TestSessionsProvidersService()), storageService));
+		instantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
+		store.add(service.registerConnector({
+			isAvailable: async () => true,
+			showLog: async () => { },
+			createConnection: async (_workspaceUri, stagedAddress) => ({ address: stagedAddress, name: 'Source Dev Container', transportFactory: () => undefined as never, workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/source' }), engine: 'wslc' }),
+		}));
+		const target = await service.connect(sourceWorkspace, CancellationToken.None);
+		const storedWithoutSessions = storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION);
+		service.provider!.publishSession();
+		const stored = JSON.parse(storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION)!);
+		await target.release();
+		assert.deepStrictEqual({ storedWithoutSessions, stored }, {
+			storedWithoutSessions: undefined,
+			// So that after a restart, a failed lookup of the WSLc container can neither pick Docker nor ask.
+			stored: [{ workspaceUri: sourceWorkspace.toString(), name: 'Source Dev Container', engine: 'wslc' }],
+		});
+	});
+
 	test('persists a provider whose sessions were already cached', async () => {
 		const storageService = store.add(new InMemoryStorageService());
 		const sourceWorkspace = URI.file('/source');
@@ -1160,6 +1189,7 @@ suite('Dev Container Agent Host Service', () => {
 				address: stagedAddress,
 				name: 'Source Dev Container',
 				transportFactory: () => undefined as never,
+				engine: 'docker',
 				workspaceUri: remoteWorkspace,
 			}),
 		}));
@@ -1284,6 +1314,7 @@ suite('Dev Container Agent Host Service', () => {
 					name: 'Project Dev Container',
 					hostWorkspaceFolder: '/native/project',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/project' }),
 				}),
 			}));
@@ -1337,6 +1368,7 @@ suite('Dev Container Agent Host Service', () => {
 				address: stagedAddress,
 				name: 'Source Dev Container',
 				transportFactory: () => undefined as never,
+				engine: 'docker',
 				transportDisposable: toDisposable(() => transportDisposed = true),
 				workspaceUri: URI.from({
 					scheme: AGENT_HOST_SCHEME,
@@ -1395,6 +1427,7 @@ suite('Dev Container Agent Host Service', () => {
 					address: stagedAddress,
 					name: 'Source Dev Container',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					workspaceUri: URI.from({
 						scheme: AGENT_HOST_SCHEME,
 						authority: agentHostAuthority(address),
@@ -1463,12 +1496,7 @@ suite('Dev Container Agent Host Service', () => {
 		const connection = new TestAgentConnection();
 		let connectorCalls = 0;
 		let connectorToken = CancellationToken.None;
-		const result = new DeferredPromise<{
-			address: string;
-			name: string;
-			transportFactory: () => never;
-			workspaceUri: URI;
-		}>();
+		const result = new DeferredPromise<IDevContainerAgentHostConnection>();
 		store.add(service.registerConnector({
 			isAvailable: async () => true,
 			showLog: async () => { },
@@ -1488,6 +1516,7 @@ suite('Dev Container Agent Host Service', () => {
 			address,
 			name: 'Source Dev Container',
 			transportFactory: () => undefined as never,
+			engine: 'docker',
 			workspaceUri: URI.from({
 				scheme: AGENT_HOST_SCHEME,
 				authority: agentHostAuthority(address),
@@ -1523,7 +1552,7 @@ suite('Dev Container Agent Host Service', () => {
 			isAvailable: async () => true,
 			showLog: async () => { },
 			createConnection: async (_workspace, address) => ({
-				address, name: 'Container', transportFactory: () => undefined as never,
+				address, name: 'Container', transportFactory: () => undefined as never, engine: 'docker',
 				workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }),
 			}),
 			stopContainer: async () => canStop,
@@ -1556,7 +1585,7 @@ suite('Dev Container Agent Host Service', () => {
 			isAvailable: async () => true,
 			showLog: async () => { },
 			createConnection: async (_workspace, address) => ({
-				address, name: 'Container', transportFactory: () => undefined as never,
+				address, name: 'Container', transportFactory: () => undefined as never, engine: 'docker',
 				workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }),
 			}),
 		}));
@@ -1600,6 +1629,7 @@ suite('Dev Container Agent Host Service', () => {
 						name: 'Dev Container',
 						workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/source' }),
 						transportFactory: () => undefined as never,
+						engine: 'docker',
 					};
 				},
 			}));
@@ -1645,13 +1675,7 @@ suite('Dev Container Agent Host Service', () => {
 		const address = devContainerAddress(sourceWorkspace);
 		let transportDisposed = false;
 		let connectorToken = CancellationToken.None;
-		const result = new DeferredPromise<{
-			address: string;
-			name: string;
-			transportFactory: () => never;
-			transportDisposable: IDisposable;
-			workspaceUri: URI;
-		}>();
+		const result = new DeferredPromise<IDevContainerAgentHostConnection>();
 		store.add(service.registerConnector({
 			isAvailable: async () => true,
 			showLog: async () => { },
@@ -1668,6 +1692,7 @@ suite('Dev Container Agent Host Service', () => {
 			address,
 			name: 'Source Dev Container',
 			transportFactory: () => undefined as never,
+			engine: 'docker',
 			transportDisposable: toDisposable(() => transportDisposed = true),
 			workspaceUri: URI.from({
 				scheme: AGENT_HOST_SCHEME,
@@ -1712,6 +1737,7 @@ suite('Dev Container Agent Host Service', () => {
 				address: stagedAddress,
 				name: 'Source Dev Container',
 				transportFactory: () => undefined as never,
+				engine: 'docker',
 				transportDisposable: toDisposable(() => transportDisposed = true),
 				workspaceUri: URI.from({
 					scheme: AGENT_HOST_SCHEME,
@@ -1771,7 +1797,7 @@ suite('Dev Container Agent Host Service', () => {
 				createConnection: async (workspaceUri, address, _token, options) => {
 					connections.push({ workspaceUri: workspaceUri.toString(), requireRunning: options?.requireRunning });
 					await local.beforeConnect?.();
-					return { address, name: 'Project Dev Container', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/project' }), transportFactory: () => undefined as never };
+					return { address, name: 'Project Dev Container', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/project' }), transportFactory: () => undefined as never, engine: 'docker' };
 				},
 				stopContainer: async () => true,
 			}));

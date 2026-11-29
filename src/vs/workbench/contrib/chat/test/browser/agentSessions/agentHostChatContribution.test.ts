@@ -102,7 +102,7 @@ import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, Notifica
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CompletionItemKind as AhpCompletionItemKind, type CompletionsParams, type CompletionsResult, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { sessionReducer, chatReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -140,7 +140,7 @@ import { ICopilotHomeService } from '../../../../../../platform/environment/comm
 import { TestCopilotHomeService } from '../../../../../../platform/environment/test/common/testCopilotHomeService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IOutputService } from '../../../../../services/output/common/output.js';
-import { IWorkspaceContextService, WorkbenchState, type IWorkspace } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, WorkbenchMode, WorkbenchState, type IWorkspace } from '../../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { AgentHostContribution, AgentHostSessionHandler } from '../../../browser/agentSessions/agentHost/agentHostChatContribution.js';
 import { IAgentHostFirstResponseEvent } from '../../../browser/agentSessions/agentHost/agentHostFirstResponseTelemetry.js';
@@ -1132,7 +1132,11 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 			return uri ? { uri, name: uri.path, index, toResource: () => uri } : null;
 		},
 		onDidChangeWorkspaceFolders: Event.None,
-		onDidChangeWorkbenchState: Event.None
+		onDidChangeWorkbenchState: Event.None,
+		onDidChangeWorkbenchScope: Event.None,
+		onDidChangeWorkbenchMode: Event.None,
+		getWorkbenchMode: () => WorkbenchMode.Editor,
+		getWorkbenchScope: () => URI.file('/workspace')
 	});
 	const trustController: { result: boolean | undefined; workspaceTrusted: boolean; workspaceTrustCalls: number; resourcesTrustCalls: number; resourcesTrustUris: URI[]; trustedUris: Set<string>; setUrisTrustCalls: string[][] } = { result: true, workspaceTrusted: false, workspaceTrustCalls: 0, resourcesTrustCalls: 0, resourcesTrustUris: [], trustedUris: new Set<string>(), setUrisTrustCalls: [] };
 	// The marketplace install provider of each registered agent listens for the MCP registry being replaced.
@@ -6802,6 +6806,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			const backendSession = AgentSession.uri('copilot', 'adopted-midflight');
@@ -7623,6 +7631,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			agentHostService.addSession({ session: AgentSession.uri('copilot', 'in-ws'), startTime: 1000, modifiedTime: 2000, summary: 'In workspace', workingDirectories: [URI.file('/workspace/root/sub')] });
@@ -7660,6 +7672,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			agentHostService.addSession({ session: AgentSession.uri('copilot', 'in-ws'), startTime: 1000, modifiedTime: 2000, summary: 'In workspace', workingDirectories: [URI.file('/workspace/root/sub')] });
@@ -7702,6 +7718,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			agentHostService.addSession({ session: AgentSession.uri('copilot', 'primary'), startTime: 1000, modifiedTime: 2000, summary: 'In the folder', workingDirectories: [URI.file('/workspace/root/sub')], project: { uri: primary, displayName: 'root' } });
@@ -7746,6 +7766,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			// A session without a project, and one of a window opened on a linked checkout, whose project is the main worktree
@@ -7787,6 +7811,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 				onDidChangeWorkbenchState: onDidChangeWorkbenchState.event,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			agentHostService.addSession({ session: AgentSession.uri('copilot', 'primary'), startTime: 1000, modifiedTime: 2000, summary: 'In the folder', workingDirectories: [URI.file('/workspace/root/sub')], project: { uri: primary, displayName: 'root' } });
@@ -7827,6 +7855,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 			agentHostService.addSession({ session: AgentSession.uri('copilot', 'in-ws'), startTime: 1000, modifiedTime: 2000, summary: 'In workspace', workingDirectories: [URI.file('/workspace/root/sub')] });
 			agentHostService.addSession({ session: AgentSession.uri('copilot', 'out-ws'), startTime: 1000, modifiedTime: 2000, summary: 'Outside workspace', workingDirectories: [URI.file('/other/place')] });
@@ -7869,6 +7901,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			agentHostService.addSession({
@@ -7938,6 +7974,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			agentHostService.addSession({
@@ -7972,6 +8012,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			agentHostService.addSession({
@@ -8007,6 +8051,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			agentHostService.addSession({
@@ -8053,6 +8101,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			// Adoption drops `ehcliAdoptable` and leaves the durable adopted marker
@@ -8083,6 +8135,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			const listController = createSessionListController(disposables, instantiationService, agentHostService);
@@ -8258,6 +8314,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			const rebindCalls: { oldResource: URI; newResource: URI; provider: string }[] = [];
@@ -8435,6 +8495,10 @@ suite('AgentHostChatContribution', () => {
 				getWorkspaceFolder: () => null,
 				onDidChangeWorkspaceFolders: Event.None,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
+				getWorkbenchScope: () => URI.file('/workspace'),
 			});
 
 			const rebindCalls: { oldResource: URI; newResource: URI }[] = [];
@@ -10876,6 +10940,74 @@ suite('AgentHostChatContribution', () => {
 				['daily', 'GPT-5.4 mini', true],
 			]);
 		}));
+
+		test('a model router\'s row opens the chat that holds its decisions, and the decision gets no row of its own', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const languageModels = new Map<string, ILanguageModelChatMetadata>([
+				['agent-host-copilot:model-router:daily', upcastPartial<ILanguageModelChatMetadata>({ name: 'Daily Driver' })],
+				['agent-host-copilot:gpt-5.4-mini', upcastPartial<ILanguageModelChatMetadata>({ name: 'GPT-5.4 mini' })],
+			]);
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, { languageModels });
+			const { turnPromise, collected, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+				userSelectedModelId: 'agent-host-copilot:model-router:daily',
+			});
+			const decisionChat = buildSubagentChatUri(session.toString(), 'decisions');
+
+			fire({ type: 'chat/usage', session, turnId, usage: { _meta: { modelRouted: { router: 'daily', chosenModel: 'gpt-5.4-mini' } } } } as ChatAction);
+			fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision', _meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat } } as ChatAction);
+			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+			await turnPromise;
+
+			assert.deepStrictEqual(collected.flat().flatMap((part): unknown[] => part.kind === 'autoModeResolution' ? [[autoModeRoutingTitle(part), part.decisionChat]] : part.kind === 'toolInvocation' ? [part.toolCallId] : []), [
+				['Daily Driver picking a model', undefined],
+				['daily picked GPT-5.4 mini', undefined],
+				['daily picked GPT-5.4 mini', decisionChat],
+			]);
+		}));
+
+		test('a restored model router turn opens its decisions chat while the host has one, also when it stayed as it was', async () => {
+			const languageModels = new Map<string, ILanguageModelChatMetadata>([
+				['agent-host-copilot:model-router:daily', upcastPartial<ILanguageModelChatMetadata>({ name: 'Daily Driver' })],
+				['agent-host-copilot:gpt-5.4-mini', upcastPartial<ILanguageModelChatMetadata>({ name: 'GPT-5.4 mini' })],
+			]);
+			const { sessionHandler, agentHostService } = createContribution(disposables, { languageModels });
+			const backend = AgentSession.uri('copilot', 'routed-decisions');
+			const defaultChat = buildDefaultChatUri(backend.toString());
+			const decisionChat = buildSubagentChatUri(backend.toString(), 'decisions');
+			const summary: SessionSummary = {
+				resource: backend.toString(), provider: 'copilot', title: 'Routed', status: SessionStatus.Idle,
+				createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+			};
+			const main = createDefaultChatSummary(summary, defaultChat);
+			agentHostService.sessionStates.set(backend.toString(), { ...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat, chats: [main] });
+			const decision: ResponsePart = {
+				kind: ResponsePartKind.ToolCall,
+				toolCall: {
+					status: ToolCallStatus.Completed, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision', invocationMessage: 'daily: Stayed on gpt-5.4-mini',
+					confirmed: ToolCallConfirmationReason.NotNeeded, success: true, pastTenseMessage: 'daily: Stayed on gpt-5.4-mini',
+					_meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat },
+				},
+			};
+			const routedTurn = (id: string, modelRouted: IModelRoutedInfo, responseParts: ResponsePart[]): Turn => ({
+				id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } }, responseParts,
+				usage: { inputTokens: 1, outputTokens: 1, _meta: { modelRouted } },
+			});
+			agentHostService.chatStates.set(defaultChat, {
+				...createChatState(main),
+				turns: [
+					routedTurn('picked', { router: 'daily', chosenModel: 'gpt-5.4-mini' }, []),
+					routedTurn('asked-and-stayed', { router: 'daily', chosenModel: 'gpt-5.4-mini', kept: true }, [decision]),
+					// A host that restarted has the routing of a turn, and no longer its decisions.
+					routedTurn('stayed', { router: 'daily', chosenModel: 'gpt-5.4-mini', kept: true }, []),
+				],
+			});
+			const session = disposables.add(await sessionHandler.provideChatSessionContent(URI.from({ scheme: 'agent-host-copilot', path: backend.path }), CancellationToken.None));
+
+			assert.deepStrictEqual(session.history.flatMap(item => item.type === 'response' ? [item.parts.flatMap((part): unknown[] => part.kind === 'autoModeResolution' ? [[autoModeRoutingTitle(part), part.decisionChat]] : part.kind === 'toolInvocationSerialized' ? [part.toolCallId] : [])] : []), [
+				[['daily picked GPT-5.4 mini', undefined]],
+				[['daily stayed on GPT-5.4 mini', decisionChat]],
+				[],
+			]);
+		});
 
 		test('a chat on a model router shows its pick and what changed since, not the turns that stayed as they were', async () => {
 			const languageModels = new Map<string, ILanguageModelChatMetadata>([
