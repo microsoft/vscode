@@ -83,8 +83,8 @@ suite('Agents mode actions', () => {
 		const instantiation = disposables.add(new TestInstantiationService());
 		instantiation.stub(IContextKeyService, context);
 		instantiation.stub(IStorageService, disposables.add(new InMemoryStorageService()));
-		let toggles = 0;
-		instantiation.stub(IAgentsModeService, { isSupported: true, isActive: true, setActive: async () => { toggles++; } });
+		const toggles: boolean[] = [];
+		instantiation.stub(IAgentsModeService, { isSupported: true, isActive: true, setActive: async (active: boolean) => { toggles.push(active); } });
 		instantiation.stub(IWorkbenchLayoutService, { isVisible: () => false });
 		await command.handler(instantiation);
 
@@ -94,7 +94,7 @@ suite('Agents mode actions', () => {
 			entryDisabledBySetting,
 			exit: context.contextMatchesRules(item.when),
 			toggles,
-		}, { enter: true, entryDisabledByAI: true, entryDisabledBySetting: true, exit: true, toggles: 1 });
+		}, { enter: true, entryDisabledByAI: true, entryDisabledBySetting: true, exit: true, toggles: [false] });
 	});
 
 	test('switching stores the secondary side bar width before the switch, which the mode gives it back once switched', async () => {

@@ -20,7 +20,6 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchMode, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceFolderCreationData } from '../../../../../platform/workspaces/common/workspaces.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustUriInfo } from '../../../../../platform/workspace/common/workspaceTrust.js';
-import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IHistoryService } from '../../../../services/history/common/history.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionHostContent } from '../../../../services/sessions/browser/sessionHost.js';
@@ -28,7 +27,7 @@ import { ChatInteractivity, IChat, ISessionFolder, ISessionGitRepository, ISessi
 import { IWorkspaceEditingService } from '../../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
 import { FocusedSessionHostService } from '../../browser/sessionHostService.js';
-import { AgentsModeEditorHistoryContribution, WorkspaceFolderManagementContribution } from '../../browser/workspaceFolderManagement.js';
+import { WorkspaceFolderManagementContribution } from '../../browser/workspaceFolderManagement.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat } from './sessionHostTestUtils.js';
 
 const stubChat = {
@@ -196,11 +195,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		let mode = options.mode ?? WorkbenchMode.Agents;
 		const historyService = new class extends mock<IHistoryService>() {
 			clearRecentlyOpenedCalls = 0;
-			readonly savedAndRestored: string[] = [];
 			// Counts the clears that keep the history from before the mode
 			override clearRecentlyOpened(options?: { readonly keepSaved?: boolean }): void { if (options?.keepSaved) { this.clearRecentlyOpenedCalls++; } }
-			override saveRecentlyOpened(): void { this.savedAndRestored.push('save'); }
-			override restoreRecentlyOpened(): void { this.savedAndRestored.push('restore'); }
 		};
 
 		const workspaceContextService = new class extends mock<IWorkspaceContextService>() {
@@ -276,21 +272,6 @@ suite('WorkspaceFolderManagementContribution', () => {
 			onSwitch: historyService.clearRecentlyOpenedCalls,
 			mounted: workspaceEditing.folders.map(folder => folder.uri.path),
 		}, { onEntry: 0, onFirstMount: 0, onSwitch: 1, mounted: ['/second'] });
-	});
-
-	test('restores the saved history of recently opened editors when the window starts outside Agents mode, and leaves it to the mode change otherwise', async () => {
-		const inMode = createContribution({ mode: WorkbenchMode.Agents });
-		const onStartInMode = [...inMode.historyService.savedAndRestored];
-		inMode.setMode(WorkbenchMode.Editor);
-		inMode.setMode(WorkbenchMode.Agents);
-
-		const outsideMode = createContribution({ mode: WorkbenchMode.Editor });
-
-		assert.deepStrictEqual({ onStartInMode, afterSwitches: inMode.historyService.savedAndRestored, onStartOutsideMode: outsideMode.historyService.savedAndRestored }, {
-			onStartInMode: [],
-			afterSwitches: [],
-			onStartOutsideMode: ['restore'],
-		});
 	});
 
 	test('mounts the focused chat only in the Agents mode and drops an update that outlives the mode', async () => {
@@ -720,44 +701,6 @@ suite('WorkspaceFolderManagementContribution', () => {
 			whileChatWindowFocused: ['/alpha'],
 			afterMainChatChanged: ['/alpha'],
 			afterMainFocused: ['/beta'],
-		});
-	});
-});
-
-suite('AgentsModeEditorHistoryContribution', () => {
-	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('saves the history when the window enters Agents mode and restores it when it leaves, however it switches, and leaves it alone when entering fails', () => {
-		const willChange = disposables.add(new Emitter<boolean>());
-		const didChange = disposables.add(new Emitter<boolean>());
-		const calls: string[] = [];
-		const agentsModeService = new class extends mock<IAgentsModeService>() {
-			override readonly onWillChange = willChange.event;
-			override readonly onDidChange = didChange.event;
-		};
-		const historyService = new class extends mock<IHistoryService>() {
-			override saveRecentlyOpened(): void { calls.push('save'); }
-			override restoreRecentlyOpened(): void { calls.push('restore'); }
-		};
-		disposables.add(new AgentsModeEditorHistoryContribution(agentsModeService, historyService));
-
-		const record = (step: () => void) => { step(); return calls.splice(0); };
-		assert.deepStrictEqual({
-			enter: record(() => { willChange.fire(true); didChange.fire(true); }),
-			leave: record(() => { willChange.fire(false); didChange.fire(false); }),
-			// Entering fails after the window was about to enter: the history was not cleared, and the next entry saves it again
-			failedEntry: record(() => willChange.fire(true)),
-			enterAgain: record(() => { willChange.fire(true); didChange.fire(true); }),
-			// Leaving fails before the window left: the history stays saved until it leaves, or starts outside the mode
-			failedLeave: record(() => willChange.fire(false)),
-			leaveAgain: record(() => { willChange.fire(false); didChange.fire(false); }),
-		}, {
-			enter: ['save'],
-			leave: ['restore'],
-			failedEntry: ['save'],
-			enterAgain: ['save'],
-			failedLeave: [],
-			leaveAgain: ['restore'],
 		});
 	});
 });

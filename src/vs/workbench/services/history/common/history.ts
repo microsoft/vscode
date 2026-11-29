@@ -145,7 +145,7 @@ export interface IHistoryService {
 	/**
 	 * Saves the list of recently opened editors, so that {@link restoreRecentlyOpened} brings it back as it was, also
 	 * when {@link clearRecentlyOpened} clears it with `keepSaved` in the meantime. The saved list survives a restart of the window.
-	 * Saving again replaces it.
+	 * Saving keeps a list that was saved before and not restored yet.
 	 */
 	saveRecentlyOpened(): void;
 

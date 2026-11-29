@@ -86,7 +86,8 @@ import { AgentsChatPartFrame, IAgentsChatPartFrame } from '../agentsView/agentsC
 import { AgentsChatPartService, IAgentsChatPartService } from '../agentsView/agentsChatPart.js';
 import { EditorWindowChatPartService, IEditorWindowChatPartService } from '../agentsView/agentsChatPartContribution.js';
 import { EditorWindowComposerFoldersService, IEditorWindowComposerFoldersService } from './editorWindowComposerFolders.js';
-import { AgentsModeEditorHistoryContribution, WorkspaceFolderManagementContribution } from '../workspaceFolderManagement.js';
+import { WorkspaceFolderManagementContribution } from '../workspaceFolderManagement.js';
+import { AgentsModeEditorHistoryContribution } from './agentsModeEditorHistory.js';
 import { SessionsWorkspaceFolderLabelService } from '../sessionsWorkspaceFolderLabelService.js';
 import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
 
@@ -95,7 +96,8 @@ import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/co
 registerWorkbenchContribution2(EditorWindowWorktreeCleanup.ID, EditorWindowWorktreeCleanup, { editorTypeId: SessionWorktreeCleanupEditor.ID });
 // Mounts the focused chat's folders while the window is in Agents mode; does nothing in other editor windows
 registerWorkbenchContribution2(WorkspaceFolderManagementContribution.ID, WorkspaceFolderManagementContribution, WorkbenchPhase.AfterRestored);
-// Saves and restores the editor history around Agents mode; listens from startup so that no switch of the mode is missed
+// Saves the editor history when the window enters Agents mode and restores it when it leaves; starts with the workbench,
+// before anything can switch the mode
 registerWorkbenchContribution2(AgentsModeEditorHistoryContribution.ID, AgentsModeEditorHistoryContribution, WorkbenchPhase.BlockStartup);
 registerEditorWindowSessionsSingleton(ISessionsHostLayoutService, EditorWindowSessionsHostLayout, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsProvidersService, EditorWindowSessionsProvidersService, InstantiationType.Delayed);

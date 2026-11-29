@@ -1385,6 +1385,10 @@ export class HistoryService extends Disposable implements IHistoryService {
 	}
 
 	saveRecentlyOpened(): void {
+		if (this.storageService.get(HistoryService.SAVED_HISTORY_STORAGE_KEY, StorageScope.WORKSPACE) !== undefined) {
+			return; // what was saved before must come back first
+		}
+
 		this.ensureHistoryLoaded(this.history);
 
 		// Like the stored history, the saved list keeps the resources of the editors

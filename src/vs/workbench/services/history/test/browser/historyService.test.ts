@@ -1497,13 +1497,23 @@ suite('HistoryService', function () {
 			restarted.restoreRecentlyOpened();
 			const restoredTwice = paths(restarted);
 
-			assert.deepStrictEqual({ withoutClear, afterClear, afterRestartWithoutClear, afterRestart, restoredTwice, putAway }, {
+			// Saving again before restoring keeps what was saved first, such as when leaving failed before the window left
+			await open('/repo/f.txt');
+			restarted.saveRecentlyOpened();
+			await open('/repo/g.txt');
+			restarted.saveRecentlyOpened();
+			restarted.clearRecentlyOpened({ keepSaved: true });
+			restarted.restoreRecentlyOpened();
+			const savedTwice = paths(restarted);
+
+			assert.deepStrictEqual({ withoutClear, afterClear, afterRestartWithoutClear, afterRestart, restoredTwice, putAway, savedTwice }, {
 				withoutClear: ['/worktree/b.txt'],
 				afterClear: ['/worktree/b.txt'],
 				afterRestartWithoutClear: ['/worktree/b.txt'],
 				afterRestart: ['/worktree/b.txt'],
 				restoredTwice: [],
 				putAway: ['/repo/a.txt'],
+				savedTwice: ['/repo/f.txt'],
 			});
 
 			return workbenchTeardown(instantiationService);
