@@ -75,7 +75,7 @@ export async function resolveRemoteSessionInspectionReference(
 	productUrlProtocol: string,
 ): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
 	const linkUri = URI.parse(reference, true);
-	const isProductProtocol = linkUri.scheme === productUrlProtocol || linkUri.scheme === Schemas.vscode || linkUri.scheme === `${Schemas.vscode}-insiders`;
+	const isProductProtocol = linkUri.scheme === productUrlProtocol || linkUri.scheme === Schemas.vscode || linkUri.scheme === `${Schemas.vscode}-insiders` || linkUri.scheme === 'code-oss';
 	const externalLink = isProductProtocol ? parseExternalOpenSessionLinkUri(linkUri, linkUri.scheme) : undefined;
 	if (!externalLink) {
 		return resolveRemoteSessionReference(reference, connectionsService);
@@ -91,12 +91,15 @@ export async function resolveRemoteSessionInspectionReference(
 		const identity = connectionsService.resolveSessionResourceIdentity(session.resource);
 		if (identity && isEqual(identity.backendSession, backendSession)) {
 			matchingAuthorities.add(identity.connectionAuthority);
+			if (matchingAuthorities.size > 1) {
+				break;
+			}
 		}
 	}
 	if (matchingAuthorities.size !== 1) {
 		throw new Error(matchingAuthorities.size
 			? localize('remoteInspection.ambiguousReference', "This session link matches more than one host. Use a host-qualified session or chat reference.")
-			: localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
+			: localize('remoteInspection.unknownReference', "This session link does not match any known session in this Agents window. Use a host-qualified session or chat reference."));
 	}
 
 	return resolveRemoteSessionReferenceWithAuthority(

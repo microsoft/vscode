@@ -252,17 +252,27 @@ suite('RemoteSessionInspector', () => {
 		});
 	});
 
-	test('copied stable and Insiders URLs resolve in a different product channel', async () => {
-		const { inspect, setSessionResources } = setup(false, 'code-oss');
-		setSessionResources(resource);
+	test('copied Stable, Insiders and Code OSS URLs resolve across product channels', async () => {
 		const protocols = ['vscode', 'vscode-insiders', 'code-oss'];
-		const expected = await inspect();
+		for (const productUrlProtocol of protocols) {
+			const { inspect, setSessionResources } = setup(false, productUrlProtocol);
+			setSessionResources(resource);
+			const expected = await inspect();
 
-		assert.deepStrictEqual(
-			await Promise.all(protocols.map(protocol => inspect(buildExternalOpenSessionLinkUri(protocol, backendSession)))),
-			protocols.map(() => expected),
-		);
-		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('unrelated', backendSession)), /host-qualified/);
+			assert.deepStrictEqual(
+				await Promise.all(protocols.map(protocol => inspect(buildExternalOpenSessionLinkUri(protocol, backendSession)))),
+				protocols.map(() => expected),
+			);
+			await assert.rejects(inspect(buildExternalOpenSessionLinkUri('unrelated', backendSession)), /host-qualified/);
+		}
+	});
+
+	test('a copied URL with no known session reports that it cannot identify the target', async () => {
+		const { inspect, first, second, local, setSessionResources } = setup();
+		setSessionResources();
+
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession)), /does not match any known session/);
+		assert.deepStrictEqual([first, second, local].map(connection => connection.subscribed), [[], [], []]);
 	});
 
 	test('a copied host-free product link rejects matching sessions hidden by the current listing scope', async () => {

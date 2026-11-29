@@ -97,7 +97,7 @@ suite('RemoteSessionInspector integration', () => {
 				await completed;
 			}
 			const catalog = await connection.listSessions();
-			assert.ok(catalog.some(session => isEqual(session.session, backendSession)), 'The session must be discovered over the connection.');
+			assert.ok(catalog.some(entry => isEqual(entry.session, backendSession)), 'The session must be discovered over the connection.');
 
 			const local = upcastPartial<IAgentHostService>({
 				onAgentHostStart: Event.None, onAgentHostExit: Event.None,
@@ -111,7 +111,7 @@ suite('RemoteSessionInspector integration', () => {
 				override getConnectionByAuthority(target: string) { return target === authority ? connection : undefined; }
 			}();
 			const connections = resources.add(new AgentHostConnectionsService(local, remote, new TestPathService(), upcastPartial<ILabelService>({ registerFormatter: () => Disposable.None })));
-			const sessions = catalog.map(session => upcastPartial<ISession>({ resource: connections.registerSessionResource(session.session, authority, session.provider) }));
+			const sessions = catalog.map(entry => upcastPartial<ISession>({ resource: connections.registerSessionResource(entry.session, authority, entry.provider) }));
 			const resource = connections.findSessionResource(backendSession, authority);
 			assert.ok(resource);
 			const provider = upcastPartial<IAgentHostSessionsProvider>({
