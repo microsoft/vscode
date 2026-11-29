@@ -104,6 +104,7 @@ suite('ChatFoldersContribution', () => {
 			inputPart: upcastPartial<ChatInputPart>({ attachmentModel, onDidChangeContext: onDidChangeContext.event }),
 		});
 		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
+		const onDidRemoveWidget = store.add(new Emitter<IChatWidget>());
 		let lookups = 0;
 
 		let item: IChatContextValueItem | undefined;
@@ -114,7 +115,7 @@ suite('ChatFoldersContribution', () => {
 					return toDisposable(() => item = undefined);
 				},
 			}),
-			upcastPartial<IChatWidgetService>({ getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None }),
+			upcastPartial<IChatWidgetService>({ getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: onDidRemoveWidget.event }),
 			upcastPartial<ISessionsManagementService>({
 				onDidChangeSessions: onDidChangeSessions.event,
 				getSessionForChatResource: resource => {
@@ -161,8 +162,10 @@ suite('ChatFoldersContribution', () => {
 			shownChat = resource;
 			onDidChangeViewModel.fire({ previousSessionResource, currentSessionResource: resource });
 		};
+		/** The user closes the widget; it keeps its view model. */
+		const closeWidget = () => onDidRemoveWidget.fire(widget);
 		const changeSessions = (event: Partial<ISessionsChangeEvent>) => onDidChangeSessions.fire({ added: [], removed: [], changed: [], ...event });
-		return { item: () => item!, widget, session, attachmentModel, calls, errors, pills, removePill, showChat, changeSessions, lookups: () => lookups };
+		return { item: () => item!, widget, session, attachmentModel, calls, errors, pills, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
 	}
 
 	const pillId = (folder: URI) => `chat-folder:${folder.toString()}`;
@@ -258,6 +261,25 @@ suite('ChatFoldersContribution', () => {
 		const trustingAdd = trusting.item().asAttachment(trusting.widget);
 		await timeout(0);
 		trusting.showChat(otherChatResource);
+		trust.complete(true);
+		await trustingAdd;
+
+		assert.deepStrictEqual({ picking: picking.calls, trusting: trusting.calls }, { picking: [], trusting: [] });
+	});
+
+	test('adds no folders when the user closes the widget while picking or trusting them', async () => {
+		const dialog = new DeferredPromise<URI[] | undefined>();
+		const picking = setup({ dialog });
+		const pickingAdd = picking.item().asAttachment(picking.widget);
+		picking.closeWidget();
+		dialog.complete([alpha]);
+		await pickingAdd;
+
+		const trust = new DeferredPromise<boolean>();
+		const trusting = setup({ picked: [alpha, beta], trust });
+		const trustingAdd = trusting.item().asAttachment(trusting.widget);
+		await timeout(0);
+		trusting.closeWidget();
 		trust.complete(true);
 		await trustingAdd;
 

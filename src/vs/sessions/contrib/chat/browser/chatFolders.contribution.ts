@@ -82,9 +82,10 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			&& !session.isQuickChat?.read(reader) && !!session.capabilities.read(reader).supportsChatFolders;
 	}
 
-	/** The running chat the widget shows, while it is the chat the user added folders from and can still add folders to. */
+	/** The running chat the widget shows, while the widget is open, shows the chat the user added folders from, and can still add folders to it. */
 	private _getTargetOfWidget(widget: IChatWidget, chatResource: URI): ITarget | undefined {
-		return isEqual(widget.viewModel?.sessionResource, chatResource) ? this._getTarget(chatResource, undefined) : undefined;
+		// A closed widget keeps its view model
+		return this._widgets.has(widget) && isEqual(widget.viewModel?.sessionResource, chatResource) ? this._getTarget(chatResource, undefined) : undefined;
 	}
 
 	private async _addFolders(widget: IChatWidget): Promise<void> {
@@ -114,7 +115,7 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			if (!trusted) {
 				continue;
 			}
-			// The user may have switched chats, or the chat may have ended, while trusting
+			// The user may have switched chats, closed the widget, or the chat may have ended, while trusting
 			const target = this._getTargetOfWidget(widget, chatResource);
 			if (!target) {
 				return;
