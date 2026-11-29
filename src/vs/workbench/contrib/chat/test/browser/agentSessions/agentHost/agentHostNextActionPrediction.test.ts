@@ -14,7 +14,9 @@ import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
+import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import type { IConfigurationChangeEvent } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
@@ -24,6 +26,7 @@ import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSess
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
+import { NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId } from '../../../../browser/sessionObserver/sessionObserver.contribution.js';
 import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionObservedInfo, type IChatSessionObserverService } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
@@ -214,6 +217,7 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly unbound?: boolean;
 			readonly get?: () => IAgentHostNextActionPredictionSnapshot | undefined;
 			readonly list?: (chat: string) => readonly IAgentHostNextActionPredictionSnapshot[];
+			readonly configuration?: TestConfigurationService;
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -222,6 +226,8 @@ suite('AgentHostNextActionPrediction', () => {
 			const chat = `ahp-chat:/chat-${resourceSeq}`;
 			const reports: IAgentHostNextActionPredictionReport[] = [];
 			const presence: (readonly IAgentHostNextActionPredictionPresence[])[] = [];
+			// What the window sent of its own data: the user's moves (capture started), other sessions, edit decisions.
+			const ownData = { captures: 0, sessions: 0, editDecisions: 0 };
 			const changes = store.add(new Emitter<IAgentHostNextActionPredictionSnapshot>());
 			// What the host holds: the last snapshot it pushed, which a get or a list reads when it gets to it.
 			let last: IAgentHostNextActionPredictionSnapshot | undefined;
@@ -231,6 +237,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const connection = upcastPartial<IAgentConnection>({
 				clientId: 'window-1',
 				initializeResult,
+				resourceUris: identityAgentHostResourceUriMapper,
 				nextActionPrediction: {
 					onDidChange: changes.event,
 					get: async () => { await Promise.resolve(); return options.get ? options.get() : last; },
@@ -239,8 +246,8 @@ suite('AgentHostNextActionPrediction', () => {
 					report: async (_chat, r) => { reports.push(r); },
 					updatePresence: async p => { presence.push(p); },
 					reportActivity: async () => { },
-					reportSessions: async () => ({ wanted: [] }),
-					reportEditDecision: async () => { },
+					reportSessions: async () => { ownData.sessions++; return { wanted: [] }; },
+					reportEditDecision: async () => { ownData.editDecisions++; },
 				},
 			});
 			const connections = { ambientConnection: connection, findSessionResource: () => resource };
@@ -264,9 +271,9 @@ suite('AgentHostNextActionPrediction', () => {
 				attention,
 				observer,
 				upcastPartial<IChatWidgetService>({ getAllWidgets: () => [], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None }),
-				new TestConfigurationService(),
+				options.configuration ?? new TestConfigurationService(),
 				upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None }),
-				upcastPartial<IUserActivityCaptureService>({ onDidRecord: Event.None, start: () => toDisposable(() => { }) }),
+				upcastPartial<IUserActivityCaptureService>({ onDidRecord: Event.None, start: () => { ownData.captures++; return toDisposable(() => { }); } }),
 				upcastPartial<IInstantiationService>({
 					invokeFunction: ((fn: (accessor: { get(): unknown }) => unknown) => {
 						if (!options.ambient) {
@@ -290,7 +297,7 @@ suite('AgentHostNextActionPrediction', () => {
 			store.add(toDisposable(() => chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined)));
 			// A new connection to the host (a reconnect, or a restarted host).
 			const reinitialize = () => initializeResult.set(initialized(), undefined);
-			return { feeder, connection, resource, chat, reports, presence, suggestions, drafts, notifications, activeSessions, activeChanged, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), fire, reinitialize };
+			return { feeder, connection, ownData, resource, chat, reports, presence, suggestions, drafts, notifications, activeSessions, activeChanged, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), fire, reinitialize };
 		}
 
 		test('renders the reply and reports each N2 outcome once', () => {
@@ -447,6 +454,25 @@ suite('AgentHostNextActionPrediction', () => {
 			agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), false);
+		});
+
+		test('the window sends its own data only under VS Code\'s own opt-in, never because the runtime is active', async () => {
+			const configuration = new TestConfigurationService();
+			const changed = (key: string, value: boolean) => {
+				configuration.setUserConfiguration(key, value);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (k: string) => k === key }));
+			};
+			const { resource, chat, ownData, pushSnapshot } = setup({ configuration });
+			// Resumed with another client's stored policy: active, applySteers on, not shown here.
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 1, state: { owned: true, active: true, userFacing: false, harness: { answerQuestions: false, applySteers: true } } });
+			agentHostNextActionPredictionRegistry.reportEditDecision(resource, [URI.file('/a.ts')], 'kept');
+			assert.deepStrictEqual(ownData, { captures: 0, sessions: 0, editDecisions: 0 });
+			// VS Code's own setting for a harness the session doesn't run isn't an opt-in for it.
+			changed(NextActionPredictionHarnessAnswerQuestionsSettingId, true);
+			assert.deepStrictEqual(ownData, { captures: 0, sessions: 0, editDecisions: 0 });
+			changed(NextActionPredictionHarnessApplySteersSettingId, true);
+			agentHostNextActionPredictionRegistry.reportEditDecision(resource, [URI.file('/a.ts')], 'kept');
+			assert.deepStrictEqual({ captures: ownData.captures, editDecisions: ownData.editDecisions }, { captures: 1, editDecisions: 1 });
 		});
 
 		test('a harness-only session renders nothing and reports nothing', () => {

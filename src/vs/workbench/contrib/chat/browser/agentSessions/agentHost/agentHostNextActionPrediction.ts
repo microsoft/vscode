@@ -11,7 +11,7 @@ import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import type { IAgentHostNextActionActivityEvent, IAgentHostNextActionOutsideTranscript, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionState, IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { sendsNextActionPredictionClientData, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -22,7 +22,7 @@ import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IUserActivityCaptureService, type IUserActivityEvent } from '../../../../../services/userActivity/common/userActivityCapture.js';
 import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService, type IChatWidget } from '../../chat.js';
-import { NextActionPredictionIncludeUnsentInputSettingId, NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionIncludeUnsentInputSettingId, NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
 import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
 // The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md §6.6, §6.7): the agent host relays
@@ -427,7 +427,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._register(registry.registerAttribution((resource, text, kind) => this.attributionFor(resource, text, kind)));
 		this._register(registry.registerEditDecisions((resource, uris, decision) => {
 			const entry = this._entryForResource(resource);
-			if (entry?.state?.active && this._supports(entry.connection)) {
+			if (entry && this._takesClientData(entry)) {
 				entry.connection.nextActionPrediction!.reportEditDecision(URI.parse(entry.chat), uris.map(uri => entry.connection.resourceUris.toAgentHost(uri)), decision)
 					.catch(error => this._logService.trace('[NAP] editDecision dropped', error));
 			}
@@ -491,6 +491,13 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._register(this._observer.onDidChangeActiveSessions(() => this._presenceScheduler.schedule()));
 		this._register(this._hostService.onDidChangeFocus(() => this._presenceScheduler.schedule()));
 		this._register(this._observer.onDidChangeSessions(() => this._sessionsScheduler.schedule()));
+		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(NextActionPredictionEnabledSettingId) || e.affectsConfiguration(NextActionPredictionHarnessAnswerQuestionsSettingId) || e.affectsConfiguration(NextActionPredictionHarnessApplySteersSettingId)) {
+				this._syncActivityCapture();
+				this._presenceScheduler.schedule();
+				this._sessionsScheduler.schedule();
+			}
+		}));
 
 		this._widgets.getAllWidgets().forEach(w => this._bindWidget(w));
 		this._register(this._widgets.onDidAddWidget(w => this._bindWidget(w)));
@@ -512,6 +519,19 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	private _supports(connection: IAgentConnection): boolean {
 		return !!connection.nextActionPrediction && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
+	}
+
+	/**
+	 * Whether this window sends its own data for the chat (the user's moves, other sessions, edit decisions): only under
+	 * VS Code's own opt-in, never merely because the session's stored policy has the runtime active (RUNTIME.md §10.3).
+	 */
+	private _takesClientData(entry: ChatEntry): boolean {
+		const on = (id: string) => this._configurationService.getValue<boolean>(id) === true;
+		return this._supports(entry.connection) && sendsNextActionPredictionClientData(entry.state, {
+			enabled: on(NextActionPredictionEnabledSettingId),
+			answerQuestions: on(NextActionPredictionHarnessAnswerQuestionsSettingId),
+			applySteers: on(NextActionPredictionHarnessApplySteersSettingId),
+		});
 	}
 
 	private _watchConnection(connection: IAgentConnection): void {
@@ -620,6 +640,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			agentHostNextActionPredictionRegistry.setServed(resource, false);
 		}
 		this._entries.delete(chat);
+		this._syncActivityCapture();
 	}
 
 	private _entryForResource(resource: URI): ChatEntry | undefined {
@@ -638,7 +659,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			entry = new ChatEntry(snapshot.chat, snapshot.session, connection);
 			this._entries.set(snapshot.chat, entry);
 		}
-		const wasActive = !!entry.state?.active;
+		const tookClientData = this._takesClientData(entry);
 		const changed = entry.accept(snapshot);
 		const resource = this._resourceFor(entry);
 		// Served whether or not it is active (a policy, flag or arm may keep it off): the extension stands down (CLIENTS.md §6.10).
@@ -651,7 +672,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._render(entry, resource, snapshot.suggestionId);
 		this._presenceScheduler.schedule();
 		this._syncActivityCapture();
-		if (entry.state?.active && !wasActive) {
+		if (this._takesClientData(entry) && !tookClientData) {
 			this._sessionsScheduler.schedule();
 		}
 	}
@@ -844,7 +865,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		for (const entry of this._entries.values()) {
 			const resource = agentHostNextActionPredictionRegistry.forChat(entry.chat)?.resource;
 			// A harness session that applies steers needs the window's input and its focus too: the guardrail (CLIENTS.md §4.8).
-			if (!(entry.state?.userFacing || entry.state?.harness.applySteers) || !resource || !this._supports(entry.connection)) {
+			// One this window sends its data for needs it so that one window speaks for it (§3.17); the host passes the
+			// runtime only a viewer's presence.
+			if (!(entry.state?.userFacing || entry.state?.harness.applySteers || this._takesClientData(entry)) || !resource || !this._supports(entry.connection)) {
 				continue;
 			}
 			const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
@@ -876,8 +899,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	// ---- activity (CLIENTS.md §3.12) ----
 
 	private _syncActivityCapture(): void {
-		const active = [...this._entries.values()].some(e => e.state?.active);
-		if (!active) {
+		if (![...this._entries.values()].some(e => this._takesClientData(e))) {
 			this._activity.clear();
 			this._activityQueue = [];
 			this._activityFlusher.cancel();
@@ -913,7 +935,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		// Once to each host: the host sends them once to each runtime, which fans them out to its sessions.
-		const connections = new Set([...this._entries.values()].filter(e => e.state?.active && this._supports(e.connection)).map(e => e.connection));
+		const connections = new Set([...this._entries.values()].filter(e => this._takesClientData(e)).map(e => e.connection));
 		for (const connection of connections) {
 			// The window, as the host knows it: its connection.
 			connection.nextActionPrediction!.reportActivity(events.map(e => ({ ...e, window: connection.clientId })))
@@ -925,7 +947,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	private async _reportSessionsForAll(): Promise<void> {
 		for (const entry of this._entries.values()) {
-			if (entry.state?.active && this._supports(entry.connection) && agentHostNextActionPredictionRegistry.forChat(entry.chat) && this._speaksFor(entry)) {
+			if (this._takesClientData(entry) && agentHostNextActionPredictionRegistry.forChat(entry.chat) && this._speaksFor(entry)) {
 				try {
 					await this._reportSessions(entry);
 				} catch (error) {
