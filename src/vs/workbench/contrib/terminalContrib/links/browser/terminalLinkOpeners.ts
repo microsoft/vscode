@@ -11,7 +11,7 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { ITextEditorSelection } from '../../../../../platform/editor/common/editor.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
-import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { extractSelection, IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { getRemoteName } from '../../../../../platform/remote/common/remoteHosts.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
@@ -339,7 +339,8 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 			const remoteAuthority = this._fileRemoteAuthority;
 			const isWslInteropPath = isWindows && getRemoteName(remoteAuthority) === 'wsl' && /^\/[a-zA-Z]:(?:\/|$)/.test(link.uri.path);
 			if (remoteAuthority && !link.uri.authority && !isWslInteropPath) {
-				return this._openFileSchemeLink({ ...link, uri: toLocalResource(link.uri, remoteAuthority, Schemas.vscodeRemote) });
+				const { uri, selection } = extractSelection(toLocalResource(link.uri, remoteAuthority, Schemas.vscodeRemote));
+				return this._openFileSchemeLink({ ...link, uri, selection: link.selection ?? selection });
 			}
 			try {
 				return await this._openFileSchemeLink(link);
