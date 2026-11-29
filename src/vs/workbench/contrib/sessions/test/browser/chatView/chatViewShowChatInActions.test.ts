@@ -4,18 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { isICommandActionToggleInfo } from '../../../../../../platform/action/common/action.js';
 import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
-import { ConfigurationTarget, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOverrides, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOverrides, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { Extensions, IConfigurationRegistry } from '../../../../../../platform/configuration/common/configurationRegistry.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ProductQualityContext } from '../../../../../../platform/contextkey/common/contextkeys.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
-import { ChatPartEnabledContext } from '../../../../../common/contextkeys.js';
+import { ChatPartEnabledContext, RemoteNameContext } from '../../../../../common/contextkeys.js';
 import { AgentsModeActive } from '../../../../chat/browser/agentSessions/agentsModeActions.js';
 import { ChatViewId } from '../../../../chat/browser/chat.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
@@ -41,11 +42,13 @@ suite('Show Chat In', () => {
 		}({
 			[locationSetting]: location ?? Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties()[locationSetting].default,
 			[orientationSetting]: orientation,
+			[ChatConfiguration.AgentEnabled]: true,
 		});
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const instantiation = store.add(new TestInstantiationService());
 		instantiation.stub(IConfigurationService, configuration);
 		return {
+			configuration,
 			updates,
 			context: store.add(new ContextKeyService(configuration)),
 			pick: async (target: ChatViewSessionsOpenChatIn) => {
@@ -56,9 +59,10 @@ suite('Show Chat In', () => {
 		};
 	}
 
-	test('puts the three choices in the Chat view configure group and gates the menu and palette', () => {
-		const { context } = setup();
+	test('puts the three choices in the Chat view configure group and gates the menu and palette', async () => {
+		const { configuration, context } = setup();
 		const view = context.createKey<string>('view', ChatViewId);
+		RemoteNameContext.bindTo(context).set('');
 		const quality = ProductQualityContext.bindTo(context);
 		const enabled = ChatContextKeys.enabled.bindTo(context);
 		const chatPart = ChatPartEnabledContext.bindTo(context);
@@ -94,13 +98,20 @@ suite('Show Chat In', () => {
 		agentsMode.set(false);
 		agentsView.set(true);
 		const inAgentsView = gates();
+		agentsView.set(false);
+		await configuration.setUserConfiguration(ChatConfiguration.AgentEnabled, false);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+			affectedKeys: new Set([ChatConfiguration.AgentEnabled]),
+			affectsConfiguration: key => key === ChatConfiguration.AgentEnabled,
+		}));
+		const agentsOff = gates();
 
 		const all = (show: boolean) => ({ submenu: show, choices: [show, show, show], palette: [show, show, show] });
 		assert.deepStrictEqual({
 			submenu: [typeof submenu.title === 'string' ? submenu.title : submenu.title.value, submenu.group, submenu.order],
 			choices: choices.map(item => [typeof item.command.title === 'string' ? item.command.title : item.command.title.value, item.group, item.order]),
 			palette: palette.map(item => typeof item.command.title === 'string' ? item.command.title : item.command.title.value),
-			insiders, otherView, stable, aiOff, noChatPart, inAgentsMode, inAgentsView,
+			insiders, otherView, stable, aiOff, noChatPart, inAgentsMode, inAgentsView, agentsOff,
 		}, {
 			submenu: ['Show Chat In', '3_configure', 13],
 			choices: ['Chat Panel', 'Chat Area', 'Editor Area'].map((title, order) => [title, 'navigation', order]),
@@ -112,6 +123,7 @@ suite('Show Chat In', () => {
 			noChatPart: all(false),
 			inAgentsMode: all(false),
 			inAgentsView: all(false),
+			agentsOff: all(false),
 		});
 	});
 

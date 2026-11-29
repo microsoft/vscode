@@ -16,11 +16,13 @@ import { AgentsModeActive } from '../../../chat/browser/agentSessions/agentsMode
 import { ChatViewId } from '../../../chat/browser/chat.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../chat/common/constants.js';
+import { AgentsViewAvailable } from '../agentsView/agentsChatPartContext.js';
 
 export function registerChatViewShowChatInActions(): IDisposable {
 	const store = new DisposableStore();
 	const available = ContextKeyExpr.and(
 		ChatContextKeys.enabled,
+		AgentsViewAvailable,
 		ProductQualityContext.notEqualsTo('stable'),
 		ChatPartEnabledContext,
 		AgentsModeActive.negate(),
