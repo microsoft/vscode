@@ -3027,11 +3027,12 @@ export class NewChatWidget extends Disposable {
 	 * a workspace of several folders.
 	 */
 	private _getEnvironmentDetail(environment: ISessionCreationEnvironment): string | undefined {
-		const folders = this._session.get()?.workspace.get()?.folders ?? [];
-		if (environment.kind !== 'container' || environment.id === this._environment.get()?.id || folders.length < 2) {
+		if (environment.kind !== 'container' || environment.id === this._environment.get()?.id || (this._session.get()?.workspace.get()?.folders.length ?? 0) < 2) {
 			return undefined;
 		}
-		return localize('newChatWidget.devContainerFirstFolderOnly', "Uses only '{0}'; the other folders of this workspace are not included", folders[0].name);
+		// Names the folder that switching to it selects (see _selectEnvironment), which may be one last used in it rather than the draft's first
+		const folder = this._workspacePicker.getEnvironmentWorkspace(environment, undefined, this._environmentWorkspaces.get(environment.id))?.workspace.folders[0];
+		return folder && localize('newChatWidget.devContainerFirstFolderOnly', "Uses only '{0}'; the other folders of this workspace are not included", folder.name);
 	}
 
 	private async _selectEnvironment(environment: ISessionCreationEnvironment): Promise<void> {

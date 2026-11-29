@@ -190,10 +190,13 @@ const createSessionNow = Reflect.get(NewChatWidget.prototype, '_createSessionNow
 	token: CancellationToken,
 ) => Promise<IOpenNewSessionResult>;
 const canApplyWorkspaceDefault = Reflect.get(NewChatWidget.prototype, '_canApplyWorkspaceDefault') as (this: NewChatWidget) => boolean;
-const getEnvironmentDetail = Reflect.get(NewChatWidget.prototype, '_getEnvironmentDetail') as (this: {
+interface IEnvironmentDetailHarness {
 	readonly _session: IObservable<ISession | undefined>;
 	readonly _environment: IObservable<ISessionCreationEnvironment | undefined>;
-}, environment: ISessionCreationEnvironment) => string | undefined;
+	readonly _environmentWorkspaces: Map<string, URI>;
+	readonly _workspacePicker: { getEnvironmentWorkspace(environment: ISessionCreationEnvironment, reader: undefined, preferred?: URI): { readonly providerId: string; readonly workspace: ISessionWorkspace } | undefined };
+}
+const getEnvironmentDetail = Reflect.get(NewChatWidget.prototype, '_getEnvironmentDetail') as (this: IEnvironmentDetailHarness, environment: ISessionCreationEnvironment) => string | undefined;
 const takesGlobalComposerActions = Reflect.get(NewChatWidget.prototype, '_takesGlobalComposerActions') as (this: {
 	readonly _draftHost?: object;
 	readonly options: { readonly hostVisible?: IObservable<boolean>; readonly inputVisible?: IObservable<boolean> };
@@ -4353,21 +4356,33 @@ suite('NewChatWidget', () => {
 		});
 	});
 
-	test('says that a folder\'s Dev Container uses only the first folder of a workspace of several folders', () => {
+	test('names the folder that switching to a folder\'s Dev Container selects, for a workspace of several folders', () => {
 		const local: ISessionCreationEnvironment = { id: 'local', kind: 'local', label: 'This Computer', icon: Codicon.deviceDesktop, providerIds: [LOCAL_AGENT_HOST_PROVIDER_ID] };
 		const container: ISessionCreationEnvironment = { ...local, id: 'container:local', kind: 'container', label: 'Dev Container for Folder', icon: Codicon.remote };
 		const folder = (name: string) => ({ root: URI.file(`/${name}`), workingDirectory: URI.file(`/${name}`), name, description: undefined });
-		const detail = (names: readonly string[], environment: ISessionCreationEnvironment, current: ISessionCreationEnvironment = local) => getEnvironmentDetail.call({
-			_session: constObservable(upcastPartial<ISession>({ workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: names.map(folder) })) })),
+		const workspaceOf = (names: readonly string[]) => upcastPartial<ISessionWorkspace>({ folders: names.map(folder) });
+		const harness = (names: readonly string[], current: ISessionCreationEnvironment, remembered?: string) => ({
+			_session: constObservable(upcastPartial<ISession>({ workspace: constObservable(workspaceOf(names)) })),
 			_environment: constObservable(current),
-		}, environment);
+			_environmentWorkspaces: new Map(remembered ? [[container.id, URI.file(`/${remembered}`)]] : []),
+			// Like the picker: the folder last used in the environment, or else the draft's first folder
+			_workspacePicker: { getEnvironmentWorkspace: (_environment: ISessionCreationEnvironment, _reader: undefined, preferred?: URI) => ({ providerId: LOCAL_AGENT_HOST_PROVIDER_ID, workspace: workspaceOf([preferred ? preferred.path.slice(1) : names[0]]) }) },
+		});
+		const shown = (names: readonly string[], environment: ISessionCreationEnvironment, current: ISessionCreationEnvironment = local, remembered?: string) => {
+			const target = harness(names, current, remembered);
+			// What _selectEnvironment selects for the same state
+			const selects = target._workspacePicker.getEnvironmentWorkspace(environment, undefined, target._environmentWorkspaces.get(environment.id))?.workspace.folders[0]?.name;
+			return { detail: getEnvironmentDetail.call(target, environment), selects };
+		};
 		assert.deepStrictEqual({
-			severalFolders: detail(['alpha', 'beta'], container),
-			oneFolder: detail(['alpha'], container),
-			otherEnvironment: detail(['alpha', 'beta'], local),
-			alreadyInContainer: detail(['alpha', 'beta'], container, container),
+			severalFolders: shown(['alpha', 'beta'], container),
+			rememberedFolder: shown(['alpha', 'beta'], container, local, 'beta'),
+			oneFolder: shown(['alpha'], container).detail,
+			otherEnvironment: shown(['alpha', 'beta'], local).detail,
+			alreadyInContainer: shown(['alpha', 'beta'], container, container).detail,
 		}, {
-			severalFolders: 'Uses only \'alpha\'; the other folders of this workspace are not included',
+			severalFolders: { detail: 'Uses only \'alpha\'; the other folders of this workspace are not included', selects: 'alpha' },
+			rememberedFolder: { detail: 'Uses only \'beta\'; the other folders of this workspace are not included', selects: 'beta' },
 			oneFolder: undefined,
 			otherEnvironment: undefined,
 			alreadyInContainer: undefined,
