@@ -4164,6 +4164,22 @@ suite('Sessions - SessionsList', () => {
 
 	suite('groupByWorkspace', () => {
 
+		test('a session created in a workspace file lists under the workspace\'s name, not its default folder\'s, which a provider keeps as its label', () => {
+			const alpha = URI.file('/work/alpha');
+			const file = URI.file('/user/AgentsWorkspaces/AB.code-workspace');
+			// As the agent host provider has them: the label of the default folder, and the workspace file's name it was created in
+			const inAB = createTestSession('in AB', { workspaceLabel: 'alpha', folders: [alpha, URI.file('/work/beta')], workspaceFile: file, recordedWorkspaceName: 'AB' }).session;
+			const inAlpha = createTestSession('in alpha', { workspaceLabel: 'alpha', folders: [alpha] }).session;
+
+			assert.deepStrictEqual({
+				sections: groupByWorkspace([inAB, inAlpha]).map(section => `${section.label}: ${section.sessions.map(session => session.title.get()).join(', ')}`),
+				ids: [inAB, inAlpha].map(session => getSessionGroupingSectionId(session, SessionsGrouping.Workspace)),
+			}, {
+				sections: ['AB: in AB', 'alpha: in alpha'],
+				ids: ['workspace:AB', 'workspace:alpha'],
+			});
+		});
+
 		test('groups are sorted alphabetically regardless of insertion order', () => {
 			const sessions = [
 				createSession('1', { workspaceLabel: 'Zebra' }),
