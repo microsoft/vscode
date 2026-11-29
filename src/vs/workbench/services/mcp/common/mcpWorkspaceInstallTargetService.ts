@@ -6,7 +6,7 @@
 import { ConfigurationTarget } from '../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IWorkspaceContextService, IWorkspaceFolder, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 
 export type McpWorkspaceInstallTarget = ConfigurationTarget.WORKSPACE | IWorkspaceFolder;
 
@@ -32,7 +32,10 @@ export class McpWorkspaceInstallTargetService implements IMcpWorkspaceInstallTar
 			return [];
 		}
 		const workspace = this.workspaceService.getWorkspace();
-		return state === WorkbenchState.WORKSPACE && workspace.configuration
+		// In Agents mode the window keeps a workspace file for any number of folders: install into it only with two or more
+		// folders, as in a multi-root window, into the folder with one, and nowhere without folders, as in an empty window
+		const isMultiRoot = this.workspaceService.getWorkbenchMode() !== WorkbenchMode.Agents || workspace.folders.length > 1;
+		return state === WorkbenchState.WORKSPACE && workspace.configuration && isMultiRoot
 			? [...workspace.folders, ConfigurationTarget.WORKSPACE]
 			: workspace.folders;
 	}
