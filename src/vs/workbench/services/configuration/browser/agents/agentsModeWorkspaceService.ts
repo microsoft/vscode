@@ -182,8 +182,17 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	private _isAgentsMode = false;
 	get isAgentsMode(): boolean { return this._isAgentsMode; }
 
-	/** The folders of the window's own workspace, which it shows outside the mode. */
-	get windowFolders(): readonly URI[] { return this.editor.getWorkspace().folders.map(folder => folder.uri); }
+	/**
+	 * The folders of the window's own workspace, which it shows outside the mode. A single folder is named by its own location,
+	 * also while it is at another one, such as a worktree it followed a chat into.
+	 */
+	get windowFolders(): readonly URI[] {
+		const workspace = this.editor.getWorkspace();
+		if (this.editor.getWorkbenchState() === WorkbenchState.FOLDER && workspace.uri) {
+			return [workspace.uri];
+		}
+		return workspace.folders.map(folder => folder.uri);
+	}
 
 	constructor(
 		private readonly editor: WorkspaceService,
@@ -269,7 +278,8 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 		if (fromMode !== to.getWorkbenchMode()) {
 			this._onDidChangeWorkbenchMode.fire(to.getWorkbenchMode());
 		}
-		if (fromWorkspace.configuration?.toString() !== toWorkspace.configuration?.toString()) {
+		// A folder window and the mode both have no workspace file, but their names differ by the workbench state and id
+		if (fromState !== to.getWorkbenchState() || fromWorkspace.id !== toWorkspace.id || fromWorkspace.configuration?.toString() !== toWorkspace.configuration?.toString()) {
 			this._onDidChangeWorkspaceName.fire();
 		}
 		if (folderChanges) {
