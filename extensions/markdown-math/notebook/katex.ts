@@ -2,6 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+import { ParseError, renderToString, type KatexOptions } from 'katex';
 import type * as markdownIt from 'markdown-it';
 import type { RendererContext } from 'vscode-notebook-renderer';
 
@@ -48,11 +49,40 @@ export async function activate(ctx: RendererContext<void>) {
 	const katex = require('@vscode/markdown-it-katex').default;
 	const macros = {};
 	markdownItRenderer.extendMarkdownIt((md: markdownIt.MarkdownIt) => {
-		return md.use(katex, {
+		md.use(katex, {
 			globalGroup: true,
 			enableBareBlocks: true,
 			enableFencedBlocks: true,
 			macros,
 		});
+
+		const renderMarkdown = md.render;
+		md.render = function (source, env) {
+			if (env?.outputItem?.mime === 'text/latex') {
+				const math = renderBareLatex(source.trim(), macros);
+				if (math !== undefined) {
+					return math;
+				}
+			}
+			return renderMarkdown.call(this, source, env);
+		};
 	});
+}
+
+function renderBareLatex(source: string, macros: KatexOptions['macros']): string | undefined {
+	// IPython's Latex can emit a standalone \left ... \right pair, but %%latex
+	// also emits prose with embedded math. Don't consume prose between two pairs.
+	const pair = /^\\left\b[^$]*?\\right\b\s*(?:\\[a-zA-Z]+|\\?\S)/.exec(source);
+	if (pair?.[0] !== source) {
+		return undefined;
+	}
+	try {
+		// A failed parse must not change the macros seen by subsequent outputs.
+		return `<p>${renderToString(source, { macros: { ...macros } })}</p>\n`;
+	} catch (error) {
+		if (!(error instanceof ParseError) && !(error instanceof RangeError)) {
+			throw error;
+		}
+		return undefined;
+	}
 }

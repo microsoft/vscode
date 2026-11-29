@@ -9,11 +9,9 @@ import { run } from '../esbuild-webview-common.mts';
 
 const srcDir = path.join(import.meta.dirname, 'notebook');
 const outDir = path.join(import.meta.dirname, 'notebook-out');
+const katexDir = resolvePackageDirectory(import.meta.dirname, 'katex');
 
 function postBuild(outDir: string) {
-	// The katex of @vscode/markdown-it-katex, whose JavaScript the notebook bundles
-	const markdownItKatexDir = fs.realpathSync(resolvePackageDirectory(import.meta.dirname, '@vscode/markdown-it-katex'));
-	const katexDir = resolvePackageDirectory(markdownItKatexDir, 'katex');
 	fs.copyFileSync(
 		path.join(katexDir, 'dist', 'katex.min.css'),
 		path.join(outDir, 'katex.min.css'));
@@ -36,4 +34,6 @@ run({
 	],
 	srcDir,
 	outdir: outDir,
+	// Both the notebook and its markdown-it plugin must use the KaTeX that supplies the fonts and CSS.
+	additionalOptions: { alias: { katex: katexDir } },
 }, process.argv, postBuild);

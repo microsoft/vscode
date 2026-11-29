@@ -1,0 +1,66 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { it } from 'node:test';
+import esbuild from 'esbuild';
+import { chromium } from 'playwright';
+
+it('renders IPython Latex matrices without treating all LaTeX or Markdown as math', async () => {
+	const matrix = String.raw`\left[ \begin{matrix} 1 & 2 \\ 3 & 4 \end{matrix} \right]`;
+	const mixed = String.raw`Given : $\pi = 3.14$ , $\alpha = \frac{3\pi}{4}\, rad$`;
+	const invalid = String.raw`\left[ \gdef\testmarker{x}\unknowncommand{x} \right]`;
+	const restricted = String.raw`\left[ \htmlClass{inert-test-marker}{x} \right]`;
+	const entries = [
+		'../notebook/index.ts',
+		'../../markdown-math/notebook/katex.ts',
+	];
+	const [markdown, math] = await Promise.all(entries.map(async entry => {
+		const bundle = await esbuild.build({ entryPoints: [path.resolve(import.meta.dirname, entry)], bundle: true, format: 'esm', write: false });
+		return bundle.outputFiles[0].text;
+	}));
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.route('https://notebook.test/**', route => {
+			const pathname = new URL(route.request().url()).pathname;
+			return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><style id="_defaultStyles"></style>' })
+				: pathname.endsWith('.js') ? route.fulfill({ contentType: 'text/javascript', body: pathname === '/katex.js' ? math : markdown })
+					: route.fulfill({ status: 404 });
+		});
+		await page.goto('https://notebook.test/');
+		for (const trusted of [true, false]) {
+			const actual = await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted }) => {
+				const load = (name: string) => import(name);
+				const renderer = (await load('/markdown.js')).activate({ workspace: { isTrusted: trusted } });
+				await (await load('/katex.js')).activate({ getRenderer: async () => renderer });
+				const render = (text: string, mime = 'text/latex'): HTMLElement => {
+					const output = document.createElement('div');
+					renderer.renderOutputItem({ mime, text: () => text }, output);
+					return output.shadowRoot!.getElementById('preview')!;
+				};
+				const bare = render(matrix);
+				const inline = render(`$${matrix}$`);
+				return {
+					matrixMatchesInline: !!inline.querySelector('.mtable') && bare.innerHTML === inline.innerHTML,
+					displayModes: [bare, inline, render(`$$${matrix}$$`)].map(node => !!node.querySelector('.katex-display')),
+					proseMatchesMarkdown: [mixed, String.raw`\left[x\right] followed by \left[y\right]`].every(text => render(text).innerHTML === render(text, 'text/markdown').innerHTML),
+					markdownMath: !!render(matrix, 'text/markdown').querySelector('.katex'),
+					invalidMatchesMarkdown: render(invalid).innerHTML === render(invalid, 'text/markdown').innerHTML,
+					macroRemainsUndefined: !!render(String.raw`$\testmarker$`).querySelector('.katex-error'),
+					restrictedClass: !!render(restricted).querySelector('.inert-test-marker'),
+					form: !!render('<form>Given $x$</form>').querySelector('form'),
+				};
+			}, { trusted, matrix, mixed, invalid, restricted });
+			assert.deepStrictEqual(actual, {
+				matrixMatchesInline: true, displayModes: [false, false, true], proseMatchesMarkdown: true,
+				markdownMath: false, invalidMatchesMarkdown: true, macroRemainsUndefined: true, restrictedClass: false, form: trusted,
+			});
+		}
+	} finally {
+		await browser.close();
+	}
+});
