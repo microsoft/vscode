@@ -7,7 +7,7 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { getContextMenuAutoSelectItem, IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { getAnchorRect } from '../../../../../base/browser/ui/contextview/contextview.js';
 import { Menu } from '../../../../../base/browser/ui/menu/menu.js';
-import { ActionRunner } from '../../../../../base/common/actions.js';
+import { ActionRunner, Separator } from '../../../../../base/common/actions.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
@@ -125,7 +125,7 @@ import { ISessionWorktreeCleanupService } from '../../../../../workbench/contrib
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { localize2 } from '../../../../../nls.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../../../workbench/services/lifecycle/common/lifecycle.js';
-import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 
 //#region State
 
@@ -236,6 +236,8 @@ export interface ISessionsListFixtureHeader {
 	readonly customizationMigrationsAvailable?: boolean;
 	/** Describes the Customizations navigation row's badge, which shows none unless given. */
 	readonly customizationsBadge?: string;
+	/** Opens the New split button's menu. */
+	readonly newMenuOpen?: boolean;
 }
 
 /** Everything a sessions list fixture renders. */
@@ -375,6 +377,11 @@ export class FixtureContextMenuService extends Disposable implements IContextMen
 			actionRunner,
 			getKeyBinding: delegate.getKeyBinding ?? (action => this.keybindingService.lookupKeybinding(action.id)),
 		}, defaultMenuStyles));
+		// Like the product context view, moved left as far as it needs to fit, as a menu opened near the right edge would not
+		const overflow = view.offsetLeft + view.offsetWidth - this.container.clientWidth;
+		if (overflow > 0) {
+			view.style.left = `${Math.max(0, view.offsetLeft - overflow)}px`;
+		}
 		store.add(menu.onDidCancel(() => this.shownMenu.clear()));
 		store.add(actionRunner.onDidRun(event => {
 			this.shownMenu.clear();
@@ -425,7 +432,11 @@ class SessionsListFixtureMenuService extends MenuService {
 				{ id: 'sessionsView.newQuickChat', title: 'New Quick Chat' },
 				{ id: 'workbench.action.sessions.newSession.pickFolderQuickPick', title: 'New Session in Folder...' },
 			].map(command => new MenuItemAction(command, undefined, undefined, undefined, undefined, contextKeyService, this.commandService));
-			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New', icon: Codicon.add }, undefined, newMenuActions);
+			// As the Workspace editor contributes it, apart from the ways to start a session, while workspaces are on
+			const newWorkspaceActions = SessionWorkspacesEnabledContext.getValue(contextKeyService) && SessionWorkspaceEditorAvailableContext.getValue(contextKeyService)
+				? [new Separator(), new MenuItemAction({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, title: 'New Workspace...' }, undefined, undefined, undefined, undefined, contextKeyService, this.commandService)]
+				: [];
+			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New', icon: Codicon.add }, undefined, [...newMenuActions, ...newWorkspaceActions]);
 			return {
 				onDidChange: Event.None,
 				getActions: () => SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [['navigation', [newMenu]]],
@@ -1066,6 +1077,16 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 	}
 	if (style === 'lightweightWithKeybindingBackground' && !container.querySelector('.agent-sessions-header-row .action-item.new-split-button.lightweight.lightweight-keybinding-background')) {
 		throw new Error('Expected the New Session action to render the lightweight keybinding-background style.');
+	}
+	if (header.newMenuOpen) {
+		const chevron = container.querySelector<HTMLElement>('.agent-sessions-header-row .action-item.new-split-button .codicon-drop-down-button');
+		if (!chevron) {
+			throw new Error('Expected the New split button\'s menu chevron.');
+		}
+		chevron.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+		if (!container.querySelector('.context-view')) {
+			throw new Error('Expected the New split button\'s menu to open.');
+		}
 	}
 }
 
