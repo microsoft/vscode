@@ -756,7 +756,7 @@ export class WorkspacePicker extends Disposable {
 				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && !this._isSameFolderList(previousFolders, folders);
 				// The selection following its workspace's folders below tells their change once
 				if (!followsWorkspaceFolders) {
-					this._reannounceRestoredSessionWorkspace();
+					this._reannounceRestoredSessionWorkspace(historyLoadState !== 'loading');
 				}
 				this._updateTriggerLabel();
 				if (followsWorkspaceFolders && workspaceUri && folders) {
@@ -1833,20 +1833,23 @@ export class WorkspacePicker extends Disposable {
 	 * Announces the restored selection again when its workspace resolves to other folders than when it was restored, so
 	 * that the draft is in the workspace as it is. A workspace whose file is missing leaves its folder selected alone.
 	 */
-	private _reannounceRestoredSessionWorkspace(): void {
+	private _reannounceRestoredSessionWorkspace(historyLoaded: boolean): void {
 		const previous = this._restoredSessionWorkspaceFolders;
-		if (previous === undefined) {
+		const workspaceUri = this._selectedSessionWorkspaceUri;
+		if (previous === undefined || !workspaceUri) {
+			return;
+		}
+		// One of VS Code's recent workspace files that can no longer be read is no longer listed, rather than missing: it is
+		// gone once VS Code's history loaded without it, and only not listed for now while it loads
+		const listed = this._workspacesEnabled.get() && !!this.sessionWorkspacesService.getWorkspace(workspaceUri);
+		if (!listed && !historyLoaded) {
 			return;
 		}
 		const folders = this._getSelectedSessionWorkspaceFolders();
-		if (folders === previous) {
+		if (listed && folders === previous) {
 			return;
 		}
-		const workspaceUri = this._selectedSessionWorkspaceUri;
-		if (!workspaceUri) {
-			return;
-		}
-		if (this.selectedSessionWorkspace?.missing) {
+		if (!listed || this.selectedSessionWorkspace?.missing) {
 			this._selectedSessionWorkspaceUri = undefined;
 			this._restoredSessionWorkspaceFolders = undefined;
 			this._watchSelectedWorkspaceFile();

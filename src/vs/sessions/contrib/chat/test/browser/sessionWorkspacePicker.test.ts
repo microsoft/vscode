@@ -704,10 +704,25 @@ suite('WorkspacePicker - Workspaces group', () => {
 		const loading = { folder: restored.selectedFolderUri?.path, unavailable: restored.isSelectedWorkspaceUnavailable };
 		await restored.whenWorkspaceRestored(CancellationToken.None);
 		catalog.set([host], undefined);
-		assert.deepStrictEqual({ loading, afterHistory: { workspace: restored.selectedSessionWorkspace?.name, unavailable: restored.isSelectedWorkspaceUnavailable } }, {
+		const afterHistory = { workspace: restored.selectedSessionWorkspace?.name, unavailable: restored.isSelectedWorkspaceUnavailable };
+
+		// Known when restored, then deleted: VS Code's history no longer lists it
+		const listed = observableValue<readonly IRecentSessionWorkspace[]>('listed', [host]);
+		const deleted = setupPicker(true, undefined, undefined, listed, storage).picker;
+		await deleted.whenWorkspaceRestored(CancellationToken.None);
+		const followed: string[] = [];
+		store.add(deleted.onDidChangeSelectedWorkspaceFolders(workspace => followed.push(workspace.path)));
+		const known = deleted.selectedSessionWorkspace?.name;
+		listed.set([], undefined);
+		assert.deepStrictEqual({
+			loading, afterHistory,
+			afterDelete: { known, folder: deleted.selectedFolderUri?.path, workspace: deleted.selectedSessionWorkspace?.name, unavailable: deleted.isSelectedWorkspaceUnavailable, followed },
+		}, {
 			loading: { folder: '/agent-host/app', unavailable: false },
 			// Forgotten once the history loaded without it
 			afterHistory: { workspace: undefined, unavailable: false },
+			// Its folder alone, as the draft is replaced keeping its choices
+			afterDelete: { known: 'Host', folder: '/agent-host/app', workspace: undefined, unavailable: false, followed: ['/ws/host.code-workspace'] },
 		});
 	});
 
