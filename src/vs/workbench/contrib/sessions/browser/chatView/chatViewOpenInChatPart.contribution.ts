@@ -12,12 +12,20 @@ import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { localize } from '../../../../../nls.js';
+import { IAgentHostEnablementService } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { ActiveAuxiliaryContext } from '../../../../common/contextkeys.js';
@@ -25,19 +33,21 @@ import { IViewDescriptorService } from '../../../../common/views.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { ChatViewId, IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
-import { localChatSessionType } from '../../../chat/common/chatSessionsService.js';
+import { IChatSessionsService, isAgentHostTarget, isRemoteAgentHostTarget, localChatSessionType } from '../../../chat/common/chatSessionsService.js';
+import { ILanguageModelsService } from '../../../chat/common/languageModels.js';
 import { getChatSessionType, getNewChatSessionResource, isUntitledChatSession } from '../../../chat/common/model/chatUri.js';
 import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
 import { IEditorWindowShownChat, IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
 import { IChatViewHostService } from '../../../chat/browser/chatViewHost.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
-import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../chat/common/constants.js';
+import { ChatConfiguration, ChatViewSessionsOpenChatIn, getDefaultNewChatSessionTypeAndReasonFromServices } from '../../../chat/common/constants.js';
 import { ILocalChatAvailabilityService } from '../../../chat/common/localChatAvailability.js';
 import { IEditorWindowSessionsRuntime } from '../editorWindow/editorWindowSessionsRuntime.js';
 import { AgentsViewAvailable } from '../agentsView/agentsChatPartContext.js';
 import { IEditorWindowChatPartService } from '../agentsView/agentsChatPartContribution.js';
 import { IEditorWindowPresentedChat, IEditorWindowPresenterOpenOptions, IEditorWindowSessionsPresenter, IEditorWindowSessionsPresenterService } from '../editorWindow/editorWindowSessionsPresenter.js';
 import { shouldRevealSessionEditor } from '../../../chat/browser/agentSessions/agentSessionsOpener.js';
+import { IAgentHostNewSessionFolderService } from '../../../chat/browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
 import { INewSessionTarget } from '../parts/chatView.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { EditorsOrder } from '../../../../common/editor.js';
@@ -91,10 +101,23 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 
 	constructor(
 		readonly activeChat: IObservable<IEditorWindowPresentedChat | undefined>,
-		private readonly _chatWidgetService: IChatWidgetService,
-		private readonly _chatViewHostService: IChatViewHostService,
-		private readonly _editorService: IEditorService,
 		private readonly _openComposerInEditor: boolean,
+		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
+		@IChatViewHostService private readonly _chatViewHostService: IChatViewHostService,
+		@IEditorService private readonly _editorService: IEditorService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IChatSessionsService private readonly _chatSessionsService: IChatSessionsService,
+		@IStorageService private readonly _storageService: IStorageService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
+		@ILocalChatAvailabilityService private readonly _localChatAvailabilityService: ILocalChatAvailabilityService,
+		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
+		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
+		@IAgentHostNewSessionFolderService private readonly _draftFolders: IAgentHostNewSessionFolderService,
+		@ILanguageModelsService private readonly _languageModelsService: ILanguageModelsService,
+		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@ILabelService private readonly _labelService: ILabelService,
+		@INotificationService private readonly _notificationService: INotificationService,
 	) { }
 
 	async openChat(session: ISession, chatResource: URI | undefined, options?: IEditorWindowPresenterOpenOptions): Promise<void> {
@@ -104,9 +127,48 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 
 	async openComposer(target: INewSessionTarget | undefined, options?: IEditorWindowPresenterOpenOptions): Promise<void> {
 		if (this._openComposerInEditor) {
-			await this._chatWidgetService.openSession(getNewChatSessionResource(target?.sessionTypeId ?? localChatSessionType), options?.sideBySide ? SIDE_GROUP : ACTIVE_GROUP, {
-				pinned: true, preserveFocus: options?.preserveFocus, explicitSessionType: target?.sessionTypeId,
+			const folder = target?.folderUri;
+			if (target?.requireDevContainer) {
+				this._notificationService.error(folder
+					? localize('editorArea.devContainerFolder', "Cannot start a Dev Container chat for {0} in Editor Area. Chat editors do not support Dev Containers. Switch Show Chat In to Chat Area to start it there.", this._labelService.getUriLabel(folder))
+					: localize('editorArea.devContainer', "Cannot start a Dev Container chat in Editor Area. Chat editors do not support Dev Containers. Switch Show Chat In to Chat Area to start it there."));
+				return;
+			}
+			const workspace = this._workspaceContextService.getWorkspace();
+			if (folder && !workspace.folders.some(candidate => this._uriIdentityService.extUri.isEqual(candidate.uri, folder))) {
+				this._notificationService.error(localize('editorArea.folderOutsideWorkspace', "Cannot start a chat in {0} in Editor Area because it is not a workspace folder in this window. Switch Show Chat In to Chat Area to use another folder.", this._labelService.getUriLabel(folder)));
+				return;
+			}
+			const offered = target?.providerId && this._sessionsManagementService.getAllProviderSessionTypes()
+				.find(({ providerId, sessionType }) => providerId === target.providerId && (!target.sessionTypeId || sessionType.id === target.sessionTypeId));
+			const explicitOverride = offered ? offered.sessionType.chatSessionType ?? offered.sessionType.id : target?.sessionTypeId;
+			const resolved = getDefaultNewChatSessionTypeAndReasonFromServices(
+				this._configurationService, this._chatSessionsService, this._storageService, workspace,
+				this._agentHostEnablementService.enabled.get(), { explicitOverride, localChatHidden: this._localChatAvailabilityService.hidden.get() },
+				this._agentHostEnablementService.managedSandboxEnforced.get(), requiresCopilotAgentHost(this._managedSettingsService, this._configurationService),
+			);
+			if (folder && (!isAgentHostTarget(resolved.sessionType) || isRemoteAgentHostTarget(resolved.sessionType))) {
+				const provider = offered ? offered.sessionType.label : this._chatSessionsService.getChatSessionContribution(resolved.sessionType)?.displayName ?? resolved.sessionType;
+				this._notificationService.error(localize('editorArea.providerFolder', "Cannot start a chat in {0} in Editor Area because the {1} chat editor does not accept a folder. Switch Show Chat In to Chat Area to choose a folder and a supported provider.", this._labelService.getUriLabel(folder), provider));
+				return;
+			}
+			const resource = getNewChatSessionResource(resolved.sessionType);
+			if (folder) {
+				this._draftFolders.setFolder(resource, folder, { updateDefault: false });
+			}
+			const widget = await this._chatWidgetService.openSession(resource, options?.sideBySide ? SIDE_GROUP : ACTIVE_GROUP, {
+				pinned: true, preserveFocus: options?.preserveFocus, sessionTypeSelectionReason: resolved.selectionReason,
+				explicitSessionType: resolved.selectionReason === 'explicitOverride' ? resolved.sessionType : undefined,
 			});
+			if (widget && target?.modeId) {
+				widget.input.setChatMode(target.modeId, false);
+			}
+			if (widget && target?.modelId) {
+				const metadata = this._languageModelsService.lookupLanguageModel(target.modelId);
+				if (metadata && (!metadata.targetChatSessionType || metadata.targetChatSessionType === resolved.sessionType)) {
+					widget.input.setCurrentLanguageModel({ identifier: target.modelId, metadata }, true, false);
+				}
+			}
 			return;
 		}
 		const aimed = target && { folder: target.folderUri, providerId: target.providerId, sessionType: target.sessionTypeId, modelId: target.modelId, modeId: target.modeId, requireDevContainer: target.requireDevContainer };
@@ -154,6 +216,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		@IEditorWindowSessionsPresenterService presenterService: IEditorWindowSessionsPresenterService,
 		@IAgentsModeService agentsModeService: IAgentsModeService,
 		@IProductService productService: IProductService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
 
@@ -197,7 +260,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		this._register(autorun(reader => {
 			// Not over the presenter of the chat part, which the Agents viewlet enables: its chats open there
 			if (editorArea.read(reader)) {
-				reader.store.add(presenterService.registerPresenter(new EditorAreaSessionsPresenter(editorChat, this._chatWidgetService, this._chatViewHostService, this._editorService, openComposerInEditor)));
+				reader.store.add(presenterService.registerPresenter(instantiationService.createInstance(EditorAreaSessionsPresenter, editorChat, openComposerInEditor)));
 				// The window shows the chat of the active chat editor, in place of the chat of the Chat view while there is one
 				const shown = derived(this, reader => {
 					const chat = editorChat.read(reader);

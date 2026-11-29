@@ -13,7 +13,6 @@ import { ChatAccountPolicyGateActiveContext } from '../../../../services/policie
 import { ChatAgentLocation, ChatModeKind, ChatPermissionLevel } from '../constants.js';
 
 export namespace ChatContextKeys {
-	export const chatViewNewChatsOpenInEditor = new RawContextKey<boolean>('chatViewNewChatsOpenInEditor', false, localize('chatViewNewChatsOpenInEditor', "Whether New Chat from the Chat view opens a chat editor."));
 	export const responseVote = new RawContextKey<string>('chatSessionResponseVote', '', { type: 'string', description: localize('interactiveSessionResponseVote', "When the response has been voted up, is set to 'up'. When voted down, is set to 'down'. Otherwise an empty string.") });
 	export const responseDetectedAgentCommand = new RawContextKey<boolean>('chatSessionResponseDetectedAgentOrCommand', false, { type: 'boolean', description: localize('chatSessionResponseDetectedAgentOrCommand', "When the agent or command was automatically detected") });
 	export const responseSupportsIssueReporting = new RawContextKey<boolean>('chatResponseSupportsIssueReporting', false, { type: 'boolean', description: localize('chatResponseSupportsIssueReporting', "True when the current chat response supports issue reporting.") });
@@ -178,6 +177,7 @@ export namespace ChatContextKeys {
 	export const agentSessionsViewerOrientation = new RawContextKey<number>('agentSessionsViewerOrientation', undefined, { type: 'number', description: localize('agentSessionsViewerOrientation', "Orientation of the agent sessions view in the chat view.") });
 	export const agentSessionsViewerPosition = new RawContextKey<number>('agentSessionsViewerPosition', undefined, { type: 'number', description: localize('agentSessionsViewerPosition', "Position of the agent sessions view in the chat view.") });
 	export const agentSessionsViewerVisible = new RawContextKey<boolean>('agentSessionsViewerVisible', undefined, { type: 'boolean', description: localize('agentSessionsViewerVisible', "Visibility of the agent sessions view in the chat view.") });
+	export const chatViewNewChatsOpenInEditor = new RawContextKey<boolean>('chatViewNewChatsOpenInEditor', false, localize('chatViewNewChatsOpenInEditor', "Whether New Chat from the Chat view opens a chat editor."));
 	/** Whether a chat widget shows a session chat, as the Agents window does, in whatever window: it then behaves as there. */
 	export const inSessionsChat = new RawContextKey<boolean>('chatInSessionsChat', false, { type: 'boolean', description: localize('chatInSessionsChat', "True when the chat widget shows a session chat, as the Agents Window does.") });
 	/** Whether an editor window shows the Sessions view, whose chat part replaces the Chat view: it is set as the window starts. */

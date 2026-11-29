@@ -19,10 +19,13 @@ import { IActionViewItemService } from '../../../../../../platform/actions/brows
 import { ContextKeyExpression, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
-import { TestWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { extUri } from '../../../../../../base/common/resources.js';
+import { TestWorkspace, testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IViewDescriptor, IViewDescriptorService, ViewContainer } from '../../../../../common/views.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
@@ -45,12 +48,14 @@ import { ActiveAuxiliaryContext, RemoteNameContext } from '../../../../../common
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { isUntitledChatSession, LocalChatSessionUri } from '../../../../chat/common/model/chatUri.js';
 import { IChatRequestVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
-import { IChat, ISession, SessionStatus } from '../../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionType, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { IEditorWindowShownChat, IEditorWindowShownChatBindOptions, IEditorWindowShownChatService } from '../../../browser/agentsView/editorWindowMainSessionHost.js';
 import { ChatConfiguration, ChatViewSessionsOpenChatIn, getDefaultNewChatSessionTypeAndReason, isEditorLocalAgentEnabled } from '../../../../chat/common/constants.js';
 import { NewChatAction } from '../../../../chat/browser/actions/chatNewActions.js';
 import { IChatSessionsService, localChatSessionType, SessionType } from '../../../../chat/common/chatSessionsService.js';
 import { MockChatSessionsService } from '../../../../chat/test/common/mockChatSessionsService.js';
+import { AgentHostNewSessionFolderService, IAgentHostNewSessionFolderService } from '../../../../chat/browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
+import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -143,10 +148,37 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		const partComposer = options.partComposerInput !== undefined ? new FakeChatWidget(options.partComposerInput) : undefined;
 		const widgets = new Map<string, FakeChatWidget>();
 		const widgetOf = (resource: URI | undefined) => (resource && widgets.get(resource.toString())) as IChatWidget | undefined;
+		const defaultFolder = URI.file('/default-workspace-folder');
+		const composerFolder = URI.file('/other-workspace-folder');
+		const foldersAtOpen = new Map<string, URI | undefined>();
+		const workspace = testWorkspace(defaultFolder, composerFolder);
+		const errors: string[] = [];
+		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({
+			error: message => { errors.push(String(message)); },
+		}));
+		instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: resource => resource.path }));
+		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+		const workspaceContextService = upcastPartial<IWorkspaceContextService>({
+			getWorkspace: () => workspace,
+			onDidChangeWorkspaceFolders: Event.None,
+		});
+		instantiationService.stub(IWorkspaceContextService, workspaceContextService);
+		instantiationService.stub(IStorageService, store.add(new TestStorageService()));
+		instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
+		instantiationService.stub(IAgentHostEnablementService, upcastPartial<IAgentHostEnablementService>({ enabled: constObservable(true), managedSandboxEnforced: constObservable(false) }));
+		instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
+		instantiationService.stub(ILanguageModelsService, upcastPartial<ILanguageModelsService>({}));
+		const draftFolders = store.add(new AgentHostNewSessionFolderService(
+			upcastPartial<IChatService>({ onDidDisposeSession: Event.None }),
+			workspaceContextService,
+			upcastPartial<IUriIdentityService>({ extUri }),
+		));
+		instantiationService.stub(IAgentHostNewSessionFolderService, draftFolders);
 		const editorOpens: { resource: URI; target: unknown; revealIfOpened: boolean | undefined; pinned?: boolean }[] = [];
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
 			getWidgetBySessionResource: resource => widgetOf(resource),
 			openSession: async (resource, target, openOptions, token) => {
+				foldersAtOpen.set(resource.toString(), draftFolders.resolveNewSessionPrimary(resource));
 				if (options.prepareEditorOpen) {
 					await options.prepareEditorOpen();
 				}
@@ -172,6 +204,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			closeEditors: async editors => { closedEditors.push(...editors.map(({ editor }) => (editor as ChatEditorInput).sessionResource!.path)); },
 		}));
 		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+			getAllProviderSessionTypes: () => [{ providerId: 'local-agent-host', sessionType: upcastPartial<ISessionType>({ id: 'claude', label: 'Claude', chatSessionType: SessionType.AgentHostClaude }) }],
 			onDidChangeSession: Event.None,
 			getSessionForChatResource: chatOfResource,
 			markRead: async () => true,
@@ -297,7 +330,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			}
 			activeEditorChanged.fire();
 		};
-		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode };
+		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode, defaultFolder, composerFolder, foldersAtOpen, errors };
 	}
 
 	test('switching to Editor Area opens the shown session as a pinned editor from either chat host', async () => {
@@ -431,6 +464,38 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			viewNewChats: [],
 			editorTargets: [ACTIVE_GROUP],
 		});
+	});
+
+	test('Editor Area resolves default and provider drafts, and sets the explicit folder before opening', async () => {
+		const fixture = setup({ chatOpenIn: 'editorArea' });
+		const presenter = fixture.presenters[0];
+		await presenter.openComposer(undefined);
+		await presenter.openComposer({ providerId: 'local-agent-host', sessionTypeId: 'claude' });
+		await presenter.openComposer({ folderUri: fixture.composerFolder });
+		await presenter.openComposer(undefined);
+		assert.deepStrictEqual(fixture.editorOpens.map(({ resource }) => [resource.scheme, fixture.foldersAtOpen.get(resource.toString())?.path]), [
+			[SessionType.AgentHostCopilot, fixture.defaultFolder.path],
+			[SessionType.AgentHostClaude, fixture.defaultFolder.path],
+			[SessionType.AgentHostCopilot, fixture.composerFolder.path],
+			[SessionType.AgentHostCopilot, fixture.defaultFolder.path],
+		]);
+	});
+
+	test('Editor Area reports unsupported folders and Dev Containers without opening a draft', async () => {
+		const fixture = setup({ chatOpenIn: 'editorArea' });
+		const presenter = fixture.presenters[0];
+		await presenter.openComposer({ folderUri: URI.file('/outside/worktree') });
+		await presenter.openComposer({ folderUri: fixture.composerFolder, requireDevContainer: true });
+		await presenter.openComposer({ folderUri: fixture.composerFolder, sessionTypeId: SessionType.CopilotCloud });
+		assert.deepStrictEqual({
+			opens: fixture.editorOpens,
+			handovers: fixture.handovers,
+			errors: fixture.errors.map((message, index) => [
+				message.includes(index === 0 ? '/outside/worktree' : fixture.composerFolder.path),
+				message.includes('Switch Show Chat In to Chat Area'),
+				message.includes(['not a workspace folder', 'do not support Dev Containers', 'does not accept a folder'][index]),
+			]),
+		}, { opens: [], handovers: [], errors: [[true, true, true], [true, true, true], [true, true, true]] });
 	});
 
 	test('editorArea shows the Chat view as chatArea does, only its sessions, and chatPanel keeps its chat', () => {
