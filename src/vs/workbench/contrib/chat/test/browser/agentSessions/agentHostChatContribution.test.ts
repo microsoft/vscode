@@ -20659,6 +20659,51 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual((configChanged!.action as { config: Record<string, unknown> }).config, config);
 		}));
 
+		test('handler forwards a draft\'s worktree folders on the eager-create path only when the session offers them', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const forwarded = [];
+			for (const offered of [false, true]) {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				const sessionUri = AgentSession.uri('copilot', `eager-folders-${offered}`);
+				agentHostService.sessionStates.set(sessionUri.toString(), {
+					...createSessionState({ resource: sessionUri.toString(), provider: 'copilot', title: 'Test', status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString() }),
+					lifecycle: SessionLifecycle.Ready,
+					turns: [],
+					config: {
+						schema: {
+							type: 'object', properties: {
+								[SessionConfigKey.Isolation]: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'] },
+								...(offered ? { [SessionConfigKey.WorktreeFolders]: { type: 'string' as const, title: 'Worktree Folders', enum: ['primary', 'all'] } } : {}),
+							}
+						},
+						values: { [SessionConfigKey.Isolation]: 'worktree' },
+					},
+				});
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: `/eager-folders-${offered}` });
+				const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+				disposables.add(toDisposable(() => chatSession.dispose()));
+				agentHostService.dispatchedActions.length = 0;
+
+				const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+				const turnPromise = registered.impl.invoke(
+					makeRequest({ message: 'Hello', sessionResource, agentHostSessionConfig: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'primary' } }),
+					() => { }, [], CancellationToken.None,
+				);
+				await timeout(10);
+				const turnDispatch = agentHostService.turnActions[0];
+				const turnAction = turnDispatch.action as ITurnStartedAction;
+				agentHostService.fireAction({ channel: turnDispatch.channel.toString(), action: turnDispatch.action, serverSeq: 1, origin: { clientId: agentHostService.clientId, clientSeq: turnDispatch.clientSeq } });
+				agentHostService.fireAction({ channel: turnDispatch.channel.toString(), action: { type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', turnId: turnAction.turnId } as ChatAction, serverSeq: 2, origin: undefined });
+				await turnPromise;
+
+				const configChanged = agentHostService.dispatchedActions.find(d => d.action.type === ActionType.SessionConfigChanged);
+				forwarded.push((configChanged?.action as { config: Record<string, unknown> } | undefined)?.config);
+			}
+			assert.deepStrictEqual(forwarded, [
+				{ [SessionConfigKey.Isolation]: 'worktree' },
+				{ [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'primary' },
+			]);
+		}));
+
 		test('handler forwards configured hook locations for regular workbench sessions', async () => {
 			const workspace = URI.file('/workspace');
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, {
