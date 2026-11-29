@@ -73,10 +73,9 @@ export function toLineRanges(selections: readonly Selection[], textDocument: Tex
 		}
 
 		const [last, ...rest] = result;
-		const intersection = l.intersection(last);
 
-		if (intersection) {
-			return [intersection, ...rest];
+		if (l.intersection(last)) {
+			return [last.union(l), ...rest];
 		}
 
 		if (l.start.line === last.end.line + 1) {
