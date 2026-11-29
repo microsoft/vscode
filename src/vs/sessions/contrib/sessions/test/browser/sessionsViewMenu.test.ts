@@ -93,8 +93,12 @@ suite('Sessions - View Menu', () => {
 			container.style.setProperty('--vscode-widget-border', 'initial');
 			container.style.setProperty('--vscode-editorWidget-border', '#607080');
 			container.style.setProperty('--vscode-strokeThickness', '1px');
-			const titleRow = container.appendChild($('div'));
-			const header = { row: titleRow, label: titleRow.appendChild($('span')), actions: titleRow.appendChild($('div')) };
+			container.style.setProperty('--vscode-spacing-size40', '4px');
+			container.style.setProperty('--vscode-spacing-size60', '6px');
+			container.style.setProperty('--vscode-spacing-size80', '8px');
+			container.style.setProperty('--vscode-spacing-size100', '10px');
+			const titleRow = container.appendChild($('.agent-sessions-header-row'));
+			const header = { row: titleRow, label: titleRow.appendChild($('span.agent-sessions-header-label')), actions: titleRow.appendChild($('.agent-sessions-header-actions')) };
 			const findRow = container.appendChild($('div'));
 			findRow.style.display = 'none';
 			const find = findRow.appendChild($('div'));
@@ -156,6 +160,28 @@ suite('Sessions - View Menu', () => {
 			assert.deepStrictEqual([...row.querySelectorAll('.scope-picker .action-label')].map(control => mainWindow.getComputedStyle(control).borderTopColor),
 				['rgb(96, 112, 128)', 'rgb(96, 112, 128)']);
 			const funnel = button('Filter Sessions');
+			const findAction = button('Find Session');
+			const environmentPill = row.querySelector<HTMLElement>('.environment-picker .action-label')!;
+			const geometry = () => {
+				const filterBounds = funnel.getBoundingClientRect();
+				const findBounds = findAction.getBoundingClientRect();
+				return {
+					aligned: Math.abs(findBounds.right - header.actions.getBoundingClientRect().right) < 1,
+					noOverlap: environmentPill.getBoundingClientRect().right <= filterBounds.left && filterBounds.right <= findBounds.left,
+					sameRow: filterBounds.top === findBounds.top,
+					actionWidths: [filterBounds.width, findBounds.width],
+				};
+			};
+			const wide = geometry();
+			container.style.width = '180px';
+			const narrow = geometry();
+			const truncates = [...row.querySelectorAll('.scope-label')].some(label => label.scrollWidth > label.clientWidth);
+			container.style.width = '900px';
+			assert.deepStrictEqual({ wide, narrow, truncates }, {
+				wide: { aligned: true, noOverlap: true, sameRow: true, actionWidths: narrow.actionWidths },
+				narrow: { aligned: true, noOverlap: true, sameRow: true, actionWidths: wide.actionWidths },
+				truncates: true,
+			});
 			const checked = () => funnel.classList.contains('checked');
 			const initial = checked();
 			funnel.click();

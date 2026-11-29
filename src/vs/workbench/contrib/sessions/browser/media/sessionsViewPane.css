@@ -211,6 +211,7 @@
 		align-items: center;
 		gap: var(--vscode-spacing-size40);
 		padding: 0 var(--vscode-spacing-size80) var(--vscode-spacing-size40);
+		padding-inline-end: var(--vscode-spacing-size100);
 	}
 
 	.sessions-filter-row-scope {
@@ -245,6 +246,7 @@
 
 	.sessions-filter-row-actions {
 		flex: none;
+		margin-inline-start: auto;
 	}
 
 	.sessions-filter-row[hidden],
