@@ -134,7 +134,8 @@ async function collectDirectoryFiles(fileService: IFileService, logService: ILog
  * source file system is case-insensitive.
  */
 async function readSkillDirectoryIgnore(fileService: IFileService, logService: ILogService, root: URI, directory: URI, children: readonly IFileStat[] | undefined, queueFileOperation: QueueFileOperation, parent: IgnoreFile | undefined): Promise<IgnoreFile | undefined> {
-	const gitignore = children?.find(child => child.name === '.gitignore' && child.isFile && !child.isSymbolicLink);
+	const ignoreCase = !fileService.hasCapability(directory, FileSystemProviderCapabilities.PathCaseSensitive);
+	const gitignore = children?.find(child => (ignoreCase ? child.name.toLowerCase() : child.name) === '.gitignore' && child.isFile && !child.isSymbolicLink);
 	if (!gitignore) {
 		return parent;
 	}
@@ -144,7 +145,6 @@ async function readSkillDirectoryIgnore(fileService: IFileService, logService: I
 	}
 	try {
 		const content = await queueFileOperation(() => fileService.readFile(gitignore.resource));
-		const ignoreCase = !fileService.hasCapability(gitignore.resource, FileSystemProviderCapabilities.PathCaseSensitive);
 		return new IgnoreFile(content.value.toString(), `/${relativeDirectory}`, parent, ignoreCase);
 	} catch (error) {
 		if (isCancellationError(error)) {
