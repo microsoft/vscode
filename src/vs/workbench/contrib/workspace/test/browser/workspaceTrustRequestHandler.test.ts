@@ -32,9 +32,9 @@ suite('WorkspaceTrustRequestHandler', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function getResourcesTrustDetails(options: ResourceTrustRequestOptions): Promise<string[]> {
+	async function getResourcesTrustPrompt(options: ResourceTrustRequestOptions): Promise<{ message: string; buttons: string[]; details: string[] }> {
 		const resourcesTrustRequest = disposables.add(new Emitter<ResourceTrustRequestOptions>());
-		const details = new DeferredPromise<string[]>();
+		const shown = new DeferredPromise<{ message: string; buttons: string[]; details: string[] }>();
 
 		const trustRequestService = new class extends mock<IWorkspaceTrustRequestService>() {
 			override readonly onDidInitiateOpenFilesTrustRequest = Event.None;
@@ -43,7 +43,11 @@ suite('WorkspaceTrustRequestHandler', () => {
 		};
 		const dialogService = new class extends mock<IDialogService>() {
 			override async prompt<T>(prompt: IPrompt<T>) {
-				details.complete((prompt.custom && typeof prompt.custom === 'object' ? prompt.custom.markdownDetails ?? [] : []).map(detail => detail.markdown.value));
+				shown.complete({
+					message: prompt.message,
+					buttons: (prompt.buttons ?? []).map(button => button.label),
+					details: (prompt.custom && typeof prompt.custom === 'object' ? prompt.custom.markdownDetails ?? [] : []).map(detail => detail.markdown.value),
+				});
 				return { result: undefined };
 			}
 		};
@@ -60,7 +64,11 @@ suite('WorkspaceTrustRequestHandler', () => {
 		disposables.add(new WorkspaceTrustRequestHandler(dialogService, new class extends mock<ICommandService>() { }, labelService, new TestContextService(), disposables.add(new TestWorkspaceTrustManagementService()), trustRequestService, environmentService, productService));
 		resourcesTrustRequest.fire(options);
 
-		return details.p;
+		return shown.p;
+	}
+
+	async function getResourcesTrustDetails(options: ResourceTrustRequestOptions): Promise<string[]> {
+		return (await getResourcesTrustPrompt(options)).details;
 	}
 
 	test('names the remote agent environment and explains the trust scope', async () => {
@@ -114,6 +122,25 @@ suite('WorkspaceTrustRequestHandler', () => {
 			'Trusting this folder will also mark it as trusted in Code - OSS.',
 		]);
 	});
+	test('asks for several folders in one prompt that lists them all', async () => {
+		const prompt = await getResourcesTrustPrompt({
+			uri: URI.file('/work/alpha'),
+			uris: [URI.file('/work/alpha'), URI.file('/work/beta')],
+			message: 'Message.',
+		});
+
+		assert.deepStrictEqual({ ...prompt, details: prompt.details.filter((_, index) => index !== 1) }, {
+			message: 'Do you trust the authors of the files in these folders?',
+			buttons: ['&&Trust Folders & Continue'],
+			details: [
+				'Message.',
+				'`/work/alpha`',
+				'`/work/beta`',
+				'Trusting these folders will also mark them as trusted in Code - OSS.',
+			],
+		});
+	});
+
 	test('the startup trust prompt names the folder it will trust while at an alternate location', async () => {
 		const primary = URI.file('/safe/project');
 		const alternate = URI.file('/external/checkouts/feature');

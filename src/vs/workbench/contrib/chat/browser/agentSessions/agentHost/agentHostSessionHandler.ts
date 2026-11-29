@@ -8373,19 +8373,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return true;
 		}
 
-		// Prompt for each untrusted folder one at a time (trust dialogs are modal).
 		// A folder in the open workspace is gated via whole-workspace trust (matching
-		// extension-host chat); others via per-resource trust.
-		for (const folder of untrustedFolders) {
-			if (!this._workspaceContextService.getWorkspaceFolder(folder) || !this._workspaceTrustManagementService.isWorkspaceTrusted()) {
+		// extension-host chat); the others are asked for together, in one request.
+		const workspaceFolders = untrustedFolders.filter(folder => this._workspaceContextService.getWorkspaceFolder(folder));
+		const otherFolders = untrustedFolders.filter(folder => !this._workspaceContextService.getWorkspaceFolder(folder));
+		if (workspaceFolders.length) {
+			if (!this._workspaceTrustManagementService.isWorkspaceTrusted()) {
 				onInteractionRequired();
 			}
-			const trusted = this._workspaceContextService.getWorkspaceFolder(folder)
-				? await this._workspaceTrustRequestService.requestWorkspaceTrust({ message })
-				: await this._workspaceTrustRequestService.requestResourcesTrust({ uri: folder, message });
-			if (!trusted) {
+			if (!await this._workspaceTrustRequestService.requestWorkspaceTrust({ message })) {
 				return false;
 			}
+		}
+		if (otherFolders.length) {
+			onInteractionRequired();
+			return !!await this._workspaceTrustRequestService.requestResourcesTrust({ uri: otherFolders[0], uris: otherFolders, message });
 		}
 		return true;
 	}

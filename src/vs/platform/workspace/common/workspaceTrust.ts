@@ -20,6 +20,11 @@ export interface WorkspaceTrustRequestButton {
 
 export interface ResourceTrustRequestOptions {
 	readonly uri: URI;
+	/**
+	 * All the resources to trust together, `uri` among them. Those not yet trusted are asked for in one request and
+	 * trusted or not together.
+	 */
+	readonly uris?: readonly URI[];
 	readonly message?: string;
 	/** Label of the remote agent environment hosting the resource, when it is not on this computer. */
 	readonly remoteHostLabel?: string;

@@ -872,6 +872,8 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 
 	private readonly _resourcesTrustRequestPromises = new ResourceMap<Promise<boolean | undefined>>();
 	private readonly _resourcesTrustRequestResolvers = new ResourceMap<(trusted: boolean | undefined) => void>();
+	/** The resources a request trusts together, by the resource the request is for. */
+	private readonly _resourcesTrustRequestUris = new ResourceMap<readonly URI[]>();
 
 	private _workspaceTrustRequestPromise?: Promise<boolean | undefined>;
 	private _workspaceTrustRequestResolver?: (trusted: boolean | undefined) => void;
@@ -988,7 +990,7 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 
 		const trusted = result === WorkspaceTrustUriResponse.Open;
 		try {
-			await this.workspaceTrustManagementService.setUrisTrust([uri], trusted);
+			await this.workspaceTrustManagementService.setUrisTrust([...this._resourcesTrustRequestUris.get(uri) ?? [uri]], trusted);
 			resolver(trusted);
 		} catch (error) {
 			resolver(undefined);
@@ -996,28 +998,33 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 		} finally {
 			this._resourcesTrustRequestResolvers.delete(uri);
 			this._resourcesTrustRequestPromises.delete(uri);
+			this._resourcesTrustRequestUris.delete(uri);
 		}
 	}
 
 	async requestResourcesTrust(options: ResourceTrustRequestOptions): Promise<boolean | undefined> {
 		// Check if all resources are already trusted
-		const resourcesTrustInfo = await this.workspaceTrustManagementService.getUriTrustInfo(options.uri);
-		if (resourcesTrustInfo.trusted) {
+		const uris = options.uris ?? [options.uri];
+		const resourcesTrustInfo = await Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri)));
+		const untrusted = uris.filter((_, index) => !resourcesTrustInfo[index].trusted);
+		if (untrusted.length === 0) {
 			return true;
 		}
 
 		// Return existing promise for this URI
-		const existingPromise = this._resourcesTrustRequestPromises.get(options.uri);
+		const uri = untrusted[0];
+		const existingPromise = this._resourcesTrustRequestPromises.get(uri);
 		if (existingPromise) {
 			return existingPromise;
 		}
 
-		// Create a new promise for this URI
+		// Create a new promise for this URI, which asks for the untrusted resources only
 		const promise = new Promise<boolean | undefined>(resolve => {
-			this._resourcesTrustRequestResolvers.set(options.uri, resolve);
+			this._resourcesTrustRequestResolvers.set(uri, resolve);
 		});
-		this._resourcesTrustRequestPromises.set(options.uri, promise);
-		this._onDidInitiateResourcesTrustRequest.fire(options);
+		this._resourcesTrustRequestPromises.set(uri, promise);
+		this._resourcesTrustRequestUris.set(uri, untrusted);
+		this._onDidInitiateResourcesTrustRequest.fire(options.uris ? { ...options, uri, uris: untrusted } : options);
 
 		return promise;
 	}

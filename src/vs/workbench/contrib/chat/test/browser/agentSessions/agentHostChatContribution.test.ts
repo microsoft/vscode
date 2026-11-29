@@ -1150,7 +1150,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		}
 		override async requestResourcesTrust(options: ResourceTrustRequestOptions): Promise<boolean | undefined> {
 			trustController.resourcesTrustCalls++;
-			trustController.resourcesTrustUris.push(options.uri);
+			trustController.resourcesTrustUris.push(...options.uris ?? [options.uri]);
 			return trustController.result;
 		}
 	});
@@ -10074,6 +10074,49 @@ suite('AgentHostChatContribution', () => {
 				created: 0,
 				resourcesTrustUris: [untrustedFolder.toString()],
 				workspaceTrustCalls: 0,
+			});
+		});
+
+		test('asks for the untrusted folders of a session of several folders in one request', async () => {
+			const { agentHostService, chatAgentService, trustController } = createContribution(disposables);
+			trustController.result = false;
+			const alpha = URI.file('/repo-alpha');
+			const beta = URI.file('/repo-beta');
+			const trusted = URI.file('/repo-trusted');
+			trustController.trustedUris.add(trusted.toString());
+			const backendSession = AgentSession.uri('copilot', 'folders-x');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(),
+					provider: 'copilot',
+					title: 'Folders',
+					status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(),
+					modifiedAt: new Date().toISOString(),
+					workingDirectories: [alpha.toString(), trusted.toString(), beta.toString()],
+				}),
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+			});
+			agentHostService.addSession({ session: backendSession, startTime: 1000, modifiedTime: 2000, summary: 'Folders', workingDirectories: [alpha, trusted, beta] });
+			disposables.add(agentHostService.getSubscription(StateComponents.Session, backendSession));
+
+			const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+			const result = await registered.impl.invoke(
+				makeRequest({ message: 'Hello', sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/folders-x' }) }),
+				() => { }, [], CancellationToken.None,
+			);
+
+			assert.deepStrictEqual({
+				result,
+				created: agentHostService.createSessionCalls.length,
+				requests: trustController.resourcesTrustCalls,
+				resourcesTrustUris: trustController.resourcesTrustUris.map(uri => uri.toString()),
+			}, {
+				result: {},
+				created: 0,
+				requests: 1,
+				resourcesTrustUris: [alpha.toString(), beta.toString()],
 			});
 		});
 

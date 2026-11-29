@@ -1697,6 +1697,42 @@ suite('Workspace Trust', () => {
 		}
 	});
 
+	suite('Resources trust request', () => {
+		test('asks for the untrusted resources of a request together, and trusts or not all of them in one change', async () => {
+			const trusted = URI.file('/trusted');
+			const alpha = URI.file('/alpha');
+			const beta = URI.file('/beta');
+			const changes: { uris: string[]; trusted: boolean }[] = [];
+			instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: uri.toString() === trusted.toString() }; }
+				override async setUrisTrust(uris: URI[], trusted: boolean) { changes.push({ uris: uris.map(uri => uri.path), trusted }); }
+			});
+			const requests = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+			const asked: { uri: string; uris: string[] | undefined }[] = [];
+			store.add(requests.onDidInitiateResourcesTrustRequest(options => asked.push({ uri: options.uri.path, uris: options.uris?.map(uri => uri.path) })));
+			const answer = async (response: WorkspaceTrustUriResponse) => {
+				const request = requests.requestResourcesTrust({ uri: trusted, uris: [trusted, alpha, beta] });
+				await Event.toPromise(requests.onDidInitiateResourcesTrustRequest);
+				await requests.completeResourcesTrustRequest(alpha, response);
+				return request;
+			};
+
+			assert.deepStrictEqual({
+				accepted: await answer(WorkspaceTrustUriResponse.Open),
+				declined: await answer(WorkspaceTrustUriResponse.Cancel),
+				allTrusted: await requests.requestResourcesTrust({ uri: trusted, uris: [trusted] }),
+				asked,
+				changes,
+			}, {
+				accepted: true,
+				declined: false,
+				allTrusted: true,
+				asked: [{ uri: '/alpha', uris: ['/alpha', '/beta'] }, { uri: '/alpha', uris: ['/alpha', '/beta'] }],
+				changes: [{ uris: ['/alpha', '/beta'], trusted: true }, { uris: ['/alpha', '/beta'], trusted: false }],
+			});
+		});
+	});
+
 	function getUserSettings(enabled: boolean, emptyWindow: boolean) {
 		return { workspace: { trust: { emptyWindow, enabled } } };
 	}
