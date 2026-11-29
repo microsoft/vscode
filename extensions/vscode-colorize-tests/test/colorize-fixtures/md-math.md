@@ -171,3 +171,14 @@ x $12.45
 <!-- Should not interpret text for skipped percent (\%) -->
 
 $$ \% Should not be highlighted $$
+
+<!-- Escaped dollars must not hide code spans (#335663) -->
+
+Literal \$ before `admin` and `admin` before \$.
+
+Odd \\\$$ before `code` and \$$ after. Both escaped: \$\$.
+
+Even \\$x\$ + y\\$ and \\$$x\$$ + y\\$$.
+
+Continue $$x\$$ past the escaped delimiter
+    and close here\\$$ outside.
