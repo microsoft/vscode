@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { DecorationInput, DecorationKindInput, DecorationStrokeStyle } from './editorViewTypes.js';
+import type { ITextDecorationLines } from './editorViewTextStyles.js';
 import { Color } from '../../../../base/common/color.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -33,6 +34,12 @@ export interface IInlineTextStyle {
 	readonly opacity?: number;
 	readonly bold?: true;
 	readonly italic?: true;
+	/**
+	 * The decoration's underline and line-through (deprecated symbols, detected
+	 * links). They replace the token's own `.mtku`/`.mtks` lines, whose rules
+	 * rank below decoration rules on the DOM span.
+	 */
+	readonly lines?: ITextDecorationLines;
 }
 
 /** Sentinel parent color: a decoration that sets `color` computes to something else. */
@@ -108,7 +115,8 @@ export class EditorViewDecorationResolver {
 	 * Resolve the text paint of a span carrying `className` (one or more inline
 	 * decoration classes) on top of its token classes. Returns `undefined` when
 	 * the classes paint something the renderer can't draw in place yet (boxes,
-	 * text decorations, pseudo-element content) or change the text's width.
+	 * other text decoration lines, pseudo-element content) or change the
+	 * text's width.
 	 */
 	public resolveInlineStyle(className: string): IInlineTextStyle | undefined {
 		const cached = this._inlineCache.get(className);
@@ -138,6 +146,10 @@ export class EditorViewDecorationResolver {
 				|| this._pseudoElementPaints(window.getComputedStyle(this._inlineProbe, '::after'))) {
 				return undefined;
 			}
+			const lines = this._readTextDecorationLines(style, baseline);
+			if (lines === null) {
+				return undefined;
+			}
 
 			let foreground: number | undefined;
 			const sentinel = Color.Format.CSS.parse(INLINE_SENTINEL_COLOR);
@@ -153,7 +165,7 @@ export class EditorViewDecorationResolver {
 			}
 			const italic = style.fontStyle !== 'normal' && baseline.fontStyle === 'normal';
 			const bold = Number.parseInt(style.fontWeight, 10) >= 600 && Number.parseInt(baseline.fontWeight, 10) < 600;
-			if (foreground === undefined && !(opacity < 1) && !italic && !bold) {
+			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines) {
 				return undefined;
 			}
 			return {
@@ -162,10 +174,44 @@ export class EditorViewDecorationResolver {
 				...(opacity < 1 ? { opacity: Math.max(0, opacity) } : {}),
 				...(bold ? { bold: true } : {}),
 				...(italic ? { italic: true } : {}),
+				...(lines ? { lines } : {}),
 			};
 		} finally {
 			this._inlineContainer.remove();
 		}
+	}
+
+	/**
+	 * The `text-decoration` lines a decoration draws, if the renderer draws
+	 * them as it draws token lines: solid, `auto` thick, and underlines at
+	 * `text-underline-position: under` (as `.mtku` and `.detected-link` set).
+	 * `undefined` when the decoration draws no lines, `null` when it draws
+	 * others, such as wavy or overlines, or `goto-definition-link`'s underline
+	 * at the default position, near the baseline.
+	 */
+	private _readTextDecorationLines(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): ITextDecorationLines | undefined | null {
+		const line = style.textDecorationLine;
+		if (line === baseline.textDecorationLine) {
+			return undefined;
+		}
+		const kinds = line.split(/\s+/);
+		const underline = kinds.includes('underline');
+		const strikethrough = kinds.includes('line-through');
+		if (kinds.some(kind => kind !== 'underline' && kind !== 'line-through')
+			|| style.textDecorationStyle !== 'solid'
+			|| style.getPropertyValue('text-decoration-thickness') !== 'auto'
+			|| (underline && (style.getPropertyValue('text-underline-position') !== 'under'
+				|| style.getPropertyValue('text-underline-offset') !== 'auto'))) {
+			return null;
+		}
+		// The computed `currentcolor` is the text color.
+		if (style.textDecorationColor === style.color) {
+			return { underline, strikethrough };
+		}
+		const color = this._visibleColor(style.textDecorationColor);
+		return color
+			? { underline, strikethrough, color: this._packColor(color) }
+			: { underline: false, strikethrough: false };
 	}
 
 	/** Paint or geometry the renderer cannot draw in place of DOM text yet. */
@@ -190,7 +236,6 @@ export class EditorViewDecorationResolver {
 			'letter-spacing',
 			'word-spacing',
 			'text-transform',
-			'text-decoration-line',
 			'text-shadow',
 			'box-shadow',
 			'filter',

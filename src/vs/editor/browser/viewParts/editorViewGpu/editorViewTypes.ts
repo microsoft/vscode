@@ -99,6 +99,8 @@ export interface TokenInput {
 	italic?: boolean;
 	underline?: boolean;
 	strikethrough?: boolean;
+	/** The underline and line-through color; omitted means `foreground`. */
+	decorationColor?: number;
 }
 
 export interface LineInput {

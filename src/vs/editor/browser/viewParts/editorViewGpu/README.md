@@ -214,15 +214,22 @@ probe span inside the editor root (`.view-line > span > span.mtk1 …`) asks the
 browser for each class combination's computed style. Color applies only when
 its rule wins over token colors, as in the DOM. Opacity (and
 `visibility: hidden`), italic and bold become token overrides, applied by
-splitting tokens at decoration edges. No renderer API is needed.
+splitting tokens at decoration edges. Solid underlines at
+`text-underline-position: under` and line-throughs (deprecated symbols,
+detected links) replace the token's own `.mtku`/`.mtks` lines, as decoration
+rules outrank those on the DOM span. Their `text-decoration-color` becomes
+the token's `decorationColor` unless it is `currentcolor`, so a deprecated
+call is struck through in the editor foreground, not its text color.
 
 Decorations whose CSS the GPU cannot draw in place of DOM text are left out, so
-their text keeps its token paint: backgrounds, borders, outlines, text
-decorations, padding or margins, font size or family, letter spacing, other
-font weights, `display` changes, shadows and filters, and `::before`/`::after`
-content (including `beforeContentClassName`/`afterContentClassName`).
-Width-only injected text is left out too. These need a DOM fallback for the
-affected spans (planned).
+their text keeps its token paint: backgrounds, borders, outlines, other text
+decoration lines (wavy, dotted or dashed lines, overlines, and underlines at
+the default position, such as `goto-definition-link`'s), padding or margins,
+font size or family, letter spacing, other font weights, `display` changes,
+shadows and filters, and `::before`/`::after` content (including
+`beforeContentClassName`/`afterContentClassName`). Width-only injected text is
+left out too. The DOM view lines hold no text in this mode, so nothing falls
+back to them; these need a DOM fallback for the affected spans (planned).
 
 High-contrast themes color selected text with `editor.selectionForeground`, as
 `ViewLine` does with `inline-selected-text` spans. It is applied last, over

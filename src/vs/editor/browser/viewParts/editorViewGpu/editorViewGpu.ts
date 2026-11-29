@@ -81,8 +81,10 @@ export interface EditorViewGpuCapabilities {
 	 */
 	readonly foldingControls: boolean;
 	/**
-	 * Supported content decoration paints are GPU-owned individually; the DOM
-	 * overlay remains mounted for every unsupported class/style.
+	 * Supported content decoration paints (`className`) are GPU-owned
+	 * individually; the DOM overlay remains mounted for every unsupported
+	 * class/style. Inline decorations (`inlineClassName`) have no DOM fallback:
+	 * the renderer draws their text, and paint it can't draw is left out.
 	 */
 	readonly supportedContentDecorations: boolean;
 	/**
@@ -896,8 +898,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * runs. Overlapping decorations combine their classes like the DOM's
 	 * `LineDecorationsNormalizer`, and the browser's cascade resolves each
 	 * combination. Decorations whose CSS needs DOM rendering (boxes, text
-	 * decorations, width changes, pseudo-element content) are left out, so the
-	 * text keeps its token paint. Lines the last decoration query did not cover
+	 * decoration lines other than solid underlines and line-throughs, width
+	 * changes, pseudo-element content) are left out, so the text keeps its
+	 * token paint: the DOM view lines hold no text in this mode, so nothing
+	 * falls back to them. Lines the last decoration query did not cover
 	 * get only their injected text's paint; they are off screen.
 	 */
 	private _inlineStyleRuns(viewLineNumber: number, lineData: ViewLineData): IInlineStyleRun[] {
@@ -1801,6 +1805,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._updateBlinking();
 		// `lineNumbers` and `renderFinalNewline` decide the gutter labels.
 		this._lineStateDirty = true;
+		// `showDeprecated` and `showUnused` scope decoration rules with editor
+		// root classes, so the resolved paint changes with them.
+		if (e.hasChanged(EditorOption.editorClassName)) {
+			this._sync.scheduleFullReload();
+			this._decorationResolver.clear();
+			this._decorationsDirty = true;
+		}
 		return true;
 	}
 	public override onCursorStateChanged(e: viewEvents.ViewCursorStateChangedEvent): boolean {

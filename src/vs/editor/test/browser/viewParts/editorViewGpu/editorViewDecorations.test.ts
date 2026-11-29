@@ -273,12 +273,44 @@ suite('EditorViewDecorationResolver', () => {
 			.monaco-editor .small { color: red; font-size: 9px; }
 			.monaco-editor .spaced { color: red; letter-spacing: 2px; }
 			.monaco-editor .underlined { color: red; text-decoration: underline; }
+			.monaco-editor .wavy { text-decoration: underline wavy red; text-underline-position: under; }
+			.monaco-editor .overlined { text-decoration: overline; }
 			.monaco-editor .semibold { font-weight: 600; }
 			.monaco-editor .block { color: red; display: inline-block; }
 			.monaco-editor .before::before { content: 'x'; }
 		`);
-		for (const className of ['chip', 'boxed', 'padded', 'small', 'spaced', 'underlined', 'semibold', 'block', 'before']) {
+		for (const className of ['chip', 'boxed', 'padded', 'small', 'spaced', 'underlined', 'wavy', 'overlined', 'semibold', 'block', 'before']) {
 			assert.strictEqual(inlineResolver.resolveInlineStyle(className), undefined, className);
 		}
+	});
+
+	test('resolves the underlines and line-throughs of deprecated symbols and links', () => {
+		const inlineResolver = resolver(`
+			.monaco-editor .mtk1 { color: rgb(200, 200, 200); }
+			.monaco-editor.showDeprecated .deprecated { text-decoration: line-through; text-decoration-color: rgb(212, 212, 212); }
+			.monaco-editor .link { text-decoration: underline; text-underline-position: under; }
+			.monaco-editor .active-link { text-decoration: underline; text-underline-position: under; color: rgb(0, 0, 255) !important; }
+			.monaco-editor .invisible-lines { text-decoration: underline line-through; text-underline-position: under; text-decoration-color: transparent; }
+		`);
+		const style = (className: string) => {
+			const resolved = inlineResolver.resolveInlineStyle(className);
+			return resolved && { ...resolved, id: undefined };
+		};
+
+		assert.strictEqual(style('deprecated'), undefined, 'without showDeprecated');
+		editorRoot.classList.add('showDeprecated');
+		inlineResolver.clear();
+		assert.deepStrictEqual({
+			deprecated: style('deprecated'),
+			link: style('link'),
+			activeLink: style('active-link'),
+			invisibleLines: style('invisible-lines'),
+		}, {
+			deprecated: { id: undefined, lines: { underline: false, strikethrough: true, color: 0xd4d4d4ff } },
+			// `currentcolor` lines follow the text color.
+			link: { id: undefined, lines: { underline: true, strikethrough: false } },
+			activeLink: { id: undefined, foreground: 0x0000ffff, lines: { underline: true, strikethrough: false } },
+			invisibleLines: { id: undefined, lines: { underline: false, strikethrough: false } },
+		});
 	});
 });
