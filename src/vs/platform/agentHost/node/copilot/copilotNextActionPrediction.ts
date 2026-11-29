@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionPredictionUpdatePresenceRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NextActionActivityEvent, NextActionEditDecision, NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionPredictionUpdatePresenceRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import { raceTimeout } from '../../../../base/common/async.js';
 import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.js';
 import { localize } from '../../../../nls.js';
@@ -628,15 +628,18 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	/**
 	 * The user kept or undid edits: attributed to the chat's latest request, whose edits a decision is about in practice.
-	 * Before the session's first turn since it launched, the host doesn't know that request: the runtime takes the fact
-	 * without one.
+	 * Before the session's first turn since it launched, the host can't tell which request it was: the fact goes without
+	 * one, and the runtime places it in the transcript at its time.
 	 */
-	reportEditDecision(uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void {
+	reportEditDecision(uris: readonly string[], decision: NextActionEditDecision): void {
 		if (!uris.length) {
 			return;
 		}
-		const fact = { kind: 'editDecision' as const, uris: [...uris], decision, ...(this._lastInteractionId ? { requestId: this._lastInteractionId } : {}) };
-		this.reportActivity([fact as ReportActivityRequest['events'][number]]);
+		const fact: Extract<NextActionActivityEvent, { kind: 'editDecision' }> = { kind: 'editDecision', uris: [...uris], decision };
+		if (this._lastInteractionId) {
+			fact.requestId = this._lastInteractionId;
+		}
+		this.reportActivity([fact]);
 	}
 
 	async reportSessions(request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
