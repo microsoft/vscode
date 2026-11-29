@@ -56,6 +56,57 @@ suite('aiCustomizationWelcomePagePromptLaunchers', () => {
 		}]);
 	});
 
+	test('Enter submits the welcome input, except while an IME is composing', () => {
+		const parent = document.createElement('div');
+		document.body.appendChild(parent);
+		store.add(toDisposable(() => parent.remove()));
+		const queries: string[] = [];
+		const page = store.add(new PromptLaunchersAICustomizationWelcomePage(
+			parent,
+			{ showGettingStartedBanner: true },
+			new class extends mock<IWelcomePageCallbacks>() {
+				override prefillChat(query: string): void {
+					queries.push(query);
+				}
+			}(),
+			new class extends mock<ICommandService>() { }(),
+			new class extends mock<IAICustomizationWorkspaceService>() {
+				override readonly isSessionsWindow = false;
+				override readonly managementSections = [];
+			}(),
+			new class extends mock<IHoverService>() {
+				override setupManagedHover(): ReturnType<IHoverService['setupManagedHover']> {
+					return new class extends mock<ReturnType<IHoverService['setupManagedHover']>>() {
+						override dispose(): void { }
+					}();
+				}
+			}(),
+			'Copilot',
+		));
+		const input = page.container.querySelector<HTMLInputElement>('.welcome-prompts-input')!;
+		const pressEnter = (init: KeyboardEventInit) => {
+			const event = new mainWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+			input.dispatchEvent(event);
+			return event.defaultPrevented;
+		};
+		input.value = '커밋 메시지는 한국어로';
+		input.dispatchEvent(new mainWindow.Event('input'));
+
+		const composing = [pressEnter({ isComposing: true }), pressEnter({ keyCode: 229 })];
+		const queriesWhileComposing = [...queries];
+		const valueWhileComposing = input.value;
+		const committed = pressEnter({});
+
+		assert.deepStrictEqual({ composing, queriesWhileComposing, valueWhileComposing, committed, queries, value: input.value }, {
+			composing: [false, false],
+			queriesWhileComposing: [],
+			valueWhileComposing: '커밋 메시지는 한국어로',
+			committed: true,
+			queries: ['커밋 메시지는 한국어로'],
+			value: '',
+		});
+	});
+
 	test('migration card has one native interactive target', () => {
 		const parent = document.createElement('div');
 		document.body.appendChild(parent);
