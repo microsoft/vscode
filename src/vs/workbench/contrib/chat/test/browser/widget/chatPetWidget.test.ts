@@ -3074,6 +3074,27 @@ suite('ChatPetWidget', () => {
 		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet, .chat-subagent-pet-despawning').length, 10);
 	});
 
+	test('subagent pets check for a landing only when an arrival is ready', () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const { widget, firstHost, firstParent, overlay, layout } = createSubagentPetTestHarness({ subagentPetArrivalDelay: 120 }, true);
+		firstParent.style.width = '20px';
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Count landing searches without exposing a test-only API.
+		const getLanding = sinon.spy(widget, '_getSubagentPetLanding');
+		widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel([createSubagentTool('waiting')])) });
+		clock.tick(119);
+		assert.strictEqual(getLanding.callCount, 0);
+		clock.tick(1);
+		assert.strictEqual(getLanding.callCount, 1);
+		clock.tick(1000);
+		assert.strictEqual(getLanding.callCount, 1);
+		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 0);
+		firstParent.style.width = '400px';
+		layout();
+		clock.tick(16 + 120);
+		assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 1);
+	});
+
 	test('subagent pet arrivals stop when disabled or the model changes', () => {
 		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		disposables.add(toDisposable(() => clock.restore()));

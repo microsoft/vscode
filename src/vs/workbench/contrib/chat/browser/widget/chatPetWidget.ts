@@ -3456,14 +3456,14 @@ export class ChatPetWidget extends Disposable {
 			if (this._subagentPets.has(id)) {
 				continue;
 			}
-			const landing = this._getSubagentPetLanding(getSubagentPetSize(this._scale));
-			if (!landing) {
-				break;
-			}
 			if (this._subagentPetArrivalDelay > 0 && !arrivalReady) {
 				if (!this._subagentPetArrivalScheduler.isScheduled()) {
 					this._subagentPetArrivalScheduler.schedule(this._subagentPetArrivalDelay);
 				}
+				break;
+			}
+			const landing = this._getSubagentPetLanding(getSubagentPetSize(this._scale));
+			if (!landing) {
 				break;
 			}
 			added = true;
