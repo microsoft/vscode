@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { it } from 'node:test';
-import esbuild from 'esbuild';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 
 it('renders IPython Latex matrices without treating all LaTeX or Markdown as math', async () => {
@@ -15,12 +17,17 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 	const invalid = String.raw`\left[ \gdef\testmarker{z}\gdef\failedmarker{z}\unknowncommand{x} \right]`;
 	const restricted = String.raw`\left[ \htmlClass{inert-test-marker}{x} \right]`;
 	const entries = [
-		'../notebook/index.ts',
-		'../../markdown-math/notebook/katex.ts',
+		['../esbuild.notebook.mts', 'index.js'],
+		['../../markdown-math/esbuild.notebook.mts', 'katex.js'],
 	];
-	const [markdown, math] = await Promise.all(entries.map(async entry => {
-		const bundle = await esbuild.build({ entryPoints: [path.resolve(import.meta.dirname, entry)], bundle: true, format: 'esm', write: false });
-		return bundle.outputFiles[0].text;
+	const [markdown, math] = await Promise.all(entries.map(async ([build, entry]) => {
+		const outputRoot = await mkdtemp(path.join(import.meta.dirname, '.notebook-latex-test-'));
+		try {
+			await promisify(execFile)(process.execPath, [path.resolve(import.meta.dirname, build), '--outputRoot', outputRoot]);
+			return await readFile(path.join(outputRoot, 'notebook-out', entry), 'utf8');
+		} finally {
+			await rm(outputRoot, { recursive: true, force: true });
+		}
 	}));
 	const browser = await chromium.launch();
 	try {

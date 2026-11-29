@@ -9,7 +9,9 @@ import { run } from '../esbuild-webview-common.mts';
 
 const srcDir = path.join(import.meta.dirname, 'notebook');
 const outDir = path.join(import.meta.dirname, 'notebook-out');
-const katexDir = resolvePackageDirectory(import.meta.dirname, 'katex');
+// The Markdown preview shares these assets and renders with the plugin's KaTeX.
+const markdownItKatexDir = fs.realpathSync(resolvePackageDirectory(import.meta.dirname, '@vscode/markdown-it-katex'));
+const katexDir = resolvePackageDirectory(markdownItKatexDir, 'katex');
 
 function postBuild(outDir: string) {
 	fs.copyFileSync(
