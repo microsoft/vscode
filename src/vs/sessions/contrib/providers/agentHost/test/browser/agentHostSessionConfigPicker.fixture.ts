@@ -232,6 +232,9 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/isolationPicker/'
 	PhoneKeptNewWorktreeForAllFolders: defineComponentFixture({
 		render: context => renderIsolationPicker(context, { value: 'worktree', allFolders: 'kept', phone: true }),
 	}),
+	NewWorktreeForAllFoldersWithDevContainer: defineComponentFixture({
+		render: context => renderIsolationPicker(context, { value: 'folder', allFolders: true, devContainer: true }),
+	}),
 	PhoneNewWorktreeForAllFoldersWithDevContainer: defineComponentFixture({
 		render: context => renderIsolationPicker(context, { value: 'folder', allFolders: true, devContainer: true, phone: true }),
 	}),

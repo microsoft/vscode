@@ -971,12 +971,28 @@ suite('Agent Host Session Config Picker', () => {
 		container.querySelector<HTMLElement>('.action-label')!.click();
 		await timeout(0);
 		const isolationRows = Array.from(mainContainer.querySelectorAll<HTMLElement>('.mobile-picker-sheet-item')).slice(0, 3)
-			.map(row => ({ label: row.querySelector('.mobile-picker-sheet-label')?.textContent, disabled: row.getAttribute('aria-disabled') === 'true' }));
+			.map(row => ({ label: row.querySelector('.mobile-picker-sheet-label')?.textContent, description: row.querySelector('.mobile-picker-sheet-description')?.textContent, disabled: row.getAttribute('aria-disabled') === 'true' }));
 		mainContainer.querySelector<HTMLButtonElement>('.mobile-picker-sheet-done')?.click();
 		assert.deepStrictEqual(isolationRows, [
-			{ label: 'Folder', disabled: false },
-			{ label: 'Worktree', disabled: true },
-			{ label: 'New Worktree for All Folders', disabled: true },
+			{ label: 'Folder', description: 'Works in the folders already on this computer', disabled: false },
+			{ label: 'Worktree', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
+			{ label: 'New Worktree for All Folders', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
+		]);
+	});
+
+	test('disables both worktree choices with the reason but not Branch in the isolation picker with Dev Container execution', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		services.provider.devContainerEnabled = true;
+		const { container } = renderPicker(store, services);
+		isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		assert.deepStrictEqual(services.actionWidget.items.map(item => ({ value: item.item?.value, description: item.item?.description, disabled: !!item.disabled })), [
+			{ value: 'folder', description: 'Works in the folders already on this computer', disabled: false },
+			{ value: 'worktree', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
+			{ value: 'worktree:allFolders', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
 		]);
 	});
 
