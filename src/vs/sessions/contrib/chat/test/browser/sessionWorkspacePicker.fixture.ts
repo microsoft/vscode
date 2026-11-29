@@ -6,6 +6,7 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { extUri } from '../../../../../base/common/resources.js';
@@ -107,6 +108,7 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 		override getRecentWorkspaces(): IRecentWorkspace[] { return [WEBSITE, DOCS].map(folder => ({ workspace: createFolderWorkspace(folder), providerId: provider.id, checked: false, source: 'agents' as const })); }
 		override getWorkspaceCatalog(): IRecentWorkspace[] { return this.getRecentWorkspaces(); }
 		override addRecentWorkspace(): void { }
+		override watchWorkspaceFile(): IDisposable { return Disposable.None; }
 		override removeRecentWorkspace(): void { }
 		override clearCheckedWorkspace(): void { }
 		override isNoWorkspaceChecked(): boolean { return false; }

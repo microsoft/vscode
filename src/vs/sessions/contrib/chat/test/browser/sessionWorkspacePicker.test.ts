@@ -77,7 +77,7 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
-import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
+import { IFileContent, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService, MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
@@ -768,6 +768,155 @@ suite('WorkspacePicker - session folders', () => {
 			removed: { folders: undefined, added: [] },
 			toWorkspace: { folders: ['/agent-host/app', '/agent-host/docs', '/agent-host/lib'], added: ['/agent-host/lib'] },
 			reset: { folders: undefined, added: [] },
+		});
+	});
+
+	test('says when the selected workspace\'s folders change, as its file is edited, and not for other workspaces or the same folders', async () => {
+		const providersService = store.add(new MockSessionsProvidersService());
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		const other: IRecentSessionWorkspace = { uri: URI.file('/ws/other.code-workspace'), name: 'Other', folders: [docs], owned: true };
+		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [product, other]);
+		let userSelections = 0;
+		const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
+			restoreFromSessions: false,
+			onUserSelection: () => userSelections++,
+			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+			sessionWorkspacesService: {
+				workspaces,
+				getWorkspace: uri => workspaces.get().find(workspace => extUri.isEqual(workspace.uri, uri)),
+				touchWorkspace: () => { },
+			},
+		});
+		assert.ok(picker instanceof DispatchingWorkspacePicker);
+		const changed: string[] = [];
+		store.add(picker.onDidChangeSelectedWorkspaceFolders(workspace => changed.push(`${workspace.path} in ${picker.selectedFolderUri?.path}`)));
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		const userSelectionsBeforeEdits = userSelections;
+		const generationBeforeEdits = picker.selectionId;
+		const edit = (workspace: IRecentSessionWorkspace, folders: URI[]) => workspaces.set(workspaces.get().map(candidate => candidate === workspace || extUri.isEqual(candidate.uri, workspace.uri) ? { ...candidate, folders } : candidate), undefined);
+		// Another workspace, and the selected one with the same folders
+		edit(other, [docs, lib]);
+		edit(product, [app, docs]);
+		const unchanged = [...changed];
+		// A folder removed from the selected workspace, then one added
+		edit(product, [app]);
+		edit(product, [app, lib]);
+		const added = picker.selectedWorkspaceConfig?.folders.map(folder => folder.path);
+		// Its first folder removed, then replaced: the workspace stays selected, in the folder it starts with now
+		edit(product, [lib, docs]);
+		const firstRemoved = picker.selectedWorkspaceConfig?.folders.map(folder => folder.path);
+		edit(product, [app, docs]);
+		const replaced = picker.selectedWorkspaceConfig?.folders.map(folder => folder.path);
+		const availableBefore = !picker.isSelectedWorkspaceUnavailable;
+		// Its file can no longer be read: it keeps its last known folders, but is no workspace to create a session in
+		const generationAfterEdits = picker.selectionId;
+		workspaces.set(workspaces.get().map(candidate => extUri.isEqual(candidate.uri, product.uri) ? { ...candidate, missing: true } : candidate), undefined);
+		const missingUnavailable = picker.isSelectedWorkspaceUnavailable;
+		workspaces.set(workspaces.get().map(candidate => extUri.isEqual(candidate.uri, product.uri) ? { ...candidate, missing: undefined } : candidate), undefined);
+		// All its folders removed: it can no longer be the selection's, which says so
+		edit(product, []);
+		// Following the workspace's file is not the user's choice
+		assert.deepStrictEqual({ userSelectionsByEdits: userSelections - userSelectionsBeforeEdits, sameSelection: generationAfterEdits === generationBeforeEdits, missingUnavailable, unchanged, changed, added, firstRemoved, replaced, availableBefore, unavailable: picker.isSelectedWorkspaceUnavailable, folders: picker.selectedWorkspaceConfig?.folders.map(folder => folder.path) }, {
+			userSelectionsByEdits: 0,
+			sameSelection: true,
+			missingUnavailable: true,
+			unchanged: [],
+			changed: [
+				'/ws/product.code-workspace in /agent-host/app',
+				'/ws/product.code-workspace in /agent-host/app',
+				'/ws/product.code-workspace in /agent-host/lib',
+				'/ws/product.code-workspace in /agent-host/app',
+				'/ws/product.code-workspace in /agent-host/app',
+			],
+			added: ['/agent-host/app', '/agent-host/lib'],
+			firstRemoved: ['/agent-host/lib', '/agent-host/docs'],
+			replaced: ['/agent-host/app', '/agent-host/docs'],
+			availableBefore: true,
+			unavailable: true,
+			folders: undefined,
+		});
+	});
+
+	test('the selected workspace that is no longer listed, as while its file is read again or with fewer than two folders, is unavailable, and says when it is listed again with other folders', async () => {
+		const providersService = store.add(new MockSessionsProvidersService());
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [product]);
+		const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
+			restoreFromSessions: false,
+			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+			sessionWorkspacesService: {
+				workspaces,
+				getWorkspace: uri => workspaces.get().find(workspace => extUri.isEqual(workspace.uri, uri)),
+				touchWorkspace: () => { },
+			},
+		});
+		assert.ok(picker instanceof DispatchingWorkspacePicker);
+		const changed: string[] = [];
+		store.add(picker.onDidChangeSelectedWorkspaceFolders(workspace => changed.push(`${workspace.path} in ${picker.selectedFolderUri?.path}`)));
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		const states: { unavailable: boolean; changed: number }[] = [];
+		const listed = (folders?: URI[]) => {
+			workspaces.set(folders ? [{ ...product, folders }] : [], undefined);
+			states.push({ unavailable: picker.isSelectedWorkspaceUnavailable, changed: changed.length });
+		};
+		// Not listed, then listed again with the same folders
+		listed();
+		listed([app, docs]);
+		// Not listed, as an edit left it with one folder, then listed again starting with another folder
+		listed();
+		listed([lib, docs]);
+		assert.deepStrictEqual({ states, changed }, {
+			states: [
+				{ unavailable: true, changed: 0 },
+				{ unavailable: false, changed: 0 },
+				{ unavailable: true, changed: 0 },
+				{ unavailable: false, changed: 1 },
+			],
+			changed: ['/ws/product.code-workspace in /agent-host/lib'],
+		});
+	});
+
+	test('watches the file of the selected workspace, however far back in the history it is, until another selection', async () => {
+		const providersService = store.add(new MockSessionsProvidersService());
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		const other: IRecentSessionWorkspace = { uri: URI.file('/ws/other.code-workspace'), name: 'Other', folders: [docs, lib], owned: false };
+		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [product, other]);
+		const storage = store.add(new TestStorageService());
+		const workspacesService = upcastPartial<IWorkspacesService>({ getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None });
+		const recents = await createResolvedRecentWorkspacesService(store, storage, providersService, workspacesService);
+		const watched: string[] = [];
+		recents.watchWorkspaceFile = uri => {
+			watched.push(`watch ${uri.path}`);
+			return toDisposable(() => watched.push(`release ${uri.path}`));
+		};
+		const picker = createTestPicker(store, providersService, storage, undefined, DispatchingWorkspacePicker, undefined, workspacesService, recents, {
+			restoreFromSessions: false,
+			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+			sessionWorkspacesService: {
+				workspaces,
+				getWorkspace: uri => workspaces.get().find(workspace => extUri.isEqual(workspace.uri, uri)),
+				touchWorkspace: () => { },
+			},
+		});
+		assert.ok(picker instanceof DispatchingWorkspacePicker);
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		await picker.dispatchItem({ folderUri: docs, providerId: 'local-agent-host', sessionWorkspaceUri: other.uri });
+		// Its file is edited to start with another folder, which the selection follows in the same workspace
+		workspaces.set([product, { ...other, folders: [lib, docs] }], undefined);
+		const followed = picker.selectedFolderUri?.path;
+		await picker.dispatchFolder(lib, 'local-agent-host');
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		picker.dispose();
+		assert.deepStrictEqual({ followed, watched }, {
+			followed: '/agent-host/lib',
+			watched: [
+				// The next one is watched before the former one is released, so that no edit falls in between
+				'watch /ws/product.code-workspace', 'watch /ws/other.code-workspace', 'release /ws/product.code-workspace',
+				'release /ws/other.code-workspace',
+				// Released as the picker is disposed with its composer
+				'watch /ws/product.code-workspace', 'release /ws/product.code-workspace',
+			],
 		});
 	});
 
@@ -3382,6 +3531,7 @@ suite('WorkspacePicker - Connection Status', () => {
 		const checked: string[] = [];
 		const fileService = upcastPartial<IFileService>({
 			onDidChangeFileSystemProviderRegistrations: Event.None,
+			createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 			hasProvider: () => true,
 			exists: async resource => {
 				checked.push(resource.toString());
@@ -3453,6 +3603,7 @@ suite('WorkspacePicker - Connection Status', () => {
 		let existsCallCount = 0;
 		const fileService = upcastPartial<IFileService>({
 			onDidChangeFileSystemProviderRegistrations: Event.None,
+			createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 			hasProvider: () => true,
 			exists: async () => ++existsCallCount === 1 ? firstExists.p : true,
 		});
@@ -4056,6 +4207,7 @@ suite('WorkspacePicker - Selection diagnostics', () => {
 		});
 		const fileService = upcastPartial<IFileService>({
 			onDidChangeFileSystemProviderRegistrations: Event.None,
+			createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 			hasProvider: () => true,
 			readFile: async () => upcastPartial<IFileContent>({ value: VSBuffer.fromString(JSON.stringify({ folders: [{ uri: URI.file('/local/project').toString() }] })) }),
 		});
@@ -4374,6 +4526,7 @@ suite('WorkspacePicker - Path validation', () => {
 			undefined,
 			upcastPartial<IFileService>({
 				onDidChangeFileSystemProviderRegistrations: Event.None,
+				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 				hasProvider: folder => !extUri.isEqual(folder, unavailable),
 				exists: async folder => {
 					checked.push(folder.toString());
@@ -4416,6 +4569,7 @@ suite('WorkspacePicker - Path validation', () => {
 			undefined, { restoreFromSessions: false },
 			upcastPartial<IFileService>({
 				onDidChangeFileSystemProviderRegistrations: Event.None,
+				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 				hasProvider: () => true,
 				exists: async () => exists,
 			}),
@@ -4464,6 +4618,7 @@ suite('WorkspacePicker - Path validation', () => {
 				{ canSelectWorkspace: async folder => { trustRequests.push(folder.toString()); return true; } },
 				upcastPartial<IFileService>({
 					onDidChangeFileSystemProviderRegistrations: Event.None,
+					createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 					hasProvider: () => true,
 					exists: async folder => !extUri.isEqual(folder, missingFolder),
 				}),
@@ -4502,6 +4657,7 @@ suite('WorkspacePicker - Path validation', () => {
 			{ restoreFromSessions: false },
 			upcastPartial<IFileService>({
 				onDidChangeFileSystemProviderRegistrations: Event.None,
+				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 				hasProvider: () => true,
 				exists: async folder => { checkedFolders.push(folder.toString()); return false; },
 			}),
@@ -4534,6 +4690,7 @@ suite('WorkspacePicker - Path validation', () => {
 			{ restoreFromSessions: false, canSelectWorkspace: async folder => { trustRequests.push(folder.toString()); return true; } },
 			upcastPartial<IFileService>({
 				onDidChangeFileSystemProviderRegistrations: Event.None,
+				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 				hasProvider: () => true,
 				exists: async folder => {
 					if (extUri.isEqual(folder, missingFolder)) {
@@ -5672,6 +5829,7 @@ suite('WorkspacePicker - Category Triggers', () => {
 			{},
 			upcastPartial<IFileService>({
 				onDidChangeFileSystemProviderRegistrations: Event.None,
+				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 				hasProvider: () => true,
 				exists: async () => true,
 			}),
@@ -5758,6 +5916,7 @@ suite('WorkspacePicker - Category Triggers', () => {
 			{},
 			upcastPartial<IFileService>({
 				onDidChangeFileSystemProviderRegistrations: Event.None,
+				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 				hasProvider: () => true,
 				exists: async () => true,
 			}),
@@ -5885,6 +6044,7 @@ suite('WorkspacePicker - Category Triggers', () => {
 			{},
 			upcastPartial<IFileService>({
 				onDidChangeFileSystemProviderRegistrations: Event.None,
+				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
 				hasProvider: () => true,
 				exists: async () => true,
 			}),

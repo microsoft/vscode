@@ -159,6 +159,12 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			}
 		}));
 		this._register(autorun(reader => this._watchWorkspaceFiles(this.enabled.read(reader) ? this._managedWorkspaces.read(reader) : [])));
+		// The recent workspace files of VS Code's are watched too, to follow one that is edited elsewhere
+		this._register(autorun(reader => {
+			if (this.enabled.read(reader)) {
+				reader.store.add(this.recentWorkspacesService.watchWorkspaceFiles());
+			}
+		}));
 	}
 
 	getWorkspace(uri: URI): IRecentSessionWorkspace | undefined {

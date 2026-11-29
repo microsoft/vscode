@@ -7,7 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { observableValue } from '../../../../../base/common/observable.js';
@@ -112,6 +112,8 @@ suite('SessionWorkspacesService', () => {
 		readonly recentWorkspaceFiles?: ReturnType<typeof observableValue<readonly IVSCodeRecentWorkspaceFile[]>>;
 		/** The workspaces in VS Code's recently opened list, or the error reading it fails with. */
 		readonly recentlyOpened?: IRecentlyOpened['workspaces'] | Error;
+		/** Called as the recent workspaces service is asked to watch the workspace files of VS Code's history. */
+		readonly watchWorkspaceFiles?: () => IDisposable;
 		readonly configuration?: TestConfigurationService;
 		/** The product quality, `insider` unless given. */
 		readonly quality?: string;
@@ -130,7 +132,7 @@ suite('SessionWorkspacesService', () => {
 		instantiationService.stub(IConfigurationService, options.configuration ?? new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }));
 		instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options.quality ?? 'insider' }));
 		instantiationService.stub(ILogService, new NullLogService());
-		instantiationService.stub(ISessionsRecentWorkspacesService, upcastPartial<ISessionsRecentWorkspacesService>({ vsCodeRecentWorkspaceFiles: recentWorkspaceFiles }));
+		instantiationService.stub(ISessionsRecentWorkspacesService, upcastPartial<ISessionsRecentWorkspacesService>({ vsCodeRecentWorkspaceFiles: recentWorkspaceFiles, watchWorkspaceFiles: options.watchWorkspaceFiles ?? (() => Disposable.None) }));
 		const recentlyOpened = { reads: 0 };
 		instantiationService.stub(IWorkspacesService, upcastPartial<IWorkspacesService>({
 			getRecentlyOpened: async () => {
@@ -526,6 +528,18 @@ suite('SessionWorkspacesService', () => {
 			workspaces: ['After', 'known', 'Platform', 'many-0', 'many-1'],
 			getWorkspace: 'Platform',
 		});
+	});
+
+	test('watches the recent workspace files of VS Code\'s only while workspaces are enabled', async () => {
+		const configuration = new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: false });
+		let watching = 0;
+		await createService({ configuration, watchWorkspaceFiles: () => { watching++; return toDisposable(() => watching--); } });
+		const states = [watching];
+		changeConfiguration(configuration, true);
+		states.push(watching);
+		changeConfiguration(configuration, false);
+		states.push(watching);
+		assert.deepStrictEqual(states, [0, 1, 0]);
 	});
 
 	test('lists no recent workspace files while workspaces are disabled, and follows the recent list as it changes', async () => {
