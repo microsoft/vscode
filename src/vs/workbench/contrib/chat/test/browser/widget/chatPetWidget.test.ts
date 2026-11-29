@@ -3348,8 +3348,6 @@ suite('ChatPetWidget', () => {
 
 		for (const dimension of ['height', 'width'] as const) {
 			test(`subagent pets wait for enough ${dimension} and return after resizing (${reducedMotion ? 'reduced motion' : 'animated'})`, async () => {
-				const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-				disposables.add(toDisposable(() => clock.restore()));
 				const { widget, firstHost, overlay, firstParent, service, layout } = createHostTransitionHarness(reducedMotion);
 				service.setScale(2);
 				const changed = disposables.add(new Emitter<ChatResponseModelChangeReason>());
@@ -3363,11 +3361,11 @@ suite('ChatPetWidget', () => {
 					firstParent.style.width = '40px';
 				}
 				layout();
-				clock.tick(16);
-				assert.strictEqual(overlay.querySelectorAll('.chat-subagent-pet').length, 0);
+				await waitForPetAnimation(() => originalPet.querySelector('img')?.getAttribute('src')?.includes('buddy-respawn-') === true);
+				assert.ok(originalPet.isConnected);
+				await waitForPetAnimation(() => !originalPet.isConnected);
 				tools.push(createSubagentTool('second'));
 				changed.fire({ reason: 'other' });
-				clock.tick(5000);
 				assert.deepStrictEqual({
 					pets: overlay.querySelectorAll('.chat-subagent-pet').length,
 					oldPetConnected: originalPet.isConnected,
@@ -3376,8 +3374,7 @@ suite('ChatPetWidget', () => {
 				firstParent.style.top = '180px';
 				firstParent.style.width = '400px';
 				layout();
-				clock.tick(16);
-				clock.restore();
+				await waitForPetAnimation(() => overlay.querySelectorAll('.chat-subagent-pet').length === 2);
 				const restoredPets = [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')];
 				await waitForPetAnimation(() => restoredPets.every(pet => pet.getAnimations().length === 0 && pet.querySelector('img')?.getAttribute('src')?.includes('buddy-idle-') === true));
 				assert.deepStrictEqual({

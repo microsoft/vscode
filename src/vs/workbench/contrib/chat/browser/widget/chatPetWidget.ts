@@ -3359,12 +3359,15 @@ export class ChatPetWidget extends Disposable {
 		const { overlay, movement, platforms, floor } = bounds;
 		const minimumLeft = bounds.left;
 		const maximumLeft = bounds.right - size;
+		const minimumTop = Math.max(movement.top - overlay.top, bounds.bottom - SUBAGENT_PET_MAX_STACKING_HEIGHT);
+		if (maximumLeft < minimumLeft - 2 * SUBAGENT_PET_BOUNDARY_EPSILON || bounds.bottom - size < minimumTop - 2 * SUBAGENT_PET_BOUNDARY_EPSILON) {
+			return undefined;
+		}
 		const mainPetLeft = this._button.element.offsetLeft;
 		const beforeMainPet = Math.max(0, Math.min(maximumLeft, mainPetLeft - size) - minimumLeft);
 		const afterMainPetStart = Math.max(minimumLeft, mainPetLeft + this._getDisplaySize());
 		const afterMainPet = Math.max(0, maximumLeft - afterMainPetStart);
 		const available = beforeMainPet + afterMainPet;
-		const minimumTop = Math.max(movement.top - overlay.top, bounds.bottom - SUBAGENT_PET_MAX_STACKING_HEIGHT);
 		const offset = this._random() * available;
 		const candidates = [offset < beforeMainPet ? minimumLeft + offset : afterMainPetStart + offset - beforeMainPet,
 			minimumLeft, maximumLeft, mainPetLeft - size, afterMainPetStart];
@@ -3411,7 +3414,9 @@ export class ChatPetWidget extends Disposable {
 
 	/** Keeps existing pets for active subagents and fills available slots up to the limit. */
 	private _updateSubagentPets(activeSubagentIds: ReadonlySet<string>, arrivalReady = false): void {
-		this._activeSubagentIds = new Set(activeSubagentIds);
+		if (activeSubagentIds !== this._activeSubagentIds) {
+			this._activeSubagentIds = new Set(activeSubagentIds);
+		}
 		let removed = false;
 		let added = false;
 		for (const [id, subagentPet] of this._subagentPets) {
@@ -3548,9 +3553,6 @@ export class ChatPetWidget extends Disposable {
 			if (outsideBounds || invalidPlacement) {
 				displaced = true;
 				subagentPet.fallTo(movement.bottom - overlay.top - size, true);
-				if (!this._getSubagentPetLanding(size)) {
-					this._hideSubagentPet(subagentPet);
-				}
 			}
 		}
 		if (displaced) {
