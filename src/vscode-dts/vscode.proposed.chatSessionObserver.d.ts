@@ -61,6 +61,11 @@ declare module 'vscode' {
 		readonly inputSuggestions: boolean;
 		readonly questions: boolean;
 		readonly planReview: boolean;
+		/**
+		 * The Copilot runtime owns Next Action Prediction for the session, whether or not it is active (a policy, flag
+		 * or experiment may keep it off): an extension that predicts the next message serves no such session.
+		 */
+		readonly nextActionPrediction?: boolean;
 	}
 
 	export interface ChatSessionRepository {

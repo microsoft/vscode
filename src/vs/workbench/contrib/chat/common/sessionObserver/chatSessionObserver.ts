@@ -50,7 +50,11 @@ export interface IChatSessionObservedInfo {
 	readonly reasoningEffort?: string;
 	readonly parent?: URI;
 	readonly children?: readonly URI[];
-	readonly capabilities: { readonly steering: boolean; readonly queueing: boolean; readonly inputSuggestions: boolean; readonly questions: boolean; readonly planReview: boolean };
+	readonly capabilities: {
+		readonly steering: boolean; readonly queueing: boolean; readonly inputSuggestions: boolean; readonly questions: boolean; readonly planReview: boolean;
+		/** The Copilot runtime owns Next Action Prediction for the session, active or not: the extension doesn't serve it. */
+		readonly nextActionPrediction?: boolean;
+	};
 	readonly fidelity: IChatSessionFidelity;
 }
 

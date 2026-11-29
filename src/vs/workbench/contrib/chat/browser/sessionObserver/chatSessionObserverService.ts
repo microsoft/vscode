@@ -31,6 +31,7 @@ import { ChatModelTranscriptSource } from './chatModelTranscriptSource.js';
 import { CloudSessionTranscriptSource } from './cloudSessionTranscriptSource.js';
 import { CopilotCliTranscriptSource } from './copilotCliTranscriptSource.js';
 import type { IChatWidgetContrib } from '../widget/chatWidget.js';
+import { agentHostNextActionPredictionRegistry } from '../agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 
 const DAY = 86_400_000;
 /** A log nobody observes is kept warm briefly, so quick re-observations don't reload it. */
@@ -96,7 +97,10 @@ function infoOf(s: IAgentSession): IChatSessionObservedInfo {
 		...(changes ? { changes } : {}),
 		...(s.parentSession ? { parent: s.parentSession.resource } : {}),
 		...(s.children?.length ? { children: s.children.map(c => c.resource) } : {}),
-		capabilities: { steering: !cloud, queueing: !cloud, inputSuggestions: true, questions: !cloud, planReview: !cloud },
+		capabilities: {
+			steering: !cloud, queueing: !cloud, inputSuggestions: true, questions: !cloud, planReview: !cloud,
+			...(agentHostNextActionPredictionRegistry.isServed(s.resource) ? { nextActionPrediction: true } : {}),
+		},
 		fidelity: NO_FIDELITY,
 	};
 }
@@ -255,6 +259,7 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			this.known = this.snapshot();
 			this._register(model.onDidChangeSessions(() => this.diffSessions()));
 			this._register(model.onDidChangeSessionArchivedState(() => this.diffSessions()));
+			this._register(agentHostNextActionPredictionRegistry.onDidChangeServed(() => this.diffSessions()));
 		}
 		const since = activeSince ?? Date.now() - 30 * DAY;
 		return [...this.known.values()].filter(i => i.lastActivityAt >= since || i.status === 'working');
@@ -269,7 +274,8 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			const prev = this.known.get(resource);
 			if (!prev) {
 				added.push(info);
-			} else if (prev.status !== info.status || prev.title !== info.title || prev.lastActivityAt !== info.lastActivityAt || prev.archived !== info.archived || prev.readState.isRead !== info.readState.isRead) {
+			} else if (prev.status !== info.status || prev.title !== info.title || prev.lastActivityAt !== info.lastActivityAt || prev.archived !== info.archived || prev.readState.isRead !== info.readState.isRead
+				|| prev.capabilities.nextActionPrediction !== info.capabilities.nextActionPrediction) {
 				changed.push(info);
 			}
 		}
