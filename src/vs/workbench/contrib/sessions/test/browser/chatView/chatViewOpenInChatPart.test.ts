@@ -22,6 +22,7 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { TestWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IViewDescriptor, IViewDescriptorService, ViewContainer } from '../../../../../common/views.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
@@ -46,7 +47,7 @@ import { isUntitledChatSession, LocalChatSessionUri } from '../../../../chat/com
 import { IChatRequestVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
 import { IChat, ISession, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { IEditorWindowShownChat, IEditorWindowShownChatBindOptions, IEditorWindowShownChatService } from '../../../browser/agentsView/editorWindowMainSessionHost.js';
-import { ChatConfiguration, ChatViewSessionsOpenChatIn, getDefaultNewChatSessionTypeAndReason } from '../../../../chat/common/constants.js';
+import { ChatConfiguration, ChatViewSessionsOpenChatIn, getDefaultNewChatSessionTypeAndReason, isEditorLocalAgentEnabled } from '../../../../chat/common/constants.js';
 import { NewChatAction } from '../../../../chat/browser/actions/chatNewActions.js';
 import { IChatSessionsService, localChatSessionType, SessionType } from '../../../../chat/common/chatSessionsService.js';
 import { MockChatSessionsService } from '../../../../chat/test/common/mockChatSessionsService.js';
@@ -130,7 +131,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		// The Chat view and, while it is registered, the chat part's host, each with the chat it shows and their chat widgets
 		const shown = { view: observableValue<URI | undefined>('view', options.chatViewShows), part: observableValue<URI | undefined>('part', undefined) };
 		// Why the Chat view shows its chat: `commit` once the first request of its new chat made it the session it became
-		const viewReason = observableValue<'open' | 'commit'>('viewReason', 'open');
+		const viewReason = observableValue<'open' | 'commit' | 'restore'>('viewReason', 'open');
 		// The chat part's host registers as chats open in the chat part, or later, where it is late
 		const hostReady = observableValue('hostReady', !options.lateHost);
 		const replaced = derived(reader => registrations.read(reader) > 0 && hostReady.read(reader) && chatPartOptions.some(o => o.enabled.read(reader)));
@@ -348,13 +349,26 @@ suite('ChatViewOpenInChatPartContribution', () => {
 	test('switching to Editor Area keeps a local chat visible until it leaves the Chat view', async () => {
 		const resource = LocalChatSessionUri.forSession('local-chat');
 		const fixture = setup({ chatViewShows: resource });
+		fixture.viewReason.set('restore', undefined);
 		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
-		const withLocalChat = { sessionsOnly: fixture.sessionsOnly.get(), shown: fixture.shown.view.get(), editors: [...fixture.editorOpens] };
+		const withLocalChat = { sessionsOnly: fixture.sessionsOnly.get(), hidden: fixture.localChatAvailability.hidden.get(), shown: fixture.shown.view.get(), editors: [...fixture.editorOpens] };
 		fixture.shown.view.set(undefined, undefined);
 		assert.deepStrictEqual({ withLocalChat, afterClosing: fixture.sessionsOnly.get() }, {
-			withLocalChat: { sessionsOnly: false, shown: resource, editors: [] },
+			withLocalChat: { sessionsOnly: false, hidden: true, shown: resource, editors: [] },
 			afterClosing: true,
 		});
+	});
+
+	test('Editor Area keeps a restored local chat behind the sessions list and does not offer a new local chat', () => {
+		const fixture = setup({ chatOpenIn: ChatViewSessionsOpenChatIn.EditorArea });
+		transaction(tx => {
+			fixture.viewReason.set('restore', tx);
+			fixture.shown.view.set(LocalChatSessionUri.forSession('restored-local-chat'), tx);
+		});
+		assert.deepStrictEqual({
+			restoredSessionsOnly: fixture.sessionsOnly.get(),
+			newLocalChatOffered: isEditorLocalAgentEnabled(fixture.configurationService, TestWorkspace, false, fixture.localChatAvailability.hidden.get()),
+		}, { restoredSessionsOnly: true, newLocalChatOffered: false });
 	});
 
 	test('switching back to Chat Panel cancels an Editor Area move already preparing to open', async () => {

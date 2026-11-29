@@ -6,7 +6,7 @@
 import { structuralEquals } from '../../../../../base/common/equals.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, derivedOpts, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange, waitForState } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedObservableWithCache, derivedOpts, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange, waitForState } from '../../../../../base/common/observable.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -217,23 +217,34 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 				reader.store.add(sessionsRuntime.enable({ viewIds: [ChatViewId] }));
 			}
 		}));
-		// The chats show in the chat part or in editors, so the Chat view shows only its sessions, except while it hosts a chat that the
-		// chat part leaves to it, such as a local chat: the seam owns that rule.
-		const sessionsOnly = derived(this, reader => {
+		const chatsOpenElsewhere = derived(this, reader => {
 			const setting = openChatIn.read(reader);
-			if (productService.quality !== 'stable' && setting === ChatViewSessionsOpenChatIn.EditorArea && this._chatViewHostService.chatViewHosts.read(reader)) {
-				const shown = this._chatViewHostService.shownSession.read(reader);
-				if (shown && getChatSessionType(shown.resource) === localChatSessionType) {
-					return false;
-				}
-			}
 			return (setting === ChatViewSessionsOpenChatIn.ChatArea || setting === ChatViewSessionsOpenChatIn.EditorArea) && sideBySide.read(reader) && chatAvailable.read(reader);
 		});
 		this._register(autorun(reader => {
-			if (sessionsOnly.read(reader)) {
-				reader.store.add(this._chatViewHostService.register({ chatsOpenElsewhere: true }));
-				// No local chats, which the chat part and editors of sessions do not show: as with the sessions list of the Chat view, whose chats are those of sessions
+			if (chatsOpenElsewhere.read(reader)) {
 				reader.store.add(this._localChatAvailabilityService.hide());
+			}
+		}));
+		const visibleLocalChat = derivedObservableWithCache<URI | undefined>(this, (reader, previous) => {
+			if (productService.quality !== 'stable' && openChatIn.read(reader) !== ChatViewSessionsOpenChatIn.ChatArea && this._chatViewHostService.chatViewHosts.read(reader)) {
+				const shown = this._chatViewHostService.shownSession.read(reader);
+				if (shown && getChatSessionType(shown.resource) === localChatSessionType) {
+					// A restored chat only stays visible if it was already visible before switching.
+					if (!chatsOpenElsewhere.read(reader) || shown.reason !== 'restore' || isEqual(shown.resource, previous)) {
+						return shown.resource;
+					}
+				}
+			}
+			return undefined;
+		});
+		const showSessionsOnly = derived(this, reader => {
+			const localChat = visibleLocalChat.read(reader);
+			return chatsOpenElsewhere.read(reader) && (openChatIn.read(reader) !== ChatViewSessionsOpenChatIn.EditorArea || !localChat);
+		});
+		this._register(autorun(reader => {
+			if (showSessionsOnly.read(reader)) {
+				reader.store.add(this._chatViewHostService.register({ chatsOpenElsewhere: true }));
 			}
 		}));
 
