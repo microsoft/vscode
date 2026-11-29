@@ -30,7 +30,7 @@ import { ConfigurationCache } from '../../workbench/services/configuration/commo
 import { Schemas } from '../../base/common/network.js';
 import { createSessionsWorkbench, SessionsWorkbenchFactory } from './workbenchFactory.js';
 import { IWorkbenchConstructionOptions } from '../../workbench/browser/web.api.js';
-import { IAgentsModeService, NullAgentsModeService } from '../../workbench/services/agentsMode/common/agentsMode.js';
+import { NullAgentsModeService } from '../../workbench/services/agentsMode/common/agentsMode.js';
 
 export class SessionsBrowserMain extends BrowserMain {
 
@@ -105,11 +105,7 @@ export class SessionsBrowserMain extends BrowserMain {
 		const workspaceTrustEnablementService = new WorkspaceTrustEnablementService(configurationService, environmentService);
 		serviceCollection.set(IWorkspaceTrustEnablementService, workspaceTrustEnablementService);
 
-		// Agents mode: this window can't switch into it
-		const agentsModeService = new NullAgentsModeService();
-		serviceCollection.set(IAgentsModeService, agentsModeService);
-
-		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, workspaceContextService, workspaceTrustEnablementService, fileService, canonicalUriService, logService, agentsModeService);
+		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, workspaceContextService, workspaceTrustEnablementService, fileService, canonicalUriService, logService, new NullAgentsModeService());
 		serviceCollection.set(IWorkspaceTrustManagementService, workspaceTrustManagementService);
 
 		return { configurationService, storageService };

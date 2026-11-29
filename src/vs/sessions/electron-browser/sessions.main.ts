@@ -76,7 +76,7 @@ import { AgentsConfigurationService } from '../../workbench/services/configurati
 import { ConfigurationCache } from '../../workbench/services/configuration/common/configurationCache.js';
 import { AgentsWorkspaceContextService } from '../../workbench/services/configuration/browser/agents/agentsWorkspaceContextService.js';
 import { getWorkspaceIdentifier } from '../../platform/workspaces/common/workspaceIdentifier.js';
-import { IAgentsModeService, NullAgentsModeService } from '../../workbench/services/agentsMode/common/agentsMode.js';
+import { NullAgentsModeService } from '../../workbench/services/agentsMode/common/agentsMode.js';
 
 export class SessionsMain extends Disposable {
 
@@ -349,11 +349,7 @@ export class SessionsMain extends Disposable {
 		const workspaceTrustEnablementService = new WorkspaceTrustEnablementService(configurationService, environmentService);
 		serviceCollection.set(IWorkspaceTrustEnablementService, workspaceTrustEnablementService);
 
-		// Agents mode: this window can't switch into it
-		const agentsModeService = new NullAgentsModeService();
-		serviceCollection.set(IAgentsModeService, agentsModeService);
-
-		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, workspaceContextService, workspaceTrustEnablementService, fileService, canonicalUriService, logService, agentsModeService);
+		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, workspaceContextService, workspaceTrustEnablementService, fileService, canonicalUriService, logService, new NullAgentsModeService());
 		serviceCollection.set(IWorkspaceTrustManagementService, workspaceTrustManagementService);
 
 
