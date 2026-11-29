@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { CopilotClient } from '@microsoft/copilot-sdk';
+import { CopilotClient } from '@microsoft/copilot-sdk';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
@@ -44,6 +44,23 @@ suite('SessionCustomizationDiscovery', () => {
 	let configurationService: AgentConfigurationService;
 	let workspace: URI;
 	let userHome: URI;
+
+	test('SDK exposes instruction cache invalidation through internal RPC', async () => {
+		const requests: string[] = [];
+		const client = Object.create(CopilotClient.prototype) as CopilotClient;
+		Object.defineProperty(client, 'connection', {
+			value: {
+				sendRequest: async (method: string) => {
+					requests.push(method);
+				},
+			},
+		});
+		const internalRpc = (client as unknown as { readonly internalRpc: { readonly instructions: { clearCache(): Promise<void> } } }).internalRpc;
+
+		await internalRpc.instructions.clearCache();
+
+		assert.deepStrictEqual(requests, ['instructions.clearCache']);
+	});
 
 	setup(() => {
 		fileService = createInMemoryFileService(disposables, Schemas.inMemory);
