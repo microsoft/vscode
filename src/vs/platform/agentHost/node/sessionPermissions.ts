@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { realpath as fsRealpath } from 'fs';
+import { lstat as fsLstat, realpath as fsRealpath } from 'fs';
 import { homedir } from 'os';
 import { promisify } from 'util';
 import { firstParallel } from '../../../base/common/async.js';
@@ -22,14 +22,14 @@ import { ALWAYS_CHECKED_EDIT_PATTERNS, DEFAULT_EDIT_AUTO_APPROVE_PATTERNS } from
 import { ILogService } from '../../log/common/log.js';
 import { containsCmdDelayedExpansion } from '../../terminal/common/autoApprove/cmdDelayedExpansion.js';
 import { suggestAutoApproveRuleKeys } from '../../terminal/common/autoApprove/suggestAutoApproveRules.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, type IPermissionsValue, platformRootSchema, platformSessionSchema } from '../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostDefaultUrlAllowRulesConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, type IPermissionsValue, platformRootSchema, platformSessionSchema } from '../common/agentHostSchema.js';
 import { AgentPermissionKind, type IAgentToolPendingConfirmationSignal } from '../common/agent.js';
 import { getAttachedLocalPaths } from '../common/attachedLocalPaths.js';
 import { ISessionDataService, isSessionAttachmentPath } from '../common/sessionDataService.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
 import { getAvailableSessionApprovalValues, getEffectiveSessionApprovalValue, getSessionApprovalProperty, readSessionApprovalLevel } from '../common/sessionConfigProperties.js';
-import { matchesPermissionRule, matchesShellCommandLine, matchesShellSubCommand, parsePermissionGrantOptionId, pathRule, permissionGrantOptionId, PermissionGrantScope, shellExactRule, shellPrefixRule, webFetchRule, type IPermissionRequest, type IPermissionRuleContext } from '../common/permissionRules.js';
+import { isExactAbsolutePathRule, matchesPermissionRule, matchesShellCommandLine, matchesShellSubCommand, parsePermissionGrantOptionId, pathRule, permissionGrantOptionId, PermissionGrantScope, shellExactRule, shellPrefixRule, webFetchRule, type IPermissionRequest, type IPermissionRuleContext } from '../common/permissionRules.js';
 import { readToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { ConfirmationOptionKind, type ConfirmationOption } from '../common/state/protocol/state.js';
 import { ActionType, type IToolCallReadyAction } from '../common/state/sessionActions.js';
@@ -58,19 +58,27 @@ export interface IToolApprovalEvent {
 	readonly session: URI;
 	readonly permissionKind?: AgentPermissionKind;
 	readonly permissionPath?: string;
+	readonly permissionResource?: URI;
 	readonly permissionUrl?: string;
+	readonly mcpServerName?: string;
+	readonly mcpToolName?: string;
 	readonly toolInput?: string;
 	readonly requestSandboxBypass?: boolean;
 	readonly shellLanguage?: IAgentToolPendingConfirmationSignal['shellLanguage'];
+}
+
+function getPermissionResource(e: IToolApprovalEvent): URI | undefined {
+	return e.permissionResource ?? (e.permissionPath ? URI.file(e.permissionPath) : undefined);
 }
 
 /** Standard per-tool confirmation options presented to the user. */
 const ALLOW_SESSION_OPTION_ID = 'allow-session';
 const ALLOW_ONCE_OPTION: ConfirmationOption = { id: 'allow-once', label: localize('sessionPermissions.allowOnce', "Allow Once"), kind: ConfirmationOptionKind.Approve };
 const SKIP_OPTION: ConfirmationOption = { id: 'skip', label: localize('sessionPermissions.skip', "Skip"), kind: ConfirmationOptionKind.Deny, group: 2 };
+/** Fallback for kinds without scoped grants. Allow Once stays first because clients make the first approve option the default. */
 const CONFIRMATION_OPTIONS: readonly ConfirmationOption[] = [
-	{ id: ALLOW_SESSION_OPTION_ID, label: localize('sessionPermissions.allowSession', "Allow in this Session"), kind: ConfirmationOptionKind.Approve, group: 1 },
 	ALLOW_ONCE_OPTION,
+	{ id: ALLOW_SESSION_OPTION_ID, label: localize('sessionPermissions.allowSession', "Allow in this Session"), kind: ConfirmationOptionKind.Approve, group: 1 },
 	SKIP_OPTION,
 ];
 const MANAGED_CONFIRMATION_OPTIONS: readonly ConfirmationOption[] = [ALLOW_ONCE_OPTION, SKIP_OPTION];
@@ -100,6 +108,7 @@ const PLATFORM_RESTRICTED_DIRS: readonly string[] = (
 ).filter(isDefined);
 
 const realpath = promisify(fsRealpath);
+const lstat = promisify(fsLstat);
 
 /**
  * Validates that a path doesn't contain suspicious characters that could be
@@ -166,40 +175,42 @@ function assertPathIsSafe(fsPath: string, _isWindows = isWindows): void {
  * ancestor is followed even for files that are about to be created.
  */
 async function resolveRealPathForNonexistent(resource: URI, realpath: (fsPath: string) => Promise<string>): Promise<URI> {
-	const fsPath = resource.fsPath;
-	try {
-		return URI.file(await realpath(fsPath));
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-			throw e;
-		}
-	}
-
-	const tail: string[] = [path.basename(fsPath)];
-	let current = path.dirname(fsPath);
+	const tail: string[] = [];
+	let current = resource.fsPath;
 	while (true) {
-		const parent = path.dirname(current);
-		if (parent === current) {
-			// Reached the filesystem root without finding an existing ancestor.
-			return resource;
-		}
 		try {
 			const resolved = await realpath(current);
 			return URI.file(path.join(resolved, ...tail));
 		} catch (e) {
-			const code = (e as NodeJS.ErrnoException).code;
-			if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+			if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+				throw e;
+			}
+			await assertPathDoesNotExist(current);
+			if (path.dirname(current) === current) {
 				throw e;
 			}
 		}
 		tail.unshift(path.basename(current));
-		current = parent;
+		current = path.dirname(current);
 	}
+}
+
+/** An existing entry whose real path is missing may be a dangling symlink, not a creatable suffix. */
+async function assertPathDoesNotExist(fsPath: string): Promise<void> {
+	try {
+		await lstat(fsPath);
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+			return;
+		}
+		throw e;
+	}
+	throw new Error(`Cannot resolve existing path for approval: ${fsPath}`);
 }
 
 /**
  * Owns deny/ask/allow decisions, implicit terminal defaults, scoped confirmation options, and persistent session or host grants.
- * Global or session Allow All bypasses ask rules, but never deny rules.
+ * Allow All bypasses asks, but never denies; only exact absolute-file grants override protected-write asks.
  */
 export class SessionPermissionManager extends Disposable {
 
@@ -244,14 +255,21 @@ export class SessionPermissionManager extends Disposable {
 	 * 0. Sandbox bypass requires confirmation
 	 * 1. Global auto-approve setting (`chat.tools.global.autoApprove`)
 	 * 2. Session-level bypass (`autoApprove` config)
-	 * 3. Permission ask rules, then allow rules (chat/session/host `permissions`)
+	 * 3. Permission asks, protected writes (except exact absolute-file grants), then permission allows
 	 * 4. Read path rules (within working directory)
 	 * 5. Write path rules (within working directory + glob patterns)
 	 * 6. Explicit shell allow/ask rules, then implicit terminal defaults
 	 *
 	 * The caller rejects permission deny rules before checking auto-approval.
+	 *
+	 * With `explicitRulesOnly`, a reviewer has required confirmation: only a
+	 * saved allow rule may approve, so Allow All (1, 2) and the implicit
+	 * defaults (mirrored URL defaults, surface scope, 4, 5, terminal defaults
+	 * and workspace redirect targets in 6) are skipped while asks and protected
+	 * writes still apply.
 	 */
-	async getAutoApproval(e: IToolApprovalEvent, sessionKey: ProtocolURI): Promise<ToolCallConfirmationReason | undefined> {
+	async getAutoApproval(e: IToolApprovalEvent, sessionKey: ProtocolURI, options?: { readonly explicitRulesOnly?: boolean }): Promise<ToolCallConfirmationReason | undefined> {
+		const explicitRulesOnly = options?.explicitRulesOnly === true;
 		// `sessionKey` is the chat channel URI (see `_handleToolReady`), so the
 		// state manager returns that chat's *effective* working-directory set
 		// (its own subset override when present, else the session's full set —
@@ -272,27 +290,47 @@ export class SessionPermissionManager extends Disposable {
 		// 1. Global auto-approve setting
 		const approvalConfig = this._sessionStateOf(sessionKey)?.config;
 		const hostPolicy = approvalConfig?.schema.properties.availableApprovalModes?.readOnly === true;
-		if (this.isGlobalAutoApproveEnabled() && (!hostPolicy || this.isSessionAutoApproveEnabled(sessionKey))) {
+		if (!explicitRulesOnly && this.isGlobalAutoApproveEnabled() && (!hostPolicy || this.isSessionAutoApproveEnabled(sessionKey))) {
 			return ToolCallConfirmationReason.Setting;
 		}
 
 		// 2. Session-level auto-approve
-		if (this.isSessionAutoApproveEnabled(sessionKey)) {
+		if (!explicitRulesOnly && this.isSessionAutoApproveEnabled(sessionKey)) {
 			return ToolCallConfirmationReason.Setting;
 		}
 
 		// Ask rules never override global or session Allow All.
-		const permissions = this._getPermissionRules(sessionKey);
+		const permissions = this._getPermissionRules(sessionKey, explicitRulesOnly);
 		const request = this._permissionRequest(e, sessionKey);
 		const context = this._permissionContext(sessionKey);
+		const permissionResource = getPermissionResource(e);
+		const writeResources = e.permissionKind === AgentPermissionKind.Write && permissionResource
+			? await this._resolveResourcesForApproval(permissionResource) : undefined;
+		if (e.permissionKind === AgentPermissionKind.Write && e.permissionPath && !writeResources) {
+			return undefined;
+		}
+		let matchingAllowRules: readonly string[] = [];
 		if (permissions.allow.length || permissions.ask?.length) {
-			const requests = await this._resolvePermissionRequests(request);
+			const requests = writeResources
+				? writeResources.map(resource => ({ ...request, path: resource.fsPath }))
+				: await this._resolvePermissionRequests(request);
 			if (!requests || permissions.ask?.some(rule => requests.some(candidate => matchesPermissionRule(rule, candidate, context)))) {
 				return undefined;
 			}
-			if (e.permissionKind !== AgentPermissionKind.Shell && permissions.allow.some(rule => requests.every(candidate => matchesPermissionRule(rule, candidate, context)))) {
-				return ToolCallConfirmationReason.Setting;
+			if (e.permissionKind !== AgentPermissionKind.Shell) {
+				const canonicalRequest = requests[requests.length - 1];
+				matchingAllowRules = permissions.allow.filter(rule => matchesPermissionRule(rule, canonicalRequest, context));
 			}
+		}
+		if (writeResources && !matchingAllowRules.some(isExactAbsolutePathRule)
+			&& await this._requiresEditConfirmation(writeResources, workingDirectories, sessionKey)) {
+			return undefined;
+		}
+		if (matchingAllowRules.length) {
+			return ToolCallConfirmationReason.Setting;
+		}
+		if (explicitRulesOnly && e.permissionKind !== AgentPermissionKind.Shell) {
+			return undefined;
 		}
 
 		// 3.5 Surface edit scope. A session created by a file-bound surface
@@ -310,9 +348,9 @@ export class SessionPermissionManager extends Disposable {
 		const surfaceScope = this._getSurfaceEditScope(sessionKey);
 		if (surfaceScope) {
 			if ((e.permissionKind === AgentPermissionKind.Write || e.permissionKind === AgentPermissionKind.Read)
-				&& e.permissionPath
+				&& permissionResource
 				&& surfaceScope.target
-				&& extUriBiasedIgnorePathCase.isEqual(URI.file(e.permissionPath), surfaceScope.target)
+				&& extUriBiasedIgnorePathCase.isEqual(permissionResource, surfaceScope.target)
 			) {
 				this._logService.trace(`[SessionPermissionManager] Auto-approving in-scope surface ${e.permissionKind} of ${e.permissionPath}`);
 				return ToolCallConfirmationReason.NotNeeded;
@@ -324,17 +362,17 @@ export class SessionPermissionManager extends Disposable {
 		}
 
 		// 4. Read auto-approval
-		if (e.permissionKind === AgentPermissionKind.Read && e.permissionPath) {
+		if (e.permissionKind === AgentPermissionKind.Read && e.permissionPath && permissionResource) {
 			if (this._isAttachmentPath(sessionKey, e.permissionPath)) {
 				this._logService.trace(`[SessionPermissionManager] Auto-approving session attachment read of ${e.permissionPath}`);
 				return ToolCallConfirmationReason.NotNeeded;
 			}
-			if (await this._isReadAutoApproved(URI.file(e.permissionPath), workingDirectories)) {
+			if (await this._isReadAutoApproved(permissionResource, workingDirectories)) {
 				this._logService.trace(`[SessionPermissionManager] Auto-approving read of ${e.permissionPath}`);
 				return ToolCallConfirmationReason.NotNeeded;
 			}
 			// The user attached this file, or a folder containing it, to the chat: that is consent to read it.
-			if (await this._isReadAutoApproved(URI.file(e.permissionPath), this._getAttachedResources(sessionKey))) {
+			if (await this._isReadAutoApproved(permissionResource, this._getAttachedResources(sessionKey))) {
 				this._logService.trace(`[SessionPermissionManager] Auto-approving read of attached ${e.permissionPath}`);
 				return ToolCallConfirmationReason.NotNeeded;
 			}
@@ -342,8 +380,8 @@ export class SessionPermissionManager extends Disposable {
 		}
 
 		// 5. Write auto-approval
-		if (e.permissionKind === AgentPermissionKind.Write && e.permissionPath) {
-			if (await this._isEditAutoApproved(URI.file(e.permissionPath), workingDirectories, sessionKey)) {
+		if (writeResources) {
+			if (this._isEditAutoApproved(writeResources, workingDirectories)) {
 				this._logService.trace(`[SessionPermissionManager] Auto-approving write to ${e.permissionPath}`);
 				return ToolCallConfirmationReason.NotNeeded;
 			}
@@ -361,10 +399,10 @@ export class SessionPermissionManager extends Disposable {
 			if (this._configService.getRootValue(platformRootSchema, AgentHostTerminalAutoApproveEnabledConfigKey) === false) {
 				return undefined;
 			}
-			const result = await this._evaluateShellAutoApproval(e, workingDirectories, sessionKey);
+			const result = await this._evaluateShellAutoApproval(e, workingDirectories, sessionKey, explicitRulesOnly);
 			if (result === 'approved') {
 				this._logService.trace('[SessionPermissionManager] Auto-approving shell command');
-				return permissions.allow.some(rule => matchesPermissionRule(rule, request, context)) ? ToolCallConfirmationReason.Setting : ToolCallConfirmationReason.NotNeeded;
+				return explicitRulesOnly || permissions.allow.some(rule => matchesPermissionRule(rule, request, context)) ? ToolCallConfirmationReason.Setting : ToolCallConfirmationReason.NotNeeded;
 			}
 			if (result === 'denied') {
 				this._logService.trace('[SessionPermissionManager] Shell command denied by rule');
@@ -567,7 +605,7 @@ export class SessionPermissionManager extends Disposable {
 					: state._meta ? { _meta: state._meta } : {}),
 				// Managed asks are one-time only. Other agents can supply tool-specific
 				// buttons (e.g. ExitPlanMode's `Approve`/`Deny`) via `state.options`;
-				// otherwise the standard session/once/skip set is used.
+				// otherwise the standard once/session/skip set is used.
 				options: e.managedApprovalRequired
 					? oneTimeOptions.slice()
 					: e.requestSandboxBypass && readToolCallMeta(state)['vscode.sandboxPathGrant'] && state.options
@@ -621,8 +659,15 @@ export class SessionPermissionManager extends Disposable {
 			} else {
 				const permissions = this._configService.getRootValue(platformRootSchema, SessionConfigKey.Permissions) ?? { allow: [], deny: [] };
 				const allow = [...new Set([...permissions.allow, ...grant.rules])];
-				if (allow.length !== permissions.allow.length) {
-					this._configService.updateRootConfig({ [SessionConfigKey.Permissions]: { ...permissions, allow } });
+				// Granting a rule that so far only mirrored a built-in URL default makes it the user's own.
+				const defaultRules = this._configService.getRootValue(platformRootSchema, AgentHostDefaultUrlAllowRulesConfigKey) ?? [];
+				const remainingDefaultRules = defaultRules.filter(rule => !grant.rules.includes(rule));
+				const promoted = remainingDefaultRules.length !== defaultRules.length;
+				if (allow.length !== permissions.allow.length || promoted) {
+					this._configService.updateRootConfig({
+						[SessionConfigKey.Permissions]: { ...permissions, allow },
+						...(promoted ? { [AgentHostDefaultUrlAllowRulesConfigKey]: remainingDefaultRules } : {}),
+					});
 				}
 			}
 		} else if (option.id === ALLOW_SESSION_OPTION_ID) {
@@ -676,11 +721,16 @@ export class SessionPermissionManager extends Disposable {
 	 * in `echo hi > out.txt`) should be auto-approved by reusing the same
 	 * rules that govern write tool calls: the destination must resolve to a
 	 * path inside the working directory and must not match a denied glob.
+	 *
+	 * With `explicitRulesOnly`, saved rules must cover every sub-command and
+	 * such a destination requires confirmation, since only that implicit
+	 * workspace default could approve it.
 	 */
-	private async _evaluateShellAutoApproval(e: IToolApprovalEvent, workingDirectories: readonly URI[] | undefined, sessionKey: ProtocolURI): Promise<CommandApprovalResult> {
+	private async _evaluateShellAutoApproval(e: IToolApprovalEvent, workingDirectories: readonly URI[] | undefined, sessionKey: ProtocolURI, explicitRulesOnly = false): Promise<CommandApprovalResult> {
 		const writeDestinations: string[] = [];
 		const result = this._commandAutoApprover.shouldAutoApprove(e.toolInput ?? '', {
 			...this._shellAutoApproveOptions(sessionKey, this._permissionRequest(e, sessionKey)),
+			...(explicitRulesOnly ? { defaultRules: {} } : {}),
 			isWriteDestApproved: dest => {
 				writeDestinations.push(dest);
 				return true;
@@ -688,6 +738,9 @@ export class SessionPermissionManager extends Disposable {
 		});
 		if (result !== 'approved' || writeDestinations.length === 0) {
 			return result;
+		}
+		if (explicitRulesOnly) {
+			return 'noMatch';
 		}
 		const approvals = await Promise.all(writeDestinations.map(dest => this._isShellWriteDestApproved(dest, workingDirectories, sessionKey)));
 		return approvals.every(approved => approved) ? 'approved' : 'noMatch';
@@ -713,7 +766,10 @@ export class SessionPermissionManager extends Disposable {
 		if (!resource) {
 			return false;
 		}
-		return this._isEditAutoApproved(resource, workingDirectories, sessionKey);
+		const resources = await this._resolveResourcesForApproval(resource);
+		return resources !== undefined
+			&& !await this._requiresEditConfirmation(resources, workingDirectories, sessionKey)
+			&& this._isEditAutoApproved(resources, workingDirectories);
 	}
 
 	/**
@@ -758,38 +814,15 @@ export class SessionPermissionManager extends Disposable {
 		return URI.file(path.resolve(workingDirectory.fsPath, trimmed));
 	}
 
-	/**
-	 * Determines whether a write to `resource` can be auto-approved. Mirrors the
-	 * checks performed by the workbench edit-confirmation pipeline:
-	 *
-	 * 1. The path is resolved through any symlinks (following ancestors that do
-	 *    not yet exist) so a link can't redirect an edit outside the working
-	 *    directory. Both the literal and resolved paths must pass every check.
-	 * 2. The path must be free of suspicious characters (see {@link assertPathIsSafe}).
-	 * 3. The path must live inside the working directory.
-	 * 4. The path must not target a platform-restricted location (home dotfiles,
-	 *    `~/Library`, `%APPDATA%`, ...).
-	 * 5. The path must match the edit auto-approve glob rules.
-	 */
-	private async _isEditAutoApproved(resource: URI, workingDirectories: readonly URI[] | undefined, sessionKey: ProtocolURI): Promise<boolean> {
-		if (!workingDirectories || workingDirectories.length === 0) {
-			// A write is never auto-approved without a working directory to
-			// contain it (matches the previous behaviour).
-			return false;
-		}
-		// Resolve the write target once (literal + symlink real path); a denied
-		// resolution requires confirmation.
-		const resourcesToCheck = await this._resolveResourcesForApproval(resource);
-		if (resourcesToCheck === undefined) {
-			return false;
-		}
-		if (await this._matchesSensitiveEditLocations(resourcesToCheck, workingDirectories, sessionKey)) {
-			return false;
-		}
-		// Approve if ANY root clears the write checks for every resource
-		// candidate. `_checkWriteResource` is synchronous, so a plain `.some`
-		// already short-circuits — there is no per-root async work to parallelize.
-		return workingDirectories.some(workingDirectory => resourcesToCheck.every(candidate => this._checkWriteResource(candidate, workingDirectory)));
+	/** Checks implicit write defaults for literal and resolved paths after protected-write checks have passed. */
+	private _isEditAutoApproved(resources: readonly URI[], workingDirectories: readonly URI[] | undefined): boolean {
+		return workingDirectories?.some(workingDirectory => resources.every(candidate => this._checkWriteResource(candidate, workingDirectory))) ?? false;
+	}
+
+	private async _requiresEditConfirmation(resources: readonly URI[], workingDirectories: readonly URI[] | undefined, sessionKey: ProtocolURI): Promise<boolean> {
+		return resources.some(resource => Object.keys(ALWAYS_CHECKED_EDIT_PATTERNS).some(pattern =>
+			globMatch(pattern, resource.fsPath, { ignoreCase: extUriBiasedIgnorePathCase.ignorePathCasing(resource) })))
+			|| this._matchesSensitiveEditLocations(resources, workingDirectories ?? [], sessionKey);
 	}
 
 	private async _matchesSensitiveEditLocations(resources: readonly URI[], workingDirectories: readonly URI[], sessionKey: ProtocolURI): Promise<boolean> {
@@ -814,11 +847,7 @@ export class SessionPermissionManager extends Disposable {
 		return false;
 	}
 
-	/**
-	 * Returns the literal path plus, for absolute paths, the symlink-resolved
-	 * real path. Returns `undefined` when the path cannot be resolved due to
-	 * missing permissions, signalling that confirmation is required.
-	 */
+	/** Returns the literal path followed by its canonical path, if different; resolution failures require confirmation. */
 	private async _resolveResourcesForApproval(resource: URI): Promise<URI[] | undefined> {
 		const resourcesToCheck = [resource];
 		if (resource.scheme !== Schemas.file) {
@@ -830,12 +859,8 @@ export class SessionPermissionManager extends Disposable {
 				resourcesToCheck.push(resolved);
 			}
 		} catch (e) {
-			const code = (e as NodeJS.ErrnoException).code;
-			if (code === 'EPERM' || code === 'EACCES') {
-				// No permission to resolve the path — require confirmation.
-				return undefined;
-			}
-			// Otherwise fall back to checking the literal resource only.
+			this._logService.warn(`[SessionPermissionManager] Cannot resolve path for approval: ${resource.fsPath}`, e);
+			return undefined;
 		}
 		return resourcesToCheck;
 	}
@@ -894,16 +919,33 @@ export class SessionPermissionManager extends Disposable {
 		return approved;
 	}
 
-	/** Permission lists are additive across chat, owning session, and host scopes. */
-	private _getPermissionRules(sessionKey: ProtocolURI): IPermissionsValue {
+	/**
+	 * Permission lists are additive across chat, owning session, and host scopes.
+	 * With `savedOnly`, allow rules that only mirror built-in URL defaults are left out: they are not the user's decision.
+	 */
+	private _getPermissionRules(sessionKey: ProtocolURI, savedOnly = false): IPermissionsValue {
 		const session = this._resolveSession(sessionKey);
 		const values = [
 			this._effectiveValue(sessionKey, SessionConfigKey.Permissions),
 			session === undefined ? undefined : this._configService.getEffectiveValue(session, platformSessionSchema, SessionConfigKey.Permissions),
 			this._configService.getRootValue(platformRootSchema, SessionConfigKey.Permissions),
 		];
+		let allow = [...new Set(values.flatMap(value => value?.allow ?? []))];
+		const defaultRules = savedOnly ? this._configService.getRootValue(platformRootSchema, AgentHostDefaultUrlAllowRulesConfigKey) : undefined;
+		if (defaultRules?.length) {
+			// The lookups above fall back to the host's rules, so a default rule counts as saved only when a chat or session holds it itself.
+			const target = this._chatTargetOf(sessionKey);
+			const saved = new Set([
+				target ? this._configService.getChatConfigValues(target) : undefined,
+				session === undefined ? undefined : this._configService.getSessionConfigValues(session),
+			].flatMap(config => {
+				const value = config?.[SessionConfigKey.Permissions];
+				return platformSessionSchema.validate(SessionConfigKey.Permissions, value) ? value.allow : [];
+			}));
+			allow = allow.filter(rule => saved.has(rule) || !defaultRules.includes(rule));
+		}
 		return {
-			allow: [...new Set(values.flatMap(value => value?.allow ?? []))],
+			allow,
 			deny: [...new Set(values.flatMap(value => value?.deny ?? []))],
 			ask: [...new Set(values.flatMap(value => value?.ask ?? []))],
 		};
@@ -912,6 +954,8 @@ export class SessionPermissionManager extends Disposable {
 	private _permissionRequest(e: IToolApprovalEvent, sessionKey: ProtocolURI): IPermissionRequest {
 		return {
 			kind: e.permissionKind,
+			mcpServerName: e.mcpServerName,
+			mcpToolName: e.mcpToolName,
 			toolName: this._getToolNameForToolCall(sessionKey, e.toolCallId) ?? e.toolName ?? '',
 			shellLanguage: e.shellLanguage,
 			url: e.permissionUrl,
@@ -932,20 +976,43 @@ export class SessionPermissionManager extends Disposable {
 		return { workingDirectory: directory ? URI.parse(directory).fsPath : undefined, homeDirectory: homedir(), ignorePathCase: isWindows || isMacintosh };
 	}
 
-	/** Builds file and nearest Git-root (or parent-folder) session grants without resolving symlinks. */
+	/** Builds canonical exact-file grants and, for unprotected targets, canonical Git-root or parent-folder grants. */
 	async getPathConfirmationOptions(e: IAgentToolPendingConfirmationSignal): Promise<readonly ConfirmationOption[]> {
 		if ((e.permissionKind !== AgentPermissionKind.Read && e.permissionKind !== AgentPermissionKind.Write) || !e.permissionPath || !e.state.confirmationTitle
 			|| e.managedApprovalRequired || e.requestSandboxBypass || e.requestSandboxPermissive) {
 			return [];
 		}
 		const tool = e.permissionKind === AgentPermissionKind.Write ? 'Edit' : 'Read';
-		const fileRule = pathRule(tool, e.permissionPath, false);
 		const pathLib = path.win32.isAbsolute(e.permissionPath) && !path.posix.isAbsolute(e.permissionPath) ? path.win32 : path.posix;
-		const parent = pathLib.dirname(e.permissionPath);
-		let folder = parent;
 		if (!pathLib.isAbsolute(e.permissionPath)) {
 			return [];
 		}
+		const resources = await this._resolveResourcesForApproval(URI.file(e.permissionPath));
+		if (!resources) {
+			return [];
+		}
+		const canonicalResource = resources[resources.length - 1];
+		const fileRule = pathRule(tool, canonicalResource.fsPath, false);
+		const options: ConfirmationOption[] = [];
+		const alwaysOptions: ConfirmationOption[] = [];
+		if (fileRule) {
+			const basename = pathLib.basename(e.permissionPath) || e.permissionPath;
+			options.push(permissionGrantOption(e.permissionKind === AgentPermissionKind.Write
+				? localize('sessionPermissions.allowFileEdits', "Allow Edits to {0} in this Session", basename)
+				: localize('sessionPermissions.allowFileReads', "Allow Reading {0} in this Session", basename), [fileRule]));
+			alwaysOptions.push(permissionGrantOption(e.permissionKind === AgentPermissionKind.Write
+				? localize('sessionPermissions.alwaysAllowFileEdits', "Always Allow Edits to {0}", basename)
+				: localize('sessionPermissions.alwaysAllowFileReads', "Always Allow Reading {0}", basename), [fileRule], PermissionGrantScope.Host));
+		}
+		if (e.permissionKind === AgentPermissionKind.Write) {
+			const sessionKey = e.chat.toString();
+			const workingDirectories = getEffectiveWorkingDirectories(this._stateManager, sessionKey)?.map(directory => URI.parse(directory));
+			if (await this._requiresEditConfirmation(resources, workingDirectories, sessionKey)) {
+				return [...options, ...alwaysOptions];
+			}
+		}
+		const parent = pathLib.dirname(e.permissionPath);
+		let folder = parent;
 		for (let current = parent; ; current = pathLib.dirname(current)) {
 			if (await this._exists(pathLib.join(current, '.git'))) {
 				folder = current;
@@ -955,21 +1022,22 @@ export class SessionPermissionManager extends Disposable {
 				break;
 			}
 		}
-		const folderRule = pathRule(tool, folder, true);
-		const options: ConfirmationOption[] = [];
-		if (fileRule) {
-			const basename = pathLib.basename(e.permissionPath) || e.permissionPath;
-			options.push(permissionGrantOption(e.permissionKind === AgentPermissionKind.Write
-				? localize('sessionPermissions.allowFileEdits', "Allow Edits to {0} in this Session", basename)
-				: localize('sessionPermissions.allowFileReads', "Allow Reading {0} in this Session", basename), [fileRule]));
+		const folderResources = await this._resolveResourcesForApproval(URI.file(folder));
+		if (!folderResources) {
+			return [...options, ...alwaysOptions];
 		}
-		if (folderRule) {
+		const canonicalFolder = folderResources[folderResources.length - 1];
+		const folderRule = pathRule(tool, canonicalFolder.fsPath, true);
+		if (folderRule && this._isResourceInDirectory(canonicalResource, canonicalFolder)) {
 			const basename = pathLib.basename(folder) || folder;
 			options.push(permissionGrantOption(e.permissionKind === AgentPermissionKind.Write
 				? localize('sessionPermissions.allowFolderEdits', "Allow Edits in {0} in this Session", basename)
 				: localize('sessionPermissions.allowFolderReads', "Allow Reading Files in {0} in this Session", basename), [folderRule]));
+			alwaysOptions.push(permissionGrantOption(e.permissionKind === AgentPermissionKind.Write
+				? localize('sessionPermissions.alwaysAllowFolderEdits', "Always Allow Edits in {0}", basename)
+				: localize('sessionPermissions.alwaysAllowFolderReads', "Always Allow Reading Files in {0}", basename), [folderRule], PermissionGrantScope.Host));
 		}
-		return options;
+		return [...options, ...alwaysOptions];
 	}
 
 	private _scopedConfirmationOptions(e: IAgentToolPendingConfirmationSignal, sessionKey: ProtocolURI, pathOptions: readonly ConfirmationOption[]): ConfirmationOption[] | undefined {
@@ -983,22 +1051,37 @@ export class SessionPermissionManager extends Disposable {
 		if (e.permissionKind === AgentPermissionKind.Shell && e.shellLanguage && this._configService.getRootValue(platformRootSchema, AgentHostTerminalAutoApproveEnabledConfigKey) !== false) {
 			const commandLine = e.shellCommand ?? getInlineToolInput(e.state.toolInput);
 			if (commandLine) {
-				const evaluation = this._commandAutoApprover.evaluate(commandLine, this._shellAutoApproveOptions(sessionKey, {
+				const shellOptions = this._shellAutoApproveOptions(sessionKey, {
 					kind: AgentPermissionKind.Shell,
 					toolName: this._getToolNameForToolCall(sessionKey, e.state.toolCallId) ?? e.state.toolName,
 					shellLanguage: e.shellLanguage,
-				}));
-				if (!evaluation.hasUnsafeSubCommand && !evaluation.hasAskRule && evaluation.unapprovedSubCommands?.length) {
-					const { subCommandKeys, offerExactCommandLine } = suggestAutoApproveRuleKeys(commandLine, evaluation.unapprovedSubCommands);
+				});
+				const evaluation = this._commandAutoApprover.evaluate(commandLine, shellOptions);
+				const unapproved = evaluation.unapprovedSubCommands ?? [];
+				// Only saved rules can satisfy a reviewer, so a grant must also cover the sub-commands that implicit defaults approve.
+				// Those get exact rules: a prefix rule would also override the defaults' deny rules for riskier forms of the command.
+				// When one of them has no exact rule, or the surface confirms every shell command whatever the rules (inline chat),
+				// the prompt offers what it would without the reviewer. So does a command that only a file redirect keeps from
+				// approval: no saved shell rule approves its destination.
+				const defaultApproved = e.requiresUserConfirmation && !this._getSurfaceEditScope(sessionKey)
+					? [...new Set(this._commandAutoApprover.evaluate(commandLine, { ...shellOptions, defaultRules: {} }).unapprovedSubCommands
+						?.filter(command => !unapproved.includes(command)))]
+					: [];
+				const defaultApprovedRules = defaultApproved.map(command => shellExactRule(command));
+				const coveringRules = defaultApprovedRules.every(isDefined) ? defaultApprovedRules : [];
+				if (!evaluation.hasUnsafeSubCommand && !evaluation.hasAskRule && (unapproved.length || (coveringRules.length && evaluation.result === 'approved'))) {
+					const { subCommandKeys, offerExactCommandLine } = suggestAutoApproveRuleKeys(commandLine, unapproved);
 					const alwaysOptions: ConfirmationOption[] = [];
 					if (subCommandKeys.length) {
-						const commands = subCommandKeys.map(key => `\`${key} …\``).join(', ');
-						const label = subCommandKeys.length === 1 ? commands : localize('sessionPermissions.commands', "Commands {0}", commands);
-						const rules = subCommandKeys.map(key => shellPrefixRule(key));
+						// The label names every command the grant saves a rule for, including the exact ones.
+						const granted = [...subCommandKeys.map(key => `\`${key} …\``), ...(coveringRules.length ? defaultApproved.map(command => `\`${command}\``) : [])];
+						const commands = granted.join(', ');
+						const label = granted.length === 1 ? commands : localize('sessionPermissions.commands', "Commands {0}", commands);
+						const rules = [...subCommandKeys.map(key => shellPrefixRule(key)), ...coveringRules];
 						add(localize('sessionPermissions.allowCommand', "Allow {0} in this Session", label), rules);
 						alwaysOptions.push(permissionGrantOption(localize('sessionPermissions.alwaysAllowCommand', "Always Allow {0}", label), rules, PermissionGrantScope.Host));
 					}
-					const exactRules = evaluation.unapprovedSubCommands.map(command => shellExactRule(command));
+					const exactRules = [...unapproved.map(command => shellExactRule(command)), ...coveringRules];
 					if (offerExactCommandLine && exactRules.every(isDefined)) {
 						add(localize('sessionPermissions.allowExactCommand', "Allow Exact Command in this Session"), exactRules);
 						alwaysOptions.push(permissionGrantOption(localize('sessionPermissions.alwaysAllowExactCommand', "Always Allow Exact Command"), exactRules, PermissionGrantScope.Host));
@@ -1008,11 +1091,12 @@ export class SessionPermissionManager extends Disposable {
 			}
 		} else if (e.permissionKind === AgentPermissionKind.Url && e.permissionUrl) {
 			try {
-				const hostname = new URL(e.permissionUrl).hostname;
-				if (hostname) {
-					const rules = [webFetchRule(hostname)];
-					add(localize('sessionPermissions.allowDomain', "Allow Fetching {0} in this Session", hostname), rules);
-					options.push(permissionGrantOption(localize('sessionPermissions.alwaysAllowDomain', "Always Allow Fetching {0}", hostname), rules, PermissionGrantScope.Host));
+				const url = new URL(e.permissionUrl);
+				if (url.host) {
+					const pattern = url.protocol === `${Schemas.https}:` ? url.host : `${url.protocol}//${url.host}`;
+					const rules = [webFetchRule(pattern)];
+					add(localize('sessionPermissions.allowDomain', "Allow Fetching {0} in this Session", pattern), rules);
+					options.push(permissionGrantOption(localize('sessionPermissions.alwaysAllowDomain', "Always Allow Fetching {0}", pattern), rules, PermissionGrantScope.Host));
 				}
 			} catch {
 				// Malformed URLs offer only one-time approval.
