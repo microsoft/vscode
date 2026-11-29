@@ -51,11 +51,11 @@ import { SessionsWindowScopeController } from './sessionsWindowScopeController.j
 import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
-import { Action2, IMenuService, MenuId, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { getFlatContextMenuActions, MenuEntryActionViewItem, SubmenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IDropdownMenuActionViewItemOptions } from '../../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { IActionViewItem } from '../../../../../base/browser/ui/actionbar/actionbar.js';
-import { IAction, Separator, toAction } from '../../../../../base/common/actions.js';
+import { IAction } from '../../../../../base/common/actions.js';
 import { agentsBackground } from '../../common/theme.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
@@ -78,7 +78,7 @@ import { IsPhoneLayoutContext, SessionsListRearrangeContext, SessionWorkspacesEn
 import { ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionsListPresentation } from '../sessionsListPresentation.js';
 import { logSessionsListCompactViewState } from '../../common/sessionsTelemetry.js';
-import { SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../common/sessionConfig.js';
+import { SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../common/sessionConfig.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CustomizationsNavigationState } from '../customizationsNavigationState.js';
@@ -87,7 +87,7 @@ import { SessionStorageCleanupNotice } from './sessionStorageCleanupNotice.js';
 import { SessionsListNotification } from './sessionsListNotification.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { SessionsInboxScope } from './sessionsInboxScope.js';
-import { ISessionsFilterChip, SessionsFilterChips } from './sessionsFilterChips.js';
+import { SessionsFilterRow } from './sessionsFilterRow.js';
 import { readPaneSessions } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { ChatCustomizationsLocation, resolveChatCustomizationsLocation } from '../../../chat/common/customizationsLocation.js';
@@ -859,7 +859,7 @@ export class SessionsView extends ViewPane {
 			return showFilterChips.read(reader) || barEnabled.read(reader) || (this.grouping === SessionsGrouping.Inbox && this.windowScope.isScopeBarWindow.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled));
 		});
 		this._register(autorun(reader => {
-			if (inboxScope.setVisible(scopeVisible.read(reader))) {
+			if (inboxScope.setVisible(scopeVisible.read(reader) && !this.searchOpen)) {
 				sessionsControl.focus();
 			}
 		}));
@@ -917,24 +917,25 @@ export class SessionsView extends ViewPane {
 		this.registerArchivedFilter(sessionsControl);
 		this.registerResetFiltersAction();
 
-		const scopeChips = derived(this, reader => scopeVisible.read(reader) ? inboxScope.chips.read(reader) : []);
-		const filterRow = filterRowContainer && this._register(this.instantiationService.createInstance(SessionsFilterChips, filterRowContainer,
-			anchor => this.getFilterMenuActions(anchor, scopeChips.get()), () => this.openFind()));
-		this.bindFilterRow(sessionsControl, findWidgetContainer, searchFilterHint, filterRow, scopeChips, filterOptions);
+		const filterRow = filterRowContainer && this._register(this.instantiationService.createInstance(SessionsFilterRow, filterRowContainer,
+			(anchor, onHide) => this.showFilterMenu(anchor, onHide), () => this.openFind()));
+		this.bindFilterRow(sessionsControl, findWidgetContainer, searchFilterHint, filterRow, filterOptions, open => {
+			inboxScope.setVisible(scopeVisible.get() && (!open || !this.filterChipsEnabled));
+		});
 		this._register(autorun(reader => {
 			const enabled = showFilterChips.read(reader);
+			const hadFocus = !!filterRow && DOM.isAncestorOfActiveElement(filterRow.element);
 			if (enabled !== this.filterChipsEnabled) {
 				sessionsControl.closeFind();
 				this.filterChipsEnabled = enabled;
 				(enabled ? findRow : header.row)?.appendChild(findWidgetContainer);
+				(enabled ? filterRow?.scopeContainer : inboxScopeContainer)?.appendChild(inboxScope.element);
 				this.updateHeaderLayout();
 			}
-			inboxScopeContainer.classList.toggle('sessions-scope-chip-source', enabled);
 			if (filterRowContainer) {
 				filterRowContainer.hidden = !enabled;
 			}
 			if (filterRow) {
-				const hadFocus = DOM.isAncestorOfActiveElement(filterRow.element);
 				filterRow.element.hidden = !enabled || this.isFindWidgetOpen;
 				if (!enabled && hadFocus) {
 					sessionsControl.focus();
@@ -1426,22 +1427,28 @@ export class SessionsView extends ViewPane {
 		return menuState;
 	}
 
-	private getFilterMenuActions(anchor: HTMLElement, scopeChips: readonly ISessionsFilterChip[]): IAction[] {
+	private showFilterMenu(anchor: HTMLElement, onHide: () => void): void {
+		this.hoverService.hideHover(true);
 		this.sessionsControl?.reportFilterMenuShown();
-		const actions = getFlatContextMenuActions(this.menuService.getMenuActions(Menus.SessionsViewFilter, this.scopedContextKeyService));
-		return Separator.join(scopeChips.map(chip => toAction({ id: chip.id, label: chip.label, run: () => chip.edit(anchor) })), actions);
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => getFlatContextMenuActions(this.menuService.getMenuActions(Menus.SessionsViewFilter, this.scopedContextKeyService)),
+			autoSelectItem: true,
+			onHide,
+		});
 	}
 
 	private bindFilterRow(
 		sessionsControl: SessionsList,
 		findWidgetContainer: HTMLElement,
 		searchFilterHint: HTMLElement,
-		filterRow: SessionsFilterChips | undefined,
-		scopeChips: IObservable<readonly ISessionsFilterChip[]>,
+		filterRow: SessionsFilterRow | undefined,
 		filterOptions: IObservable<{ readonly options: readonly (ISessionFilterOption & { readonly checked: boolean })[] }>,
+		onFindOpen: (open: boolean) => void,
 	): void {
+		let filterCount = 0;
 		const updateSearchFilterHint = () => {
-			const count = this.searchOpen ? filterRow?.filterCount ?? 0 : 0;
+			const count = this.searchOpen ? filterCount : 0;
 			searchFilterHint.hidden = count === 0;
 			searchFilterHint.textContent = count === 0 ? '' : count === 1 ? localize('oneFilterApplied', "1 filter applied") : localize('filtersApplied', "{0} filters applied", count);
 		};
@@ -1450,7 +1457,30 @@ export class SessionsView extends ViewPane {
 				this.configurationService.onDidChangeConfiguration));
 			this._register(autorun(reader => {
 				changed.read(reader);
-				filterRow.setChips(this.getFilterChips(sessionsControl, scopeChips.read(reader), filterOptions.read(reader).options, sessionsControl.ignoresEnvironmentExclusions(reader)));
+				const { filters } = sessionsControl;
+				const ignoreEnvironment = sessionsControl.ignoresEnvironmentExclusions(reader);
+				let otherCount = 0;
+				let environmentCount = 0;
+				for (const { filter, checked } of filterOptions.read(reader).options) {
+					const checkedByDefault = filter.kind !== 'worktree' && !filters.isExcludedByDefault(filter);
+					if (checked !== checkedByDefault) {
+						if (filter.kind !== 'environment') {
+							otherCount++;
+						} else if (!ignoreEnvironment) {
+							environmentCount++;
+						}
+					}
+				}
+				otherCount += Number(sessionsControl.hasArchivedFilter());
+				otherCount += Number(filters.isScheduledOnly() && this.configurationService.getValue<boolean>(SESSIONS_SEND_LATER_ENABLED_SETTING));
+				const grouping = this.scopedContextKeyService.getContextKeyValue<SessionsGrouping>(SessionsViewGroupingContext.key);
+				otherCount += Number(!sessionsControl.isWorkspaceGroupCapped() && (grouping === SessionsGrouping.Workspace || grouping === SessionsGrouping.Repository || grouping === SessionsGrouping.Environment));
+				for (const setting of [ChatConfiguration.ShowExternalAgentSessions, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING]) {
+					const { value, defaultValue } = this.configurationService.inspect(setting);
+					otherCount += Number(value !== defaultValue);
+				}
+				filterRow.setFiltering(otherCount > 0);
+				filterCount = otherCount + environmentCount + Number(filters.inboxScope.workspace !== undefined) + Number(!!filters.inboxScope.environment);
 				updateSearchFilterHint();
 			}));
 		}
@@ -1460,6 +1490,7 @@ export class SessionsView extends ViewPane {
 			if (filterRow) {
 				filterRow.element.hidden = !this.filterChipsEnabled || open;
 			}
+			onFindOpen(open);
 			findWidgetContainer.style.display = open ? '' : 'none';
 			if (this.findRow) {
 				this.findRow.style.display = this.searchOpen ? '' : 'none';
@@ -1484,63 +1515,6 @@ export class SessionsView extends ViewPane {
 				e.stopPropagation();
 			}
 		}));
-	}
-
-	private getFilterChips(sessionsControl: SessionsList, scopeChips: readonly ISessionsFilterChip[], options: readonly (ISessionFilterOption & { readonly checked: boolean })[], ignoreEnvironmentExclusions: boolean): ISessionsFilterChip[] {
-		const chips = [...scopeChips];
-		const { filters } = sessionsControl;
-		for (const option of options) {
-			const filter = option.filter;
-			if (filter.kind === 'environment' && ignoreEnvironmentExclusions) {
-				continue;
-			}
-			const checkedByDefault = filter.kind !== 'worktree' && !filters.isExcludedByDefault(filter);
-			if (option.checked === checkedByDefault) {
-				continue;
-			}
-			const menu = filter.kind === 'worktree' ? Menus.SessionsViewWorktree : filter.kind === 'environment' ? Menus.SessionsViewEnvironment
-				: filter.kind === 'application' ? Menus.SessionsViewSource : Menus.SessionsViewHarness;
-			chips.push({
-				id: sessionFilterKey(filter),
-				label: option.checked ? option.label : localize('hideFilterValue', "Hide {0}", option.label),
-				edit: anchor => this.showFilterMenu(anchor, menu),
-				clear: () => filter.kind === 'worktree' ? filters.setSelectedWorktree(undefined) : filters.clearExclusion(filter),
-			});
-		}
-		if (filters.isScheduledOnly() && this.configurationService.getValue<boolean>(SESSIONS_SEND_LATER_ENABLED_SETTING)) {
-			chips.push({
-				id: 'scheduled',
-				label: localize('scheduledFilterChip', "Scheduled Only"),
-				edit: anchor => this.showFilterMenu(anchor, Menus.SessionsViewShow),
-				clear: () => { filters.setScheduledOnly(false); this.syncFilterContextKeys(sessionsControl); },
-			});
-		}
-		if (!sessionsControl.isExcludeArchived()) {
-			chips.push({
-				id: 'archived',
-				label: getChatSessionArchiveActionWording(this.configurationService) === ChatSessionArchiveActionWording.MarkAsDone
-					? localize('doneFilterChip', "Done") : localize('archivedFilterChip', "Archived"),
-				edit: anchor => this.showFilterMenu(anchor, Menus.SessionsViewShow),
-				clear: () => this.setShowArchived(false),
-			});
-		}
-		return chips;
-	}
-
-	private showFilterMenu(anchor: HTMLElement, menu: MenuId): void {
-		this.hoverService.hideHover(true);
-		anchor.setAttribute('aria-expanded', 'true');
-		this.contextMenuService.showContextMenu({
-			getAnchor: () => anchor,
-			getActions: () => getFlatContextMenuActions(this.menuService.getMenuActions(menu, this.scopedContextKeyService)),
-			autoSelectItem: true,
-			onHide: () => {
-				anchor.setAttribute('aria-expanded', 'false');
-				if (anchor.isConnected && anchor.getClientRects().length > 0) {
-					anchor.focus();
-				}
-			},
-		});
 	}
 
 	private registerArchivedFilter(sessionsControl: SessionsList): void {

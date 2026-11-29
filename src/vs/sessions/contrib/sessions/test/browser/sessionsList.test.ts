@@ -125,7 +125,7 @@ import { createListHarness, createTestSession, IListHarnessOptions, ISortChangeR
 import { MobileSessionsListPresentation } from '../../../mobile/browser/mobileSessionsListPresentation.js';
 import { SessionsArchiveActionsContribution } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { SessionsView, SessionsViewGroupingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
-import { SessionsFilterChips } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFilterChips.js';
+import { SessionsFilterRow } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFilterRow.js';
 import { computePullRequestIcon, GitHubCIOverallStatus, GitHubPullRequestState, IGitHubPullRequest } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/customizationsConstants.js';
@@ -4002,9 +4002,8 @@ suite('Sessions - SessionsList', () => {
 					}
 				});
 				const container = harness.createContainer();
-				harness.store.add(harness.instantiationService.createInstance(SessionsFilterChips, container, () => {
+				harness.store.add(harness.instantiationService.createInstance(SessionsFilterRow, container, () => {
 					list.reportFilterMenuShown();
-					return [];
 				}, () => { }));
 				const filter = container.querySelector<HTMLElement>('[aria-label="Filter Sessions"]');
 				const beforeShow = [...triggers];

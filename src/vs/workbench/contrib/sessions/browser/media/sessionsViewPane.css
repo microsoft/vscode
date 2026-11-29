@@ -202,135 +202,46 @@
 		}
 	}
 
-	.sessions-scope-chip-source > .sessions-inbox-scope {
+	.sessions-inbox-scope .scope-chevron {
 		display: none;
 	}
 
-	.sessions-filter-chips,
-	.sessions-filter-chips-controls,
-	.sessions-filter-chips-items {
+	.sessions-filter-row {
 		display: flex;
 		align-items: center;
 		gap: var(--vscode-spacing-size40);
-	}
-
-	.sessions-filter-chips {
 		padding: 0 var(--vscode-spacing-size80) var(--vscode-spacing-size40);
 	}
 
-	.sessions-filter-chips-items {
+	.sessions-filter-row-scope {
 		min-width: 0;
 	}
 
-	.sessions-filter-chip {
-		position: relative;
-		display: flex;
-		align-items: center;
+	.sessions-filter-row .sessions-inbox-scope {
+		flex-wrap: nowrap;
+		padding: 0;
+
+		.scope-picker {
+			flex: 0 1 auto;
+		}
+
+		.action-label {
+			border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-widget-border, transparent));
+			border-radius: var(--vscode-cornerRadius-circle);
+			padding-inline: var(--vscode-spacing-size60);
+		}
+
+		.scope-chevron {
+			display: flex;
+			align-items: center;
+		}
+	}
+
+	.sessions-filter-row-actions {
 		flex: none;
-		min-width: 0;
-		border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-widget-border, transparent));
-		border-radius: var(--vscode-cornerRadius-circle);
 	}
 
-	.sessions-filter-chip.active {
-		background-color: var(--vscode-inputOption-activeBackground);
-		color: var(--vscode-inputOption-activeForeground);
-		border-color: var(--vscode-inputOption-activeBorder, var(--vscode-contrastActiveBorder, transparent));
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-button {
-		display: flex;
-		flex: none;
-		box-sizing: border-box;
-		width: auto;
-		max-width: min(25ch, 160px);
-		white-space: nowrap;
-		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size60);
-		border-radius: var(--vscode-cornerRadius-circle);
-		color: inherit;
-		font-size: var(--vscode-fontSize-label1);
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-button:hover {
-		background-color: var(--vscode-toolbar-hoverBackground);
-	}
-
-	.sessions-filter-chips-controls {
-		flex: none;
-		margin-inline-start: auto;
-	}
-
-	.sessions-filter-chips-controls .sessions-filter-chip-button.codicon {
-		border-color: var(--vscode-contrastBorder, transparent);
-		border-radius: var(--vscode-cornerRadius-small);
-		font-size: var(--vscode-codiconFontSize);
-		padding: var(--vscode-spacing-size20);
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-button:not(.sessions-filter-chip-edit):focus-visible {
-		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-		outline-offset: -1px !important;
-		border-color: transparent;
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-edit:focus {
-		outline-style: none !important; /* The chip edge owns focus, including in the Agents high-contrast button styles. */
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-button:focus:not(:focus-visible) {
-		outline: none;
-	}
-
-	.sessions-filter-chip-edit:focus-visible::after {
-		content: '';
-		position: absolute;
-		inset: 0;
-		border-radius: inherit;
-		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-		pointer-events: none;
-	}
-
-	.sessions-filter-chip-label {
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-clear {
-		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
-		border-radius: var(--vscode-cornerRadius-small);
-	}
-
-	.sessions-filter-chip .sessions-filter-chip-button {
-		border-color: transparent;
-	}
-
-	.sessions-filter-chip.scope,
-	.sessions-filter-chip.scope .sessions-filter-chip-button:not(.sessions-filter-chip-clear) {
-		flex: 0 1 auto;
-		min-width: 0;
-	}
-
-	.sessions-filter-chip-clear .codicon {
-		font-size: var(--vscode-codiconFontSize-compact);
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-icon {
-		font-size: var(--vscode-codiconFontSize-compact);
-		margin-inline-end: var(--vscode-spacing-size40);
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-chevron {
-		flex: none;
-		font-size: var(--vscode-codiconFontSize-compact);
-		margin-inline-start: var(--vscode-spacing-size20);
-	}
-
-	.sessions-filter-chips .sessions-filter-chip-overflow {
-		font-variant-numeric: tabular-nums;
-	}
-
-	.sessions-filter-chips[hidden],
-	.sessions-filter-chips [hidden],
+	.sessions-filter-row[hidden],
 	.sessions-search-filter-hint[hidden] {
 		display: none;
 	}

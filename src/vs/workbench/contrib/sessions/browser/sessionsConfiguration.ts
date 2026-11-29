@@ -26,7 +26,7 @@ export const sessionsListConfigurationProperties = {
 		type: 'boolean',
 		default: false,
 		tags: ['experimental'],
-		markdownDescription: localize('sessions.list.filterChips.enabled', "Shows a filter chip row, workspace and environment pickers, and inline search in the desktop Sessions list. In the editor's Chat view, this also requires {0}.", '`#chat.viewSessions.sessionsList.enabled#`'),
+		markdownDescription: localize('sessions.list.filterChips.enabled', "Shows a separate row with workspace and environment pickers, filters, and inline search in the desktop Sessions list. In the editor's Chat view, this also requires {0}.", '`#chat.viewSessions.sessionsList.enabled#`'),
 	},
 	[SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING]: {
 		type: 'boolean',

@@ -6446,6 +6446,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return this._excludeArchived;
 	}
 
+	hasArchivedFilter(): boolean {
+		return this._excludeArchived !== this.excludesArchivedByDefault();
+	}
+
 	/** Records the archived filter choice; `undefined` follows {@link SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING} again. */
 	private applyExcludeArchived(exclude: boolean | undefined): void {
 		this._excludeArchivedIsDefault = exclude === undefined;

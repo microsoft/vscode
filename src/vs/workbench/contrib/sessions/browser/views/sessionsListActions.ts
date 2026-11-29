@@ -1300,12 +1300,17 @@ function createSessionsListActions(): DisposableStore {
 					id: Menus.SidebarSessionsHeader,
 					group: '1_view',
 					order: 0,
-					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate()),
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), filterChipsEnabled.negate()),
 				}, {
 					id: MenuId.ViewTitle,
 					group: '1_view',
 					order: 0,
-					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext),
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext, filterChipsEnabled.negate()),
+				}, {
+					id: Menus.SessionsViewGrouping,
+					group: '2_organize',
+					order: 2,
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled),
 				}]
 			});
 		}
@@ -1391,8 +1396,9 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('collapseAllGroups', "Collapse All Groups"),
 				category: SessionsCategories.Sessions,
 				menu: [
-					{ id: Menus.SidebarSessionsHeader, group: '1_view', order: 1, when: ChatContextKeys.enabled },
-					{ id: MenuId.ViewTitle, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatViewSessionsListTitleContext) },
+					{ id: Menus.SidebarSessionsHeader, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled.negate()) },
+					{ id: MenuId.ViewTitle, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatViewSessionsListTitleContext, filterChipsEnabled.negate()) },
+					{ id: Menus.SessionsViewGrouping, group: '2_organize', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled) },
 				]
 			});
 		}

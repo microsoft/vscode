@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { IAction, SubmenuAction } from '../../../../../base/common/actions.js';
+import { SubmenuAction } from '../../../../../base/common/actions.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { $, getActiveElement } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
@@ -34,6 +34,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ContextMenuHandler } from '../../../../../platform/contextview/browser/contextMenuHandler.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -72,7 +73,7 @@ import { IsWorkspaceGroupCappedContext, ISessionsViewLocator, SessionsView, Sess
 import { MobileSessionFilterChips } from '../../../../../workbench/contrib/sessions/browser/mobile/mobileSessionFilterChips.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { EDITOR_WINDOW_SESSIONS_GROUPINGS } from '../../../../../workbench/contrib/sessions/browser/agentsView/editorWindowSessionsList.js';
-import { ISessionsFilterChip, SessionsFilterChips } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFilterChips.js';
+import { SessionsFilterRow } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFilterRow.js';
 import { createListHarness, TestCommandService } from './sessionsListTestUtils.js';
 import { SessionsArchiveActionsContribution } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { SessionWorkspacesContextKeys } from '../../../../../workbench/contrib/sessions/browser/sessionWorkspacesContextKeys.js';
@@ -82,21 +83,14 @@ import '../../browser/views/sessionsViewActions.js';
 suite('Sessions - View Menu', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('active filter chips follow the view state across search and clear independently', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('scope pickers and filter actions share a row that Find replaces', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const store = new DisposableStore();
 		try {
 			const container = mainWindow.document.body.appendChild($('div'));
 			store.add(toDisposable(() => container.remove()));
 			container.style.width = '900px';
-			container.classList.add('sessions-filter-test');
 			const titleRow = container.appendChild($('div'));
 			const header = { row: titleRow, label: titleRow.appendChild($('span')), actions: titleRow.appendChild($('div')) };
-			container.appendChild($('style', undefined, `
-				.sessions-filter-test .sessions-filter-chips:not([hidden]),
-				.sessions-filter-test .sessions-filter-chips-items:not([hidden]),
-				.sessions-filter-test .sessions-filter-chip:not([hidden]) { display: flex; }
-				.sessions-filter-test .sessions-filter-chip-button { width: auto; }
-			`));
 			const findRow = container.appendChild($('div'));
 			findRow.style.display = 'none';
 			const find = findRow.appendChild($('div'));
@@ -119,20 +113,21 @@ suite('Sessions - View Menu', () => {
 				[SESSIONS_SEND_LATER_ENABLED_SETTING]: true,
 				[ChatSessionArchiveActionWordingSettingId]: ChatSessionArchiveActionWording.MarkAsDone,
 			});
+			store.add(configurationService.onDidChangeConfigurationEmitter);
 			const scopedContextKeyService = store.add(new ContextKeyService(configurationService));
 			const menuService = store.add(harnessState.instantiationService.createInstance(MenuService));
 			let shown: IContextMenuDelegate | undefined;
 			harnessState.instantiationService.stub(IContextMenuService, { showContextMenu: (delegate: IContextMenuDelegate) => { shown = delegate; } });
-			let pickerAnchor: HTMLElement | undefined;
-			const scopeChips: readonly ISessionsFilterChip[] = [
-				{ id: 'workspace', label: 'All Workspaces', hasListbox: true, edit: anchor => { pickerAnchor = anchor; } },
-				{ id: 'scopeEnvironment', label: 'All Environments', hasListbox: true, edit: () => { } },
-			];
-			const getFilterMenu = Reflect.get(SessionsView.prototype, 'getFilterMenuActions') as (this: SessionsView, anchor: HTMLElement, scopeChips: readonly ISessionsFilterChip[]) => IAction[];
-			const chips = store.add(harnessState.instantiationService.createInstance(SessionsFilterChips, container,
-				anchor => getFilterMenu.call(view, anchor, scopeChips), () => view.openFind()));
+			const showFilterMenu = Reflect.get(SessionsView.prototype, 'showFilterMenu') as (this: SessionsView, anchor: HTMLElement, onHide: () => void) => void;
+			const filterRow = store.add(harnessState.instantiationService.createInstance(SessionsFilterRow, container,
+				(anchor, onHide) => showFilterMenu.call(view, anchor, onHide), () => view.openFind()));
+			harnessState.instantiationService.stub(IActionWidgetService, store.add(harnessState.instantiationService.createInstance(ActionWidgetService)));
+			store.add(harnessState.instantiationService.createInstance(SessionsInboxScope, filterRow.scopeContainer, filters,
+				constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(false)));
 			const view: SessionsView = Object.assign(Object.create(SessionsView.prototype), {
 				sessionsControl: list, configurationService, findWidgetContainer: find, findRow, filterChipsEnabled: true, menuService, scopedContextKeyService,
+				contextMenuService: harnessState.instantiationService.get(IContextMenuService),
+				hoverService: harnessState.instantiationService.get(IHoverService),
 				_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
 				sessionsHeaders: [header], layoutService: { mainContainer: container },
 				layoutSidebarSplitView: () => { },
@@ -147,25 +142,41 @@ suite('Sessions - View Menu', () => {
 					];
 				},
 			});
-			const bindFilterRow = Reflect.get(SessionsView.prototype, 'bindFilterRow') as (this: SessionsView, list: SessionsList, find: HTMLElement, hint: HTMLElement, row: SessionsFilterChips, scope: IObservable<readonly ISessionsFilterChip[]>, options: IObservable<FilterOptions>) => void;
+			const bindFilterRow = Reflect.get(SessionsView.prototype, 'bindFilterRow') as (this: SessionsView, list: SessionsList, find: HTMLElement, hint: HTMLElement, row: SessionsFilterRow, options: IObservable<FilterOptions>, onFindOpen: (open: boolean) => void) => void;
 			list.setExcludeArchived(true);
-			bindFilterRow.call(view, list, find, hint, chips, constObservable(scopeChips), options);
-			const row = chips.element;
-			const labels = () => [...row.querySelectorAll('.sessions-filter-chip-clear')].map(button => button.getAttribute('aria-label'));
-			const button = (label: string) => row.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
-			const before = [...row.querySelectorAll('.sessions-filter-chip')].map(chip => chip.textContent);
-			const keyboardOrder = [...row.querySelectorAll('[tabindex="0"]:not([hidden])')].map(item => item.getAttribute('aria-label'));
+			bindFilterRow.call(view, list, find, hint, filterRow, options, () => { });
+			const row = filterRow.element;
+			const button = (label: string) => row.querySelector<HTMLElement>(`.action-label[aria-label="${label}"]`)!;
+			const before = [...row.querySelectorAll('.action-label')].map(control => control.getAttribute('aria-label'));
 			const funnel = button('Filter Sessions');
+			const checked = () => funnel.getAttribute('aria-pressed');
+			const initial = checked();
 			funnel.click();
 			assert.ok(shown, 'Expected the funnel to open its menu');
-			const scopeActions = shown.getActions().slice(0, 2);
-			await scopeActions[0].run();
+			const hasDuplicateScopePickers = shown.getActions().some(action => action.label === 'All Workspaces' || action.label === 'All Environments');
 			shown.onHide?.(false);
-			const scopeMenu = { labels: scopeActions.map(action => action.label), opensFromFunnel: pickerAnchor === funnel };
+			filters.setInboxWorkspace('none');
+			filters.setInboxEnvironment({ id: 'remote', label: 'Remote' });
+			const scopeOnly = checked();
+			filters.setInboxWorkspace(undefined);
+			filters.setInboxEnvironment(undefined);
 			filters.setExcluded(harness, true);
-			const excluded = labels();
-			button('Clear Hide Claude').click();
-			const cleared = { labels: labels(), excluded: filters.isExcluded(harness) };
+			const excluded = checked();
+			filters.setExcluded(harness, false);
+			const cleared = checked();
+			const setExternalFilter = async (value: ChatExternalSessionsMode | undefined) => {
+				const key = ChatConfiguration.ShowExternalAgentSessions;
+				await configurationService.setUserConfiguration(key, value);
+				configurationService.onDidChangeConfigurationEmitter.fire({
+					affectsConfiguration: section => section === key,
+					affectedKeys: new Set([key]),
+					change: { keys: [key], overrides: [] },
+					source: ConfigurationTarget.USER,
+				});
+				return checked();
+			};
+			const externalOnly = await setExternalFilter(ChatExternalSessionsMode.None);
+			const externalCleared = await setExternalFilter(undefined);
 			filters.setSelectedWorktree(worktree);
 			filters.setScheduledOnly(true);
 			list.setExcludeArchived(false);
@@ -183,13 +194,13 @@ suite('Sessions - View Menu', () => {
 			};
 			input.focus();
 			input.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-			const closed = { rowHidden: row.hidden, searchHidden: findRow.style.display === 'none', hintHidden: hint.hidden, labels: labels(), focused: getActiveElement()?.getAttribute('aria-label') };
+			const closed = { rowHidden: row.hidden, searchHidden: findRow.style.display === 'none', hintHidden: hint.hidden, checked: checked(), focused: getActiveElement()?.getAttribute('aria-label') };
 			button('Find Session').click();
 			find.querySelector<HTMLElement>('.monaco-tree-type-filter:not(.disabled) .codicon-close')!.click();
-			const after = { rowHidden: row.hidden, searchHidden: findRow.style.display === 'none', labels: labels(), scheduled: filters.isScheduledOnly(), worktree: filters.getSelectedWorktree(availableWorktrees), done: !list.isExcludeArchived() };
+			const after = { rowHidden: row.hidden, searchHidden: findRow.style.display === 'none', checked: checked(), scheduled: filters.isScheduledOnly(), worktree: filters.getSelectedWorktree(availableWorktrees), done: !list.isExcludeArchived() };
 			filters.setExcluded(environment, true);
 			view.openFind();
-			const environmentFilterState = () => ({ chip: labels().includes('Clear Hide Remote'), hint: hint.textContent });
+			const environmentFilterState = () => hint.textContent;
 			const workspaceGrouping = environmentFilterState();
 			grouping = SessionsGrouping.Inbox;
 			list.update();
@@ -200,10 +211,10 @@ suite('Sessions - View Menu', () => {
 			const scopeBarShown = environmentFilterState();
 			scopeBar.set(false, undefined);
 			assert.deepStrictEqual({ workspaceGrouping, inboxGrouping, scopeBarShown, restored: environmentFilterState() }, {
-				workspaceGrouping: { chip: true, hint: '4 filters applied' },
-				inboxGrouping: { chip: false, hint: '3 filters applied' },
-				scopeBarShown: { chip: false, hint: '3 filters applied' },
-				restored: { chip: true, hint: '4 filters applied' },
+				workspaceGrouping: '4 filters applied',
+				inboxGrouping: '3 filters applied',
+				scopeBarShown: '3 filters applied',
+				restored: '4 filters applied',
 			});
 			list.closeFind();
 			await timeout(300);
@@ -212,13 +223,12 @@ suite('Sessions - View Menu', () => {
 			view.openFind();
 			const descriptionId = findInput().getAttribute('aria-describedby');
 			const legacySearchHint = descriptionId ? mainWindow.document.getElementById(descriptionId)?.textContent : '';
-			assert.deepStrictEqual({ before, keyboardOrder, scopeMenu, excluded, cleared, searching, closed, after, legacySearchHint }, {
-				scopeMenu: { labels: ['All Workspaces', 'All Environments'], opensFromFunnel: true },
-				before: ['All Workspaces', 'All Environments'], excluded: ['Clear Hide Claude'], cleared: { labels: [], excluded: false },
-				keyboardOrder: ['All Workspaces', 'All Environments', 'Filter Sessions', 'Find Session'],
+			assert.deepStrictEqual({ before, hasDuplicateScopePickers, initial, scopeOnly, excluded, cleared, externalOnly, externalCleared, searching, closed, after, legacySearchHint }, {
+				before: ['Scope Sessions to Workspace: All Workspaces', 'Filter Sessions by Environment: All Environments', 'Filter Sessions', 'Find Session'],
+				hasDuplicateScopePickers: false, initial: 'false', scopeOnly: 'false', excluded: 'true', cleared: 'false', externalOnly: 'true', externalCleared: 'false',
 				searching: { rowHidden: true, searchHidden: false, hint: '3 filters applied', headerVisible: true, describedByHint: true, queryAfterBlur: 'needle' },
-				closed: { rowHidden: false, searchHidden: true, hintHidden: true, labels: ['Clear feature', 'Clear Scheduled Only', 'Clear Done'], focused: 'Find Session' },
-				after: { rowHidden: false, searchHidden: true, labels: ['Clear feature', 'Clear Scheduled Only', 'Clear Done'], scheduled: true, worktree, done: true },
+				closed: { rowHidden: false, searchHidden: true, hintHidden: true, checked: 'true', focused: 'Find Session' },
+				after: { rowHidden: false, searchHidden: true, checked: 'true', scheduled: true, worktree, done: true },
 				legacySearchHint: '',
 			});
 		} finally {
@@ -462,7 +472,7 @@ suite('Sessions - View Menu', () => {
 			allEnvironments: { rows: ['remote'], workspace: 'app' },
 			cleared: {
 				rows: ['local', 'remote'], focused: true, scoped: false, controls: ['All Workspaces', 'All Environments'],
-				chevrons: 0,
+				chevrons: 2,
 				icons: [{ classes: 'codicon codicon-folder-compact', hidden: 'true' }, { classes: 'codicon codicon-globe', hidden: 'true' }],
 			},
 		});
@@ -935,15 +945,19 @@ suite('Sessions - View Menu', () => {
 		]);
 	});
 
-	test('Ordering moves from Filter Sessions to Grouping only when desktop filter chips are enabled', async () => {
+	test('desktop filter row moves Ordering, Collapse All Groups and Compact View into Grouping', async () => {
 		const { configurationService, snapshot, contextKeyService } = createMenu();
-		const showsOrdering = (menu: MenuId) => snapshot(menu).some(item => item.submenu === Menus.SessionsViewOrdering.id);
-		const placement = () => [showsOrdering(Menus.SessionsViewFilter), showsOrdering(Menus.SessionsViewGrouping)];
+		const actions = (menu: MenuId) => snapshot(menu).filter(item => item.submenu === Menus.SessionsViewOrdering.id || item.title === 'Collapse All Groups' || item.title === 'Compact View').map(item => item.title);
+		const placement = () => ({ filter: actions(Menus.SessionsViewFilter), grouping: actions(Menus.SessionsViewGrouping), title: actions(Menus.SidebarSessionsHeader) });
 		const legacy = placement();
 		await configurationService.updateValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, true);
 		const desktop = placement();
 		IsPhoneLayoutContext.bindTo(contextKeyService).set(true);
-		assert.deepStrictEqual({ legacy, desktop, phone: placement() }, { legacy: [true, false], desktop: [false, true], phone: [true, false] });
+		assert.deepStrictEqual({ legacy, desktop, phone: placement() }, {
+			legacy: { filter: ['Ordering'], grouping: [], title: ['Compact View', 'Collapse All Groups'] },
+			desktop: { filter: [], grouping: ['Ordering', 'Collapse All Groups', 'Compact View'], title: [] },
+			phone: { filter: ['Ordering'], grouping: [], title: ['Collapse All Groups'] },
+		});
 	});
 
 	for (const phone of [false, true]) {
