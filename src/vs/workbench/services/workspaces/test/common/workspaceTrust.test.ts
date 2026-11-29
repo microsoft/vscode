@@ -36,6 +36,7 @@ import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ICanonicalUriService } from '../../../../../platform/workspace/common/canonicalUri.js';
 import { CanonicalUriService } from '../../common/canonicalUriService.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../agentsMode/common/agentsMode.js';
 import { encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
@@ -56,6 +57,12 @@ class AgentsModeTestContextService extends TestContextService implements IDispos
 	override readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = this.workbenchModeEmitter.event;
 
 	private inMode = false;
+
+	/** The window's Agents mode, active while the window is in the mode. */
+	readonly agentsModeService: IAgentsModeService = (() => {
+		const isActive = () => this.inMode;
+		return { _serviceBrand: undefined, isSupported: true, windowFolders: [], get isActive() { return isActive(); }, onWillChange: Event.None, onDidChange: Event.None, setActive: async () => { } };
+	})();
 
 	override getWorkbenchState(): WorkbenchState {
 		return this.inMode ? WorkbenchState.WORKSPACE : super.getWorkbenchState();
@@ -113,6 +120,7 @@ suite('Workspace Trust', () => {
 		canonicalUriService = store.add(new CanonicalUriService());
 		instantiationService.stub(ICanonicalUriService, canonicalUriService);
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		notifications = [];
 		instantiationService.stub(INotificationService, new class extends TestNotificationService {
 			override error(error: NotificationMessage) {
@@ -239,6 +247,7 @@ suite('Workspace Trust', () => {
 			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
 			const modeWorkspaceService = store.add(new AgentsModeTestContextService(new Workspace('saved-workspace', [], URI.file('/saved.code-workspace'))));
 			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
+			instantiationService.stub(IAgentsModeService, modeWorkspaceService.agentsModeService);
 			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
 			const testObject = await initializeTestObject();
 			const isTrustedBefore = testObject.isWorkspaceTrusted();
@@ -253,6 +262,7 @@ suite('Workspace Trust', () => {
 			await configurationService.setUserConfiguration('security', getUserSettings(true, false));
 			const modeWorkspaceService = store.add(new AgentsModeTestContextService(new Workspace('empty-workspace')));
 			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
+			instantiationService.stub(IAgentsModeService, modeWorkspaceService.agentsModeService);
 			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
 			const testObject = await initializeTestObject();
 			const trustChanges: boolean[] = [];
@@ -270,6 +280,7 @@ suite('Workspace Trust', () => {
 			const savedWorkspace = new Workspace('saved-workspace', [toWorkspaceFolder(folder)], URI.file('/saved.code-workspace'));
 			const modeWorkspaceService = store.add(new AgentsModeTestContextService(savedWorkspace));
 			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
+			instantiationService.stub(IAgentsModeService, modeWorkspaceService.agentsModeService);
 			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
 			const testObject = await initializeTestObject();
 			modeWorkspaceService.enterAgentsMode([folder]);

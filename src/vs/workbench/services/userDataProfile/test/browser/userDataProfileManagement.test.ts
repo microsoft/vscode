@@ -9,11 +9,12 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IUserDataProfile, IUserDataProfilesService, toUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
-import { IAnyWorkspaceIdentifier, IWorkspaceContextService, WorkbenchMode, Workspace } from '../../../../../platform/workspace/common/workspace.js';
+import { IAnyWorkspaceIdentifier, IWorkspaceContextService, Workspace } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
 import { UserDataProfileManagementService } from '../../browser/userDataProfileManagement.js';
 import { IUserDataProfileService } from '../../common/userDataProfile.js';
+import { IAgentsModeService } from '../../../agentsMode/common/agentsMode.js';
 
 suite('UserDataProfileManagementService', () => {
 
@@ -43,9 +44,9 @@ suite('UserDataProfileManagementService', () => {
 		const workspace = new Workspace('window-id', [], false, agentsModeActive ? agentsWorkspaceFile : projectWorkspaceFile, () => false);
 		instantiationService.stub(IWorkspaceContextService, {
 			getWorkspace: () => workspace,
-			getWorkbenchMode: () => agentsModeActive ? WorkbenchMode.Agents : WorkbenchMode.Editor,
 		});
-		instantiationService.stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined, isSessionsWindow: false, agentSessionsWorkspace: agentsWorkspaceFile });
+		instantiationService.stub(IAgentsModeService, { isActive: agentsModeActive });
+		instantiationService.stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined, agentSessionsWorkspace: agentsWorkspaceFile });
 		instantiationService.stub(IExtensionService, {
 			stopExtensionHosts: async () => true,
 			startExtensionHosts: async () => { },

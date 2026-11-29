@@ -9,7 +9,7 @@ import { TestEnvironmentService, TestLifecycleService, TestPathService, TestRemo
 import { URI } from '../../../../../base/common/uri.js';
 import { LabelService } from '../../common/labelService.js';
 import { TestContextService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
-import { WorkbenchMode, Workspace as BaseWorkspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { Workspace as BaseWorkspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { TestWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -21,6 +21,8 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../agentsMode/common/agentsMode.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 
 const uriIdentityService = {
 	_serviceBrand: undefined,
@@ -34,7 +36,7 @@ suite('URI Label', () => {
 
 	setup(() => {
 		storageService = new TestStorageService();
-		labelService = new LabelService(TestEnvironmentService, new TestContextService(), new TestPathService(URI.file('/foobar')), new TestRemoteAgentService(), storageService, new TestLifecycleService(), uriIdentityService);
+		labelService = new LabelService(TestEnvironmentService, new TestContextService(), new TestPathService(URI.file('/foobar')), new TestRemoteAgentService(), storageService, new TestLifecycleService(), uriIdentityService, new NullAgentsModeService());
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -196,7 +198,8 @@ suite('URI Label', () => {
 			new TestRemoteAgentService(),
 			store.add(new TestStorageService()),
 			store.add(new TestLifecycleService()),
-			{ _serviceBrand: undefined, extUri: resources.extUriIgnorePathCase, asCanonicalUri: uri => uri }
+			{ _serviceBrand: undefined, extUri: resources.extUriIgnorePathCase, asCanonicalUri: uri => uri },
+			new NullAgentsModeService()
 		));
 		const home = URI.from({ scheme: Schemas.file, path: '/c:/Users/test/.copilot/session-state/session-id' });
 		store.add(caseInsensitiveLabelService.registerFormatter({
@@ -226,7 +229,8 @@ suite('URI Label', () => {
 			new TestRemoteAgentService(),
 			store.add(new TestStorageService()),
 			store.add(new TestLifecycleService()),
-			{ _serviceBrand: undefined, extUri: resources.extUriIgnorePathCase, asCanonicalUri: uri => uri }
+			{ _serviceBrand: undefined, extUri: resources.extUriIgnorePathCase, asCanonicalUri: uri => uri },
+			new NullAgentsModeService()
 		));
 		store.add(caseInsensitiveLabelService.registerFormatter({
 			home: URI.from({ scheme: Schemas.file, path: '/c:/Users/test/.copilot/session-state/${sessionId}' }),
@@ -256,7 +260,8 @@ suite('URI Label', () => {
 			new TestRemoteAgentService(),
 			store.add(new TestStorageService()),
 			store.add(new TestLifecycleService()),
-			{ _serviceBrand: undefined, extUri: new resources.ExtUri(() => ignorePathCasing), asCanonicalUri: uri => uri }
+			{ _serviceBrand: undefined, extUri: new resources.ExtUri(() => ignorePathCasing), asCanonicalUri: uri => uri },
+			new NullAgentsModeService()
 		));
 		store.add(dynamicLabelService.registerFormatter({
 			home: URI.parse('test:/sessions/K/${sessionId}'),
@@ -693,7 +698,8 @@ suite('multi-root workspace', () => {
 			new TestRemoteAgentService(),
 			disposables.add(new TestStorageService()),
 			disposables.add(new TestLifecycleService()),
-			uriIdentityService
+			uriIdentityService,
+			new NullAgentsModeService()
 		));
 	});
 
@@ -828,7 +834,8 @@ suite('multi-root workspace', () => {
 			new TestRemoteAgentService(),
 			disposables.add(new TestStorageService()),
 			disposables.add(new TestLifecycleService()),
-			uriIdentityService
+			uriIdentityService,
+			new NullAgentsModeService()
 		));
 
 		const generated = labelService.getUriLabel(URI.parse('myscheme://myauthority/some/folder/test.txt'), { relative: true });
@@ -857,7 +864,8 @@ suite('workspace at FSP root', () => {
 			new TestRemoteAgentService(),
 			new TestStorageService(),
 			new TestLifecycleService(),
-			uriIdentityService
+			uriIdentityService,
+			new NullAgentsModeService()
 		);
 		labelService.registerFormatter({
 			scheme: 'myscheme',
@@ -925,7 +933,8 @@ suite('workspace label decorator', () => {
 			new TestRemoteAgentService(),
 			disposables.add(new TestStorageService()),
 			disposables.add(new TestLifecycleService()),
-			uriIdentityService
+			uriIdentityService,
+			new NullAgentsModeService()
 		));
 	});
 
@@ -987,26 +996,15 @@ suite('workspace label decorator', () => {
 		const namedWithFolder = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' })], false, workspaceFile, () => false, 'Agents Window');
 		const namedWithFolders = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' }), new WorkspaceFolder({ uri: alternate, index: 1, name: 'alt' })], false, workspaceFile, () => false, 'Agents Window');
 		const verbosities = [undefined, Verbosity.SHORT, Verbosity.MEDIUM, Verbosity.LONG];
-		const agentsModeContextService = new class extends TestContextService {
-			override getWorkbenchMode(): WorkbenchMode { return WorkbenchMode.Agents; }
-		};
 		const agentsModeLabelService = disposables.add(new LabelService(
 			TestEnvironmentService,
-			agentsModeContextService,
+			new TestContextService(),
 			new TestPathService(),
 			new TestRemoteAgentService(),
 			disposables.add(new TestStorageService()),
 			disposables.add(new TestLifecycleService()),
-			uriIdentityService
-		));
-		const sessionsWindowLabelService = disposables.add(new LabelService(
-			Object.create(TestEnvironmentService, { isSessionsWindow: { value: true } }),
-			agentsModeContextService,
-			new TestPathService(),
-			new TestRemoteAgentService(),
-			disposables.add(new TestStorageService()),
-			disposables.add(new TestLifecycleService()),
-			uriIdentityService
+			uriIdentityService,
+			upcastPartial<IAgentsModeService>({ isActive: true })
 		));
 
 		assert.deepStrictEqual({
@@ -1015,14 +1013,12 @@ suite('workspace label decorator', () => {
 			namedWithFolders: agentsModeLabelService.getWorkspaceLabel(namedWithFolders),
 			unnamed: agentsModeLabelService.getWorkspaceLabel(new Workspace('id', [])),
 			editorModeWithFolder: labelService.getWorkspaceLabel(namedWithFolder),
-			sessionsWindowWithFolder: sessionsWindowLabelService.getWorkspaceLabel(namedWithFolder),
 		}, {
 			named: ['Agents Window', 'Agents Window', 'Agents Window', 'Agents Window'],
 			namedWithFolder: 'repo',
 			namedWithFolders: 'Agents Window',
 			unnamed: '',
 			editorModeWithFolder: 'agent-sessions (Workspace)',
-			sessionsWindowWithFolder: 'agent-sessions (Workspace)',
 		});
 	});
 

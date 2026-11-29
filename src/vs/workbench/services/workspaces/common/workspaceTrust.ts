@@ -17,10 +17,11 @@ import { getRemoteAuthority } from '../../../../platform/remote/common/remoteHos
 import { isVirtualResource } from '../../../../platform/workspace/common/virtualWorkspace.js';
 import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ISingleFolderWorkspaceIdentifier, isSavedWorkspace, isSingleFolderWorkspaceIdentifier, isTemporaryWorkspace, IWorkspace, IWorkspaceContextService, IWorkspaceFolder, toWorkspaceIdentifier, WorkbenchMode, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { ISingleFolderWorkspaceIdentifier, isSavedWorkspace, isSingleFolderWorkspaceIdentifier, isTemporaryWorkspace, IWorkspace, IWorkspaceContextService, IWorkspaceFolder, toWorkspaceIdentifier, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { WorkspaceTrustRequestOptions, IWorkspaceTrustManagementService, IWorkspaceTrustInfo, IWorkspaceTrustUriInfo, IWorkspaceTrustRequestService, IWorkspaceTrustTransitionParticipant, WorkspaceTrustUriResponse, IWorkspaceTrustEnablementService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { Memento } from '../../../common/memento.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
+import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { isEqualAuthority } from '../../../../base/common/resources.js';
 import { isWeb } from '../../../../base/common/platform.js';
@@ -145,7 +146,8 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 		@IWorkspaceTrustEnablementService private readonly workspaceTrustEnablementService: IWorkspaceTrustEnablementService,
 		@IFileService private readonly fileService: IFileService,
 		@ICanonicalUriService private readonly canonicalUriService: ICanonicalUriService,
-		@ILogService private readonly logService: ILogService
+		@ILogService private readonly logService: ILogService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService
 	) {
 		super();
 
@@ -546,8 +548,7 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 		if (workspace) {
 			// A workspace without folders is trusted like an empty window when it has no workspace file of its own: a temporary
 			// workspace, or an editor window in Agents mode, whose workspace file is the Agents window's
-			const isAgentsModeEditorWindow = this.workspaceService.getWorkbenchMode() === WorkbenchMode.Agents && !this.environmentService.isSessionsWindow;
-			return (isTemporaryWorkspace(workspace) || !workspace.configuration || isAgentsModeEditorWindow) && workspace.folders.length === 0;
+			return (isTemporaryWorkspace(workspace) || !workspace.configuration || this.agentsModeService.isActive) && workspace.folders.length === 0;
 		}
 
 		return false;
