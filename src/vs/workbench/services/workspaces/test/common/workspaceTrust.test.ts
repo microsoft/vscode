@@ -1796,6 +1796,43 @@ suite('Workspace Trust', () => {
 		});
 	});
 
+	test('a request sharing the dialog of the folders it asks for checks its other folders again once that dialog is answered', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const trusted = new Set<string>(['/alpha']);
+		instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
+			override async setUrisTrust(uris: URI[], value: boolean) {
+				for (const uri of uris) {
+					if (value) {
+						trusted.add(uri.path);
+					}
+				}
+			}
+		});
+		const service = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+		const shown: string[][] = [];
+		store.add(service.onDidInitiateResourcesTrustRequest(options => shown.push((options.uris ?? [options.uri]).map(uri => uri.path))));
+
+		// Beta is asked for, and the request for both shares its dialog, alpha being trusted
+		const single = service.requestResourcesTrust({ uri: beta, uris: [beta] });
+		await Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		const both = service.requestResourcesTrust({ uri: alpha, uris: [alpha, beta] });
+		await timeout(0);
+		// Alpha is no longer trusted when beta's dialog is answered
+		trusted.delete('/alpha');
+		const alphaAsked = Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		await service.completeResourcesTrustRequest(beta, WorkspaceTrustUriResponse.Open);
+		await alphaAsked;
+		await service.completeResourcesTrustRequest(alpha, WorkspaceTrustUriResponse.Cancel);
+
+		assert.deepStrictEqual({ single: await single, both: await both, shown }, {
+			single: true,
+			both: false,
+			shown: [['/beta'], ['/alpha']],
+		});
+	});
+
 	function getUserSettings(enabled: boolean, emptyWindow: boolean) {
 		return { workspace: { trust: { emptyWindow, enabled } } };
 	}

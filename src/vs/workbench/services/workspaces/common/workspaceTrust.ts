@@ -1018,7 +1018,12 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 			const overlapping = [...this._resourcesTrustRequestUris].filter(([, requested]) => requested.some(requestedUri => untrustedSet.has(requestedUri)));
 			const same = overlapping.find(([, requested]) => requested.length === untrustedSet.size && requested.every(requestedUri => untrustedSet.has(requestedUri)));
 			if (same) {
-				return this._resourcesTrustRequestPromises.get(same[0]);
+				// Its dialog answers for these: once they are trusted, the others asked for are checked again
+				const answer = await this._resourcesTrustRequestPromises.get(same[0]);
+				if (answer !== true) {
+					return answer;
+				}
+				continue;
 			}
 			if (overlapping.length) {
 				// Each request answers for what its dialog showed: one the user refused answers for these too
