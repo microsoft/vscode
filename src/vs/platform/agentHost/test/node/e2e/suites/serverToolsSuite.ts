@@ -68,10 +68,12 @@ function getSessionToolNames(supportsWorkspaceChange: boolean): readonly Session
 		SessionServerToolName.GetCurrentSession,
 		...(supportsWorkspaceChange ? [SessionServerToolName.SetWorkspace] : []),
 		SessionServerToolName.CreateSession,
+		SessionServerToolName.ArchiveChat,
 		SessionServerToolName.SendMessage,
 		SessionServerToolName.GetSessionContext,
 		SessionServerToolName.DeleteSession,
-		...(supportsWorkspaceChange ? [SessionServerToolName.IsolateSession] : []),
+		// Offered to every provider that can move a chat's folders into worktrees, also without moving the chat itself
+		SessionServerToolName.IsolateSession,
 	];
 }
 

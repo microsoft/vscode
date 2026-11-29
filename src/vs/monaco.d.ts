@@ -3558,6 +3558,11 @@ declare namespace monaco.editor {
 		 */
 		hover?: IEditorHoverOptions;
 		/**
+		 * Controls which remote images Markdown rendered by the editor may load,
+		 * for example in hovers, suggestion details and parameter hints.
+		 */
+		markdownImages?: IEditorMarkdownImagesOptions;
+		/**
 		 * Enable detecting links and making them clickable.
 		 * Defaults to true.
 		 */
@@ -3891,7 +3896,7 @@ declare namespace monaco.editor {
 		 * Enable experimental rendering using WebGPU.
 		 * Defaults to 'off'.
 		 */
-		experimentalGpuAcceleration?: 'on' | 'off';
+		experimentalGpuAcceleration?: 'on' | 'off' | 'editorView';
 		/**
 		 * Enable experimental whitespace rendering.
 		 * Defaults to 'svg'.
@@ -4338,6 +4343,19 @@ declare namespace monaco.editor {
 		 * Defaults to true.
 		 */
 		showLongLineWarning?: boolean;
+	}
+
+	/**
+	 * Configuration options for images in Markdown rendered by the editor
+	 */
+	export interface IEditorMarkdownImagesOptions {
+		/**
+		 * Origins from which remote images may be loaded, for example `['https://img.shields.io']`,
+		 * or `true` to allow images from all origins. An origin consists of scheme, host and port.
+		 * `data:` images are always allowed.
+		 * Defaults to `true`, except in the standalone editor, where it defaults to `[]`.
+		 */
+		allowedOrigins?: true | string[];
 	}
 
 	/**
@@ -4902,6 +4920,11 @@ declare namespace monaco.editor {
 		 */
 		selectionMode?: 'always' | 'never' | 'whenTriggerCharacter' | 'whenQuickSuggestion';
 		/**
+		 * Show suggestions again when Backspace follows their closing because nothing matched what
+		 * was typed, and keep them open when it deletes back to a trigger character. Defaults to false.
+		 */
+		reopenOnDelete?: boolean;
+		/**
 		 * Enable or disable icons in suggestions. Defaults to true.
 		 */
 		showIcons?: boolean;
@@ -5186,110 +5209,111 @@ declare namespace monaco.editor {
 		lineNumbersMinChars = 77,
 		linkedEditing = 78,
 		links = 79,
-		matchBrackets = 80,
-		minimap = 81,
-		mouseStyle = 82,
-		mouseWheelScrollSensitivity = 83,
-		mouseWheelZoom = 84,
-		multiCursorMergeOverlapping = 85,
-		multiCursorModifier = 86,
-		mouseMiddleClickAction = 87,
-		multiCursorPaste = 88,
-		multiCursorLimit = 89,
-		occurrencesHighlight = 90,
-		occurrencesHighlightDelay = 91,
-		occurrencesHighlightFromAllProviders = 92,
-		overtypeCursorStyle = 93,
-		overtypeOnPaste = 94,
-		overviewRulerBorder = 95,
-		overviewRulerLanes = 96,
-		padding = 97,
-		pasteAs = 98,
-		parameterHints = 99,
-		peekWidgetDefaultFocus = 100,
-		placeholder = 101,
-		definitionLinkOpensInPeek = 102,
-		quickSuggestions = 103,
-		quickSuggestionsDelay = 104,
-		readOnly = 105,
-		readOnlyMessage = 106,
-		renameOnType = 107,
-		renderRichScreenReaderContent = 108,
-		renderControlCharacters = 109,
-		renderFinalNewline = 110,
-		renderLineHighlight = 111,
-		renderLineHighlightOnlyWhenFocus = 112,
-		renderValidationDecorations = 113,
-		renderWhitespace = 114,
-		revealHorizontalRightPadding = 115,
-		roundedSelection = 116,
-		rulers = 117,
-		scrollbar = 118,
-		scrollBeyondLastColumn = 119,
-		scrollBeyondLastLine = 120,
-		scrollPredominantAxis = 121,
-		selectionClipboard = 122,
-		selectionHighlight = 123,
-		selectionHighlightMaxLength = 124,
-		selectionHighlightMultiline = 125,
-		selectedTextMatchMode = 126,
-		selectOnLineNumbers = 127,
-		showFoldingControls = 128,
-		showUnused = 129,
-		snippetSuggestions = 130,
-		smartSelect = 131,
-		smoothScrolling = 132,
-		stickyScroll = 133,
-		stickyTabStops = 134,
-		stopRenderingLineAfter = 135,
-		suggest = 136,
-		suggestFontSize = 137,
-		suggestLineHeight = 138,
-		suggestOnTriggerCharacters = 139,
-		suggestSelection = 140,
-		tabCompletion = 141,
-		tabIndex = 142,
-		trimWhitespaceOnDelete = 143,
-		unicodeHighlighting = 144,
-		unusualLineTerminators = 145,
-		useShadowDOM = 146,
-		useTabStops = 147,
-		wordBreak = 148,
-		wordSegmenterLocales = 149,
-		wordSeparators = 150,
-		wordWrap = 151,
-		wordWrapBreakAfterCharacters = 152,
-		wordWrapBreakBeforeCharacters = 153,
-		wordWrapColumn = 154,
-		wordWrapOverride1 = 155,
-		wordWrapOverride2 = 156,
-		wrappingIndent = 157,
-		wrappingStrategy = 158,
-		showDeprecated = 159,
-		inertialScroll = 160,
-		inlayHints = 161,
-		wrapOnEscapedLineFeeds = 162,
-		wordWrapIndicator = 163,
-		effectiveCursorStyle = 164,
-		editorClassName = 165,
-		pixelRatio = 166,
-		tabFocusMode = 167,
-		layoutInfo = 168,
-		wrappingInfo = 169,
-		defaultColorDecorators = 170,
-		colorDecoratorsActivatedOn = 171,
-		inlineCompletionsAccessibilityVerbose = 172,
-		effectiveEditContext = 173,
-		scrollOnMiddleClick = 174,
-		effectiveAllowVariableFonts = 175,
-		doubleClickSelectsBlock = 176,
-		fullwidthCharacterWidth = 177,
-		effectiveFullwidthCharacterWidth = 178
+		markdownImages = 80,
+		matchBrackets = 81,
+		minimap = 82,
+		mouseStyle = 83,
+		mouseWheelScrollSensitivity = 84,
+		mouseWheelZoom = 85,
+		multiCursorMergeOverlapping = 86,
+		multiCursorModifier = 87,
+		mouseMiddleClickAction = 88,
+		multiCursorPaste = 89,
+		multiCursorLimit = 90,
+		occurrencesHighlight = 91,
+		occurrencesHighlightDelay = 92,
+		occurrencesHighlightFromAllProviders = 93,
+		overtypeCursorStyle = 94,
+		overtypeOnPaste = 95,
+		overviewRulerBorder = 96,
+		overviewRulerLanes = 97,
+		padding = 98,
+		pasteAs = 99,
+		parameterHints = 100,
+		peekWidgetDefaultFocus = 101,
+		placeholder = 102,
+		definitionLinkOpensInPeek = 103,
+		quickSuggestions = 104,
+		quickSuggestionsDelay = 105,
+		readOnly = 106,
+		readOnlyMessage = 107,
+		renameOnType = 108,
+		renderRichScreenReaderContent = 109,
+		renderControlCharacters = 110,
+		renderFinalNewline = 111,
+		renderLineHighlight = 112,
+		renderLineHighlightOnlyWhenFocus = 113,
+		renderValidationDecorations = 114,
+		renderWhitespace = 115,
+		revealHorizontalRightPadding = 116,
+		roundedSelection = 117,
+		rulers = 118,
+		scrollbar = 119,
+		scrollBeyondLastColumn = 120,
+		scrollBeyondLastLine = 121,
+		scrollPredominantAxis = 122,
+		selectionClipboard = 123,
+		selectionHighlight = 124,
+		selectionHighlightMaxLength = 125,
+		selectionHighlightMultiline = 126,
+		selectedTextMatchMode = 127,
+		selectOnLineNumbers = 128,
+		showFoldingControls = 129,
+		showUnused = 130,
+		snippetSuggestions = 131,
+		smartSelect = 132,
+		smoothScrolling = 133,
+		stickyScroll = 134,
+		stickyTabStops = 135,
+		stopRenderingLineAfter = 136,
+		suggest = 137,
+		suggestFontSize = 138,
+		suggestLineHeight = 139,
+		suggestOnTriggerCharacters = 140,
+		suggestSelection = 141,
+		tabCompletion = 142,
+		tabIndex = 143,
+		trimWhitespaceOnDelete = 144,
+		unicodeHighlighting = 145,
+		unusualLineTerminators = 146,
+		useShadowDOM = 147,
+		useTabStops = 148,
+		wordBreak = 149,
+		wordSegmenterLocales = 150,
+		wordSeparators = 151,
+		wordWrap = 152,
+		wordWrapBreakAfterCharacters = 153,
+		wordWrapBreakBeforeCharacters = 154,
+		wordWrapColumn = 155,
+		wordWrapOverride1 = 156,
+		wordWrapOverride2 = 157,
+		wrappingIndent = 158,
+		wrappingStrategy = 159,
+		showDeprecated = 160,
+		inertialScroll = 161,
+		inlayHints = 162,
+		wrapOnEscapedLineFeeds = 163,
+		wordWrapIndicator = 164,
+		effectiveCursorStyle = 165,
+		editorClassName = 166,
+		pixelRatio = 167,
+		tabFocusMode = 168,
+		layoutInfo = 169,
+		wrappingInfo = 170,
+		defaultColorDecorators = 171,
+		colorDecoratorsActivatedOn = 172,
+		inlineCompletionsAccessibilityVerbose = 173,
+		effectiveEditContext = 174,
+		scrollOnMiddleClick = 175,
+		effectiveAllowVariableFonts = 176,
+		doubleClickSelectsBlock = 177,
+		fullwidthCharacterWidth = 178,
+		effectiveFullwidthCharacterWidth = 179
 	}
 
 	export const EditorOptions: {
 		acceptSuggestionOnCommitCharacter: IEditorOption<EditorOption.acceptSuggestionOnCommitCharacter, boolean>;
-		acceptSuggestionOnEnter: IEditorOption<EditorOption.acceptSuggestionOnEnter, 'on' | 'off' | 'smart'>;
+		acceptSuggestionOnEnter: IEditorOption<EditorOption.acceptSuggestionOnEnter, 'off' | 'on' | 'smart'>;
 		accessibilitySupport: IEditorOption<EditorOption.accessibilitySupport, any>;
 		accessibilityPageSize: IEditorOption<EditorOption.accessibilityPageSize, number>;
 		allowOverflow: IEditorOption<EditorOption.allowOverflow, boolean>;
@@ -5323,7 +5347,7 @@ declare namespace monaco.editor {
 		contextmenu: IEditorOption<EditorOption.contextmenu, boolean>;
 		copyWithSyntaxHighlighting: IEditorOption<EditorOption.copyWithSyntaxHighlighting, boolean>;
 		cursorBlinking: IEditorOption<EditorOption.cursorBlinking, TextEditorCursorBlinkingStyle>;
-		cursorSmoothCaretAnimation: IEditorOption<EditorOption.cursorSmoothCaretAnimation, 'on' | 'off' | 'explicit'>;
+		cursorSmoothCaretAnimation: IEditorOption<EditorOption.cursorSmoothCaretAnimation, 'off' | 'on' | 'explicit'>;
 		cursorStyle: IEditorOption<EditorOption.cursorStyle, TextEditorCursorStyle>;
 		overtypeCursorStyle: IEditorOption<EditorOption.overtypeCursorStyle, TextEditorCursorStyle>;
 		cursorSurroundingLines: IEditorOption<EditorOption.cursorSurroundingLines, number>;
@@ -5340,7 +5364,7 @@ declare namespace monaco.editor {
 		editContext: IEditorOption<EditorOption.editContext, boolean>;
 		renderRichScreenReaderContent: IEditorOption<EditorOption.renderRichScreenReaderContent, boolean>;
 		stickyScroll: IEditorOption<EditorOption.stickyScroll, Readonly<Required<IEditorStickyScrollOptions>>>;
-		experimentalGpuAcceleration: IEditorOption<EditorOption.experimentalGpuAcceleration, 'on' | 'off'>;
+		experimentalGpuAcceleration: IEditorOption<EditorOption.experimentalGpuAcceleration, 'off' | 'on' | 'editorView'>;
 		experimentalWhitespaceRendering: IEditorOption<EditorOption.experimentalWhitespaceRendering, 'off' | 'font' | 'svg'>;
 		extraEditorClassName: IEditorOption<EditorOption.extraEditorClassName, string>;
 		fastScrollSensitivity: IEditorOption<EditorOption.fastScrollSensitivity, number>;
@@ -5375,6 +5399,7 @@ declare namespace monaco.editor {
 		lineNumbersMinChars: IEditorOption<EditorOption.lineNumbersMinChars, number>;
 		linkedEditing: IEditorOption<EditorOption.linkedEditing, boolean>;
 		links: IEditorOption<EditorOption.links, boolean>;
+		markdownImages: IEditorOption<EditorOption.markdownImages, Readonly<Required<IEditorMarkdownImagesOptions>>>;
 		matchBrackets: IEditorOption<EditorOption.matchBrackets, 'always' | 'never' | 'near'>;
 		minimap: IEditorOption<EditorOption.minimap, Readonly<Required<IEditorMinimapOptions>>>;
 		mouseStyle: IEditorOption<EditorOption.mouseStyle, 'default' | 'text' | 'copy'>;
@@ -5403,10 +5428,10 @@ declare namespace monaco.editor {
 		readOnlyMessage: IEditorOption<EditorOption.readOnlyMessage, any>;
 		renameOnType: IEditorOption<EditorOption.renameOnType, boolean>;
 		renderControlCharacters: IEditorOption<EditorOption.renderControlCharacters, boolean>;
-		renderFinalNewline: IEditorOption<EditorOption.renderFinalNewline, 'on' | 'off' | 'dimmed'>;
+		renderFinalNewline: IEditorOption<EditorOption.renderFinalNewline, 'off' | 'on' | 'dimmed'>;
 		renderLineHighlight: IEditorOption<EditorOption.renderLineHighlight, 'all' | 'line' | 'none' | 'gutter'>;
 		renderLineHighlightOnlyWhenFocus: IEditorOption<EditorOption.renderLineHighlightOnlyWhenFocus, boolean>;
-		renderValidationDecorations: IEditorOption<EditorOption.renderValidationDecorations, 'on' | 'off' | 'editable'>;
+		renderValidationDecorations: IEditorOption<EditorOption.renderValidationDecorations, 'off' | 'on' | 'editable'>;
 		renderWhitespace: IEditorOption<EditorOption.renderWhitespace, 'all' | 'none' | 'boundary' | 'selection' | 'trailing'>;
 		revealHorizontalRightPadding: IEditorOption<EditorOption.revealHorizontalRightPadding, number>;
 		roundedSelection: IEditorOption<EditorOption.roundedSelection, boolean>;
@@ -5437,7 +5462,7 @@ declare namespace monaco.editor {
 		suggestLineHeight: IEditorOption<EditorOption.suggestLineHeight, number>;
 		suggestOnTriggerCharacters: IEditorOption<EditorOption.suggestOnTriggerCharacters, boolean>;
 		suggestSelection: IEditorOption<EditorOption.suggestSelection, 'first' | 'recentlyUsed' | 'recentlyUsedByPrefix'>;
-		tabCompletion: IEditorOption<EditorOption.tabCompletion, 'on' | 'off' | 'onlySnippets'>;
+		tabCompletion: IEditorOption<EditorOption.tabCompletion, 'off' | 'on' | 'onlySnippets'>;
 		tabIndex: IEditorOption<EditorOption.tabIndex, number>;
 		trimWhitespaceOnDelete: IEditorOption<EditorOption.trimWhitespaceOnDelete, boolean>;
 		unicodeHighlight: IEditorOption<EditorOption.unicodeHighlighting, Required<Readonly<IUnicodeHighlightOptions>>>;
@@ -5447,13 +5472,13 @@ declare namespace monaco.editor {
 		wordBreak: IEditorOption<EditorOption.wordBreak, 'normal' | 'keepAll'>;
 		wordSegmenterLocales: IEditorOption<EditorOption.wordSegmenterLocales, string[]>;
 		wordSeparators: IEditorOption<EditorOption.wordSeparators, string>;
-		wordWrap: IEditorOption<EditorOption.wordWrap, 'wordWrapColumn' | 'on' | 'off' | 'bounded'>;
+		wordWrap: IEditorOption<EditorOption.wordWrap, 'off' | 'on' | 'wordWrapColumn' | 'bounded'>;
 		wordWrapIndicator: IEditorOption<EditorOption.wordWrapIndicator, boolean>;
 		wordWrapBreakAfterCharacters: IEditorOption<EditorOption.wordWrapBreakAfterCharacters, string>;
 		wordWrapBreakBeforeCharacters: IEditorOption<EditorOption.wordWrapBreakBeforeCharacters, string>;
 		wordWrapColumn: IEditorOption<EditorOption.wordWrapColumn, number>;
-		wordWrapOverride1: IEditorOption<EditorOption.wordWrapOverride1, 'on' | 'off' | 'inherit'>;
-		wordWrapOverride2: IEditorOption<EditorOption.wordWrapOverride2, 'on' | 'off' | 'inherit'>;
+		wordWrapOverride1: IEditorOption<EditorOption.wordWrapOverride1, 'off' | 'on' | 'inherit'>;
+		wordWrapOverride2: IEditorOption<EditorOption.wordWrapOverride2, 'off' | 'on' | 'inherit'>;
 		wrapOnEscapedLineFeeds: IEditorOption<EditorOption.wrapOnEscapedLineFeeds, boolean>;
 		effectiveCursorStyle: IEditorOption<EditorOption.effectiveCursorStyle, TextEditorCursorStyle>;
 		editorClassName: IEditorOption<EditorOption.editorClassName, string>;

@@ -8,16 +8,19 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { autorun, IObservable, IReader, observableSignal, observableValue } from '../../../../base/common/observable.js';
+import { autorun, IObservable, IReader, observableSignal, observableValue, waitForState } from '../../../../base/common/observable.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchAssignmentService } from '../../../services/assignment/common/assignmentService.js';
 import { Memento } from '../../../common/memento.js';
 import { IOnboardingPresentation, onboardingPresentationRegistry } from '../common/onboardingPresentation.js';
+import { OnboardingModalUi } from '../common/onboardingModalUi.js';
 import { runWithOnboardingPresentation } from './onboardingPresentationQueue.js';
 import { onboardingScenarioRegistry } from '../common/onboardingRegistry.js';
 import { IOnboardingExperiment, IOnboardingRunResult, IOnboardingScenario, ONBOARDING_ASSIGNMENT_CONTEXT_PREFIX, OnboardingOutcome } from '../common/onboardingScenario.js';
@@ -94,10 +97,13 @@ export class OnboardingScenarioService extends Disposable implements IOnboarding
 	 */
 	private readonly _openedAssignmentContextIds: Set<string>;
 	private readonly _onDidChangeOpenedIds = this._register(new Emitter<void>());
+	private readonly _onDidReachWouldShow = this._register(new Emitter<string>());
+	readonly onDidReachWouldShow = this._onDidReachWouldShow.event;
 
 	private _started = false;
 	private _stopped = false;
 	private readonly _shownSinceStart = new Set<string>();
+	private readonly _modalUi: OnboardingModalUi;
 
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
@@ -106,9 +112,12 @@ export class OnboardingScenarioService extends Disposable implements IOnboarding
 		@ILifecycleService private readonly lifecycleService: ILifecycleService,
 		@IWorkbenchAssignmentService private readonly assignmentService: IWorkbenchAssignmentService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
+		@IDialogService private readonly dialogService: IDialogService,
+		@IQuickInputService quickInputService: IQuickInputService,
 	) {
 		super();
 
+		this._modalUi = new OnboardingModalUi(dialogService, quickInputService);
 		this._memento = new Memento(OnboardingScenarioService.MEMENTO_ID, this.storageService);
 		this._state = this._memento.getMemento(StorageScope.APPLICATION, StorageTarget.MACHINE);
 
@@ -161,6 +170,7 @@ export class OnboardingScenarioService extends Disposable implements IOnboarding
 		}));
 
 		this._register(this.contextKeyService.onDidChangeContext(() => this._evaluate()));
+		this._register(this.dialogService.onDidShowDialog(() => this._evaluate()));
 
 		this._register(this.assignmentService.onDidRefetchAssignments(() => this._resolveExperiments()));
 
@@ -278,7 +288,7 @@ export class OnboardingScenarioService extends Disposable implements IOnboarding
 	 * scorecard regardless of which arm the developer happens to be assigned to.
 	 */
 	private _evaluate(): void {
-		if (!this._enabled || this._stopped) {
+		if (!this._enabled || this._stopped || this.dialogService.hasDialog) {
 			return;
 		}
 
@@ -324,6 +334,7 @@ export class OnboardingScenarioService extends Disposable implements IOnboarding
 		if (experiment?.active && !this._isDeveloperMode(scenario.id)) {
 			// Record the would-show moment in both arms, before any onboarding UI changes user behavior.
 			this._openGate(experiment.assignmentContextId);
+			this._onDidReachWouldShow.fire(scenario.id);
 			return experiment.behavior;
 		}
 		return true;
@@ -368,6 +379,7 @@ export class OnboardingScenarioService extends Disposable implements IOnboarding
 
 	private _isStillEligible(scenario: IOnboardingScenario): boolean {
 		return this._enabled
+			&& !this._modalUi.visible.get()
 			&& (!scenario.when || this.contextKeyService.contextMatchesRules(scenario.when))
 			&& (scenario.trigger.kind !== 'observable' || scenario.trigger.signal.get() === true);
 	}
@@ -454,6 +466,11 @@ export class OnboardingScenarioService extends Disposable implements IOnboarding
 		this._activeAbort = abort;
 		try {
 			return await runWithOnboardingPresentation(mainWindow, cancellation.token, async () => {
+				// Modal UI can open while this run waits for the presentation slot. An automatic run waits for it to close
+				// before it counts as shown, as a spotlight would not show over it.
+				if (run.automatic) {
+					await waitForState(this._modalUi.visible, visible => !visible, undefined, cancellation.token);
+				}
 				// An automatic run can wait behind other presentations, so it only starts if it is still eligible.
 				if (this._stopped || run.automatic && !this._isStillEligible(scenario)) {
 					throw new CancellationError();

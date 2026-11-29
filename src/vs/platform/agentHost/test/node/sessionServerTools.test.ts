@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { AgentHostAuthenticationScope } from '../../node/agentHostAuthenticationScope.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { isWindows } from '../../../../base/common/platform.js';
 import { hasKey } from '../../../../base/common/types.js';
@@ -13,9 +14,16 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentCreateSessionConfig, IAgentModelInfo, IAgentSessionMetadata } from '../../common/agent.js';
+import type { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
+import type { AgentHostSessionModelOptions } from '../../common/agentHostSchema.js';
+import { modelConfigurationSourceKey } from '../../common/agentModelConfiguration.js';
+import { modelRouterModelId } from '../../common/modelRouter.js';
+import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
+import { getCopilotContextTier, getCopilotReasoningEffort } from '../../node/copilot/copilotSessionLauncher.js';
 import { SessionStatus } from '../../common/state/protocol/channels-session/state.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, getAgentHostChatId, MessageKind, PendingMessageKind, readSessionCreationReference, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, TurnState, withSessionGitState, withSessionGitHubState, withSessionWorkspaceless, type ModelSelection, type ResponsePart, type ToolCallState, type ToolDefinition, type Turn } from '../../common/state/sessionState.js';
+import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
+import { buildChatUri, buildDefaultChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputResponseKind, ChatInteractivity, ChatOriginKind, getAgentHostChatId, MessageKind, PendingMessageKind, readSessionCreationReference, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, TurnState, withSessionGitState, withSessionGitHubState, withSessionWorkspaceless, type ModelSelection, type ResponsePart, type SessionActiveClient, type ToolCallState, type ToolDefinition, type Turn } from '../../common/state/sessionState.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import type { AutomaticTitleGenerationStrategy } from '../../node/agentHostSessionTitleController.js';
@@ -29,10 +37,12 @@ import { buildOpenSessionLinkUri } from '../../common/openSessionLink.js';
 import { buildServerToolGroups, getServerToolDisplay } from '../../node/shared/serverToolGroups.js';
 import { createSessionMoveToolGroup, getMoveRefusalMessage, moveSessionToolDefinition } from '../../node/shared/sessionMoveTools.js';
 import {
+	applyArchiveChatTool,
 	applyCreateChatTool,
 	applyCreateSessionTool,
 	applySetWorkspaceTool,
 	applyDeleteSessionTool,
+	applyGetSessionContextTool,
 	applyRenameChatTool,
 	applySendMessageTool,
 	createSessionServerToolGroup,
@@ -63,6 +73,8 @@ suite('SessionServerTools', () => {
 
 	const workspace = URI.parse('file:///workspace/app');
 	const model: IAgentModelInfo = { provider: 'copilot', id: 'gpt-4o', name: 'GPT-4o', supportsVision: false };
+	/** The session tools offered by default: `list_models` only with `sessionModelOptions: tool`. */
+	const defaultSessionToolNames = sessionServerToolDefinitions.map(tool => tool.name).filter(name => name !== SessionServerToolName.ListModels);
 
 	/** Defaults to read; tests that care about unread clear the `IsRead` bit. */
 	/** A session's recorded default chat: the default-shaped chat VS Code mints. */
@@ -85,25 +97,33 @@ suite('SessionServerTools', () => {
 		return {
 			getCredentialSource: overrides?.getCredentialSource ?? (() => undefined),
 			getAutomaticTitleGenerationStrategy: overrides?.getAutomaticTitleGenerationStrategy ?? (() => 'deferred'),
-			isWorkspaceless: overrides?.isWorkspaceless ?? (() => true),
+			startedWorkspaceless: overrides?.startedWorkspaceless ?? (() => true),
 			canConvertWorkspace: overrides?.canConvertWorkspace ?? (() => true),
 			supportsChatWorkingDirectories: overrides?.supportsChatWorkingDirectories ?? (() => true),
+			getChatHarnesses: overrides?.getChatHarnesses ?? (() => undefined),
+			canCreateSessions: overrides?.canCreateSessions ?? (() => true),
 			listSessions: overrides?.listSessions ?? (async () => [sessionMeta('s1', SessionStatus.InProgress, workspace)]),
 			getSession: overrides?.getSession ?? (async session => session.toString() === 'copilot:/s1' ? sessionMeta('s1', SessionStatus.InProgress, workspace) : undefined),
 			getWorktreeRoots: overrides?.getWorktreeRoots ?? (async () => []),
 			createSession: overrides?.createSession ?? (async config => { overrides?.onCreate?.(config); return URI.parse('copilot:/new'); }),
 			getModels: overrides?.getModels ?? (() => [model]),
+			getModelsForCredentials: overrides?.getModelsForCredentials ?? (async () => []),
 			getCreationDefaults: overrides?.getCreationDefaults ?? (() => undefined),
+			restoreChat: overrides?.restoreChat ?? (async () => { }),
 			startPrompt: overrides?.startPrompt ?? (async (session, chat, prompt, delegation, credentials) => { overrides?.onPrompt?.(session, chat, prompt, delegation, credentials); }),
 			createChat: overrides?.createChat ?? (async (session, chat, options, credentials) => { overrides?.onCreateChat?.(session, chat, options, credentials); }),
 			prepareChatWorkingDirectory: overrides?.prepareChatWorkingDirectory ?? (async (_session, directory) => prepared(directory)),
 			renameChat: overrides?.renameChat ?? (async (session, chat, title) => { overrides?.onRenameChat?.(session, chat, title); return { title }; }),
 			reportToolError: overrides?.reportToolError ?? (() => { }),
+			archiveSession: overrides?.archiveSession ?? (async () => { }),
+			archiveChat: overrides?.archiveChat ?? (async () => { }),
 			deleteSession: overrides?.deleteSession ?? (async session => { overrides?.onDelete?.(session); }),
 			getChatContext: overrides?.getChatContext ?? (async () => undefined),
 			getSessionSpawnDepth: overrides?.getSessionSpawnDepth ?? (session => depths.get(session.toString()) ?? 0),
 			setSessionSpawnDepth: overrides?.setSessionSpawnDepth ?? ((session, depth) => { depths.set(session.toString(), depth); }),
 			isChatMoveEnabled: overrides?.isChatMoveEnabled ?? (() => true),
+			getSessionModelOptions: overrides?.getSessionModelOptions ?? (() => 'off'),
+			usesCredentialScopedModels: overrides?.usesCredentialScopedModels ?? (() => false),
 			supportsChatMoves: overrides?.supportsChatMoves ?? (() => true),
 			checkChatMove: overrides?.checkChatMove ?? (async () => { }),
 			isKnownSessionLink: overrides?.isKnownSessionLink ?? (() => true),
@@ -112,6 +132,8 @@ suite('SessionServerTools', () => {
 			scheduleChatMove: overrides?.scheduleChatMove ?? (() => { }),
 			getChatOwner: overrides?.getChatOwner ?? mintedTestChatOwner,
 			getDefaultChat: overrides?.getDefaultChat ?? recordedDefaultChat,
+			canAskUser: overrides?.canAskUser ?? (() => false),
+			onDidChangeRootConfig: overrides?.onDidChangeRootConfig ?? Event.None,
 		};
 	}
 
@@ -128,9 +150,11 @@ suite('SessionServerTools', () => {
 	}
 
 	test('definitions and confirmation', () => {
-		assert.deepStrictEqual(sessionServerToolDefinitions.map(d => d.name), [SessionServerToolName.ListSessions, SessionServerToolName.GetCurrentSession, SessionServerToolName.SetWorkspace, SessionServerToolName.CreateSession, SessionServerToolName.RenameChat, SessionServerToolName.SendMessage, SessionServerToolName.GetSessionContext, SessionServerToolName.DeleteSession]);
+		assert.deepStrictEqual(sessionServerToolDefinitions.map(d => d.name), [SessionServerToolName.ListSessions, SessionServerToolName.GetCurrentSession, SessionServerToolName.SetWorkspace, SessionServerToolName.CreateSession, SessionServerToolName.ListModels, SessionServerToolName.RenameChat, SessionServerToolName.ArchiveChat, SessionServerToolName.SendMessage, SessionServerToolName.GetSessionContext, SessionServerToolName.DeleteSession]);
 		assert.match(sessionServerToolDefinitions.find(definition => definition.name === SessionServerToolName.ListSessions)?.description ?? '', /`openLink` for clickable Markdown links/);
 		assert.match(sessionServerToolDefinitions.find(definition => definition.name === SessionServerToolName.SendMessage)?.description ?? '', /reports `processing` or `completed`; decide whether to send a steering correction or a queued follow-up/);
+		const archiveDescription = sessionServerToolDefinitions.find(definition => definition.name === SessionServerToolName.ArchiveChat)?.description ?? '';
+		assert.deepStrictEqual([/main session .* archives the whole session/, /removes its isolated worktree after committing/, /use `delete_session` instead/, /Refuses the chat this tool runs in/].filter(clause => !clause.test(archiveDescription)), []);
 		assert.deepStrictEqual(sessionServerToolDefinitions.filter(definition => definition.enabledForEphemeralSessions).map(definition => definition.name), []);
 		assert.deepStrictEqual(
 			sessionServerToolDefinitions.map(({ name, deferLoading }) => ({ name, deferLoading })),
@@ -142,6 +166,7 @@ suite('SessionServerTools', () => {
 		assert.strictEqual(sessionToolRequiresConfirmation(SessionServerToolName.SendMessage), true);
 		assert.strictEqual(sessionToolRequiresConfirmation(SessionServerToolName.DeleteSession), true);
 		assert.strictEqual(sessionToolRequiresConfirmation(SessionServerToolName.RenameChat), false);
+		assert.strictEqual(sessionToolRequiresConfirmation(SessionServerToolName.ArchiveChat), false);
 		assert.strictEqual(sessionToolRequiresConfirmation(SessionServerToolName.ListSessions), false);
 		assert.strictEqual(sessionToolRequiresConfirmation(SessionServerToolName.GetCurrentSession), false);
 		assert.strictEqual(sessionToolRequiresConfirmation(SessionServerToolName.GetSessionContext), false);
@@ -341,11 +366,12 @@ suite('SessionServerTools', () => {
 				SessionServerToolName.GetCurrentSession,
 				SessionServerToolName.SetWorkspace,
 				SessionServerToolName.CreateSession,
+				SessionServerToolName.ArchiveChat,
 				SessionServerToolName.SendMessage,
 				SessionServerToolName.GetSessionContext,
 				SessionServerToolName.DeleteSession,
 			],
-			enabledTools: sessionServerToolDefinitions.map(tool => tool.name),
+			enabledTools: defaultSessionToolNames,
 		});
 		stateManager.dispose();
 	});
@@ -380,95 +406,83 @@ suite('SessionServerTools', () => {
 	});
 
 	test('deferred naming keeps explicit rename tools without automatic naming guidance', async () => {
-		const stateManager = new AgentHostStateManager(new NullLogService());
-		try {
-			const session = 'copilot:/s1';
-			stateManager.createSession({
-				resource: session, provider: 'copilot', title: 'Seed title', status: SessionStatus.Idle,
-				createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
-				defaultChat: buildDefaultChatUri(session),
-			});
-			const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({
-				getAutomaticTitleGenerationStrategy: () => 'deferred',
-			}))]);
-			host.advertise(session);
-			const definition = host.getDefinitionsForSession(session).find(tool => tool.name === SessionServerToolName.RenameChat);
-			assert.ok(definition?.inputSchema && definition.description);
-			assert.deepStrictEqual({
-				explicitOnly: definition.description.includes('when the user explicitly asks'),
-				noAutomaticNaming: definition.description.includes('do not call this tool to name a fresh chat'),
-				automaticArgument: definition.inputSchema.properties?.automatic,
-				result: await host.executeTool(buildDefaultChatUri(session), SessionServerToolName.RenameChat, { title: 'Requested title' }),
-			}, {
-				explicitOnly: true, noAutomaticNaming: true, automaticArgument: undefined,
-				result: 'Renamed chat to "Requested title".',
-			});
-		} finally {
-			stateManager.dispose();
-		}
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const session = 'copilot:/s1';
+		stateManager.createSession({
+			resource: session, provider: 'copilot', title: 'Seed title', status: SessionStatus.Idle,
+			createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
+			defaultChat: buildDefaultChatUri(session),
+		});
+		const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({
+			getAutomaticTitleGenerationStrategy: () => 'deferred',
+		}))]);
+		host.advertise(session);
+		const definition = host.getDefinitionsForSession(session).find(tool => tool.name === SessionServerToolName.RenameChat);
+		assert.ok(definition?.inputSchema && definition.description);
+		assert.deepStrictEqual({
+			explicitOnly: definition.description.includes('when the user explicitly asks'),
+			noAutomaticNaming: definition.description.includes('do not call this tool to name a fresh chat'),
+			automaticArgument: definition.inputSchema.properties?.automatic,
+			result: await host.executeTool(buildDefaultChatUri(session), SessionServerToolName.RenameChat, { title: 'Requested title' }),
+		}, {
+			explicitOnly: true, noAutomaticNaming: true, automaticArgument: undefined,
+			result: 'Renamed chat to "Requested title".',
+		});
 	});
 
 	test('agent review naming keeps rename_chat deferred with judgement-based automatic renames', async () => {
-		const stateManager = new AgentHostStateManager(new NullLogService());
-		try {
-			const session = 'copilot:/s1';
-			stateManager.createSession({
-				resource: session, provider: 'copilot', title: 'Seed title', status: SessionStatus.Idle,
-				createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
-				defaultChat: buildDefaultChatUri(session),
-			});
-			const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({
-				getAutomaticTitleGenerationStrategy: () => 'agentReview',
-			}))]);
-			host.advertise(session);
-			const definition = host.getDefinitionsForSession(session).find(tool => tool.name === SessionServerToolName.RenameChat);
-			assert.ok(definition?.inputSchema && definition.description);
-			assert.deepStrictEqual({
-				deferLoading: definition.deferLoading,
-				reviewGuidance: definition.description.includes('no longer reflects the user\'s goal'),
-				noAutomaticNaming: definition.description.includes('do not call this tool to name a fresh chat'),
-				hasAutomaticArgument: definition.inputSchema.properties?.automatic !== undefined,
-				result: await host.executeTool(buildDefaultChatUri(session), SessionServerToolName.RenameChat, { title: 'Reviewed title', automatic: true }),
-			}, {
-				deferLoading: true, reviewGuidance: true, noAutomaticNaming: true, hasAutomaticArgument: true,
-				result: 'Renaming chat.',
-			});
-		} finally {
-			stateManager.dispose();
-		}
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const session = 'copilot:/s1';
+		stateManager.createSession({
+			resource: session, provider: 'copilot', title: 'Seed title', status: SessionStatus.Idle,
+			createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
+			defaultChat: buildDefaultChatUri(session),
+		});
+		const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({
+			getAutomaticTitleGenerationStrategy: () => 'agentReview',
+		}))]);
+		host.advertise(session);
+		const definition = host.getDefinitionsForSession(session).find(tool => tool.name === SessionServerToolName.RenameChat);
+		assert.ok(definition?.inputSchema && definition.description);
+		assert.deepStrictEqual({
+			deferLoading: definition.deferLoading,
+			reviewGuidance: definition.description.includes('no longer reflects the user\'s goal'),
+			noAutomaticNaming: definition.description.includes('do not call this tool to name a fresh chat'),
+			hasAutomaticArgument: definition.inputSchema.properties?.automatic !== undefined,
+			result: await host.executeTool(buildDefaultChatUri(session), SessionServerToolName.RenameChat, { title: 'Reviewed title', automatic: true }),
+		}, {
+			deferLoading: true, reviewGuidance: true, noAutomaticNaming: true, hasAutomaticArgument: true,
+			result: 'Renaming chat.',
+		});
 	});
 
 	test('rename_chat loads eagerly only for active agent title generation', () => {
-		const stateManager = new AgentHostStateManager(new NullLogService());
-		try {
-			const strategies = ['utility', 'activeAgent', 'agentReview', 'deferred'] as const;
-			for (const strategy of strategies) {
-				stateManager.createSession({
-					resource: `copilot:/${strategy}`, provider: 'copilot', title: 'Session', status: SessionStatus.Idle,
-					createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
-					defaultChat: buildDefaultChatUri(`copilot:/${strategy}`),
-				});
-			}
-			const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({
-				getAutomaticTitleGenerationStrategy: session => strategies.find(strategy => session === `copilot:/${strategy}`) ?? 'utility',
-			}))]);
-			const renameChat = (session: string) => {
-				host.advertise(session);
-				const definition = host.getDefinitionsForSession(session).find(tool => tool.name === SessionServerToolName.RenameChat);
-				return definition ? { deferLoading: definition.deferLoading } : 'absent';
-			};
-			assert.deepStrictEqual(Object.fromEntries(strategies.map(strategy => [strategy, renameChat(`copilot:/${strategy}`)])), {
-				utility: 'absent',
-				activeAgent: { deferLoading: false },
-				agentReview: { deferLoading: true },
-				deferred: { deferLoading: true },
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const strategies = ['utility', 'activeAgent', 'agentReview', 'deferred'] as const;
+		for (const strategy of strategies) {
+			stateManager.createSession({
+				resource: `copilot:/${strategy}`, provider: 'copilot', title: 'Session', status: SessionStatus.Idle,
+				createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
+				defaultChat: buildDefaultChatUri(`copilot:/${strategy}`),
 			});
-		} finally {
-			stateManager.dispose();
 		}
+		const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({
+			getAutomaticTitleGenerationStrategy: session => strategies.find(strategy => session === `copilot:/${strategy}`) ?? 'utility',
+		}))]);
+		const renameChat = (session: string) => {
+			host.advertise(session);
+			const definition = host.getDefinitionsForSession(session).find(tool => tool.name === SessionServerToolName.RenameChat);
+			return definition ? { deferLoading: definition.deferLoading } : 'absent';
+		};
+		assert.deepStrictEqual(Object.fromEntries(strategies.map(strategy => [strategy, renameChat(`copilot:/${strategy}`)])), {
+			utility: 'absent',
+			activeAgent: { deferLoading: false },
+			agentReview: { deferLoading: true },
+			deferred: { deferLoading: true },
+		});
 	});
 
-	test('set_workspace deferral follows whether the session is workspaceless', () => {
+	test('set_workspace deferral follows whether the session started workspaceless', () => {
 		const stateManager = new AgentHostStateManager(new NullLogService());
 		const workspacelessSession = 'copilot:/workspaceless';
 		const workspaceSession = 'copilot:/workspace';
@@ -484,7 +498,7 @@ suite('SessionServerTools', () => {
 			});
 		}
 		const host = new AgentServerToolHost(stateManager, [
-			createSessionServerToolGroup(createAccessor({ isWorkspaceless: session => session.toString() === workspacelessSession })),
+			createSessionServerToolGroup(createAccessor({ startedWorkspaceless: session => session.toString() === workspacelessSession })),
 		]);
 
 		host.advertise(workspacelessSession);
@@ -533,7 +547,7 @@ suite('SessionServerTools', () => {
 			advertisedTools,
 			restoredTools: host.getDefinitionsForSession(session).map(tool => tool.name),
 		}, {
-			advertisedTools: sessionServerToolDefinitions.filter(tool => tool.name !== SessionServerToolName.SetWorkspace).map(tool => tool.name),
+			advertisedTools: defaultSessionToolNames.filter(name => name !== SessionServerToolName.SetWorkspace),
 			restoredTools: sessionServerToolDefinitions.filter(tool => tool.name !== SessionServerToolName.SetWorkspace).map(tool => tool.name),
 		});
 		stateManager.dispose();
@@ -679,7 +693,7 @@ suite('SessionServerTools', () => {
 		assert.deepStrictEqual({
 			afterUnchanged, afterRefresh, publications,
 			tools: stateManager.getSessionState(session)?.serverTools?.map(tool => tool.name),
-		}, { afterUnchanged: 0, afterRefresh: 2, publications: 3, tools: sessionServerToolDefinitions.map(tool => tool.name) });
+		}, { afterUnchanged: 0, afterRefresh: 2, publications: 3, tools: defaultSessionToolNames });
 	});
 
 	test('re-advertise updates dynamic groups while materialized session tools stay fixed', () => {
@@ -724,6 +738,7 @@ suite('SessionServerTools', () => {
 				SessionServerToolName.GetCurrentSession,
 				SessionServerToolName.SetWorkspace,
 				SessionServerToolName.CreateSession,
+				SessionServerToolName.ArchiveChat,
 				SessionServerToolName.SendMessage,
 				SessionServerToolName.GetSessionContext,
 				SessionServerToolName.DeleteSession,
@@ -734,6 +749,7 @@ suite('SessionServerTools', () => {
 				SessionServerToolName.GetCurrentSession,
 				SessionServerToolName.SetWorkspace,
 				SessionServerToolName.CreateSession,
+				SessionServerToolName.ArchiveChat,
 				SessionServerToolName.SendMessage,
 				SessionServerToolName.GetSessionContext,
 				SessionServerToolName.DeleteSession,
@@ -1412,11 +1428,12 @@ suite('SessionServerTools', () => {
 
 	test('create_session inherits the calling chat model, permission config, and isolation for the same project', async () => {
 		const source = URI.parse(buildChatUri('copilot:/caller', 'peer'));
-		let creationSource: URI | undefined;
+		const activeClient: SessionActiveClient = { clientId: 'client-1', tools: [{ name: 'client-tool', description: 'Client tool', inputSchema: { type: 'object' } }] };
+		let creationSource: { uri: URI; turnId: string | undefined } | undefined;
 		let created: IAgentCreateSessionConfig | undefined;
 		const accessor = createAccessor({
-			getCreationDefaults: uri => {
-				creationSource = uri;
+			getCreationDefaults: (uri, turnId) => {
+				creationSource = { uri, turnId };
 				return {
 					provider: 'copilot',
 					model: { id: 'gpt-inherited' },
@@ -1426,6 +1443,7 @@ suite('SessionServerTools', () => {
 					},
 					isolation: 'folder',
 					project: workspace,
+					activeClient,
 				};
 			},
 			onCreate: config => { created = config; },
@@ -1434,20 +1452,22 @@ suite('SessionServerTools', () => {
 		const group = createSessionServerToolGroup(accessor);
 		const store = new DisposableStore();
 		const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
-		await group.execute(stateManager, { sessionUri: 'copilot:/caller', chatUri: source.toString() }, SessionServerToolName.CreateSession, { relationship: 'independent', workspace: workspace.toString(), prompt: 'do it', title: 'Inherited Task' });
+		await group.execute(stateManager, { sessionUri: 'copilot:/caller', chatUri: source.toString(), turnId: 'source-turn' }, SessionServerToolName.CreateSession, { relationship: 'independent', workspace: workspace.toString(), prompt: 'do it', title: 'Inherited Task' });
 
 		assert.deepStrictEqual({
-			creationSource: creationSource?.toString(),
+			creationSource: creationSource && { uri: creationSource.uri.toString(), turnId: creationSource.turnId },
 			created: createConfigSnapshot(created),
 		}, {
-			creationSource: source.toString(),
+			creationSource: { uri: source.toString(), turnId: 'source-turn' },
 			created: {
 				workingDirectories: [workspace.toString()],
 				provider: 'copilot',
 				model: { id: 'gpt-inherited' },
+				activeClient: { ...activeClient, tools: [] },
 				createdBySession: {
 					session: 'copilot:/caller',
 					chat: source.toString(),
+					turnId: 'source-turn',
 				},
 				config: {
 					autoApprove: 'autoApprove',
@@ -1655,7 +1675,7 @@ suite('SessionServerTools', () => {
 				project: { uri: remoteProject, displayName: 'Remote App' },
 			}],
 			getModels: () => [claudeModel],
-			getCreationDefaults: () => ({ provider: 'copilot', model: { id: 'gpt-4o' }, config: { autoApprove: 'autoApprove' }, isolation: 'folder', project: remoteProject }),
+			getCreationDefaults: () => ({ provider: 'copilot', model: { id: 'gpt-4o' }, config: { autoApprove: 'autoApprove' }, isolation: 'folder', project: remoteProject, activeClient: { clientId: 'client-1', tools: [] } }),
 			onCreate: config => { created = config; },
 		});
 
@@ -1864,6 +1884,322 @@ suite('SessionServerTools', () => {
 			afterWindow: ['allowed', 'allowed', 'allowed'],
 		});
 		store.dispose();
+	});
+
+	suite('orchestration limit questions', () => {
+		const session = 'copilot:/caller';
+		const mainChat = buildDefaultChatUri(session);
+		const peerChat = buildChatUri(session, 'peer');
+		const messageArgs = { session: 'copilot:/s1', message: 'status' };
+
+		function setup(canAskUser = () => true, startPrompt?: () => Promise<void>, now = () => 0, limits?: { readonly enabled: () => boolean; readonly onDidChange: Event<void> }) {
+			const store = new DisposableStore();
+			const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
+			stateManager.createSession({ resource: session, provider: 'copilot', title: 'Caller', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: mainChat });
+			stateManager.addChat(session, peerChat, creationTimeChatStorageResource(session, peerChat, mainChat));
+			stateManager.dispatchServerAction(mainChat, chatTurnStarted('turn-1', 'go'));
+			stateManager.dispatchServerAction(peerChat, chatTurnStarted('turn-1', 'go'));
+			let sent = 0;
+			const group = createSessionServerToolGroup(createAccessor({ canAskUser, onDidChangeRootConfig: limits?.onDidChange, getChatOwner: chat => stateManager.getChatOwner(chat), listSessions: async () => [sessionMeta('s1', SessionStatus.InProgress, workspace), sessionMeta('s2', SessionStatus.InProgress, workspace)], startPrompt: async () => { await startPrompt?.(); sent++; } }), limits?.enabled ?? (() => true), now);
+			const questions: { readonly chat: string; readonly id: string; readonly title: string }[] = [];
+			let onQuestion: (() => void) | undefined;
+			store.add(stateManager.onDidEmitEnvelope(({ channel, action }) => {
+				if (action.type === ActionType.ChatInputRequested) {
+					questions.push({ chat: channel, id: action.request.id, title: action.request.questions?.[0].title ?? '' });
+					onQuestion?.();
+				}
+			}));
+			const send = (chat: string, target = 'copilot:/s1') => Promise.resolve(group.execute(stateManager, { sessionUri: session, chatUri: chat, turnId: 'turn-1' }, SessionServerToolName.SendMessage, { ...messageArgs, session: target }))
+				.then(() => 'allowed', (error: Error) => error.message.includes('the user did not allow more') ? 'declined' : 'refused');
+			const nextQuestion = () => new Promise<void>(resolve => { onQuestion = () => { onQuestion = undefined; resolve(); }; });
+			const answer = (value: string | undefined) => {
+				const { chat, id } = questions[questions.length - 1];
+				stateManager.dispatchServerAction(chat, value === undefined
+					? { type: ActionType.ChatInputCompleted, requestId: id, response: ChatInputResponseKind.Cancel }
+					: { type: ActionType.ChatInputCompleted, requestId: id, response: ChatInputResponseKind.Accept, answers: { orchestrationLimit: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value } } } });
+			};
+			const sendMany = async (count: number, chat = mainChat) => {
+				const results = new Set<string>();
+				for (let i = 0; i < count; i++) {
+					results.add(await send(chat));
+				}
+				return `${[...results].join(',')} x${count}`;
+			};
+			const sendRaw = (chat: string) => Promise.resolve(group.execute(stateManager, { sessionUri: session, chatUri: chat, turnId: 'turn-1' }, SessionServerToolName.SendMessage, messageArgs));
+			return { store, stateManager, questions, send, sendRaw, sendMany, nextQuestion, answer, sent: () => sent };
+		}
+
+		async function answered(t: ReturnType<typeof setup>, value: string | undefined, run: () => Promise<string>) {
+			const asked = t.nextQuestion();
+			const result = run();
+			await asked;
+			t.answer(value);
+			return result;
+		}
+
+		test('each answer, a cancelled question and an ended turn', async () => {
+			let canAskUser = true;
+			const t = setup(() => canAskUser);
+			const results: Record<string, string> = { initial: await t.sendMany(100) };
+			results.denied = await answered(t, 'deny', () => t.send(mainChat));
+			results.cancelled = await answered(t, undefined, () => t.send(mainChat));
+			results.turnEnded = await answered(t, undefined, async () => {
+				const result = t.send(peerChat);
+				t.stateManager.dispatchServerAction(peerChat, chatTurnComplete('turn-1', 0));
+				return result;
+			});
+			results.allowedMore = await answered(t, 'allowMore', () => t.sendMany(100));
+			canAskUser = false;
+			results.unattended = await t.send(mainChat);
+			canAskUser = true;
+			results.allowedForSession = await answered(t, 'allowUnlimited', () => t.sendMany(150));
+
+			assert.deepStrictEqual({ results, titles: [...new Set(t.questions.map(question => question.title))], questions: t.questions.length, sent: t.sent() }, {
+				results: { initial: 'allowed x100', denied: 'declined', cancelled: 'declined', turnEnded: 'declined', allowedMore: 'allowed x100', unattended: 'refused', allowedForSession: 'allowed x150' },
+				titles: ['Message Limit Reached'],
+				questions: 5,
+				sent: 350,
+			});
+			t.store.dispose();
+		});
+
+		test('waiting calls share a question, a stopped chat is not let through, and approval covers only the allowed count', async () => {
+			const t = setup();
+			await t.sendMany(100);
+			const asked = t.nextQuestion();
+			const main = Array.from({ length: 101 }, () => t.send(mainChat));
+			const peer = t.send(peerChat);
+			await asked;
+			t.stateManager.dispatchServerAction(peerChat, { type: ActionType.ChatTurnCancelled, turnId: 'turn-1', duration: 0 });
+			const askedAgain = t.nextQuestion();
+			t.answer('allowMore');
+			await askedAgain;
+			t.answer('deny');
+			const results = await Promise.all(main);
+
+			assert.deepStrictEqual({ peer: await peer, allowed: results.filter(result => result === 'allowed').length, declined: results.filter(result => result === 'declined').length, questions: t.questions.length, sent: t.sent() }, {
+				peer: 'declined',
+				allowed: 100,
+				declined: 1,
+				questions: 2,
+				sent: 200,
+			});
+			t.store.dispose();
+		});
+
+		test('a call waits without asking while only in-progress calls fill the limit', async () => {
+			let hold = false;
+			const held = new DeferredPromise<void>();
+			const entered = new DeferredPromise<void>();
+			const t = setup(undefined, async () => {
+				if (hold) {
+					hold = false;
+					entered.complete();
+					await held.p;
+				}
+			});
+			await t.sendMany(99);
+			hold = true;
+			const holding = t.send(mainChat);
+			await entered.p;
+			const waiting = t.send(peerChat);
+			held.error(new Error('target unavailable'));
+
+			assert.deepStrictEqual({ holding: await holding, waiting: await waiting, questions: t.questions.length, sent: t.sent() }, {
+				holding: 'refused',
+				waiting: 'allowed',
+				questions: 0,
+				sent: 100,
+			});
+			t.store.dispose();
+		});
+
+		function holdNextSend() {
+			let hold = false;
+			const held = new DeferredPromise<void>();
+			const entered = new DeferredPromise<void>();
+			return {
+				held, entered, start: () => { hold = true; },
+				startPrompt: async () => {
+					if (hold) {
+						hold = false;
+						entered.complete();
+						await held.p;
+					}
+				},
+			};
+		}
+
+		test('a waiting call whose chat started another turn is not let through when capacity frees', async () => {
+			const hold = holdNextSend();
+			const t = setup(undefined, hold.startPrompt);
+			await t.sendMany(99);
+			hold.start();
+			const holding = t.send(mainChat);
+			await hold.entered.p;
+			const waiting = t.send(peerChat);
+			t.stateManager.dispatchServerAction(peerChat, chatTurnStarted('turn-2', 'next'));
+			hold.held.error(new Error('target unavailable'));
+
+			assert.deepStrictEqual({ holding: await holding, waiting: await waiting, questions: t.questions.length, sent: t.sent() }, {
+				holding: 'refused',
+				waiting: 'refused',
+				questions: 0,
+				sent: 99,
+			});
+			t.store.dispose();
+		});
+
+		test('a waiting call goes ahead when completed actions leave the window', async () => {
+			const windowMs = 60 * 60 * 1000;
+			let now = 0;
+			const hold = holdNextSend();
+			const t = setup(undefined, hold.startPrompt, () => now);
+			await t.sendMany(99);
+			now = windowMs - 1;
+			hold.start();
+			const holding = t.send(mainChat);
+			await hold.entered.p;
+			const waiting = t.send(peerChat, 'copilot:/s2');
+			now = windowMs;
+
+			assert.deepStrictEqual({ waiting: await waiting, questions: t.questions.length }, { waiting: 'allowed', questions: 0 });
+			hold.held.complete();
+			assert.deepStrictEqual({ holding: await holding, sent: t.sent() }, { holding: 'allowed', sent: 101 });
+			t.store.dispose();
+		});
+
+		test('turning the setting off releases every waiting call and closes the question; turning it on limits again', async () => {
+			let enabled = true;
+			const onDidChange = new Emitter<void>();
+			const hold = holdNextSend();
+			const t = setup(undefined, hold.startPrompt, undefined, { enabled: () => enabled, onDidChange: onDidChange.event });
+			await t.sendMany(100);
+			const asked = t.nextQuestion();
+			const questioned = t.send(mainChat);
+			await asked;
+			const closed: string[] = [];
+			t.store.add(t.stateManager.onDidEmitEnvelope(({ action }) => {
+				if (action.type === ActionType.ChatInputCompleted) {
+					closed.push(action.requestId);
+				}
+			}));
+			enabled = false;
+			onDidChange.fire();
+			const whileOff = await t.sendMany(5);
+			enabled = true;
+			onDidChange.fire();
+			const reenabled = t.nextQuestion();
+			const afterOn = t.send(peerChat);
+			await reenabled;
+			t.answer('deny');
+
+			assert.deepStrictEqual({ questioned: await questioned, closed: closed[0] === t.questions[0].id, whileOff, afterOn: await afterOn, questions: t.questions.length }, {
+				questioned: 'allowed',
+				closed: true,
+				whileOff: 'allowed x5',
+				afterOn: 'declined',
+				questions: 2,
+			});
+			onDidChange.dispose();
+			t.store.dispose();
+		});
+
+		test('a create_session call released by turning the setting off is not refused for recursion depth', async () => {
+			let enabled = false;
+			const onDidChange = new Emitter<void>();
+			const t = setup();
+			let created = 0;
+			const depths = new Map([[session, 3]]);
+			const group = createSessionServerToolGroup(createAccessor({ canAskUser: () => true, depths, onDidChangeRootConfig: onDidChange.event, getChatOwner: chat => t.stateManager.getChatOwner(chat), createSession: async () => URI.parse(`copilot:/created-${created++}`) }), () => enabled, () => 0);
+			const create = () => Promise.resolve(group.execute(t.stateManager, { sessionUri: session, chatUri: mainChat, turnId: 'turn-1' }, SessionServerToolName.CreateSession, { relationship: 'independent', workspace: workspace.toString(), prompt: 'go', title: 'Task' }))
+				.then(() => 'allowed', (error: Error) => /recursion limit/.test(error.message) ? 'depth' : 'refused');
+			for (let i = 0; i < 50; i++) {
+				await create();
+			}
+			enabled = true;
+			const asked = t.nextQuestion();
+			const waiting = create();
+			await asked;
+			enabled = false;
+			onDidChange.fire();
+
+			assert.deepStrictEqual({ waiting: await waiting, created }, { waiting: 'allowed', created: 51 });
+			onDidChange.dispose();
+			t.store.dispose();
+		});
+
+		test('the result of a call the user let through says so', async () => {
+			const t = setup();
+			const fields = async (result: Promise<string>) => {
+				const { action, status, userAllowedMore } = JSON.parse(await result);
+				return { action, status, userAllowedMore };
+			};
+			const before = await fields(t.sendRaw(mainChat));
+			await t.sendMany(99);
+			const allowedMore = await fields(answered(t, 'allowMore', () => t.sendRaw(mainChat)));
+			const next = await fields(t.sendRaw(mainChat));
+			await t.sendMany(98);
+			const allowedForSession = await fields(answered(t, 'allowUnlimited', () => t.sendRaw(mainChat)));
+			let chats = 0;
+			const chatGroup = createSessionServerToolGroup(createAccessor({ canAskUser: () => true, getChatOwner: chat => t.stateManager.getChatOwner(chat), createChat: async () => { chats++; } }), () => true, () => 0);
+			const createChat = () => Promise.resolve(chatGroup.execute(t.stateManager, { sessionUri: session, chatUri: mainChat, turnId: 'turn-1' }, SessionServerToolName.CreateSession, { relationship: 'currentSession', prompt: 'go', title: 'Peer' }));
+			for (let i = 0; i < 50; i++) {
+				await createChat();
+			}
+			const chatResult = (await answered(t, 'allowMore', createChat)).split('\n');
+
+			const sent = { action: 'started', status: 'processing' };
+			assert.deepStrictEqual({ before, allowedMore, next, allowedForSession, chatNote: chatResult.slice(1), chats }, {
+				before: { ...sent, userAllowedMore: undefined },
+				allowedMore: { ...sent, userAllowedMore: 'This session reached its limit of 100 in 60 minutes, and the user allowed it to send more messages: another 100 before they are asked again.' },
+				next: { ...sent, userAllowedMore: undefined },
+				allowedForSession: { ...sent, userAllowedMore: 'This session reached its limit of 100 in 60 minutes, and the user allowed it to send more messages without a limit until the agent host restarts.' },
+				chatNote: ['This session reached its limit of 50 in 60 minutes, and the user allowed it to create more chats: another 50 before they are asked again.'],
+				chats: 51,
+			});
+			t.store.dispose();
+		});
+
+		test('a waiting call asks again when the chat that asked starts another turn', async () => {
+			const t = setup();
+			await t.sendMany(100);
+			const asked = t.nextQuestion();
+			const peer = t.send(peerChat);
+			await asked;
+			const askedAgain = t.nextQuestion();
+			const main = t.send(mainChat);
+			t.stateManager.dispatchServerAction(peerChat, chatTurnStarted('turn-2', 'next'));
+			await askedAgain;
+			t.answer('allowMore');
+
+			assert.deepStrictEqual({ peer: await peer, main: await main, askedIn: t.questions.map(question => question.chat) }, {
+				peer: 'declined',
+				main: 'allowed',
+				askedIn: [peerChat, mainChat],
+			});
+			t.store.dispose();
+		});
+
+		test('a waiting call asks again when the chat that asked is deleted', async () => {
+			const t = setup();
+			await t.sendMany(100);
+			const asked = t.nextQuestion();
+			const peer = t.send(peerChat);
+			await asked;
+			const askedAgain = t.nextQuestion();
+			const main = t.send(mainChat);
+			t.stateManager.removeChat(session, peerChat);
+			await askedAgain;
+			t.answer('allowMore');
+
+			assert.deepStrictEqual({ peer: await peer, main: await main, askedIn: t.questions.map(question => question.chat) }, {
+				peer: 'declined',
+				main: 'allowed',
+				askedIn: [peerChat, mainChat],
+			});
+			t.store.dispose();
+		});
 	});
 
 	test('turning agent orchestration limits off bypasses creation, recursion, and messaging backstops', async () => {
@@ -2178,55 +2514,61 @@ suite('SessionServerTools', () => {
 		assert.strictEqual(createdChat, false);
 	});
 
-	test('create_session with currentSession rejects a workspace from a quick chat', async () => {
-		let preparedFolder = false;
-		let createdChat = false;
+	test('create_session with currentSession creates a nested chat in a requested folder from a quick chat', async () => {
+		const preparedFolders: string[] = [];
+		const createdChats: (readonly string[] | undefined)[] = [];
 		const accessor = createAccessor({
 			getSession: async session => session.toString() === 'copilot:/s1'
 				? { ...sessionMeta('s1', SessionStatus.InProgress, workspace), _meta: withSessionWorkspaceless(undefined, true) }
 				: undefined,
+			prepareChatWorkingDirectory: async (_session, directory) => {
+				preparedFolders.push(directory.toString());
+				return prepared(directory);
+			},
+			onCreateChat: (_session, _chat, options) => createdChats.push(options?.workingDirectories?.map(directory => directory.toString())),
+		});
+
+		const result = await applyCreateSessionTool(accessor, {
+			relationship: 'currentSession',
+			workspace: 'file:///workspace/other',
+			prompt: 'do it there',
+			title: 'Other Folder',
+		}, URI.parse(buildDefaultChatUri('copilot:/s1')));
+
+		assert.deepStrictEqual({ relationship: result.relationship, preparedFolders, createdChats }, {
+			relationship: 'currentSession',
+			preparedFolders: ['file:///workspace/other'],
+			createdChats: [['file:///workspace/other']],
+		});
+	});
+
+	test('create_session with currentSession refuses a workspace that is not a plain local folder, and prepares nothing', async () => {
+		let preparedFolder = false;
+		let createdChat = false;
+		const accessor = createAccessor({
 			prepareChatWorkingDirectory: async (_session, directory) => {
 				preparedFolder = true;
 				return prepared(directory);
 			},
 			onCreateChat: () => { createdChat = true; },
 		});
+		const errorOf = async (workspace: string) => {
+			try {
+				await applyCreateSessionTool(accessor, { relationship: 'currentSession', workspace, prompt: 'do it there', title: 'Other Folder' }, URI.parse(buildDefaultChatUri('copilot:/s1')));
+				return undefined;
+			} catch (error) {
+				return (error as Error).message;
+			}
+		};
+		const refusal = 'Invalid create_session input: workspace for relationship "currentSession" must be an absolute local path or file URI.';
 
-		await assert.rejects(applyCreateSessionTool(accessor, {
-			relationship: 'currentSession',
-			workspace: 'file:///workspace/other',
-			prompt: 'do it there',
-			title: 'Other Folder',
-		}, URI.parse('copilot:/s1')), /Use set_workspace to attach a workspace to the quick chat first/);
-
-		assert.deepStrictEqual({ preparedFolder, createdChat }, { preparedFolder: false, createdChat: false });
-	});
-
-	test('create_session with currentSession accepts a workspace from a foldered chat of a quick-chat session', async () => {
-		let createdChat = false;
-		const accessor = createAccessor({
-			getSession: async session => session.toString() === 'copilot:/s1'
-				? {
-					...sessionMeta('s1', SessionStatus.InProgress, workspace),
-					_meta: withSessionWorkspaceless(undefined, true),
-					chats: [
-						{ chat: URI.parse('copilot:/s1-default'), kind: 'default' },
-						{ chat: URI.parse('copilot:/s1'), kind: 'peer', workingDirectories: ['file:///workspace/own'] },
-					],
-				}
-				: undefined,
-			prepareChatWorkingDirectory: async (_session, directory) => prepared(directory),
-			onCreateChat: () => { createdChat = true; },
-		});
-
-		await applyCreateSessionTool(accessor, {
-			relationship: 'currentSession',
-			workspace: 'file:///workspace/other',
-			prompt: 'do it there',
-			title: 'Other Folder',
-		}, URI.parse('copilot:/s1'));
-
-		assert.strictEqual(createdChat, true);
+		assert.deepStrictEqual({
+			query: await errorOf('file:///workspace/other?x=1'),
+			fragment: await errorOf('file:///workspace/other#x'),
+			remote: await errorOf('vscode-remote://host/workspace/other'),
+			preparedFolder,
+			createdChat,
+		}, { query: refusal, fragment: refusal, remote: refusal, preparedFolder: false, createdChat: false });
 	});
 
 	test('create_session without a relationship creates a chat in the current session', async () => {
@@ -2289,6 +2631,484 @@ suite('SessionServerTools', () => {
 			/model must match an available model id or name for provider "copilot"/,
 		);
 		store.dispose();
+	});
+
+	suite('model selection', () => {
+		const createSessionModelDescription = 'Optional model ID or display name. Defaults to the current chat\'s model. For `currentSession`, the model must belong to the current session\'s provider; for `independent`, the model selects the new session\'s provider.';
+		const createSessionModelOptionsDescription = 'Optional model ID or display name. Defaults to the current chat\'s model, with its reasoning effort and context size. For `currentSession`, the model must belong to the current session\'s provider; for `independent`, the model selects the new session\'s provider.';
+		const configured: IAgentModelInfo = {
+			provider: 'copilot', id: 'gpt-configured', name: 'GPT Configured', supportsVision: false,
+			configSchema: {
+				type: 'object', properties: {
+					thinkingLevel: { type: 'string', title: 'Effort Level', enum: ['low', 'medium', 'high', 'xhigh'], enumLabels: ['Low', 'Medium', 'High', 'Extra High'], default: 'medium' },
+					contextSize: { type: 'number', title: 'Context Size', enum: [200_000, 1_000_000], default: 200_000 },
+				},
+			},
+		};
+		const other: IAgentModelInfo = { ...configured, id: 'gpt-other', name: 'GPT Other' };
+		const claudeModel: IAgentModelInfo = {
+			provider: 'claude', id: 'claude-opus', name: 'Claude Opus', supportsVision: false,
+			configSchema: { type: 'object', properties: { thinkingLevel: { type: 'string', title: 'Effort Level', enum: ['low', 'medium', 'high', 'max'] } } },
+		};
+		const autoModel: IAgentModelInfo = {
+			provider: 'copilot', id: 'auto', name: 'Auto', supportsVision: false,
+			configSchema: { type: 'object', properties: { tier: { type: 'string', title: 'Optimize For', enum: ['efficiency', 'balance'] } } },
+		};
+		const lockedModel: IAgentModelInfo = {
+			provider: 'copilot', id: 'gpt-locked', name: 'GPT Locked', supportsVision: false,
+			configSchema: { type: 'object', properties: { thinkingLevel: { type: 'string', title: 'Effort Level', enum: ['high'], readOnly: true } } },
+		};
+		const routerModel: IAgentModelInfo = { provider: 'copilot', id: modelRouterModelId('daily'), name: 'Daily', supportsVision: false };
+		const allModels = [model, configured, other, claudeModel, autoModel, lockedModel, routerModel];
+		/** The calling chat runs `gpt-configured` at Extra High on its 1M window, its effort picked by default. */
+		const inherited: ModelSelection = { id: 'gpt-configured', config: { thinkingLevel: 'xhigh', contextSize: 1_000_000, [modelConfigurationSourceKey('thinkingLevel')]: 'default', [modelConfigurationSourceKey('contextSize')]: 'explicit' } };
+		const source = URI.parse(buildDefaultChatUri('copilot:/s1'));
+
+		function recordingAccessor(overrides: Partial<ISessionServerToolAccessor> = {}) {
+			const calls: string[] = [];
+			const models: (ModelSelection | undefined)[] = [];
+			const accessor = createAccessor({
+				getSessionModelOptions: () => 'inline',
+				getModels: () => allModels,
+				getChatHarnesses: () => ['copilot', 'claude'],
+				getCreationDefaults: () => ({ provider: 'copilot', sessionProvider: 'copilot', model: inherited }),
+				prepareChatWorkingDirectory: async (_session, directory) => { calls.push('prepare'); return prepared(directory); },
+				onCreate: config => { calls.push('createSession'); models.push(config.model); },
+				onCreateChat: (_session, _chat, options) => { calls.push('createChat'); models.push(options?.model); },
+				onPrompt: () => calls.push('startPrompt'),
+				...overrides,
+			});
+			return { accessor, calls, models };
+		}
+
+		async function createdModels(relationship: 'currentSession' | 'independent', requests: readonly Record<string, unknown>[], modelOptions: AgentHostSessionModelOptions = 'inline') {
+			const { accessor, models } = recordingAccessor({ getSessionModelOptions: () => modelOptions });
+			for (const request of requests) {
+				await applyCreateSessionTool(accessor, { relationship, prompt: 'p', title: 'T', ...request }, source);
+			}
+			return models;
+		}
+
+		test('with model options, an explicit model naming the calling chat\'s model keeps its selection; without them, any explicit model starts from its defaults', async () => {
+			const requests = [{}, { model: 'gpt-configured' }, { model: 'GPT Configured' }, { model: 'gpt-other' }];
+			const expected = [inherited, inherited, inherited, { id: 'gpt-other' }];
+			const expectedOff = [inherited, { id: 'gpt-configured' }, { id: 'gpt-configured' }, { id: 'gpt-other' }];
+			assert.deepStrictEqual({
+				independent: await createdModels('independent', requests),
+				currentSession: await createdModels('currentSession', requests),
+				offIndependent: await createdModels('independent', requests, 'off'),
+				offCurrentSession: await createdModels('currentSession', requests, 'off'),
+			}, { independent: expected, currentSession: expected, offIndependent: expectedOff, offCurrentSession: expectedOff });
+		});
+
+		const explicit = (key: string) => ({ [modelConfigurationSourceKey(key)]: 'explicit' });
+
+		test('applies requested options as explicit choices over the inherited or explicit model\'s selection', async () => {
+			const requests = [
+				{ reasoningEffort: 'high' },
+				{ model: 'GPT Configured', contextTier: 'default' },
+				{ model: 'gpt-other', reasoningEffort: 'low', contextTier: 'long_context' },
+			];
+			const expected = [
+				{ id: 'gpt-configured', config: { ...inherited.config, thinkingLevel: 'high', ...explicit('thinkingLevel') } },
+				{ id: 'gpt-configured', config: { ...inherited.config, contextSize: 200_000, ...explicit('contextSize') } },
+				{ id: 'gpt-other', config: { thinkingLevel: 'low', ...explicit('thinkingLevel'), contextSize: 1_000_000, ...explicit('contextSize') } },
+			];
+			assert.deepStrictEqual({
+				independent: await createdModels('independent', requests),
+				currentSession: await createdModels('currentSession', requests),
+			}, { independent: expected, currentSession: expected });
+		});
+
+		test('a chat on another harness takes options only with a model of that harness', async () => {
+			const { accessor, models } = recordingAccessor();
+			await applyCreateSessionTool(accessor, { harness: 'claude', model: 'claude-opus', reasoningEffort: 'max', prompt: 'p', title: 'T' }, source);
+			await applyCreateSessionTool(accessor, { harness: 'claude', prompt: 'p', title: 'T' }, source);
+			await assert.rejects(
+				applyCreateSessionTool(accessor, { harness: 'claude', reasoningEffort: 'max', prompt: 'p', title: 'T' }, source),
+				{ message: 'Invalid create_session input: reasoningEffort needs a model, but the new chat has no model to inherit. Pass `model` as well.' },
+			);
+			assert.deepStrictEqual(models, [{ id: 'claude-opus', config: { thinkingLevel: 'max', ...explicit('thinkingLevel') } }, undefined]);
+		});
+
+		test('an explicit option replaces its legacy alias, so the provider applies it', async () => {
+			const results: { tier: string | undefined; effort: string | undefined; config: ModelSelection['config'] }[] = [];
+			for (const [legacy, contextTier] of [['long_context', 'default'], ['default', 'long_context']] as const) {
+				const { accessor, models } = recordingAccessor({
+					getCreationDefaults: () => ({ provider: 'copilot', model: { id: 'gpt-configured', config: { contextTier: legacy, reasoningEffort: 'low', other: 'kept' } } }),
+				});
+				await applyCreateSessionTool(accessor, { relationship: 'independent', contextTier, reasoningEffort: 'xhigh', prompt: 'p', title: 'T' }, source);
+				results.push({ tier: getCopilotContextTier(models[0], 1_000_000), effort: getCopilotReasoningEffort(models[0]), config: models[0]?.config });
+			}
+			assert.deepStrictEqual(results, [
+				{ tier: 'default', effort: 'xhigh', config: { other: 'kept', contextSize: 200_000, ...explicit('contextSize'), thinkingLevel: 'xhigh', ...explicit('thinkingLevel') } },
+				{ tier: 'long_context', effort: 'xhigh', config: { other: 'kept', contextSize: 1_000_000, ...explicit('contextSize'), thinkingLevel: 'xhigh', ...explicit('thinkingLevel') } },
+			]);
+		});
+
+		test('a caller with credentials resolves and checks models in its own catalog, read only when needed', async () => {
+			const credentials: IAgentHostCredentialSource = { getCredential: () => undefined };
+			const sharedOnly: IAgentModelInfo = { ...other, id: 'gpt-shared-only', name: 'GPT Shared Only' };
+			const reads: string[] = [];
+			const { accessor, models } = recordingAccessor({
+				getCredentialSource: () => credentials,
+				getModels: () => { reads.push('shared'); return [sharedOnly]; },
+				getModelsForCredentials: async source => { reads.push(source === credentials ? 'scoped' : 'other'); return [configured]; },
+			});
+			await applyCreateSessionTool(accessor, { relationship: 'independent', prompt: 'p', title: 'T' }, source);
+			await applyCreateSessionTool(accessor, { relationship: 'independent', model: 'gpt-configured', prompt: 'p', title: 'T' }, source);
+			await applyCreateSessionTool(accessor, { relationship: 'independent', reasoningEffort: 'high', prompt: 'p', title: 'T' }, source);
+			await assert.rejects(
+				applyCreateSessionTool(accessor, { relationship: 'independent', model: 'gpt-shared-only', prompt: 'p', title: 'T' }, source),
+				{ message: 'Invalid create_session input: model must match an available model id or name. Available model ids: gpt-configured.' },
+			);
+			assert.deepStrictEqual({ reads, models }, {
+				reads: ['scoped', 'scoped', 'scoped'],
+				models: [inherited, inherited, { id: 'gpt-configured', config: { ...inherited.config, thinkingLevel: 'high', ...explicit('thinkingLevel') } }],
+			});
+		});
+
+		test('a caller with credentials reads no catalog for mistakes found without one', async () => {
+			const reads: string[] = [];
+			let depth = 0;
+			const { accessor, calls } = recordingAccessor({
+				getCredentialSource: () => ({ getCredential: () => undefined }),
+				getModelsForCredentials: async () => { reads.push('scoped'); return [configured]; },
+				getSessionSpawnDepth: () => depth,
+			});
+			const messages: string[] = [];
+			const attempt = async (request: Record<string, unknown>) => {
+				try {
+					await applyCreateSessionTool(accessor, { prompt: 'p', title: 'T', ...request }, source);
+					messages.push('created');
+				} catch (error) {
+					messages.push(error instanceof Error ? error.message : String(error));
+				}
+			};
+			await attempt({ model: 'gpt-configured', worktree: true });
+			await attempt({ model: 'gpt-configured', reasoningEffort: 'extreme' });
+			await attempt({ harness: 'claude', contextTier: 'long_context' });
+			await attempt({ workspace: `${workspace.toString()}?x=1`, model: 'gpt-configured' });
+			depth = 3;
+			await attempt({ relationship: 'independent', model: 'gpt-configured', reasoningEffort: 'high' });
+			assert.deepStrictEqual({ messages, reads, calls }, {
+				messages: [
+					'Invalid create_session input: worktree requires workspace.',
+					'Invalid create_session input: reasoningEffort must be one of: none, minimal, low, medium, high, xhigh, max, ultra.',
+					'Invalid create_session input: contextTier needs a model, but the new chat has no model to inherit. Pass `model` as well.',
+					'Invalid create_session input: workspace for relationship "currentSession" must be an absolute local path or file URI.',
+					'Refusing to create a session: recursion limit reached (max spawn depth 3). This session was itself created 3 level(s) deep.',
+				],
+				reads: [],
+				calls: [],
+			});
+		});
+
+		test('rejects options a model does not offer before creating anything', async () => {
+			const cases: [string, Record<string, unknown>, ReturnType<ISessionServerToolAccessor['getCreationDefaults']>?][] = [
+				['unsupported effort', { model: 'gpt-configured', reasoningEffort: 'max' }],
+				['no effort option', { model: 'gpt-4o', reasoningEffort: 'high' }],
+				['effort on Auto', { model: 'auto', reasoningEffort: 'high' }],
+				['single context window', { model: 'claude-opus', contextTier: 'long_context', relationship: 'independent' }],
+				['locked option', { model: 'gpt-locked', reasoningEffort: 'high' }],
+				['model router', { model: modelRouterModelId('daily'), reasoningEffort: 'high', contextTier: 'default' }],
+				['no model to inherit', { contextTier: 'long_context' }, { provider: 'copilot' }],
+				['inherited model unavailable', { reasoningEffort: 'high' }, { provider: 'copilot', model: { id: 'gpt-retired' } }],
+			];
+			const results: Record<string, string> = {};
+			const calls: string[] = [];
+			for (const [name, request, defaults] of cases) {
+				const recorded = recordingAccessor(defaults ? { getCreationDefaults: () => defaults } : {});
+				try {
+					await applyCreateSessionTool(recorded.accessor, { workspace: workspace.toString(), prompt: 'p', title: 'T', ...request }, source);
+					results[name] = 'created';
+				} catch (error) {
+					results[name] = error instanceof Error ? error.message : String(error);
+				}
+				calls.push(...recorded.calls);
+			}
+			assert.deepStrictEqual({ results, calls }, {
+				results: {
+					'unsupported effort': 'Invalid create_session input: model "gpt-configured" doesn\'t support reasoningEffort "max". Use one of: low (Low), medium (Medium), high (High), xhigh (Extra High), or omit reasoningEffort.',
+					'no effort option': 'Invalid create_session input: model "gpt-4o" has no reasoning effort option. Omit reasoningEffort.',
+					'effort on Auto': 'Invalid create_session input: model "auto" has no reasoning effort option. Omit reasoningEffort.',
+					'single context window': 'Invalid create_session input: model "claude-opus" has a single context window, so contextTier doesn\'t apply. Omit contextTier, or pass a model with a larger context window.',
+					'locked option': 'Invalid create_session input: reasoningEffort is locked for model "gpt-locked" and can\'t be changed. Omit reasoningEffort.',
+					'model router': `Invalid create_session input: model "${modelRouterModelId('daily')}" is a model router, which chooses its own models and their options. Omit reasoningEffort and contextTier, or pass a model that isn't a router.`,
+					'no model to inherit': 'Invalid create_session input: contextTier needs a model, but the new chat has no model to inherit. Pass `model` as well.',
+					'inherited model unavailable': 'Invalid create_session input: can\'t check reasoningEffort because model "gpt-retired" isn\'t among the available models right now. Retry, or pass `model` with an available model.',
+				},
+				calls: [],
+			});
+		});
+
+		test('the retired create_chat keeps its model resolution', async () => {
+			const { accessor, models } = recordingAccessor();
+			await applyCreateChatTool(accessor, { session: 'copilot:/s1', prompt: 'p', model: 'gpt-configured' }, source);
+			await applyCreateChatTool(accessor, { session: 'copilot:/s1', prompt: 'p' }, source);
+			assert.deepStrictEqual(models, [{ id: 'gpt-configured' }, inherited]);
+		});
+
+		test('the error for a model create_session can\'t find lists the available ids only with model options', async () => {
+			const attempt = async (modelOptions: AgentHostSessionModelOptions) => {
+				const { accessor } = recordingAccessor({ getSessionModelOptions: () => modelOptions, getModels: () => [configured, claudeModel] });
+				try {
+					await applyCreateSessionTool(accessor, { relationship: 'independent', model: 'gpt-missing', prompt: 'p', title: 'T' }, source);
+					return 'created';
+				} catch (error) {
+					return error instanceof Error ? error.message : String(error);
+				}
+			};
+			assert.deepStrictEqual({ inline: await attempt('inline'), off: await attempt('off') }, {
+				inline: 'Invalid create_session input: model must match an available model id or name. Available model ids: claude-opus, gpt-configured.',
+				off: 'Invalid create_session input: model must match an available model id or name.',
+			});
+		});
+
+		test('create_session offers and applies reasoningEffort and contextTier only with model options', async () => {
+			const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+			const session = 'copilot:/s1';
+			stateManager.createSession({ resource: session, provider: 'copilot', title: 'Session', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: buildDefaultChatUri(session) });
+			let modelOptions: AgentHostSessionModelOptions = 'off';
+			const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({ getSessionModelOptions: () => modelOptions, getChatHarnesses: () => ['copilotcli', 'claude'] }))]);
+			const offered = () => {
+				const properties = host.getDefinitionsForSession(session).find(tool => tool.name === SessionServerToolName.CreateSession)?.inputSchema?.properties ?? {};
+				const description = (name: string) => (properties[name] as { description?: string } | undefined)?.description;
+				return { properties: Object.keys(properties), model: description('model'), harness: description('harness')?.split('defaults; ')[1] };
+			};
+			const off = offered();
+			modelOptions = 'inline';
+			const inline = offered();
+			const ignored = await createdModels('independent', [{ reasoningEffort: 'high', contextTier: 'long_context' }, { reasoningEffort: 'extreme' }], 'off');
+
+			assert.deepStrictEqual({ off, inline, ignored }, {
+				off: {
+					properties: ['relationship', 'prompt', 'workspace', 'worktree', 'title', 'model', 'harness'],
+					model: 'Optional model ID or display name. Defaults to the current chat\'s model when the new chat uses the same agent. For `currentSession`, the model must belong to the current session\'s provider; for `independent`, the model selects the new session\'s provider.',
+					harness: '`model`, when given, must belong to it.',
+				},
+				inline: {
+					properties: ['relationship', 'prompt', 'workspace', 'worktree', 'title', 'model', 'reasoningEffort', 'contextTier', 'harness'],
+					model: 'Optional model ID or display name. Defaults to the current chat\'s model, with its reasoning effort and context size, when the new chat uses the same agent. For `currentSession`, the model must belong to the current session\'s provider; for `independent`, the model selects the new session\'s provider.',
+					harness: '`model`, when given, must belong to it, and is needed to set `reasoningEffort` or `contextTier`.',
+				},
+				ignored: [inherited, inherited],
+			});
+		});
+
+		test('with inline model options, create_session lists the models where it loads on demand, and with tool it offers list_models', () => {
+			const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+			const session = 'copilot:/s1';
+			stateManager.createSession({ resource: session, provider: 'copilot', title: 'Session', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: buildDefaultChatUri(session) });
+			const disabled: IAgentModelInfo = { ...other, id: 'gpt-disabled', name: 'GPT Disabled', policyState: PolicyState.Disabled };
+			const codexModel: IAgentModelInfo = { provider: 'codex', id: 'codex-model', name: 'Codex Model', supportsVision: false };
+			let modelOptions: AgentHostSessionModelOptions = 'off';
+			let scoped = false;
+			const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({
+				getModels: () => [routerModel, lockedModel, configured, disabled, claudeModel, autoModel, codexModel],
+				canCreateSessions: provider => provider !== 'codex',
+				getSessionModelOptions: () => modelOptions,
+				usesCredentialScopedModels: () => scoped,
+			}))]);
+			const modelDescription = (inputSchema: ToolDefinition['inputSchema']) => (inputSchema?.properties?.model as { description?: string } | undefined)?.description;
+			const offer = (value: AgentHostSessionModelOptions, scopedModels = false) => {
+				modelOptions = value;
+				scoped = scopedModels;
+				const definitions = host.getDefinitionsForSession(session);
+				const createSession = definitions.find(tool => tool.name === SessionServerToolName.CreateSession);
+				return {
+					listModels: definitions.some(tool => tool.name === SessionServerToolName.ListModels),
+					model: modelDescription(createSession?.inputSchema),
+					deferredModel: modelDescription(createSession?.deferredInputSchema),
+				};
+			};
+			const off = offer('off');
+			const result = { off, inline: offer('inline'), scopedInline: offer('inline', true), tool: offer('tool') };
+			offer('inline');
+			host.advertise(session);
+			const published = stateManager.getSessionState(session)?.serverTools?.find(tool => tool.name === SessionServerToolName.CreateSession);
+			// The session's tools are now fixed without list_models, so create_session can't point to it.
+			const materializedTool = offer('tool');
+
+			assert.deepStrictEqual({ ...result, materializedTool, published: published && { deferred: Object.keys(published).includes('deferredInputSchema'), model: modelDescription(published.inputSchema) } }, {
+				off: { listModels: false, model: createSessionModelDescription, deferredModel: undefined },
+				inline: {
+					listModels: false,
+					model: createSessionModelOptionsDescription,
+					deferredModel: `${createSessionModelOptionsDescription}\n\nAvailable models by agent:\nclaude:\n- claude-opus (Claude Opus): reasoningEffort low|medium|high|max\ncopilot:\n- auto (Auto)\n- gpt-configured (GPT Configured): reasoningEffort low|medium|high|xhigh, default medium; contextTier long_context\n- gpt-locked (GPT Locked)\n- ${routerModel.id} (Daily)`,
+				},
+				scopedInline: { listModels: false, model: createSessionModelOptionsDescription, deferredModel: undefined },
+				tool: { listModels: true, model: `${createSessionModelOptionsDescription} Call \`list_models\` to see the models and the options each accepts.`, deferredModel: undefined },
+				materializedTool: { listModels: false, model: createSessionModelOptionsDescription, deferredModel: undefined },
+				published: { deferred: false, model: createSessionModelOptionsDescription },
+			});
+		});
+
+		test('list_models lists the calling chat\'s catalog', async () => {
+			const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+			const group = createSessionServerToolGroup(createAccessor({
+				getSessionModelOptions: () => 'tool',
+				getCredentialSource: () => ({ getCredential: () => undefined }),
+				getModels: () => [other],
+				getModelsForCredentials: async () => [configured, claudeModel],
+			}));
+			const result = await group.execute(stateManager, executionContext('copilot:/s1'), SessionServerToolName.ListModels, {});
+			assert.strictEqual(result, 'Available models by agent:\nclaude:\n- claude-opus (Claude Opus): reasoningEffort low|medium|high|max\ncopilot:\n- gpt-configured (GPT Configured): reasoningEffort low|medium|high|xhigh, default medium; contextTier long_context');
+		});
+	});
+
+	suite('harness', () => {
+		const claudeModel: IAgentModelInfo = { provider: 'claude', id: 'claude-opus', name: 'Claude Opus', supportsVision: false };
+
+		async function create(args: Record<string, unknown>, options: { harnesses?: readonly string[]; defaults?: ReturnType<ISessionServerToolAccessor['getCreationDefaults']> } = {}) {
+			let created: { chat: URI; options?: Parameters<ISessionServerToolAccessor['createChat']>[2] } | undefined;
+			const accessor = createAccessor({
+				getModels: () => [model, claudeModel],
+				getChatHarnesses: () => options.harnesses,
+				getCreationDefaults: () => options.defaults,
+				onCreateChat: (_session, chat, chatOptions) => { created = { chat, options: chatOptions }; },
+			});
+			await applyCreateSessionTool(accessor, { prompt: 'review it', title: 'Review', ...args }, URI.parse(buildDefaultChatUri('copilot:/s1')));
+			return created?.options;
+		}
+
+		async function rejection(args: Record<string, unknown>, harnesses?: readonly string[]): Promise<string> {
+			try {
+				await create(args, { harnesses });
+				return 'created';
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		}
+
+		test('a chat of a Claude chat in a Copilot session gets no Claude model on the session\'s agent', async () => {
+			const options = await create({ relationship: 'currentSession' }, { defaults: { provider: 'claude', sessionProvider: 'copilot', model: { id: 'claude-opus' } } });
+			assert.deepStrictEqual({ provider: options?.provider, model: options?.model }, { provider: undefined, model: undefined });
+		});
+
+		test('creates the chat on the requested harness with its own model', async () => {
+			const defaults = { provider: 'copilot', sessionProvider: 'copilot', model: { id: 'gpt-4o' } };
+			assert.deepStrictEqual({
+				claude: await create({ harness: 'claude' }, { harnesses: ['copilot', 'claude'], defaults }),
+				claudeModel: (await create({ harness: 'claude', model: 'Claude Opus' }, { harnesses: ['copilot', 'claude'], defaults }))?.model,
+				copilot: (await create({ harness: 'copilot' }, { harnesses: ['copilot', 'claude'], defaults }))?.provider,
+			}, {
+				claude: { provider: 'claude', title: 'Review', model: undefined },
+				claudeModel: { id: 'claude-opus' },
+				copilot: undefined,
+			});
+		});
+
+		test('rejects an unavailable harness, a harness while chats can\'t use another agent, and an independent harness', async () => {
+			assert.deepStrictEqual({
+				unknown: await rejection({ harness: 'codex' }, ['copilot', 'claude']),
+				gateOff: await rejection({ harness: 'claude' }, undefined),
+				independent: await rejection({ relationship: 'independent', harness: 'claude' }, ['copilot', 'claude']),
+				foreignModel: await rejection({ harness: 'claude', model: 'gpt-4o' }, ['copilot', 'claude']),
+			}, {
+				unknown: 'Invalid create_session input: harness "codex" is not available. Use one of: copilot, claude, or omit harness to use the session\'s own agent.',
+				gateOff: 'Invalid create_session input: chats in this session can\'t use another harness because multiple chat providers is off, or this session\'s agent doesn\'t support multiple chats. Omit harness to use the session\'s own agent.',
+				independent: 'Invalid create_session input: harness is only valid with relationship "currentSession". Omit harness, or create the chat in the current session.',
+				foreignModel: 'Invalid create_session input: model must match an available model id or name for provider "claude".',
+			});
+		});
+
+		test('offers harness in the create_session schema only while chats of the session may use another agent', () => {
+			const stateManager = new AgentHostStateManager(new NullLogService());
+			const session = 'copilot:/s1';
+			stateManager.createSession({ resource: session, provider: 'copilot', title: 'Session', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: buildDefaultChatUri(session) });
+			const gate: { harnesses?: readonly string[] } = {};
+			const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(createAccessor({ getChatHarnesses: () => gate.harnesses }))]);
+			const definition = () => host.getDefinitionsForSession(session).find(tool => tool.name === SessionServerToolName.CreateSession)!;
+			const off = definition();
+			gate.harnesses = ['copilotcli', 'claude'];
+			const on = definition();
+			const { harness, model: onModel, ...otherProperties } = on.inputSchema?.properties ?? {};
+			const { model: offModel, ...offProperties } = off.inputSchema?.properties ?? {};
+			assert.deepStrictEqual({
+				offHarness: off.inputSchema?.properties?.harness,
+				onOtherwiseUnchanged: { ...on.inputSchema, properties: otherProperties },
+				model: [offModel, onModel],
+				harness,
+				addedDescription: on.description?.slice(off.description?.length),
+			}, {
+				offHarness: undefined,
+				onOtherwiseUnchanged: { ...off.inputSchema, properties: offProperties },
+				model: [
+					{ type: 'string', description: 'Optional model ID or display name. Defaults to the current chat\'s model. For `currentSession`, the model must belong to the current session\'s provider; for `independent`, the model selects the new session\'s provider.' },
+					{ type: 'string', description: 'Optional model ID or display name. Defaults to the current chat\'s model when the new chat uses the same agent. For `currentSession`, the model must belong to the current session\'s provider; for `independent`, the model selects the new session\'s provider.' },
+				],
+				harness: { type: 'string', description: 'Optional harness (agent) for the new chat: one of `copilot`, `claude`. Only valid with relationship `currentSession`. Defaults to the current session\'s harness. A chat on another harness starts with that harness\'s defaults; `model`, when given, must belong to it.' },
+				addedDescription: ' With `currentSession`, set `harness` to create the chat on another agent, for example to have a different agent review the work.',
+			});
+			stateManager.dispose();
+		});
+
+		test('with chats unable to use another agent, the tool definitions read as before multiple agents (gate-off parity)', () => {
+			const stateManager = new AgentHostStateManager(new NullLogService());
+			const session = 'copilot:/s1';
+			stateManager.createSession({ resource: session, provider: 'copilot', title: 'Session', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: buildDefaultChatUri(session) });
+			const gate: { harnesses?: readonly string[] } = {};
+			const accessor = createAccessor({ getChatHarnesses: () => gate.harnesses, isChatMoveEnabled: () => true, supportsChatMoves: () => true });
+			const host = new AgentServerToolHost(stateManager, [createSessionServerToolGroup(accessor), createSessionMoveToolGroup(accessor, () => true)]);
+			const read = () => {
+				const definitions = host.getDefinitionsForSession(session);
+				const description = (name: string) => definitions.find(tool => tool.name === name)!.description;
+				return {
+					listSessions: description(SessionServerToolName.ListSessions)?.includes('A session with nested sessions also lists `chats`: its main session (`main: true`) and its nested sessions in order, each with a `title` and an `openLink` that names that chat in `send_message`, `get_session_context`, `rename_chat` and `archive_chat`.'),
+					getCurrentSession: description(SessionServerToolName.GetCurrentSession)?.includes('Get metadata and the open link for the session this conversation is running in, with its nested sessions in `chats` like `list_sessions`.'),
+					model: definitions.find(tool => tool.name === SessionServerToolName.CreateSession)!.inputSchema?.properties?.model,
+					mentionsHarness: definitions.some(tool => JSON.stringify(tool).includes('harness') || JSON.stringify(tool).includes('uses the same agent')),
+					moveSession: description(SessionServerToolName.MoveSession),
+				};
+			};
+			const off = read();
+			gate.harnesses = ['copilotcli', 'claude'];
+			const on = read();
+			// The strings of origin/main before chats could use their own agents (5893cd55828).
+			assert.deepStrictEqual({ off, onMentionsHarness: on.mentionsHarness, onListSessions: on.listSessions, onMoveSession: on.moveSession?.includes('it can move into a session of another agent when that agent supports multiple chats.') }, {
+				off: {
+					moveSession: 'Move a nested session or a whole session when the user asks to reorganize sessions: reorder a nested session within its session, move it into another session, make it its own session (`independent`), or move a session that has no nested sessions into another session as a nested session. Pass `into` for every move except `independent`, which takes neither `into` nor `after`. Use this only when the user asks to move or reorganize sessions; never to tidy up sessions on your own. To start new work, use `create_session` instead. A moved session keeps its history, folders and running work, including a session without a workspace; both sessions must use the same agent. Get links from `list_sessions` or `get_current_session`: a session\'s `openLink`, or for a nested session the `openLink` listed for it in the session\'s `chats`. The user is asked to confirm every move. When it moves the chat this tool runs in, the move happens after this turn ends: make it your final tool call.',
+					listSessions: true,
+					getCurrentSession: true,
+					model: { type: 'string', description: 'Optional model ID or display name. Defaults to the current chat\'s model. For `currentSession`, the model must belong to the current session\'s provider; for `independent`, the model selects the new session\'s provider.' },
+					mentionsHarness: false,
+				},
+				onMentionsHarness: true,
+				onListSessions: false,
+				onMoveSession: true,
+			});
+			stateManager.dispose();
+		});
+
+		test('an independent session of a chat whose agent can\'t start sessions asks for another agent\'s model', async () => {
+			const accessor = createAccessor({
+				getModels: () => [model, claudeModel],
+				canCreateSessions: provider => provider !== 'claude',
+				getCreationDefaults: () => ({ provider: 'claude', sessionProvider: 'copilot' }),
+			});
+			await assert.rejects(
+				applyCreateSessionTool(accessor, { relationship: 'independent', prompt: 'p', title: 'T' }, URI.parse(buildDefaultChatUri('copilot:/s1'))),
+				{ message: 'Invalid create_session input: the current chat\'s agent "claude" can\'t start a new session because it is unavailable or disabled. Pass `model` with a model of another agent to choose the new session\'s agent.' },
+			);
+		});
+
+		test('lists the harness of a nested session only when it differs from its session\'s', async () => {
+			const session: IAgentSessionMetadata = {
+				...sessionMeta('s1', SessionStatus.Idle, workspace),
+				provider: 'copilotcli',
+				chats: [
+					{ chat: URI.parse(buildDefaultChatUri('copilot:/s1')), kind: 'default' },
+					{ chat: URI.parse(buildChatUri('copilot:/s1', 'same')), kind: 'peer', provider: 'copilotcli' },
+					{ chat: URI.parse(buildChatUri('copilot:/s1', 'other')), kind: 'peer', provider: 'claude' },
+				],
+			};
+			const stateManager = new AgentHostStateManager(new NullLogService());
+			const group = createSessionServerToolGroup(createAccessor({ listSessions: async () => [session] }));
+			const listed = JSON.parse(await group.execute(stateManager, executionContext('copilot:/s1'), SessionServerToolName.ListSessions, {})) as { sessions: { chats?: { harness?: string }[] }[] };
+			assert.deepStrictEqual(listed.sessions[0].chats?.map(chat => chat.harness), [undefined, undefined, 'claude']);
+			stateManager.dispose();
+		});
 	});
 
 	test('getCreateChatArgs resolves an explicit session, model, falls back to current, and validates', () => {
@@ -2632,32 +3452,28 @@ suite('SessionServerTools', () => {
 
 	test('agent-derived sessions and prompts retain the calling chat credential source', async () => {
 		const resource = 'https://api.github.com';
-		const credentials = new AgentHostAuthenticationScope(async params => params, () => { });
-		try {
-			await credentials.authenticate({ resource, token: 'calling-chat' }, [resource]);
-			const prompts: (Parameters<ISessionServerToolAccessor['startPrompt']>[4])[] = [];
-			const creates: IAgentCreateSessionConfig[] = [];
-			const chats: (Parameters<ISessionServerToolAccessor['createChat']>[3])[] = [];
-			const accessor = createAccessor({
-				getCredentialSource: () => credentials,
-				listSessions: async () => [sessionMeta('s1', SessionStatus.Idle, workspace), sessionMeta('s2', SessionStatus.Idle, workspace)],
-				onCreate: config => creates.push(config),
-				onCreateChat: (_session, _chat, _options, source) => chats.push(source),
-				onPrompt: (_session, _chat, _prompt, _delegation, source) => prompts.push(source),
-			});
-			const sourceChat = URI.parse(buildDefaultChatUri('copilot:/s1'));
-			await applyCreateSessionTool(accessor, { relationship: 'independent', title: 'Independent', prompt: 'Work' }, sourceChat);
-			await applyCreateChatTool(accessor, { session: 'copilot:/s2', title: 'Peer', prompt: 'Work' }, sourceChat);
-			await applySendMessageTool(accessor, { session: 'copilot:/s2', message: 'Continue' }, sourceChat.toString());
-			assert.deepStrictEqual({
-				sessionSource: creates[0]?.credentials === credentials,
-				chatSource: chats[0] === credentials,
-				promptSources: prompts.map(source => source === credentials),
-				token: prompts[0]?.getCredential({ resource })?.token,
-			}, { sessionSource: true, chatSource: true, promptSources: [true, true, true], token: 'calling-chat' });
-		} finally {
-			credentials.dispose();
-		}
+		const credentials = disposables.add(new AgentHostAuthenticationScope(async params => params, () => { }));
+		await credentials.authenticate({ resource, token: 'calling-chat' }, [resource]);
+		const prompts: (Parameters<ISessionServerToolAccessor['startPrompt']>[4])[] = [];
+		const creates: IAgentCreateSessionConfig[] = [];
+		const chats: (Parameters<ISessionServerToolAccessor['createChat']>[3])[] = [];
+		const accessor = createAccessor({
+			getCredentialSource: () => credentials,
+			listSessions: async () => [sessionMeta('s1', SessionStatus.Idle, workspace), sessionMeta('s2', SessionStatus.Idle, workspace)],
+			onCreate: config => creates.push(config),
+			onCreateChat: (_session, _chat, _options, source) => chats.push(source),
+			onPrompt: (_session, _chat, _prompt, _delegation, source) => prompts.push(source),
+		});
+		const sourceChat = URI.parse(buildDefaultChatUri('copilot:/s1'));
+		await applyCreateSessionTool(accessor, { relationship: 'independent', title: 'Independent', prompt: 'Work' }, sourceChat);
+		await applyCreateChatTool(accessor, { session: 'copilot:/s2', title: 'Peer', prompt: 'Work' }, sourceChat);
+		await applySendMessageTool(accessor, { session: 'copilot:/s2', message: 'Continue' }, sourceChat.toString());
+		assert.deepStrictEqual({
+			sessionSource: creates[0]?.credentials === credentials,
+			chatSource: chats[0] === credentials,
+			promptSources: prompts.map(source => source === credentials),
+			token: prompts[0]?.getCredential({ resource })?.token,
+		}, { sessionSource: true, chatSource: true, promptSources: [true, true, true], token: 'calling-chat' });
 	});
 
 	test('send_message targets the default chat / a specific chat, refuses the current chat, and validates', async () => {
@@ -2707,6 +3523,52 @@ suite('SessionServerTools', () => {
 		assert.throws(() => getSendMessageArgs({ operation: 'replace', session: 'copilot:/s2', message: 'x', messageId: 'm1' }, [sessionMeta('s2', SessionStatus.Idle, workspace)], recordedDefaultChat), /expectedRevision/);
 	});
 
+	test('send_message queues concurrent messages after restoring a cold target', async () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const targetSession = 'copilot:/s2';
+		const targetChat = buildDefaultChatUri(targetSession);
+		const restoring = new DeferredPromise<void>();
+		const restored = new DeferredPromise<void>();
+		let restoreCalls = 0;
+		const prompts: string[] = [];
+		const accessor = createAccessor({
+			listSessions: async () => [sessionMeta('s1', SessionStatus.Idle, workspace), sessionMeta('s2', SessionStatus.Idle, workspace)],
+			restoreChat: async () => {
+				restoreCalls++;
+				restoring.complete();
+				await restored.p;
+			},
+			onPrompt: (_session, _chat, prompt) => {
+				prompts.push(prompt);
+				stateManager.dispatchServerAction(targetChat, chatTurnStarted('active-turn', prompt));
+			},
+		});
+		const sends = ['first', 'second'].map(message => applySendMessageTool(accessor, { session: targetSession, message }, buildDefaultChatUri('copilot:/s1'), 'turn-1', stateManager));
+		await restoring.p;
+		stateManager.createSession({
+			resource: targetSession,
+			provider: 'copilot',
+			title: 'Target',
+			status: SessionStatus.Idle,
+			createdAt: new Date(0).toISOString(),
+			modifiedAt: new Date(0).toISOString(),
+			defaultChat: targetChat,
+		});
+		restored.complete();
+		const results = await Promise.all(sends);
+		assert.deepStrictEqual({
+			restoreCalls,
+			actions: results.map(result => JSON.parse(result).action),
+			prompts,
+			queued: stateManager.getChatState(targetChat)?.queuedMessages?.map(queued => queued.message.text),
+		}, {
+			restoreCalls: 1,
+			actions: ['started', 'queued'],
+			prompts: ['first'],
+			queued: ['second'],
+		});
+	});
+
 	test('send_message queues agent-originated messages in FIFO order while the target chat is busy', async () => {
 		const store = new DisposableStore();
 		const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
@@ -2721,12 +3583,7 @@ suite('SessionServerTools', () => {
 			modifiedAt: new Date(0).toISOString(),
 			defaultChat: buildDefaultChatUri(targetSession),
 		});
-		stateManager.dispatchServerAction(targetChat, {
-			type: ActionType.ChatTurnStarted,
-			turnId: 'active-turn',
-			startedAt: new Date(0).toISOString(),
-			message: { text: 'running', origin: { kind: MessageKind.User } },
-		});
+		stateManager.dispatchServerAction(targetChat, chatTurnStarted('active-turn', 'running', new Date(0).toISOString()));
 		const prompts: string[] = [];
 		const group = createSessionServerToolGroup(createAccessor({
 			listSessions: async () => [sessionMeta('s1', SessionStatus.InProgress, workspace), sessionMeta('s2', SessionStatus.InProgress, workspace)],
@@ -2849,10 +3706,7 @@ suite('SessionServerTools', () => {
 				resource: targetSession, provider: 'copilot', title: 'Target', status: SessionStatus.InProgress,
 				createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: targetChat,
 			});
-			stateManager.dispatchServerAction(targetChat, {
-				type: ActionType.ChatTurnStarted, turnId: 'running', startedAt: new Date(0).toISOString(),
-				message: { text: 'Running', origin: { kind: MessageKind.User } },
-			});
+			stateManager.dispatchServerAction(targetChat, chatTurnStarted('running', 'Running', new Date(0).toISOString()));
 			const accessor = createAccessor({
 				listSessions: async () => [sessionMeta('s1', SessionStatus.InProgress, workspace), sessionMeta('s2', SessionStatus.InProgress, workspace)],
 				getCredentialSource: chat => ({
@@ -2881,12 +3735,7 @@ suite('SessionServerTools', () => {
 			modifiedAt: new Date(0).toISOString(),
 			defaultChat: buildDefaultChatUri(targetSession),
 		});
-		stateManager.dispatchServerAction(targetChat, {
-			type: ActionType.ChatTurnStarted,
-			turnId: 'active-turn',
-			startedAt: new Date(0).toISOString(),
-			message: { text: 'running', origin: { kind: MessageKind.User } },
-		});
+		stateManager.dispatchServerAction(targetChat, chatTurnStarted('active-turn', 'running', new Date(0).toISOString()));
 		const group = createSessionServerToolGroup(createAccessor({
 			listSessions: async () => [sessionMeta('s1', SessionStatus.InProgress, workspace), sessionMeta('s2', SessionStatus.InProgress, workspace)],
 		}));
@@ -2935,12 +3784,7 @@ suite('SessionServerTools', () => {
 			modifiedAt: new Date(0).toISOString(),
 			defaultChat: buildDefaultChatUri(targetSession),
 		});
-		stateManager.dispatchServerAction(targetChat, {
-			type: ActionType.ChatTurnStarted,
-			turnId: 'active-turn',
-			startedAt: new Date(0).toISOString(),
-			message: { text: 'running', origin: { kind: MessageKind.User } },
-		});
+		stateManager.dispatchServerAction(targetChat, chatTurnStarted('active-turn', 'running', new Date(0).toISOString()));
 		const group = createSessionServerToolGroup(createAccessor({
 			listSessions: async () => [sessionMeta('s1', SessionStatus.InProgress, workspace), sessionMeta('s2', SessionStatus.InProgress, workspace), sessionMeta('s3', SessionStatus.InProgress, workspace)],
 		}));
@@ -2968,7 +3812,7 @@ suite('SessionServerTools', () => {
 
 		const queuedMessage = stateManager.getChatState(targetChat)?.queuedMessages?.[0]?.message;
 		assert.ok(queuedMessage);
-		stateManager.dispatchServerAction(targetChat, { type: ActionType.ChatTurnComplete, turnId: 'active-turn', duration: 1 });
+		stateManager.dispatchServerAction(targetChat, chatTurnComplete('active-turn', 1));
 		stateManager.dispatchServerAction(targetChat, {
 			type: ActionType.ChatTurnStarted,
 			turnId: 'delegated-turn',
@@ -2979,7 +3823,7 @@ suite('SessionServerTools', () => {
 		const processing = JSON.parse(await group.execute(stateManager, source, SessionServerToolName.SendMessage, {
 			operation: 'replace', session: targetSession, messageId: first.messageId, expectedRevision: 2, message: 'too late',
 		}));
-		stateManager.dispatchServerAction(targetChat, { type: ActionType.ChatTurnComplete, turnId: 'delegated-turn', duration: 1 });
+		stateManager.dispatchServerAction(targetChat, chatTurnComplete('delegated-turn', 1));
 		const completed = JSON.parse(await group.execute(stateManager, source, SessionServerToolName.SendMessage, {
 			operation: 'replace', session: targetSession, messageId: first.messageId, expectedRevision: 2, message: 'still too late',
 		}));
@@ -3014,7 +3858,7 @@ suite('SessionServerTools', () => {
 		const md = (content: string): ResponsePart => ({ kind: ResponsePartKind.Markdown, id: 'm', content });
 		const toolPart = (tc: ToolCallState): ResponsePart => ({ kind: ResponsePartKind.ToolCall, toolCall: tc });
 		const turn = (id: string, user: string, parts: ResponsePart[], state = TurnState.Complete): Turn =>
-			({ id, message: { text: user, origin: { kind: MessageKind.User } }, responseParts: parts, usage: undefined, state });
+		({ id, message: { text: user, origin: { kind: MessageKind.User } }, responseParts: parts, usage: undefined, state });
 
 		const snapshot: IChatContextSnapshot = {
 			turns: [
@@ -3052,6 +3896,69 @@ suite('SessionServerTools', () => {
 		test('transcriptLimit drops older turns and flags truncated', () => {
 			const limited = JSON.parse(serializeSessionContext(URI.parse('copilot:/s1'), undefined, snapshot, 'summary', 1));
 			assert.deepStrictEqual({ turns: limited.transcript.map((t: { turn: number }) => t.turn), truncated: limited.truncated }, { turns: [2], truncated: true });
+		});
+
+		test('pages complete replies with identical introductions and different conclusions', async () => {
+			const prefix = 'Shared introduction. '.repeat(1000);
+			const answers = [`${prefix}First conclusion.`, `${prefix}Different conclusion.`];
+			const context: IChatContextSnapshot = {
+				turns: answers.map((answer, index) => turn(`answer-${index}`, 'Compare answers', [md(answer.slice(0, 9000)), md(answer.slice(9000))])),
+				hasMoreHistory: false,
+			};
+			const accessor = createAccessor({
+				listSessions: async () => [sessionMeta('s1', SessionStatus.Idle, workspace)],
+				getChatContext: async () => context,
+			});
+			const excerpts = JSON.parse(await applyGetSessionContextTool(accessor, { session: 'copilot:/s1', detail: 'full' }));
+			const reconstructed: string[] = [];
+			const pages: { offset: number; length: number; truncated: boolean; next?: number }[][] = [];
+			for (const entry of excerpts.transcript as { responseTurnId: string; assistantTruncated: boolean }[]) {
+				let offset: number | undefined = 0;
+				let answer = '';
+				const responsePages: typeof pages[number] = [];
+				while (offset !== undefined) {
+					const page = JSON.parse(await applyGetSessionContextTool(accessor, {
+						session: 'copilot:/s1', responseTurnId: entry.responseTurnId, responseOffset: offset,
+					})) as { assistant: string; truncated: boolean; nextResponseOffset?: number };
+					answer += page.assistant;
+					responsePages.push({ offset, length: page.assistant.length, truncated: page.truncated, next: page.nextResponseOffset });
+					offset = page.nextResponseOffset;
+				}
+				pages.push(responsePages);
+				reconstructed.push(answer);
+			}
+			assert.deepStrictEqual({
+				excerptsIdentical: excerpts.transcript[0].assistant === excerpts.transcript[1].assistant,
+				shortened: excerpts.transcript.map((entry: { assistantTruncated: boolean }) => entry.assistantTruncated),
+				reconstructed,
+				pages,
+			}, {
+				excerptsIdentical: true,
+				shortened: [true, true],
+				reconstructed: answers,
+				pages: answers.map(answer => [
+					{ offset: 0, length: 8000, truncated: true, next: 8000 },
+					{ offset: 8000, length: 8000, truncated: true, next: 16000 },
+					{ offset: 16000, length: answer.length - 16000, truncated: false, next: undefined },
+				]),
+			});
+		});
+
+		test('response paging rejects missing turns, unavailable history, and out-of-range offsets', async () => {
+			const accessor = createAccessor({
+				listSessions: async () => [sessionMeta('s1', SessionStatus.Idle, workspace)],
+				getChatContext: async () => snapshot,
+			});
+			await assert.rejects(applyGetSessionContextTool(accessor, { session: 'copilot:/s1', responseTurnId: 'missing' }), /unavailable/);
+			await assert.rejects(applyGetSessionContextTool(accessor, { session: 'copilot:/s1', responseTurnId: 't1', responseOffset: 100 }), /exceeds/);
+			await assert.rejects(applyGetSessionContextTool(createAccessor({
+				listSessions: accessor.listSessions,
+				getChatContext: async () => undefined,
+			}), { session: 'copilot:/s1', responseTurnId: 't1' }), /unavailable/);
+			for (const responseOffset of [-1, 0.5, '0', null, Number.MAX_SAFE_INTEGER + 1]) {
+				assert.throws(() => getSessionContextArgs({ session: 'copilot:/s1', responseTurnId: 't1', responseOffset }, [sessionMeta('s1', SessionStatus.Idle, workspace)]), /responseOffset/);
+			}
+			assert.throws(() => getSessionContextArgs({ session: 'copilot:/s1', responseOffset: 0 }, [sessionMeta('s1', SessionStatus.Idle, workspace)]), /requires responseTurnId/);
 		});
 
 		test('returns only pending messages sent by the calling chat', () => {
@@ -3157,7 +4064,7 @@ suite('SessionServerTools', () => {
 			});
 		});
 
-		test('execute reads from the accessor; cold session returns identity + empty transcript', async () => {
+		test('execute distinguishes an unavailable transcript from an empty conversation', async () => {
 			const store = new DisposableStore();
 			const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
 			const sessions = [sessionMeta('s1', SessionStatus.Idle, workspace)];
@@ -3166,8 +4073,10 @@ suite('SessionServerTools', () => {
 			assert.strictEqual(live.transcript.length, 2);
 
 			const cold = createSessionServerToolGroup(createAccessor({ listSessions: async () => sessions, getChatContext: async () => undefined }));
-			assert.deepStrictEqual(JSON.parse(await cold.execute(stateManager, executionContext('copilot:/caller'), SessionServerToolName.GetSessionContext, { session: 'copilot:/s1' })), {
-				session: 'copilot:/s1', openLink: 'agent-host-session://copilot/s1', detail: 'summary', transcript: [], hasMoreHistory: false, truncated: false,
+			await assert.rejects(async () => cold.execute(stateManager, executionContext('copilot:/caller'), SessionServerToolName.GetSessionContext, { session: 'copilot:/s1' }), /requested chat transcript is unavailable/);
+			const empty = createSessionServerToolGroup(createAccessor({ listSessions: async () => sessions, getChatContext: async () => ({ turns: [], pendingMessages: [], hasMoreHistory: false }) }));
+			assert.deepStrictEqual(JSON.parse(await empty.execute(stateManager, executionContext('copilot:/caller'), SessionServerToolName.GetSessionContext, { session: 'copilot:/s1' })), {
+				session: 'copilot:/s1', openLink: 'agent-host-session://copilot/s1', detail: 'summary', transcript: [], messagesSentByMe: [], hasMoreHistory: false, truncated: false,
 			});
 			store.dispose();
 		});
@@ -3252,6 +4161,90 @@ suite('SessionServerTools', () => {
 		const text = await applyDeleteSessionTool(accessor, { session: 'copilot:/s2' }, URI.parse('copilot:/s1'));
 		assert.strictEqual(deleted?.toString(), 'copilot:/s2');
 		assert.ok(text.includes('copilot:/s2'));
+	});
+
+	test('archive_chat archives nested sessions, archives the session for its main session, and refuses its own conversation', async () => {
+		const archivedSession = sessionMeta('s3', SessionStatus.Idle | SessionStatus.IsArchived, workspace);
+		const s2 = sessionMeta('s2', SessionStatus.Idle, workspace);
+		const withArchivedPeer: IAgentSessionMetadata = { ...s2, chats: s2.chats?.map(chat => getAgentHostChatId(chat.chat) === 'c9' ? { ...chat, archived: true } : chat) };
+		const metadata = new Map([['copilot:/s1', sessionMeta('s1', SessionStatus.InProgress, workspace)], ['copilot:/s2', withArchivedPeer], ['copilot:/s3', archivedSession]]);
+		const calls: string[] = [];
+		const accessor = createAccessor({
+			getSession: async session => metadata.get(session.toString()),
+			archiveSession: async session => { calls.push(`session ${session}`); },
+			archiveChat: async chat => { calls.push(`chat ${chat}`); },
+		});
+		const defaultChat = buildDefaultChatUri('copilot:/s1');
+		const peer = buildChatUri('copilot:/s1', 'peer');
+		const run = async (chat: string, current = defaultChat) => {
+			try {
+				return await applyArchiveChatTool(accessor, { chat }, current);
+			} catch (error) {
+				return `error: ${error instanceof Error ? error.message : error}`;
+			}
+		};
+		const results = {
+			nestedOfOtherSession: await run('agent-host-session://copilot/s2?chat=peer'),
+			mainOfOtherSession: await run('agent-host-session://copilot/s2'),
+			mainOfOtherSessionByChatId: await run(`agent-host-session://copilot/s2?chat=${getAgentHostChatId(buildDefaultChatUri('copilot:/s2'))}`),
+			nestedOfCurrentSession: await run('agent-host-session://copilot/s1?chat=peer'),
+			mainOfCurrentSession: await run('agent-host-session://copilot/s1'),
+			mainOfCurrentSessionFromNested: await run('agent-host-session://copilot/s1', peer),
+			currentChat: await run('agent-host-session://copilot/s1?chat=peer', peer),
+			alreadyArchivedSession: await run('agent-host-session://copilot/s3'),
+			alreadyArchivedChat: await run('agent-host-session://copilot/s2?chat=c9'),
+			unknownChat: await run('agent-host-session://copilot/s2?chat=missing'),
+			emptyChatSelector: await run('agent-host-session://copilot/s2?chat='),
+			malformedChatSelector: await run('agent-host-session://copilot/s2?chat=%ZZ'),
+			explicitDefaultChatSelector: await run('agent-host-session://copilot/s2?chat=default'),
+			unknownSession: await run('agent-host-session://copilot/missing'),
+		};
+		assert.deepStrictEqual({ results, calls }, {
+			results: {
+				nestedOfOtherSession: 'Archived chat agent-host-session://copilot/s2?chat=peer.',
+				mainOfOtherSession: 'Archived session agent-host-session://copilot/s2 with all of its chats.',
+				mainOfOtherSessionByChatId: 'Archived session agent-host-session://copilot/s2 with all of its chats.',
+				nestedOfCurrentSession: 'Archived chat agent-host-session://copilot/s1?chat=peer.',
+				mainOfCurrentSession: 'error: Invalid archive_chat input: refusing to archive the chat this tool runs in.',
+				mainOfCurrentSessionFromNested: 'error: Invalid archive_chat input: refusing to archive the main session of the current session, which would archive the current session.',
+				currentChat: 'error: Invalid archive_chat input: refusing to archive the chat this tool runs in.',
+				alreadyArchivedSession: 'Session agent-host-session://copilot/s3 is already archived.',
+				alreadyArchivedChat: 'Chat agent-host-session://copilot/s2?chat=c9 is already archived.',
+				unknownChat: 'error: Invalid archive_chat input: chat must target a known chat of its session.',
+				emptyChatSelector: 'error: Invalid archive_chat input: chat must name a valid chat id; omit the chat id to archive the whole session.',
+				malformedChatSelector: 'error: Invalid archive_chat input: chat must name a valid chat id; omit the chat id to archive the whole session.',
+				explicitDefaultChatSelector: 'Archived session agent-host-session://copilot/s2 with all of its chats.',
+				unknownSession: 'error: Invalid archive_chat input: chat must be an agent-host-session:// link targeting a known chat (see list_sessions).',
+			},
+			calls: [
+				`chat ${buildChatUri('copilot:/s2', 'peer')}`,
+				'session copilot:/s2',
+				'session copilot:/s2',
+				`chat ${peer}`,
+				'session copilot:/s2',
+			],
+		});
+	});
+
+	test('archive_chat resolves chats of an unloaded session from the session list, and lists sessions only then', async () => {
+		const listed = sessionMeta('s2', SessionStatus.Idle, workspace);
+		const { chats: _chats, ...unloaded } = listed;
+		let listSessionsCalls = 0;
+		const archived: string[] = [];
+		const accessor = createAccessor({
+			getSession: async session => session.toString() === 'copilot:/s2' ? unloaded : sessionMeta('s1', SessionStatus.InProgress, workspace),
+			listSessions: async () => { listSessionsCalls++; return [listed]; },
+			archiveChat: async chat => { archived.push(chat.toString()); },
+		});
+		const unloadedResult = await applyArchiveChatTool(accessor, { chat: 'agent-host-session://copilot/s2?chat=peer' }, buildDefaultChatUri('copilot:/s1'));
+		const unloadedCalls = listSessionsCalls;
+		await applyArchiveChatTool(accessor, { chat: 'agent-host-session://copilot/s1?chat=peer' }, buildChatUri('copilot:/s1', 'c9'));
+		assert.deepStrictEqual({ unloadedResult, unloadedCalls, loadedCalls: listSessionsCalls - unloadedCalls, archived }, {
+			unloadedResult: 'Archived chat agent-host-session://copilot/s2?chat=peer.',
+			unloadedCalls: 1,
+			loadedCalls: 0,
+			archived: [buildChatUri('copilot:/s2', 'peer'), buildChatUri('copilot:/s1', 'peer')],
+		});
 	});
 
 	suite('move_session', () => {
@@ -3410,6 +4403,9 @@ suite('SessionServerTools', () => {
 				[AgentChatMoveRefusal.NotSingleChat]: true,
 				[AgentChatMoveRefusal.NotStarted]: true,
 				[AgentChatMoveRefusal.DifferentCredentialOwner]: true,
+				[AgentChatMoveRefusal.AgentUnavailable]: true,
+				[AgentChatMoveRefusal.AgentWithoutChats]: true,
+				[AgentChatMoveRefusal.AgentConfigUnavailable]: true,
 			};
 			const refusing = (reason: AgentChatMoveRefusal) => createMoveGroup({ applyChatMove: async () => { throw new AgentChatMoveRefusedError(reason, 'host detail'); } }).group;
 			const messages: string[] = [];
@@ -3425,8 +4421,8 @@ suite('SessionServerTools', () => {
 				endAnchorGone: await run(refusing(AgentChatMoveRefusal.InvalidAnchor), { session: link(source, 'peer'), into: target }),
 				givenAnchorGone: await run(refusing(AgentChatMoveRefusal.InvalidAnchor), { session: link(source, 'peer'), into: target, after: link(target) }),
 			}, {
-				count: 19,
-				distinct: 19,
+				count: 22,
+				distinct: 22,
 				oneSentenceEach: true,
 				hostDetailHidden: true,
 				endAnchorGone: `error: ${getMoveRefusalMessage(AgentChatMoveRefusal.Conflict, false)}`,
@@ -3524,7 +4520,7 @@ suite('SessionServerTools', () => {
 				off: { descriptions: base, chats: 3 },
 				on: {
 					// Right after the sentence about `chats`, before the rest of the description.
-					descriptions: Object.fromEntries(Object.entries(base).map(([name, description]) => [name, description?.replace(name === SessionServerToolName.ListSessions ? 'and `rename_chat`.' : 'like `list_sessions`.', match => `${match} \`move_session\` takes these links too.`)])),
+					descriptions: Object.fromEntries(Object.entries(base).map(([name, description]) => [name, description?.replace(name === SessionServerToolName.ListSessions ? 'and `archive_chat`.' : 'like `list_sessions`.', match => `${match} \`move_session\` takes these links too.`)])),
 					chats: 3,
 				},
 				baseMentionsMove: false,

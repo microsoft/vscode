@@ -8,7 +8,7 @@ import type { ISettableObservable } from '../../../base/common/observable.js';
 import type { StopWatch } from '../../../base/common/stopwatch.js';
 import type { URI } from '../../../base/common/uri.js';
 import { createDecorator, type BrandedService } from '../../instantiation/common/instantiation.js';
-import type { IAgent, IAgentChatUsageSignal } from './agent.js';
+import type { IAgent, IAgentChatUsageSignal, IAgentTurnModelDecision } from './agent.js';
 import type { IAgentHostCredentialSource } from './agentHostCredentials.js';
 import type { AgentHostLaunchKind, AgentHostTurnFailureStage, IAgentHostClientTelemetryContext } from './agentHostTelemetry.js';
 import type { ActionOrigin, StateAction } from './state/sessionActions.js';
@@ -63,6 +63,8 @@ export interface IOutgoingTurn {
 	 * `undefined` for workspace-less turns.
 	 */
 	readonly workingDirectories?: readonly URI[];
+	/** The decisions a model was asked to pick this turn's model, once the turn is on that model. */
+	readonly modelDecisions?: readonly IAgentTurnModelDecision[];
 }
 
 /**
@@ -128,6 +130,8 @@ export interface IHydrationContext {
 	readonly chat: ProtocolURI;
 	/** Whether the chat is the session's recorded default chat; hydration can run before the chat is registered. */
 	readonly isDefaultChat: boolean;
+	/** Whether the chat is archived, when the restore knows it. */
+	readonly archived?: boolean;
 	/** Resource the chat's persisted data is keyed by, recorded for the chat being hydrated. */
 	readonly storageResource: ProtocolURI;
 	/** Workspace transitions preloaded from this chat's backing storage, when present. */
@@ -148,6 +152,8 @@ export interface IRestoredChat {
 	readonly draft?: Message;
 	/** The chat's own config values (`ChatState.config`). */
 	readonly config?: ChatConfigState;
+	/** The chat's `modifiedAt` as of its last archive or restore, hydrated for an archived chat only. */
+	readonly modifiedAt?: string;
 }
 
 /** A client action after it has been reduced into host state. */
@@ -294,6 +300,19 @@ export interface IAgentHostChatContribution extends IDisposable {
 	onChatUsage?(signal: IAgentChatUsageSignal): void;
 	/** Runs after a cold-restored session's catalog and metadata are fully populated. */
 	onDidRestoreSession?(session: ProtocolURI): void;
+	/** Runs after a committed move handed the worktree the chat's source session created over to `chat`, which now lives in `session`. */
+	onDidHandOverWorktree?(session: ProtocolURI, chat: ProtocolURI): void;
+	/**
+	 * Runs when the host begins a graceful shutdown, before providers stop, so a
+	 * contribution can report buffered state the process would otherwise lose.
+	 * Telemetry logged here is delivered by the bounded telemetry flush the host
+	 * runs after providers stop. It does not run on a crash or a forced kill, and
+	 * the process may exit soon after, so it must not depend on async work
+	 * completing.
+	 *
+	 * Must not throw; the dispatcher isolates failures.
+	 */
+	onWillShutdown?(): void;
 	/**
 	 * Awaited before the turn is sent. Instructions are concatenated in `order`;
 	 * text replacements are threaded in `order`, so each contribution observes
@@ -357,6 +376,8 @@ export interface IAgentHostChatContributions extends IDisposable {
 	didDispatchAction(dispatched: IDispatchedAction): void;
 	chatUsage(signal: IAgentChatUsageSignal): void;
 	didRestoreSession(session: ProtocolURI): void;
+	didHandOverWorktree(session: ProtocolURI, chat: ProtocolURI): void;
+	willShutdown(): void;
 	outgoingTurn(turn: IOutgoingTurn): Promise<IOutgoingTurnContributionResult>;
 	incomingRequest(request: IIncomingRequest): IncomingRequestDisposition;
 	hydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]>;

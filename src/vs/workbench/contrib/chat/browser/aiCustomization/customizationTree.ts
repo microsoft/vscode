@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IListRenderer } from '../../../../../base/browser/ui/list/list.js';
-import { ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
+import { ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 import { localize } from '../../../../../nls.js';
 
 export interface ICustomizationTreeGroup<T> {
@@ -38,8 +38,20 @@ export function asTreeRenderer<T, TTemplateData>(renderer: IListRenderer<T, TTem
 	};
 }
 
-export function getTreeNodeElement<T>(node: ITreeNode<T>): T {
-	return node.element;
+/**
+ * Whether the entry has a row in the tree, that is, it is not inside a
+ * collapsed group.
+ */
+export function isCustomizationTreeEntryVisible<T>(tree: { hasElement(element: T): boolean; getParentElement(element: T): T | null; isCollapsed(element: T): boolean }, entry: T): boolean {
+	if (!tree.hasElement(entry)) {
+		return false;
+	}
+	for (let parent = tree.getParentElement(entry); parent; parent = tree.getParentElement(parent)) {
+		if (tree.isCollapsed(parent)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 export function getCustomizationTreeAriaLabel(label: string, count: number, collapsed: boolean): string {
