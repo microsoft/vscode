@@ -43,13 +43,15 @@ import { IInputOptions, IQuickInputService, IQuickPickItem } from '../../../../.
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../workbench/common/contextkeys.js';
-import { IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { ChatConfiguration } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { findOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
-import { ChatEntitlementContextKeys } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
+import { IAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
+import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
+import { IWorkbenchWorkspaceContextService } from '../../../../../workbench/services/workspaces/common/workbenchWorkspaceContextService.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { IAgentHostSessionsProvider, LocalAgentHostRegistration } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
@@ -68,6 +70,8 @@ import { ISessionsListModelService, SessionsListModelService } from '../../../..
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { getInboxWorkspaceFilter, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, SessionsListFilters } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { SessionsInboxScope } from '../../../../../workbench/contrib/sessions/browser/views/sessionsInboxScope.js';
+import { IPendingSessionItem, IPendingSessionSection } from '../../../../../workbench/contrib/sessions/browser/views/pendingSessions.js';
+import { SessionsWindowScopeController } from '../../../../../workbench/contrib/sessions/browser/views/sessionsWindowScopeController.js';
 import { ISessionsListChange, ISessionsListUndoService } from '../../../../../workbench/contrib/sessions/browser/sessionsListUndoService.js';
 import { IsWorkspaceGroupCappedContext, ISessionsViewLocator, SessionsView, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SessionsViewSortingContext, DEFAULT_SESSIONS_GROUPINGS, bindSessionsViewGroupings, renderSessionsHeader, SessionsViewGroupingState } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { MobileSessionFilterChips } from '../../../../../workbench/contrib/sessions/browser/mobile/mobileSessionFilterChips.js';
@@ -111,7 +115,7 @@ suite('Sessions - View Menu', () => {
 			const scopePickFixed = observableValue('scopePickFixed', false);
 			const list = store.add(harnessState.instantiationService.createInstance(TestSessionsList, container, {
 				grouping: () => grouping, sorting: () => SessionsSorting.Created, onSessionOpen: () => { }, scopeBar, scopePickFixed,
-				scopeChips: constObservable(true),
+				scopeChips: derived(reader => !scopePickFixed.read(reader)),
 				findWidgetContainer: find, findAriaDescribedBy: hint.id,
 			}));
 			list.layout(400, 900);
@@ -256,14 +260,18 @@ suite('Sessions - View Menu', () => {
 			scopeBar.set(true, undefined);
 			list.update();
 			const scopeBarShown = environmentFilterState();
+			filters.setInboxEnvironment({ id: 'remote', label: 'Remote' });
+			const environmentPicked = environmentFilterState();
+			filters.setInboxEnvironment(undefined);
 			scopePickFixed.set(true, undefined);
 			const fixedFolderScope = environmentFilterState();
 			scopePickFixed.set(false, undefined);
 			scopeBar.set(false, undefined);
-			assert.deepStrictEqual({ workspaceGrouping, inboxGrouping, scopeBarShown, fixedFolderScope, restored: environmentFilterState() }, {
+			assert.deepStrictEqual({ workspaceGrouping, inboxGrouping, scopeBarShown, environmentPicked, fixedFolderScope, restored: environmentFilterState() }, {
 				workspaceGrouping: '4 filters applied',
 				inboxGrouping: '3 filters applied',
 				scopeBarShown: '3 filters applied',
+				environmentPicked: '4 filters applied',
 				fixedFolderScope: '4 filters applied',
 				restored: '4 filters applied',
 			});
@@ -440,6 +448,82 @@ suite('Sessions - View Menu', () => {
 			},
 		};
 	}
+
+	test('Agents-mode folder scope starts on the folder and follows both editable pills when the filter row is on', () => {
+		const inside = buildTestSession({ id: 'inside', title: 'Inside', workspace: 'app' }).session;
+		const outside = buildTestSession({ id: 'outside', title: 'Outside', workspace: 'other', environment: 'ssh:work' }).session;
+		const folder = inside.workspace.get()!.folders[0].root;
+		const sessions = [inside, outside];
+		const harness = createListHarness(store, sessions);
+		const { instantiationService } = harness;
+		const onWillChange = store.add(new Emitter<boolean>());
+		const onDidChange = store.add(new Emitter<boolean>());
+		let active = false;
+		let windowScope: URI | undefined = folder;
+		const workspaceContext = upcastPartial<IWorkbenchWorkspaceContextService>({
+			getWorkbenchState: () => WorkbenchState.FOLDER,
+			getWorkbenchMode: () => active ? WorkbenchMode.Agents : WorkbenchMode.Editor,
+			onDidChangeWorkbenchMode: Event.None,
+			onDidChangeWorkbenchState: Event.None,
+			getWorkbenchScope: () => windowScope,
+			setWorkbenchScope: scope => { windowScope = scope; },
+			resetWorkbenchScope: () => { windowScope = folder; },
+		});
+		const config = instantiationService.get(IConfigurationService);
+		const context = instantiationService.get(IContextKeyService);
+		ChatContextKeys.enabled.bindTo(context).set(true);
+		const rowShown = observableValue('rowShown', true);
+		const scope = store.add(new SessionsWindowScopeController(rowShown, workspaceContext, config, instantiationService.get(IUriIdentityService), context,
+			upcastPartial<IChatEntitlementService>({ sentimentObs: constObservable({ hidden: false }) }),
+			upcastPartial<IAgentsModeService>({ windowFolders: [folder], get isActive() { return active; }, onWillChange: onWillChange.event, onDidChange: onDidChange.event })));
+		const draft: IPendingSessionItem = {
+			pendingSession: true, id: 'draft', kind: 'draft', title: 'Draft', description: 'Unsent request', folderUri: folder,
+			providerId: 'test', sessionType: 'copilot', harness: 'copilot', environmentId: 'local', applicationId: 'vscode',
+			actions: [], open: async () => { },
+		};
+		const container = harness.createContainer(400, 800);
+		const list = store.add(instantiationService.createInstance(TestSessionsList, container, {
+			grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+			scopeBar: scope.scopesWindow, scopePickFixed: scope.scopePickFixed, scopeChips: rowShown,
+			pendingSections: constObservable<readonly IPendingSessionSection[]>([{ id: 'drafts', label: 'Drafts', items: [draft] }]),
+		}));
+		list.layout(800, 400);
+		scope.setScopeBarFilters(list.filters);
+		instantiationService.stub(IActionWidgetService, store.add(instantiationService.createInstance(ActionWidgetService)));
+		const picker = store.add(instantiationService.createInstance(SessionsInboxScope, container, list.filters, constObservable(sessions),
+			constObservable([{ id: 'ssh:work', label: 'Workstation' }]), constObservable(new Set<string>()), constObservable(false), scope.windowWorkspaces, scope.scopePickFixed));
+		const workspace = picker.element.querySelector<HTMLElement>('.workspace-picker .action-label')!;
+		const environment = picker.element.querySelector<HTMLElement>('.environment-picker .action-label')!;
+		const state = () => ({
+			pills: [workspace, environment].map(trigger => [trigger.textContent, trigger.getAttribute('aria-disabled')]),
+			rows: list.getVisibleSessions().map(session => session.sessionId).sort(),
+			pending: !!list.getItemRow({ pendingSession: draft.id }),
+		});
+		const select = (trigger: HTMLElement, label: string) => {
+			trigger.click();
+			const choice = [...mainWindow.document.querySelectorAll<HTMLElement>('.action-widget .monaco-list-row .title')].find(item => item.textContent === label);
+			assert.ok(choice, `Expected picker choice ${label}`);
+			choice.click();
+		};
+		onWillChange.fire(true);
+		active = true;
+		onDidChange.fire(true);
+		list.setItemCollapsed({ section: 'drafts' }, false);
+		const entered = state();
+		assert.throws(() => list.revealSessionForOnboarding(outside), /Reset the scope/);
+		select(workspace, 'All Workspaces');
+		const allWorkspaces = state();
+		select(environment, 'Workstation');
+		const remote = state();
+		rowShown.set(false, undefined);
+		assert.throws(() => list.revealSessionForOnboarding(outside), /outside the folders of this window/);
+		assert.deepStrictEqual({ entered, allWorkspaces, remote, locked: state() }, {
+			entered: { pills: [['app', null], ['All Environments', null]], rows: [inside.sessionId], pending: true },
+			allWorkspaces: { pills: [['All Workspaces', null], ['All Environments', null]], rows: [inside.sessionId, outside.sessionId].sort(), pending: true },
+			remote: { pills: [['All Workspaces', null], ['Workstation', null]], rows: [outside.sessionId], pending: false },
+			locked: { pills: [['app', 'true'], ['All Environments', 'true']], rows: [inside.sessionId], pending: true },
+		});
+	});
 
 	test('Inbox scope controls filter the real pinned list, preserve unavailable choices and restore focus', async () => {
 		const local = buildTestSession({ id: 'local', title: 'Local', workspace: 'app' }).session;

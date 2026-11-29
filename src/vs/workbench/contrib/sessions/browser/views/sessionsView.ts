@@ -580,6 +580,7 @@ export class SessionsView extends ViewPane {
 	private inProfileTransition = false;
 	private readonly quickChatsInTimeGrouping: boolean;
 	private readonly scoped: IObservable<boolean> | undefined;
+	private readonly showFilterRow: IObservable<boolean>;
 	private readonly windowScope: SessionsWindowScopeController;
 
 	constructor(
@@ -619,7 +620,9 @@ export class SessionsView extends ViewPane {
 		this.headerInTitle = !!options.headerInTitle;
 		this.hideCustomizations = options.showCustomizations === false;
 		this.scoped = options.scoped;
-		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController));
+		const filterChipsSetting = observableConfigValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, false, configurationService);
+		this.showFilterRow = derived(this, reader => !isPhoneLayout(layoutService) && filterChipsSetting.read(reader));
+		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController, this.showFilterRow));
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
 		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);
 		this.customizationsAtBottom = observableConfigValue(SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, false, configurationService);
@@ -708,8 +711,7 @@ export class SessionsView extends ViewPane {
 	private createControls(parent: HTMLElement): void {
 		const scopesWindow = this.windowScope.scopesWindow;
 		const phoneLayout = isPhoneLayout(this.layoutService);
-		const filterChipsSetting = observableConfigValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, false, this.configurationService);
-		const showFilterChips = derived(this, reader => !phoneLayout && filterChipsSetting.read(reader));
+		const showFilterChips = this.showFilterRow;
 		const repositories = this.workspaceFolderRepositories;
 		const scope = new SessionsInScope(
 			derived(this, reader => this.scoped?.read(reader) && !scopesWindow.read(reader) ? repositories.folders.read(reader) : undefined),
