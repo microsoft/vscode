@@ -707,6 +707,16 @@ suite('KeybindingsEditorModel', () => {
 		assert.deepStrictEqual(actual[0].keybindingItem.command, command2);
 	});
 
+	test('filter by words of the extension name in any order', async () => {
+		const command = `command.${uuid.generateUuid()}`;
+		extensions.push({ identifier: new ExtensionIdentifier('foo'), displayName: 'GitHub Pull Requests' });
+		prepareKeybindingService(aResolvedKeybindingItem({ command, firstChord: { keyCode: KeyCode.Escape }, isDefault: true, extensionId: extensions[0].identifier!.value }));
+
+		await testObject.resolve(new Map<string, string>());
+		const actual = testObject.fetch('requests github').filter(element => element.keybindingItem.command === command);
+		assert.deepStrictEqual(actual.map(element => element.extensionLabelMatches), [[{ start: 0, end: 6 }, { start: 12, end: 20 }]]);
+	});
+
 	function prepareKeybindingService(...keybindingItems: ResolvedKeybindingItem[]): ResolvedKeybindingItem[] {
 		instantiationService.stub(IKeybindingService, 'getKeybindings', () => keybindingItems);
 		instantiationService.stub(IKeybindingService, 'getDefaultKeybindings', () => keybindingItems);
