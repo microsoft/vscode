@@ -726,8 +726,14 @@ export function isGroupingSpecificCollapseStateId(id: string): boolean {
 }
 
 function workspaceCollapseStateId(sessions: readonly ISession[]): string | undefined {
-	const resource = sessions[0]?.workspace.get()?.uri.toString();
-	return resource && sessions.every(session => session.workspace.get()?.uri.toString() === resource)
+	// A session created in a workspace file keeps that file's state, apart from that of its default folder, which a provider can
+	// keep as the workspace's resource
+	const getResource = (session: ISession) => {
+		const workspace = session.workspace.get();
+		return (workspace?.workspaceConfig?.uri ?? workspace?.uri)?.toString();
+	};
+	const resource = sessions[0] && getResource(sessions[0]);
+	return resource && sessions.every(session => getResource(session) === resource)
 		? `workspace:${resource}`
 		: undefined;
 }

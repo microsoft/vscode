@@ -346,6 +346,17 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		view: { ...SEPARATE_GROUPS_AND_WORKSPACES_STATE.view, separateGroupsAndWorkspaces: false },
 		header: { navigationShortcuts: false },
 	}),
+	// Group by Workspace with the option off: sessions created in the AB workspace list under AB, apart from those of its first
+	// folder, though an agent host session's label is its first folder's
+	SessionsList_SeparateGroupsAndWorkspaces_Off_WorkspaceFile: defineSessionsListFixture({
+		sessions: [
+			{ id: 'ab-worktree', title: 'Reply with exactly OK', workspace: 'alpha', workspaceFolders: ['alpha', 'beta'], workspaceFile: 'AB', recordedWorkspaceName: 'AB', minutesAgo: 1 },
+			{ id: 'ab-branch', title: 'Add the shared types', workspace: 'alpha', workspaceFolders: ['alpha', 'beta'], workspaceFile: 'AB', recordedWorkspaceName: 'AB', minutesAgo: 2 },
+			{ id: 'alpha', title: 'Fix the alpha build', workspace: 'alpha', minutesAgo: 3 },
+		],
+		view: { grouping: SessionsGrouping.Workspace, separateGroupsAndWorkspaces: false, height: 360 },
+		header: { navigationShortcuts: true },
+	}),
 	// A workspace row's context menu: Open in Editor Window, Edit Workspace... and Remove Workspace...
 	SessionsList_SeparateGroupsAndWorkspaces_WorkspaceContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,

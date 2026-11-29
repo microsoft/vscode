@@ -4167,15 +4167,16 @@ suite('Sessions - SessionsList', () => {
 		test('a session created in a workspace file lists under the workspace\'s name, not its default folder\'s, which a provider keeps as its label', () => {
 			const alpha = URI.file('/work/alpha');
 			const file = URI.file('/user/AgentsWorkspaces/AB.code-workspace');
-			// As the agent host provider has them: the label of the default folder, and the workspace file's name it was created in
-			const inAB = createTestSession('in AB', { workspaceLabel: 'alpha', folders: [alpha, URI.file('/work/beta')], workspaceFile: file, recordedWorkspaceName: 'AB' }).session;
-			const inAlpha = createTestSession('in alpha', { workspaceLabel: 'alpha', folders: [alpha] }).session;
+			// As the agent host provider has them: the resource and label of the default folder, and the workspace file it was created in
+			const inAB = createTestSession('in AB', { workspaceLabel: 'alpha', workspaceResource: alpha, folders: [alpha, URI.file('/work/beta')], workspaceFile: file, recordedWorkspaceName: 'AB' }).session;
+			const inAlpha = createTestSession('in alpha', { workspaceLabel: 'alpha', workspaceResource: alpha, folders: [alpha] }).session;
 
 			assert.deepStrictEqual({
-				sections: groupByWorkspace([inAB, inAlpha]).map(section => `${section.label}: ${section.sessions.map(session => session.title.get()).join(', ')}`),
+				// Each keeps its own collapse state
+				sections: groupByWorkspace([inAB, inAlpha]).map(section => `${section.label}: ${section.sessions.map(session => session.title.get()).join(', ')} (${section.collapseStateId})`),
 				ids: [inAB, inAlpha].map(session => getSessionGroupingSectionId(session, SessionsGrouping.Workspace)),
 			}, {
-				sections: ['AB: in AB', 'alpha: in alpha'],
+				sections: [`AB: in AB (workspace:${file.toString()})`, `alpha: in alpha (workspace:${alpha.toString()})`],
 				ids: ['workspace:AB', 'workspace:alpha'],
 			});
 		});
@@ -4321,8 +4322,8 @@ suite('Sessions - SessionsList', () => {
 			const workspaces = new TestSessionWorkspacesService([agents, empty, docsFolder]);
 			const sessions = [
 				createTestSession('in agents', { folders: [vscode, docs], workspaceFile: agents.uri }).session,
-				// Created before the workspace was renamed
-				createTestSession('in agents before rename', { folders: [vscode], workspaceFile: URI.file('/user/AgentsWorkspaces/Old.code-workspace') }).session,
+				// Created before the workspace was renamed: it records the former name, which the row does not show
+				createTestSession('in agents before rename', { folders: [vscode], workspaceFile: URI.file('/user/AgentsWorkspaces/Old.code-workspace'), recordedWorkspaceName: 'Old' }).session,
 				createTestSession('in docs', { folders: [docs] }).session,
 				createTestSession('in an unknown folder', { folders: [notes] }).session,
 				createTestSession('without folder', { workspaceLabel: 'none' }).session,
