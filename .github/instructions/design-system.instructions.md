@@ -1,6 +1,6 @@
 ---
 description: 'Find source-backed Visual Studio Code design guidance and product examples when building or changing UI.'
-applyTo: "{src/vs/**/browser/**/*.{ts,css},**/*.design.md}"
+applyTo: "src/vs/**/browser/**/*.{ts,css},**/*.design.md"
 ---
 
 # Design guidance
