@@ -116,7 +116,7 @@ export class TerminalLinkManager extends DisposableStore {
 		this._xterm.options.linkHandler = {
 			allowNonHttpProtocols: true,
 			activate: async (event, text) => {
-				if (!this._isLinkActivationModifierDown(event)) {
+				if (this._isIntegratedMiddleClick(event) || !this._isLinkActivationModifierDown(event)) {
 					return;
 				}
 				const colonIndex = text.indexOf(':');
@@ -200,8 +200,7 @@ export class TerminalLinkManager extends DisposableStore {
 	private _setupLinkDetector(id: string, detector: ITerminalLinkDetector, isExternal: boolean = false): ILinkProvider {
 		const detectorAdapter = this.add(this._instantiationService.createInstance(TerminalLinkDetectorAdapter, detector));
 		this.add(detectorAdapter.onDidActivateLink(e => {
-			if (isLinux && e.event?.button === 1 && isTerminalProcessManager(this._processInfo)) {
-				// Only integrated terminals route the press through TerminalClipboardContribution.
+			if (this._isIntegratedMiddleClick(e.event)) {
 				return;
 			}
 			// Prevent default electron link handling so Alt+Click mode works normally
@@ -454,6 +453,11 @@ export class TerminalLinkManager extends DisposableStore {
 		for (const p of this._standardLinkProviders.values()) {
 			this._linkProvidersDisposables.push(this._xterm.registerLinkProvider(p));
 		}
+	}
+
+	private _isIntegratedMiddleClick(event: MouseEvent | undefined): boolean {
+		// Only integrated terminals route the press through TerminalClipboardContribution.
+		return isLinux && event?.button === 1 && isTerminalProcessManager(this._processInfo);
 	}
 
 	protected _isLinkActivationModifierDown(event: MouseEvent): boolean {

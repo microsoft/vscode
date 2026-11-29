@@ -13,6 +13,7 @@ import { ContextMenuService } from '../../../../../../platform/contextview/brows
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
@@ -25,6 +26,7 @@ import { TestProductService, TestStorageService } from '../../../../../test/comm
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import type { ILink, Terminal } from '@xterm/xterm';
 import { IXtermCore } from '../../../../terminal/browser/xterm-private.js';
+import { ITerminalConfigurationService } from '../../../../terminal/browser/terminal.js';
 import { TerminalLinkResolver } from '../../browser/terminalLinkResolver.js';
 import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -81,6 +83,7 @@ suite('TerminalLinkManager', () => {
 	let viewDescriptorService: TestViewDescriptorService;
 	let xterm: Terminal;
 	let linkManager: TestLinkManager;
+	let openedUrls: string[];
 
 	setup(async () => {
 		configurationService = new TestConfigurationService({
@@ -100,6 +103,9 @@ suite('TerminalLinkManager', () => {
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.set(IProductService, TestProductService);
+		openedUrls = [];
+		instantiationService.stub(IOpenerService, { open: async target => { openedUrls.push(target.toString()); return true; } });
+		instantiationService.stub(ITerminalConfigurationService, { config: upcastPartial<ITerminalConfiguration>({ allowedLinkSchemes: ['https'] }) });
 		instantiationService.stub(IStorageService, store.add(new TestStorageService()));
 		instantiationService.stub(IThemeService, themeService);
 		instantiationService.stub(IViewDescriptorService, viewDescriptorService);
@@ -123,6 +129,14 @@ suite('TerminalLinkManager', () => {
 		};
 		const detached = createLinkManager(upcastPartial<ITerminalProcessInfo>({ initialCwd: '' }));
 		deepStrictEqual([await middleClick(linkManager), await middleClick(detached)], [false, true]);
+	});
+
+	(isLinux ? test : test.skip)('Ctrl+middle-click on an OSC 8 link does not also open it', async () => {
+		const range = { start: { x: 1, y: 1 }, end: { x: 4, y: 1 } };
+		const handler = xterm.options.linkHandler!;
+		await handler.activate(new MouseEvent('mouseup', { ctrlKey: true, button: 1 }), 'https://example.com/middle', range);
+		await handler.activate(new MouseEvent('mouseup', { ctrlKey: true, button: 0 }), 'https://example.com/left', range);
+		deepStrictEqual(openedUrls, ['https://example.com/left']);
 	});
 
 	suite('registerExternalLinkProvider', () => {
