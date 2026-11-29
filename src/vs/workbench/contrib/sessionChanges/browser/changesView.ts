@@ -1858,11 +1858,13 @@ export class ChangesViewPane extends ViewPane {
 			new ChangesTreeDelegate(),
 			[this.instantiationService.createInstance(ChangesTreeRenderer, resourceLabels, actionRunner,
 				() => {
-					// Pass in the tree root to be used to compute the label description
-					const folder = this.getTreeRootFolder(this.getActiveChangesetWorkspace(undefined));
+					// Pass in the tree root to be used to compute the label description: the one folder, or the one repository
+					// several folders are in
+					const workspace = this.getActiveChangesetWorkspace(undefined);
+					const folder = this.getTreeRootFolder(workspace);
 					return folder?.root.scheme === GITHUB_REMOTE_FILE_SCHEME
 						? URI.from({ scheme: Schemas.copilotPr, path: '/' })
-						: folder?.workingDirectory;
+						: folder?.workingDirectory ?? this.changesViewService.getSharedRepositoryRoot(workspace);
 				}, this.scope), new ChangesSectionRenderer()],
 			{
 				alwaysConsumeMouseWheel: false,

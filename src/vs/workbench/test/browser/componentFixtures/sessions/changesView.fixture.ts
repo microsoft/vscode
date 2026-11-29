@@ -221,6 +221,10 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 	setChangesetId(_changesetId: string | undefined): void { }
 	setRepository(_repositoryRoot: URI | undefined): void { }
 
+	getSharedRepositoryRoot(workspace: ISessionWorkspace | undefined): URI | undefined {
+		return this._repositories.getSharedRepositoryRoot(workspace);
+	}
+
 	findRepositoryFailure(repository: IChangesRepository, failures: readonly ISessionChangesetFolderFailure[]): ISessionChangesetFolderFailure | undefined {
 		return this._repositories.findRepositoryFailure(repository, failures);
 	}
@@ -763,6 +767,20 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 			],
 			repositories: { sharedRoot: true },
 			height: 320,
+		}),
+	}),
+
+	Repositories_SharedRootOnly: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The changes of the app and lib folders of the one mono repository are listed without a repository row; two files both named index.ts are told apart by their folders relative to mono, app/src and lib/src.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [
+				createFileChange('src/index.ts', 'modified', 12, 4, MONO_APP_URI.path),
+				createFileChange('src/index.ts', 'added', 30, 0, MONO_LIB_URI.path),
+			],
+			repositories: { sharedRoot: true, withoutDocs: true },
+			height: 160,
 		}),
 	}),
 

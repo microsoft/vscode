@@ -1547,6 +1547,22 @@ suite('ChangesViewService', () => {
 			});
 		});
 
+		test('finds the one repository all of several folders are in, to label their changes, and none for several repositories or one folder', () => {
+			const mono = URI.file('/work/mono');
+			const [monoA, monoB] = [URI.file('/work/mono/a'), URI.file('/work/mono/b')];
+			const rootOf = (folders: URI[], records: ISessionRepository[]) => {
+				const { service } = repositoriesOf(folders.map(uri => folder(uri, gitRepository(uri, 'm'))), records);
+				return service.getSharedRepositoryRoot({ uri: folders[0], label: 'mono', icon: Codicon.folder, folders: folders.map(uri => folder(uri, gitRepository(uri, 'm'))), repositories: records, requiresWorkspaceTrust: true, isVirtualWorkspace: false })?.path;
+			};
+			assert.deepStrictEqual({
+				// The host lists mono once, under its first folder
+				shared: rootOf([monoA, monoB], [{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }]),
+				several: rootOf([monoA, web], [{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }]),
+				oneFolder: rootOf([monoA], [{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }]),
+				withoutRecords: rootOf([monoA, monoB], []),
+			}, { shared: '/work/mono', several: undefined, oneFolder: undefined, withoutRecords: undefined });
+		});
+
 		test('shows the failure of a folder that joined a repository found in another folder, not that of the folder it was found in', () => {
 			const work = URI.file('/work');
 			const mono = URI.file('/work/mono');

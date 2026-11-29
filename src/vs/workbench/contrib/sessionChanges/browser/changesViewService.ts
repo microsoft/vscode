@@ -974,6 +974,24 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 		return resource => this._findDeepestContainingRepository(repositories, resource);
 	}
 
+	getSharedRepositoryRoot(workspace: ISessionWorkspace | undefined): URI | undefined {
+		if (!workspace?.repositories || workspace.folders.length < 2) {
+			return undefined;
+		}
+		const extUri = this.uriIdentityService.extUri;
+		let shared: URI | undefined;
+		for (const folder of workspace.folders) {
+			// A folder's own repository, or the deepest recorded one it is in; a folder in none has no shared root
+			const repository = workspace.repositories.find(candidate => candidate.kind === SessionRepositoryKind.Folder && extUri.isEqual(candidate.folder, folder.workingDirectory))
+				?? this._findDeepestContainingRepository(workspace.repositories, folder.workingDirectory);
+			if (!repository || (shared && !extUri.isEqual(shared, repository.root))) {
+				return undefined;
+			}
+			shared = repository.root;
+		}
+		return shared;
+	}
+
 	/** Why the changes of `repository` could not be loaded, among the `failures` a changeset reports per folder, if they could not. */
 	findRepositoryFailure(repository: IChangesRepository, failures: readonly ISessionChangesetFolderFailure[]): ISessionChangesetFolderFailure | undefined {
 		// A host reports a folder's own repository by the folder, and one found in it by its root: the failure of a folder of
