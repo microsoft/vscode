@@ -86,9 +86,13 @@ suite('Sessions - View Menu', () => {
 	test('scope pickers and filter actions share a row that Find replaces', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const store = new DisposableStore();
 		try {
-			const container = mainWindow.document.body.appendChild($('div'));
+			const container = mainWindow.document.body.appendChild($('.agent-sessions-viewpane'));
 			store.add(toDisposable(() => container.remove()));
 			container.style.width = '900px';
+			container.style.setProperty('--vscode-contrastBorder', 'initial');
+			container.style.setProperty('--vscode-widget-border', 'initial');
+			container.style.setProperty('--vscode-editorWidget-border', '#607080');
+			container.style.setProperty('--vscode-strokeThickness', '1px');
 			const titleRow = container.appendChild($('div'));
 			const header = { row: titleRow, label: titleRow.appendChild($('span')), actions: titleRow.appendChild($('div')) };
 			const findRow = container.appendChild($('div'));
@@ -148,6 +152,8 @@ suite('Sessions - View Menu', () => {
 			const row = filterRow.element;
 			const button = (label: string) => row.querySelector<HTMLElement>(`.action-label[aria-label="${label}"]`)!;
 			const before = [...row.querySelectorAll('.action-label')].map(control => control.getAttribute('aria-label'));
+			assert.deepStrictEqual([...row.querySelectorAll('.scope-picker .action-label')].map(control => mainWindow.getComputedStyle(control).borderTopColor),
+				['rgb(96, 112, 128)', 'rgb(96, 112, 128)']);
 			const funnel = button('Filter Sessions');
 			const checked = () => funnel.getAttribute('aria-pressed');
 			const initial = checked();

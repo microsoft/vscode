@@ -226,9 +226,15 @@
 		}
 
 		.action-label {
-			border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-widget-border, transparent));
+			border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-editorWidget-border)));
 			border-radius: var(--vscode-cornerRadius-circle);
 			padding-inline: var(--vscode-spacing-size60);
+		}
+
+		.scope-picker .monaco-action-bar .action-item .action-label:focus-visible {
+			border-color: transparent;
+			outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+			outline-offset: calc(-1 * var(--vscode-strokeThickness));
 		}
 
 		.scope-chevron {
