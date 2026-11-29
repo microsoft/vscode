@@ -145,7 +145,8 @@ suite('ChatFoldersContribution', () => {
 			}),
 			upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); return undefined!; } }),
 			instantiationService,
-			instantiationService.invokeFunction(accessor => accessor.get(ILabelService)),
+			// The same labels on every platform
+			upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }),
 			instantiationService.invokeFunction(accessor => accessor.get(IUriIdentityService)),
 		));
 
@@ -248,8 +249,8 @@ suite('ChatFoldersContribution', () => {
 	test('a pill says which folder of the chat it is, and that removing it removes the folder from the chat', () => {
 		const { pillElements } = setup({ folders: [alpha, URI.file('/other/alpha')] });
 		assert.deepStrictEqual(pillElements().map(element => ({ ariaLabel: element.ariaLabel, removeButtons: element.querySelectorAll('.monaco-button').length })), [
-			{ ariaLabel: 'Folder of this chat, alpha in ~/work (Delete to remove it from the chat)', removeButtons: 1 },
-			{ ariaLabel: 'Folder of this chat, alpha in ~/other (Delete to remove it from the chat)', removeButtons: 1 },
+			{ ariaLabel: 'Folder of this chat, alpha in /work (Delete to remove it from the chat)', removeButtons: 1 },
+			{ ariaLabel: 'Folder of this chat, alpha in /other (Delete to remove it from the chat)', removeButtons: 1 },
 		]);
 	});
 
