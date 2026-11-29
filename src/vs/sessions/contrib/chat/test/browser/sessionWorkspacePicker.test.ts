@@ -639,6 +639,8 @@ suite('WorkspacePicker - Workspaces group', () => {
 			const before = selection(restored);
 			const announced: (string | undefined)[] = [];
 			store.add(restored.onDidSelectWorkspace(folder => announced.push(folder?.path)));
+			// A workspace whose folders change is followed instead, once
+			store.add(restored.onDidChangeSelectedWorkspaceFolders(workspace => announced.push(`follows ${workspace.path}`)));
 			if (pick) {
 				restored.setSelectedWorkspace(pick, { fireEvent: false, origin: WorkspaceSelectionOrigin.User, persist: false });
 			}
@@ -673,10 +675,10 @@ suite('WorkspacePicker - Workspaces group', () => {
 			missing: appOnly(),
 			knownLater: { before: appOnly(), after: inHost(), announced: ['/agent-host/app'] },
 			missingLater: { before: inHost(), after: appOnly(), announced: ['/agent-host/app'] },
-			editedLater: { before: inHost(), after: inHost(['/agent-host/app', '/agent-host/docs']), announced: ['/agent-host/app'] },
+			editedLater: { before: inHost(), after: inHost(['/agent-host/app', '/agent-host/docs']), announced: ['follows /ws/host.code-workspace'] },
 			draftSyncedBeforeKnown: { before: appOnly(), after: inHost(), announced: ['/agent-host/app'] },
 			otherDraftSyncedBeforeKnown: { before: appOnly(), after: { folder: '/agent-host/other', workspace: undefined, config: undefined }, announced: [] },
-			draftInStoredWorkspaceSyncedBeforeEdited: { before: inHost(), after: inHost(['/agent-host/app', '/agent-host/docs']), announced: ['/agent-host/app'] },
+			draftInStoredWorkspaceSyncedBeforeEdited: { before: inHost(), after: inHost(['/agent-host/app', '/agent-host/docs']), announced: ['follows /ws/host.code-workspace'] },
 			draftInStoredWorkspaceSyncedBeforeMissing: { before: inHost(), after: appOnly(), announced: ['/agent-host/app'] },
 			clearedThenEdited: { before: inHost(), after: { folder: undefined, workspace: undefined, config: undefined }, announced: [] },
 			pickedBeforeKnown: { before: appOnly(), after: { folder: '/agent-host/other', workspace: undefined, config: undefined }, announced: [] },

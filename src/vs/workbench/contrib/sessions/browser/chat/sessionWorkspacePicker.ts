@@ -743,11 +743,15 @@ export class WorkspacePicker extends Disposable {
 				workspaceFolders.set(this._selectedSessionWorkspaceUri, previousFolders);
 			}
 			if (initialized) {
-				this._reannounceRestoredSessionWorkspace();
-				this._updateTriggerLabel();
 				const workspaceUri = this._selectedSessionWorkspaceUri;
 				const folders = workspaceUri && workspaceFolders.get(workspaceUri);
-				if (previousFolders && workspaceUri && folders && this._selectedFolderUri && !this._isSameFolderList(previousFolders, folders)) {
+				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && !this._isSameFolderList(previousFolders, folders);
+				// The selection following its workspace's folders below tells their change once
+				if (!followsWorkspaceFolders) {
+					this._reannounceRestoredSessionWorkspace();
+				}
+				this._updateTriggerLabel();
+				if (followsWorkspaceFolders && workspaceUri && folders) {
 					if (folders.length && !this.uriIdentityService.extUri.isEqual(folders[0], this._selectedFolderUri)) {
 						// The workspace starts with another folder now: it stays selected, in that folder, where a composer can work in it.
 						// Its file changed, not the user's pick.
@@ -762,6 +766,9 @@ export class WorkspacePicker extends Disposable {
 						this._onDidChangeSelection.fire();
 					}
 					this._onDidChangeSelectedWorkspaceFolders.fire(workspaceUri);
+					if (this._restoredSessionWorkspaceFolders !== undefined) {
+						this._restoredSessionWorkspaceFolders = this._getSelectedSessionWorkspaceFolders();
+					}
 				}
 			}
 			initialized = true;
