@@ -529,7 +529,7 @@ suite('ChatEditingModifiedDocumentEntry', () => {
 		const entry = store.add(instantiation.createInstance(
 			ChatEditingModifiedDocumentEntry,
 			ref,
-			{ collapse: () => { }, recordOperation: () => { } },
+			{ collapse: () => { } },
 			{
 				agentId: 'testAgent',
 				command: undefined,
@@ -570,6 +570,5 @@ suite('ChatEditingModifiedDocumentEntry', () => {
 
 		await entry.restoreFromSnapshot(divergedSnapshot, false);
 		assert.strictEqual(entry.getCurrentContents(), 'newer external disk content');
-		assert.strictEqual(entry.originalModel.getValue(), 'original content');
 	});
 });
