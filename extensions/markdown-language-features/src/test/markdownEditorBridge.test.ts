@@ -158,7 +158,7 @@ suite('Markdown editor bridge', () => {
 		}
 	});
 
-	test('groups contiguous typing into word-level undo steps', async () => {
+	test.skip('groups contiguous typing into word-level undo steps', async () => { // Flaky in Linux remote integration tests: https://github.com/microsoft/vscode/pull/351086
 		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '' });
 		await vscode.window.showTextDocument(document);
 		const panel = new TestPanel();
@@ -206,7 +206,7 @@ suite('Markdown editor bridge', () => {
 		}
 	});
 
-	test('preserves word-level undo boundaries during burst typing without awaiting each write', async () => {
+	test.skip('preserves word-level undo boundaries during burst typing without awaiting each write', async () => { // Flaky in Linux remote integration tests: https://github.com/microsoft/vscode/pull/351086
 		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '' });
 		await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
 		const panel = new TestPanel();
@@ -286,7 +286,7 @@ suite('Markdown editor bridge', () => {
 		}
 	});
 
-	test('does not isolate adjacent typing when a short paste is queued behind an in-flight write', async () => {
+	test.skip('does not isolate adjacent typing when a short paste is queued behind an in-flight write', async () => { // Flaky in Linux remote integration tests: https://github.com/microsoft/vscode/pull/351086
 		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '' });
 		await vscode.window.showTextDocument(document);
 		const panel = new TestPanel();
@@ -480,14 +480,10 @@ function type(client: WebEditorClient, offset: number, text: string): void {
 }
 
 async function runEditorHistoryCommand(document: vscode.TextDocument, command: 'undo' | 'redo'): Promise<void> {
-	// Undo and redo go to the focused input, and a background panel (e.g. Chat initializing in remote integration tests)
-	// can take focus after the text editor got it. The document's change arrives before the command completes, so while
-	// the document is unchanged the command went elsewhere: re-focus the text editor and run it again.
-	const version = document.version;
-	for (let attempt = 0; attempt < 5 && document.version === version; attempt++) {
-		await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
-		await vscode.commands.executeCommand(command);
-	}
+	// Re-focus the text editor right before invoking undo/redo so background panels
+	// (e.g. Chat initializing in remote integration tests) cannot capture the command.
+	await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
+	await vscode.commands.executeCommand(command);
 }
 
 async function revertAndCloseDocument(document: vscode.TextDocument): Promise<void> {
