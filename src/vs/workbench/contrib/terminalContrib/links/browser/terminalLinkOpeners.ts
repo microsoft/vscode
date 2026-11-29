@@ -15,7 +15,6 @@ import { IOpenerService } from '../../../../../platform/opener/common/opener.js'
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { getRemoteName } from '../../../../../platform/remote/common/remoteHosts.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
-import type { ITerminalProcessInfo } from '../../../terminal/common/terminal.js';
 import { ITerminalLinkOpener, ITerminalSimpleLink, TerminalBuiltinLinkType } from './links.js';
 import { osPathModule, updateLinkWithRelativeCwd } from './terminalLinkHelpers.js';
 import { getTerminalLinkType } from './terminalLocalLinkDetector.js';
@@ -29,7 +28,7 @@ import { QueryBuilder } from '../../../../services/search/common/queryBuilder.js
 import { ISearchService } from '../../../../services/search/common/search.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { detectLinks, getLinkSuffix } from './terminalLinkParsing.js';
-import { ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
+import { IShellLaunchConfig, ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
 
 export class TerminalLocalFileLinkOpener implements ITerminalLinkOpener {
 	constructor(
@@ -312,8 +311,11 @@ interface IResourceMatch {
 }
 
 export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
+	private readonly _fileRemoteAuthority: string | undefined;
+
 	constructor(
-		private readonly _processInfo: Pick<ITerminalProcessInfo, 'backend' | 'remoteAuthority'>,
+		private readonly _remoteAuthority: string | undefined,
+		shellLaunchConfig: IShellLaunchConfig | undefined,
 		private readonly _localFileOpener: TerminalLocalFileLinkOpener,
 		private readonly _localFolderInWorkspaceOpener: TerminalLocalFolderInWorkspaceLinkOpener,
 		private readonly _localFolderOutsideWorkspaceOpener: TerminalLocalFolderOutsideWorkspaceLinkOpener,
@@ -324,6 +326,8 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@ITerminalLogService private readonly _logService: ITerminalLogService,
 	) {
+		// Shared task scrollback can contain output from both local custom ptys and remote shells.
+		this._fileRemoteAuthority = shellLaunchConfig && !shellLaunchConfig.customPtyImplementation && shellLaunchConfig.type !== 'Task' ? _remoteAuthority : undefined;
 	}
 
 	async open(link: ITerminalSimpleLink): Promise<void> {
@@ -332,8 +336,7 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 		}
 		// Handle file:// URIs by delegating to appropriate file/folder openers
 		if (link.uri.scheme === Schemas.file) {
-			// A custom pty can be local even when the window is remote.
-			const remoteAuthority = this._processInfo.backend?.remoteAuthority;
+			const remoteAuthority = this._fileRemoteAuthority;
 			const isWslInteropPath = isWindows && getRemoteName(remoteAuthority) === 'wsl' && /^\/[a-zA-Z]:(?:\/|$)/.test(link.uri.path);
 			if (remoteAuthority && !link.uri.authority && !isWslInteropPath) {
 				return this._openFileSchemeLink({ ...link, uri: toLocalResource(link.uri, remoteAuthority, Schemas.vscodeRemote) });
@@ -347,7 +350,7 @@ export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
 		// It's important to use the raw string value here to avoid converting pre-encoded values
 		// from the URL like `%2B` -> `+`.
 		await this._openerService.open(link.text, {
-			allowTunneling: !!this._processInfo.remoteAuthority && this._configurationService.getValue('remote.forwardOnOpen'),
+			allowTunneling: !!this._remoteAuthority && this._configurationService.getValue('remote.forwardOnOpen'),
 			allowContributedOpeners: true,
 			openExternal: true
 		});

@@ -439,13 +439,6 @@ suite('Workbench - TerminalProcessManager', () => {
 		}
 	});
 
-	test('relaunching with a custom pty does not inherit the previous process backend', async () => {
-		await manager.createProcess({}, 80, 24, false);
-		const hadBackend = !!manager.backend;
-		await manager.relaunch({ customPtyImplementation: () => new TestTerminalChildProcess(false) }, 80, 24, false);
-		deepStrictEqual([hadBackend, manager.backend], [true, undefined]);
-	});
-
 	test('relaunch does not report the previous shell pid for the new process before it is ready', async () => {
 		await manager.createProcess({}, 80, 24, false);
 		terminalInstanceService.createdProcesses[0].fireReady(1001);

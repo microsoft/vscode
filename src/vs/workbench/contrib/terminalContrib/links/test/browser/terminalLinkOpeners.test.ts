@@ -27,10 +27,9 @@ import { TestContextService } from '../../../../../test/common/workbenchTestServ
 import type { Terminal } from '@xterm/xterm';
 import { IFileQuery, ISearchComplete, ISearchService } from '../../../../../services/search/common/search.js';
 import { SearchService } from '../../../../../services/search/common/searchService.js';
-import { ITerminalBackend, ITerminalLogService } from '../../../../../../platform/terminal/common/terminal.js';
+import { IShellLaunchConfig, ITerminalLogService } from '../../../../../../platform/terminal/common/terminal.js';
 import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { TerminalCommand } from '../../../../../../platform/terminal/common/capabilities/commandDetection/terminalCommand.js';
 import type { IMarker } from '@xterm/headless';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -167,34 +166,37 @@ suite('Workbench - TerminalLinkOpeners', () => {
 		const text = 'file:///home/test/remote%20file.txt';
 		const link = { text, uri: URI.parse(text), type: TerminalBuiltinLinkType.Url, bufferRange: { start: { x: 1, y: 1 }, end: { x: 5, y: 1 } } };
 		const remoteUri = URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/home/test/remote file.txt' });
-		let opener: TerminalUrlLinkOpener;
-		let backend: ITerminalBackend | undefined;
-
-		setup(() => {
-			backend = upcastPartial<ITerminalBackend>({ remoteAuthority: remoteUri.authority });
-			opener = instantiationService.createInstance(TerminalUrlLinkOpener, { remoteAuthority: remoteUri.authority, get backend() { return backend; } },
+		function createOpener(shellLaunchConfig: IShellLaunchConfig | undefined, remoteAuthority = remoteUri.authority): TerminalUrlLinkOpener {
+			return instantiationService.createInstance(TerminalUrlLinkOpener, remoteAuthority, shellLaunchConfig,
 				instantiationService.createInstance(TerminalLocalFileLinkOpener),
 				instantiationService.createInstance(TerminalLocalFolderInWorkspaceLinkOpener),
 				instantiationService.createInstance(TerminalLocalFolderOutsideWorkspaceLinkOpener));
-		});
+		}
 
 		test('opens an OSC 8 file link in the terminal file system', async () => {
 			fileService.setFiles([remoteUri]);
-			await opener.open(link);
+			await createOpener({}).open(link);
 			deepStrictEqual(activationResult, { source: 'editor', link: remoteUri.toString() });
 		});
 
 		test('does not open a client file when the remote target is missing', async () => {
 			fileService.setFiles([link.uri]);
-			await rejects(opener.open(link), /ENOENT/);
+			await rejects(createOpener({}).open(link), /ENOENT/);
 		});
 
-		test('keeps file links local for a custom pty in a remote window', async () => {
-			backend = undefined;
-			fileService.setFiles([link.uri, remoteUri]);
-			await opener.open(link);
-			deepStrictEqual(activationResult, { source: 'editor', link: link.uri.toString() });
-		});
+		const customPtyImplementation = () => { throw new Error('not started in this test'); };
+		for (const [kind, config] of [
+			['custom pty', { customPtyImplementation }],
+			['shell task', { type: 'Task' }],
+			['custom task', { type: 'Task', customPtyImplementation }],
+			['detached terminal', undefined],
+		] as const) {
+			test(`keeps file links local for a ${kind} in a remote window`, async () => {
+				fileService.setFiles([link.uri, remoteUri]);
+				await createOpener(config).open(link);
+				deepStrictEqual(activationResult, { source: 'editor', link: link.uri.toString() });
+			});
+		}
 
 		if (isWindows) {
 			test('opens a Windows drive URI on the client for WSL interop but on the host for SSH', async () => {
@@ -202,10 +204,9 @@ suite('Workbench - TerminalLinkOpeners', () => {
 				const sshUri = uri.with({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+win' });
 				fileService.setFiles([uri, sshUri]);
 				const driveLink = { ...link, text: uri.toString(), uri };
-				await opener.open(driveLink);
+				await createOpener({}).open(driveLink);
 				const wslResult = activationResult?.link;
-				backend = upcastPartial<ITerminalBackend>({ remoteAuthority: sshUri.authority });
-				await opener.open(driveLink);
+				await createOpener({}, sshUri.authority).open(driveLink);
 				deepStrictEqual([wslResult, activationResult?.link], [uri.toString(), sshUri.toString()]);
 			});
 		}
