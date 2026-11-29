@@ -1548,7 +1548,7 @@ suite('HistoryService', function () {
 			historyService.clearRecentlyOpened({ keepSaved: true });
 			await open('/repo/session.txt');
 
-			// Entering a workspace leaves the mode without the toggle: the workspace editing service restores the history
+			// Entering a workspace leaves the mode without the toggle, and leaving the mode restores the history
 			// while the storage of the left workspace is current. Then the storage switches: it saves the state, and the
 			// entered workspace gets its own storage, without the data of the left one.
 			historyService.restoreRecentlyOpened();

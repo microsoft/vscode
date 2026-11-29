@@ -16,6 +16,7 @@ import { IWorkspaceContextService, WorkbenchMode, WorkspaceFolder } from '../../
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkspaceFolderCreationData } from '../../../../platform/workspaces/common/workspaces.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
+import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { IHistoryService } from '../../../services/history/common/history.js';
 import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
 import { ensureSessionWorktreesTrusted } from '../../../services/sessions/browser/worktreeTrust.js';
@@ -35,9 +36,9 @@ export class WorkspaceFolderManagementContribution extends Disposable implements
 		super();
 		// The window's folders follow the focused session only in the Agents mode, as in the Agents window and in Agents mode
 		const isActive = () => workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents;
-		// Switching sessions in Agents mode clears the history of recently opened editors. Toggling the mode saves the window's
-		// history on entering and restores it on leaving. A window that starts outside the mode, after it could not be restored
-		// in it, gets back what it saved too, so the next entry does not replace it.
+		// Switching sessions in Agents mode clears the history of recently opened editors, which the window saves on entering
+		// the mode and restores on leaving it (see AgentsModeEditorHistoryContribution). A window that starts outside the
+		// mode, after it could not be restored in it, gets back what it saved too, so the next entry does not replace it.
 		if (!isActive()) {
 			historyService.restoreRecentlyOpened();
 		}
@@ -45,6 +46,36 @@ export class WorkspaceFolderManagementContribution extends Disposable implements
 		this._register(autorun(reader => {
 			if (active.read(reader)) {
 				reader.store.add(instantiationService.createInstance(SessionWorkspaceFolderMount, isActive));
+			}
+		}));
+	}
+}
+
+/**
+ * Keeps the window's history of recently opened editors across Agents mode, however the window enters or leaves it: the
+ * toggle, or entering another workspace from the mode. Entering saves the history, as switching sessions in the mode
+ * clears it, and leaving restores it while the storage of the left workspace is still current.
+ *
+ * When a switch fails, the history is left as it is: a failed entry has not cleared it and the next entry saves it again,
+ * and a saved history that a failed leave did not restore comes back when the window starts outside the mode.
+ */
+export class AgentsModeEditorHistoryContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.agentsModeEditorHistory';
+
+	constructor(
+		@IAgentsModeService agentsModeService: IAgentsModeService,
+		@IHistoryService historyService: IHistoryService,
+	) {
+		super();
+		this._register(agentsModeService.onWillChange(active => {
+			if (active) {
+				historyService.saveRecentlyOpened();
+			}
+		}));
+		this._register(agentsModeService.onDidChange(active => {
+			if (!active) {
+				historyService.restoreRecentlyOpened();
 			}
 		}));
 	}
