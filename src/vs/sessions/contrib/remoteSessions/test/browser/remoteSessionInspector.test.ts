@@ -368,6 +368,30 @@ suite('RemoteSessionInspector', () => {
 		assert.deepStrictEqual([first.subscribed, second.subscribed], [[], []]);
 	});
 
+	test('a copied backend URL rejects a hidden registered local identity without a listed local model', async () => {
+		const { inspect, connections, first, second, local, setSessionResources } = setup();
+		setSessionResources(resource);
+		connections.registerSessionResource(backendSession, undefined, 'claude');
+
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession)), /more than one host/);
+		assert.deepStrictEqual([first, second, local].map(connection => connection.subscribed), [[], [], []]);
+	});
+
+	test('copied known-host references stay remote when the backend also has a hidden local identity', async () => {
+		const { inspect, connections, second, local, setSessionResources } = setup();
+		setSessionResources(resource);
+		connections.registerSessionResource(backendSession, undefined, 'claude');
+		const expected = await inspect(resource.with({ fragment: 'peer' }).toString());
+		const results = await Promise.all([
+			inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, 'peer', undefined, 'first')),
+			inspect(buildExternalOpenSessionLinkUri('vscode-insiders', resource, 'peer')),
+		]);
+
+		assert.deepStrictEqual({ results, otherHosts: [...second.subscribed, ...local.subscribed] }, {
+			results: [expected, expected], otherHosts: [],
+		});
+	});
+
 	test('a copied host-qualified product link stays on its named host and never falls back', async () => {
 		const { inspect, first, second, connections, setSessionResources } = setup();
 		setSessionResources(resource);

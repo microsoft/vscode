@@ -94,6 +94,12 @@ export async function resolveRemoteSessionInspectionReference(
 		throw new Error(localize('remoteInspection.discoveryPending', "Session discovery is still in progress. Try again after sessions finish loading, or use a host-qualified session or chat reference."));
 	}
 	const matchingHosts = new Map<string, IAgentHostSessionIdentity>();
+	// Local agent preferences can hide registered sessions from getAllSessions.
+	const localResource = connectionsService.findSessionResource(backendSession);
+	const localIdentity = localResource && connectionsService.resolveSessionResourceIdentity(localResource);
+	if (localIdentity && isEqual(localIdentity.backendSession, backendSession)) {
+		matchingHosts.set(localIdentity.connectionAuthority, localIdentity);
+	}
 	for (const session of sessionsManagementService.getSessions({ includeHidden: true })) {
 		const identity = connectionsService.resolveSessionResourceIdentity(session.resource);
 		if (identity && (isEqual(session.resource, backendSession) || isEqual(identity.backendSession, backendSession)
