@@ -1588,6 +1588,38 @@ suite('HistoryService', function () {
 			return workbenchTeardown(instantiationService);
 		});
 
+		test('a declined entry into a workspace from Agents mode shows the history from before the mode in the mode, keeps it saved, and leaving later restores it', async () => {
+			const { historyService, instantiationService, open } = await createFolderServices(folder);
+			const storageService = instantiationService.invokeFunction(accessor => accessor.get(IStorageService));
+			const state = () => ({ paths: paths(historyService), saved: storageService.get('history.entries.saved', StorageScope.WORKSPACE) !== undefined });
+
+			// Entering the mode saves the window's history, and switching sessions in it clears it
+			await open('/repo/a.txt');
+			historyService.saveRecentlyOpened();
+			historyService.clearRecentlyOpened({ keepSaved: true });
+			await open('/repo/session.txt');
+
+			// Entering a workspace leaves the mode, which restores the history; the main process declines, and the window enters the mode again, which saves it
+			historyService.restoreRecentlyOpened();
+			historyService.saveRecentlyOpened();
+			const afterDecline = state();
+
+			// The next session switch clears it, and leaving the mode restores it
+			historyService.clearRecentlyOpened({ keepSaved: true });
+			await open('/repo/other-session.txt');
+			const afterSwitch = state();
+			historyService.restoreRecentlyOpened();
+			const afterLeave = state();
+
+			assert.deepStrictEqual({ afterDecline, afterSwitch, afterLeave }, {
+				afterDecline: { paths: ['/repo/a.txt'], saved: true },
+				afterSwitch: { paths: ['/repo/other-session.txt'], saved: true },
+				afterLeave: { paths: ['/repo/a.txt'], saved: false },
+			});
+
+			return workbenchTeardown(instantiationService);
+		});
+
 		test('clearing the history as the user does in the mode leaves an empty history on leaving, also after more session switches and across a restart', async () => {
 			const clearAndRestore = async ({ restart = false, switchAgain = true }: { restart?: boolean; switchAgain?: boolean } = {}) => {
 				const { historyService, instantiationService, open, closeAll, reload } = await createFolderServices(folder);
