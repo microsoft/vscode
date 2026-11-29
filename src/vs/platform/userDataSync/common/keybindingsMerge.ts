@@ -240,7 +240,8 @@ function byKeybinding(keybindings: IUserFriendlyKeybinding[], keys: IStringDicti
 function byCommand(keybindings: IUserFriendlyKeybinding[]): Map<string, IUserFriendlyKeybinding[]> {
 	const map: Map<string, IUserFriendlyKeybinding[]> = new Map<string, IUserFriendlyKeybinding[]>();
 	for (const keybinding of keybindings) {
-		const command = keybinding.command[0] === '-' ? keybinding.command.substring(1) : keybinding.command;
+		// `command` is optional in keybindings.json, e.g. `{ "key": "ctrl+w" }` binds the key to nothing
+		const command = keybinding.command?.[0] === '-' ? keybinding.command.substring(1) : keybinding.command;
 		let value = map.get(command);
 		if (!value) {
 			value = [];
@@ -296,11 +297,11 @@ function compareByCommand(from: Map<string, IUserFriendlyKeybinding[]>, to: Map<
 
 function areSameKeybindingsWithSameCommand(value1: IUserFriendlyKeybinding[], value2: IUserFriendlyKeybinding[]): boolean {
 	// Compare entries adding keybindings
-	if (!equals(value1.filter(({ command }) => command[0] !== '-'), value2.filter(({ command }) => command[0] !== '-'), (a, b) => isSameKeybinding(a, b))) {
+	if (!equals(value1.filter(({ command }) => command?.[0] !== '-'), value2.filter(({ command }) => command?.[0] !== '-'), (a, b) => isSameKeybinding(a, b))) {
 		return false;
 	}
 	// Compare entries removing keybindings
-	if (!equals(value1.filter(({ command }) => command[0] === '-'), value2.filter(({ command }) => command[0] === '-'), (a, b) => isSameKeybinding(a, b))) {
+	if (!equals(value1.filter(({ command }) => command?.[0] === '-'), value2.filter(({ command }) => command?.[0] === '-'), (a, b) => isSameKeybinding(a, b))) {
 		return false;
 	}
 	return true;
