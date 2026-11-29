@@ -72,15 +72,18 @@ suite('ChatFoldersContribution', () => {
 			interactivity: observableValue('interactivity', options.interactivity ?? ChatInteractivity.Full),
 			ownWorkingDirectories: observableValue<readonly URI[] | undefined>('ownWorkingDirectories', [primary, ...folders]),
 		});
-		const chats = [createChat(chatResource, options.folders ?? []), createChat(otherChatResource, options.otherFolders ?? [])];
+		let chats = [createChat(chatResource, options.folders ?? []), createChat(otherChatResource, options.otherFolders ?? [])];
 		const folderSetter = (chat: URI) => chats.find(candidate => isEqual(candidate.resource, chat))!.ownWorkingDirectories as ISettableObservable<readonly URI[] | undefined>;
-		const session = upcastPartial<ISession>({
+		const capabilities = observableValue('capabilities', upcastPartial<ISessionCapabilities>({ supportsChatFolders: options.supportsChatFolders ?? true }));
+		const createSession = () => upcastPartial<ISession>({
+			sessionId: 'session-1',
 			status: observableValue('status', options.sessionStatus ?? SessionStatus.Completed),
 			isArchived: observableValue('isArchived', false),
 			isQuickChat: observableValue('isQuickChat', options.isQuickChat ?? false),
-			capabilities: observableValue('capabilities', upcastPartial<ISessionCapabilities>({ supportsChatFolders: options.supportsChatFolders ?? true })),
+			capabilities,
 			chats: observableValue('chats', chats),
 		});
+		let session = createSession();
 
 		// The input's own attachments, which requests send; the folders' pills are not among them
 		const attachments: IChatRequestVariableEntry[] = [...options.attachments ?? []];
@@ -169,9 +172,17 @@ suite('ChatFoldersContribution', () => {
 		/** The user closes the widget; it keeps its view model. */
 		const closeWidget = () => onDidRemoveWidget.fire(widget);
 		const changeSessions = (event: Partial<ISessionsChangeEvent>) => onDidChangeSessions.fire({ added: [], removed: [], changed: [], ...event });
+		/** The session's committed object replaces it under the same id, with new objects for its chats. */
+		const replaceSession = () => {
+			chats = chats.map(chat => createChat(chat.resource, chat.ownWorkingDirectories!.get()!.slice(1)));
+			session = createSession();
+			changeSessions({ changed: [session] });
+		};
+		/** The session can no longer add folders to its chats. */
+		const dropFolderSupport = () => capabilities.set(upcastPartial<ISessionCapabilities>({ supportsChatFolders: false }), undefined);
 		/** Another window changes the chat's folders. */
 		const setFolders = (folders: URI[]) => folderSetter(chatResource).set([primary, ...folders], undefined);
-		return { item: () => item!, widget, session, attachments, attachmentsContainer, setFolders, pillElements, calls, errors, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
+		return { item: () => item!, widget, session: () => session, replaceSession, dropFolderSupport, attachments, attachmentsContainer, setFolders, pillElements, calls, errors, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
 	}
 
 	test('is offered only in a running chat whose session can work in more folders', async () => {
@@ -366,10 +377,24 @@ suite('ChatFoldersContribution', () => {
 	test('looks up the shown chat again only for session changes that can concern it', () => {
 		const { session, changeSessions, lookups } = setup({ folders: [alpha] });
 		const before = lookups();
-		changeSessions({ changed: [upcastPartial<ISession>({})] });
-		changeSessions({ changed: [session] });
+		changeSessions({ changed: [upcastPartial<ISession>({ sessionId: 'session-2' })] });
+		changeSessions({ changed: [session()] });
 		const afterUnrelatedChanges = lookups() - before;
-		changeSessions({ removed: [session] });
+		changeSessions({ removed: [session()] });
 		assert.deepStrictEqual({ afterUnrelatedChanges, afterRemoval: lookups() - before }, { afterUnrelatedChanges: 0, afterRemoval: 1 });
+	});
+
+	test('follows the chat when its session\'s committed object replaces it under the same id', () => {
+		const { replaceSession, setFolders, pills } = setup({ folders: [alpha] });
+		replaceSession();
+		setFolders([alpha, beta]);
+		assert.deepStrictEqual(pills(), ['alpha', 'beta']);
+	});
+
+	test('the input takes the focus when the focused pill goes because the chat can no longer add folders', () => {
+		const { pill, focused, dropFolderSupport, pills } = setup({ folders: [alpha, beta] });
+		pill('alpha').focus();
+		dropFolderSupport();
+		assert.deepStrictEqual({ focused: focused(), pills: pills() }, { focused: 'input', pills: [] });
 	});
 });

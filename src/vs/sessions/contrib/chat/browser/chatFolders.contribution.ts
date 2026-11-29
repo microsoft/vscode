@@ -165,9 +165,12 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		store.add(widget.onDidChangeViewModel(() => lookUpShownChat()));
 		store.add(this.sessionsManagementService.onDidChangeSessions(({ added, removed, changed }) => {
 			const current = shownChat.get();
-			// A chat can appear in any added session, or in a changed one while it has none; it can go with its session
+			// A chat can appear in any added session, or in a changed one while it has none; it can go with its session, or
+			// move to the session's committed object, which replaces it under the same id
 			const affected = current
-				? added.length > 0 || removed.includes(current.session) || (changed.includes(current.session) && !current.session.chats.get().includes(current.chat))
+				? added.length > 0 || removed.includes(current.session) || changed.some(session => session === current.session
+					? !current.session.chats.get().includes(current.chat)
+					: session.sessionId === current.session.sessionId)
 				: added.length > 0 || changed.length > 0;
 			if (affected) {
 				lookUpShownChat();
@@ -272,6 +275,10 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		store.add(autorun(reader => {
 			const shown = folders.read(reader);
 			if (!isEqual(shown?.chatResource, pillsChat)) {
+				// The focused pill goes with the others, e.g. when the chat can no longer add folders
+				if (pillsContainer.contains(getActiveElement())) {
+					widget.focusInput();
+				}
 				pills.clearAndDisposeAll();
 				pillsChat = shown?.chatResource;
 			}
