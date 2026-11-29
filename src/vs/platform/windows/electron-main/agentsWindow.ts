@@ -13,8 +13,10 @@ import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, isSingleFolderW
 import { IOpenConfiguration, OpenContext } from './windows.js';
 
 export function sendAgentsWindowOpenIntent(window: ICodeWindow, isExistingWindow: boolean, openConfig: IOpenConfiguration, options: IOpenAgentsWindowOptions): void {
-	// A focus-only open must not navigate or cancel a pending reveal in an existing window.
-	if (isExistingWindow && openConfig.context === OpenContext.API && options.reveal === undefined) {
+	// A focus-only open must not navigate or cancel a pending reveal in an existing window. An open from an editor window
+	// for its folder or workspace is not focus-only: it starts a new session there. Only the window's default folder is.
+	const isFocusOnly = options.folderUriIsDefault || (!options.folderUri && !options.workspace);
+	if (isExistingWindow && openConfig.context === OpenContext.API && options.reveal === undefined && isFocusOnly) {
 		return;
 	}
 
