@@ -13,6 +13,7 @@ export class DocumentMergeConflict implements interfaces.IDocumentMergeConflict 
 	public incoming: interfaces.IMergeRegion;
 	public commonAncestors: interfaces.IMergeRegion[];
 	public splitter: vscode.Range;
+	public text: string;
 	private applied = false;
 
 	constructor(descriptor: interfaces.IDocumentMergeConflictDescriptor, private readonly telemetryReporter: TelemetryReporter) {
@@ -21,6 +22,7 @@ export class DocumentMergeConflict implements interfaces.IDocumentMergeConflict 
 		this.incoming = descriptor.incoming;
 		this.commonAncestors = descriptor.commonAncestors;
 		this.splitter = descriptor.splitter;
+		this.text = descriptor.text;
 	}
 
 	public commitEdit(type: interfaces.CommitType, editor: vscode.TextEditor, edit?: vscode.TextEditorEdit): Thenable<boolean> {
