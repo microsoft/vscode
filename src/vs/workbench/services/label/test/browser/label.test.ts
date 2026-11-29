@@ -1050,12 +1050,12 @@ suite('workspace label decorator', () => {
 		assert.deepStrictEqual({
 			// A worktree is mounted with its repository's name
 			worktree: labels(worktree, 'agent-host-protocol'),
-			// A plain folder is mounted with its session folder's name, which can differ from its directory's name
-			plainFolder: labels(URI.file('/work/vscode2'), 'vscode'),
+			// A plain folder is mounted with its directory's name, even when its project is called otherwise
+			plainFolder: labels(URI.file('/work/vscode2'), 'vscode2'),
 			remoteFolder: labels(URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/work/repo' }), 'repo'),
 		}, {
 			worktree: { rootName: 'agent-host-protocol', rootNameShort: 'agent-host-protocol', long: agentsModeLabelService.getUriLabel(worktree), withLocation: 'agent-host-protocol (wt)' },
-			plainFolder: { rootName: 'vscode', rootNameShort: 'vscode', long: agentsModeLabelService.getUriLabel(URI.file('/work/vscode2')), withLocation: 'vscode' },
+			plainFolder: { rootName: 'vscode2', rootNameShort: 'vscode2', long: agentsModeLabelService.getUriLabel(URI.file('/work/vscode2')), withLocation: 'vscode2' },
 			remoteFolder: { rootName: 'repo [SSH: host]', rootNameShort: 'repo', long: '/work/repo [SSH: host]', withLocation: 'repo [SSH: host]' },
 		});
 	});

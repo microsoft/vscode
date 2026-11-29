@@ -137,7 +137,12 @@ class SessionWorkspaceFolderMount extends Disposable {
 			return [];
 		}
 
+		const extUri = this.uriIdentityService.extUri;
 		return workspace.folders.map((folder, index) => {
+			// A plain folder is named by its directory, a worktree by its repository
+			if (extUri.isEqual(folder.root, folder.workingDirectory)) {
+				return { uri: folder.workingDirectory, name: extUri.basenameOrAuthority(folder.workingDirectory) };
+			}
 			const name = index === 0 ? workspace.label : folder.name;
 			return {
 				uri: folder.workingDirectory,

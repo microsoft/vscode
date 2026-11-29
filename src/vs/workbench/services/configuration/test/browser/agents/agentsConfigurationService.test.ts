@@ -37,6 +37,7 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/timeTrave
 import { AgentsConfigurationService } from '../../../browser/agents/agentsConfigurationService.js';
 import { AgentsWorkspaceContextService } from '../../../browser/agents/agentsWorkspaceContextService.js';
 import { getWorkspaceIdentifier } from '../../../../../../platform/workspaces/common/workspaceIdentifier.js';
+import { IWorkspaceFoldersChangeEvent } from '../../../../../../platform/workspace/common/workspace.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { isNative } from '../../../../../../base/common/platform.js';
 import { IUserDataProfileService } from '../../../../userDataProfile/common/userDataProfile.js';
@@ -552,6 +553,33 @@ suite('AgentsConfigurationService', () => {
 			events: [
 				{ added: [worktree.path], removed: [folder.path], isFolderLocationChange: true },
 				{ added: [folder.path], removed: [worktree.path], isFolderLocationChange: true },
+			],
+		});
+	}));
+
+	test('re-mounting a folder with another name renames it and fires the folder change events', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folder = joinPath(ROOT, 'repo.worktrees', 'isolate-the-workspace');
+		await fileService.writeFile(joinPath(folder, '.vscode', 'settings.json'), VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "folderValue" }'));
+		await workspaceService.addFolders([{ uri: folder, name: 'isolate-the-workspace' }]);
+		const events: { will: boolean; added: string[]; removed: string[]; changed: string[]; name: string }[] = [];
+		const toEvent = (will: boolean, e: IWorkspaceFoldersChangeEvent) => ({ will, added: e.added.map(f => f.uri.path), removed: e.removed.map(f => f.uri.path), changed: e.changed.map(f => f.uri.path), name: workspaceService.getWorkspace().folders[0].name });
+		disposables.add(workspaceService.onWillChangeWorkspaceFolders(e => events.push(toEvent(true, e.changes))));
+		disposables.add(workspaceService.onDidChangeWorkspaceFolders(e => events.push(toEvent(false, e))));
+
+		await workspaceService.updateFolders(0, 1, [{ uri: folder, name: 'agent-host-protocol' }]);
+		await workspaceService.updateFolders(0, 1, [{ uri: folder, name: 'agent-host-protocol' }]);
+
+		assert.deepStrictEqual({
+			folders: workspaceService.getWorkspace().folders.map(f => [f.uri.path, f.name]),
+			value: testObject.getValue('sessionsConfigurationService.testSetting', { resource: folder }),
+			events,
+		}, {
+			folders: [[folder.path, 'agent-host-protocol']],
+			value: 'folderValue',
+			// The same name again changes nothing
+			events: [
+				{ will: true, added: [], removed: [], changed: [folder.path], name: 'isolate-the-workspace' },
+				{ will: false, added: [], removed: [], changed: [folder.path], name: 'agent-host-protocol' },
 			],
 		});
 	}));

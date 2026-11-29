@@ -274,11 +274,20 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 
 		// Compute change event
 		const added = newFolders.filter(folder => !currentFolders.some(existing => this.uriIdentityService.extUri.isEqual(existing.uri, folder.uri)));
-		const removed = currentFolders.filter(folder => !newFolders.some(existing => this.uriIdentityService.extUri.isEqual(existing.uri, folder.uri)));
+		const removed: IWorkspaceFolder[] = [];
+		// A kept folder changes when it is re-mounted with another name or at another index, as in an editor window
 		const changed: IWorkspaceFolder[] = [];
+		for (const current of currentFolders) {
+			const kept = newFolders.find(folder => this.uriIdentityService.extUri.isEqual(folder.uri, current.uri));
+			if (!kept) {
+				removed.push(current);
+			} else if (kept.name !== current.name || kept.index !== current.index) {
+				changed.push(current);
+			}
+		}
 		const changes: IWorkspaceFoldersChangeEvent = { added, removed, changed };
 
-		if (added.length === 0 && removed.length === 0) {
+		if (added.length === 0 && removed.length === 0 && changed.length === 0) {
 			return;
 		}
 
