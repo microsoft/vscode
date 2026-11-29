@@ -2495,6 +2495,7 @@ suite('RunInTerminalTool', () => {
 		});
 
 		test('should only use trusted terminal cwd when checking relative file writes', async () => {
+			setConfig(TerminalChatAgentToolsSettingId.BlockDetectedFileWrites, 'outsideWorkspace');
 			setAutoApprove({ echo: true });
 
 			const workspaceFolder = URI.file(isWindows ? 'C:/workspace/project' : '/workspace/project');
@@ -2502,23 +2503,33 @@ suite('RunInTerminalTool', () => {
 			instantiationService.stub(IHistoryService, {
 				getLastActiveWorkspaceRoot: () => workspaceFolder
 			});
+			// Create the tool after stubbing the history service so the workspace folder fallback is live
+			const toolWithWorkspace = store.add(instantiationService.createInstance(TestRunInTerminalTool));
 
-			const results: { isTrusted: boolean; confirmationRequired: boolean; cwd: string | undefined }[] = [];
-			for (const isTrusted of [true, false]) {
-				const sessionResource = LocalChatSessionUri.forSession(`terminal-cwd-${isTrusted}`);
-				runInTerminalTool.sessionTerminalAssociations.set(sessionResource, {
+			// The terminal reports the workspace folder as its cwd. A trusted report is used, an
+			// untrusted one must not fall back to the workspace folder, and a terminal without cwd
+			// detection keeps the existing workspace folder fallback.
+			const cases: { name: string; cwdDetection: { isTrusted: boolean } | undefined }[] = [
+				{ name: 'trusted', cwdDetection: { isTrusted: true } },
+				{ name: 'untrusted', cwdDetection: { isTrusted: false } },
+				{ name: 'no cwd detection', cwdDetection: undefined },
+			];
+			const results: { name: string; confirmationRequired: boolean; cwd: string | undefined }[] = [];
+			for (const { name, cwdDetection } of cases) {
+				const sessionResource = LocalChatSessionUri.forSession(`terminal-cwd-${name}`);
+				toolWithWorkspace.sessionTerminalAssociations.set(sessionResource, {
 					instance: {
 						...createdTerminalInstance,
 						capabilities: {
-							get: (capability: TerminalCapability) => capability === TerminalCapability.CwdDetection ? { isTrusted } : undefined,
+							get: (capability: TerminalCapability) => capability === TerminalCapability.CwdDetection ? cwdDetection : undefined,
 						},
-						getCwdResource: async () => workspaceFolder,
+						getCwdResource: async () => cwdDetection ? workspaceFolder : undefined,
 					} as unknown as ITerminalInstance,
 					shellIntegrationQuality: ShellIntegrationQuality.Rich,
 					isBackground: false,
 				});
 
-				const prepared = await runInTerminalTool.prepareToolInvocation({
+				const prepared = await toolWithWorkspace.prepareToolInvocation({
 					parameters: {
 						command: 'echo "abc" > file.txt',
 						explanation: 'Write a file',
@@ -2528,15 +2539,16 @@ suite('RunInTerminalTool', () => {
 				} as IToolInvocationPreparationContext, CancellationToken.None);
 				const terminalData = prepared?.toolSpecificData as IChatTerminalToolInvocationData | undefined;
 				results.push({
-					isTrusted,
+					name,
 					confirmationRequired: !!prepared?.confirmationMessages,
 					cwd: terminalData?.cwd ? URI.revive(terminalData.cwd).path : undefined,
 				});
 			}
 
 			deepStrictEqual(results, [
-				{ isTrusted: true, confirmationRequired: false, cwd: workspaceFolder.path },
-				{ isTrusted: false, confirmationRequired: true, cwd: undefined },
+				{ name: 'trusted', confirmationRequired: false, cwd: workspaceFolder.path },
+				{ name: 'untrusted', confirmationRequired: true, cwd: undefined },
+				{ name: 'no cwd detection', confirmationRequired: false, cwd: workspaceFolder.path },
 			]);
 		});
 	});
