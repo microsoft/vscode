@@ -121,6 +121,35 @@ suite('Editor Contrib - Line Operations', () => {
 				assert.deepStrictEqual(model.getLinesContent(), ['one', 'two', 'two', 'three', 'three', 'four']);
 			});
 		});
+
+		test('copies the other lines of a selection that shares its first line with another selection', () => {
+			const results: { lines: string[]; selections: Selection[] | null }[] = [];
+			for (const action of [new CopyLinesDownAction(), new CopyLinesUpAction()]) {
+				withTestCodeEditor([
+					'foo',
+					'bar foo bar',
+					'baz foo baz',
+				], {}, editor => {
+					editor.setSelections([
+						new Selection(1, 1, 1, 1),
+						new Selection(2, 1, 2, 4),
+						new Selection(2, 5, 3, 5),
+					]);
+					executeAction(action, editor);
+					results.push({ lines: editor.getModel()!.getLinesContent(), selections: editor.getSelections() });
+				});
+			}
+			assert.deepStrictEqual(results, [
+				{
+					lines: ['foo', 'foo', 'bar foo bar', 'baz foo baz', 'bar foo bar', 'baz foo baz'],
+					selections: [new Selection(2, 1, 2, 1), new Selection(5, 1, 5, 4), new Selection(5, 5, 6, 5)],
+				},
+				{
+					lines: ['foo', 'foo', 'bar foo bar', 'baz foo baz', 'bar foo bar', 'baz foo baz'],
+					selections: [new Selection(1, 1, 1, 1), new Selection(3, 1, 3, 4), new Selection(3, 5, 4, 5)],
+				},
+			]);
+		});
 	});
 
 	suite('SortLinesAscendingAction', () => {
