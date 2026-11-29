@@ -70,7 +70,7 @@ import { ComponentFixtureContext, ComponentFixtureOptions, createEditorServices,
 import { TestProductService } from '../../../../../workbench/test/common/workbenchTestServices.js';
 import { TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
-import { IsPhoneLayoutContext, SessionsListRearrangeContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsPhoneLayoutContext, SessionsListRearrangeContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ISessionsListPresentation } from '../../../../../workbench/contrib/sessions/browser/sessionsListPresentation.js';
 import { DefaultSessionsListPresentation } from '../../../../../workbench/contrib/sessions/browser/defaultSessionsListPresentation.js';
@@ -78,7 +78,12 @@ import { IPinnedCanvasService } from '../../../../../workbench/contrib/sessions/
 import { ISideChatPlacementService } from '../../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
 import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { getSessionGroupSectionId, ISessionGroupsService, SessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { ISessionAgentMergeService, SessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
+import { IWorkspaceFolderRepositories } from '../../../../../workbench/contrib/sessions/browser/workspaceFolderRepositories.js';
+import { ISessionsListUndoService, SessionsListUndoService } from '../../../../../workbench/contrib/sessions/browser/sessionsListUndoService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../../workbench/services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -97,7 +102,8 @@ import { ISessionDraftsService } from '../../../../../workbench/contrib/sessions
 import { IScheduledChatsService } from '../../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
 import { SessionInboxAction } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
 import { NEW_SESSION_BUTTON_STYLE_SETTING, NEW_SESSION_BUTTON_STYLE_TREATMENT, NewSessionActionViewItemContribution, type NewSessionButtonStyle } from '../../browser/sessionsActions.js';
-import { SessionChatItem, SessionsGrouping, SessionsList, SessionsListItemReference, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionsList, SessionsListItemReference } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionChatItem, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISessionsHeaderElements, ISessionsViewLocator, ISessionsViewOptions, renderSessionsHeader, SessionsView, SessionsViewGroupingContext, SessionsViewId, SessionsViewLocator } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { SessionsArchiveActionsContribution, getSessionsArchiveActionConstructors } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import '../../browser/views/sessionsViewActions.js';
@@ -119,6 +125,7 @@ import { ISessionWorktreeCleanupService } from '../../../../../workbench/contrib
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { localize2 } from '../../../../../nls.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../../../workbench/services/lifecycle/common/lifecycle.js';
+import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 
 //#region State
 
@@ -171,6 +178,8 @@ export interface ISessionsListFixtureView {
 	readonly grouping?: SessionsGrouping;
 	readonly sorting?: SessionsSorting;
 	readonly compact?: boolean;
+	/** Whether Group by Workspace lists the custom groups and the workspaces under headers of their own. */
+	readonly separateGroupsAndWorkspaces?: boolean;
 	readonly phone?: boolean;
 	readonly width?: number;
 	readonly height?: number;
@@ -245,6 +254,10 @@ export interface ISessionsListFixtureState {
 	readonly environments?: readonly ISessionEnvironment[];
 	/** Room around the list, e.g. for an onboarding callout. */
 	readonly frame?: { readonly width: number; readonly height: number };
+	/** The Agents window's workspaces, which Group by Workspace lists while it separates groups and workspaces. */
+	readonly workspaces?: readonly IRecentSessionWorkspace[];
+	/** Section ids pinned as headers, such as `workspace:<label>`, in pin order. */
+	readonly pinnedSections?: readonly string[];
 }
 
 /** A rendered sessions list fixture. */
@@ -407,10 +420,15 @@ class SessionsListFixtureMenuService extends MenuService {
 
 	override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
 		if (id === Menus.SidebarSessionsHeader) {
-			const newSession = new MenuItemAction({ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add }, undefined, undefined, undefined, undefined, contextKeyService, this.commandService);
+			const newMenuActions = [
+				{ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add },
+				{ id: 'sessionsView.newQuickChat', title: 'New Quick Chat' },
+				{ id: 'workbench.action.sessions.newSession.pickFolderQuickPick', title: 'New Session in Folder...' },
+			].map(command => new MenuItemAction(command, undefined, undefined, undefined, undefined, contextKeyService, this.commandService));
+			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New', icon: Codicon.add }, undefined, newMenuActions);
 			return {
 				onDidChange: Event.None,
-				getActions: () => SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [['navigation', [newSession]]],
+				getActions: () => SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [['navigation', [newMenu]]],
 				dispose: () => { },
 			};
 		}
@@ -698,7 +716,10 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 			}());
 			reg.defineInstance(ISideChatPlacementService, { _serviceBrand: undefined, inSidePane: constObservable(false) });
 			reg.define(ISessionsListModelService, SessionsListModelService);
+			reg.define(ISessionsListUndoService, SessionsListUndoService);
 			reg.define(ISessionGroupsService, SessionGroupsService);
+			reg.define(ISessionAgentMergeService, SessionAgentMergeService);
+			reg.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService(state.workspaces));
 			reg.define(ISessionSectionOrderService, SessionSectionOrderService);
 			const reducedMotion = view.reducedMotion;
 			if (reducedMotion !== undefined) {
@@ -812,6 +833,8 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 
 	const contextKeyService = instantiationService.get(IContextKeyService);
 	ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+	SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(!!state.workspaces);
+	SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(!!state.workspaces);
 	SessionsViewGroupingContext.bindTo(contextKeyService).set(view.grouping ?? SessionsGrouping.Workspace);
 	SessionsListRearrangeContext.bindTo(contextKeyService).set(header?.navigationShortcuts ?? false);
 	// Phone layout drives both the visual CSS class and the tree delegate's row heights.
@@ -913,6 +936,7 @@ export async function renderSessionsListFixture(context: ComponentFixtureContext
 		grouping: () => view.grouping ?? SessionsGrouping.Workspace,
 		sorting: () => view.sorting ?? SessionsSorting.Created,
 		compact: () => view.compact ?? false,
+		separateGroupsAndWorkspaces: () => view.separateGroupsAndWorkspaces ?? false,
 		scheduledSessionResources: constObservable(new Set(state.sessions
 			.filter(spec => spec.hasScheduledMessages)
 			.map(spec => getSession(spec.id).session.resource.toString()))),
@@ -969,6 +993,9 @@ export async function renderSessionsListFixture(context: ComponentFixtureContext
 /** Seeds pins, groups, and group order through the list-state services, returning real group ids by fixture id. */
 function seedListState(instantiationService: TestInstantiationService, state: ISessionsListFixtureState, getSession: (id: string) => ITestSession): Map<string, string> {
 	const listModelService = instantiationService.get(ISessionsListModelService);
+	for (const sectionId of state.pinnedSections ?? []) {
+		listModelService.pinSection(sectionId);
+	}
 	for (const spec of state.sessions) {
 		if (spec.pinned) {
 			listModelService.pinSession(getSession(spec.id).session);
@@ -1026,7 +1053,7 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 			affectsConfiguration: configuration => configuration === NEW_SESSION_BUTTON_STYLE_SETTING,
 		});
 	}
-	const newSessionButton = container.querySelector('.agent-sessions-compact-new-button, .agent-sessions-header-row.inbox-layout .action-label.codicon-add');
+	const newSessionButton = container.querySelector('.agent-sessions-header-row .action-item.new-split-button, .agent-sessions-header-row.inbox-layout .action-label.codicon-add');
 	if (header.navigationShortcuts && newSessionButton) {
 		throw new Error('Expected the experimental navigation to replace the Sessions header New Session action.');
 	}
@@ -1034,10 +1061,10 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 		throw new Error('Expected the production New Session action in the Sessions header.');
 	}
 	const style = header.newSessionButtonStyle ?? header.newSessionButtonTreatment;
-	if (style === 'lightweight' && !container.querySelector('.agent-sessions-compact-new-button.lightweight:not(.lightweight-keybinding-background)')) {
+	if (style === 'lightweight' && !container.querySelector('.agent-sessions-header-row .action-item.new-split-button.lightweight:not(.lightweight-keybinding-background)')) {
 		throw new Error('Expected the New Session action to render the lightweight style.');
 	}
-	if (style === 'lightweightWithKeybindingBackground' && !container.querySelector('.agent-sessions-compact-new-button.lightweight.lightweight-keybinding-background')) {
+	if (style === 'lightweightWithKeybindingBackground' && !container.querySelector('.agent-sessions-header-row .action-item.new-split-button.lightweight.lightweight-keybinding-background')) {
 		throw new Error('Expected the New Session action to render the lightweight keybinding-background style.');
 	}
 }
@@ -1271,6 +1298,11 @@ export async function renderSessionsViewFixture(context: ComponentFixtureContext
 		override readonly sentimentObs = constObservable<IChatSentiment>({});
 	}());
 	instantiationService.stub(IFocusedSessionHostService, new class extends mock<IFocusedSessionHostService>() { }());
+	instantiationService.stub(IWorkspaceFolderRepositories, new class extends mock<IWorkspaceFolderRepositories>() {
+		override readonly folders = constObservable([]);
+		override readonly repositories = constObservable([]);
+		override readonly gitHubRepositories = constObservable([]);
+	}());
 	instantiationService.stub(IAICustomizationMcpServerCountService, new class extends mock<IAICustomizationMcpServerCountService>() { }());
 	instantiationService.stub(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() { }());
 	instantiationService.stub(IAgentHostToolSetEnablementService, new class extends mock<IAgentHostToolSetEnablementService>() { }());

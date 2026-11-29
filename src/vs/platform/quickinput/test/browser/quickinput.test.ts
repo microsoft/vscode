@@ -1346,7 +1346,8 @@ suite('QuickInput item hover layout', () => {
 				return {
 					getLabel() { return ''; },
 					getAriaLabel() { return ''; },
-					getElectronAccelerator() { return null; },
+					getElectronGlobalShortcutAccelerator() { return null; },
+					getElectronMenuAccelerator() { return null; },
 					getUserSettingsLabel() { return null; },
 					isWYSIWYG() { return false; },
 					hasMultipleChords() { return false; },
