@@ -85,20 +85,6 @@ function isInboxScope(value: unknown): value is IInboxScope {
 			&& (!('description' in workspace) || workspace.description === undefined || typeof workspace.description === 'string'));
 }
 
-function isSameInboxWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource'>, extUri: IExtUri): boolean {
-	return a.environment === b.environment && extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
-}
-
-/** `scope` with `workspace` picked, keeping the picked environment unless the workspace is in another; `undefined` when it is picked already. */
-function pickInInboxScope(scope: IInboxScope, workspace: IInboxWorkspaceFilter | undefined, extUri: IExtUri): IInboxScope | undefined {
-	const { environment, workspace: current } = scope;
-	const keepsEnvironment = !workspace || !environment || environment.id === workspace.environment;
-	if (keepsEnvironment && (workspace ? current && current !== 'none' && isSameInboxWorkspace(current, workspace, extUri) : current === undefined)) {
-		return undefined;
-	}
-	return { environment: keepsEnvironment ? environment : undefined, workspace };
-}
-
 export function sessionFilterKey(filter: SessionFilter): string {
 	return JSON.stringify(filter.kind === 'application' ? [filter.kind, filter.environment, filter.id] : [filter.kind, filter.id]);
 }
@@ -405,12 +391,26 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(folder), label: basename(folder), description: folder.path };
 	}
 
+	private static isSameWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource'>, extUri: IExtUri): boolean {
+		return a.environment === b.environment && extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
+	}
+
+	/** `scope` with `workspace` picked, keeping the picked environment unless the workspace is in another; `undefined` when it is picked already. */
+	private static pickInInboxScope(scope: IInboxScope, workspace: IInboxWorkspaceFilter | undefined, extUri: IExtUri): IInboxScope | undefined {
+		const { environment, workspace: current } = scope;
+		const keepsEnvironment = !workspace || !environment || environment.id === workspace.environment;
+		if (keepsEnvironment && (workspace ? current && current !== 'none' && SessionsListFilters.isSameWorkspace(current, workspace, extUri) : current === undefined)) {
+			return undefined;
+		}
+		return { environment: keepsEnvironment ? environment : undefined, workspace };
+	}
+
 	/**
 	 * Picks `workspace` in the window's stored pick, as {@link pickInboxWorkspace} picks it, for a window owner without a view.
 	 * The filters of every view of the window take it, also of one created later, unless their pick is fixed.
 	 */
 	static pickStoredInboxWorkspace(storageService: IStorageService, logService: ILogService, extUri: IExtUri, workspace: IInboxWorkspaceFilter | undefined): void {
-		const scope = pickInInboxScope(SessionsListFilters.readStoredInboxScope(storageService, logService), workspace, extUri);
+		const scope = SessionsListFilters.pickInInboxScope(SessionsListFilters.readStoredInboxScope(storageService, logService), workspace, extUri);
 		if (scope) {
 			SessionsListFilters.storeInboxScope(storageService, scope.workspace !== undefined || scope.environment !== undefined ? JSON.stringify(scope) : undefined);
 		}
@@ -536,7 +536,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	 * `undefined` picks All Workspaces. Does nothing when `workspace` is already picked in a matching environment.
 	 */
 	pickInboxWorkspace(workspace: IInboxWorkspaceFilter | undefined): void {
-		const scope = pickInInboxScope(this._inboxScope, workspace, this.uriIdentityService.extUri);
+		const scope = SessionsListFilters.pickInInboxScope(this._inboxScope, workspace, this.uriIdentityService.extUri);
 		if (scope) {
 			this._inboxScope = scope;
 			this.save();
@@ -567,7 +567,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	}
 
 	isSameInboxWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource'>): boolean {
-		return isSameInboxWorkspace(a, b, this.uriIdentityService.extUri);
+		return SessionsListFilters.isSameWorkspace(a, b, this.uriIdentityService.extUri);
 	}
 
 	getInboxWorkspaceLabel(workspace: IInboxWorkspaceFilter, options: readonly IInboxWorkspaceFilter[], environmentAvailable: boolean): string | undefined {

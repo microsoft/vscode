@@ -74,6 +74,8 @@ export class SessionsAgentsModeStartPick extends Disposable implements IWorkbenc
 		super();
 		this._register(agentsModeService.onWillChange(({ active, resumed }) => {
 			const windowFolders = agentsModeService.windowFolders;
+			// Read with the editor configuration from before the switch, while the controller reads it after: they agree only
+			// while neither the workspaces filter nor the filter chips setting has an Agents-mode default
 			const barShown = isScopeBarShown({
 				aiAvailable: !!contextKeyService.getContextKeyValue<boolean>(ChatContextKeys.enabled.key) && !chatEntitlementService.sentiment.hidden,
 				workspacesFilter: !!configurationService.getValue<boolean>(SESSIONS_LIST_WORKSPACES_FILTER_SETTING),
