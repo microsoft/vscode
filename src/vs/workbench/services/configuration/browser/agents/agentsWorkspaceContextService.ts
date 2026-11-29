@@ -35,7 +35,8 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	private readonly _onDidChangeWorkbenchScope = this._register(new Emitter<URI | undefined>());
 	readonly onDidChangeWorkbenchScope = this._onDidChangeWorkbenchScope.event;
 	readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = Event.None;
-	readonly onDidChangeWorkspaceName = Event.None;
+	private readonly _onDidChangeWorkspaceName = this._register(new Emitter<void>());
+	readonly onDidChangeWorkspaceName = this._onDidChangeWorkspaceName.event;
 	readonly onDidEnterWorkspace = Event.None;
 	readonly onWillRemoveFolders = Event.None;
 
@@ -64,7 +65,24 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	) {
 		super();
 		this.primaryLocations = new ResourceMap<URI>(uri => uriIdentityService.extUri.getComparisonKey(uri));
-		this.workspace = new AgentsWorkspace(workspaceIdentifier.id, [], false, isWorkspaceIdentifier(workspaceIdentifier) ? workspaceIdentifier.configPath : null, uri => uriIdentityService.extUri.ignorePathCasing(uri), localize('agentsWindow', "Agents Window"));
+		this.workspace = new AgentsWorkspace(workspaceIdentifier.id, [], false, isWorkspaceIdentifier(workspaceIdentifier) ? workspaceIdentifier.configPath : null, uri => uriIdentityService.extUri.ignorePathCasing(uri), AgentsWorkspaceContextService.defaultName());
+	}
+
+	private static defaultName(): string {
+		return localize('agentsWindow', "Agents Window");
+	}
+
+	/**
+	 * Names the workspace after the workspace file of the session whose folders it mounts; `undefined` gives it its
+	 * own name back.
+	 */
+	setWorkspaceName(name: string | undefined): void {
+		const newName = name ?? AgentsWorkspaceContextService.defaultName();
+		if (newName === this.workspace.name) {
+			return;
+		}
+		this.workspace.update(new AgentsWorkspace(this.workspace.id, this.workspace.folders, false, this.workspace.configuration, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), newName));
+		this._onDidChangeWorkspaceName.fire();
 	}
 
 	getCompleteWorkspace(): Promise<IWorkspace> {

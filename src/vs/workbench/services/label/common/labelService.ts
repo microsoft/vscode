@@ -410,6 +410,7 @@ export class LabelService extends Disposable implements ILabelService {
 		if (isWorkspace(workspace)) {
 			// An editor window in Agents mode is labeled like a folder window when exactly one folder is mounted,
 			// and by its name otherwise, if it has one: its workspace file is the Agents window's and never names it.
+			// The name is the one the workspace was given for its folders (see IWorkspaceEditingService.setWorkspaceName).
 			// The folder is labeled by the name the folder was mounted with. Re-mounting the folder with another name
 			// updates it and fires the workspace folders change event with the folder in `changed`.
 			if (this.agentsModeService.isActive) {

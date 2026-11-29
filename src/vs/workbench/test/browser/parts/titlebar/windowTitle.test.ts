@@ -167,7 +167,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 		}
 	});
 
-	suite('in Agents mode with a single folder', () => {
+	suite('in Agents mode', () => {
 
 		// The folder is mounted in the Agents workspace with its session folder's name: a worktree with its repository's name,
 		// a plain folder with its directory's name
@@ -192,7 +192,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 			const labels = () => ({ title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }), workspaceName: title.workspaceName });
 			// Like the sessions folder management when the folder's session loads: the folder is mounted again with a new name
 			const rename = (newName: string) => changes(title, () => agentsWorkspace.updateFolders(0, 1, [{ uri, name: newName }]));
-			return { title, labels, rename };
+			return { title, labels, rename, agentsWorkspace };
 		}
 
 		test('names the window by the folder\'s mounted name, also after it changes as sessions load', async () => {
@@ -208,6 +208,23 @@ suite('Folder Location in Window Title and Command Center', () => {
 				updatedTitle: 'agent-host-protocol|agent-host-protocol',
 				afterSessionsLoad: { title: 'agent-host-protocol|agent-host-protocol', commandCenter: 'agent-host-protocol|agent-host-protocol', workspaceName: 'agent-host-protocol' },
 				plainFolder: { title: 'vscode2|vscode2', commandCenter: 'vscode2|vscode2', workspaceName: 'vscode2' },
+			});
+		});
+
+		test('names the window with 2 or more folders by the workspace file their session was created in, and by the Agents window otherwise', async () => {
+			const window = await createAgentsModeWindowTitle(URI.file('/work/vscode'), 'vscode', true);
+			await window.agentsWorkspace.addFolders([{ uri: URI.file('/work/agent-host-protocol'), name: 'agent-host-protocol' }]);
+			const unnamed = window.labels();
+			// Like the sessions folder management when it mounts a session created in a workspace file
+			const count = await changes(window.title, () => window.agentsWorkspace.setWorkspaceName('VS Code Agent Host'));
+			const named = window.labels();
+			await changes(window.title, () => window.agentsWorkspace.setWorkspaceName(undefined));
+
+			assert.deepStrictEqual({ unnamed, count, named, unnamedAgain: window.labels() }, {
+				unnamed: { title: 'Agents Window|Agents Window', commandCenter: 'Agents Window|Agents Window', workspaceName: 'Agents Window' },
+				count: 1,
+				named: { title: 'VS Code Agent Host|VS Code Agent Host', commandCenter: 'VS Code Agent Host|VS Code Agent Host', workspaceName: 'VS Code Agent Host' },
+				unnamedAgain: { title: 'Agents Window|Agents Window', commandCenter: 'Agents Window|Agents Window', workspaceName: 'Agents Window' },
 			});
 		});
 

@@ -253,6 +253,28 @@ suite('AgentsModeWorkspaceService', () => {
 		assert.deepStrictEqual({ folders: testObject.getWorkspace().folders.map(f => f.uri.toString()), folderEvents }, { folders: [folder.toString()], folderEvents: [] });
 	}));
 
+	test('names the workspace in the mode after what its folders follow, fires on a change only, and ignores it outside the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const events: string[] = [];
+		disposables.add(testObject.onDidChangeWorkspaceName(() => events.push(testObject.getWorkspace().name ?? '')));
+		testObject.setWorkspaceName('ignored');
+		const outsideMode = testObject.getWorkspace().name;
+		await testObject.setAgentsMode(true);
+		await testObject.addFolders([{ uri: joinPath(ROOT, 'vscode') }, { uri: joinPath(ROOT, 'agent-host-protocol') }]);
+		const inMode = testObject.getWorkspace().name;
+		testObject.setWorkspaceName('VS Code Agent Host');
+		testObject.setWorkspaceName('VS Code Agent Host');
+		const named = testObject.getWorkspace().name;
+		testObject.setWorkspaceName(undefined);
+
+		assert.deepStrictEqual({ outsideMode, inMode, named, unnamed: testObject.getWorkspace().name, events }, {
+			outsideMode: undefined,
+			inMode: 'Agents Window',
+			named: 'VS Code Agent Host',
+			unnamed: 'Agents Window',
+			events: ['Agents Window', 'VS Code Agent Host', 'Agents Window'],
+		});
+	}));
+
 	test('keeps the empty window id with one mounted folder in the mode, with the Agents window\'s workspace file', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		await testObject.setAgentsMode(true);
 		await testObject.addFolders([{ uri: joinPath(ROOT, 'folder') }]);

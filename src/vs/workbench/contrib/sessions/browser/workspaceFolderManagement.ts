@@ -104,11 +104,15 @@ class SessionWorkspaceFolderMount extends Disposable {
 			if (currentFolders.length > 0) {
 				await this.switchFolders(() => this.workspaceEditingService.removeFolders(currentFolders.map(folder => folder.uri), { donotNotifyError: true, force: true }));
 			}
+			this.workspaceEditingService.setWorkspaceName?.(undefined);
 			return;
 		}
 
+		// A session created in a workspace file names the workspace by it, as the sessions list does
+		const workspaceName = workspace?.workspaceConfig?.name;
 		if (currentFolders.length === 0) {
 			await this.workspaceEditingService.addFolders(activeSessionFolders, true);
+			this.workspaceEditingService.setWorkspaceName?.(workspaceName);
 			return;
 		}
 
@@ -116,11 +120,10 @@ class SessionWorkspaceFolderMount extends Disposable {
 			&& currentFolders.every((folder, index) =>
 				this.uriIdentityService.extUri.isEqual(folder.uri, activeSessionFolders[index].uri)
 				&& folder.name === activeSessionFolders[index].name);
-		if (foldersMatch) {
-			return;
+		if (!foldersMatch) {
+			await this.switchFolders(() => this.workspaceEditingService.updateFolders(0, currentFolders.length, activeSessionFolders, { donotNotifyError: true, force: true }));
 		}
-
-		await this.switchFolders(() => this.workspaceEditingService.updateFolders(0, currentFolders.length, activeSessionFolders, { donotNotifyError: true, force: true }));
+		this.workspaceEditingService.setWorkspaceName?.(workspaceName);
 	}
 
 	private async switchFolders(update: () => Promise<void>): Promise<void> {

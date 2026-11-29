@@ -139,7 +139,14 @@ class TestWorkspaceEditing extends mock<IWorkspaceEditingService>() {
 	/** Called while a folder update is still running, like the folders change event of the context service. */
 	onDidUpdateFolders: ((added: IWorkspaceFolderCreationData[], removed: IWorkspaceFolderCreationData[]) => void) | undefined;
 	/** The real workspace the calls are forwarded to, if any. */
-	delegate: Pick<IWorkspaceEditingService, 'addFolders' | 'removeFolders' | 'updateFolders'> | undefined;
+	delegate: Pick<IWorkspaceEditingService, 'addFolders' | 'removeFolders' | 'updateFolders' | 'setWorkspaceName'> | undefined;
+	/** The workspace name each folder update left, as the editor window's editing service forwards it to the Agents workspace. */
+	readonly workspaceNames: (string | undefined)[] = [];
+
+	override setWorkspaceName(name: string | undefined): void {
+		this.workspaceNames.push(name);
+		this.delegate?.setWorkspaceName?.(name);
+	}
 
 	override async addFolders(folders: IWorkspaceFolderCreationData[]): Promise<void> {
 		this.addFoldersCalls.push([...folders]);
@@ -828,6 +835,37 @@ suite('WorkspaceFolderManagementContribution', () => {
 				{ titleAndExplorer: 'vscode', breadcrumbs: 'vscode', changesView: 'vscode (fix-the-bug)' },
 				{ titleAndExplorer: 'vscode2', breadcrumbs: 'vscode2', changesView: 'vscode2' },
 			]);
+		});
+
+		test('names the workspace by the workspace file a multi-root session was created in, in the Agents window and in an editor window in Agents mode, also when the name arrives later', async () => {
+			const folders = [localFolder('/work/vscode'), localFolder('/work/agent-host-protocol')];
+			const inWorkspaceFile = (workspace: ISessionWorkspace, name: string): ISessionWorkspace => ({ ...workspace, workspaceConfig: { uri: URI.file('/work/agent-host.code-workspace'), name, folders: folders.map(folder => folder.root) } });
+			const nameIn = async (window: 'agentsWindow' | 'editorWindow') => {
+				const { activeSession, setMode, workspaceEditing, agentsWorkspace } = createContribution(window === 'agentsWindow' ? { agentsWorkspace: true } : { mode: WorkbenchMode.Editor, sessionLabels: true });
+				const name = () => agentsWorkspace ? agentsWorkspace.getWorkspace().name : workspaceEditing.workspaceNames.at(-1);
+				const workspace = showChatWorkspace(activeSession, makeWorkspace(folders, false));
+				await settle();
+				if (window === 'editorWindow') {
+					setMode(WorkbenchMode.Agents);
+					await settle();
+				}
+				const beforeSessionLoads = name();
+				// The session's details arrive in a new workspace value
+				workspace.set(inWorkspaceFile(makeWorkspace(folders, false), 'VS Code Agent Host'), undefined);
+				await settle();
+				const multiRoot = name();
+				workspace.set(makeWorkspace(folders[0], false), undefined);
+				await settle();
+				const folder = name();
+				workspace.set(undefined, undefined);
+				await settle();
+				return { beforeSessionLoads, multiRoot, folder, noSession: name() };
+			};
+
+			assert.deepStrictEqual({ agentsWindow: await nameIn('agentsWindow'), editorWindow: await nameIn('editorWindow') }, {
+				agentsWindow: { beforeSessionLoads: 'Agents Window', multiRoot: 'VS Code Agent Host', folder: 'Agents Window', noSession: 'Agents Window' },
+				editorWindow: { beforeSessionLoads: undefined, multiRoot: 'VS Code Agent Host', folder: undefined, noSession: undefined },
+			});
 		});
 
 		test('names a plain folder by its directory and a worktree by its repository', async () => {

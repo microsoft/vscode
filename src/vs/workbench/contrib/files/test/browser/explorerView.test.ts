@@ -72,6 +72,11 @@ class SwitchingContextService extends TestContextService {
 		return this.foldersChange.event;
 	}
 
+	readonly nameChange = new Emitter<void>();
+	override get onDidChangeWorkspaceName(): Event<void> {
+		return this.nameChange.event;
+	}
+
 	override getWorkbenchState(): WorkbenchState {
 		return this.state ?? super.getWorkbenchState();
 	}
@@ -351,6 +356,29 @@ suite('Files - ExplorerView', () => {
 				afterSessionsLoad: { name: 'agent-host-protocol', title: 'agent-host-protocol', ariaLabel: 'Explorer Section: agent-host-protocol' },
 				plainFolder: { name: 'vscode2', title: 'vscode2', ariaLabel: 'Explorer Section: vscode2' },
 				outsideMode: { name: 'agents (Workspace)', title: 'agents (Workspace)', ariaLabel: 'Explorer Section: agents (Workspace)' },
+			});
+		});
+
+		test('in Agents mode, names the header with 2 or more folders by the workspace file their session was created in', async () => {
+			const header = dom.append(document.body, $('.explorer-header-test'));
+			ds.add(toDisposable(() => header.remove()));
+			const headerLabels = () => ({ name: view.name, title: header.querySelector('.title')?.textContent, ariaLabel: header.querySelector('.title')?.getAttribute('aria-label') });
+			const agentsWorkspace = ds.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, uriIdentityService));
+			ds.add(agentsWorkspace.onDidChangeWorkspaceName(() => contextService.nameChange.fire()));
+			await agentsWorkspace.addFolders([{ uri: URI.file('/work/vscode'), name: 'vscode' }, { uri: URI.file('/work/agent-host-protocol'), name: 'agent-host-protocol' }]);
+			agentsModeActive = true;
+			contextService.switchState(WorkbenchState.WORKSPACE, agentsWorkspace.getWorkspace());
+			view.renderHeaderForTesting(header);
+			const unnamed = headerLabels();
+			// Like the sessions folder management when it mounts a session created in a workspace file
+			agentsWorkspace.setWorkspaceName('VS Code Agent Host');
+			const named = headerLabels();
+			agentsWorkspace.setWorkspaceName(undefined);
+
+			assert.deepStrictEqual({ unnamed, named, unnamedAgain: headerLabels() }, {
+				unnamed: { name: 'Agents Window', title: 'Agents Window', ariaLabel: 'Explorer Section: Agents Window' },
+				named: { name: 'VS Code Agent Host', title: 'VS Code Agent Host', ariaLabel: 'Explorer Section: VS Code Agent Host' },
+				unnamedAgain: { name: 'Agents Window', title: 'Agents Window', ariaLabel: 'Explorer Section: Agents Window' },
 			});
 		});
 

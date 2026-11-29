@@ -281,7 +281,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 			this._onDidChangeWorkbenchMode.fire(to.getWorkbenchMode());
 		}
 		// A folder window and the mode both have no workspace file, but their names differ by the workbench state and id
-		if (fromState !== to.getWorkbenchState() || fromWorkspace.id !== toWorkspace.id || fromWorkspace.configuration?.toString() !== toWorkspace.configuration?.toString()) {
+		if (fromState !== to.getWorkbenchState() || fromWorkspace.id !== toWorkspace.id || fromWorkspace.configuration?.toString() !== toWorkspace.configuration?.toString() || fromWorkspace.name !== toWorkspace.name) {
 			this._onDidChangeWorkspaceName.fire();
 		}
 		if (folderChanges) {
@@ -417,6 +417,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	setFolderLocation(location: URI, options?: { readonly trusted?: boolean; readonly isCurrent?: () => boolean; readonly onApplied?: () => void; readonly folder?: URI }): Promise<boolean> { return this.active.setFolderLocation(location, options); }
 	getFolderPrimaryLocation(folder: URI): URI | undefined { return this.active.getFolderPrimaryLocation?.(folder); }
 	setFolderPrimaryLocation(folder: URI, primary: URI | undefined): void { this.active.setFolderPrimaryLocation?.(folder, primary); }
+	setWorkspaceName(name: string | undefined): void { this.active.setWorkspaceName?.(name); }
 	setWorkbenchScope(scope: URI | undefined): void { this.active.setWorkbenchScope(scope); }
 	resetWorkbenchScope(): void { this.active.resetWorkbenchScope(); }
 
@@ -521,6 +522,7 @@ class ActiveAgentsWorkspace implements ActiveWorkspace {
 	}
 	getFolderPrimaryLocation(folder: URI) { return this.workspace.getPrimaryLocation(folder); }
 	setFolderPrimaryLocation(folder: URI, primary: URI | undefined) { this.workspace.setPrimaryLocation(folder, primary); }
+	setWorkspaceName(name: string | undefined) { this.workspace.setWorkspaceName(name); }
 	setWorkbenchScope(scope: URI | undefined) { this.workspace.setWorkbenchScope(scope); }
 	resetWorkbenchScope() { this.workspace.resetWorkbenchScope(); }
 
