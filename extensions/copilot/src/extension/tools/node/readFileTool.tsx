@@ -102,9 +102,9 @@ const getParamRanges = (params: ReadFileParams, snapshot: NotebookDocumentSnapsh
 		if (params.offset !== undefined && params.offset > snapshot.lineCount) {
 			throw new Error(`Invalid offset ${params.offset}: file only has ${snapshot.lineCount} line${snapshot.lineCount === 1 ? '' : 's'}. Line numbers are 1-indexed.`);
 		}
-		const limit = clamp(params.limit || Infinity, 1, MAX_LINES_PER_READ - 1);
+		const limit = clamp(params.limit || Infinity, 1, MAX_LINES_PER_READ);
 		start = clamp(params.offset ?? 1, 1, snapshot.lineCount);
-		end = clamp(start + limit, 1, snapshot.lineCount);
+		end = clamp(start + limit - 1, 1, snapshot.lineCount);
 		// signal truncation if we applied a limit to the lines other than what the model requested
 		truncated = limit !== params.limit && end < snapshot.lineCount;
 	} else {

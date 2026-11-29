@@ -326,13 +326,11 @@ suite('ReadFile', () => {
 
 			const input: IReadFileParamsV2 = {
 				filePath: '/workspace/file.ts',
-				offset: 2,
+				offset: 1,
 				limit: 1
 			};
 			const result = await toolsService.invokeTool(ToolName.ReadFile, { input, toolInvocationToken: null as never }, CancellationToken.None);
-			const resultString = await toolResultToString(accessor, result);
-			expect(resultString).toContain('line 2');
-			expect(resultString).not.toContain('line 3');
+			expect(await toolResultToString(accessor, result)).toMatchInlineSnapshot(`"line 1"`);
 		});
 
 	});
@@ -762,8 +760,8 @@ suite('ReadFile', () => {
 		});
 
 		test('handles offset and limit parameters for shortening, continuation and repeated reads', async () => {
-			const firstInput: IReadFileParamsV2 = { filePath: fileUri.fsPath, offset: 4, limit: 6 };
-			const nextInput: IReadFileParamsV2 = { filePath: fileUri.fsPath, offset: 11, limit: 9 };
+			const firstInput: IReadFileParamsV2 = { filePath: fileUri.fsPath, offset: 4, limit: 7 };
+			const nextInput: IReadFileParamsV2 = { filePath: fileUri.fsPath, offset: 11, limit: 10 };
 
 			expect({
 				firstRead: await invoke(firstInput),
@@ -932,8 +930,8 @@ suite('ReadFile', () => {
 
 			expect(result).toBeDefined();
 			// When reading a partial range of a skill file, it should say "Reading skill"
-			expect((result!.invocationMessage as MarkdownString).value).toBe('Reading skill [workspace](file:///workspace/test.skill.md?vscodeLinkType%3Dskill#2-2), lines 2 to 4');
-			expect((result!.pastTenseMessage as MarkdownString).value).toBe('Read skill [workspace](file:///workspace/test.skill.md?vscodeLinkType%3Dskill#2-2), lines 2 to 4');
+			expect((result!.invocationMessage as MarkdownString).value).toBe('Reading skill [workspace](file:///workspace/test.skill.md?vscodeLinkType%3Dskill#2-2), lines 2 to 3');
+			expect((result!.pastTenseMessage as MarkdownString).value).toBe('Read skill [workspace](file:///workspace/test.skill.md?vscodeLinkType%3Dskill#2-2), lines 2 to 3');
 
 			testAccessor.dispose();
 		});
@@ -1006,8 +1004,8 @@ suite('ReadFile', () => {
 
 			expect(result).toBeDefined();
 			// For non-.md skill files with range, skill name should be in backticks
-			expect((result!.invocationMessage as MarkdownString).value).toContain('Reading skill `workspace`: [](file:///workspace/test.skill#2-2), lines 2 to 4');
-			expect((result!.pastTenseMessage as MarkdownString).value).toContain('Read skill `workspace`: [](file:///workspace/test.skill#2-2), lines 2 to 4');
+			expect((result!.invocationMessage as MarkdownString).value).toContain('Reading skill `workspace`: [](file:///workspace/test.skill#2-2), lines 2 to 3');
+			expect((result!.pastTenseMessage as MarkdownString).value).toContain('Read skill `workspace`: [](file:///workspace/test.skill#2-2), lines 2 to 3');
 
 			testAccessor.dispose();
 		});
@@ -1044,8 +1042,8 @@ suite('ReadFile', () => {
 
 			expect(result).toBeDefined();
 			// When reading a partial range of a non-skill file, it should say "Reading"
-			expect((result!.invocationMessage as MarkdownString).value).toBe('Reading [](file:///workspace/test.ts#2-2), lines 2 to 4');
-			expect((result!.pastTenseMessage as MarkdownString).value).toBe('Read [](file:///workspace/test.ts#2-2), lines 2 to 4');
+			expect((result!.invocationMessage as MarkdownString).value).toBe('Reading [](file:///workspace/test.ts#2-2), lines 2 to 3');
+			expect((result!.pastTenseMessage as MarkdownString).value).toBe('Read [](file:///workspace/test.ts#2-2), lines 2 to 3');
 
 			testAccessor.dispose();
 		});
