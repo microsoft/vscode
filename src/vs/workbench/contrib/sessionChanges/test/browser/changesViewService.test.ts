@@ -1547,6 +1547,27 @@ suite('ChangesViewService', () => {
 			});
 		});
 
+		test('shows the failure of a folder that joined a repository found in another folder, not that of the folder it was found in', () => {
+			const work = URI.file('/work');
+			const mono = URI.file('/work/mono');
+			const monoLib = URI.file('/work/mono/lib');
+			const { service, repositories } = repositoriesOf(
+				[folder(work), folder(monoLib, gitRepository(monoLib, 'm')), folder(web, gitRepository(web, 'w'))],
+				// The host lists mono once, under the folder it was found in; lib is in it without a record of its own
+				[{ root: mono, folder: work, kind: SessionRepositoryKind.Nested }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+			);
+			const monoRepository = repositories.find(repository => repository.name === 'mono')!;
+			assert.deepStrictEqual({
+				folders: monoRepository.folders.map(uri => uri.path),
+				ofJoinedFolder: service.findRepositoryFailure(monoRepository, [{ workingDirectory: monoLib, message: 'Not loaded' }])?.message,
+				ofFolderItWasFoundIn: service.findRepositoryFailure(monoRepository, [{ workingDirectory: work, message: 'Folder' }])?.message,
+			}, {
+				folders: ['/work', '/work/mono/lib'],
+				ofJoinedFolder: 'Not loaded',
+				ofFolderItWasFoundIn: undefined,
+			});
+		});
+
 		test('compares a folder with a repository root by the case rules of its file system', () => {
 			const remote = (uri: URI) => uri.with({ scheme: 'vscode-agent-host', authority: 'remote' });
 			const [upper, lowerSub] = [URI.file('/work/Mono'), URI.file('/work/mono/sub')];

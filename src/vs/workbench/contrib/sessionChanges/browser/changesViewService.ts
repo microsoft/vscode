@@ -976,10 +976,11 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 
 	/** Why the changes of `repository` could not be loaded, among the `failures` a changeset reports per folder, if they could not. */
 	findRepositoryFailure(repository: IChangesRepository, failures: readonly ISessionChangesetFolderFailure[]): ISessionChangesetFolderFailure | undefined {
-		// A host reports a folder's own repository by the folder, and one found in it by its root
+		// A host reports a folder's own repository by the folder, and one found in it by its root: the failure of a folder of
+		// the repository is its own, that of a folder above it, where the repository was found, is not
 		const extUri = this.uriIdentityService.extUri;
 		return failures.find(failure => extUri.isEqual(failure.workingDirectory, repository.root)
-			|| repository.kind !== SessionRepositoryKind.Nested && repository.folders.some(folder => extUri.isEqual(failure.workingDirectory, folder)));
+			|| repository.folders.some(folder => extUri.isEqualOrParent(folder, repository.root) && extUri.isEqual(failure.workingDirectory, folder)));
 	}
 
 	/**
