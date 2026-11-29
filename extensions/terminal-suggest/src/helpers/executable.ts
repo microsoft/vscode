@@ -71,9 +71,10 @@ export class WindowsExecutableExtensionsCache {
 }
 
 function hasWindowsExecutableExtension(filePath: string, extensions: Set<string>): boolean {
-	const fileName = filePath.slice(Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/')) + 1);
+	// Windows file names are case-insensitive, for example `PING.EXE` in System32
+	const fileName = filePath.slice(Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/')) + 1).toLowerCase();
 	for (const ext of extensions) {
-		if (fileName.endsWith(ext)) {
+		if (fileName.endsWith(ext.toLowerCase())) {
 			return true;
 		}
 	}
