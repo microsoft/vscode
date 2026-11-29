@@ -135,6 +135,29 @@ suite('Editor Contrib - Line Operations', () => {
 				});
 		});
 
+		test('should sort a selection that shares a line with an already sorted selection', function () {
+			withTestCodeEditor(
+				[
+					'alpha',
+					'beta',
+					'aardvark'
+				], {}, (editor) => {
+					const model = editor.getModel()!;
+					const sortLinesAscendingAction = new SortLinesAscendingAction();
+
+					editor.setSelections([new Selection(1, 1, 2, 2), new Selection(2, 3, 3, 9)]);
+					executeAction(sortLinesAscendingAction, editor);
+					assert.deepStrictEqual({ lines: model.getLinesContent(), selections: editor.getSelections() }, {
+						lines: [
+							'alpha',
+							'aardvark',
+							'beta'
+						],
+						selections: [new Selection(1, 1, 2, 2), new Selection(2, 3, 3, 5)]
+					});
+				});
+		});
+
 		test('applies to whole document when selection is single line', function () {
 			withTestCodeEditor(
 				[
