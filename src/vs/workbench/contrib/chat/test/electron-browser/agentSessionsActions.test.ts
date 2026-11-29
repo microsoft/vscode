@@ -196,8 +196,9 @@ suite('OpenWorkspaceInAgentsWindowAction', () => {
 				openAgentsWindow: async options => { calls.push(options ?? {}); },
 			}));
 			await instantiationService.invokeFunction(accessor => new OpenWorkspaceInAgentsWindowAction().run(accessor));
-			assert.deepStrictEqual(calls.map(call => ({ folder: URI.revive(call.folderUri)?.path, isDefault: call.folderUriIsDefault })), [{
-				folder: activeFile ? '/second' : '/first', isDefault: undefined,
+			// It starts a new session also in an Agents window that is already open
+			assert.deepStrictEqual(calls.map(call => ({ folder: URI.revive(call.folderUri)?.path, isDefault: call.folderUriIsDefault, startsNewSession: call.startsNewSession })), [{
+				folder: activeFile ? '/second' : '/first', isDefault: undefined, startsNewSession: true,
 			}]);
 		});
 	}

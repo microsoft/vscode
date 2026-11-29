@@ -35,8 +35,7 @@ suite('Agents window reveal intent', () => {
 				sendAgentsWindowOpenIntent(harness.window, initiallyOpen, { context: OpenContext.API, cli }, {
 					folderUri: folder, reveal, revealRemoteAuthority: 'tunnel+box', source: AgentsWindowOpenSource.TitleBar,
 				});
-				// An open for a folder navigates an existing window too
-				assert.deepStrictEqual(harness.messages, [{
+				assert.deepStrictEqual(harness.messages, initiallyOpen && reveal === undefined ? [] : [{
 					channel: 'vscode:selectAgentsFolder',
 					args: [folder.toJSON(), reveal === 'new' ? 'new' : reveal?.toJSON(), AgentsWindowOpenSource.TitleBar, false, undefined, undefined, 'tunnel+box'],
 				}]);
@@ -48,23 +47,22 @@ suite('Agents window reveal intent', () => {
 		const harness = createHarness();
 		const config = { context: OpenContext.API, cli };
 		sendAgentsWindowOpenIntent(harness.window, false, config, { reveal: session });
-		// As Open Agents Window sends the editor window's folder as the default
-		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder, folderUriIsDefault: true });
-		sendAgentsWindowOpenIntent(harness.window, true, config, {});
+		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder });
 		assert.deepStrictEqual(harness.messages, [{
 			channel: 'vscode:selectAgentsFolder',
 			args: [undefined, session.toJSON(), AgentsWindowOpenSource.Unknown, false, undefined, undefined, undefined],
 		}]);
 	});
 
-	test('starts a new session for the workspace of an editor window in an existing window, not for its default folder', () => {
+	test('only Open in Agents starts a new session in an existing window; any other open for a folder only brings it forward', () => {
 		const harness = createHarness();
 		const config = { context: OpenContext.API, cli };
 		const workspace = { file: URI.file('/project/ab.code-workspace').toJSON(), folders: [folder.toJSON(), URI.file('/beta').toJSON()] };
-		// Open in Agents sends the window's folder and workspace
-		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder, workspace, source: AgentsWindowOpenSource.CommandPalette });
-		// Open Agents Window sends them as the defaults, which only bring the window forward
+		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder, workspace, startsNewSession: true, source: AgentsWindowOpenSource.CommandPalette });
+		// Open Agents Window sends the window's folder as a default
 		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder, folderUriIsDefault: true, workspace, source: AgentsWindowOpenSource.KeyboardShortcut });
+		// Open in Agents Window of a chat that is not a session yet sends the window's folder
+		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder, workspace, source: AgentsWindowOpenSource.ChatViewTitle });
 		assert.deepStrictEqual(harness.messages, [{
 			channel: 'vscode:selectAgentsFolder',
 			args: [folder.toJSON(), undefined, AgentsWindowOpenSource.CommandPalette, false, undefined, undefined, undefined, workspace],

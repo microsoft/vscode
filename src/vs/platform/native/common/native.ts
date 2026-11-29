@@ -109,6 +109,11 @@ export interface IOpenAgentsWindowOptions {
 	readonly draft?: IAgentsWindowDraft;
 	/** The multi-root workspace of the invoking editor window, to select it instead of {@link folderUri} where workspaces are enabled. */
 	readonly workspace?: IAgentsWindowWorkspace;
+	/**
+	 * Whether an Agents window that is already open starts a new session for {@link folderUri} or {@link workspace}, as
+	 * Open in Agents does from an editor window. Any other open without {@link reveal} only brings it forward.
+	 */
+	readonly startsNewSession?: boolean;
 }
 
 export interface ICPUProperties {

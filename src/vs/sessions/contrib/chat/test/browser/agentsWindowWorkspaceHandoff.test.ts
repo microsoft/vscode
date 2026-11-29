@@ -359,6 +359,28 @@ suite('Agents Window workspace handoff', () => {
 		});
 	});
 
+	test('Open in Agents opens a new session for the folder as New Session does, keeping an unsent draft\'s text', async () => {
+		const other = URI.file('/private/other');
+		const run = async (input: IChatDraft, folder: URI) => {
+			const harness = createHarness();
+			harness.edit(input);
+			// An explicit open for the editor window's folder, without a draft or a reveal
+			await harness.open(false, folder);
+			return { state: harness.states.at(-1), openings: harness.openingOptions, selected: harness.selections.map(selection => selection.folder.path), text: harness.input.inputText };
+		};
+		assert.deepStrictEqual({
+			empty: await run({ inputText: '', attachments: [] }, folderUri),
+			typed: await run({ inputText: 'Keep this draft', attachments: [] }, folderUri),
+			otherFolder: await run({ inputText: 'Keep this draft', attachments: [] }, other),
+		}, {
+			// New Session returns to the composer of the unsent new session; the folder is then selected in it, as the user
+			// would pick it, which leaves its text as it is
+			empty: { state: 'applied', openings: [true], selected: [folderUri.path], text: '' },
+			typed: { state: 'applied', openings: [true], selected: [folderUri.path], text: 'Keep this draft' },
+			otherFolder: { state: 'applied', openings: [true], selected: [other.path], text: 'Keep this draft' },
+		});
+	});
+
 	test('an empty composer accepts the source workspace even when defaults are not allowed', async () => {
 		const harness = createHarness();
 		harness.defaultAllowed = false;

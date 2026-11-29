@@ -215,6 +215,8 @@ export class OpenWorkspaceInAgentsWindowAction extends Action2 {
 			folderUri: getInvokingWorkspaceFolder(accessor) ?? accessor.get(IWorkspaceContextService).getWorkspace().folders[0]?.uri,
 			...(workspace ? { workspace } : undefined),
 			reveal: options?.reveal,
+			// An open Agents window starts a new session for this window's folder or workspace
+			startsNewSession: true,
 			source: options?.source ?? AgentsWindowOpenSource.CommandPalette,
 			...draftOptions,
 		});
