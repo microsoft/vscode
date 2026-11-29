@@ -57,7 +57,7 @@ import { readCopilotShellAttachment, readCopilotShellId, toCopilotBackgroundShel
 import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, SESSION_SANDBOX_PATHS_CHANGED, type ISandboxPathGrant } from '../../common/sandboxPathGrant.js';
 import { getSessionPathDisplay, type ISessionPathDisplay, type ISessionPathRoot } from '../../common/sessionPathDisplay.js';
 import { getCopilotBrowserSandboxNetworkRestrictions } from './copilotSandboxPolicy.js';
-import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, AgentHostNextActionPredictionIncludeUnsentInputConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionIncludeUnsentInputConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { copilotConnectorServers, reconcileCopilotConnectors, type ICopilotConnectorServer, type ICopilotConnectorServers } from './copilotConnectors.js';
 import { copilotConnectorsScope } from '../../../github/common/connectors/connectors.js';
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
@@ -177,7 +177,7 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
-import { CopilotNextActionPredictionBridge, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, type CopilotNextActionPredictionHub, type INextActionPredictionSettings } from './copilotNextActionPrediction.js';
+import { answeredByAssistantMessage, appliedSteerMarkdown, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, type CopilotNextActionPredictionHub, type INextActionPredictionSettings } from './copilotNextActionPrediction.js';
 import { readNextActionSuggestionId, withAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
@@ -8562,7 +8562,10 @@ export class CopilotAgentSession extends Disposable {
 			wrapper.session,
 			wrapper.onNextActionPredictionChanged,
 			state,
-			() => this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionIncludeUnsentInputConfigKey) !== false,
+			() => ({
+				shown: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionEnabledConfigKey) === true,
+				includeUnsentInput: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionIncludeUnsentInputConfigKey) !== false,
+			}),
 			this._logService,
 		));
 		for (const [ahpRequestId, link] of this._inputRequestLinks) {
@@ -8573,6 +8576,21 @@ export class CopilotAgentSession extends Disposable {
 		}
 		this._nextActionPrediction = bridge;
 		return bridge;
+	}
+
+	/** A steer Next Action Prediction applied shows in the running turn as the assistant's, in its own part (CLIENTS.md §4.4). */
+	private _emitAppliedSteer(text: string): void {
+		const state = this._getResponsePartState(undefined);
+		if (!state || !this._currentTurn.value) {
+			return;
+		}
+		// The agent's next words start a new part after it.
+		state.markdownPartIds.delete('');
+		this._emitAction({
+			type: ActionType.ChatResponsePart,
+			turnId: this._turnId,
+			part: { kind: ResponsePartKind.Markdown, id: generateUuid(), content: appliedSteerMarkdown(text) },
+		}, undefined, true);
 	}
 
 	/** Links an input request the host minted an id for to the runtime's, for the bridge it has or a later one. */
@@ -10177,6 +10195,7 @@ export class CopilotAgentSession extends Disposable {
 	private _subscribeToPermissionConfigChanges(): void {
 		this._register(this._configurationService.onDidRootConfigChange(() => {
 			void this._syncNextActionPredictionOptions();
+			this._nextActionPrediction?.clientSettingsChanged();
 			void this._syncPermissionModeAfterConfigChange();
 			void this._syncAssistedApprovalInstructionsAfterConfigChange();
 			void this._syncImageGenerationAfterConfigChange();
@@ -11935,6 +11954,9 @@ export class CopilotAgentSession extends Disposable {
 		store.add(wrapper.onUserMessage(e => {
 			this._grepSearchNudge.recordUserMessage(e);
 			if (isSyntheticUserMessage(e)) {
+				if (isNextActionPredictionSteer(e)) {
+					this._emitAppliedSteer(e.data.content);
+				}
 				return;
 			}
 			if (e.agentId) {
@@ -12725,7 +12747,9 @@ export class CopilotAgentSession extends Disposable {
 			const complete = (authoritativeOutput?: string) => {
 				const result: ToolCallResult = {
 					success: e.data.success,
-					pastTenseMessage: getPastTenseMessage(tracked.toolName, displayName, tracked.parameters, e.data.success, e.data.success ? toolOutput : undefined, path => this._resolveDisplayFilePath(path), this._resolveAgentName, tracked.meta?.[imageGenerationToolMetaKey], this._resolveSubagentChat),
+					pastTenseMessage: tracked.toolName === CopilotToolName.AskUser && isAnsweredByNextActionPredictionTelemetry(e.data.toolTelemetry)
+						? answeredByAssistantMessage()
+						: getPastTenseMessage(tracked.toolName, displayName, tracked.parameters, e.data.success, e.data.success ? toolOutput : undefined, path => this._resolveDisplayFilePath(path), this._resolveAgentName, tracked.meta?.[imageGenerationToolMetaKey], this._resolveSubagentChat),
 					content: content.length > 0 ? content : undefined,
 					structuredContent: e.data.result?.structuredContent as Record<string, unknown> | undefined,
 					resultMetadata: getSdkMcpResultMeta(e.data.result),

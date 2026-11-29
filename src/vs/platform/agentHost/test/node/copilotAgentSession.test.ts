@@ -19761,6 +19761,20 @@ Use the attached image as context.
 			assert.strictEqual(turnStarted, undefined, 'synthetic user messages should not promote steering to a turn');
 		});
 
+		test('a steer Next Action Prediction applied shows in the running turn as the assistant\'s, without its note for the model', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('turn-original');
+
+			mockSession.fire('user.message', {
+				content: 'Run the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>',
+				source: 'next-action-prediction',
+			} as SessionEventPayload<'user.message'>['data']);
+
+			const actions = getActions(signals);
+			assert.strictEqual(actions.find(a => a.type === ActionType.ChatTurnStarted), undefined);
+			assert.deepStrictEqual(actions.flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.Markdown ? [a.part.content] : []), ['**Steered by your assistant:** Run the unit tests']);
+		});
+
 		test('does not flip turns for subagent user messages', async () => {
 			const sessionDatabase = new TestSessionDatabase();
 			const { session, mockSession, signals } = await createAgentSession(disposables, { sessionDatabase });

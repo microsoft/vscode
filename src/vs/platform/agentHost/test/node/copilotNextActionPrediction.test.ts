@@ -48,9 +48,9 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; includeText?: boolean; chat?: URI } = {}) {
+	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; includeText?: boolean; shown?: () => boolean; chat?: URI } = {}) {
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, () => options.includeText ?? true, new NullLogService()));
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, () => ({ shown: options.shown?.() ?? true, includeUnsentInput: options.includeText ?? true }), new NullLogService()));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));
 		return { bridge, changed, published };
@@ -135,6 +135,44 @@ suite('CopilotNextActionPrediction', () => {
 		assert.ok(resent.version > dropped.version);
 	});
 
+	test('with VS Code\'s setting off, a session another client turned on reads as served but shows and reports nothing', async () => {
+		const session = new FakeSession();
+		let shown = true;
+		const state: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: true } };
+		session.getResult = { epoch: 1, revision: 1, suggestions: [suggestion('r')], active: true, state };
+		const { bridge, published } = createBridge(session, { state, shown: () => shown });
+		await bridge.start();
+		bridge.updatePresence('w', { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true });
+		shown = false;
+		bridge.clientSettingsChanged();
+		assert.deepStrictEqual(published.at(-1)?.state, { owned: true, active: true, userFacing: false, harness: { answerQuestions: false, applySteers: true } });
+		assert.deepStrictEqual(published.at(-1)?.suggestions, []);
+		// What it reported as a viewer is withdrawn once; then it reports nothing.
+		assert.deepStrictEqual(session.presence.at(-1), { clientFocused: false, sessionVisible: false, inputFocused: false });
+		const presenceCount = session.presence.length;
+		bridge.updatePresence('w', { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false });
+		bridge.report({ suggestionId: 'r', action: 'shown' });
+		assert.strictEqual(session.presence.length, presenceCount);
+		assert.deepStrictEqual(session.reports, []);
+		// The applySteers guardrail still learns that the input holds text, but not the text.
+		bridge.updateInput('w', { kind: 'composer', text: 'typing' });
+		assert.deepStrictEqual(session.inputs.at(-1)?.length, 6);
+		assert.strictEqual(session.inputs.at(-1)?.text, undefined);
+	});
+
+	test('the hub lists released chats as served until they resume', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		await bridge.start();
+		const registration = hub.register(bridge);
+		assert.deepStrictEqual(hub.snapshots().map(s => s.state?.active), [true]);
+		registration.dispose();
+		assert.deepStrictEqual(hub.snapshots().map(s => [s.chat, s.state?.owned, s.state?.active]), [[CHAT.toString(), true, false]]);
+		assert.strictEqual((await hub.get(CHAT))?.state?.owned, true);
+	});
+
 	test('the notifier falls back to the most recently focused window', async () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
@@ -149,6 +187,26 @@ suite('CopilotNextActionPrediction', () => {
 		assert.strictEqual(published.at(-1)?.notifier, 'b');
 		// A window that had focus with it wins.
 		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false }]);
+		changed.fire({ epoch: 1, revision: 2, cause: 'suggested', suggestionId: 's2', suggestions: [suggestion('s2', { kind: 'steer' })] });
+		assert.strictEqual(published.at(-1)?.notifier, 'a');
+	});
+
+	test('the notifier is one of the windows that show the chat, never another chat\'s', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const other = URI.parse('agent-host-chat:/other');
+		const { bridge, changed, published } = createBridge(new FakeSession());
+		const otherBridge = createBridge(new FakeSession(), { chat: other }).bridge;
+		store.add(hub.register(bridge));
+		store.add(hub.register(otherBridge));
+		await bridge.start();
+		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
+		// Window b is the most recently focused, but doesn't show this chat.
+		hub.updatePresence('b', [{ chat: other.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		assert.strictEqual(published.at(-1)?.notifier, 'a');
+		hub.updatePresence('c', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
+		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
 		changed.fire({ epoch: 1, revision: 2, cause: 'suggested', suggestionId: 's2', suggestions: [suggestion('s2', { kind: 'steer' })] });
 		assert.strictEqual(published.at(-1)?.notifier, 'a');
 	});
@@ -241,7 +299,7 @@ suite('CopilotNextActionPrediction', () => {
 		const session = new FakeSession();
 		let includeText = true;
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(CHAT, {}, session, changed.event, ON, () => includeText, new NullLogService()));
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(CHAT, {}, session, changed.event, ON, () => ({ shown: true, includeUnsentInput: includeText }), new NullLogService()));
 		bridge.updateInput('a', { kind: 'composer', text: 'from a' });
 		includeText = false;
 		bridge.updateInput('b', { kind: 'composer', text: 'from b' });

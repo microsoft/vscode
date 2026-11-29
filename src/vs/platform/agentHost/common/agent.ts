@@ -2166,6 +2166,8 @@ export interface IAgentNextActionPrediction {
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
 	reportActivity(events: readonly IAgentHostNextActionActivityEvent[]): void;
 	reportArchived(chat: URI, archived: boolean): void;
+	/** The user kept or undid the agent's edits of `uris` in the chat. */
+	reportEditDecision(chat: URI, uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void;
 	reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
 	/** Drops a disconnected client's presence and input. */
 	clientDisconnected(clientId: string): void;

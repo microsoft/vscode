@@ -1048,6 +1048,7 @@ export interface IAgentServiceNextActionPrediction {
 	/** A client's unsent text in one of a chat's inputs, from its AHP actions. */
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
 	reportArchived(chat: URI, archived: boolean): void;
+	reportEditDecision(chat: URI, uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void;
 	reportActivity(events: readonly IAgentHostNextActionActivityEvent[]): void;
 	reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
 	clientDisconnected(clientId: string): void;
@@ -1064,6 +1065,9 @@ export interface IAgentConnectionNextActionPrediction {
 	updatePresence(presence: readonly IAgentHostNextActionPredictionPresence[]): Promise<void>;
 	reportActivity(events: readonly IAgentHostNextActionActivityEvent[]): Promise<void>;
 	reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
+	/** Every chat the host serves that this client may see, with its snapshot: read on connect, not waited for. */
+	list(): Promise<readonly IAgentHostNextActionPredictionSnapshot[]>;
+	reportEditDecision(chat: URI, uris: readonly URI[], decision: 'kept' | 'undone'): Promise<void>;
 }
 
 export interface IAgentService {

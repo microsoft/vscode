@@ -141,6 +141,8 @@ export const agentHostNextActionPredictionReportParamsValidator = vObj({ chat: v
 /** Every chat a window shows that the host serves, replacing what the window reported before. */
 export const agentHostNextActionPredictionPresenceParamsValidator = vObj({ presence: vArray(agentHostNextActionPredictionPresenceValidator) });
 export const agentHostNextActionPredictionActivityParamsValidator = vObj({ events: vArray(activityEventValidator) });
+export const agentHostNextActionPredictionListParamsValidator = vObj({});
+export const agentHostNextActionPredictionEditDecisionParamsValidator = vObj({ chat: vString(), uris: vArray(vString()), decision: vEnum('kept', 'undone') });
 export const agentHostNextActionPredictionSessionsParamsValidator = vObj({
 	chat: vString(),
 	/** N1's `ChatSessionInfo`s, as the runtime takes them. */

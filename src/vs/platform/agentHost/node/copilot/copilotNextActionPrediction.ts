@@ -5,6 +5,8 @@
 
 import type { CopilotSession, NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionPredictionUpdatePresenceRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import { raceTimeout } from '../../../../base/common/async.js';
+import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.js';
+import { localize } from '../../../../nls.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -28,6 +30,35 @@ export interface ICopilotNextActionPredictionSession {
 		readonly nextActionPrediction: Pick<NextActionPredictionRpc, 'get' | 'suggest' | 'reportInteraction' | 'updateInput' | 'updatePresence' | 'reportActivity' | 'reportSessions'>;
 		readonly options: Pick<CopilotSession['rpc']['options'], 'update'>;
 	};
+}
+
+/** The `source` of a steer the runtime's harness applied itself, in autopilot (CLIENTS.md §4.4). */
+export const NextActionPredictionMessageSource = 'next-action-prediction';
+
+/** A root `user.message` that is a steer Next Action Prediction applied: never the user's own message. */
+export function isNextActionPredictionSteer(event: { readonly type: string; readonly agentId?: string; readonly data?: unknown }): boolean {
+	const source = event.type === 'user.message' ? (event.data as { readonly source?: unknown } | undefined)?.source : undefined;
+	return !event.agentId && typeof source === 'string' && source.toLowerCase() === NextActionPredictionMessageSource;
+}
+
+/** The text without the model-only note the runtime appends for the agent (CLIENTS.md §4.5): never shown. */
+export function withoutModelNote(text: string): string {
+	return text.replace(/\s*<system_reminder>[\s\S]*?<\/system_reminder>\s*$/, '');
+}
+
+/** An applied steer as the turn shows it: labeled the assistant's, with its text alone. */
+export function appliedSteerMarkdown(text: string): string {
+	return localize('nextActionPrediction.appliedSteer', "**Steered by your assistant:** {0}", escapeMarkdownSyntaxTokens(withoutModelNote(text)));
+}
+
+/** Whether an `ask_user` result's tool telemetry says Next Action Prediction answered it (`answered_by`). */
+export function isAnsweredByNextActionPredictionTelemetry(toolTelemetry: unknown): boolean {
+	const t = toolTelemetry as { readonly answered_by?: unknown; readonly properties?: { readonly answered_by?: unknown } } | undefined;
+	return (t?.properties?.answered_by ?? t?.answered_by) === 'next_action_prediction';
+}
+
+export function answeredByAssistantMessage(): string {
+	return localize('nextActionPrediction.answeredByAssistant', "Answered by your assistant");
 }
 
 /** How long an answer waits for the `used` report that links it to its suggestion (CLIENTS.md §3.9). */
@@ -125,15 +156,45 @@ export function aggregateNextActionPresence(entries: readonly IPresenceEntry[]):
 	};
 }
 
-/** The client whose window notifies of a new steer: the one that last had focus with the chat shown, else none. */
-export function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEntry>): string | undefined {
-	let best: [string, IPresenceEntry] | undefined;
-	for (const entry of entries) {
-		if (entry[1].focusedWithChatAt > 0 && (!best || entry[1].focusedWithChatAt > best[1].focusedWithChatAt)) {
-			best = entry;
+/**
+ * The client whose window notifies of a new steer and lists the other sessions (CLIENTS.md §3.17): of the windows
+ * that show the chat, the one that last had focus with it on screen, else the most recently focused of them, else the
+ * one that reported last.
+ */
+export function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEntry>, focusedAt: (clientId: string) => number | undefined = () => undefined): string | undefined {
+	let best: [string, number] | undefined;
+	for (const [clientId, entry] of entries) {
+		if (entry.focusedWithChatAt > 0 && (!best || entry.focusedWithChatAt > best[1])) {
+			best = [clientId, entry.focusedWithChatAt];
+		}
+	}
+	if (best) {
+		return best[0];
+	}
+	for (const clientId of entries.keys()) {
+		const at = focusedAt(clientId);
+		if (at !== undefined && (!best || at > best[1])) {
+			best = [clientId, at];
+		}
+	}
+	if (best) {
+		return best[0];
+	}
+	// None of them had focus yet: the one that reported last, so that still only one notifies.
+	for (const [clientId, entry] of entries) {
+		if (!best || entry.reportedAt > best[1]) {
+			best = [clientId, entry.reportedAt];
 		}
 	}
 	return best?.[0];
+}
+
+/** What VS Code's own settings say of a session it shows: whether it shows suggestions at all, and sends typed text. */
+export interface ICopilotNextActionPredictionClientSettings {
+	/** `chat.nextActionPrediction.enabled`: off, VS Code renders nothing and reports nothing as a viewer (RUNTIME.md §10.3). */
+	readonly shown: boolean;
+	/** `chat.nextActionPrediction.includeUnsentInput`. */
+	readonly includeUnsentInput: boolean;
 }
 
 export function composerInputId(clientId: string): string {
@@ -172,7 +233,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private _publishedOnce = false;
 	private _seq = 0;
 	private _lastSuggestionId: string | undefined;
-	private _notifierFallback: () => string | undefined = () => undefined;
+	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
+	private _lastInteractionId: string | undefined;
+	private _clientSettingsKey: string;
 
 	private readonly _used = new Map<string, Promise<unknown>>();
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
@@ -194,11 +257,12 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		private readonly _session: ICopilotNextActionPredictionSession,
 		onChanged: Event<NextActionPredictionChangedData>,
 		state: NextActionPredictionEffectiveState | undefined,
-		private readonly _includeUnsentInput: () => boolean,
+		private readonly _clientSettings: () => ICopilotNextActionPredictionClientSettings,
 		private readonly _logService: ILogService,
 	) {
 		super();
 		this._state = state;
+		this._clientSettingsKey = JSON.stringify(_clientSettings());
 		// Subscribe first, then `get` (CLIENTS.md §3.1): the newer of the two wins.
 		this._register(onChanged(data => {
 			if (this._snapshot.accept(data)) {
@@ -213,8 +277,22 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		return !this._unsupported && !!this._state && this._state.reason !== 'remote_session';
 	}
 
+	/** The runtime offers suggestions to clients, and VS Code shows them. */
 	get userFacing(): boolean {
-		return this.owned && !!this._state?.userFacing;
+		return this.owned && !!this._state?.userFacing && this._clientSettings().shown;
+	}
+
+	/** VS Code's settings changed: what it shows, reports and sends follows them. */
+	clientSettingsChanged(): void {
+		const key = JSON.stringify(this._clientSettings());
+		if (key === this._clientSettingsKey) {
+			return;
+		}
+		this._clientSettingsKey = key;
+		if (this._publishedOnce) {
+			this._publish(undefined);
+		}
+		this._resendPresenceAndInputs();
 	}
 
 	get state(): IAgentHostNextActionPredictionState {
@@ -226,6 +304,12 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			...(s?.reason ? { reason: s.reason } : {}),
 			harness: { answerQuestions: this.owned && !!s?.harness.answerQuestions, applySteers: this.owned && !!s?.harness.applySteers },
 		};
+	}
+
+	/** Typed text reaches the runtime only while VS Code shows suggestions and the user allows it (§3.13). */
+	private get _sendsText(): boolean {
+		const settings = this._clientSettings();
+		return settings.shown && settings.includeUnsentInput;
 	}
 
 	private get _consumesInput(): boolean {
@@ -290,9 +374,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		return this._started || this._state ? this._project(undefined) : undefined;
 	}
 
-	/** Where to look for the notifier when no window had focus with this chat: the most recently focused window. */
-	setNotifierFallback(fallback: () => string | undefined): void {
-		this._notifierFallback = fallback;
+	/** When each window last had focus, for picking the notifier among the windows that show this chat. */
+	setFocusTimes(focusedAt: (clientId: string) => number | undefined): void {
+		this._focusedAt = focusedAt;
 	}
 
 	private _publish(suggestionId: string | undefined): void {
@@ -302,7 +386,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	private _project(suggestionId: string | undefined): IAgentNextActionPredictionChange {
-		const notifier = pickNextActionNotifier(this._presence) ?? this._notifierFallback();
+		const notifier = pickNextActionNotifier(this._presence, this._focusedAt);
 		return {
 			chat: this.chat.toString(),
 			epoch: Math.max(0, this._snapshot.epoch),
@@ -363,6 +447,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	/** The runtime's `interactionId` of a turn the host knows by `turnId`. */
 	recordTurn(interactionId: string, turnId: string): void {
+		this._lastInteractionId = interactionId;
 		this._turnByInteraction.set(interactionId, turnId);
 	}
 
@@ -435,16 +520,17 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	private _sendPresence(force: boolean): void {
-		if (!this.userFacing) {
+		// Not a viewer while VS Code doesn't show suggestions: what it reported before is withdrawn, once.
+		if (!this.userFacing && this._lastPresenceKey === undefined) {
 			return;
 		}
-		const aggregate = aggregateNextActionPresence([...this._presence.values()])
-			?? { clientFocused: false, sessionVisible: false, inputFocused: false };
+		const unobserved = { clientFocused: false, sessionVisible: false, inputFocused: false };
+		const aggregate = this.userFacing ? aggregateNextActionPresence([...this._presence.values()]) ?? unobserved : unobserved;
 		const key = JSON.stringify(aggregate);
 		if (!force && key === this._lastPresenceKey) {
 			return;
 		}
-		this._lastPresenceKey = key;
+		this._lastPresenceKey = this.userFacing ? key : undefined;
 		void this._session.rpc.nextActionPrediction.updatePresence(aggregate)
 			.catch(error => this._logService.trace('[NAP] updatePresence dropped', error));
 	}
@@ -473,7 +559,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			target,
 			length,
 			focused,
-			...(this._includeUnsentInput() && length > 0 ? { text } : {}),
+			...(this._sendsText && length > 0 ? { text } : {}),
 		};
 		if (length > 0) {
 			this._inputs.set(inputId, { clientId, request: { ...request, ...(text ? { text } : {}) } });
@@ -513,6 +599,13 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			.catch(error => this._logService.trace('[NAP] reportActivity dropped', error));
 	}
 
+	/** The user kept or undid edits: attributed to the chat's latest request, whose edits a decision is about in practice. */
+	reportEditDecision(uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void {
+		if (this._lastInteractionId && uris.length) {
+			this.reportActivity([{ kind: 'editDecision', requestId: this._lastInteractionId, uris: [...uris], decision }]);
+		}
+	}
+
 	/** Whether the bridge takes the user's moves for its runtime: the runtime fans them out to its sessions. */
 	get takesActivity(): boolean {
 		return this.owned && !!this._state?.active;
@@ -536,6 +629,8 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	private readonly _bridges = new ResourceMap<CopilotNextActionPredictionBridge>();
 	private readonly _presenceByClient = new Map<string, readonly IAgentHostNextActionPredictionPresence[]>();
 	private readonly _focusedAt = new Map<string, number>();
+	/** A served chat whose SDK session was released: still served, nothing on offer, until it resumes. */
+	private readonly _released = new ResourceMap<IAgentNextActionPredictionChange>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
 
 	private readonly _onDidChange = this._register(new Emitter<IAgentNextActionPredictionChange>());
@@ -544,7 +639,8 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	register(bridge: CopilotNextActionPredictionBridge): IDisposable {
 		const chat = bridge.chat;
 		this._bridges.set(chat, bridge);
-		bridge.setNotifierFallback(() => this._mostRecentlyFocusedClient());
+		bridge.setFocusTimes(clientId => this._focusedAt.get(clientId));
+		this._released.delete(chat);
 		const listener = bridge.onDidChange(change => this._onDidChange.fire(change));
 		for (const [clientId, presence] of this._presenceByClient) {
 			const p = presence.find(x => x.chat === chat.toString());
@@ -562,7 +658,11 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				// Nothing is on offer while no runtime session runs the chat; it still counts as served, so the
 				// extension doesn't take it up between a release and the next resume.
 				const state = bridge.state;
-				this._onDidChange.fire({ chat: chat.toString(), epoch: 0, revision: 0, suggestions: [], state: { ...state, active: false, userFacing: false }, seq: ++publishSeq });
+				const released: IAgentNextActionPredictionChange = { chat: chat.toString(), epoch: 0, revision: 0, suggestions: [], state: { ...state, active: false, userFacing: false }, seq: ++publishSeq };
+				if (state.owned) {
+					this._released.set(chat, released);
+				}
+				this._onDidChange.fire(released);
 			}
 		});
 	}
@@ -571,23 +671,23 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		return this._bridges.get(chat);
 	}
 
-	/** Every served chat's snapshot, for a window that just connected. */
+	/** Every served chat's snapshot, for a window that just connected: live ones and released ones. */
 	snapshots(): IAgentNextActionPredictionChange[] {
-		return [...this._bridges.values()].flatMap(bridge => bridge.snapshot() ?? []);
+		return [...[...this._bridges.values()].flatMap(bridge => bridge.snapshot() ?? []), ...this._released.values()];
 	}
 
-	private _mostRecentlyFocusedClient(): string | undefined {
-		let best: [string, number] | undefined;
-		for (const entry of this._focusedAt) {
-			if (!best || entry[1] > best[1]) {
-				best = entry;
-			}
+	clientSettingsChanged(): void {
+		for (const bridge of this._bridges.values()) {
+			bridge.clientSettingsChanged();
 		}
-		return best?.[0];
+	}
+
+	reportEditDecision(chat: URI, uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void {
+		this._bridges.get(chat)?.reportEditDecision(uris, decision);
 	}
 
 	async get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined> {
-		return this._bridges.get(chat)?.snapshot();
+		return this._bridges.get(chat)?.snapshot() ?? this._released.get(chat);
 	}
 
 	async suggest(chat: URI, request: IAgentHostNextActionPredictionSuggestRequest): Promise<IAgentHostNextActionPredictionSuggestResult | undefined> {

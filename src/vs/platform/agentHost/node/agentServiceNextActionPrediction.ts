@@ -84,6 +84,10 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		this._forChat(chat)?.nap.updateInput(chat, clientId, input);
 	}
 
+	reportEditDecision(chat: URI, uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void {
+		this._forChat(chat)?.nap.reportEditDecision(chat, uris, decision);
+	}
+
 	reportArchived(chat: URI, archived: boolean): void {
 		this._forChat(chat)?.nap.reportArchived(chat, archived);
 	}

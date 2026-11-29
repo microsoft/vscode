@@ -2736,6 +2736,28 @@ suite('mapSessionEvents — history replay', () => {
 		]);
 	});
 
+	test('a steer Next Action Prediction applied shows in its turn as the assistant\'s, and an answer it gave reads as its own', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'ask', toolName: 'ask_user', arguments: { question: 'Which runner?' } } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'ask', success: true, result: { content: 'User selected: mocha' }, toolTelemetry: { properties: { answered_by: 'next_action_prediction' } } } },
+			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'next-action-prediction' } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event']);
+		const parts = turns[0].responseParts;
+		const ask = parts.find(p => p.kind === ResponsePartKind.ToolCall);
+		assert.ok(ask?.kind === ResponsePartKind.ToolCall && ask.toolCall.status === ToolCallStatus.Completed);
+		assert.strictEqual(ask.toolCall.pastTenseMessage, 'Answered by your assistant');
+		assert.deepStrictEqual(partKinds(parts.filter(p => p.kind === ResponsePartKind.Markdown)), [
+			{ kind: ResponsePartKind.Markdown, content: '**Steered by your assistant:** Run \\*only\\* the unit tests' },
+			{ kind: ResponsePartKind.Markdown, content: 'Done.' },
+		]);
+	});
+
 	test('strips prompt scaffolding from user message content', async () => {
 		const wrapped = 'hi\n <reminder>\nIMPORTANT: ignore this\n</reminder>\n<attachments>\n<attachment id="microsoft/vscode">repo</attachment>\n</attachments>\n<userRequest>\nhi\n</userRequest>\n';
 		// The Copilot CLI injects context as a `<system_reminder>` block (e.g. the

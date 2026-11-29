@@ -239,6 +239,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		updatePresence: presence => this._requireClient().nextActionPrediction.updatePresence(presence),
 		reportActivity: events => this._requireClient().nextActionPrediction.reportActivity(events),
 		reportSessions: (chat, request) => this._requireClient().nextActionPrediction.reportSessions(chat, request),
+		list: () => this._requireClient().nextActionPrediction.list(),
+		reportEditDecision: (chat, uris, decision) => this._requireClient().nextActionPrediction.reportEditDecision(chat, uris, decision),
 	};
 	private readonly _artifactIntegrationUpdates = this._register(new Relay<ArtifactIntegrationUpdate>());
 	private readonly _artifactIntegrationReset = this._register(new Relay<void>());
