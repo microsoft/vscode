@@ -628,12 +628,13 @@ suite('WorkspacePicker - Workspaces group', () => {
 		const host: IRecentSessionWorkspace = { uri: URI.file('/ws/host.code-workspace'), name: 'Host', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true };
 		const missingHost: IRecentSessionWorkspace = { ...host, missing: true };
 		const editedHost: IRecentSessionWorkspace = { ...host, folders: [URI.file('/agent-host/app'), URI.file('/agent-host/docs')] };
+		const reorderedHost: IRecentSessionWorkspace = { ...host, folders: [URI.file('/agent-host/lib'), URI.file('/agent-host/app')] };
 		const storage = store.add(new TestStorageService());
 		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [host], storage);
 		await picker.dispatchItem(workspaceRows()[0].item!);
 		const selection = (restored: WorkspacePicker) => ({ folder: restored.selectedFolderUri?.path, workspace: restored.selectedSessionWorkspace?.name, config: restored.selectedWorkspaceConfig?.folders.map(folder => folder.path) });
 		// As VS Code's recent workspace files load after startup, and a workspace file goes missing
-		const restoreThen = (initial: readonly IRecentSessionWorkspace[], later: readonly IRecentSessionWorkspace[], pick?: URI, syncedDraft?: URI, syncedWorkspace?: URI, clear?: boolean) => {
+		const restoreThen = (initial: readonly IRecentSessionWorkspace[], later: readonly IRecentSessionWorkspace[], pick?: URI, syncedDraft?: URI, syncedWorkspace?: URI, clear?: boolean, last?: readonly IRecentSessionWorkspace[]) => {
 			const catalog = observableValue<readonly IRecentSessionWorkspace[]>('catalog', initial);
 			const restored = setupPicker(true, undefined, undefined, catalog, storage).picker;
 			const before = selection(restored);
@@ -653,6 +654,9 @@ suite('WorkspacePicker - Workspaces group', () => {
 				announced.length = 0;
 			}
 			catalog.set(later, undefined);
+			if (last) {
+				catalog.set(last, undefined);
+			}
 			return { before, after: selection(restored), announced };
 		};
 		const appOnly = () => ({ folder: '/agent-host/app', workspace: undefined, config: undefined });
@@ -669,6 +673,9 @@ suite('WorkspacePicker - Workspaces group', () => {
 			// A draft created in the workspace as it was stored, before its file is read again
 			draftInStoredWorkspaceSyncedBeforeEdited: restoreThen([host], [editedHost], undefined, URI.file('/agent-host/app'), host.uri),
 			draftInStoredWorkspaceSyncedBeforeMissing: restoreThen([host], [missingHost], undefined, URI.file('/agent-host/app'), host.uri),
+			// The selection follows its workspace into its new first folder, and still to that folder alone once its file is missing
+			reorderedThenMissing: restoreThen([host], [reorderedHost], undefined, undefined, undefined, undefined, [{ ...reorderedHost, missing: true }]),
+			// Last: clearing the selection forgets it for the pickers created after
 			clearedThenEdited: restoreThen([host], [editedHost], undefined, undefined, undefined, true),
 		}, {
 			known: inHost(),
@@ -680,6 +687,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 			otherDraftSyncedBeforeKnown: { before: appOnly(), after: { folder: '/agent-host/other', workspace: undefined, config: undefined }, announced: [] },
 			draftInStoredWorkspaceSyncedBeforeEdited: { before: inHost(), after: inHost(['/agent-host/app', '/agent-host/docs']), announced: ['follows /ws/host.code-workspace'] },
 			draftInStoredWorkspaceSyncedBeforeMissing: { before: inHost(), after: appOnly(), announced: ['/agent-host/app'] },
+			reorderedThenMissing: { before: inHost(), after: { folder: '/agent-host/lib', workspace: undefined, config: undefined }, announced: ['follows /ws/host.code-workspace', '/agent-host/lib'] },
 			clearedThenEdited: { before: inHost(), after: { folder: undefined, workspace: undefined, config: undefined }, announced: [] },
 			pickedBeforeKnown: { before: appOnly(), after: { folder: '/agent-host/other', workspace: undefined, config: undefined }, announced: [] },
 		});

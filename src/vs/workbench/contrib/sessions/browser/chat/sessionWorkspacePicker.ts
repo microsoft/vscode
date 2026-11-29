@@ -757,7 +757,12 @@ export class WorkspacePicker extends Disposable {
 						// Its file changed, not the user's pick.
 						const source = this._preselectionSource === NewSessionWorkspacePreselectionSource.User ? NewSessionWorkspacePreselectionSource.ProvidedWorkspace : this._preselectionSource;
 						const selectionGeneration = this._selectionGeneration;
+						// A restored selection that follows its workspace keeps following it
+						const restoredSessionWorkspaceFolders = this._restoredSessionWorkspaceFolders;
 						this._selectFolder(folders[0], false, this._selectedResolved?.providerId, false, source, this._selectionOrigin, workspaceUri, this._addedSessionFolders);
+						if (this.uriIdentityService.extUri.isEqual(this._selectedSessionWorkspaceUri, workspaceUri)) {
+							this._restoredSessionWorkspaceFolders = restoredSessionWorkspaceFolders;
+						}
 						if (this.uriIdentityService.extUri.isEqual(this._selectedFolderUri, folders[0])) {
 							// The same selection, which followed its workspace. Its generation still changes, for what checked its former folder.
 							this._workspaceFollowingSelections += this._selectionGeneration - selectionGeneration;
@@ -1797,6 +1802,7 @@ export class WorkspacePicker extends Disposable {
 		this._selectedFolderUri = resolved?.workspace.folders[0]?.root;
 		if (this.selectedSessionWorkspace?.missing) {
 			this._selectedSessionWorkspaceUri = undefined;
+			this._watchSelectedWorkspaceFile();
 		}
 		this._restoredSessionWorkspaceFolders = this._selectedSessionWorkspaceUri && this._getSelectedSessionWorkspaceFolders();
 		if (resolved) {
@@ -1824,6 +1830,7 @@ export class WorkspacePicker extends Disposable {
 		if (this.selectedSessionWorkspace?.missing) {
 			this._selectedSessionWorkspaceUri = undefined;
 			this._restoredSessionWorkspaceFolders = undefined;
+			this._watchSelectedWorkspaceFile();
 		} else {
 			this._restoredSessionWorkspaceFolders = folders;
 		}
