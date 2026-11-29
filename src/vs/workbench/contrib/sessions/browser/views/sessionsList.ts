@@ -2151,7 +2151,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 								? { id: sectionId, label: repository.name, repository, sessions: [] }
 								: {
 									id: sectionId,
-									collapseStateId: comparison.workspace ? `workspace:${comparison.workspace.toString()}` : QUICK_CHATS_SECTION_ID,
+									// As the section of its sessions would, one of a workspace file keeps its state under its own id
+									collapseStateId: !comparison.workspace ? QUICK_CHATS_SECTION_ID : comparisonSessions.some(session => session.workspace.get()?.workspaceConfig) ? undefined : `workspace:${comparison.workspace.toString()}`,
 									label: workspaceLabel,
 									sessions: [],
 								});
@@ -2173,20 +2174,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			if (addedRepositorySection) {
 				labelRepositorySections(sections);
-			}
-		}
-		// Sections that would keep their collapse state under the same key, such as those of one workspace file under the names
-		// sessions recorded before and after its rename, keep it under their own ids, so that each keeps its own
-		const collapseStateIdCounts = new Map<string, number>();
-		for (const section of sections) {
-			if (section.collapseStateId) {
-				collapseStateIdCounts.set(section.collapseStateId, (collapseStateIdCounts.get(section.collapseStateId) ?? 0) + 1);
-			}
-		}
-		for (let index = 0; index < sections.length; index++) {
-			const section = sections[index];
-			if (section.collapseStateId && collapseStateIdCounts.get(section.collapseStateId)! > 1) {
-				sections[index] = { ...section, collapseStateId: undefined };
 			}
 		}
 
