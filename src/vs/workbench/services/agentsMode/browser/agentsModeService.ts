@@ -35,6 +35,10 @@ export class AgentsModeService implements IAgentsModeService {
 		return this.workspaceService.isAgentsMode;
 	}
 
+	get isEntering(): boolean {
+		return this.workspaceService.isEnteringAgentsMode;
+	}
+
 	setActive(active: boolean, workspaceId?: string): Promise<void> {
 		return this.workspaceService.setAgentsMode(active, workspaceId);
 	}

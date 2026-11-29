@@ -22,33 +22,39 @@ suite('AgentsModeService', () => {
 		const folder = URI.file('/folder');
 		const workspaceService = new class extends mock<AgentsModeWorkspaceService>() {
 			private enabled = false;
+			private entering = false;
 			override get isAgentsMode() { return this.enabled; }
+			override get isEnteringAgentsMode() { return this.entering; }
 			override get windowFolders() { return [folder]; }
 			override readonly onDidChangeAgentsMode = onDidChangeAgentsMode.event;
 			override async setAgentsMode(enabled: boolean, workspaceId?: string): Promise<void> {
 				calls.push([enabled, workspaceId]);
+				this.entering = enabled;
 				this.enabled = enabled;
 				onDidChangeAgentsMode.fire(enabled);
+				this.entering = false;
 			}
 		};
 		const testObject = new AgentsModeService(workspaceService);
-		const changes: boolean[] = [];
-		disposables.add(testObject.onDidChange(active => changes.push(active)));
+		const changes: [boolean, boolean][] = [];
+		disposables.add(testObject.onDidChange(active => changes.push([active, testObject.isEntering])));
 
 		await testObject.setActive(true, 'session');
 
 		assert.deepStrictEqual({
 			isSupported: testObject.isSupported,
 			isActive: testObject.isActive,
+			isEntering: testObject.isEntering,
 			windowFolders: testObject.windowFolders.map(uri => uri.toString()),
 			calls,
 			changes,
 		}, {
 			isSupported: true,
 			isActive: true,
+			isEntering: false,
 			windowFolders: [folder.toString()],
 			calls: [[true, 'session']],
-			changes: [true],
+			changes: [[true, true]],
 		});
 	});
 
@@ -60,11 +66,13 @@ suite('AgentsModeService', () => {
 		assert.deepStrictEqual({
 			isSupported: testObject.isSupported,
 			isActive: testObject.isActive,
+			isEntering: testObject.isEntering,
 			windowFolders: testObject.windowFolders,
 			onDidChange: testObject.onDidChange === Event.None,
 		}, {
 			isSupported: false,
 			isActive: false,
+			isEntering: false,
 			windowFolders: [],
 			onDidChange: true,
 		});

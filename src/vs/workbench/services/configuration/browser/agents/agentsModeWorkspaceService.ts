@@ -181,6 +181,8 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 
 	private _isAgentsMode = false;
 	get isAgentsMode(): boolean { return this._isAgentsMode; }
+	private _isEnteringAgentsMode = false;
+	get isEnteringAgentsMode(): boolean { return this._isEnteringAgentsMode; }
 
 	/**
 	 * The folders of the window's own workspace, which it shows outside the mode. A single folder is named by its own location,
@@ -226,13 +228,18 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id }, this.services.uriIdentityService);
 				this.agents.value = await this.createAgentsDelegates(workspace);
 			}
-			this._onWillChangeAgentsMode.fire(enabled);
-			this.switchDelegates(enabled);
-			if (!enabled) {
-				this.agents.clear();
-				this.agentsWorkspace.clear();
+			this._isEnteringAgentsMode = enabled;
+			try {
+				this._onWillChangeAgentsMode.fire(enabled);
+				this.switchDelegates(enabled);
+				if (!enabled) {
+					this.agents.clear();
+					this.agentsWorkspace.clear();
+				}
+				this._onDidChangeAgentsMode.fire(enabled);
+			} finally {
+				this._isEnteringAgentsMode = false;
 			}
-			this._onDidChangeAgentsMode.fire(enabled);
 		});
 	}
 

@@ -187,6 +187,9 @@ export class SessionsWindowScopeController extends Disposable {
 
 	/** Sets the filters of the view's bar, whose workspace pick scopes the window while {@link scopesWindow}. */
 	setScopeBarFilters(filters: SessionsListFilters): void {
+		if (this.agentsModeService.isEntering && this.barShown.get()) {
+			filters.pickInboxWorkspace(this.getAgentsModeStartWorkspace());
+		}
 		this.scopeBarFiltersListener.value = filters.onDidChange(() => this.scopeBarPickChanged.trigger(undefined));
 		this.scopeBarFilters.set(filters, undefined);
 	}

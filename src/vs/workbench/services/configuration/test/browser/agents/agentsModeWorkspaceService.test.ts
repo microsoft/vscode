@@ -165,6 +165,25 @@ suite('AgentsModeWorkspaceService', () => {
 		});
 	}));
 
+	test('reports entering through the switch events and clears it before resolving or leaving', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const entering: boolean[] = [];
+		disposables.add(testObject.onWillChangeAgentsMode(() => entering.push(testObject.isEnteringAgentsMode)));
+		disposables.add(testObject.onDidChangeWorkbenchMode(() => entering.push(testObject.isEnteringAgentsMode)));
+		disposables.add(testObject.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('agentsMode.modeDefault')) {
+				entering.push(testObject.isEnteringAgentsMode);
+			}
+		}));
+		disposables.add(testObject.onDidChangeAgentsMode(() => entering.push(testObject.isEnteringAgentsMode)));
+		await testObject.setAgentsMode(true);
+		entering.push(testObject.isEnteringAgentsMode);
+		await testObject.setAgentsMode(true);
+		entering.push(testObject.isEnteringAgentsMode);
+		await testObject.setAgentsMode(false);
+		entering.push(testObject.isEnteringAgentsMode);
+		assert.deepStrictEqual(entering, [true, true, true, true, false, false, false, false, false, false, false]);
+	}));
+
 	test('keeps the editor scope apart from the mode scope, fires only on a change, and is about all sessions again on entering the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const events: string[] = [];
 		disposables.add(testObject.onDidChangeWorkbenchScope(scope => events.push(`scope:${scope?.path}`)));

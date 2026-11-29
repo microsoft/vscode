@@ -33,6 +33,9 @@ export interface IAgentsModeService {
 	 */
 	readonly isActive: boolean;
 
+	/** Whether the window is entering Agents mode, from before {@link onWillChange} through {@link onDidChange}. */
+	readonly isEntering: boolean;
+
 	/**
 	 * Fires as the window is about to enter or leave Agents mode, whoever
 	 * switches it, before the switch changes its settings or layout.
@@ -66,6 +69,7 @@ export class NullAgentsModeService implements IAgentsModeService {
 	readonly isSupported = false;
 	readonly windowFolders: readonly URI[] = [];
 	readonly isActive = false;
+	readonly isEntering = false;
 	readonly onWillChange: Event<boolean> = Event.None;
 	readonly onDidChange: Event<boolean> = Event.None;
 
