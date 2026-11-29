@@ -220,5 +220,7 @@
 		".github/skills/.local": true,
 		".agents/skills/.local": true,
 		".claude/skills/.local": true,
-	}
+	},
+	"githubRepositories.indexing.cacheRepoLimit": 44,
+	"githubRepositories.indexing.cacheSizeLimit": 1000
 }
