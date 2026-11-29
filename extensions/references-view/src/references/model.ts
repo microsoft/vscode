@@ -162,12 +162,13 @@ export class ReferencesModel implements SymbolItemNavigation<FileItem | Referenc
 
 		// (3) pick the file with the longest common prefix
 		let best = 0;
-		const bestValue = ReferencesModel._prefixLen(this.items[best].toString(), uri.toString());
+		let bestValue = ReferencesModel._prefixLen(this.items[best].uri.toString(), uri.toString());
 
 		for (let i = 1; i < this.items.length; i++) {
 			const value = ReferencesModel._prefixLen(this.items[i].uri.toString(), uri.toString());
 			if (value > bestValue) {
 				best = i;
+				bestValue = value;
 			}
 		}
 
