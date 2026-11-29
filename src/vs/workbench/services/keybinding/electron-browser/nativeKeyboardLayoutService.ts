@@ -21,9 +21,10 @@ export interface INativeKeyboardLayoutService {
 	getRawKeyboardMapping(): IKeyboardMapping | null;
 	getCurrentKeyboardLayout(): IKeyboardLayoutInfo | null;
 	/**
-	 * Tells the main process the effective value of the `keyboard.waylandKeymap` setting, which applies at the next start.
+	 * Tells the main process the default value of the `keyboard.waylandKeymap` setting, which experiments assign.
+	 * It applies at the next start, unless the user's settings have a value.
 	 */
-	setWaylandKeymapEnabled(enabled: boolean): void;
+	setWaylandKeymapDefault(enabled: boolean): void;
 }
 
 export class NativeKeyboardLayoutService extends Disposable implements INativeKeyboardLayoutService {
@@ -82,8 +83,8 @@ export class NativeKeyboardLayoutService extends Disposable implements INativeKe
 		return this._keyboardLayoutInfo;
 	}
 
-	public setWaylandKeymapEnabled(enabled: boolean): void {
-		this._keyboardLayoutService.setWaylandKeymapEnabled(enabled).catch(onUnexpectedError);
+	public setWaylandKeymapDefault(enabled: boolean): void {
+		this._keyboardLayoutService.setWaylandKeymapDefault(enabled).catch(onUnexpectedError);
 	}
 }
 

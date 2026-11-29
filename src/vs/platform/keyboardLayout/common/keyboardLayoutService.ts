@@ -21,7 +21,8 @@ export interface INativeKeyboardLayoutService {
 	readonly onDidChangeKeyboardLayout: Event<IKeyboardLayoutData>;
 	getKeyboardLayoutData(): Promise<IKeyboardLayoutData>;
 	/**
-	 * Remembers the effective value of the `keyboard.waylandKeymap` setting, which applies at the next start.
+	 * Remembers the default value of the `keyboard.waylandKeymap` setting, which experiments assign.
+	 * It applies at the next start, unless the user's settings have a value.
 	 */
-	setWaylandKeymapEnabled(enabled: boolean): Promise<void>;
+	setWaylandKeymapDefault(enabled: boolean): Promise<void>;
 }

@@ -14,8 +14,8 @@ import { IStateService } from '../../state/node/state.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 
 /**
- * Remembers the effective value of the `keyboard.waylandKeymap` setting, as windows report it,
- * because experiments assign setting values in windows only and main reads the layout first.
+ * Remembers the default value of the `keyboard.waylandKeymap` setting, as windows report it,
+ * because experiments assign defaults in windows only and main reads the layout first.
  */
 const WAYLAND_KEYMAP_STATE_KEY = 'keyboardLayout.waylandKeymap';
 
@@ -87,7 +87,7 @@ export class KeyboardLayoutMainService extends Disposable implements INativeKeyb
 		return this._keyboardLayoutData!;
 	}
 
-	public async setWaylandKeymapEnabled(enabled: boolean): Promise<void> {
+	public async setWaylandKeymapDefault(enabled: boolean): Promise<void> {
 		this._stateService.setItem(WAYLAND_KEYMAP_STATE_KEY, enabled);
 	}
 

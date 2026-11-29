@@ -45,15 +45,16 @@ export class KeyboardLayoutService extends Disposable implements IKeyboardLayout
 				this._onDidChangeKeyboardLayout.fire();
 			}
 			if (e.affectsConfiguration(WAYLAND_KEYMAP_SETTING_ID)) {
-				this._reportWaylandKeymapSetting();
+				this._reportWaylandKeymapDefault();
 			}
 		}));
-		this._reportWaylandKeymapSetting();
+		this._reportWaylandKeymapDefault();
 	}
 
-	private _reportWaylandKeymapSetting(): void {
+	private _reportWaylandKeymapDefault(): void {
 		if (OS === OperatingSystem.Linux) {
-			this._nativeKeyboardLayoutService.setWaylandKeymapEnabled(this._configurationService.getValue<boolean>(WAYLAND_KEYMAP_SETTING_ID) !== false);
+			// Main reads a value in the user's settings itself, but only windows know the default an experiment assigns
+			this._nativeKeyboardLayoutService.setWaylandKeymapDefault(this._configurationService.inspect<boolean>(WAYLAND_KEYMAP_SETTING_ID).defaultValue !== false);
 		}
 	}
 
