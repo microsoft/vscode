@@ -16,6 +16,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
@@ -27,7 +28,7 @@ import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chat
 import { localChatSessionType } from '../../../chat/common/chatSessionsService.js';
 import { getChatSessionType, isUntitledChatSession } from '../../../chat/common/model/chatUri.js';
 import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
-import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
+import { IEditorWindowShownChat, IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
 import { IChatViewHostService } from '../../../chat/browser/chatViewHost.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../chat/common/constants.js';
@@ -44,6 +45,9 @@ import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEd
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ShownChatReadMarker } from '../shownChatReadMarker.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { registerChatViewShowChatInActions } from './chatViewShowChatInActions.js';
+
+registerChatViewShowChatInActions();
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'chat',
@@ -142,6 +146,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
 		@IEditorWindowSessionsPresenterService presenterService: IEditorWindowSessionsPresenterService,
 		@IAgentsModeService agentsModeService: IAgentsModeService,
+		@IProductService productService: IProductService,
 	) {
 		super();
 
@@ -226,22 +231,26 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			}
 		}));
 
-		// What the Chat view showed until chats opened in the chat part: as they do, the chat part's host shows what opens
+		// Capture each source while it still owns the chat; the editor presenter can replace the shown-chat binding as the chat part turns off.
 		let chatViewShown: URI | undefined;
+		let chatPartShown: IEditorWindowShownChat | undefined;
 		this._register(autorun(reader => {
-			if (!enabled.read(reader)) {
+			if (enabled.read(reader)) {
+				chatPartShown = this._shownChatService.shown.read(reader);
+			} else {
 				chatViewShown = this._chatViewHostService.shownSession.read(reader)?.resource;
 			}
 		}));
 		// As it is configured on or off while the window runs, the chat shown moves to the other host: not as the window starts,
 		// which restores each, nor as chat itself comes or goes
 		const handover = this._register(new MutableDisposable());
+		const editorHandover = this._register(new MutableDisposable());
 		// Whether chats moved to the chat part in Agents mode, such as by the mode's default of the setting. The mode's settings
 		// change before it reports the change, so this reads whether the window is in the mode, not its change event
 		let chatPartForAgentsMode = agentsModeService.isActive;
 		// Whether the chat stayed in the chat part as the window left Agents mode
 		let chatStayedForAgentsMode = false;
-		const moveChat = (toChatPart: boolean) => {
+		const moveChat = async (toChatPart: boolean, taken: ChatHandover) => {
 			const leavingAgentsMode = !toChatPart && chatPartForAgentsMode && !agentsModeService.isActive;
 			const returningToAgentsMode = toChatPart && chatStayedForAgentsMode && agentsModeService.isActive;
 			chatPartForAgentsMode = toChatPart && agentsModeService.isActive;
@@ -257,24 +266,46 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			if ((returningToAgentsMode && this._chatPartService.hasChat()) || !this._contextKeyService.contextMatchesRules(available)) {
 				return;
 			}
-			const taken = toChatPart ? this._takeFromChatView(chatViewShown) : this._takeFromChatPart();
 			// A later move supersedes this one
 			const cts = new CancellationTokenSource();
 			handover.value = toDisposable(() => cts.dispose(true));
-			this._handOver(taken, toChatPart, cts.token).catch(error => {
-				if (!isCancellationError(error)) {
-					onUnexpectedError(error);
-				}
-			});
+			await this._handOver(taken, toChatPart, cts.token);
 		};
 		// One state of both, so that a change of the mode is handled after the change of the setting it comes with, however late
 		// the setting turned on: the window can also enter or leave the mode with the setting as the user configured it, which then
 		// does not change, so the chats stay where they are, and what the window did in or for the mode no longer applies
-		const state = derivedOpts<{ configured: boolean; agentsMode: boolean }>({ owner: this, equalsFn: structuralEquals }, reader => ({ configured: configured.read(reader), agentsMode: agentsMode.read(reader) }));
+		const state = derivedOpts<{ configured: boolean; agentsMode: boolean; editorArea: boolean }>({ owner: this, equalsFn: structuralEquals }, reader => ({
+			configured: configured.read(reader),
+			agentsMode: agentsMode.read(reader),
+			editorArea: productService.quality !== 'stable' && openChatIn.read(reader) === ChatViewSessionsOpenChatIn.EditorArea,
+		}));
 		this._register(runOnChange(state, (value, previous) => {
-			if (value.configured !== previous.configured) {
-				moveChat(value.configured);
+			const fromChatPart = previous.configured && !value.configured;
+			const toEditorArea = value.editorArea && !previous.editorArea && !agentsModeService.isActive && (fromChatPart || !this._chatPartService.enabled.get());
+			const taken = fromChatPart ? this._takeFromChatPart(toEditorArea ? chatPartShown : this._shownChatService.shown.get())
+				: value.configured && !previous.configured ? this._takeFromChatView(chatViewShown) : undefined;
+			const chatPartMove = taken && moveChat(value.configured, taken);
+			if (previous.editorArea && (!value.editorArea || value.agentsMode)) {
+				editorHandover.clear();
 			}
+			const editorResource = toEditorArea && chatAvailable.get() ? (fromChatPart ? (taken?.kind === 'session' ? taken.resource : undefined) : chatViewShown) : undefined;
+			const move = async () => {
+				if (!editorResource) {
+					await chatPartMove;
+					return;
+				}
+				const cts = new CancellationTokenSource();
+				editorHandover.value = toDisposable(() => cts.dispose(true));
+				await chatPartMove;
+				if (!cts.token.isCancellationRequested && chatAvailable.get()) {
+					await this._moveToEditorArea(editorResource, cts.token);
+				}
+			};
+			move().catch(error => {
+				if (!isCancellationError(error)) {
+					onUnexpectedError(error);
+				}
+			});
 			if (value.agentsMode !== previous.agentsMode) {
 				chatPartForAgentsMode = value.agentsMode && value.configured;
 				if (value.agentsMode) {
@@ -283,6 +314,22 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			}
 		}));
 		this._hideMaximizeWhileSessionsOnly();
+	}
+
+	private async _moveToEditorArea(resource: URI, token: CancellationToken): Promise<void> {
+		if (isUntitledChatSession(resource) || getChatSessionType(resource) === localChatSessionType) {
+			return;
+		}
+		await waitForState(this._chatViewHostService.replaced, replaced => !replaced, undefined, token);
+		if (token.isCancellationRequested || this._chatPartService.enabled.get() || !this._chatViewHostService.chatViewHosts.get()
+			|| !isEqual(this._chatViewHostService.shownSession.get()?.resource, resource)) {
+			return;
+		}
+		await this._chatWidgetService.openSession(resource, ACTIVE_GROUP, {
+			pinned: true,
+			// When moving from the view, let the widget service detach it first and then reveal an existing editor.
+			revealIfOpened: shouldRevealSessionEditor(this._chatWidgetService, resource) || undefined,
+		});
 	}
 
 	/**
@@ -300,8 +347,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 	}
 
 	/** What the chat part shows, to show in the Chat view: its session, or the input of its new session. */
-	private _takeFromChatPart(): ChatHandover {
-		const shown = this._shownChatService.shown.get();
+	private _takeFromChatPart(shown: IEditorWindowShownChat | undefined): ChatHandover {
 		if (!shown) {
 			return { kind: 'none' };
 		}

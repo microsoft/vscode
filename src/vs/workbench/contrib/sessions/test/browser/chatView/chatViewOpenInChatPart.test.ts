@@ -20,6 +20,7 @@ import { ContextKeyExpression, IContextKeyService } from '../../../../../../plat
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IViewDescriptor, IViewDescriptorService, ViewContainer } from '../../../../../common/views.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
@@ -93,7 +94,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(options: { remote?: boolean; sessionsWindow?: boolean; setting?: boolean; orientation?: string; chatEnabled?: boolean; agentEnabled?: boolean; chatViewShows?: URI; lateHost?: boolean; partDeclinesNewChat?: boolean; localChatsShown?: boolean; partComposerInput?: string; viewOpenShows?: URI | null; duringNewChat?: () => void; duringReveal?: () => void; partParks?: boolean; chatOpenIn?: string; chatPartEnabledByOther?: boolean; agentsMode?: boolean } = {}) {
+	function setup(options: { remote?: boolean; sessionsWindow?: boolean; setting?: boolean; orientation?: string; chatEnabled?: boolean; agentEnabled?: boolean; chatViewShows?: URI; lateHost?: boolean; partDeclinesNewChat?: boolean; localChatsShown?: boolean; partComposerInput?: string; viewOpenShows?: URI | null; duringNewChat?: () => void; duringReveal?: () => void; partParks?: boolean; chatOpenIn?: string; chatPartEnabledByOther?: boolean; agentsMode?: boolean; stable?: boolean; partClose?: Promise<void> } = {}) {
 		const configurationService = new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsOpenChatIn]: options.chatOpenIn ?? openChatIn(options.setting ?? false), [ChatConfiguration.ChatViewSessionsOrientation]: options.orientation ?? 'sideBySide', [ChatConfiguration.AgentEnabled]: options.agentEnabled ?? true });
 		const contextKeyService = store.add(new ContextKeyService(configurationService));
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(options.chatEnabled ?? true);
@@ -105,12 +106,13 @@ suite('ChatViewOpenInChatPartContribution', () => {
 
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IContextKeyService, contextKeyService);
+		instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options.stable ? 'stable' : 'insider' }));
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority: options.remote ? 'remote' : undefined, isSessionsWindow: !!options.sessionsWindow }));
 		const handovers: string[] = [];
 		instantiationService.stub(IEditorWindowChatPartService, upcastPartial<IEditorWindowChatPartService>({
 			enabled: constObservable(!!options.chatPartEnabledByOther),
 			enable: (o: IEditorWindowChatPartOptions): IDisposable => { chatPartOptions.push(o); return toDisposable(() => { }); },
-			closeChat: async resource => { handovers.push(`part closes ${resource.path}`); },
+			closeChat: async resource => { handovers.push(`part closes ${resource.path}`); await options.partClose; },
 			parkComposerInput: () => {
 				handovers.push(options.partParks === false ? 'part keeps its composer input' : 'part parks its composer input');
 				return options.partParks !== false;
@@ -166,10 +168,25 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			markRead: async () => true,
 		}));
 		const bindings: { shown: IObservable<IEditorWindowShownChat | undefined>; options: IEditorWindowShownChatBindOptions | undefined }[] = [];
+		const shownOverride = observableValue<IObservable<IEditorWindowShownChat | undefined> | undefined>('shownOverride', undefined);
 		instantiationService.stub(IEditorWindowShownChatService, upcastPartial<IEditorWindowShownChatService>({
-			bind: (shown, bindOptions) => { bindings.push({ shown, options: bindOptions }); return toDisposable(() => bindings.splice(bindings.findIndex(binding => binding.shown === shown), 1)); },
-			// The chat shown in the window: the chat part's, or else the Chat view's
+			bind: (shown, bindOptions) => {
+				bindings.push({ shown, options: bindOptions });
+				if (bindOptions?.override) {
+					shownOverride.set(shown, undefined);
+				}
+				return toDisposable(() => {
+					bindings.splice(bindings.findIndex(binding => binding.shown === shown), 1);
+					if (shownOverride.get() === shown) {
+						shownOverride.set(undefined, undefined);
+					}
+				});
+			},
 			shown: derived(reader => {
+				const override = shownOverride.read(reader);
+				if (override) {
+					return override.read(reader);
+				}
 				const resource = shown.part.read(reader) ?? shown.view.read(reader);
 				return resource && upcastPartial<IEditorWindowShownChat>({ session: upcastPartial<ISession>({ status: constObservable(isUntitledChatSession(resource) ? SessionStatus.Untitled : SessionStatus.Completed) }), chat: upcastPartial<IChat>({ resource }) });
 			}),
@@ -248,12 +265,13 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			runtime: runtimeOptions.map(o => o.viewIds),
 			runtimeHeld,
 		});
-		const setSetting = async (value: boolean) => {
-			await configurationService.setUserConfiguration(ChatConfiguration.ChatViewSessionsOpenChatIn, openChatIn(value));
+		const setLocation = async (value: ChatViewSessionsOpenChatIn) => {
+			await configurationService.setUserConfiguration(ChatConfiguration.ChatViewSessionsOpenChatIn, value);
 			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([ChatConfiguration.ChatViewSessionsOpenChatIn]), affectsConfiguration: key => key === ChatConfiguration.ChatViewSessionsOpenChatIn }));
 			// The handover runs once the hosts changed
 			await timeout(0);
 		};
+		const setSetting = (value: boolean) => setLocation(openChatIn(value));
 		// As the window enters or leaves the mode, the mode's default of the setting changes before the mode reports the change
 		const setAgentsMode = async (active: boolean, options?: { setting: boolean }) => {
 			agentsModeActive = active;
@@ -270,8 +288,54 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			}
 			activeEditorChanged.fire();
 		};
-		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode };
+		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode };
 	}
+
+	test('switching to Editor Area opens the shown session as a pinned editor from either chat host', async () => {
+		const resource = URI.parse('agent-host-copilot:/session-1');
+		const panel = setup({ chatViewShows: resource });
+		const area = setup({ setting: true });
+		area.shown.part.set(resource, undefined);
+		area.activateChatEditor(URI.parse('agent-host-copilot:/another-session'));
+		await panel.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await area.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		const pinnedEditor = [{ resource, target: ACTIVE_GROUP, pinned: true, revealIfOpened: true }];
+		assert.deepStrictEqual({
+			panel: panel.editorOpens,
+			area: area.editorOpens,
+			handover: area.handovers,
+		}, {
+			panel: pinnedEditor,
+			area: pinnedEditor,
+			handover: ['view opens /session-1', 'part closes /session-1'],
+		});
+	});
+
+	test('does not move the shown chat to Editor Area at startup, on Stable, or for drafts or local chats', async () => {
+		const resource = URI.parse('agent-host-copilot:/session-1');
+		const startup = setup({ chatOpenIn: ChatViewSessionsOpenChatIn.EditorArea, chatViewShows: resource });
+		const stable = setup({ stable: true, chatViewShows: resource });
+		const draft = setup({ chatViewShows: URI.parse('agent-host-copilot:/untitled-new') });
+		const local = setup({ chatViewShows: LocalChatSessionUri.forSession('local-chat') });
+		for (const fixture of [stable, draft, local]) {
+			await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		}
+		assert.deepStrictEqual([startup.editorOpens, stable.editorOpens, draft.editorOpens, local.editorOpens], [[], [], [], []]);
+	});
+
+	test('switching locations again cancels an Editor Area move waiting on the Chat Area handover', async () => {
+		const partClose = new DeferredPromise<void>();
+		const fixture = setup({ setting: true, partClose: partClose.p });
+		fixture.shown.part.set(URI.parse('agent-host-copilot:/session-1'), undefined);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatPanel);
+		await partClose.complete();
+		await timeout(0);
+		assert.deepStrictEqual({ opens: fixture.editorOpens, handovers: fixture.handovers }, {
+			opens: [],
+			handovers: ['view opens /session-1', 'part closes /session-1'],
+		});
+	});
 
 	test('editorArea opens the chats of sessions as editors, revealing one that is open, and does not use the chat part', async () => {
 		const chat = URI.parse('agent-host-copilot:/session-1');
@@ -535,6 +599,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			stub(IProgressService, {});
 			stub(IContextKeyService, contextKeyService);
 			stub(IConfigurationService, configurationService);
+			stub<IProductService>(IProductService, { quality: 'insider' });
 			stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined, isSessionsWindow: false });
 			stub(IAgentsModeService, { isActive: false, onDidChange: Event.None });
 			stub(ILifecycleService, { when: () => new Promise<void>(() => { }) });

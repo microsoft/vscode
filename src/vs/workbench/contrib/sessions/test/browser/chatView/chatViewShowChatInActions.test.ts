@@ -1,0 +1,156 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { isICommandActionToggleInfo } from '../../../../../../platform/action/common/action.js';
+import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
+import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
+import { ConfigurationTarget, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOverrides, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
+import { Extensions, IConfigurationRegistry } from '../../../../../../platform/configuration/common/configurationRegistry.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
+import { ProductQualityContext } from '../../../../../../platform/contextkey/common/contextkeys.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { Registry } from '../../../../../../platform/registry/common/platform.js';
+import { ChatPartEnabledContext } from '../../../../../common/contextkeys.js';
+import { AgentsModeActive } from '../../../../chat/browser/agentSessions/agentsModeActions.js';
+import { ChatViewId } from '../../../../chat/browser/chat.js';
+import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
+import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../../chat/common/constants.js';
+import '../../../browser/chatView/chatViewOpenInChatPart.contribution.js';
+
+suite('Show Chat In', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const locationSetting = ChatConfiguration.ChatViewSessionsOpenChatIn;
+	const orientationSetting = ChatConfiguration.ChatViewSessionsOrientation;
+
+	function setup(location?: ChatViewSessionsOpenChatIn, orientation = 'sideBySide', workspaceKeys: readonly ChatConfiguration[] = []) {
+		const updates: { key: string; value: unknown; target: ConfigurationTarget | undefined }[] = [];
+		const configuration = new class extends TestConfigurationService {
+			override async updateValue(key: string, value: unknown, target?: ConfigurationTarget | IConfigurationOverrides | IConfigurationUpdateOverrides): Promise<void> {
+				updates.push({ key, value, target: typeof target === 'number' ? target : undefined });
+			}
+
+			override inspect<T>(key: string): IConfigurationValue<T> {
+				const inspected = super.inspect<T>(key);
+				return workspaceKeys.some(workspaceKey => workspaceKey === key) ? { ...inspected, workspaceValue: inspected.value } : inspected;
+			}
+		}({
+			[locationSetting]: location ?? Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties()[locationSetting].default,
+			[orientationSetting]: orientation,
+		});
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		const instantiation = store.add(new TestInstantiationService());
+		instantiation.stub(IConfigurationService, configuration);
+		return {
+			updates,
+			context: store.add(new ContextKeyService(configuration)),
+			pick: async (target: ChatViewSessionsOpenChatIn) => {
+				const command = CommandsRegistry.getCommand(`workbench.action.chat.showChatIn.${target}`);
+				assert.ok(command);
+				await command.handler(instantiation);
+			},
+		};
+	}
+
+	test('puts the three choices in the Chat view configure group and gates the menu and palette', () => {
+		const { context } = setup();
+		const view = context.createKey<string>('view', ChatViewId);
+		const quality = ProductQualityContext.bindTo(context);
+		const enabled = ChatContextKeys.enabled.bindTo(context);
+		const chatPart = ChatPartEnabledContext.bindTo(context);
+		const agentsMode = AgentsModeActive.bindTo(context);
+		const agentsView = ChatContextKeys.agentsViewActive.bindTo(context);
+		quality.set('insider');
+		enabled.set(true);
+		chatPart.set(true);
+		const submenu = MenuRegistry.getMenuItems(MenuId.ViewTitle).filter(isISubmenuItem).find(item => item.submenu === MenuId.ChatViewShowChatIn);
+		assert.ok(submenu);
+		const choices = MenuRegistry.getMenuItems(MenuId.ChatViewShowChatIn).filter(isIMenuItem);
+		const palette = MenuRegistry.getMenuItems(MenuId.CommandPalette).filter(isIMenuItem).filter(item => item.command.id.startsWith('workbench.action.chat.showChatIn.'));
+		const gates = () => ({
+			submenu: context.contextMatchesRules(submenu.when),
+			choices: choices.map(item => context.contextMatchesRules(item.when) && context.contextMatchesRules(item.command.precondition)),
+			palette: palette.map(item => context.contextMatchesRules(item.when) && context.contextMatchesRules(item.command.precondition)),
+		});
+		const insiders = gates();
+		view.set('otherView');
+		const otherView = gates();
+		view.set(ChatViewId);
+		quality.set('stable');
+		const stable = gates();
+		quality.set('insider');
+		enabled.set(false);
+		const aiOff = gates();
+		enabled.set(true);
+		chatPart.set(false);
+		const noChatPart = gates();
+		chatPart.set(true);
+		agentsMode.set(true);
+		const inAgentsMode = gates();
+		agentsMode.set(false);
+		agentsView.set(true);
+		const inAgentsView = gates();
+
+		const all = (show: boolean) => ({ submenu: show, choices: [show, show, show], palette: [show, show, show] });
+		assert.deepStrictEqual({
+			submenu: [typeof submenu.title === 'string' ? submenu.title : submenu.title.value, submenu.group, submenu.order],
+			choices: choices.map(item => [typeof item.command.title === 'string' ? item.command.title : item.command.title.value, item.group, item.order]),
+			palette: palette.map(item => typeof item.command.title === 'string' ? item.command.title : item.command.title.value),
+			insiders, otherView, stable, aiOff, noChatPart, inAgentsMode, inAgentsView,
+		}, {
+			submenu: ['Show Chat In', '3_configure', 13],
+			choices: ['Chat Panel', 'Chat Area', 'Editor Area'].map((title, order) => [title, 'navigation', order]),
+			palette: ['Show Chat in Chat Panel', 'Show Chat in Chat Area', 'Show Chat in Editor Area'],
+			insiders: all(true),
+			otherView: { ...all(true), submenu: false },
+			stable: all(false),
+			aiOff: all(false),
+			noChatPart: all(false),
+			inAgentsMode: all(false),
+			inAgentsView: all(false),
+		});
+	});
+
+	test('checks exactly the effective location, including the default', () => {
+		const choices = MenuRegistry.getMenuItems(MenuId.ChatViewShowChatIn).filter(isIMenuItem);
+		const checked = (location?: ChatViewSessionsOpenChatIn) => {
+			const { context } = setup(location);
+			return choices.map(item => {
+				const toggled = item.command.toggled;
+				return context.contextMatchesRules(isICommandActionToggleInfo(toggled) ? toggled.condition : toggled);
+			});
+		};
+		assert.deepStrictEqual([
+			checked(),
+			checked(ChatViewSessionsOpenChatIn.ChatPanel),
+			checked(ChatViewSessionsOpenChatIn.ChatArea),
+			checked(ChatViewSessionsOpenChatIn.EditorArea),
+		], [
+			[true, false, false],
+			[true, false, false],
+			[false, true, false],
+			[false, false, true],
+		]);
+	});
+
+	test('writes only changed preferences, at their effective targets, with orientation first', async () => {
+		const user = setup();
+		const workspace = setup(ChatViewSessionsOpenChatIn.ChatPanel, 'stacked', [locationSetting]);
+		const unchanged = setup();
+		await user.pick(ChatViewSessionsOpenChatIn.EditorArea);
+		await workspace.pick(ChatViewSessionsOpenChatIn.ChatArea);
+		await unchanged.pick(ChatViewSessionsOpenChatIn.ChatPanel);
+		assert.deepStrictEqual({ user: user.updates, workspace: workspace.updates, unchanged: unchanged.updates }, {
+			user: [{ key: locationSetting, value: 'editorArea', target: ConfigurationTarget.USER }],
+			workspace: [
+				{ key: orientationSetting, value: 'sideBySide', target: ConfigurationTarget.USER },
+				{ key: locationSetting, value: 'chatArea', target: ConfigurationTarget.WORKSPACE },
+			],
+			unchanged: [],
+		});
+	});
+});
