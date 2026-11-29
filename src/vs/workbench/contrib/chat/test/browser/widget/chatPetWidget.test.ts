@@ -3358,17 +3358,24 @@ suite('ChatPetWidget', () => {
 			rect.right <= other.left + 0.1 || other.right <= rect.left + 0.1 || rect.bottom <= other.top + 0.1 || other.bottom <= rect.top + 0.1)));
 	});
 
-	test('subagent pets remain stacked when their size changes', () => {
-		const { widget, firstHost, overlay, service } = createHostTransitionHarness(true);
+	test('stacked subagent pets settle into valid positions when their size changes', async () => {
+		const { widget, firstHost, firstParent, root, overlay, service } = createHostTransitionHarness(true);
 		const tools = ['bottom', 'middle', 'top'].map(id => createSubagentTool(id));
 		widget.setHost({ ...firstHost, model: constObservable(createSubagentTestModel(tools)) });
 		const pets = [...overlay.querySelectorAll<HTMLElement>('.chat-subagent-pet')];
 		pets.forEach((pet, index) => setSubagentPetPosition(widget, pet, 48, -(index + 1) * 24));
 		for (const scale of [2, 1]) {
 			service.setScale(scale);
+			await waitForPetAnimation(() => pets.every(pet => pet.isConnected && pet.getAnimations().length === 0 && pet.querySelector('img')?.getAttribute('src')?.includes('buddy-idle-') === true));
 			const rects = pets.map(pet => pet.getBoundingClientRect());
-			assert.ok(Math.abs(rects[1].bottom - rects[0].top) < 0.1);
-			assert.ok(Math.abs(rects[2].bottom - rects[1].top) < 0.1);
+			const input = firstParent.getBoundingClientRect();
+			const movement = root.getBoundingClientRect();
+			assert.ok(rects.every(rect => Math.abs(rect.width - 24 * scale) < 0.1 && Math.abs(rect.height - 24 * scale) < 0.1
+				&& rect.left >= input.left - 0.1 && rect.right <= input.right + 0.1 && rect.top >= movement.top - 0.1 && rect.bottom <= input.top + 0.1));
+			assert.ok(rects.every((rect, index) => rects.slice(index + 1).every(other =>
+				rect.right <= other.left + 0.1 || other.right <= rect.left + 0.1 || rect.bottom <= other.top + 0.1 || other.bottom <= rect.top + 0.1)));
+			assert.ok(rects.every(rect => Math.abs(rect.bottom - input.top) < 0.1 || rects.some(other => other !== rect
+				&& rect.left < other.right && rect.right > other.left && Math.abs(rect.bottom - other.top) < 0.1)));
 		}
 	});
 

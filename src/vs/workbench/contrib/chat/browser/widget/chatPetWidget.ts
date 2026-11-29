@@ -3586,18 +3586,8 @@ export class ChatPetWidget extends Disposable {
 		this._scale = scale;
 		const subagentPetScale = scale * SUBAGENT_PET_SCALE;
 		const size = getSubagentPetSize(scale);
-		const subagentPets = [...this._subagentPets.values()].map(subagentPet => ({ subagentPet, left: subagentPet.left, top: subagentPet.top })).sort((a, b) => b.top - a.top);
-		for (const [index, entry] of subagentPets.entries()) {
-			let supportTop: number | undefined;
-			if (!entry.subagentPet.isRespawning()) {
-				for (let below = 0; below < index; below++) {
-					const support = subagentPets[below];
-					if (!support.subagentPet.isRespawning() && entry.left < support.left + previousSize && entry.left + previousSize > support.left && Math.abs(entry.top + previousSize - support.top) <= SUBAGENT_PET_BOUNDARY_EPSILON) {
-						supportTop = Math.min(supportTop ?? Infinity, support.subagentPet.top - size);
-					}
-				}
-			}
-			entry.subagentPet.setScale(subagentPetScale, supportTop ?? entry.top + previousSize - size);
+		for (const subagentPet of this._subagentPets.values()) {
+			subagentPet.setScale(subagentPetScale, subagentPet.top + previousSize - size);
 		}
 		this._reconcileSubagentPetResize(true);
 		this._scheduleSubagentPetResize();
