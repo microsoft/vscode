@@ -1142,6 +1142,17 @@ suite('Debug - ANSI Handling', () => {
 		hoverBehavior.store.dispose();
 	});
 
+	test('link whose parts have different styles stays a single link on a truncated line', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		const root = handleANSIOutput('\x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m abcdef\nnext', linkDetector, session.root, [], hoverBehavior, 25);
+		hoverBehavior.store.dispose();
+
+		assert.strictEqual(root.textContent, 'http://localhost:5173/ ab\u2026\nnext');
+		const links = root.querySelectorAll('a');
+		assert.strictEqual(links.length, 1);
+		assert.strictEqual(links[0].textContent, 'http://localhost:5173/');
+	});
+
 	test('calcANSI8bitColor', () => {
 		// Invalid values
 		// Negative (below range), simple range, decimals
