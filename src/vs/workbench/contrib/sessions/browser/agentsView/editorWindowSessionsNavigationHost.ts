@@ -9,10 +9,13 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
-import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { inheritableSessionTarget, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import type { IOpenChatOptions, IOpenSessionOptions } from '../sessionsService.js';
-import { IEditorWindowSessionsPresenterService } from '../editorWindow/editorWindowSessionsPresenter.js';
+import { getEditorWindowComposerTarget, IEditorWindowSessionsPresenterService } from '../editorWindow/editorWindowSessionsPresenter.js';
+import { INewSessionTarget } from '../parts/chatView.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IAgentsViewProvidersService } from './agentsViewProviders.js';
 import { LatestSessionOpen, prepareSessionForOpen, resolveSessionForOpen } from '../sessionOpen.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
@@ -38,6 +41,8 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IWorkspaceTrustRequestService private readonly _workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@ISessionsProvidersService private readonly _sessionsProvidersService: ISessionsProvidersService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IEditorService private readonly _editorService: IEditorService,
 	) {
 		super();
 	}
@@ -96,6 +101,27 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 
 	focusActiveSession(): void {
 		this._presenter.focus();
+	}
+
+	/**
+	 * In a new composer: in the workspace of `like` with its agent, or with `environmentOnly`, in the window's folder with
+	 * its agent. The composer creates its sessions in any folder it is aimed at, also one outside the window.
+	 */
+	async openNewSessionLike(like: ISession | undefined, environmentOnly: boolean): Promise<void> {
+		await this._presenter.openComposer(like && this._getNewSessionTarget(like, environmentOnly), { newComposer: true });
+	}
+
+	private _getNewSessionTarget(like: ISession, environmentOnly: boolean): INewSessionTarget {
+		const agent = { providerId: like.providerId, sessionTypeId: like.sessionType };
+		const folderUri = !environmentOnly ? like.workspace.get()?.folders[0]?.root : undefined;
+		if (!folderUri) {
+			// Without a folder of the window, its agent starts without a workspace, as the composer offers it
+			return { ...agent, folderUri: getEditorWindowComposerTarget(this._workspaceContextService, this._editorService)?.folderUri };
+		}
+		// Where its provider creates the sessions of the folder, such as another host's checkout of it, with the agent that
+		// can start there; else the folder only, and the composer picks the agent
+		const target = inheritableSessionTarget(this._sessionsManagementService, like, folderUri);
+		return { ...target, folderUri: target.folderUri ?? folderUri };
 	}
 
 	async closeArchivedChat(_session: ISession, chat: IChat): Promise<void> {

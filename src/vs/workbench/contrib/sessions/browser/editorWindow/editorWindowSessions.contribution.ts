@@ -28,8 +28,6 @@ import { ISessionRepositoryPicker } from '../sessionRepositoryPicker.js';
 import { ISessionsListPresentation } from '../sessionsListPresentation.js';
 import { SessionsManagementService } from '../sessionsManagementService.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
-import { ISessionSectionNewSessionOpener } from '../views/sessionsListNewSessionActions.js';
-import { EditorWindowSessionSectionNewSessionOpener } from '../agentsView/agentsChatPartActions.js';
 import { EditorWindowSessionsProvidersService } from './editorWindowSessionsProvidersService.js';
 import { IWorkspaceFolderRepositories, WorkspaceFolderRepositories } from '../workspaceFolderRepositories.js';
 import { ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService } from '../sessionsRecentWorkspacesService.js';
@@ -118,7 +116,6 @@ registerEditorWindowSessionsSingleton(ISessionComparisonService, SessionComparis
 registerEditorWindowSessionsSingleton(IAgentHostFilterService, AgentHostFilterService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionRepositoryPicker, DefaultSessionRepositoryPicker, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsListPresentation, DefaultSessionsListPresentation, InstantiationType.Delayed);
-registerEditorWindowSessionsSingleton(ISessionSectionNewSessionOpener, EditorWindowSessionSectionNewSessionOpener, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IPullRequestIconCache, PullRequestIconCache, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IAICustomizationMcpServerCountService, AICustomizationMcpServerCountService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IAgentsWindowExtensionSuggestionsService, AgentsWindowExtensionSuggestionsService, InstantiationType.Delayed);

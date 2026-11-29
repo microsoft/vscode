@@ -15,22 +15,20 @@ import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
-import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
+import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../../browser/workbench.js';
 import { EditorsVisibleContext, EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsNewChatSessionContext, IsPhoneLayoutContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { ISessionSectionNewSessionOpener } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListNewSessionActions.js';
 import { SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionGroupIsComparisonContext, ISessionGroupItem } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { SessionsViewId, SessionsView } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
-import { inheritableSessionTarget, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
@@ -41,7 +39,6 @@ import { ICustomViewService } from '../../../../../workbench/contrib/sessions/br
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
-import { WorkspaceSelectionOrigin } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { AICustomizationManagementCommands } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 
 import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
@@ -240,53 +237,6 @@ registerAction2(class NavigateNextSessionAction extends Action2 {
 		return navigateSessionInList(accessor, 'next');
 	}
 });
-
-/**
- * Opens a new session that starts in the workspace and environment of `session`, or in the
- * composer's own choice of workspace without one. With `environmentOnly`, it starts in the
- * environment of `session` as choosing it in the Environment picker does.
- */
-async function openNewSessionLike(accessor: ServicesAccessor, session: ISession | undefined, environmentOnly: boolean): Promise<void> {
-	const sessionsService = accessor.get(ISessionsService);
-	const sessionsManagementService = accessor.get(ISessionsManagementService);
-	const sessionsPartService = accessor.get(ISessionsPartService);
-	const commandService = accessor.get(ICommandService);
-
-	const mainWindowHost = getMainWindowHost(accessor.get(ISessionHostService));
-
-	accessor.get(INewSessionComposerService).notifyUserWorkspaceSelection();
-	await sessionsService.openNewSession();
-
-	const folderUri = session?.workspace.get()?.folders[0]?.root;
-	if (session && environmentOnly) {
-		sessionsPartService.getSessionView(mainWindowHost.session.get()?.sessionId)?.selectEnvironment(session.providerId);
-	} else if (session && folderUri) {
-		const target = inheritableSessionTarget(sessionsManagementService, session, folderUri);
-		sessionsPartService.getSessionView(mainWindowHost.session.get()?.sessionId)?.selectWorkspace(target.folderUri ?? folderUri, { providerId: target.providerId, selectionOrigin: WorkspaceSelectionOrigin.User });
-	}
-
-	// On mobile web, the sidebar drawer covers the viewport; close it so
-	// the new session view becomes visible after creation. Routes through
-	// the drawer-close command to keep the mobile nav/history stack in sync.
-	if (isWeb && isMobile) {
-		commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
-	}
-
-	sessionsService.focusActiveSession();
-}
-
-/** Starts a new session from a section of the Sessions list of the Agents window in its new-session view. */
-export class AgentsWindowSessionSectionNewSessionOpener implements ISessionSectionNewSessionOpener {
-	declare readonly _serviceBrand: undefined;
-
-	constructor(@IInstantiationService private readonly _instantiationService: IInstantiationService) { }
-
-	open(session: ISession | undefined, environmentOnly: boolean): Promise<void> {
-		return this._instantiationService.invokeFunction(accessor => openNewSessionLike(accessor, session, environmentOnly));
-	}
-}
-
-registerSingleton(ISessionSectionNewSessionOpener, AgentsWindowSessionSectionNewSessionOpener, InstantiationType.Delayed);
 
 const NEW_QUICK_CHAT_COMMAND_ID = 'sessionsView.newQuickChat';
 
