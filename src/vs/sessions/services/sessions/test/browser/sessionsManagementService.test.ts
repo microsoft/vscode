@@ -39,6 +39,7 @@ import { IProgressService } from '../../../../../platform/progress/common/progre
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { LocalSelectionTransfer } from '../../../../../platform/dnd/browser/dnd.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { ChatViewPaneTarget, IChatWidget, IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
@@ -325,6 +326,7 @@ function createSessionsManagementService(
 	instantiationService.stub(ICopilotHomeService, new TestCopilotHomeService(URI.file('/home/test')));
 	instantiationService.stub(IRemoteAgentHostService, upcastPartial<IRemoteAgentHostService>({ connections: [] }));
 	instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrustManagementService);
+	instantiationService.stub(IWorkbenchEnvironmentService, { untitledWorkspacesHome: URI.file('/untitled-workspaces') } as Partial<IWorkbenchEnvironmentService>);
 	if (workspaceTrustRequestService) {
 		instantiationService.stub(IWorkspaceTrustRequestService, workspaceTrustRequestService);
 	}
@@ -6387,12 +6389,15 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			folders: await open(true, [alpha, beta]),
+			// As an editor window trusts a workspace: its saved file with its folders, not an untitled one's
 			savedWorkspace: await open(true, undefined, { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			untitledWorkspace: await open(true, undefined, { uri: URI.file('/untitled-workspaces/1/workspace.code-workspace'), name: 'ab', folders: [alpha, beta] }),
 			oneFolder: await open(true, undefined),
 			declined: await open(false, [alpha, beta]),
 		}, {
 			folders: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: false, created: true },
-			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: false, created: true },
+			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta', '/ab.code-workspace'], messages: true }], trustDeclined: false, created: true },
+			untitledWorkspace: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: false, created: true },
 			oneFolder: { requests: [{ uris: ['/alpha'], messages: true }], trustDeclined: false, created: true },
 			declined: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: true, created: false },
 		});

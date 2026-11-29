@@ -141,6 +141,15 @@ suite('WorkspaceTrustRequestHandler', () => {
 		});
 	});
 
+	test('lists the folders, not the workspace file trusted with them', async () => {
+		const details = await getResourcesTrustDetails({
+			uri: URI.file('/work/alpha'),
+			uris: [URI.file('/work/alpha'), URI.file('/work/beta'), URI.file('/work/ab.code-workspace')],
+			message: 'Message.',
+		});
+		assert.deepStrictEqual(details.slice(2), ['`/work/alpha`', '`/work/beta`', 'Trusting these folders will also mark them as trusted in Code - OSS.']);
+	});
+
 	test('says the message for the number of folders it lists', async () => {
 		const messages = { message: 'One.', pluralMessage: 'Several.' };
 		const one = await getResourcesTrustPrompt({ uri: URI.file('/work/alpha'), uris: [URI.file('/work/alpha')], ...messages });

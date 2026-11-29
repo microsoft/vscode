@@ -29,7 +29,7 @@ import { WORKSPACE_TRUST_BANNER, WORKSPACE_TRUST_EMPTY_WINDOW, WORKSPACE_TRUST_E
 import { IEditorSerializer, IEditorFactoryRegistry, EditorExtensions } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { isEmptyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, IWorkspaceContextService, IWorkspaceFoldersWillChangeEvent, toWorkspaceIdentifier, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { hasWorkspaceFileExtension, isEmptyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, IWorkspaceContextService, IWorkspaceFoldersWillChangeEvent, toWorkspaceIdentifier, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { dirname, resolve } from '../../../../base/common/path.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
@@ -173,8 +173,11 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 		this._register(this.workspaceTrustRequestService.onDidInitiateResourcesTrustRequest(async (options) => {
 			await this.workspaceTrustManagementService.workspaceResolved;
 
-			// Several folders are asked for together, and trusted or not together
-			const uris = options.uris ?? [options.uri];
+			// Several folders are asked for together, and trusted or not together, with the workspace file they are in, which
+			// is not listed: the folders are what the user trusts
+			const requested = options.uris ?? [options.uri];
+			const folders = requested.filter(uri => !hasWorkspaceFileExtension(uri));
+			const uris = folders.length ? folders : requested;
 			const isFolders = uris.length > 1;
 
 			// Details

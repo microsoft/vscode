@@ -229,6 +229,30 @@ suite('Workspace Trust', () => {
 			assert.strictEqual(false, testObject.isWorkspaceTrusted());
 		});
 
+		test('a resources trust request for the folders and the saved file of a workspace trusts that workspace as an editor window does', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			environmentService.untitledWorkspacesHome = URI.file('/untitled-workspaces');
+			const alpha = URI.file('/ws/alpha');
+			const beta = URI.file('/ws/beta');
+			const workspaceFile = URI.file('/ws/ab.code-workspace');
+			workspaceService.setWorkspace(new Workspace('saved-workspace', [toWorkspaceFolder(alpha), toWorkspaceFolder(beta)], workspaceFile));
+			workspaceService.getWorkbenchState = () => WorkbenchState.WORKSPACE;
+			const testObject = await initializeTestObject();
+			instantiationService.stub(IWorkspaceTrustManagementService, testObject);
+			const requests = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+			const trust = async (uris: URI[]) => {
+				const shown = Event.toPromise(requests.onDidInitiateResourcesTrustRequest);
+				const request = requests.requestResourcesTrust({ uri: uris[0], uris });
+				await requests.completeResourcesTrustRequest((await shown).uri, WorkspaceTrustUriResponse.Open);
+				return request;
+			};
+
+			await trust([alpha, beta]);
+			const foldersOnly = testObject.isWorkspaceTrusted();
+			await trust([alpha, beta, workspaceFile]);
+			assert.deepStrictEqual({ foldersOnly, withWorkspaceFile: testObject.isWorkspaceTrusted() }, { foldersOnly: false, withWorkspaceFile: true });
+		});
+
 		test('entering Agents mode from a saved workspace without folders - trusted like an empty window', async () => {
 			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
 			const modeWorkspaceService = store.add(new AgentsModeTestContextService(new Workspace('saved-workspace', [], URI.file('/saved.code-workspace'))));

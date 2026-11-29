@@ -1292,7 +1292,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		register: () => toDisposable(() => { }),
 		reconcile: async () => { },
 	});
-	instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow } as Partial<IWorkbenchEnvironmentService>);
+	instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow, untitledWorkspacesHome: URI.file('/untitled-workspaces') } as Partial<IWorkbenchEnvironmentService>);
 	stubChatViewSessionsListService(instantiationService);
 	instantiationService.stub(IWorkbenchAssignmentService, new NullWorkbenchAssignmentService());
 	instantiationService.stub(IChatInputNotificationService, {
@@ -9950,7 +9950,8 @@ suite('AgentHostChatContribution', () => {
 				declined: { result: declinedResult, created: declined.agentHostService.createSessionCalls.length, prompted: declined.trustController.resourcesTrustUris.map(String) },
 				created: trusted.agentHostService.createSessionCalls.map(call => ({ workingDirectories: call.workingDirectories?.map(String), multiRoot: call._meta?.multiRoot })),
 			}, {
-				declined: { result: {}, created: 0, prompted: [other.toString()] },
+				// With its saved workspace file, as an editor window trusts a workspace
+				declined: { result: {}, created: 0, prompted: [other.toString(), URI.file('/project.code-workspace').toString()] },
 				created: [{ workingDirectories: [main.toString(), other.toString()], multiRoot: metadata.multiRoot }],
 			});
 		}));
@@ -10074,6 +10075,42 @@ suite('AgentHostChatContribution', () => {
 				created: 0,
 				resourcesTrustUris: [untrustedFolder.toString()],
 				workspaceTrustCalls: 0,
+			});
+		});
+
+		test('asks for the saved workspace file of a session with its untrusted folders, as an editor window trusts a workspace', async () => {
+			const { agentHostService, chatAgentService, trustController } = createContribution(disposables);
+			trustController.result = false;
+			const alpha = URI.file('/repo-alpha');
+			const beta = URI.file('/repo-beta');
+			const workspaceFile = URI.file('/repo-alpha/ab.code-workspace');
+			const backendSession = AgentSession.uri('copilot', 'workspace-x');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(),
+					provider: 'copilot',
+					title: 'Workspace',
+					status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(),
+					modifiedAt: new Date().toISOString(),
+					workingDirectories: [alpha.toString(), beta.toString()],
+				}),
+				_meta: { multiRoot: { workspaceFile: workspaceFile.toString() } },
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+			});
+			agentHostService.addSession({ session: backendSession, startTime: 1000, modifiedTime: 2000, summary: 'Workspace', workingDirectories: [alpha, beta] });
+			disposables.add(agentHostService.getSubscription(StateComponents.Session, backendSession));
+
+			const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+			await registered.impl.invoke(
+				makeRequest({ message: 'Hello', sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/workspace-x' }) }),
+				() => { }, [], CancellationToken.None,
+			);
+
+			assert.deepStrictEqual({ requests: trustController.resourcesTrustCalls, uris: trustController.resourcesTrustUris.map(uri => uri.toString()) }, {
+				requests: 1,
+				uris: [alpha.toString(), beta.toString(), workspaceFile.toString()],
 			});
 		});
 
