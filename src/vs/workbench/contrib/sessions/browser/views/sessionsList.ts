@@ -2151,7 +2151,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 								? { id: sectionId, label: repository.name, repository, sessions: [] }
 								: {
 									id: sectionId,
-									collapseStateId: comparison.workspace ? `workspace:${comparison.workspace.toString()}` : QUICK_CHATS_SECTION_ID,
+									// As the section of its sessions would, one of a workspace file keeps its state under its own id
+									collapseStateId: !comparison.workspace ? QUICK_CHATS_SECTION_ID : comparisonSessions.some(session => session.workspace.get()?.workspaceConfig) ? undefined : `workspace:${comparison.workspace.toString()}`,
 									label: workspaceLabel,
 									sessions: [],
 								});
@@ -6495,6 +6496,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		};
 		const workspace = session.workspace.get();
 		add('folder', workspace?.label);
+		// The name of the workspace file it was created in, which Group by Workspace lists it under
+		add('folder', workspace?.workspaceConfig?.name);
 		for (const folder of workspace?.folders ?? []) {
 			add('folder', folder.name);
 		}
