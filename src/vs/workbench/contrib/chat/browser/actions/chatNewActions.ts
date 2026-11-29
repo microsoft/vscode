@@ -173,7 +173,7 @@ export function registerNewChatActions() {
 		submenu: MenuId.ChatNewMenu,
 		title: localize2('chat.newEdits.label', "New Chat"),
 		icon: Codicon.plus,
-		when: ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatContextKeys.sessionsListSearchOpen.negate()),
+		when: ContextKeyExpr.equals('view', ChatViewId),
 		group: 'navigation',
 		order: -1,
 		isSplitButton: true

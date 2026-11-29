@@ -1007,12 +1007,15 @@ function createSessionsListActions(): DisposableStore {
 		}));
 	}
 
-	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
-		submenu: Menus.SessionsViewOrdering,
-		title: localize2('ordering', "Ordering"),
-		group: '1_presentation',
-		order: 0,
-	}));
+	for (const menu of [Menus.SessionsViewFilter, Menus.SessionsViewGrouping]) {
+		store.add(MenuRegistry.appendMenuItem(menu, {
+			submenu: Menus.SessionsViewOrdering,
+			title: localize2('ordering', "Ordering"),
+			group: menu === Menus.SessionsViewFilter ? '1_presentation' : '2_organize',
+			order: 0,
+			when: menu === Menus.SessionsViewFilter ? filterChipsEnabled.negate() : filterChipsEnabled,
+		}));
+	}
 	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
 		submenu: Menus.SessionsViewGrouping,
 		title: localize2('grouping', "Grouping"),

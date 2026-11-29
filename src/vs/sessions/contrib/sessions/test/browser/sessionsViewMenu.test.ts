@@ -89,6 +89,8 @@ suite('Sessions - View Menu', () => {
 			store.add(toDisposable(() => container.remove()));
 			container.style.width = '900px';
 			container.classList.add('sessions-filter-test');
+			const titleRow = container.appendChild($('div'));
+			const header = { row: titleRow, label: titleRow.appendChild($('span')), actions: titleRow.appendChild($('div')) };
 			container.appendChild($('style', undefined, `
 				.sessions-filter-test .sessions-filter-chips:not([hidden]),
 				.sessions-filter-test .sessions-filter-chips-items:not([hidden]),
@@ -128,7 +130,8 @@ suite('Sessions - View Menu', () => {
 			const view: SessionsView = Object.assign(Object.create(SessionsView.prototype), {
 				sessionsControl: list, configurationService, findWidgetContainer: find, findRow, filterChipsEnabled: true, menuService, scopedContextKeyService,
 				_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
-				updateHeaderLayout: () => { }, layoutSidebarSplitView: () => { }, _onDidChangeSearchMode: store.add(new Emitter<boolean>()),
+				sessionsHeaders: [header], layoutService: { mainContainer: container },
+				layoutSidebarSplitView: () => { },
 			});
 			type FilterOptions = { readonly options: readonly (ISessionFilterOption & { readonly checked: boolean })[] };
 			const options = constObservable<FilterOptions>({
@@ -146,6 +149,7 @@ suite('Sessions - View Menu', () => {
 			const labels = () => [...row.querySelectorAll('.sessions-filter-chip-clear')].map(button => button.getAttribute('aria-label'));
 			const button = (label: string) => row.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 			const before = [...row.querySelectorAll('.sessions-filter-chip')].map(chip => chip.textContent);
+			const keyboardOrder = [...row.querySelectorAll('[tabindex="0"]:not([hidden])')].map(item => item.getAttribute('aria-label'));
 			const funnel = button('Filter Sessions');
 			funnel.click();
 			assert.ok(shown, 'Expected the funnel to open its menu');
@@ -169,6 +173,7 @@ suite('Sessions - View Menu', () => {
 			list.focus();
 			const searching = {
 				rowHidden: row.hidden, searchHidden: findRow.style.display === 'none', hint: hint.hidden ? undefined : hint.textContent,
+				headerVisible: [header.row, header.actions].every(element => element.style.display !== 'none'),
 				describedByHint: input.getAttribute('aria-describedby') === hint.id, queryAfterBlur: findInput().value,
 			};
 			input.focus();
@@ -183,10 +188,11 @@ suite('Sessions - View Menu', () => {
 			view.openFind();
 			const descriptionId = findInput().getAttribute('aria-describedby');
 			const legacySearchHint = descriptionId ? mainWindow.document.getElementById(descriptionId)?.textContent : '';
-			assert.deepStrictEqual({ before, scopeMenu, excluded, cleared, searching, closed, after, legacySearchHint }, {
+			assert.deepStrictEqual({ before, keyboardOrder, scopeMenu, excluded, cleared, searching, closed, after, legacySearchHint }, {
 				scopeMenu: { labels: ['All Workspaces', 'All Environments'], opensFromFunnel: true },
 				before: ['All Workspaces', 'All Environments'], excluded: ['Clear Hide Claude'], cleared: { labels: [], excluded: false },
-				searching: { rowHidden: true, searchHidden: false, hint: '3 filters applied', describedByHint: true, queryAfterBlur: 'needle' },
+				keyboardOrder: ['All Workspaces', 'All Environments', 'Filter Sessions', 'Find Session'],
+				searching: { rowHidden: true, searchHidden: false, hint: '3 filters applied', headerVisible: true, describedByHint: true, queryAfterBlur: 'needle' },
 				closed: { rowHidden: false, searchHidden: true, hintHidden: true, labels: ['Clear feature', 'Clear Scheduled Only', 'Clear Done'], focused: 'Find Session' },
 				after: { rowHidden: false, searchHidden: true, labels: ['Clear feature', 'Clear Scheduled Only', 'Clear Done'], scheduled: true, worktree, done: true },
 				legacySearchHint: '',
@@ -900,6 +906,17 @@ suite('Sessions - View Menu', () => {
 			['Grouping'],
 			['Filter Sessions', 'Find Session'],
 		]);
+	});
+
+	test('Ordering moves from Filter Sessions to Grouping only when desktop filter chips are enabled', async () => {
+		const { configurationService, snapshot, contextKeyService } = createMenu();
+		const showsOrdering = (menu: MenuId) => snapshot(menu).some(item => item.submenu === Menus.SessionsViewOrdering.id);
+		const placement = () => [showsOrdering(Menus.SessionsViewFilter), showsOrdering(Menus.SessionsViewGrouping)];
+		const legacy = placement();
+		await configurationService.updateValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, true);
+		const desktop = placement();
+		IsPhoneLayoutContext.bindTo(contextKeyService).set(true);
+		assert.deepStrictEqual({ legacy, desktop, phone: placement() }, { legacy: [true, false], desktop: [false, true], phone: [true, false] });
 	});
 
 	for (const phone of [false, true]) {

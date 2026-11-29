@@ -223,6 +223,7 @@
 	}
 
 	.sessions-filter-chip {
+		position: relative;
 		display: flex;
 		align-items: center;
 		flex: none;
@@ -238,13 +239,11 @@
 	}
 
 	.sessions-filter-chips .sessions-filter-chip-button {
-		display: block;
+		display: flex;
 		flex: none;
 		box-sizing: border-box;
 		width: auto;
 		max-width: min(25ch, 160px);
-		overflow: hidden;
-		text-overflow: ellipsis;
 		white-space: nowrap;
 		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size60);
 		border-radius: var(--vscode-cornerRadius-circle);
@@ -258,6 +257,7 @@
 
 	.sessions-filter-chips-controls {
 		flex: none;
+		margin-inline-start: auto;
 	}
 
 	.sessions-filter-chips-controls .sessions-filter-chip-button.codicon {
@@ -267,13 +267,37 @@
 		padding: var(--vscode-spacing-size20);
 	}
 
-	.sessions-filter-chips .sessions-filter-chip-button:focus-visible {
+	.sessions-filter-chips .sessions-filter-chip-button:not(.sessions-filter-chip-edit):focus-visible {
 		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-		outline-offset: -1px;
+		outline-offset: -1px !important;
+		border-color: transparent;
+	}
+
+	.sessions-filter-chips .sessions-filter-chip-edit:focus {
+		outline-style: none !important; /* The chip edge owns focus, including in the Agents high-contrast button styles. */
+	}
+
+	.sessions-filter-chips .sessions-filter-chip-button:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.sessions-filter-chip-edit:focus-visible::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		border-radius: inherit;
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		pointer-events: none;
+	}
+
+	.sessions-filter-chip-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.sessions-filter-chips .sessions-filter-chip-clear {
 		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+		border-radius: var(--vscode-cornerRadius-small);
 	}
 
 	.sessions-filter-chip .sessions-filter-chip-button {
@@ -296,6 +320,7 @@
 	}
 
 	.sessions-filter-chips .sessions-filter-chip-chevron {
+		flex: none;
 		font-size: var(--vscode-codiconFontSize-compact);
 		margin-inline-start: var(--vscode-spacing-size20);
 	}

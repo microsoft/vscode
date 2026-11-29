@@ -70,6 +70,10 @@ export class SessionsFilterChips extends Disposable {
 	) {
 		super();
 		this.element = DOM.append(container, DOM.$('.sessions-filter-chips', { role: 'group', 'aria-label': localize('sessionFilters', "Session Filters") }));
+		this.chipContainer = DOM.append(this.element, DOM.$('.sessions-filter-chips-items'));
+		this.overflow = this.createButton(this.element, '', this._store, () => this.openOverflow());
+		this.overflow.element.classList.add('sessions-filter-chip-overflow');
+		this.overflow.element.setAttribute('aria-haspopup', 'menu');
 		this.controls = DOM.append(this.element, DOM.$('.sessions-filter-chips-controls'));
 		this.filter = this.createIconButton(localize('filterSessions', "Filter Sessions"), Codicon.filter, () => {
 			const anchor = this.filter.element;
@@ -78,10 +82,6 @@ export class SessionsFilterChips extends Disposable {
 		this.filter.element.setAttribute('aria-haspopup', 'menu');
 		this.filter.element.setAttribute('aria-expanded', 'false');
 		this.createIconButton(localize('findSession', "Find Session"), Codicon.search, openSearch, 'sessionsViewPane.find');
-		this.chipContainer = DOM.append(this.element, DOM.$('.sessions-filter-chips-items'));
-		this.overflow = this.createButton(this.element, '', this._store, () => this.openOverflow());
-		this.overflow.element.classList.add('sessions-filter-chip-overflow');
-		this.overflow.element.setAttribute('aria-haspopup', 'menu');
 		const targetWindow = DOM.getWindow(container);
 		const pendingLayout = this._register(new MutableDisposable());
 		const observer = this._register(new DOM.DisposableResizeObserver('SessionsFilterChips', () => {
@@ -117,6 +117,8 @@ export class SessionsFilterChips extends Disposable {
 			element.classList.toggle('active', !!model.clear);
 			element.classList.toggle('scope', !!model.hasListbox);
 			const edit = this.createButton(element, model.label, this.chipDisposables, () => chip.model.edit(edit.element));
+			edit.element.classList.add('sessions-filter-chip-edit');
+			DOM.reset(edit.element, DOM.$('span.sessions-filter-chip-label', undefined, model.label));
 			if (model.icon) {
 				this.prependIcon(edit, model.icon);
 			}
@@ -125,7 +127,7 @@ export class SessionsFilterChips extends Disposable {
 				edit.element.setAttribute('aria-expanded', 'false');
 			}
 			if (model.hasListbox) {
-				DOM.append(edit.element, DOM.$(`span.sessions-filter-chip-chevron${ThemeIcon.asCSSSelector(Codicon.chevronDown)}`, { 'aria-hidden': 'true' }));
+				DOM.append(edit.element, DOM.$(`span.sessions-filter-chip-chevron${ThemeIcon.asCSSSelector(Codicon.chevronDownCompact)}`, { 'aria-hidden': 'true' }));
 			}
 			this.chipDisposables.add(this.hoverService.setupDelayedHover(edit.element, { content: model.label, style: HoverStyle.Pointer }, this.hoverLifecycle));
 			const clear = model.clear && this.createButton(element, '', this.chipDisposables, () => chip.model.clear?.());

@@ -367,7 +367,7 @@ export const SessionsViewSortingContext = new RawContextKey<string>('sessionsVie
 /** Whether the Chat view shows the shared sessions list, whose actions contribute to the title of the Chat view. */
 export const ChatViewSessionsListContext = new RawContextKey<boolean>('chatViewSessionsList', false);
 /** The `when` of the actions of the shared sessions list in the title of the Chat view. */
-export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatViewSessionsListContext, ChatContextKeys.enabled, ChatContextKeys.agentSessionsViewerVisible, ChatContextKeys.sessionsListSearchOpen.negate())!;
+export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatViewSessionsListContext, ChatContextKeys.enabled, ChatContextKeys.agentSessionsViewerVisible)!;
 export const SessionsViewCompactContext = new RawContextKey<boolean>('sessionsViewPane.compact', false);
 /** Whether Group by Workspace lists the custom groups and the workspaces under headers of their own, as the user chose. */
 export const SessionsViewSeparateGroupsAndWorkspacesContext = new RawContextKey<boolean>('sessionsViewPane.separateGroupsAndWorkspaces', DEFAULT_SEPARATE_GROUPS_AND_WORKSPACES);
@@ -520,9 +520,7 @@ export class SessionsView extends ViewPane {
 	private filterChipsEnabled = false;
 	private readonly sessionsHeaders = new Set<ISessionsHeaderElements>();
 	private isFindWidgetOpen = false;
-	private readonly _onDidChangeSearchMode = this._register(new Emitter<boolean>());
-	readonly onDidChangeSearchMode = this._onDidChangeSearchMode.event;
-	get searchOpen(): boolean { return this.filterChipsEnabled && this.isFindWidgetOpen; }
+	private get searchOpen(): boolean { return this.filterChipsEnabled && this.isFindWidgetOpen; }
 	private focusBeforeFind: HTMLElement | undefined;
 	sessionsControl: SessionsList | undefined;
 	listNotification: SessionsListNotification | undefined;
@@ -1468,9 +1466,6 @@ export class SessionsView extends ViewPane {
 			}
 			this.updateHeaderLayout();
 			updateSearchFilterHint();
-			if (this.filterChipsEnabled) {
-				this._onDidChangeSearchMode.fire(open);
-			}
 			this.layoutSidebarSplitView();
 			if (open && !searchFilterHint.hidden && searchFilterHint.textContent) {
 				status(searchFilterHint.textContent);
@@ -1747,8 +1742,7 @@ export class SessionsView extends ViewPane {
 				continue;
 			}
 
-			header.row.style.display = this.searchOpen ? 'none' : '';
-			if (this.isFindWidgetOpen) {
+			if (!this.filterChipsEnabled && this.isFindWidgetOpen) {
 				header.label.style.display = 'none';
 				header.actions.style.display = 'none';
 				continue;

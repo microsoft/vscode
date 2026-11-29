@@ -63,7 +63,6 @@ suite('Chat view sessions list title actions', () => {
 			newList.set(true);
 			ChatContextKeys.enabled.bindTo(context).set(true);
 			ChatContextKeys.agentSessionsViewerVisible.bindTo(context).set(true);
-			const searchOpen = ChatContextKeys.sessionsListSearchOpen.bindTo(context);
 			const setChipsEnabled = async (enabled: boolean) => {
 				await configurationService.setUserConfiguration(SESSIONS_LIST_FILTER_CHIPS_SETTING, enabled);
 				configurationService.onDidChangeConfigurationEmitter.fire({
@@ -81,19 +80,15 @@ suite('Chat view sessions list title actions', () => {
 			const off = { chat: items(MenuId.ViewTitle), agents: items(Menus.SidebarSessionsHeader), filter: items(Menus.SessionsViewFilter) };
 			await setChipsEnabled(true);
 			const on = { chat: items(MenuId.ViewTitle), agents: items(Menus.SidebarSessionsHeader), filter: items(Menus.SessionsViewFilter) };
-			searchOpen.set(true);
-			const searching = items(MenuId.ViewTitle);
-			searchOpen.reset();
-			const restored = items(MenuId.ViewTitle);
 			newList.set(false);
 			const legacyChat = items(MenuId.ViewTitle);
 			newList.set(true);
 			await setChipsEnabled(false);
 			const offAgain = { chat: items(MenuId.ViewTitle), agents: items(Menus.SidebarSessionsHeader), filter: items(Menus.SessionsViewFilter) };
-			assert.deepStrictEqual({ off, on, searching, restored, legacyChat, offAgain }, {
+			assert.deepStrictEqual({ off, on, legacyChat, offAgain }, {
 				off: { chat: [Menus.SessionsViewFilter.id, 'sessionsViewPane.find'], agents: [Menus.SessionsViewFilter.id, 'sessionsViewPane.find'], filter: [Menus.SessionsViewGrouping.id] },
 				on: { chat: [Menus.SessionsViewGrouping.id], agents: [Menus.SessionsViewGrouping.id], filter: [] },
-				searching: [], restored: [Menus.SessionsViewGrouping.id], legacyChat: [],
+				legacyChat: [],
 				offAgain: { chat: [Menus.SessionsViewFilter.id, 'sessionsViewPane.find'], agents: [Menus.SessionsViewFilter.id, 'sessionsViewPane.find'], filter: [Menus.SessionsViewGrouping.id] },
 			});
 		} finally {
