@@ -346,21 +346,21 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		});
 	});
 
-	test('switching to Editor Area keeps a local chat visible until it leaves the Chat view', async () => {
+	test('switching to Editor Area hides the Chat input without discarding the local chat when switching back', async () => {
 		const resource = LocalChatSessionUri.forSession('local-chat');
 		const fixture = setup({ chatViewShows: resource });
 		fixture.viewReason.set('restore', undefined);
 		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
 		const withLocalChat = { sessionsOnly: fixture.sessionsOnly.get(), hidden: fixture.localChatAvailability.hidden.get(), shown: fixture.shown.view.get(), editors: [...fixture.editorOpens] };
-		fixture.shown.view.set(undefined, undefined);
-		assert.deepStrictEqual({ withLocalChat, afterClosing: fixture.sessionsOnly.get() }, {
-			withLocalChat: { sessionsOnly: false, hidden: true, shown: resource, editors: [] },
-			afterClosing: true,
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatPanel);
+		assert.deepStrictEqual({ withLocalChat, afterSwitchingBack: fixture.shown.view.get() }, {
+			withLocalChat: { sessionsOnly: true, hidden: true, shown: resource, editors: [] },
+			afterSwitchingBack: resource,
 		});
 	});
 
 	test('Editor Area keeps a restored local chat behind the sessions list and does not offer a new local chat', () => {
-		const fixture = setup({ chatOpenIn: ChatViewSessionsOpenChatIn.EditorArea });
+		const fixture = setup({ chatOpenIn: ChatViewSessionsOpenChatIn.EditorArea, orientation: 'stacked' });
 		transaction(tx => {
 			fixture.viewReason.set('restore', tx);
 			fixture.shown.view.set(LocalChatSessionUri.forSession('restored-local-chat'), tx);
@@ -411,6 +411,28 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		});
 	});
 
+	test('switching to Editor Area opens a new composer in an editor without opening one in the Chat view', async () => {
+		const fixture = setup();
+		const panel = fixture.sessionsOnly.get();
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatArea);
+		const area = fixture.sessionsOnly.get();
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		const editor = fixture.sessionsOnly.get();
+		const beforeNew = fixture.handovers.length;
+		await fixture.presenters.at(-1)?.openComposer(undefined);
+		const viewNewChats = fixture.handovers.slice(beforeNew);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatPanel);
+		assert.deepStrictEqual({
+			visibility: [panel, area, editor, fixture.sessionsOnly.get()],
+			viewNewChats,
+			editorTargets: fixture.editorOpens.map(open => open.target),
+		}, {
+			visibility: [false, true, true, false],
+			viewNewChats: [],
+			editorTargets: [ACTIVE_GROUP],
+		});
+	});
+
 	test('editorArea shows the Chat view as chatArea does, only its sessions, and chatPanel keeps its chat', () => {
 		const shows = (chatOpenIn: string) => {
 			const fixture = setup({ chatOpenIn });
@@ -418,15 +440,15 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		};
 		const chatArea = shows('chatArea');
 		assert.deepStrictEqual({ editorArea: shows('editorArea'), chatArea, chatPanel: shows('chatPanel') }, {
-			editorArea: chatArea,
+			editorArea: { registered: [{ chatsOpenElsewhere: true, newChatsOpenInEditor: true }], sessionsOnly: true, localChatHidden: true },
 			chatArea: { registered: [{ chatsOpenElsewhere: true }], sessionsOnly: true, localChatHidden: true },
 			chatPanel: { registered: [], sessionsOnly: false, localChatHidden: false },
 		});
 	});
 
-	test('editorArea opens the chat that the first request of the Chat view\'s new chat commits as a pinned editor, also of a new chat revealed before its request', () => {
-		const run = (chatOpenIn: string) => {
-			const { shown, viewHostsNewChat, viewReason, editorOpens } = setup({ chatOpenIn });
+	test('Editor Area keeps the legacy commit handover on Stable only', () => {
+		const run = (chatOpenIn: string, stable = false) => {
+			const { shown, viewHostsNewChat, viewReason, editorOpens } = setup({ chatOpenIn, stable });
 			// New Chat shows the composer, whose first request commits the chat
 			transaction(tx => {
 				viewHostsNewChat.set(true, tx);
@@ -453,8 +475,9 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			});
 			return editorOpens.map(open => `${open.resource.path} ${open.target === ACTIVE_GROUP ? 'active' : 'other'} pinned=${open.pinned}`);
 		};
-		assert.deepStrictEqual({ editorArea: run('editorArea'), chatArea: run('chatArea'), chatPanel: run('chatPanel') }, {
-			editorArea: ['/session-1 active pinned=true', '/session-2 active pinned=true'],
+		assert.deepStrictEqual({ editorArea: run('editorArea'), stableEditorArea: run('editorArea', true), chatArea: run('chatArea'), chatPanel: run('chatPanel') }, {
+			editorArea: [],
+			stableEditorArea: ['/session-1 active pinned=true', '/session-2 active pinned=true'],
 			chatArea: [],
 			chatPanel: [],
 		});
