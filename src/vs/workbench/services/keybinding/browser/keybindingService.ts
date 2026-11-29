@@ -253,7 +253,7 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 			}
 
 			if (browser.isFullscreen(mainWindow)) {
-				keyboard?.lock(['Escape']);
+				keyboard?.lock(['Escape'])?.catch(() => { /* ignore */ });
 			} else {
 				keyboard?.unlock();
 			}
