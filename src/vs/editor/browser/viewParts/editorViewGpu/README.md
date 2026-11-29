@@ -191,7 +191,11 @@ as it would above DOM text:
 
 Content widgets and carets get positions from the renderer through
 `RenderingContext`,
-because the DOM view lines hold no text in this mode. The one stacking
+because the DOM view lines hold no text in this mode. The renderer loads
+asynchronously, and until then these measurements find nothing, so the caret
+and widgets stay hidden. When it is ready, `View` renders every part again
+rather than waiting for an event that may never come: a click in an empty
+document leaves the cursor at 1:1 and the focus unchanged. The one stacking
 difference from DOM mode is that DOM layers drawn below text there (rulers,
 fallback decorations) draw above the GPU text here.
 
