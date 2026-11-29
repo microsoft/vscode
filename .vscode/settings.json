@@ -222,5 +222,6 @@
 		".claude/skills/.local": true,
 	},
 	"githubRepositories.indexing.cacheRepoLimit": 44,
-	"githubRepositories.indexing.cacheSizeLimit": 1000
+	"githubRepositories.indexing.cacheSizeLimit": 1000,
+	"workbench.editor.enablePreviewFromQuickOpen": true
 }
