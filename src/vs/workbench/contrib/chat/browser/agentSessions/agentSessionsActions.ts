@@ -1210,7 +1210,10 @@ export class OpenAgentSessionInNewWindowAction extends BaseOpenAgentSessionActio
 		for (const session of sessions) {
 			const workspace = session.workspace.get();
 			const workspaceUri = workspace?.workspaceConfig?.uri;
-			const resources = workspaceUri?.scheme === Schemas.file ? [workspaceUri] : workspace?.folders.map(folder => folder.workingDirectory) ?? [];
+			// Open one window: Agents mode mounts the session's other folders once the session is focused there.
+			const firstFolder = workspace?.folders[0]?.workingDirectory;
+			const target = workspaceUri?.scheme === Schemas.file ? workspaceUri : firstFolder;
+			const resources = target ? [target] : [];
 			const toOpen: IWindowOpenable[] = workspaceUri?.scheme === Schemas.file ? [{ workspaceUri }] : resources.map(folderUri => ({ folderUri }));
 			const chatResource = session.mainChat.get().resource;
 			if (!isSessionCreated(session) || !resources.length || resources.some(resource => resource.scheme !== Schemas.file)) {

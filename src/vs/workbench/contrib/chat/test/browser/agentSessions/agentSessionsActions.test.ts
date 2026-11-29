@@ -336,10 +336,10 @@ suite('AgentSessionsActions', () => {
 			});
 		});
 
-		test('opens all working folders of a session without a recorded workspace file', async () => {
+		test('opens one window on the first working folder of a multi-folder session and hands off the session', async () => {
 			assert.deepStrictEqual(await openFromList(true, folderUri, undefined, { multiFolder: true }), {
 				nativeOpens: [{
-					toOpen: [{ folderUri }, { folderUri: URI.file('/work/second') }],
+					toOpen: [{ folderUri }],
 					options: { forceNewWindow: true, startInAgentsMode: true, chatSessionToOpen: sessionResource },
 				}],
 				chatOpens: [],
