@@ -960,9 +960,10 @@ function registerSessionSectionNewSessionActions(): IDisposable {
 						when: ContextKeyExpr.and(
 							AgentsExperienceContext,
 							SessionGroupingSectionContext,
+							// Without AI features only the Agents window starts sessions; an editor window has no chat to start them in
 							ContextKeyExpr.or(
-								ChatContextKeys.enabled.negate(),
-								SessionSectionHasNonCloudRepositoryContext.negate()),
+								ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled.negate()),
+								ContextKeyExpr.and(ChatContextKeys.enabled, SessionSectionHasNonCloudRepositoryContext.negate())),
 						),
 					},
 				])

@@ -160,11 +160,11 @@ suite('Agents chat part actions', () => {
 
 	test('a section of the sessions list has the Agents window\'s New Session in the Agents mode, which starts in the first folder of its workspace with its agent', async () => {
 		store.add(registerSessionsListActions());
-		const shows = (menu: MenuId, type: string, mode: string) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).some(item => item.command.id === NEW_SESSION_FOR_WORKSPACE_ACTION_ID && !!item.when?.evaluate({
-			getValue: <T>(key: string) => ({ [ChatContextKeys.enabled.key]: true, [SessionSectionHasNonCloudRepositoryContext.key]: true, [SessionSectionHasSessionsContext.key]: true, [SessionSectionTypeContext.key]: type, [WorkbenchModeContext.key]: mode })[key] as T,
+		const shows = (menu: MenuId, type: string, mode: string, aiEnabled: boolean, nonCloudRepository: boolean) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).some(item => item.command.id === NEW_SESSION_FOR_WORKSPACE_ACTION_ID && !!item.when?.evaluate({
+			getValue: <T>(key: string) => ({ [ChatContextKeys.enabled.key]: aiEnabled, [SessionSectionHasNonCloudRepositoryContext.key]: nonCloudRepository, [SessionSectionHasSessionsContext.key]: true, [SessionSectionTypeContext.key]: type, [WorkbenchModeContext.key]: mode })[key] as T,
 		}));
 		const sectionTypes = ['workspace', 'repository', 'environment', 'inbox', 'working', 'archived'];
-		const shownIn = (mode: string) => sectionTypes.filter(type => shows(SessionSectionToolbarMenuId, type, mode) && shows(Menus.SessionSectionContext, type, mode));
+		const shownIn = (mode: string, aiEnabled = true, nonCloudRepository = true) => sectionTypes.filter(type => shows(SessionSectionToolbarMenuId, type, mode, aiEnabled, nonCloudRepository) && shows(Menus.SessionSectionContext, type, mode, aiEnabled, nonCloudRepository));
 		const folder = createSession('folder', '/work/app', '/work/app.worktrees/feature', 1);
 		// A session of a .code-workspace with two folders
 		const multiRoot = createSession('multiRoot', '/work/hello', '/work/hello', 1);
@@ -173,11 +173,16 @@ suite('Agents chat part actions', () => {
 
 		assert.deepStrictEqual({
 			agentsMode: shownIn('agents'),
+			agentsModeCloudRepository: shownIn('agents', true, false),
+			// With AI features disabled, an editor window has no chat to start a session in
+			agentsModeAIDisabled: shownIn('agents', false),
 			editorMode: shownIn('editor'),
 			folder: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section(folder)),
 			codeWorkspace: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section(codeWorkspace)),
 		}, {
 			agentsMode: ['workspace', 'repository', 'environment'],
+			agentsModeCloudRepository: ['workspace', 'repository', 'environment'],
+			agentsModeAIDisabled: [],
 			editorMode: [],
 			folder: [{ folder: '/work/app', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
 			codeWorkspace: [{ folder: '/work/hello', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
