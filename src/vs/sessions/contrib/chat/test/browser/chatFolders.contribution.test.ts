@@ -300,7 +300,9 @@ suite('ChatFoldersContribution', () => {
 		const disabled = row.inert;
 		attachmentsContainer.inert = false;
 		await timeout(0);
-		assert.deepStrictEqual({ disabled, enabled: row.inert }, { disabled: true, enabled: false });
+		// The row mirrors the attachments' inert without being taken for them, e.g. by the smoke tests' `.chat-attachments-container[inert]`
+		const attachmentContainers = row.parentElement!.querySelectorAll('.chat-attachments-container').length;
+		assert.deepStrictEqual({ disabled, enabled: row.inert, attachmentContainers }, { disabled: true, enabled: false, attachmentContainers: 1 });
 	});
 
 	test('does nothing when the user cancels the folder dialog', async () => {

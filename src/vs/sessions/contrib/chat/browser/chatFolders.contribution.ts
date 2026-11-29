@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import './media/chatFolders.css';
 import { $, addDisposableListener, addStandardDisposableListener, append, EventType, getActiveElement, isHTMLElement, setVisibility, sharedMutationObserver } from '../../../../base/browser/dom.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -204,7 +205,7 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		};
 
 		const attachments = widget.inputPart.attachmentsContainerElement;
-		const row = $('.chat-attachments-container.chat-folders-container', { role: 'group', 'aria-label': localize('chatFolders.pills', "Folders of this chat") });
+		const row = $('.chat-folders-container', { role: 'group', 'aria-label': localize('chatFolders.pills', "Folders of this chat") });
 		const pillsContainer = append(row, $('.chat-attached-context'));
 		attachments.before(row);
 		store.add(toDisposable(() => row.remove()));
