@@ -305,11 +305,14 @@ suite('Notebook Find', () => {
 			state.change({ isRevealed: true, searchString: '\\' }, false);
 			const previousQuery = model.getMatchesForReplaceAll();
 			state.change({ searchString: '\\]' }, false);
+			assert.strictEqual((await previousQuery).length, 0);
+
+			state.change({ searchString: '\\[' }, false);
 			const firstClick = model.getMatchesForReplaceAll();
 			const secondClick = model.getMatchesForReplaceAll();
-			const matches = await Promise.all([previousQuery, firstClick, secondClick]);
+			const matches = await Promise.all([firstClick, secondClick]);
 			assert.deepStrictEqual(matches.map(result => result.flatMap(cell => cell.contentMatches.map(match => match.range))), [
-				[], [], [new Range(1, 4, 1, 6)],
+				[], [new Range(1, 1, 1, 3)],
 			]);
 		});
 	});
