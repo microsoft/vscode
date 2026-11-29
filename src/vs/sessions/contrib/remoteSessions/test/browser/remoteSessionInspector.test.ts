@@ -137,7 +137,7 @@ suite('RemoteSessionInspector', () => {
 		const remoteService = new class extends mock<IRemoteAgentHostService>() {
 			override readonly onDidChangeConnections = changed.event;
 			override get connections() {
-				return providers.map(provider => ({
+				return providers.filter(provider => provider.remoteAddress !== undefined).map(provider => ({
 					address: provider.remoteAddress!, name: provider.label, clientId: provider.id,
 					status: provider.connectionStatus!.get().kind === 'connected' ? RemoteAgentHostConnectionStatus.connected : RemoteAgentHostConnectionStatus.disconnected,
 				}));
@@ -151,7 +151,6 @@ suite('RemoteSessionInspector', () => {
 		const connections = store.add(new AgentHostConnectionsService(local, remoteService, new TestPathService(), upcastPartial<ILabelService>({ registerFormatter: () => Disposable.None })));
 		let sessionResources = [
 			connections.registerSessionResource(backendSession, 'first', 'copilotcli'),
-			connections.registerSessionResource(backendSession, 'second', 'copilotcli'),
 		];
 		let hiddenSessionResources: URI[] = [];
 		const sessionsManagementService = new class extends mock<ISessionsManagementService>() {
@@ -291,30 +290,60 @@ suite('RemoteSessionInspector', () => {
 		const { inspect, connections, setSessionResources } = setup(true);
 		const alias = URI.parse('cloud-sandbox-task:/task');
 		store.add(connections.registerSessionResourceAlias(alias, backendSession, 'first', 'copilotcli'));
+		connections.registerSessionResource(backendSession, 'second', 'copilotcli');
 		setSessionResources(alias, resource.with({ scheme: 'remote-second-copilotcli' }));
 		const copiedLink = buildExternalOpenSessionLinkUri('vscode-insiders', resource, 'peer');
 
 		assert.deepStrictEqual(await inspect(copiedLink), await inspect(alias.with({ fragment: 'peer' }).toString()));
 	});
 
-	test('a copied frontend URL does not match an alias on another host with the same backend ID', async () => {
-		const { inspect, connections, first, second, local, setSessionResources } = setup();
+	test('a copied frontend URL keeps its registered owner when only another host alias is listed', async () => {
+		const { inspect, connections, second, local, setSessionResources } = setup();
 		const alias = URI.parse('cloud-sandbox-task:/task');
 		store.add(connections.registerSessionResourceAlias(alias, backendSession, 'second', 'copilotcli'));
 		setSessionResources(alias);
+		const expected = await inspect();
+		const result = await inspect(buildExternalOpenSessionLinkUri('vscode-insiders', resource));
 
-		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', resource)), /does not match any known session/);
-		assert.deepStrictEqual([first, second, local].map(connection => connection.subscribed), [[], [], []]);
+		assert.deepStrictEqual({
+			result, otherHosts: [...second.subscribed, ...local.subscribed],
+		}, { result: expected, otherHosts: [] });
+	});
+
+	test('a copied backend URL rejects a registered remote identity omitted from session models', async () => {
+		const { inspect, connections, first, second, local, setSessionResources } = setup();
+		const secondResource = connections.registerSessionResource(backendSession, 'second', 'copilotcli');
+		setSessionResources(resource);
+		const qualified = await inspect(secondResource.toString());
+
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession)), /more than one host/);
+		assert.deepStrictEqual({
+			qualifiedResponse: qualified.status === 'unavailable' ? undefined : qualified.latestTurn?.response,
+			subscriptions: [first, second, local].map(connection => connection.subscribed),
+		}, { qualifiedResponse: 'Second default', subscriptions: [[], [backendSession.toString(), defaultChat.toString()], []] });
+	});
+
+	test('copied URLs inspect registered identities without listed session models', async () => {
+		const { inspect, second, local, setSessionResources } = setup();
+		setSessionResources();
+		const expected = await inspect(resource.with({ fragment: 'peer' }).toString());
+		const results = await Promise.all([backendSession, resource].map(session =>
+			inspect(buildExternalOpenSessionLinkUri('vscode-insiders', session, 'peer'))));
+
+		assert.deepStrictEqual({ results, otherHosts: [...second.subscribed, ...local.subscribed] }, {
+			results: [expected, expected], otherHosts: [],
+		});
 	});
 
 	test('a copied backend URL rejects incomplete initial discovery before checking uniqueness', async () => {
-		const { inspect, providers, first, second, setSessionResources } = setup();
+		const { inspect, connections, providers, first, second, setSessionResources } = setup();
 		const version = observableValue('sessionListVersion', 0);
 		providers[1] = { ...providers[1], sessionListVersion: version };
 		setSessionResources(resource);
 		const copiedLink = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession);
 
 		await assert.rejects(inspect(copiedLink), /session discovery is still in progress/i);
+		connections.registerSessionResource(backendSession, 'second', 'copilotcli');
 		setSessionResources(resource, resource.with({ scheme: 'remote-second-copilotcli' }));
 		version.set(1, undefined);
 		await assert.rejects(inspect(copiedLink), /more than one host/);
@@ -354,12 +383,13 @@ suite('RemoteSessionInspector', () => {
 		const { inspect, first, second, local, setSessionResources } = setup();
 		setSessionResources();
 
-		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession)), /does not match any known session/);
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', URI.parse('ahp-session:/missing'))), /does not match any known session/);
 		assert.deepStrictEqual([first, second, local].map(connection => connection.subscribed), [[], [], []]);
 	});
 
 	test('a copied host-free product link rejects matching sessions hidden by the current listing scope', async () => {
-		const { inspect, first, second, setSessionResources, setHiddenSessionResources } = setup();
+		const { inspect, connections, first, second, setSessionResources, setHiddenSessionResources } = setup();
+		connections.registerSessionResource(backendSession, 'second', 'copilotcli');
 		setSessionResources(resource);
 		setHiddenSessionResources(URI.parse('remote-second-copilotcli:/same-id'));
 		const link = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession);
@@ -420,7 +450,8 @@ suite('RemoteSessionInspector', () => {
 	});
 
 	test('identical backend IDs on different hosts stay distinct', async () => {
-		const { inspect, first, second } = setup();
+		const { inspect, connections, first, second } = setup();
+		connections.registerSessionResource(backendSession, 'second', 'copilotcli');
 		const results = await Promise.all([
 			inspect(resource.toString()), inspect(resource.with({ scheme: 'remote-second-copilotcli' }).toString()),
 		]);
@@ -546,10 +577,12 @@ suite('RemoteSessionInspector', () => {
 		]) {
 			await assert.rejects(inspect(reference), Error, reference);
 		}
+		connections.registerSessionResource(backendSession, 'second', 'copilotcli');
 		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession)), /more than one host/);
 
-		setSessionResources(connections.registerSessionResource(backendSession, undefined, 'copilotcli'));
-		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', backendSession)), /remote agent host registered/);
+		const localBackend = URI.parse('ahp-session:/local-only');
+		setSessionResources(connections.registerSessionResource(localBackend, undefined, 'copilotcli'));
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', localBackend)), /remote agent host registered/);
 		assert.deepStrictEqual([first, second, local].map(connection => connection.subscribed), [[], [], []]);
 	});
 

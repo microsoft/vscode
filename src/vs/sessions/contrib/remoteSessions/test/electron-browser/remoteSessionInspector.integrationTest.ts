@@ -44,7 +44,6 @@ import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWo
 import { IAgentHostSessionsProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { TestPathService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { GetRemoteSessionTool } from '../../browser/getRemoteSessionTool.js';
 import { readRemoteSessionState } from '../../browser/remoteSessionSource.js';
@@ -111,7 +110,9 @@ suite('RemoteSessionInspector integration', () => {
 				override getConnectionByAuthority(target: string) { return target === authority ? connection : undefined; }
 			}();
 			const connections = resources.add(new AgentHostConnectionsService(local, remote, new TestPathService(), upcastPartial<ILabelService>({ registerFormatter: () => Disposable.None })));
-			const sessions = catalog.map(entry => upcastPartial<ISession>({ resource: connections.registerSessionResource(entry.session, authority, entry.provider) }));
+			for (const entry of catalog) {
+				connections.registerSessionResource(entry.session, authority, entry.provider);
+			}
 			const resource = connections.findSessionResource(backendSession, authority);
 			assert.ok(resource);
 			const provider = upcastPartial<IAgentHostSessionsProvider>({
@@ -120,7 +121,7 @@ suite('RemoteSessionInspector integration', () => {
 				sessionListVersion: constObservable(1),
 			});
 			instantiation.stub(IAgentHostConnectionsService, connections);
-			instantiation.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ getSessions: () => sessions }));
+			instantiation.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ getSessions: () => [] }));
 			instantiation.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({ getProviders: () => [provider] }));
 			instantiation.stub(IConfigurationService, configuration);
 			instantiation.stub(ILogService, new NullLogService());

@@ -94,20 +94,28 @@ export async function resolveRemoteSessionInspectionReference(
 		throw new Error(localize('remoteInspection.discoveryPending', "Session discovery is still in progress. Try again after sessions finish loading, or use a host-qualified session or chat reference."));
 	}
 	const matchingHosts = new Map<string, IAgentHostSessionIdentity>();
-	// Local agent preferences can hide registered sessions from getAllSessions.
-	const localResource = connectionsService.findSessionResource(backendSession);
-	const localIdentity = localResource && connectionsService.resolveSessionResourceIdentity(localResource);
-	if (localIdentity && isEqual(localIdentity.backendSession, backendSession)) {
-		matchingHosts.set(localIdentity.connectionAuthority, localIdentity);
+	if (referenceIdentity?.backendSessionIsAdvertised) {
+		matchingHosts.set(referenceIdentity.connectionAuthority, referenceIdentity);
 	}
-	for (const session of sessionsManagementService.getSessions({ includeHidden: true })) {
-		const identity = connectionsService.resolveSessionResourceIdentity(session.resource);
-		if (identity && (isEqual(session.resource, backendSession) || isEqual(identity.backendSession, backendSession)
-			|| (referenceIdentity?.backendSessionIsAdvertised && referenceIdentity.connectionAuthority === identity.connectionAuthority
-				&& isEqual(referenceIdentity.backendSession, identity.backendSession)))) {
+	// Session-list models can omit registered local or remote identities.
+	for (const connection of connectionsService.connections) {
+		const resource = connectionsService.findSessionResource(backendSession, connection.authority);
+		const identity = resource && connectionsService.resolveSessionResourceIdentity(resource);
+		if (identity && isEqual(identity.backendSession, backendSession)) {
 			matchingHosts.set(identity.connectionAuthority, identity);
 			if (matchingHosts.size > 1) {
 				break;
+			}
+		}
+	}
+	if (matchingHosts.size < 2) {
+		for (const session of sessionsManagementService.getSessions({ includeHidden: true })) {
+			const identity = connectionsService.resolveSessionResourceIdentity(session.resource);
+			if (identity && (isEqual(session.resource, backendSession) || isEqual(identity.backendSession, backendSession))) {
+				matchingHosts.set(identity.connectionAuthority, identity);
+				if (matchingHosts.size > 1) {
+					break;
+				}
 			}
 		}
 	}
