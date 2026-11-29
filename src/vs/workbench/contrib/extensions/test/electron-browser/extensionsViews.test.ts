@@ -518,10 +518,12 @@ suite('ExtensionsViews Tests', () => {
 			excludeThemes: await names('@installed category:-themes'),
 			excludeNone: await names('@installed category:-none'),
 			includeAndExcludeNone: await names('@installed category:none category:-none'),
+			includeRandomExcludeThemes: await names('@installed category:random category:-themes'),
 		}, {
 			excludeThemes: [localRandom.manifest.name, localEnabledLanguage.manifest.name, localDisabledLanguage.manifest.name, localUncategorized.manifest.name],
 			excludeNone: [localEnabledTheme.manifest.name, localRandom.manifest.name, localEnabledLanguage.manifest.name, localDisabledTheme.manifest.name, localDisabledLanguage.manifest.name],
 			includeAndExcludeNone: [],
+			includeRandomExcludeThemes: [localRandom.manifest.name],
 		});
 	});
 
