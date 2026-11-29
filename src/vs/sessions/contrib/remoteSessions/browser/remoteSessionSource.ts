@@ -82,10 +82,13 @@ export async function resolveRemoteSessionInspectionReference(
 		return resolveRemoteSessionReference(externalLink.toString(), connectionsService);
 	}
 
+	const referenceIdentity = connectionsService.resolveSessionResourceIdentity(backendSession);
 	const matchingHosts = new Map<string, IAgentHostSessionIdentity>();
 	for (const session of sessionsManagementService.getSessions({ includeHidden: true })) {
 		const identity = connectionsService.resolveSessionResourceIdentity(session.resource);
-		if (identity && (isEqual(session.resource, backendSession) || isEqual(identity.backendSession, backendSession))) {
+		if (identity && (isEqual(session.resource, backendSession) || isEqual(identity.backendSession, backendSession)
+			|| (referenceIdentity?.backendSessionIsAdvertised && referenceIdentity.connectionAuthority === identity.connectionAuthority
+				&& isEqual(referenceIdentity.backendSession, identity.backendSession)))) {
 			matchingHosts.set(identity.connectionAuthority, identity);
 			if (matchingHosts.size > 1) {
 				break;

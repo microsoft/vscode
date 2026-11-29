@@ -286,6 +286,26 @@ suite('RemoteSessionInspector', () => {
 		assert.deepStrictEqual(await inspect(copiedLink), await inspect(alias.toString()));
 	});
 
+	test('a copied frontend URL resolves when only its catalog alias is listed', async () => {
+		const { inspect, connections, setSessionResources } = setup(true);
+		const alias = URI.parse('cloud-sandbox-task:/task');
+		store.add(connections.registerSessionResourceAlias(alias, backendSession, 'first', 'copilotcli'));
+		setSessionResources(alias, resource.with({ scheme: 'remote-second-copilotcli' }));
+		const copiedLink = buildExternalOpenSessionLinkUri('vscode-insiders', resource, 'peer');
+
+		assert.deepStrictEqual(await inspect(copiedLink), await inspect(alias.with({ fragment: 'peer' }).toString()));
+	});
+
+	test('a copied frontend URL does not match an alias on another host with the same backend ID', async () => {
+		const { inspect, connections, first, second, local, setSessionResources } = setup();
+		const alias = URI.parse('cloud-sandbox-task:/task');
+		store.add(connections.registerSessionResourceAlias(alias, backendSession, 'second', 'copilotcli'));
+		setSessionResources(alias);
+
+		await assert.rejects(inspect(buildExternalOpenSessionLinkUri('vscode-insiders', resource)), /does not match any known session/);
+		assert.deepStrictEqual([first, second, local].map(connection => connection.subscribed), [[], [], []]);
+	});
+
 	test('a copied URL with no known session reports that it cannot identify the target', async () => {
 		const { inspect, first, second, local, setSessionResources } = setup();
 		setSessionResources();
