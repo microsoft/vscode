@@ -21,7 +21,7 @@ import { ISeparator, normalizeDriveLetter, template, tildify } from '../../../..
 import { Disposable, DisposableMap, DisposableStore, IDisposable, ImmortalReference, MutableDisposable, dispose, toDisposable, type IReference } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import * as path from '../../../../base/common/path.js';
-import { OS, OperatingSystem, isMacintosh, isWindows } from '../../../../base/common/platform.js';
+import { OS, OperatingSystem, isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { TabFocus } from '../../../../editor/browser/config/tabFocus.js';
@@ -2568,7 +2568,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	}
 
 	async handleMouseEvent(event: MouseEvent, contextMenu: IMenu): Promise<{ cancelContextMenu: boolean } | void> {
-		if (OS === OperatingSystem.Linux && event.button === 1) {
+		if (isLinux && event.button === 1) {
 			const xtermElement = this.xterm?.raw.element;
 			if (!xtermElement || !dom.isHTMLElement(event.target)) {
 				return;
