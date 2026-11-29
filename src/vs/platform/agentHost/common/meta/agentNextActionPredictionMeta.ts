@@ -37,3 +37,18 @@ export function withNextActionSuggestionId(meta: Readonly<Record<string, unknown
 	}
 	return { ...meta, [NextActionSuggestionIdMetaKey]: id };
 }
+
+/**
+ * On a `ChatInputRequest`'s `_meta`: the Copilot runtime's Next Action Prediction answered the question in autopilot,
+ * so clients label the answer as the assistant's, never as the user's own (CLIENTS.md §4.3).
+ */
+export const NextActionPredictionAnsweredByMetaKey = 'copilot.answeredBy';
+
+export function withAnsweredByNextActionPrediction<T extends object>(request: T): T {
+	const meta = (request as { _meta?: Record<string, unknown> })._meta;
+	return { ...request, _meta: { ...meta, [NextActionPredictionAnsweredByMetaKey]: 'next_action_prediction' } };
+}
+
+export function isAnsweredByNextActionPrediction(request: object | undefined): boolean {
+	return (request as { _meta?: Record<string, unknown> } | undefined)?._meta?.[NextActionPredictionAnsweredByMetaKey] === 'next_action_prediction';
+}

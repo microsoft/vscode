@@ -13,7 +13,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPredictionChange } from '../../common/agent.js';
-import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, NextActionPredictionSnapshot, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
+import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, NextActionPredictionSnapshot, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const ON: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
@@ -78,6 +78,79 @@ suite('CopilotNextActionPrediction', () => {
 			assert.strictEqual(snap.accept({ epoch: 3, revision: 4, suggestions: [suggestion('a')] }), false);
 			assert.strictEqual(snap.accept({ epoch: 4, revision: 0, suggestions: [suggestion('b')] }), true);
 		});
+	});
+
+	test('a settings change writes each changed setting with its value, false included, and nothing else', () => {
+		const on = { enabled: true, answerQuestions: false, applySteers: true };
+		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(on, { ...on, applySteers: false }), { harness: { applySteers: false } });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, answerQuestions: true, applySteers: false }, { enabled: false, answerQuestions: true, applySteers: false }), { enabled: false });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(nextActionPredictionSettingsOf(undefined), { enabled: true, answerQuestions: true, applySteers: false }), { enabled: true, harness: { answerQuestions: true } });
+		assert.strictEqual(nextActionPredictionOptionsUpdate(on, on), undefined);
+		// What create and resume asked for, true fields only: an absent one reads as off.
+		assert.deepStrictEqual(nextActionPredictionSettingsOf({ enabled: true, harness: { applySteers: true } }), on);
+	});
+
+	test('a served session that is inactive still publishes its state once, and again when it changes', async () => {
+		const session = new FakeSession();
+		const off: NextActionPredictionEffectiveState = { active: false, reason: 'flag_off', userFacing: false, harness: { answerQuestions: false, applySteers: false } };
+		session.getResult = { epoch: 0, revision: 0, suggestions: [], active: false, state: off };
+		const { bridge, published } = createBridge(session, { state: off });
+		await bridge.start();
+		assert.deepStrictEqual(published.map(p => p.state), [{ owned: true, active: false, userFacing: false, reason: 'flag_off', harness: { answerQuestions: false, applySteers: false } }]);
+		await bridge.start();
+		assert.strictEqual(published.length, 1, 'an unchanged state is not published again');
+		session.getResult = { epoch: 0, revision: 0, suggestions: [], active: false, state: { ...off, reason: 'policy' } };
+		await bridge.start();
+		assert.strictEqual(published.at(-1)?.state?.reason, 'policy');
+	});
+
+	test('a republish of the same (epoch, revision) carries a higher publish counter', async () => {
+		const session = new FakeSession();
+		const { bridge, changed, published } = createBridge(session);
+		await bridge.start();
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r', { answers: { request: 'user_input', requestId: 'rt-1', fields: [{ text: 'yes' }] } })] });
+		bridge.linkRequest('rt-1', 'ahp-1', ['answer']);
+		const [before, after] = published.slice(-2);
+		assert.deepStrictEqual([before.epoch, before.revision, before.suggestions[0].answers?.requestId], [1, 1, 'rt-1']);
+		assert.deepStrictEqual([after.epoch, after.revision, after.suggestions[0].answers?.requestId], [1, 1, 'ahp-1']);
+		assert.ok(after.seq! > before.seq!);
+		assert.strictEqual(bridge.snapshot()?.seq, after.seq, 'a get reports the last publish');
+	});
+
+	test('a reconnecting window\'s drafts are sent again with a new version', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		store.add(hub.register(bridge));
+		const presence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true };
+		hub.updatePresence('w', [presence]);
+		hub.updateInput(CHAT, 'w', { kind: 'composer', text: 'half a thought' });
+		hub.clientDisconnected('w');
+		assert.deepStrictEqual(session.inputs.at(-1)?.length, 0);
+		hub.updatePresence('w', [{ ...presence, draft: 'half a thought' }]);
+		const [typed, dropped, resent] = session.inputs.filter(i => i.inputId === 'ahp-draft:w');
+		assert.deepStrictEqual([typed.length, dropped.length, resent.length, resent.text, resent.focused], [14, 0, 14, 'half a thought', true]);
+		assert.ok(resent.version > dropped.version);
+	});
+
+	test('the notifier falls back to the most recently focused window', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		const { bridge, changed, published } = createBridge(session);
+		store.add(hub.register(bridge));
+		await bridge.start();
+		// Neither window has had focus with the chat on screen.
+		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
+		hub.updatePresence('b', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		assert.strictEqual(published.at(-1)?.notifier, 'b');
+		// A window that had focus with it wins.
+		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false }]);
+		changed.fire({ epoch: 1, revision: 2, cause: 'suggested', suggestionId: 's2', suggestions: [suggestion('s2', { kind: 'steer' })] });
+		assert.strictEqual(published.at(-1)?.notifier, 'a');
 	});
 
 	test('subscribes before its get, so an event newer than the get result wins', async () => {

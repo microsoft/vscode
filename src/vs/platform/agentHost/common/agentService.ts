@@ -1040,6 +1040,8 @@ export interface IAgentServiceCreateSessionConfig extends IAgentCreateSessionCon
 export interface IAgentServiceNextActionPrediction {
 	readonly onDidChange: Event<IAgentHostNextActionPredictionSnapshot>;
 	get(chat: URI): Promise<IAgentHostNextActionPredictionSnapshot | undefined>;
+	/** Every served chat's snapshot, with its owning session. */
+	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[];
 	suggest(chat: URI, request: IAgentHostNextActionPredictionSuggestRequest): Promise<IAgentHostNextActionPredictionSuggestResult | undefined>;
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;

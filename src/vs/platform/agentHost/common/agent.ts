@@ -2156,6 +2156,8 @@ export interface IAgentNextActionPrediction {
 	readonly onDidChange: Event<IAgentNextActionPredictionChange>;
 	/** The chat's snapshot now, or undefined when the runtime doesn't serve the chat. */
 	get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined>;
+	/** Every served chat's snapshot, for a client that just connected. */
+	snapshots(): readonly IAgentNextActionPredictionChange[];
 	suggest(chat: URI, request: IAgentHostNextActionPredictionSuggestRequest): Promise<IAgentHostNextActionPredictionSuggestResult | undefined>;
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
 	/** Replaces where one client shows the provider's chats. */

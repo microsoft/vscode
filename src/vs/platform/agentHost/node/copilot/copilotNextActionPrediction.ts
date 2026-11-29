@@ -8,7 +8,7 @@ import { raceTimeout } from '../../../../base/common/async.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
-import type { URI } from '../../../../base/common/uri.js';
+import { URI } from '../../../../base/common/uri.js';
 import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { AgentHostNextActionPredictionInput, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionState, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
@@ -32,6 +32,38 @@ export interface ICopilotNextActionPredictionSession {
 
 /** How long an answer waits for the `used` report that links it to its suggestion (CLIENTS.md §3.9). */
 export const USED_REPORT_TIMEOUT_MS = 1000;
+
+/** The mirrored settings that make up a session's Next Action Prediction options. */
+export interface INextActionPredictionSettings {
+	readonly enabled: boolean;
+	readonly answerQuestions: boolean;
+	readonly applySteers: boolean;
+}
+
+/** The settings an options object asks for: create and resume send only true fields, so an absent one reads as off. */
+export function nextActionPredictionSettingsOf(options: NextActionPredictionOptions | undefined): INextActionPredictionSettings {
+	return { enabled: !!options?.enabled, answerQuestions: !!options?.harness?.answerQuestions, applySteers: !!options?.harness?.applySteers };
+}
+
+/**
+ * The `options.update` patch for a change of the user's settings: each setting that changed since the host last
+ * applied them, with its value, false included, since the runtime merges the patch (an absent field keeps its value).
+ * Settings that didn't change aren't written: another client of the session may have set them (CLIENTS.md §3.1).
+ */
+export function nextActionPredictionOptionsUpdate(applied: INextActionPredictionSettings, now: INextActionPredictionSettings): NextActionPredictionOptions | undefined {
+	const harness = {
+		...(applied.answerQuestions !== now.answerQuestions ? { answerQuestions: now.answerQuestions } : {}),
+		...(applied.applySteers !== now.applySteers ? { applySteers: now.applySteers } : {}),
+	};
+	const update: NextActionPredictionOptions = {
+		...(applied.enabled !== now.enabled ? { enabled: now.enabled } : {}),
+		...(Object.keys(harness).length ? { harness } : {}),
+	};
+	return Object.keys(update).length ? update : undefined;
+}
+
+/** Orders every publish of this host process, so a window takes a republish of the same `(epoch, revision)`. */
+let publishSeq = 0;
 
 /**
  * One session's open suggestions, as the host last accepted them (CLIENTS.md §3.2): a snapshot replaces the current one
@@ -137,7 +169,10 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/** The runtime lacks the Next Action Prediction methods: the session reads as not served until it relaunches. */
 	private _unsupported = false;
 	private _started = false;
+	private _publishedOnce = false;
+	private _seq = 0;
 	private _lastSuggestionId: string | undefined;
+	private _notifierFallback: () => string | undefined = () => undefined;
 
 	private readonly _used = new Map<string, Promise<unknown>>();
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
@@ -203,19 +238,20 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		await this._refresh();
 	}
 
-	/** Applies a change of the user's settings to the live session, then re-reads its state (CLIENTS.md §3.1). */
-	async updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<void> {
+	/** Applies a change of the user's settings to the live session, then re-reads its state (CLIENTS.md §3.1). Resolves whether it applied. */
+	async updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<boolean> {
 		if (this._unsupported) {
-			return;
+			return false;
 		}
 		try {
 			await this._session.rpc.options.update({ execution: { nextActionPrediction } });
 		} catch (error) {
 			this._logService.warn('[NAP] options.update failed', error);
-			return;
+			return false;
 		}
 		this._started = true;
 		await this._refresh();
+		return true;
 	}
 
 	private async _refresh(): Promise<void> {
@@ -240,7 +276,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			this._state = result.state;
 		}
 		const changed = this._snapshot.accept(result);
-		if (changed || stateChanged) {
+		// Published at least once, so the windows learn the session is served even while nothing is on offer (CLIENTS.md §6.10).
+		if (changed || stateChanged || !this._publishedOnce) {
 			this._publish(undefined);
 		}
 		if (stateChanged) {
@@ -253,18 +290,26 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		return this._started || this._state ? this._project(undefined) : undefined;
 	}
 
+	/** Where to look for the notifier when no window had focus with this chat: the most recently focused window. */
+	setNotifierFallback(fallback: () => string | undefined): void {
+		this._notifierFallback = fallback;
+	}
+
 	private _publish(suggestionId: string | undefined): void {
+		this._publishedOnce = true;
+		this._seq = ++publishSeq;
 		this._onDidChange.fire(this._project(suggestionId));
 	}
 
 	private _project(suggestionId: string | undefined): IAgentNextActionPredictionChange {
-		const notifier = pickNextActionNotifier(this._presence);
+		const notifier = pickNextActionNotifier(this._presence) ?? this._notifierFallback();
 		return {
 			chat: this.chat.toString(),
 			epoch: Math.max(0, this._snapshot.epoch),
 			revision: Math.max(0, this._snapshot.revision),
 			suggestions: this.userFacing ? this._snapshot.suggestions.map(s => this._projectSuggestion(s)) : [],
 			state: this.state,
+			seq: this._seq,
 			...(suggestionId ? { suggestionId } : {}),
 			...(notifier ? { notifier } : {}),
 		};
@@ -490,6 +535,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 export class CopilotNextActionPredictionHub extends Disposable implements IAgentNextActionPrediction {
 	private readonly _bridges = new ResourceMap<CopilotNextActionPredictionBridge>();
 	private readonly _presenceByClient = new Map<string, readonly IAgentHostNextActionPredictionPresence[]>();
+	private readonly _focusedAt = new Map<string, number>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
 
 	private readonly _onDidChange = this._register(new Emitter<IAgentNextActionPredictionChange>());
@@ -498,6 +544,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	register(bridge: CopilotNextActionPredictionBridge): IDisposable {
 		const chat = bridge.chat;
 		this._bridges.set(chat, bridge);
+		bridge.setNotifierFallback(() => this._mostRecentlyFocusedClient());
 		const listener = bridge.onDidChange(change => this._onDidChange.fire(change));
 		for (const [clientId, presence] of this._presenceByClient) {
 			const p = presence.find(x => x.chat === chat.toString());
@@ -515,13 +562,28 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				// Nothing is on offer while no runtime session runs the chat; it still counts as served, so the
 				// extension doesn't take it up between a release and the next resume.
 				const state = bridge.state;
-				this._onDidChange.fire({ chat: chat.toString(), epoch: 0, revision: 0, suggestions: [], state: { ...state, active: false, userFacing: false } });
+				this._onDidChange.fire({ chat: chat.toString(), epoch: 0, revision: 0, suggestions: [], state: { ...state, active: false, userFacing: false }, seq: ++publishSeq });
 			}
 		});
 	}
 
 	bridgeFor(chat: URI): CopilotNextActionPredictionBridge | undefined {
 		return this._bridges.get(chat);
+	}
+
+	/** Every served chat's snapshot, for a window that just connected. */
+	snapshots(): IAgentNextActionPredictionChange[] {
+		return [...this._bridges.values()].flatMap(bridge => bridge.snapshot() ?? []);
+	}
+
+	private _mostRecentlyFocusedClient(): string | undefined {
+		let best: [string, number] | undefined;
+		for (const entry of this._focusedAt) {
+			if (!best || entry[1] > best[1]) {
+				best = entry;
+			}
+		}
+		return best?.[0];
 	}
 
 	async get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined> {
@@ -538,8 +600,17 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void {
 		this._presenceByClient.set(clientId, presence);
+		if (presence.some(p => p.clientFocused)) {
+			this._focusedAt.set(clientId, Date.now());
+		}
 		for (const [chat, bridge] of this._bridges) {
 			bridge.updatePresence(clientId, presence.find(p => p.chat === chat.toString()));
+		}
+		// A window that (re)connects sends its drafts with its presence: the host dropped them when it disconnected.
+		for (const p of presence) {
+			if (p.draft) {
+				this.updateInput(URI.parse(p.chat), clientId, { kind: 'composer', text: p.draft });
+			}
 		}
 	}
 
@@ -583,6 +654,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 
 	clientDisconnected(clientId: string): void {
 		this._presenceByClient.delete(clientId);
+		this._focusedAt.delete(clientId);
 		for (const [chat, inputs] of [...this._inputs]) {
 			if (inputs.delete(clientId) && !inputs.size) {
 				this._inputs.delete(chat);

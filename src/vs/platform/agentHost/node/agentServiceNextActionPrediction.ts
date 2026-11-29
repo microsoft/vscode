@@ -59,6 +59,13 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		return target && snapshot ? { ...snapshot, session: target.session } : undefined;
 	}
 
+	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[] {
+		return this._all.flatMap(nap => nap.snapshots().flatMap(change => {
+			const session = this._chatOwnership.getChatOwner(change.chat);
+			return session !== undefined ? [{ ...change, session }] : [];
+		}));
+	}
+
 	async suggest(chat: URI, request: IAgentHostNextActionPredictionSuggestRequest): Promise<IAgentHostNextActionPredictionSuggestResult | undefined> {
 		return this._forChat(chat)?.nap.suggest(chat, request);
 	}

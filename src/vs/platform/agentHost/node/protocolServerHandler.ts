@@ -921,6 +921,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 								transport.send(this._handshakeResponse(result.client, previousRecord, msg.id,
 									() => ({ ...response, snapshots: this._projectRelaySnapshots(result.client, response.snapshots) })));
 								this._onDidChangeQueuedCredentials.fire();
+								this._sendNextActionPredictionSnapshots(result.client);
 							}
 						};
 						if (result.response instanceof Promise) {
@@ -956,6 +957,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 								channels.respond(this._handshakeResponse(reconnectingClient, previousRecord, msg.id,
 									() => this._projectRelayReconnectResult(reconnectingClient, response, msg.params.subscriptions)), response.windows?.items);
 								this._onDidChangeQueuedCredentials.fire();
+								this._sendNextActionPredictionSnapshots(reconnectingClient);
 							}
 						}).catch(err => {
 							if (client === reconnectingClient) {
@@ -5312,6 +5314,19 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					params: { channel: sub.uri, payload },
 				};
 				client.channels.send(msg);
+			}
+		}
+	}
+
+	/** A window that just connected learns which chats the runtime serves, and what is on offer, without waiting for a change. */
+	private _sendNextActionPredictionSnapshots(client: IConnectedClient): void {
+		const nap = this._agentService.nextActionPrediction;
+		if (!nap || !this._servesNextActionPrediction(client.transport)) {
+			return;
+		}
+		for (const snapshot of nap.snapshots()) {
+			if (this._isChannelVisible(client, snapshot.chat)) {
+				client.channels.send({ jsonrpc: '2.0', method: NextActionPredictionChangedNotification, params: snapshot });
 			}
 		}
 	}

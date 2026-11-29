@@ -62,6 +62,11 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	suggestionId: vOptionalProp(vString()),
 	/** The client that notifies of a new steer, where several show the chat: the one that last had focus with it. */
 	notifier: vOptionalProp(vString()),
+	/**
+	 * Orders the host's publishes: a window takes a snapshot of the same `(epoch, revision)` with a higher `seq`, a
+	 * republish with the host's request ids linked or a changed state.
+	 */
+	seq: vOptionalProp(vNumber()),
 });
 
 /** One chat's suggestions as the runtime last published them, with the host's ids. */
@@ -93,6 +98,8 @@ export const agentHostNextActionPredictionPresenceValidator = vObj({
 	inputFocused: vBoolean(),
 	windowKind: vOptionalProp(vEnum('editor', 'agents')),
 	shownIn: vOptionalProp(vString()),
+	/** The window's unsent composer text, sent when it (re)connects: the host dropped its input when it disconnected. */
+	draft: vOptionalProp(vString()),
 });
 
 /** Where one window shows a chat. */

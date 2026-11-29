@@ -177,8 +177,8 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
-import { CopilotNextActionPredictionBridge, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
-import { readNextActionSuggestionId } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { CopilotNextActionPredictionBridge, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, type CopilotNextActionPredictionHub, type INextActionPredictionSettings } from './copilotNextActionPrediction.js';
+import { readNextActionSuggestionId, withAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
@@ -2210,8 +2210,11 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _nextActionPredictionHub: CopilotNextActionPredictionHub | undefined;
 	/** The SDK session's Next Action Prediction, while its runtime serves it (CLIENTS.md §6.3). */
 	private _nextActionPrediction: CopilotNextActionPredictionBridge | undefined;
-	/** The options the live SDK session last asked for, so only a change of the user's settings is written. */
-	private _nextActionPredictionOptionsKey: string | undefined;
+	/** The settings this host last applied to the live SDK session, so only the user's changes are written. */
+	private _nextActionPredictionApplied: INextActionPredictionSettings | undefined;
+	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
+	/** Each pending input request's runtime id and question ids, by the host's id, for a bridge created while it waits. */
+	private readonly _inputRequestLinks = new Map<string, { readonly runtimeRequestId: string; readonly questionIds: readonly string[] }>();
 	/** Session error reports deferred while this session is an unclaimed pre-warmed session. */
 	private _heldSessionErrorReports: (() => void)[] | undefined;
 	/** BYOK providers and models registered on {@link _wrapper}; seeded at launch and grown by {@link syncByokModels}. */
@@ -8536,7 +8539,9 @@ export class CopilotAgentSession extends Disposable {
 	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
 		this._nextActionPrediction = undefined;
 		this._markedInputRequests.clear();
-		this._nextActionPredictionOptionsKey = JSON.stringify(this._nextActionPredictionOptionsNow() ?? null);
+		this._inputRequestLinks.clear();
+		// What this launch asked for (true fields only, CLIENTS.md §3.1); a setting changed while it launched is applied below.
+		this._nextActionPredictionApplied = nextActionPredictionSettingsOf(wrapper.launchNextActionPrediction);
 		if (!this._nextActionPredictionHub) {
 			return;
 		}
@@ -8547,6 +8552,7 @@ export class CopilotAgentSession extends Disposable {
 		if (state) {
 			void this._createNextActionPredictionBridge(wrapper, state).start();
 		}
+		void this._syncNextActionPredictionOptions();
 	}
 
 	private _createNextActionPredictionBridge(wrapper: CopilotSessionWrapper, state: NextActionPredictionState | undefined): CopilotNextActionPredictionBridge {
@@ -8559,6 +8565,9 @@ export class CopilotAgentSession extends Disposable {
 			() => this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionIncludeUnsentInputConfigKey) !== false,
 			this._logService,
 		));
+		for (const [ahpRequestId, link] of this._inputRequestLinks) {
+			bridge.linkRequest(link.runtimeRequestId, ahpRequestId, link.questionIds);
+		}
 		if (this._nextActionPredictionHub) {
 			this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		}
@@ -8566,24 +8575,49 @@ export class CopilotAgentSession extends Disposable {
 		return bridge;
 	}
 
-	/** On a change of the mirrored settings, asks the live SDK session for the new options, then re-reads its state. */
-	private async _syncNextActionPredictionOptions(): Promise<void> {
-		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
-		if (!this._nextActionPredictionHub || !wrapper || this._store.isDisposed) {
+	/** Links an input request the host minted an id for to the runtime's, for the bridge it has or a later one. */
+	private _linkInputRequest(runtimeRequestId: string | undefined, ahpRequestId: string, questionIds: readonly string[]): void {
+		if (!runtimeRequestId) {
 			return;
 		}
-		const options = this._nextActionPredictionOptionsNow();
-		const key = JSON.stringify(options ?? null);
-		if (key === this._nextActionPredictionOptionsKey) {
-			return;
-		}
-		this._nextActionPredictionOptionsKey = key;
-		const bridge = this._nextActionPrediction ?? this._createNextActionPredictionBridge(wrapper, undefined);
-		await bridge.updateOptions(options ?? { enabled: false, harness: { answerQuestions: false, applySteers: false } });
+		this._inputRequestLinks.set(ahpRequestId, { runtimeRequestId, questionIds });
+		this._nextActionPrediction?.linkRequest(runtimeRequestId, ahpRequestId, questionIds);
 	}
 
-	/** Runtime request ids of the questions the runtime said it will answer, by the host's id and question ids. */
-	private readonly _markedInputRequests = new Map<string, { readonly ahpId: string; readonly questionIds: readonly string[] }>();
+	/**
+	 * On a change of the mirrored settings, writes each one the user changed, with its value, to the live SDK session,
+	 * then re-reads its state. Changes apply in order; one that fails stays unapplied, so the next change retries it.
+	 */
+	private _syncNextActionPredictionOptions(): Promise<void> {
+		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions());
+		return this._nextActionPredictionSync;
+	}
+
+	private async _applyNextActionPredictionOptions(): Promise<void> {
+		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
+		const applied = this._nextActionPredictionApplied;
+		if (!this._nextActionPredictionHub || !wrapper || !applied || this._store.isDisposed) {
+			return;
+		}
+		const now = nextActionPredictionSettingsOf(this._nextActionPredictionOptionsNow());
+		const update = nextActionPredictionOptionsUpdate(applied, now);
+		if (!update) {
+			return;
+		}
+		const bridge = this._nextActionPrediction ?? this._createNextActionPredictionBridge(wrapper, undefined);
+		if (await bridge.updateOptions(update) && this._wrapper === wrapper) {
+			this._nextActionPredictionApplied = now;
+		}
+	}
+
+	/** The questions the runtime said it will answer, by runtime request id: the host's request and its question ids. */
+	private readonly _markedInputRequests = new Map<string, { readonly ahpId: string; readonly questionIds: readonly string[]; readonly request: ChatInputRequest }>();
+
+	/** Closes a question the runtime answered, labeled as the assistant's answer (CLIENTS.md §4.3). */
+	private _completeRuntimeAnswered(marked: { readonly ahpId: string; readonly request: ChatInputRequest }, response: ChatInputResponseKind, answers: Record<string, ChatInputAnswer> | undefined): void {
+		this._emitAction({ type: ActionType.ChatInputRequested, request: withAnsweredByNextActionPrediction(marked.request) });
+		this._emitAction({ type: ActionType.ChatInputCompleted, requestId: marked.ahpId, response, ...(answers ? { answers } : {}) });
+	}
 
 	private _onRuntimeAnsweredInput(runtimeRequestId: string, answer: string | undefined): void {
 		const marked = this._markedInputRequests.get(runtimeRequestId);
@@ -8594,7 +8628,7 @@ export class CopilotAgentSession extends Disposable {
 		const answers: Record<string, ChatInputAnswer> = {
 			[marked.questionIds[0] ?? 'answer']: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: answer ?? '' } },
 		};
-		this._emitAction({ type: ActionType.ChatInputCompleted, requestId: marked.ahpId, response: ChatInputResponseKind.Accept, answers });
+		this._completeRuntimeAnswered(marked, ChatInputResponseKind.Accept, answers);
 		// The runtime ignores an answer to a request it answered; this only ends the handler.
 		this._pendingUserInputs.respond(marked.ahpId, { response: ChatInputResponseKind.Accept, answers });
 	}
@@ -8612,7 +8646,7 @@ export class CopilotAgentSession extends Disposable {
 				answers[field] = { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: Array.isArray(value) ? value.join(', ') : String(value) } };
 			}
 		}
-		this._emitAction({ type: ActionType.ChatInputCompleted, requestId: marked.ahpId, response, ...(response === ChatInputResponseKind.Accept ? { answers } : {}) });
+		this._completeRuntimeAnswered(marked, response, response === ChatInputResponseKind.Accept ? answers : undefined);
 		this._pendingElicitations.respond(marked.ahpId, { response, answers });
 	}
 
@@ -11239,17 +11273,19 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.info(`[Copilot:${this.sessionId}] User input request: requestId=${requestId}, question="${questionPreview}"`);
 
 			const pendingInput = this._pendingUserInputs.register(requestId, { questionId });
-			this._nextActionPrediction?.linkRequest(request.requestId, requestId, [questionId]);
+			this._linkInputRequest(request.requestId, requestId, [questionId]);
+			const askRequest = withChatInputRequestPurpose(inputRequest, ChatInputRequestPurpose.AskUser);
 			if (request.pendingAutoAnswer && request.requestId) {
-				this._markedInputRequests.set(request.requestId, { ahpId: requestId, questionIds: [questionId] });
+				this._markedInputRequests.set(request.requestId, { ahpId: requestId, questionIds: [questionId], request: askRequest });
 			}
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
-				request: withChatInputRequestPurpose(inputRequest, ChatInputRequestPurpose.AskUser),
+				request: askRequest,
 			});
 
 			const result = await pendingInput;
+			this._inputRequestLinks.delete(requestId);
 			if (request.requestId) {
 				this._markedInputRequests.delete(request.requestId);
 			}
@@ -11342,17 +11378,19 @@ export class CopilotAgentSession extends Disposable {
 
 			const pendingElicitation = this._pendingElicitations.register(requestId, { schema });
 			const questionIds = questions?.map(question => question.id) ?? ['answer'];
-			this._nextActionPrediction?.linkRequest(context.requestId, requestId, questionIds);
+			this._linkInputRequest(context.requestId, requestId, questionIds);
+			const shownRequest = withChatInputRequestPurpose(inputRequest, isAskUser ? ChatInputRequestPurpose.AskUser : ChatInputRequestPurpose.Elicitation);
 			if (isAskUser && context.pendingAutoAnswer && context.requestId) {
-				this._markedInputRequests.set(context.requestId, { ahpId: requestId, questionIds });
+				this._markedInputRequests.set(context.requestId, { ahpId: requestId, questionIds, request: shownRequest });
 			}
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
-				request: withChatInputRequestPurpose(inputRequest, isAskUser ? ChatInputRequestPurpose.AskUser : ChatInputRequestPurpose.Elicitation),
+				request: shownRequest,
 			});
 
 			const result = await pendingElicitation;
+			this._inputRequestLinks.delete(requestId);
 			if (context.requestId) {
 				this._markedInputRequests.delete(context.requestId);
 			}
@@ -14500,7 +14538,7 @@ export class CopilotAgentSession extends Disposable {
 			recommendedAction: data.recommendedAction,
 			questionId,
 		});
-		this._nextActionPrediction?.linkRequest(data.requestId, requestId, [questionId]);
+		this._linkInputRequest(data.requestId, requestId, [questionId]);
 
 		this._onDidSessionProgress.fire({
 			kind: 'action',
@@ -14513,6 +14551,7 @@ export class CopilotAgentSession extends Disposable {
 
 		try {
 			const decision = await pendingPlanReview;
+			this._inputRequestLinks.delete(requestId);
 			await this._nextActionPrediction?.beforeAnswer(data.requestId);
 			return decision;
 		} catch (err) {

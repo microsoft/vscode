@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, ElicitationCompletedData, NamedProviderConfig, NextActionPredictionChangedData, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType, UserInputCompletedData } from '@microsoft/copilot-sdk';
+import type { CopilotSession, ElicitationCompletedData, NamedProviderConfig, NextActionPredictionChangedData, NextActionPredictionOptions, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType, UserInputCompletedData } from '@microsoft/copilot-sdk';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -81,6 +81,8 @@ export class CopilotSessionWrapper extends Disposable {
 	private readonly _instanceId = generateUuid();
 	private readonly _lifetime = new StopWatch();
 	private _beforeDisconnect: (() => Promise<void>) | undefined;
+	/** What the launch asked of Next Action Prediction (`execution.nextActionPrediction`); undefined when it asked nothing. */
+	launchNextActionPrediction: NextActionPredictionOptions | undefined;
 
 	constructor(
 		readonly session: CopilotSession,
