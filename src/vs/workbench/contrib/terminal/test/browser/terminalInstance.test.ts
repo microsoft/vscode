@@ -12,10 +12,11 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { isWindows, OperatingSystem, type IProcessEnvironment } from '../../../../../base/common/platform.js';
+import { isLinux, isWindows, OperatingSystem, type IProcessEnvironment } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IMenu } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
@@ -221,6 +222,24 @@ suite('Workbench - TerminalInstance', () => {
 			dataTransfer.setData(CodeDataTransfers.FILES, JSON.stringify(['/test/file.txt']));
 			container.dispatchEvent(new DragEvent('drop', { dataTransfer }));
 		}
+
+		(isLinux ? test : test.skip)('only a middle press inside xterm routes focus to the terminal', async () => {
+			const instance = await createTerminalInstance();
+			const container = document.body.appendChild(document.createElement('div'));
+			store.add(toDisposable(() => container.remove()));
+			instance.attachToElement(container);
+			instance.setVisible(true);
+			const editor = container.appendChild(document.createElement('textarea'));
+			const menu = upcastPartial<IMenu>({});
+			const wasFocused = async (target: HTMLElement) => {
+				editor.focus();
+				const event = new MouseEvent('mousedown', { button: 1 });
+				target.dispatchEvent(event);
+				await instance.handleMouseEvent(event, menu);
+				return document.activeElement === editor;
+			};
+			deepStrictEqual([await wasFocused(editor), await wasFocused(instance.xterm!.raw.element!)], [true, false]);
+		});
 
 		test('icon reset restores the default without changing the terminal color', async () => {
 			const instance = await createTerminalInstance(undefined, undefined, { color: 'terminal.ansiRed' });

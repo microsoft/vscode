@@ -25,7 +25,7 @@ import { ILinkHoverTargetOptions, TerminalHover } from '../../../terminal/browse
 import { TerminalWidgetManager } from '../../../terminal/browser/widgets/widgetManager.js';
 import { IXtermCore } from '../../../terminal/browser/xterm-private.js';
 import { ITerminalCapabilityStore } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
-import { ITerminalConfiguration, ITerminalProcessInfo, TERMINAL_CONFIG_SECTION } from '../../../terminal/common/terminal.js';
+import { isTerminalProcessManager, ITerminalConfiguration, ITerminalProcessInfo, TERMINAL_CONFIG_SECTION } from '../../../terminal/common/terminal.js';
 import type { ILink, ILinkProvider, IViewportRange, Terminal } from '@xterm/xterm';
 import { convertBufferRangeToViewport } from './terminalLinkHelpers.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
@@ -200,8 +200,8 @@ export class TerminalLinkManager extends DisposableStore {
 	private _setupLinkDetector(id: string, detector: ITerminalLinkDetector, isExternal: boolean = false): ILinkProvider {
 		const detectorAdapter = this.add(this._instantiationService.createInstance(TerminalLinkDetectorAdapter, detector));
 		this.add(detectorAdapter.onDidActivateLink(e => {
-			if (isLinux && e.event?.button === 1) {
-				// This release belongs to the terminal's middle-click gesture, not link activation.
+			if (isLinux && e.event?.button === 1 && isTerminalProcessManager(this._processInfo)) {
+				// Only integrated terminals route the press through TerminalClipboardContribution.
 				return;
 			}
 			// Prevent default electron link handling so Alt+Click mode works normally

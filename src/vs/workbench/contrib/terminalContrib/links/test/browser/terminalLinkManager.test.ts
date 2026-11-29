@@ -18,8 +18,8 @@ import { IThemeService } from '../../../../../../platform/theme/common/themeServ
 import { TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IViewDescriptorService } from '../../../../../common/views.js';
 import { IDetectedLinks, TerminalLinkManager } from '../../browser/terminalLinkManager.js';
-import { ITerminalCapabilityImplMap, ITerminalCapabilityStore, TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
-import { ITerminalConfiguration, ITerminalProcessManager } from '../../../../terminal/common/terminal.js';
+import { TerminalCapabilityStore } from '../../../../../../platform/terminal/common/capabilities/terminalCapabilityStore.js';
+import { ITerminalConfiguration, ITerminalProcessInfo, ITerminalProcessManager } from '../../../../terminal/common/terminal.js';
 import { TestViewDescriptorService } from '../../../../terminal/test/browser/xterm/xtermTestUtils.js';
 import { TestProductService, TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
@@ -106,24 +106,23 @@ suite('TerminalLinkManager', () => {
 
 		const TerminalCtor = (await importAMDNodeModule<typeof import('@xterm/xterm')>('@xterm/xterm', 'lib/xterm.js')).Terminal;
 		xterm = store.add(new TerminalCtor({ allowProposedApi: true, cols: 80, rows: 30, logger: TestXtermLogger }));
-		linkManager = store.add(instantiationService.createInstance(TestLinkManager, xterm, upcastPartial<ITerminalProcessManager>({
-			get initialCwd() {
-				return '';
-			}
-			// eslint-disable-next-line local/code-no-any-casts
-		}), {
-			get<T extends TerminalCapability>(capability: T): ITerminalCapabilityImplMap[T] | undefined {
-				return undefined;
-			}
-		} as Partial<ITerminalCapabilityStore> as any, instantiationService.createInstance(TerminalLinkResolver)));
+		linkManager = createLinkManager(upcastPartial<ITerminalProcessManager>({ initialCwd: '', write: async () => { } }));
 	});
 
-	(isLinux ? test : test.skip)('middle-click on a detected word leaves the selection paste to the terminal', async () => {
+	function createLinkManager(processInfo: ITerminalProcessInfo): TestLinkManager {
+		return store.add(instantiationService.createInstance(TestLinkManager, xterm, processInfo, store.add(new TerminalCapabilityStore()), instantiationService.createInstance(TerminalLinkResolver)));
+	}
+
+	(isLinux ? test : test.skip)('only integrated terminals delegate middle-click selection paste to the clipboard contribution', async () => {
 		await new Promise<void>(resolve => xterm.write('printed', resolve));
-		const [word] = (await linkManager.getDetectedWords(1))!;
-		const event = new MouseEvent('mouseup', { button: 1, cancelable: true });
-		word.activate(event, word.text);
-		strictEqual(event.defaultPrevented, false);
+		const middleClick = async (manager: TestLinkManager) => {
+			const [word] = (await manager.getDetectedWords(1))!;
+			const event = new MouseEvent('mouseup', { button: 1, cancelable: true });
+			word.activate(event, word.text);
+			return event.defaultPrevented;
+		};
+		const detached = createLinkManager(upcastPartial<ITerminalProcessInfo>({ initialCwd: '' }));
+		deepStrictEqual([await middleClick(linkManager), await middleClick(detached)], [false, true]);
 	});
 
 	suite('registerExternalLinkProvider', () => {

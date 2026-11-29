@@ -2568,6 +2568,10 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	}
 
 	async handleMouseEvent(event: MouseEvent, contextMenu: IMenu): Promise<{ cancelContextMenu: boolean } | void> {
+		if (OS === OperatingSystem.Linux && event.button === 1 && (!dom.isHTMLElement(event.target) || !this.xterm?.raw.element?.contains(event.target))) {
+			// Sibling inputs such as terminal inline chat own their selection paste and focus.
+			return;
+		}
 		// Don't handle mouse event if it was on the scroll bar
 		if (dom.isHTMLElement(event.target) && (event.target.classList.contains('scrollbar') || event.target.classList.contains('slider'))) {
 			return { cancelContextMenu: true };
