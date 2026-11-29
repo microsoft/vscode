@@ -788,7 +788,7 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual(offers, [
 			{
 				values: ['folder', 'worktree', 'worktree:allFolders'],
-				descriptions: ['Works in the folders already on this computer', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+				descriptions: ['Works in the existing folders', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
 				label: 'New Worktree',
 			},
 			notOffered,
@@ -872,6 +872,7 @@ suite('Agent Host Session Config Picker', () => {
 		await timeout(0);
 		const offered = labels();
 		const descriptions = rows().slice(0, 3).map(row => row.querySelector('.mobile-picker-sheet-description')?.textContent);
+		const wrapped = rows().map(row => !!row.querySelector('.mobile-picker-sheet-description.wraps'));
 		rows().find(row => row.textContent?.includes('New Worktree for All Folders'))!.click();
 		await Promise.all(services.provider.trackedOperations);
 		await timeout(0);
@@ -882,12 +883,15 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual({
 			offered,
 			descriptions,
+			wrapped,
 			writes: services.provider.setSessionConfigValueArguments.map(({ property, value }) => `${property}=${value}`),
 			selected,
 			label: container.textContent,
 		}, {
 			offered: ['Folder (checked)', 'Worktree', 'New Worktree for All Folders', 'main (checked)', 'dev'],
-			descriptions: ['Works in the folders already on this computer', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+			descriptions: ['Works in the existing folders', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+			// Only the isolation rows wrap their descriptions; the branch rows keep theirs on one line
+			wrapped: [true, true, true, false, false],
 			writes: ['isolation=worktree', 'worktreeFolders=all'],
 			selected: ['Folder', 'Worktree', 'New Worktree for All Folders (checked)', 'main (checked)', 'dev'],
 			label: 'New Worktree for All Folders',
@@ -974,7 +978,7 @@ suite('Agent Host Session Config Picker', () => {
 			.map(row => ({ label: row.querySelector('.mobile-picker-sheet-label')?.textContent, description: row.querySelector('.mobile-picker-sheet-description')?.textContent, disabled: row.getAttribute('aria-disabled') === 'true' }));
 		mainContainer.querySelector<HTMLButtonElement>('.mobile-picker-sheet-done')?.click();
 		assert.deepStrictEqual(isolationRows, [
-			{ label: 'Folder', description: 'Works in the folders already on this computer', disabled: false },
+			{ label: 'Folder', description: 'Works in the existing folders', disabled: false },
 			{ label: 'Worktree', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
 			{ label: 'New Worktree for All Folders', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
 		]);
@@ -990,7 +994,7 @@ suite('Agent Host Session Config Picker', () => {
 		isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
 		await timeout(0);
 		assert.deepStrictEqual(services.actionWidget.items.map(item => ({ value: item.item?.value, description: item.item?.description, disabled: !!item.disabled })), [
-			{ value: 'folder', description: 'Works in the folders already on this computer', disabled: false },
+			{ value: 'folder', description: 'Works in the existing folders', disabled: false },
 			{ value: 'worktree', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
 			{ value: 'worktree:allFolders', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
 		]);

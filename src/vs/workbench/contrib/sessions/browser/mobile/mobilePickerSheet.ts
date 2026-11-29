@@ -44,6 +44,8 @@ export interface IMobilePickerSheetItem {
 	/** Optional badge displayed beside the label and included in its accessible name. */
 	readonly badge?: string;
 	readonly description?: string;
+	/** Wraps the description onto further lines instead of truncating it, for a description that must be read in full. */
+	readonly wrapDescription?: boolean;
 	readonly icon?: ThemeIcon;
 	readonly checked?: boolean;
 	readonly disabled?: boolean;
@@ -1132,7 +1134,7 @@ function renderRow(
 			: localize('mobilePickerSheet.itemAriaLabelWithBadge', "{0}, {1}", item.label, item.badge));
 	}
 	if (item.description) {
-		DOM.append(textCol, $('span.mobile-picker-sheet-description')).textContent = item.description;
+		DOM.append(textCol, $(item.wrapDescription ? 'span.mobile-picker-sheet-description.wraps' : 'span.mobile-picker-sheet-description')).textContent = item.description;
 	}
 
 	// Trailing affordance. Navigational rows show a chevron (tap drills

@@ -1411,7 +1411,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				return localize('agentHostSessionConfig.isolation.worktreeFirstFolderDescription', "Creates a separate copy of the first folder; uses the other folders as they are");
 			case 'folder':
 			case 'workspace':
-				return localize('agentHostSessionConfig.isolation.branchFoldersDescription', "Works in the folders already on this computer");
+				return localize('agentHostSessionConfig.isolation.branchFoldersDescription', "Works in the existing folders");
 			default:
 				return undefined;
 		}
@@ -1727,6 +1727,7 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 				id: registerId(isolationProperty, item, !!isolationSchema?.enumDynamic),
 				label: item.label,
 				description: item.description,
+				wrapDescription: true,
 				icon: getConfigIcon(SessionConfigKey.Isolation, item.value),
 				checked: !!isolationSchema && item.value === this._getPickerValue(provider, sessionId, isolationProperty, isolationSchema, isolationValue),
 				disabled: item.disabled,
