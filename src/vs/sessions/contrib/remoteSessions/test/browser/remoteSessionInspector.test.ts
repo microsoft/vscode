@@ -267,6 +267,25 @@ suite('RemoteSessionInspector', () => {
 		}
 	});
 
+	test('a product URL copied from a frontend session link resolves like the original link', async () => {
+		const { inspect, setSessionResources } = setup();
+		setSessionResources(resource);
+		const link = buildOpenSessionLinkUri(resource, 'peer');
+		const copiedLink = buildExternalOpenSessionLinkUri('vscode-insiders', resource, 'peer');
+
+		assert.deepStrictEqual(await inspect(copiedLink), await inspect(link));
+	});
+
+	test('a copied catalog-alias URL resolves through its owning host without false ambiguity', async () => {
+		const { inspect, connections, setSessionResources } = setup(true);
+		const alias = URI.parse('cloud-sandbox-task:/task');
+		store.add(connections.registerSessionResourceAlias(alias, backendSession, 'first', 'copilotcli'));
+		setSessionResources(alias, resource);
+		const copiedLink = buildExternalOpenSessionLinkUri('vscode-insiders', alias);
+
+		assert.deepStrictEqual(await inspect(copiedLink), await inspect(alias.toString()));
+	});
+
 	test('a copied URL with no known session reports that it cannot identify the target', async () => {
 		const { inspect, first, second, local, setSessionResources } = setup();
 		setSessionResources();

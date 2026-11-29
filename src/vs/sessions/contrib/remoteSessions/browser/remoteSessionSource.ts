@@ -64,10 +64,6 @@ async function isDefaultChatFragment(resource: URI, connectionsService: IAgentHo
 	return !!resolution && await isDefaultChatLinkId(resolution.connection, resolution.backendSession, resource.fragment);
 }
 
-export async function resolveRemoteSessionReference(reference: string, connectionsService: IAgentHostConnectionsService): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
-	return resolveRemoteSessionReferenceWithAuthority(reference, connectionsService);
-}
-
 export async function resolveRemoteSessionInspectionReference(
 	reference: string,
 	connectionsService: IAgentHostConnectionsService,
@@ -81,44 +77,43 @@ export async function resolveRemoteSessionInspectionReference(
 		return resolveRemoteSessionReference(reference, connectionsService);
 	}
 
-	const { backendSession, connectionAuthority } = parseRemoteSessionLink(externalLink);
+	const { backendSession, chatId, connectionAuthority } = parseRemoteSessionLink(externalLink);
 	if (connectionAuthority) {
 		return resolveRemoteSessionReference(externalLink.toString(), connectionsService);
 	}
 
-	const matchingAuthorities = new Set<string>();
+	const matchingHosts = new Map<string, IAgentHostSessionIdentity>();
 	for (const session of sessionsManagementService.getSessions({ includeHidden: true })) {
 		const identity = connectionsService.resolveSessionResourceIdentity(session.resource);
-		if (identity && isEqual(identity.backendSession, backendSession)) {
-			matchingAuthorities.add(identity.connectionAuthority);
-			if (matchingAuthorities.size > 1) {
+		if (identity && (isEqual(session.resource, backendSession) || isEqual(identity.backendSession, backendSession))) {
+			matchingHosts.set(identity.connectionAuthority, identity);
+			if (matchingHosts.size > 1) {
 				break;
 			}
 		}
 	}
-	if (matchingAuthorities.size !== 1) {
-		throw new Error(matchingAuthorities.size
+	const host = matchingHosts.values().next().value;
+	if (matchingHosts.size !== 1 || !host) {
+		throw new Error(matchingHosts.size
 			? localize('remoteInspection.ambiguousReference', "This session link matches more than one host. Use a host-qualified session or chat reference.")
 			: localize('remoteInspection.unknownReference', "This session link does not match any known session in this Agents window. Use a host-qualified session or chat reference."));
 	}
 
-	return resolveRemoteSessionReferenceWithAuthority(
-		externalLink.toString(),
-		connectionsService,
-		matchingAuthorities.values().next().value,
-	);
+	const resource = connectionsService.findSessionResource(host.backendSession, host.connectionAuthority);
+	if (!resource) {
+		throw new Error(localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
+	}
+	return resolveRemoteSessionReference(resource.with({ fragment: chatId ?? '' }).toString(), connectionsService);
 }
 
-async function resolveRemoteSessionReferenceWithAuthority(
+export async function resolveRemoteSessionReference(
 	reference: string,
 	connectionsService: IAgentHostConnectionsService,
-	discoveredConnectionAuthority?: string,
 ): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
 	let resource = URI.parse(reference, true);
 	if (resource.scheme === AGENT_HOST_SESSION_LINK_SCHEME) {
 		const { backendSession, chatId, connectionAuthority } = parseRemoteSessionLink(resource);
-		const authority = connectionAuthority ?? discoveredConnectionAuthority;
-		const qualified = authority ? connectionsService.findSessionResource(backendSession, authority) : backendSession;
+		const qualified = connectionAuthority ? connectionsService.findSessionResource(backendSession, connectionAuthority) : backendSession;
 		if (!qualified) {
 			throw new Error(localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
 		}
