@@ -7,7 +7,8 @@ import assert from 'assert';
 import { Range } from '../../../../common/core/range.js';
 import { ModelDecorationOptions } from '../../../../common/model/textModel.js';
 import { ViewModelDecoration } from '../../../../common/viewModel/viewModelDecoration.js';
-import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
+import { EditorViewDecorationResolver, parseContentStrings } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
+import { createBareFontInfoFromRawSettings } from '../../../../common/config/fontInfoFromSettings.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 
 suite('EditorViewDecorationResolver', () => {
@@ -312,5 +313,54 @@ suite('EditorViewDecorationResolver', () => {
 			activeLink: { id: undefined, foreground: 0x0000ffff, lines: { underline: true, strikethrough: false } },
 			invisibleLines: { id: undefined, lines: { underline: false, strikethrough: false } },
 		});
+	});
+
+	test('resolves before and after content to labels in the editor font', () => {
+		const labelResolver = resolver(`
+			.monaco-editor .view-lines { white-space: nowrap; }
+			.monaco-editor .folded:after { color: rgb(1, 2, 3); margin: 0.1em 0.2em 0 0.2em; content: "\\22EF"; line-height: 1em; }
+			.monaco-editor .described::after { content: ' (Current Change)'; color: rgba(255, 255, 255, 0.5); font-style: italic; font-weight: bold; opacity: 0.5; }
+			.monaco-editor .quoted::before { content: "a\\"b" 'c\\\\d'; color: rgb(0, 0, 255); }
+			.monaco-editor .boxed::after { content: 'x'; background-color: red; }
+			.monaco-editor .small::after { content: 'x'; font-size: 9px; }
+			.monaco-editor .underlined::after { content: 'x'; text-decoration: underline; }
+			.monaco-editor .absolute::after { content: 'x'; position: absolute; }
+			.monaco-editor .block::after { content: 'x'; display: inline-block; }
+			.monaco-editor .icon::after { content: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>"); }
+			.monaco-editor .empty::after { content: ''; }
+			.monaco-editor .padded-span { padding-left: 4px; }
+			.monaco-editor .padded-span::after { content: 'x'; }
+		`);
+		labelResolver.setFontInfo(createBareFontInfoFromRawSettings({ fontFamily: 'monospace', fontSize: 10, lineHeight: 20 }, 1, true));
+		const generation = labelResolver.labelGeneration;
+
+		assert.deepStrictEqual({
+			folded: labelResolver.resolveContentLabel('folded', '::after'),
+			described: labelResolver.resolveContentLabel('described', '::after'),
+			quoted: labelResolver.resolveContentLabel('quoted', '::before'),
+		}, {
+			folded: { text: '\u22ef', foreground: 0x010203ff, marginLeft: 2, marginRight: 2, collapsesWhiteSpace: true },
+			described: { text: ' (Current Change)', foreground: 0xffffff40, bold: true, italic: true, marginLeft: 0, marginRight: 0, collapsesWhiteSpace: true },
+			quoted: { text: 'a"bc\\d', foreground: 0x0000ffff, marginLeft: 0, marginRight: 0, collapsesWhiteSpace: true },
+		});
+		assert.strictEqual(labelResolver.resolveContentLabel('folded', '::before'), undefined, 'no ::before content');
+		for (const className of ['boxed', 'small', 'underlined', 'absolute', 'block', 'icon', 'empty', 'padded-span', 'missing-rule']) {
+			assert.strictEqual(labelResolver.resolveContentLabel(className, '::after'), undefined, className);
+		}
+
+		labelResolver.setFontInfo(createBareFontInfoFromRawSettings({ fontFamily: 'monospace', fontSize: 20, lineHeight: 20 }, 1, true));
+		assert.notStrictEqual(labelResolver.labelGeneration, generation);
+		assert.strictEqual(labelResolver.resolveContentLabel('folded', '::after')?.marginLeft, 4, 'em margins follow the font');
+	});
+
+	test('parses computed content strings and nothing else', () => {
+		assert.deepStrictEqual([
+			parseContentStrings('"\\22EF x"'),
+			parseContentStrings('"a" "b" / "alt"'),
+			parseContentStrings('"\\0"'),
+			parseContentStrings('"a" attr(title)'),
+			parseContentStrings('open-quote'),
+			parseContentStrings('"unterminated'),
+		], ['\u22efx', 'ab', '\ufffd', undefined, undefined, undefined]);
 	});
 });

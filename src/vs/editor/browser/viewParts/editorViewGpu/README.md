@@ -226,14 +226,32 @@ their text keeps its token paint: backgrounds, borders, outlines, other text
 decoration lines (wavy, dotted or dashed lines, overlines, and underlines at
 the default position, such as `goto-definition-link`'s), padding or margins,
 font size or family, letter spacing, other font weights, `display` changes,
-shadows and filters, and `::before`/`::after` content (including
-`beforeContentClassName`/`afterContentClassName`). Width-only injected text is
-left out too. The DOM view lines hold no text in this mode, so nothing falls
-back to them; these need a DOM fallback for the affected spans (planned).
+shadows and filters, and `::before`/`::after` content of an `inlineClassName`
+(for `beforeContentClassName`/`afterContentClassName`, see below). Width-only
+injected text is left out too. The DOM view lines hold no text in this mode, so
+nothing falls back to them; these need a DOM fallback for the affected spans
+(planned).
 
 High-contrast themes color selected text with `editor.selectionForeground`, as
 `ViewLine` does with `inline-selected-text` spans. It is applied last, over
 inline decorations.
+
+### Before and after content
+
+`beforeContentClassName` and `afterContentClassName` decorations draw text
+from CSS `content`: the `⋯` after a folded line (`inline-folded`), and the
+extension API's `before`/`after` `contentText`, such as the merge-conflict
+"(Current Change)" labels. When it sits at a line's end, the renderer draws it
+as the line's `endLabels`, in the DOM's order, after the text and not as
+columns. A second probe, `.view-lines > .view-line > span > span.className` in
+the editor's font, reads the pseudo-element's computed style: its `content`
+strings, color and opacity, bold, italic, and left and right margins (`em`
+margins resolve in the editor's font, so labels resolve again when it changes).
+White space collapses as in the view line. Content that paints a box, uses
+another font or size, a text decoration, an image or a generated value, and
+content before a line's end (which would push the text after it), is not drawn.
+As in the DOM, the line's width (`getLineWidth`) includes the labels, so
+clicking a folded line's `⋯` unfolds it.
 
 ## Minimap
 

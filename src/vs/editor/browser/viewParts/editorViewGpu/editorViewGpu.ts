@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './editorViewGpu.css';
-import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, LineInput, ModelDeltaInput, SelectionInput, TokenInput } from './editorViewTypes.js';
+import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput } from './editorViewTypes.js';
 import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnregisterWindow, WindowIntervalTimer } from '../../../../base/browser/dom.js';
 import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fastDomNode.js';
 import { Color } from '../../../../base/common/color.js';
@@ -368,6 +368,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		super(context);
 		this._editorRoot = editorRoot;
 		this._decorationResolver = new EditorViewDecorationResolver(editorRoot);
+		this._decorationResolver.setFontInfo(context.configuration.options.get(EditorOption.fontInfo));
 		const readGlyphCache = () => configurationService.getValue(EditorViewGpu.GLYPH_CACHE_SETTING) === 'runs' ? 'runs' : 'characters';
 		const readIncrementalRendering = () => configurationService.getValue(EditorViewGpu.INCREMENTAL_RENDERING_SETTING) !== false;
 		const readOverscan = () => configurationService.getValue(EditorViewGpu.OVERSCAN_SETTING) !== false;
@@ -849,9 +850,62 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			fauxIndentLength: lineData.minColumn - 1,
 			// Re-sending a line replaces its folding control too.
 			foldingControl: this._foldingControls.get(viewLineNumber - 1),
+			endLabels: this._endLabels(viewLineNumber, lineData),
 		};
 		this._builtTextStyle.set(line, textStyle.key);
 		return line;
+	}
+
+	/**
+	 * Labels the renderer draws after a 1-based view line's text: the content of
+	 * its `beforeContentClassName` and `afterContentClassName` decorations at
+	 * the line's end, in the DOM's order (`LineDecoration.compare`). Their white
+	 * space collapses as in the view line, whose own spaces are `&nbsp;`.
+	 * Content before the end would push the text after it, so it isn't drawn.
+	 */
+	private _endLabels(viewLineNumber: number, lineData: ViewLineData): LineLabelInput[] | undefined {
+		const decorations = this._inlineDecorations.get(viewLineNumber);
+		if (!decorations) {
+			return undefined;
+		}
+		const atEnd = LineDecoration.filter(decorations, viewLineNumber, lineData.minColumn, lineData.maxColumn)
+			.filter(decoration => (decoration.type === InlineDecorationType.Before || decoration.type === InlineDecorationType.After)
+				&& decoration.startColumn === lineData.maxColumn)
+			.sort(LineDecoration.compare);
+		const labels: LineLabelInput[] = [];
+		// Collapsible space is removed at the start of the line and after another.
+		let afterSpace = lineData.content.length === 0;
+		let lastCollapsible = -1;
+		for (const decoration of atEnd) {
+			const label = this._decorationResolver.resolveContentLabel(decoration.className, decoration.type === InlineDecorationType.Before ? '::before' : '::after');
+			if (!label) {
+				continue;
+			}
+			let text = label.text;
+			if (label.collapsesWhiteSpace) {
+				text = text.replace(/[ \t\n\r\f]+/g, ' ');
+				if (afterSpace && text.startsWith(' ')) {
+					text = text.slice(1);
+				}
+				afterSpace = text.length > 0 ? text.endsWith(' ') : afterSpace;
+				lastCollapsible = labels.length;
+			} else if (text.length > 0) {
+				afterSpace = false;
+			}
+			labels.push({
+				text,
+				foreground: label.foreground,
+				bold: label.bold === true,
+				italic: label.italic === true,
+				marginLeft: label.marginLeft,
+				marginRight: label.marginRight,
+			});
+		}
+		// And at the end of the line.
+		if (afterSpace && lastCollapsible >= 0) {
+			labels[lastCollapsible].text = labels[lastCollapsible].text.replace(/ $/, '');
+		}
+		return labels.length > 0 ? labels : undefined;
 	}
 
 	/**
@@ -888,6 +942,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			const start = range.startLineNumber === viewLineNumber ? range.startColumn : 0;
 			const end = range.endLineNumber === viewLineNumber ? range.endColumn : -1;
 			key += `${decoration.inlineClassName}:${decoration.type}:${start}-${end},`;
+			if (decoration.type === InlineDecorationType.Before || decoration.type === InlineDecorationType.After) {
+				// Labels resolve again after font and theme changes.
+				key += `${this._decorationResolver.labelGeneration},`;
+			}
 		}
 		return key;
 	}
@@ -1495,11 +1553,27 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/**
 	 * Add `decoration`'s inline paint to the 1-based view lines `[start, end]`
 	 * it covers, as VS Code's `InlineModelDecorationsComputer` does, if the
-	 * renderer can paint its class.
+	 * renderer can paint its class. Its before/after content goes on the line
+	 * it starts/ends on, if the renderer can draw it as a label.
 	 */
 	private _collectInlineDecoration(decoration: ViewModelDecoration, start: number, end: number, result: Map<number, InlineDecoration[]>): void {
 		const options = decoration.options;
 		const range = decoration.range;
+		const add = (line: number, inline: InlineDecoration) => {
+			const list = result.get(line);
+			if (list) {
+				list.push(inline);
+			} else {
+				result.set(line, [inline]);
+			}
+		};
+		const content = (className: string | null | undefined, line: number, column: number, type: InlineDecorationType, pseudo: '::before' | '::after') => {
+			if (className && line >= start && line <= end && this._decorationResolver.resolveContentLabel(className, pseudo)) {
+				add(line, new InlineDecoration(new Range(line, column, line, column), className, type));
+			}
+		};
+		content(options.beforeContentClassName, range.startLineNumber, range.startColumn, InlineDecorationType.Before, '::before');
+		content(options.afterContentClassName, range.endLineNumber, range.endColumn, InlineDecorationType.After, '::after');
 		if (!options.inlineClassName || range.isEmpty() || this._decorationResolver.resolveInlineStyle(options.inlineClassName) === undefined) {
 			return;
 		}
@@ -1508,12 +1582,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			: InlineDecorationType.Regular);
 		const last = Math.min(end, range.endLineNumber);
 		for (let line = Math.max(start, range.startLineNumber); line <= last; line++) {
-			const list = result.get(line);
-			if (list) {
-				list.push(inline);
-			} else {
-				result.set(line, [inline]);
-			}
+			add(line, inline);
 		}
 	}
 
@@ -1756,7 +1825,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 
 	public getLineWidth(lineNumber: number): number | undefined {
-		return this.getColumnOffset(lineNumber, this._context.viewModel.getLineMaxColumn(lineNumber));
+		if (lineNumber < 1 || lineNumber > this._context.viewModel.getLineCount()) {
+			return undefined;
+		}
+		// Like a DOM view line's width, this includes its before/after content
+		// (end labels), so clicking the `⋯` of a folded line hits its text.
+		return this.getMaxLineWidth(lineNumber, lineNumber);
 	}
 
 	public visibleRangeForPosition(position: Position): HorizontalPosition | null {
@@ -1810,6 +1884,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (e.hasChanged(EditorOption.editorClassName)) {
 			this._sync.scheduleFullReload();
 			this._decorationResolver.clear();
+			this._decorationsDirty = true;
+		}
+		if (e.hasChanged(EditorOption.fontInfo)) {
+			// Before/after content labels resolve in the editor's font.
+			this._decorationResolver.setFontInfo(this._context.configuration.options.get(EditorOption.fontInfo));
 			this._decorationsDirty = true;
 		}
 		return true;

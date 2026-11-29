@@ -113,6 +113,18 @@ export interface LineInput {
 	indentGuideCount?: number;
 	activeIndentGuideLevel?: number;
 	foldingControl?: FoldingControlInput;
+	/** Newer than 0.0.3, which ignores it. */
+	endLabels?: LineLabelInput[];
+}
+
+/** Text drawn after a line's last character; not part of its columns. */
+export interface LineLabelInput {
+	text: string;
+	foreground: number;
+	bold?: boolean;
+	italic?: boolean;
+	marginLeft?: number;
+	marginRight?: number;
 }
 
 export type DecorationStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'wavy';
