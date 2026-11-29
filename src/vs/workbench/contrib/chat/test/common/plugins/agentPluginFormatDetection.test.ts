@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
-import { IFileService, IWatchOptions } from '../../../../../../platform/files/common/files.js';
+import { FileSystemProviderCapabilities, FileSystemProviderErrorCode, IFileService, IWatchOptions, createFileSystemProviderError } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -1566,12 +1566,14 @@ suite('AgentPlugin format detection', () => {
 			watchedWhileOpen,
 			watchesAgentsWhileOpen: correlatedTargetsWhileOpen.has(URI.from({ scheme: Schemas.inMemory, path: '/workspace/com.github.copilot/agents' }).toString()),
 			watchesSkillsWhileOpen: correlatedTargetsWhileOpen.has(URI.from({ scheme: Schemas.inMemory, path: '/workspace/skills' }).toString()),
+			watchesSkillSubdirWhileOpen: correlatedTargetsWhileOpen.has(URI.from({ scheme: Schemas.inMemory, path: '/workspace/skills/alpha' }).toString()),
 			bumpedWhileOpen: versionAfterEdit > versionBefore,
 			watchedAfterClose,
 		}, {
 			watchedWhileOpen: [],
 			watchesAgentsWhileOpen: true,
 			watchesSkillsWhileOpen: true,
+			watchesSkillSubdirWhileOpen: true,
 			bumpedWhileOpen: true,
 			watchedAfterClose: [workspaceRoot.toString()],
 		});
@@ -1614,6 +1616,69 @@ suite('AgentPlugin format detection', () => {
 		}, {
 			recursiveFileWatches: [],
 			nonRecursiveFileWatches: [externalHooksUri.toString()],
+		});
+	}));
+
+	test('normalizes Windows backslash realpath URIs when watching symlinked component ancestors', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		class WindowsRealpathInMemoryProvider extends InMemoryFileSystemProvider {
+			override get capabilities(): FileSystemProviderCapabilities {
+				return super.capabilities | FileSystemProviderCapabilities.FileRealpath;
+			}
+
+			async realpath(resource: URI): Promise<string> {
+				if (resource.path === '/C:/plugins/win-symlink') {
+					return '/C:\\plugins\\win-symlink';
+				}
+				if (resource.path === '/C:/plugins/win-symlink/linked-root') {
+					return '/C:\\external-ancestor';
+				}
+				throw createFileSystemProviderError('not found', FileSystemProviderErrorCode.FileNotFound);
+			}
+		}
+
+		const winFileService = store.add(new FileService(logService));
+		store.add(winFileService.registerProvider(Schemas.inMemory, store.add(new WindowsRealpathInMemoryProvider())));
+
+		const winPluginUri = URI.from({ scheme: Schemas.inMemory, path: '/C:/plugins/win-symlink' });
+		const externalAncestorUri = URI.from({ scheme: Schemas.inMemory, path: '/C:/external-ancestor' });
+		await winFileService.createFolder(URI.from({ scheme: Schemas.inMemory, path: '/C:/plugins/win-symlink/.claude-plugin' }));
+		await winFileService.writeFile(
+			URI.from({ scheme: Schemas.inMemory, path: '/C:/plugins/win-symlink/.claude-plugin/plugin.json' }),
+			VSBuffer.fromString(JSON.stringify({ name: 'win-symlink', agents: ['./linked-root/agents'] })),
+		);
+		await winFileService.createFolder(URI.from({ scheme: Schemas.inMemory, path: '/C:/plugins/win-symlink/linked-root' }));
+		await winFileService.createFolder(externalAncestorUri);
+
+		const watchSpy = sinon.spy(winFileService, 'watch');
+		const winDiscovery = store.add(new TestPluginDiscovery(
+			winFileService,
+			instantiationService.get(IPathService),
+			logService,
+			new TestContextService(testWorkspace(URI.from({ scheme: Schemas.inMemory, path: '/C:/unrelated' }))),
+		));
+		winDiscovery.start(mockEnablementModel);
+		await winDiscovery.setSourcesAndRefresh([winPluginUri]);
+
+		const plugin = getDiscoveredPlugins(winDiscovery)[0];
+		await new Promise(resolve => setTimeout(resolve, 25));
+
+		const watchedExternal = watchSpy.getCalls().some(call =>
+			call.args[0].path === '/C:/external-ancestor' && call.args[1]?.recursive === true
+		);
+		const versionBefore = plugin.contentVersion!.get();
+		await winFileService.createFolder(URI.from({ scheme: Schemas.inMemory, path: '/C:/external-ancestor/agents' }));
+		await winFileService.writeFile(
+			URI.from({ scheme: Schemas.inMemory, path: '/C:/external-ancestor/agents/nested.agent.md' }),
+			VSBuffer.fromString('---\nname: Nested\n---\n'),
+		);
+		await waitForState(plugin.contentVersion!, version => version > versionBefore);
+
+		assert.deepStrictEqual({
+			watchedExternal,
+			bumpedVersion: plugin.contentVersion!.get() > versionBefore,
+		}, {
+			watchedExternal: true,
+			bumpedVersion: true,
 		});
 	}));
 });
