@@ -9,7 +9,6 @@ import * as vscode from 'vscode';
 
 suite('Markdown source editor auto-closing pairs', () => {
 	test('angle brackets in inline and display math are comparisons', async () => {
-		const file = vscode.Uri.joinPath(vscode.workspace.workspaceFolders![0].uri, `math-comparison-${Date.now()}.md`);
 		const lines = [
 			'$x | y$', '',
 			'$$', 'x | y', '$$', '',
@@ -21,6 +20,20 @@ suite('Markdown source editor auto-closing pairs', () => {
 			'a $$', '    x', '    $$|', '',
 			'$HOME is your home directory.', '', 'Type | here',
 		];
+		await assertAngleBrackets(lines, [
+			'$x < y$', 'x < y', '$x$<>', 'x <> y',
+			'Let $$x < y$$ here', 'The shell expands $$ to its PID; type <> here', '    $$<>',
+			'Type <> here',
+		]);
+	});
+
+	test('angle brackets pair between escaped shell prompts', () => assertAngleBrackets(
+		[String.raw`Run \$ npm install | then \$ npm test`],
+		[String.raw`Run \$ npm install <> then \$ npm test`],
+	));
+
+	async function assertAngleBrackets(lines: readonly string[], expected: readonly string[]) {
+		const file = vscode.Uri.joinPath(vscode.workspace.workspaceFolders![0].uri, `math-comparison-${Date.now()}.md`);
 		await vscode.workspace.fs.writeFile(file, new TextEncoder().encode(lines.join('\n').replaceAll('|', '')));
 		try {
 			const { document } = await vscode.window.showTextDocument(file, { preview: false });
@@ -43,11 +56,7 @@ suite('Markdown source editor auto-closing pairs', () => {
 			assert.ok(await document.save());
 			const savedLines = new TextDecoder().decode(await vscode.workspace.fs.readFile(file)).split(/\r?\n/);
 			const results = savedLines.filter((_, i) => lines[i]?.includes('|'));
-			assert.deepStrictEqual(results, [
-				'$x < y$', 'x < y', '$x$<>', 'x <> y',
-				'Let $$x < y$$ here', 'The shell expands $$ to its PID; type <> here', '    $$<>',
-				'Type <> here',
-			]);
+			assert.deepStrictEqual(results, expected);
 		} finally {
 			const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs)
 				.filter(tab => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === file.toString());
@@ -58,5 +67,5 @@ suite('Markdown source editor auto-closing pairs', () => {
 			await vscode.window.tabGroups.close(tabs);
 			await vscode.workspace.fs.delete(file);
 		}
-	});
+	}
 });
