@@ -873,25 +873,39 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
-	test('checks right before up that a container that must run still runs, after the container lookup', async () => {
-		const service = store.add(new class extends TestDevContainerAgentHostMainService {
-			protected override _runDocker(args: readonly string[], token?: CancellationToken, engine?: DevContainerEngine) {
-				// Another client stops the container after the lookup that selects its labels.
-				if (args[0] === 'ps' && args[1] === '-a') {
-					this.existingContainerStates = this.dockerCommands.some(command => command[0] === 'ps' && command[1] === '-a') ? ['exited'] : ['running'];
+	test('queries a container\'s state again after the lookup that selects its labels, before keeping its state folders and before up', async () => {
+		const run = async (stateAtLookup: string, stateAfterLookup: string, options: { readonly requireRunning?: boolean; readonly persistUserState?: boolean }) => {
+			const service = store.add(new class extends TestDevContainerAgentHostMainService {
+				protected override _runDocker(args: readonly string[], token?: CancellationToken, engine?: DevContainerEngine) {
+					// Another client starts or stops the container after the lookup that selects its labels.
+					if (args[0] === 'ps' && args[1] === '-a') {
+						this.existingContainerStates = [this.dockerCommands.some(command => command[0] === 'ps' && command[1] === '-a') ? stateAfterLookup : stateAtLookup];
+					}
+					return super._runDocker(args, token, engine);
 				}
-				return super._runDocker(args, token, engine);
-			}
-		}());
-		service.wsl = true;
-		service.expectExistingContainer = true;
-		service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: URI.file('/workspace/.devcontainer/devcontainer.json').toJSON() }, mergedConfiguration: { mounts: [] } });
-		const connected = await service.connect({ connectionId: 'wsl', workspaceFolder: '/workspace', name: 'Project', requireRunning: true }).then(() => true, (error: Error) => error.message);
+			}());
+			service.wsl = true;
+			service.expectExistingContainer = !!options.requireRunning;
+			service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: URI.file('/workspace/.devcontainer/devcontainer.json').toJSON() }, mergedConfiguration: { mounts: [] } });
+			service.containerMounts = [...service.containerMounts, { Type: 'volume', Source: '/volumes/state', Destination: '/workspaces', Name: `vscode-state-project-${'0'.repeat(12)}` }];
+			service.linkStateResult = { stdout: 'vscode-state:step:folders\n', code: 0 };
+			const connected = await service.connect({ connectionId: 'wsl', workspaceFolder: '/workspace', name: 'Project', ...options }).then(() => true, (error: Error) => error.message);
+			const link = service.localCommands.find(command => command.args[2] === 'root' && !!command.args.at(-1)?.includes('link_state'));
+			return {
+				connected,
+				lookups: service.dockerCommands.filter(args => args[0] === 'ps' && args[1] === '-a').length,
+				up: service.devContainerArgs.filter(args => args[0] === 'up').length,
+				keepExistingFolders: /^keep_existing=(.*)$/m.exec(link?.args.at(-1) ?? '')?.[1],
+			};
+		};
 		assert.deepStrictEqual({
-			connected,
-			lookups: service.dockerCommands.filter(args => args[0] === 'ps' && args[1] === '-a').length,
-			up: service.devContainerArgs.filter(args => args[0] === 'up').length,
-		}, { connected: 'The Dev Container for \'Project\' is not running.', lookups: 2, up: 0 });
+			stoppedBeforeUp: await run('running', 'exited', { requireRunning: true }),
+			// Its processes may use the state folders, so they are kept.
+			startedBeforeKeepingStateFolders: await run('exited', 'running', { persistUserState: true }),
+		}, {
+			stoppedBeforeUp: { connected: 'The Dev Container for \'Project\' is not running.', lookups: 2, up: 0, keepExistingFolders: undefined },
+			startedBeforeKeepingStateFolders: { connected: true, lookups: 2, up: 1, keepExistingFolders: '1' },
+		});
 	});
 
 	test('in WSL, fails a connection whose container lookup fails rather than starting a container with other labels', async () => {

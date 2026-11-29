@@ -770,8 +770,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			// Only new containers get the mount; adding it to an existing Compose container could recreate it.
 			reason = 'listContainers';
 			// `--mount` does not substitute ${devcontainerId}, so compute the id from the labels `up` gives a new container.
-			const { idLabels, states } = await folderContainer.value;
 			const engine = this._getConnectionEngine(connectionId);
+			const { idLabels, states } = await this._getFolderContainerStates(folderContainer, engine, token);
 			keepExistingFolders = states.some(isDevContainerRunning);
 			if (states.length) {
 				this._logService.info(`${LOG_PREFIX} Keeping existing container mounts; only new containers keep user state on a volume`);
@@ -1523,15 +1523,22 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	/**
+	 * The folder's container, with current states: states from an earlier lookup, such as the one that selects its labels
+	 * in WSL, are queried again, as another client may have started or stopped the container since.
+	 */
+	private async _getFolderContainerStates(folderContainer: Lazy<Promise<IDevContainerFolderContainer>>, engine: DevContainerEngine, token: CancellationToken): Promise<IDevContainerFolderContainer> {
+		const lookedUp = folderContainer.hasValue;
+		const container = await folderContainer.value;
+		return lookedUp ? { ...container, states: await this._listContainerStates(container.idLabels, engine, token) } : container;
+	}
+
+	/**
 	 * Whether the containers that `up` reuses for the folder and its selected configuration file run. Another
-	 * configuration file's container may run while that one is stopped, and `up` would start it. States from an earlier
-	 * lookup, such as for the user state mount, are queried again, as another client may have stopped the container since.
+	 * configuration file's container may run while that one is stopped, and `up` would start it.
 	 */
 	private async _isFolderContainerRunning(folderContainer: Lazy<Promise<IDevContainerFolderContainer>>, engine: DevContainerEngine, token: CancellationToken): Promise<boolean> {
-		const lookedUp = folderContainer.hasValue;
-		const { idLabels, states } = await folderContainer.value;
-		const current = lookedUp ? await this._listContainerStates(idLabels, engine, token) : states;
-		return current.length > 0 && current.every(isDevContainerRunning);
+		const { states } = await this._getFolderContainerStates(folderContainer, engine, token);
+		return states.length > 0 && states.every(isDevContainerRunning);
 	}
 
 	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
