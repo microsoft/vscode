@@ -17,7 +17,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IRequestService, asJson } from '../../../../platform/request/common/request.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IUserDataProfile, IUserDataProfileOptions, IUserDataProfilesService, IUserDataProfileUpdateOptions } from '../../../../platform/userDataProfile/common/userDataProfile.js';
-import { isEmptyWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
+import { IAnyWorkspaceIdentifier, isEmptyWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier, WorkbenchMode } from '../../../../platform/workspace/common/workspace.js';
 import { CONFIG_NEW_WINDOW_PROFILE } from '../../../common/configuration.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -70,8 +70,21 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 		}
 	}
 
+	/**
+	 * An editor window in Agents mode carries the Agents window's workspace file, which must never be associated with
+	 * this window's profile: for profiles the window stays the empty window it was opened as.
+	 */
+	private isAgentsModeEditorWindow(): boolean {
+		return this.workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents && !this.environmentService.isSessionsWindow;
+	}
+
+	private getWorkspaceIdentifier(): IAnyWorkspaceIdentifier {
+		const workspace = this.workspaceContextService.getWorkspace();
+		return this.isAgentsModeEditorWindow() ? { id: workspace.id } : toWorkspaceIdentifier(workspace);
+	}
+
 	private getWorkspaceUri(): URI | undefined {
-		return this.workspaceContextService.getWorkspace().uri;
+		return this.isAgentsModeEditorWindow() ? undefined : this.workspaceContextService.getWorkspace().uri;
 	}
 
 	private getProfileToUseForCurrentWorkspace(): IUserDataProfile {
@@ -107,13 +120,13 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 	}
 
 	async createAndEnterProfile(name: string, options?: IUserDataProfileOptions): Promise<IUserDataProfile> {
-		const profile = await this.userDataProfilesService.createNamedProfile(name, options, toWorkspaceIdentifier(this.workspaceContextService.getWorkspace()));
+		const profile = await this.userDataProfilesService.createNamedProfile(name, options, this.getWorkspaceIdentifier());
 		await this.changeCurrentProfile(profile);
 		return profile;
 	}
 
 	async createAndEnterTransientProfile(): Promise<IUserDataProfile> {
-		const profile = await this.userDataProfilesService.createTransientProfile(toWorkspaceIdentifier(this.workspaceContextService.getWorkspace()));
+		const profile = await this.userDataProfilesService.createTransientProfile(this.getWorkspaceIdentifier());
 		await this.changeCurrentProfile(profile);
 		return profile;
 	}
@@ -150,7 +163,7 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 		if (workspaceUri && profile.workspaces?.some(ws => this.uriIdentityService.extUri.isEqual(ws, workspaceUri))) {
 			return;
 		}
-		const workspaceIdentifier = toWorkspaceIdentifier(this.workspaceContextService.getWorkspace());
+		const workspaceIdentifier = this.getWorkspaceIdentifier();
 		await this.userDataProfilesService.setProfileForWorkspace(workspaceIdentifier, profile);
 		if (isEmptyWorkspaceIdentifier(workspaceIdentifier)) {
 			await this.changeCurrentProfile(profile);
@@ -183,7 +196,7 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 				if (!(await this.extensionService.stopExtensionHosts(localize('switch profile', "Switching to a profile")))) {
 					// If extension host did not stop, do not switch profile
 					if (this.userDataProfilesService.profiles.some(p => p.id === this.userDataProfileService.currentProfile.id)) {
-						await this.userDataProfilesService.setProfileForWorkspace(toWorkspaceIdentifier(this.workspaceContextService.getWorkspace()), this.userDataProfileService.currentProfile);
+						await this.userDataProfilesService.setProfileForWorkspace(this.getWorkspaceIdentifier(), this.userDataProfileService.currentProfile);
 					}
 					throw new CancellationError();
 				}
