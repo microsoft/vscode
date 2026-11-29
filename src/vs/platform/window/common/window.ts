@@ -446,17 +446,41 @@ export function getTitleBarStyle(configurationService: IConfigurationService): T
 	return TitlebarStyle.CUSTOM; // default to custom on all OS
 }
 
-export function getWindowControlsStyle(configurationService: IConfigurationService, snapEnvironment?: { isLinuxSnap: boolean; xdgSessionType: string | undefined }): WindowControlsStyle {
+interface ISnapEnvironment {
+	isLinuxSnap: boolean;
+	xdgSessionType: string | undefined;
+	xdgCurrentDesktop?: string;
+}
+
+export function getSnapWaylandWindowControlsStyle(environment: ISnapEnvironment = { isLinuxSnap, xdgSessionType: env.XDG_SESSION_TYPE, xdgCurrentDesktop: env.XDG_CURRENT_DESKTOP }): WindowControlsStyle | undefined {
+	if (!environment.isLinuxSnap || environment.xdgSessionType !== 'wayland') {
+		return undefined;
+	}
+
+	// Other desktops, e.g. Phosh, also advertise GNOME for compatibility.
+	switch (environment.xdgCurrentDesktop) {
+		case 'GNOME':
+		case 'GNOME-Classic:GNOME':
+		case 'ubuntu:GNOME':
+		case 'pop:GNOME':
+			return WindowControlsStyle.NATIVE;
+		default:
+			return WindowControlsStyle.CUSTOM;
+	}
+}
+
+export function getWindowControlsStyle(configurationService: IConfigurationService, snapEnvironment?: ISnapEnvironment): WindowControlsStyle {
 	if (isWeb || isMacintosh || getTitleBarStyle(configurationService) === TitlebarStyle.NATIVE) {
 		return WindowControlsStyle.NATIVE; // only supported on Windows/Linux desktop with custom titlebar
 	}
 
-	const linuxSnap = snapEnvironment?.isLinuxSnap ?? isLinuxSnap;
-	const xdgSessionType = snapEnvironment ? snapEnvironment.xdgSessionType : env.XDG_SESSION_TYPE;
 	const controlsStyle = configurationService.inspect<WindowControlsStyle>('window.controlsStyle');
 	const isControlsStyleExplicitlyConfigured = isConfigured(controlsStyle) || controlsStyle.policyValue !== undefined || controlsStyle.memoryValue !== undefined;
-	if (linuxSnap && xdgSessionType === 'wayland' && !isControlsStyleExplicitlyConfigured) {
-		return WindowControlsStyle.CUSTOM;
+	if (!isControlsStyleExplicitlyConfigured) {
+		const snapDefault = getSnapWaylandWindowControlsStyle(snapEnvironment);
+		if (snapDefault !== undefined) {
+			return snapDefault;
+		}
 	}
 
 	if (controlsStyle.value === WindowControlsStyle.CUSTOM || controlsStyle.value === WindowControlsStyle.HIDDEN) {

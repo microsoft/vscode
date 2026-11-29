@@ -16,12 +16,23 @@ suite('window', () => {
 
 	const snapWaylandTest = isLinux && !isWeb ? test : test.skip;
 
-	snapWaylandTest('uses custom window controls for Snap Wayland by default', () => {
+	snapWaylandTest('uses native controls on GNOME and keeps the custom fallback on other Snap Wayland desktops', () => {
 		const configurationService = new TestConfigurationService({});
-		assert.strictEqual(getWindowControlsStyle(configurationService, {
-			isLinuxSnap: true,
-			xdgSessionType: 'wayland',
-		}), WindowControlsStyle.CUSTOM);
+		for (const [xdgCurrentDesktop, expected] of [
+			['GNOME', WindowControlsStyle.NATIVE],
+			['GNOME-Classic:GNOME', WindowControlsStyle.NATIVE],
+			['ubuntu:GNOME', WindowControlsStyle.NATIVE],
+			['pop:GNOME', WindowControlsStyle.NATIVE],
+			['Phosh:GNOME', WindowControlsStyle.CUSTOM],
+			['KDE', WindowControlsStyle.CUSTOM],
+			[undefined, WindowControlsStyle.CUSTOM],
+		] as const) {
+			assert.strictEqual(getWindowControlsStyle(configurationService, {
+				isLinuxSnap: true,
+				xdgSessionType: 'wayland',
+				xdgCurrentDesktop,
+			}), expected, xdgCurrentDesktop);
+		}
 	});
 
 	snapWaylandTest('Snap Wayland overrides the registered native default with custom controls', () => {
@@ -39,22 +50,25 @@ suite('window', () => {
 		}), WindowControlsStyle.CUSTOM);
 	});
 
-	snapWaylandTest('preserves explicit Snap Wayland window control choices', () => {
-		assert.deepStrictEqual([
-			new TestConfigurationService({ window: { controlsStyle: 'native' } }),
-			new TestConfigurationService({ window: { controlsStyle: 'custom' } }),
-			new TestConfigurationService({ window: { controlsStyle: 'hidden' } }),
-			new TestConfigurationService({ window: { titleBarStyle: 'native' } }),
-		].map(configurationService => getWindowControlsStyle(configurationService, {
-			isLinuxSnap: true,
-			xdgSessionType: 'wayland',
-		})), [
-			WindowControlsStyle.NATIVE,
-			WindowControlsStyle.CUSTOM,
-			WindowControlsStyle.HIDDEN,
-			WindowControlsStyle.NATIVE,
-		]);
-	});
+	for (const xdgCurrentDesktop of ['GNOME', 'KDE']) {
+		snapWaylandTest(`preserves explicit Snap Wayland window control choices on ${xdgCurrentDesktop}`, () => {
+			assert.deepStrictEqual([
+				new TestConfigurationService({ window: { controlsStyle: 'native' } }),
+				new TestConfigurationService({ window: { controlsStyle: 'custom' } }),
+				new TestConfigurationService({ window: { controlsStyle: 'hidden' } }),
+				new TestConfigurationService({ window: { titleBarStyle: 'native' } }),
+			].map(configurationService => getWindowControlsStyle(configurationService, {
+				isLinuxSnap: true,
+				xdgSessionType: 'wayland',
+				xdgCurrentDesktop,
+			})), [
+				WindowControlsStyle.NATIVE,
+				WindowControlsStyle.CUSTOM,
+				WindowControlsStyle.HIDDEN,
+				WindowControlsStyle.NATIVE,
+			]);
+		});
+	}
 
 	test('preserves legacy macOS traffic-light positioning without a fixed inset', () => {
 		assert.deepStrictEqual({
