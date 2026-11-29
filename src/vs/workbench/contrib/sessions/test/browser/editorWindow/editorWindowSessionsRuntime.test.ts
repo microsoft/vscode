@@ -22,7 +22,7 @@ import { IEditorService } from '../../../../../services/editor/common/editorServ
 import { ISessionHost } from '../../../../../services/sessions/browser/sessionHost.js';
 import { EditorWindowSessionsService } from '../../../browser/agentsView/editorWindowSessionsService.js';
 import { ISessionsService } from '../../../browser/sessionsService.js';
-import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
+import { INewSessionDraftSlot, ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { ISessionOpenTelemetryService } from '../../../browser/sessionOpenTelemetryService.js';
@@ -383,6 +383,43 @@ suite('EditorWindowSessionsService', () => {
 		assert.deepStrictEqual(calls, [
 			'folder=/window provider=provider model=model devContainer=true',
 			'folder=none provider=provider model=model devContainer=undefined',
+		]);
+	});
+
+	test('a new composer is aimed at exactly what is asked for, also without a folder, keeping the model, mode and Dev Container requirement; a draft slot of its own takes the draft of a request that is not for a new composer', async () => {
+		const calls: string[] = [];
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({}));
+		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ registerReleaseParticipant: () => toDisposable(() => { }) }));
+		const presenterService = disposables.add(instantiationService.createInstance(EditorWindowSessionsPresenterService));
+		instantiationService.stub(IEditorWindowSessionsPresenterService, presenterService);
+		instantiationService.stub(ISessionHost, upcastPartial<ISessionHost>({}));
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ resolveWorkspace: () => undefined }));
+		const windowFolder = upcastPartial<IWorkspaceFolder>({ uri: URI.file('/window') });
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkspace: () => upcastPartial<ReturnType<IWorkspaceContextService['getWorkspace']>>({ folders: [windowFolder] }), getWorkspaceFolder: () => null }));
+		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ activeEditor: undefined }));
+		const service = disposables.add(instantiationService.createInstance(EditorWindowSessionsService));
+		const registration = presenterService.registerPresenter(upcastPartial<IEditorWindowSessionsPresenter>({
+			openComposer: async (target, options) => { calls.push(target ? `composer folder=${target.folderUri?.path ?? 'none'} provider=${target.providerId} agent=${target.sessionTypeId} model=${target.modelId} mode=${target.modeId} devContainer=${target.requireDevContainer} new=${options?.newComposer} implicit=${options?.implicitFolder}` : `composer no target new=${options?.newComposer}`); },
+		}));
+		const draftSlot = upcastPartial<INewSessionDraftSlot>({
+			createNewSession: folderUri => { calls.push(`slot ${folderUri.path}`); return upcastPartial<ISession>({ sessionId: 'draft', providerId: 'provider' }); },
+		});
+
+		await service.openNewSession({ newComposer: true, folderUri: URI.file('/repo'), providerId: 'provider', sessionTypeId: 'agent', modelId: 'model', modeId: 'mode', requireDevContainer: true });
+		await service.openNewSession({ newComposer: true, providerId: 'provider', sessionTypeId: 'agent', modelId: 'model', modeId: 'mode' });
+		await service.openNewSession({ newComposer: true });
+		await service.openNewSession({ folderUri: URI.file('/repo'), modelId: 'model', draftSlot });
+		// @ts-expect-error A new composer creates no draft, so a draft slot of its own cannot go with it
+		await service.openNewSession({ newComposer: true, folderUri: URI.file('/repo'), draftSlot });
+		registration.dispose();
+
+		assert.deepStrictEqual(calls, [
+			'composer folder=/repo provider=provider agent=agent model=model mode=mode devContainer=true new=true implicit=undefined',
+			'composer folder=none provider=provider agent=agent model=model mode=mode devContainer=undefined new=true implicit=undefined',
+			'composer no target new=true',
+			'slot /repo',
+			'composer folder=/repo provider=undefined agent=undefined model=undefined mode=undefined devContainer=undefined new=true implicit=undefined',
 		]);
 	});
 

@@ -112,11 +112,8 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 	 * of the active session in the grid instead of replacing it in place.
 	 */
 	readonly toSide?: boolean;
-	/**
-	 * Where the window has composers of its own, such as an editor window's chat part: opens a new composer, aimed at exactly
-	 * {@link folderUri}, {@link providerId} and {@link sessionTypeId}, also without a folder, rather than at the window's folder.
-	 */
-	readonly newComposer?: boolean;
+	/** A request for a new composer is an {@link IOpenNewComposerOptions}. */
+	readonly newComposer?: undefined;
 	/** Require the created draft to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
 	/**
@@ -124,6 +121,26 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 	 * navigation and custom view are left alone; the result is the slot's draft.
 	 */
 	readonly draftSlot?: INewSessionDraftSlot;
+}
+
+/**
+ * A request of {@link ISessionsService.openNewSession} for a new composer, where the window has composers of its own, such
+ * as an editor window's chat part: aimed at exactly its folder, also none, rather than at the window's folder, with the
+ * agent, model, mode and Dev Container requirement asked for. It creates no draft, so the options of a draft, such as a
+ * draft slot of its own, cannot go with it. A window with one composer opens that one at the target.
+ */
+export interface IOpenNewComposerOptions {
+	readonly newComposer: true;
+	readonly folderUri?: URI;
+	readonly providerId?: string;
+	readonly sessionTypeId?: string;
+	readonly modelId?: string;
+	readonly modeId?: string;
+	/** Require the composer's drafts to start in a Dev Container rather than falling back to host execution. */
+	readonly requireDevContainer?: boolean;
+	/** Opens the composer to the side. */
+	readonly toSide?: boolean;
+	readonly draftSlot?: never;
 }
 
 /**
@@ -392,7 +409,7 @@ export interface ISessionsService extends ISessionGridPanes {
 	 *   that folder (via {@link ISessionsManagementService.createNewSession})
 	 *   and shows it as the active session, returning it as `result.session`.
 	 */
-	openNewSession(options?: IOpenNewSessionOptions, token?: CancellationToken): Promise<IOpenNewSessionResult>;
+	openNewSession(options?: IOpenNewSessionOptions | IOpenNewComposerOptions, token?: CancellationToken): Promise<IOpenNewSessionResult>;
 
 	/**
 	 * Open a new **quick chat**: create a concrete workspace-less draft session
@@ -2143,8 +2160,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._activate(undefined);
 	}
 
-	openNewSession(options?: IOpenNewSessionOptions, token: CancellationToken = CancellationToken.None): Promise<IOpenNewSessionResult> {
-		return this._openNewSession(options, token, 'explicit');
+	openNewSession(options?: IOpenNewSessionOptions | IOpenNewComposerOptions, token: CancellationToken = CancellationToken.None): Promise<IOpenNewSessionResult> {
+		// The Agents window has one composer, which a request for a new one opens at its target
+		return this._openNewSession(options?.newComposer ? { ...options, newComposer: undefined } : options, token, 'explicit');
 	}
 
 	registerSavedDraftOpener(opener: (draftId: string, token: CancellationToken) => Promise<boolean>): IDisposable {
