@@ -4164,6 +4164,25 @@ suite('Sessions - SessionsList', () => {
 
 	suite('groupByWorkspace', () => {
 
+		test('sessions of one workspace file under the names they recorded before and after its rename list apart, each section keeping its own collapse state', () => {
+			const alpha = URI.file('/work/alpha');
+			const file = URI.file('/work/team.code-workspace');
+			// A workspace file of the user's, renamed in place
+			const before = createTestSession('before rename', { workspaceLabel: 'alpha', workspaceResource: alpha, folders: [alpha], workspaceFile: file, recordedWorkspaceName: 'Team' }).session;
+			const after = createTestSession('after rename', { workspaceLabel: 'alpha', workspaceResource: alpha, folders: [alpha], workspaceFile: file, recordedWorkspaceName: 'Team (renamed)' }).session;
+			const harness = createListHarness(disposables, [before, after]);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 800), {
+				grouping: () => SessionsGrouping.Workspace,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(800, 400);
+			list.setHeaderCollapsed('workspace:Team', true);
+			list.refresh();
+
+			assert.deepStrictEqual(list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.id.startsWith('workspace:') ? [`${node.label}${node.collapsed ? ' (collapsed)' : ''}`] : []), ['Team (collapsed)', 'Team (renamed)']);
+		});
+
 		test('a session created in a workspace file lists under the workspace\'s name, not its default folder\'s, which a provider keeps as its label', () => {
 			const alpha = URI.file('/work/alpha');
 			const file = URI.file('/user/AgentsWorkspaces/AB.code-workspace');

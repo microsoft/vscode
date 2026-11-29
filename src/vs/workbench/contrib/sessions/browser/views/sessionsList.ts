@@ -2175,6 +2175,20 @@ export class SessionsList extends Disposable implements ISessionsList {
 				labelRepositorySections(sections);
 			}
 		}
+		// Sections that would keep their collapse state under the same key, such as those of one workspace file under the names
+		// sessions recorded before and after its rename, keep it under their own ids, so that each keeps its own
+		const collapseStateIdCounts = new Map<string, number>();
+		for (const section of sections) {
+			if (section.collapseStateId) {
+				collapseStateIdCounts.set(section.collapseStateId, (collapseStateIdCounts.get(section.collapseStateId) ?? 0) + 1);
+			}
+		}
+		for (let index = 0; index < sections.length; index++) {
+			const section = sections[index];
+			if (section.collapseStateId && collapseStateIdCounts.get(section.collapseStateId)! > 1) {
+				sections[index] = { ...section, collapseStateId: undefined };
+			}
+		}
 
 		const sectionById = new Map(sections.map(section => [this.getSectionGroupKey(section.id), section]));
 		this._headerAliases = grouping === SessionsGrouping.Workspace ? this.getHeaderAliases(separateGroupsAndWorkspaces) : new Map();
