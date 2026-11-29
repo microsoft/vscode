@@ -3,16 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-.chat-window-session-drop-overlay {
-	position: fixed;
-	z-index: 10000;
-}
-
-.chat-window-session-drop-overlay > .chat-window-session-drop-overlay-indicator {
-	position: absolute;
-	top: 0;
-	left: 0;
-	width: 100%;
-	height: 100%;
-	pointer-events: none; /* important: do not steal events from the overlay */
+/*
+ * The editorView canvas is the editor's bottom layer and paints the editor and
+ * gutter backgrounds itself. Let it show through the DOM layers above it.
+ */
+.monaco-editor.editor-view-gpu .lines-content.monaco-editor-background,
+.monaco-editor.editor-view-gpu .margin {
+	background-color: transparent;
 }

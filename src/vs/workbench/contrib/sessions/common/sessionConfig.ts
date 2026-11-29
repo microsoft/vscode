@@ -3,12 +3,28 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { constObservable, IObservable } from '../../../../base/common/observable.js';
 import type { ResolveSessionConfigResult } from '../../../../platform/agentHost/common/state/protocol/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 
 export const USE_WORKTREE_SETTING = 'sessions.useWorktree';
 
 export const SESSIONS_DRAFTS_ENABLED_SETTING = 'sessions.drafts.enabled';
 export const SESSIONS_SEND_LATER_ENABLED_SETTING = 'sessions.sendLater.enabled';
+export const SESSIONS_WORKSPACES_ENABLED_SETTING = 'sessions.workspaces.enabled';
+
+/**
+ * Whether the Agents window offers workspaces. Workspaces are Insiders only: Stable never offers them, also when
+ * {@link SESSIONS_WORKSPACES_ENABLED_SETTING}, which Stable does not register, is written into settings.json by hand.
+ * Elsewhere they follow that setting. Read workspaces' enablement only through this.
+ */
+export function observableSessionWorkspacesEnabled(configurationService: IConfigurationService, productService: IProductService): IObservable<boolean> {
+	return productService.quality === 'stable'
+		? constObservable(false)
+		: observableConfigValue(SESSIONS_WORKSPACES_ENABLED_SETTING, false, configurationService);
+}
 
 export const SESSIONS_CHAT_TABS_SETTING = 'sessions.showChatTabs';
 
@@ -43,6 +59,16 @@ export const SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING = 'sessions.list.grou
 export const SESSIONS_LIST_INBOX_ENABLED_SETTING = 'sessions.list.inboxEnabled';
 
 export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAutoAdvance';
+
+/** How attention priority combines with recency when Inbox rows are sorted by update time. */
+export const SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING = 'sessions.list.inboxPriorityOrder';
+
+export const enum InboxPriorityOrder {
+	/** Under Sort by Updated, a higher priority counts as a fixed amount of extra recency, so old notifications cannot outrank recent activity. */
+	HeadStart = 'headStart',
+	/** A higher priority always sorts first, whatever its age. */
+	Strict = 'strict',
+}
 
 /** When automation sessions automatically also appear in the Sessions list. */
 export const SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING = 'sessions.list.showAutomationSessions';

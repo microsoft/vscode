@@ -1225,7 +1225,8 @@ export class Response extends AbstractResponse implements IDisposable {
 		} else if (progress.kind === 'autoModeResolution') {
 			// Auto can route more than once per turn: a resolved part replaces the
 			// row that is still routing, and any later route starts a new row.
-			const idx = this._responseParts.findIndex(p => p.kind === 'autoModeResolution' && !p.resolved);
+			// A model router routes a turn once, so what it reports later updates its row.
+			const idx = this._responseParts.findIndex(p => p.kind === 'autoModeResolution' && (!p.resolved || (!!p.router && !!progress.router)));
 			if (idx === -1) {
 				this._responseParts.push(progress);
 			} else {

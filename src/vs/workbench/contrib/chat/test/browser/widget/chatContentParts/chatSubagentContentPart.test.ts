@@ -1682,6 +1682,30 @@ suite('ChatSubagentContentPart', () => {
 			});
 		}
 
+		test('a pill whose title only labels it opens the chat under the title the chat has', async () => {
+			const opened: Parameters<IChatWidgetService['openSession']>[] = [];
+			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+				openSession: async (...args) => {
+					opened.push(args);
+					return undefined;
+				},
+			}));
+			const context: IOpenSubagentChatContext = {
+				chatResource: 'vendor-chat:/routers/daily', parentSessionResource: 'agent-host-copilotcli:/session',
+				title: 'Daily picked its quick route', keepChatTitle: true,
+			};
+			const action = store.add(new Action('openSubagent', 'Open Subagent'));
+			await store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true)).action.run(context);
+			const command = CommandsRegistry.getCommand(CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID);
+			assert.ok(command);
+			await instantiationService.invokeFunction(command.handler, context);
+
+			assert.deepStrictEqual(opened.map(([, , options]) => options), [
+				{ pinned: true, revealIfOpened: true, title: undefined },
+				{ pinned: true, revealIfOpened: true, title: undefined },
+			]);
+		});
+
 		for (const openInEditor of [false, true]) {
 			test(`uses the declared default context window rather than the first choice (editor=${openInEditor})`, () => {
 				const snapshots = [undefined, 128000, 256000].map(defaultWindow => {
