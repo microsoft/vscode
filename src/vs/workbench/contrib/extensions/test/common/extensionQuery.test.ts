@@ -70,6 +70,10 @@ suite('Extension query', () => {
 		query = Query.parse('@sort:installs @sort:ratings');
 		assert.strictEqual(query.value, '');
 		assert.strictEqual(query.sortBy, 'ratings');
+
+		query = Query.parse('@installed @SORT:updateDate');
+		assert.strictEqual(query.value, '@installed');
+		assert.strictEqual(query.sortBy, 'updateDate');
 	});
 
 	test('toString', () => {

@@ -514,14 +514,17 @@ suite('ExtensionsViews Tests', () => {
 
 		const recentlyUpdatedLower = await testableView.show('@recentlyupdated');
 		const installedUpper = await testableView.show('@INSTALLED');
+		const sortUpper = await testableView.show('@installed @SORT:updateDate');
 		assert.deepStrictEqual(
 			{
 				recentlyUpdatedLower: Array.from({ length: recentlyUpdatedLower.length }, (_, i) => recentlyUpdatedLower.get(i).name),
 				installedUpperCount: installedUpper.length,
+				sortUpper: Array.from({ length: sortUpper.length }, (_, i) => sortUpper.get(i).name),
 			},
 			{
 				recentlyUpdatedLower: [localDisabledLanguage.manifest.name],
 				installedUpperCount: 5,
+				sortUpper: [localEnabledLanguage.manifest.name, localDisabledLanguage.manifest.name, localRandom.manifest.name, localDisabledTheme.manifest.name, localEnabledTheme.manifest.name],
 			}
 		);
 
