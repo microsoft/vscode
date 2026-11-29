@@ -480,10 +480,14 @@ function type(client: WebEditorClient, offset: number, text: string): void {
 }
 
 async function runEditorHistoryCommand(document: vscode.TextDocument, command: 'undo' | 'redo'): Promise<void> {
-	// Re-focus the text editor right before invoking undo/redo so background panels
-	// (e.g. Chat initializing in remote integration tests) cannot capture the command.
-	await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
-	await vscode.commands.executeCommand(command);
+	// Undo and redo go to the focused input, and a background panel (e.g. Chat initializing in remote integration tests)
+	// can take focus after the text editor got it. The document's change arrives before the command completes, so while
+	// the document is unchanged the command went elsewhere: re-focus the text editor and run it again.
+	const version = document.version;
+	for (let attempt = 0; attempt < 5 && document.version === version; attempt++) {
+		await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
+		await vscode.commands.executeCommand(command);
+	}
 }
 
 async function revertAndCloseDocument(document: vscode.TextDocument): Promise<void> {
