@@ -26,7 +26,7 @@ import { URI } from '../../../../base/common/uri.js';
 import * as nls from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { Extensions as ConfigurationExtensions, ConfigurationScope, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { SegmentedVoiceInputModePillInactive } from '../../chat/browser/voiceInputMode/voiceInputModeContextKeys.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
@@ -36,7 +36,7 @@ import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 
 import { ConfigurationKeyValuePairs, IConfigurationMigrationRegistry, Extensions as WorkbenchConfigurationExtensions } from '../../../common/configuration.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 
-import { AgentsVoiceSettingId, AgentsVoiceStorageKeys, AGENTS_VOICE_CONNECTED, AGENTS_VOICE_CONNECTING, AGENTS_VOICE_ENABLED, AGENTS_VOICE_ENTITLED, AGENTS_VOICE_LISTENING, AGENTS_VOICE_MUTED, AGENTS_VOICE_RECONNECTING, getAgentsVoicePolicyValue } from '../common/agentsVoice.js';
+import { AgentsVoiceSettingId, AgentsVoiceStorageKeys, AGENTS_VOICE_CONNECTED, AGENTS_VOICE_CONNECTING, AGENTS_VOICE_ENABLED, AGENTS_VOICE_ENTITLED, AGENTS_VOICE_LISTENING, AGENTS_VOICE_MUTED, AGENTS_VOICE_RECONNECTING, AGENTS_VOICE_TOGGLE_MUTE_COMMAND_ID, getAgentsVoicePolicyValue } from '../common/agentsVoice.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -55,10 +55,12 @@ import { CONFIGURE_VOICE_INSTRUCTIONS_ACTION_ID } from '../../chat/browser/actio
 import { IVoiceModeOnboardingService } from './voiceModeOnboarding.js';
 import { SHOW_VOICE_MODE_ONBOARDING_COMMAND } from '../../chat/browser/speechToText/micButtonMenuActions.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { IChatWidgetService } from '../../chat/browser/chat.js';
+import { IChatExecuteActionContext } from '../../chat/browser/actions/chatExecuteActions.js';
 
 // --- Context Keys ---
 
-export const AGENTS_VOICE_WIDGET_FOCUSED = new RawContextKey<boolean>('agentsVoiceWidgetFocused', false);
 const AGENTS_VOICE_INITIATED_HERE = ContextKeyExpr.equals('agentsVoiceInitiatedHere', true);
 const VOICE_ACTIVE_ON_SURFACE = ContextKeyExpr.or(IsSessionsWindowContext.negate(), AGENTS_VOICE_INITIATED_HERE)!;
 
@@ -256,7 +258,7 @@ registerAction2(class extends Action2 {
 			},
 		});
 	}
-	async run(accessor: ServicesAccessor): Promise<void> {
+	async run(accessor: ServicesAccessor, context?: IChatExecuteActionContext): Promise<void> {
 		const voiceController = accessor.get(IVoiceSessionController);
 		const keybindingService = accessor.get(IKeybindingService);
 		const handsFree = accessor.get(IConfigurationService).getValue<boolean>('agents.voice.handsFree') === true;
@@ -275,7 +277,10 @@ registerAction2(class extends Action2 {
 
 		// An explicit press in another composer transfers Voice Mode ownership to
 		// that composer. The draft sentinel deliberately clears the concrete target.
-		const currentSession = await accessor.get(ICommandService).executeCommand<string | undefined>('_chat.voice.getCurrentSession');
+		const widget = accessor.get(IWorkbenchEnvironmentService).isSessionsWindow
+			? undefined : context?.widget ?? accessor.get(IChatWidgetService).lastFocusedWidget;
+		const currentSession = widget?.viewModel?.sessionResource.toString()
+			?? await accessor.get(ICommandService).executeCommand<string | undefined>('_chat.voice.getCurrentSession');
 		if (currentSession) {
 			try {
 				const resource = URI.parse(currentSession);
@@ -377,7 +382,7 @@ registerAction2(class extends Action2 {
 			f1: true,
 			precondition: ContextKeyExpr.and(
 				AGENTS_VOICE_ENABLED,
-				AGENTS_VOICE_CONNECTED.isEqualTo(true),
+				ContextKeyExpr.or(AGENTS_VOICE_CONNECTED, AGENTS_VOICE_CONNECTING),
 			),
 			menu: {
 				id: MenuId.ChatExecute,
@@ -404,7 +409,7 @@ registerAction2(class extends Action2 {
 				when: ContextKeyExpr.and(
 					AGENTS_VOICE_ENABLED,
 					ChatContextKeys.inChatInput,
-					AGENTS_VOICE_CONNECTED.isEqualTo(true),
+					ContextKeyExpr.or(AGENTS_VOICE_CONNECTED, AGENTS_VOICE_CONNECTING),
 					VOICE_ACTIVE_ON_SURFACE,
 					// Don't disconnect voice while a request is running — pressing
 					// Escape there is meant to interrupt/cancel that request, not
@@ -435,7 +440,7 @@ registerAction2(class extends Action2 {
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
-			id: 'agentsVoice.toggleMute',
+			id: AGENTS_VOICE_TOGGLE_MUTE_COMMAND_ID,
 			title: nls.localize2('agentsVoice.toggleMute', "Voice Mode: Toggle Mute Microphone"),
 			f1: true,
 			toggled: {
@@ -469,7 +474,7 @@ registerAction2(class extends Action2 {
 // The Disconnect-on-Escape action above deliberately does NOTHING while a
 // request is running (its `when` negates hasActiveRequest) so it doesn't tear
 // down the voice session mid-turn. But the built-in Cancel action is bound to
-// Cmd/Ctrl+Escape (Alt+Backspace on Windows), so plain Escape would otherwise
+// Ctrl+Escape (Alt+Backspace on Windows), so plain Escape would otherwise
 // be a no-op there. Restore the expected behavior: plain Escape cancels the
 // in-flight request while leaving the idle-only disconnect intact.
 
@@ -563,7 +568,6 @@ registerAction2(class extends Action2 {
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const storageService = accessor.get(IStorageService);
-		storageService.remove(AgentsVoiceStorageKeys.OnboardingCompleted, StorageScope.PROFILE);
 		storageService.remove(AgentsVoiceStorageKeys.IntroBannerShown, StorageScope.APPLICATION);
 	}
 });
@@ -577,14 +581,6 @@ registerAction2(class extends Action2 {
 			title: nls.localize2('agentsVoicePushToTalk', "Voice Mode: Push to Talk"),
 			f1: true,
 			precondition: AGENTS_VOICE_ENABLED,
-			keybinding: {
-				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.Space,
-				when: ContextKeyExpr.and(
-					AGENTS_VOICE_WIDGET_FOCUSED,
-					ContextKeyExpr.not('inputFocus'),
-				),
-			},
 		});
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {
@@ -659,6 +655,21 @@ configurationRegistry.registerConfiguration({
 			default: true,
 			tags: ['experimental'],
 			scope: ConfigurationScope.APPLICATION,
+		},
+		[AgentsVoiceSettingId.UseBYOKVoiceModel]: {
+			type: 'string',
+			markdownDescription: nls.localize('agents.voice.useBYOKVoiceModel', "The OpenAI live model ID to use for Voice Mode with your configured API key. Add the key in Models Management. Voice Mode uses this model when client BYOK is allowed and the key has access to it; leave empty to use the hosted voice model, which requires a paid Copilot plan."),
+			default: '',
+			tags: ['experimental'],
+			scope: ConfigurationScope.APPLICATION,
+		},
+		[AgentsVoiceSettingId.SessionAwareness]: {
+			type: 'boolean',
+			markdownDescription: nls.localize('agents.voice.sessionAwareness', "Share a bounded briefing of tracked sessions and the active chat's recent conversation with OpenAI BYOK Voice Mode, so it can answer session status questions directly. This includes session titles, response summaries, pending prompt details, the selected model, and attachment names, but not attachment contents. Disable to restore input-only context. Changes take effect when Voice Mode reconnects."),
+			default: true,
+			tags: ['experimental'],
+			scope: ConfigurationScope.APPLICATION,
+			restricted: true,
 		},
 		'agents.voice.backendUrl': {
 			type: 'string',
