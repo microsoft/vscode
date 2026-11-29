@@ -1052,6 +1052,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					record.connections.splice(connectionIndex, 1);
 					this._releaseClientSubscriptions(client, record);
 					this._rejectPendingReverseRequestsForConnection(client);
+					this._restoreOutputHolds(record);
 					if (record.connections.length === 0) {
 						this._logService.info(`[ProtocolServer] Client disconnected: ${client.clientId}, subscriptions=${subscriptionCount}`);
 						this._clients.set(client.clientId, {
@@ -2147,6 +2148,26 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		this._pruneClientRecords();
 	}
 
+	/**
+	 * Holds output again for every channel the client's active connection is
+	 * behind on, such as when a newer connection that superseded it goes away.
+	 */
+	private _restoreOutputHolds(record: IActiveClientRecord): void {
+		const active = record.connections.at(-1);
+		const holds = active && this._connectionOutputHolds.get(active.transport);
+		if (!active || !holds) {
+			return;
+		}
+		for (const channel of active.channels.backloggedChannels) {
+			if (!holds.has(channel)) {
+				const hold = this._agentService.holdChannelOutput?.(channel);
+				if (hold) {
+					holds.set(channel, hold);
+				}
+			}
+		}
+	}
+
 	private _rollbackFailedInitialization(client: IConnectedClient, previousRecord: IClientRecord | undefined): void {
 		client.telemetryConnectionActive = false;
 		const record = this._clients.get(client.clientId);
@@ -2156,6 +2177,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				record.connections.splice(connectionIndex, 1);
 				this._releaseClientSubscriptions(client, record);
 				this._rejectPendingReverseRequestsForConnection(client);
+				this._restoreOutputHolds(record);
 			}
 			if (record.connections.length === 0) {
 				if (previousRecord?.state === 'grace') {

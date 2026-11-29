@@ -214,6 +214,10 @@ class TestPty implements IPty {
 		this._onData.fire(data);
 	}
 
+	fireExit(exitCode: number): void {
+		this._onExit.fire({ exitCode });
+	}
+
 	resize(columns: number, rows: number): void {
 		this.cols = columns;
 		this.rows = rows;
@@ -424,6 +428,43 @@ suite('AgentHostTerminalManager – command detection integration', () => {
 			dispatched: ['executed', 'data:one', 'finished', 'executed', 'data:two', 'finished'],
 			flowControl: ['pause', 'resume'],
 		});
+	});
+
+	test('reports a PTY exit only after the output it held when the process exited', async () => {
+		const logService = new NullLogService();
+		const stateManager = disposables.add(new AgentHostStateManager(logService));
+		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+		const productService = { _serviceBrand: undefined, applicationName: 'vscode' } as IProductService;
+		const pty = new TestPty();
+		const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
+		const uri = 'agenthost-terminal://test/held-exit';
+
+		const createTerminal = manager.createTerminal({
+			channel: uri,
+			claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
+			cwd: process.cwd(),
+			cols: 80,
+			rows: 24,
+		}, { shell: '/bin/bash' });
+		await pty.dataListenerRegistered.p;
+		pty.fireData('prompt');
+		await createTerminal;
+
+		const dispatched: string[] = [];
+		disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+			if (action.type === ActionType.TerminalData) {
+				dispatched.push(`data:${action.data}`);
+			} else if (action.type === ActionType.TerminalExited) {
+				dispatched.push('exited');
+			}
+		}));
+		const hold = manager.holdOutput(uri);
+		pty.fireData('last output');
+		pty.fireExit(0);
+		const whileHeld = [...dispatched];
+		hold?.dispose();
+
+		assert.deepStrictEqual({ whileHeld, dispatched }, { whileHeld: [], dispatched: ['data:last output', 'exited'] });
 	});
 
 	test('writes bracketed paste command input when enabled by the terminal', async () => {

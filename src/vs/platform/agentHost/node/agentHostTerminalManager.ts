@@ -192,6 +192,8 @@ interface IManagedTerminal {
 	outputHolds: number;
 	/** Parsed output not yet dispatched because a hold started while it was being dispatched; sent in order on release. */
 	heldSegments: Osc633ParseSegment[];
+	/** Reports a PTY exit that happened while {@link heldSegments} were waiting, once they are dispatched. */
+	heldExit?: () => void;
 }
 
 /**
@@ -487,14 +489,22 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 		store.add(toDisposable(() => dataListener.dispose()));
 
 		const exitListener = ptyProcess.onExit(e => {
-			managed.lifecycle = { status: TerminalLifecycleStatus.Exited, exitCode: e.exitCode };
-			managed.onExitEmitter.fire(e.exitCode);
 			onFirstData.complete();
-			this._stateManager.dispatchServerAction(uri, {
-				type: ActionType.TerminalExited,
-				exitCode: e.exitCode,
-			});
-			this._broadcastTerminalList();
+			const reportExit = () => {
+				managed.lifecycle = { status: TerminalLifecycleStatus.Exited, exitCode: e.exitCode };
+				managed.onExitEmitter.fire(e.exitCode);
+				this._stateManager.dispatchServerAction(uri, {
+					type: ActionType.TerminalExited,
+					exitCode: e.exitCode,
+				});
+				this._broadcastTerminalList();
+			};
+			// Held output was read before the exit, so report the exit only after it is dispatched.
+			if (managed.heldSegments.length > 0) {
+				managed.heldExit = reportExit;
+			} else {
+				reportExit();
+			}
 		});
 		store.add(toDisposable(() => exitListener.dispose()));
 
@@ -555,6 +565,11 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 			const held = terminal.heldSegments;
 			terminal.heldSegments = [];
 			this._dispatchSegments(terminal, held);
+			const heldExit = terminal.heldExit;
+			if (heldExit && terminal.heldSegments.length === 0) {
+				terminal.heldExit = undefined;
+				heldExit();
+			}
 			// Dispatching held output can start a new hold, which keeps the PTY paused.
 			if (terminal.outputHolds === 0) {
 				this._setPtyPaused(terminal, false);

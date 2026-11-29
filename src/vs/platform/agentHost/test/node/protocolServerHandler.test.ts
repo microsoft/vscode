@@ -4350,7 +4350,7 @@ suite('ProtocolServerHandler', () => {
 			transport.simulateMessage(parseProtocolMessage(JSON.stringify(notification(method, params))));
 		}
 
-		test('releases the output holds of a connection that a reconnect supersedes', async () => {
+		test('releases the output holds of a connection that a reconnect supersedes, and restores them if it becomes active again', async () => {
 			stateManager.createSession(makeSessionSummary());
 			const holds: string[] = [];
 			agentService.holdChannelOutput = channel => {
@@ -4370,11 +4370,16 @@ suite('ProtocolServerHandler', () => {
 
 			const second = connectClient('superseded-client');
 			await timeout(0);
+			const afterReconnect = [...holds];
+			const initialized = second.sent.some(message => isJsonRpcResponse(message) && message.id === 1);
+			second.simulateClose();
+			await timeout(0);
 
-			assert.deepStrictEqual({ whileBehind, afterReconnect: holds, initialized: second.sent.some(message => isJsonRpcResponse(message) && message.id === 1) }, {
+			assert.deepStrictEqual({ whileBehind, afterReconnect, initialized, afterNewerCloses: holds }, {
 				whileBehind: [sessionUri],
 				afterReconnect: [],
 				initialized: true,
+				afterNewerCloses: [sessionUri],
 			});
 		});
 

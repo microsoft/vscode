@@ -102,8 +102,14 @@ class StateChannel extends Disposable implements IAgentHostServedChannel {
 	}
 
 	override dispose(): void {
-		this._setBacklogged(false);
+		// Dispose first: releasing a hold can dispatch held output, which must not reach this channel again.
 		super.dispose();
+		this._setBacklogged(false);
+	}
+
+	/** Whether the peer is behind on this channel. */
+	get backlogged(): boolean {
+		return this._backlogged;
 	}
 
 	/** Checks the backlog now and once `sent` is sent, so every queued message, snapshots included, rechecks it when it drains. */
@@ -182,6 +188,11 @@ export class AgentHostConnectionChannels extends Disposable {
 	getStateSnapshot(channel: string): IStateSnapshot | undefined {
 		const served = this._channels.get(channel);
 		return served instanceof StateChannel ? served.getSnapshot() : undefined;
+	}
+
+	/** State channels whose peer is currently behind. */
+	get backloggedChannels(): string[] {
+		return [...this._channels].filter(([, served]) => served instanceof StateChannel && served.backlogged).map(([channel]) => channel);
 	}
 
 	has(channel: string): boolean { return this._channels.has(channel); }

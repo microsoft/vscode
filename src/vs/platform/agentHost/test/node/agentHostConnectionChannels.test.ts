@@ -128,4 +128,20 @@ suite('AgentHostConnectionChannels', () => {
 
 		assert.deepStrictEqual({ changes, clientErrors }, { changes: [{ channel, backlogged: true }, { channel, backlogged: false }], clientErrors: [] });
 	});
+
+	test('does not report a new backlog for output sent while a removed channel reports that it caught up', () => {
+		const { channels, changes, clientErrors } = setup({ thresholds: testThresholds });
+		// Releasing a hold dispatches held output, which arrives while the channel is being removed.
+		store.add(channels.onDidChangeBacklog(({ backlogged }) => {
+			if (!backlogged) {
+				for (let serverSeq = 7; serverSeq <= 12; serverSeq++) {
+					channels.send({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq, action: { type: ActionType.TerminalData, data: 'x'.repeat(600) } } });
+				}
+			}
+		}));
+
+		channels.remove(channel);
+
+		assert.deepStrictEqual({ changes, clientErrors }, { changes: [{ channel, backlogged: true }, { channel, backlogged: false }], clientErrors: [] });
+	});
 });
