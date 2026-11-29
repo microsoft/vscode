@@ -7,20 +7,26 @@ import assert from 'assert';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { IDiffResult, ISequence, LcsDiff } from '../../../../../../base/common/diff/diff.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { Mimes } from '../../../../../../base/common/mime.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IDiffElementViewModelBase, SideBySideDiffElementViewModel } from '../../../browser/diff/diffElementViewModel.js';
+import { DiffElementCellViewModelBase, IDiffElementViewModelBase, SideBySideDiffElementViewModel } from '../../../browser/diff/diffElementViewModel.js';
+import { OutputContainer } from '../../../browser/diff/diffElementOutputs.js';
+import { DiffNestedCellViewModel } from '../../../browser/diff/diffNestedCellViewModel.js';
 import { NotebookDiffEditorEventDispatcher } from '../../../browser/diff/eventDispatcher.js';
-import { INotebookDiffViewModel, INotebookDiffViewModelUpdateEvent } from '../../../browser/diff/notebookDiffEditorBrowser.js';
+import { DiffSide, INotebookDiffViewModel, INotebookDiffViewModelUpdateEvent, INotebookTextDiffEditor } from '../../../browser/diff/notebookDiffEditorBrowser.js';
 import { NotebookDiffViewModel, prettyChanges } from '../../../browser/diff/notebookDiffViewModel.js';
-import { CellKind, INotebookTextModel } from '../../../common/notebookCommon.js';
+import { NotebookCellTextModel } from '../../../common/model/notebookCellTextModel.js';
+import { NotebookTextModel } from '../../../common/model/notebookTextModel.js';
+import { CellKind, ICellOutput, INotebookTextModel, NotebookCellOutputsSplice } from '../../../common/notebookCommon.js';
 import { INotebookService } from '../../../common/notebookService.js';
 import { INotebookEditorWorkerService } from '../../../common/services/notebookWorkerService.js';
 import { withTestNotebookDiffModel } from '../testNotebookEditor.js';
 import { IDiffEditorHeightCalculatorService } from '../../../browser/diff/editorHeightCalculator.js';
+import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
 
 class CellSequence implements ISequence {
 
@@ -653,6 +659,39 @@ suite('NotebookDiff', () => {
 			assert.strictEqual((diffViewModel.items[1] as unknown as SideBySideDiffElementViewModel).original!.textModel.equal((diffViewModel.items[1] as unknown as SideBySideDiffElementViewModel).modified!.textModel), false);
 
 			await verifyChangeEventIsNotFired(diffViewModel);
+		});
+	});
+
+	test('outputs of a cell stay in model order when its outputs change', () => {
+		const onDidChangeOutputs = disposables.add(new Emitter<NotebookCellOutputsSplice>());
+		const output = (outputId: string) => upcastPartial<ICellOutput>({ outputId, outputs: [] });
+		const outputs = [output('a'), output('b')];
+		const notebookService = upcastPartial<INotebookService>({ getOutputMimeTypeInfo: () => [] });
+		const nestedCell = disposables.add(new DiffNestedCellViewModel(upcastPartial<NotebookCellTextModel>({ outputs, onDidChangeOutputs: onDidChangeOutputs.event }), notebookService));
+		const outputContainer = disposables.add(new OutputContainer(
+			upcastPartial<INotebookTextDiffEditor>({ removeInset: () => { } }),
+			upcastPartial<NotebookTextModel>({}),
+			upcastPartial<DiffElementCellViewModelBase>({ onDidLayoutChange: Event.None }),
+			nestedCell,
+			DiffSide.Modified,
+			document.createElement('div'),
+			notebookService,
+			upcastPartial<IQuickInputService>({})
+		));
+		outputContainer.render();
+
+		const spliceOutputs = (splice: NotebookCellOutputsSplice) => {
+			outputs.splice(splice.start, splice.deleteCount, ...splice.newOutputs);
+			onDidChangeOutputs.fire(splice);
+			return nestedCell.outputsViewModels.map(viewModel => viewModel.model.outputId);
+		};
+
+		assert.deepStrictEqual({
+			appended: spliceOutputs({ start: 2, deleteCount: 0, newOutputs: [output('c')] }),
+			removedFirst: spliceOutputs({ start: 0, deleteCount: 1, newOutputs: [] })
+		}, {
+			appended: ['a', 'b', 'c'],
+			removedFirst: ['b', 'c']
 		});
 	});
 });
