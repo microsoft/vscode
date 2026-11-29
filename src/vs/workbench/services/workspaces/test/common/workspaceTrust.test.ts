@@ -1733,6 +1733,56 @@ suite('Workspace Trust', () => {
 		});
 	});
 
+	suite('Resources trust requests at the same time', () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const gamma = URI.file('/gamma');
+
+		/** Runs the requests at once, answering each dialog shown, in turn, as `answers` says. */
+		async function requestTogether(requests: readonly (readonly URI[])[], answers: readonly boolean[]) {
+			const trusted = new Set<string>();
+			instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
+				override async setUrisTrust(uris: URI[], value: boolean) {
+					for (const uri of uris) {
+						if (value) {
+							trusted.add(uri.path);
+						}
+					}
+				}
+			});
+			const service = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+			const shown: string[][] = [];
+			const remaining = [...answers];
+			store.add(service.onDidInitiateResourcesTrustRequest(options => {
+				shown.push((options.uris ?? [options.uri]).map(uri => uri.path));
+				const answer = remaining.shift();
+				// As the dialog answers once it is shown
+				setTimeout(() => service.completeResourcesTrustRequest(options.uri, answer ? WorkspaceTrustUriResponse.Open : WorkspaceTrustUriResponse.Cancel));
+			}));
+			const results = await Promise.all(requests.map(uris => service.requestResourcesTrust({ uri: uris[0], uris })));
+			return { results, shown, trusted: [...trusted].sort() };
+		}
+
+		test('a request is answered only for what its dialog showed', async () => {
+			assert.deepStrictEqual({
+				singleThenBoth: await requestTogether([[alpha], [alpha, beta]], [true, true]),
+				bothThenSingle: await requestTogether([[alpha, beta], [alpha]], [true]),
+				sameTwice: await requestTogether([[alpha, beta], [alpha, beta]], [true]),
+				overlapping: await requestTogether([[alpha, beta], [alpha, gamma]], [true, true]),
+				singleDeclinedThenBoth: await requestTogether([[alpha], [alpha, beta]], [false, true]),
+			}, {
+				// The batch waits for the dialog of the one folder, then asks for the folder that is still untrusted
+				singleThenBoth: { results: [true, true], shown: [['/alpha'], ['/beta']], trusted: ['/alpha', '/beta'] },
+				bothThenSingle: { results: [true, true], shown: [['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
+				sameTwice: { results: [true, true], shown: [['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
+				overlapping: { results: [true, true], shown: [['/alpha', '/beta'], ['/gamma']], trusted: ['/alpha', '/beta', '/gamma'] },
+				// Declining the one folder answers only for it: the batch shows both folders again
+				singleDeclinedThenBoth: { results: [false, true], shown: [['/alpha'], ['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
+			});
+		});
+	});
+
 	function getUserSettings(enabled: boolean, emptyWindow: boolean) {
 		return { workspace: { trust: { emptyWindow, enabled } } };
 	}
