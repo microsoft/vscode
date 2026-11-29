@@ -1489,6 +1489,19 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		labels: { kind: 'screenshot' },
 		expectedVisualDescriptions: ['The Customizations navigation row has no total-count badge and shows a small activity badge dot, not a warning dot, beside its label.'],
 	}),
+	// The New split button's menu with workspaces on: New Workspace... below the ways to start a session
+	SessionsList_NewMenu_Workspaces: defineSessionsListFixture({
+		sessions: [],
+		workspaces: [],
+		header: { newMenuOpen: true },
+		view: { height: 260 },
+	}),
+	// The same with workspaces off: only the ways to start a session
+	SessionsList_NewMenu: defineSessionsListFixture({
+		sessions: [],
+		header: { newMenuOpen: true },
+		view: { height: 260 },
+	}),
 	SessionsList_LightweightNewButton: defineSessionsListFixture({
 		sessions: [],
 		header: { newSessionButtonStyle: 'lightweight' },
