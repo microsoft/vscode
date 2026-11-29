@@ -88,6 +88,24 @@ function getToolKind(call: ToolCallState) {
 	return getProtocolToolKind(call) ?? readToolCallPresentation(call).toolKind;
 }
 
+/** The chat that holds the model router decisions of a turn, when the host published one. The turn's routing row opens it. */
+export function readModelRouterDecisionChat(responseParts: readonly ResponsePart[]): string | undefined {
+	for (const part of responseParts) {
+		if (part.kind === ResponsePartKind.ToolCall && isModelRouterDecisionPart(part)) {
+			return readToolCallMeta(part.toolCall).subagentChatUri;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Whether a response part is the tool call that names a turn's model router decisions chat. The turn's
+ * routing row opens that chat, so the part gets no row of its own and is not content of the response.
+ */
+export function isModelRouterDecisionPart(part: ResponsePart): boolean {
+	return part.kind === ResponsePartKind.ToolCall && getToolKind(part.toolCall) === 'modelRouterDecision';
+}
+
 const agentHostAskUserToolNames = new Set(['ask_user', 'AskUserQuestion', 'request_user_input']);
 const imageGenerationToolNames = new Set(['image_gen.imagegen', 'image_generation']);
 
@@ -806,6 +824,9 @@ export function systemNotificationToChatPart(content: StringOrMarkdown | undefin
 				keepVisibleWhenCollapsed: true,
 				mute: { commandId: AGENT_HOST_DISABLE_HOOK_WARNINGS_COMMAND_ID, tooltip: localize('agentHost.hookFailed.disable', "Disable Hook Warnings") },
 			} : undefined;
+		case AgentSystemNotificationKind.ModelRouterDecisionDetail:
+			// Part of the decision's own content, so it stays out of the completed-steps disclosure.
+			return { kind: 'systemNotification', content: markdown, icon: Codicon.listUnordered, collapsible: true, alwaysVisible: true };
 		case AgentSystemNotificationKind.AutomaticApprovalReviewTimedOut:
 			return { kind: 'systemNotification', content: markdown, icon: Codicon.clock, collapsible: true };
 		case AgentSystemNotificationKind.AutomaticApprovalReviewAborted:
@@ -886,6 +907,9 @@ function escapeHostText(hostText: string): string {
 export function getAgentHostActivityProgressId(parts: readonly ResponsePart[]): string | undefined {
 	let shownMilestones = 0;
 	for (const part of parts) {
+		if (isModelRouterDecisionPart(part)) {
+			continue;
+		}
 		if (part.kind !== ResponsePartKind.SystemNotification) {
 			return undefined;
 		}
@@ -961,10 +985,11 @@ export interface TurnModelLookup {
 	isFusionModel?(rawModelId: string | undefined): boolean;
 	/**
 	 * Returns the Auto model routing part carried by this usage report, if any. A report with nothing
-	 * new to show returns none, unless `settlesPendingRow` says a row that is still routing is waiting on it.
+	 * new to show returns none, unless `settlesPendingRow` says a row that is still routing is waiting on it,
+	 * or `decisionChat` gives the row a chat to open.
 	 * `previousRouted` is the chat's routing before this turn, which says whether a turn that kept its route changed anything.
 	 */
-	toAutoModeResolution?(usage: UsageInfo | undefined, settlesPendingRow?: boolean, previousRouted?: IModelRoutedInfo): IChatAutoModeResolutionPart | undefined;
+	toAutoModeResolution?(usage: UsageInfo | undefined, settlesPendingRow?: boolean, previousRouted?: IModelRoutedInfo, decisionChat?: string): IChatAutoModeResolutionPart | undefined;
 	/**
 	 * Returns the identity and display name of the model a turn bills to, reading Auto's pick
 	 * when it routed and folding back to "Auto" while explainability is hidden.
@@ -1469,7 +1494,7 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 		// Response parts — iterate the unified responseParts array
 		const parts: IChatProgress[] = [];
 		// History is settled, so an unresolved row would never flip to a routed one.
-		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted);
+		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted, readModelRouterDecisionChat(turn.responseParts));
 		if (autoModeResolution?.resolved) {
 			parts.push(autoModeResolution);
 		}
@@ -1492,6 +1517,9 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 					}
 					break;
 				case ResponsePartKind.ToolCall: {
+					if (isModelRouterDecisionPart(rp)) {
+						break;
+					}
 					const tc = rp.toolCall as ICompletedToolCall;
 					const fileEditParts = completedToolCallToEditParts(tc, connectionAuthority);
 					const serialized = completedToolCallToSerialized(tc, undefined, backendSession, connectionAuthority, resourceUris);
@@ -1965,6 +1993,9 @@ export function activeTurnToProgress(sessionResource: URI, activeTurn: ActiveTur
 				}
 				break;
 			case ResponsePartKind.ToolCall: {
+				if (isModelRouterDecisionPart(rp)) {
+					break;
+				}
 				const tc = rp.toolCall;
 				const isOtherClientToolCall = tc.contributor?.kind === ToolCallContributorKind.Client
 					&& toolInvocationOptions

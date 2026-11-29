@@ -4290,6 +4290,38 @@ suite('AgentSideEffects', () => {
 				});
 			});
 
+			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names, and does not tell the agent', async () => {
+				setupSession();
+				const decision = (id: string) => ({ decider: 'daily', label: 'Daily', outcome: 'Picked quick', turn: { id, message: { text: 'hello', origin: { kind: MessageKind.Tool } }, responseParts: [], usage: undefined, state: TurnState.Complete } satisfies Turn });
+				let asked = 0;
+				routeWith(async () => ({ selection: { id: 'model-b' }, routed: { router: 'daily', chosenModel: 'model-b' }, notices: [], decisions: [decision(`decision-${++asked}`)] }));
+				disposables.add(sideEffects.registerProgressListener(agent));
+
+				startRoutedTurn();
+				await new Promise(r => setTimeout(r, 10));
+				const complete = { type: ActionType.ChatTurnComplete, turnId: 'turn-1', duration: 1 } as ChatAction;
+				const next: ChatAction = { type: ActionType.ChatTurnStarted, turnId: 'turn-2', startedAt: '2025-01-01T00:00:01.000Z', message: { text: 'again', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } } };
+				for (const action of [complete, next]) {
+					stateManager.dispatchServerAction(defaultChatUri, action);
+					sideEffects.handleAction(defaultChatUri, action, 'client-1');
+				}
+				await new Promise(r => setTimeout(r, 10));
+
+				const chatState = stateManager.getChatState(defaultChatUri);
+				const named = [...chatState?.turns ?? [], ...(chatState?.activeTurn ? [chatState.activeTurn] : [])]
+					.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall).subagentChatUri] : []));
+				const chats = stateManager.getSessionState(sessionUri.toString())?.chats.filter(chat => chat.origin?.kind === ChatOriginKind.Tool) ?? [];
+				assert.deepStrictEqual({
+					chats: chats.map(chat => ({ title: chat.title, parent: chat.origin?.kind === ChatOriginKind.Tool ? chat.origin.chat : undefined, interactivity: chat.interactivity, status: chat.status, turns: stateManager.getChatState(chat.resource)?.turns.map(turn => turn.id) })),
+					named: named.map(chat => chat === chats[0]?.resource),
+					toldAgent: agent.clientToolCallCompleteCalls,
+				}, {
+					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['decision-1', 'decision-2'] }],
+					named: [true, true],
+					toldAgent: [],
+				});
+			});
+
 			test('never passes a router id to changeModel', async () => {
 				setupSession();
 				startRoutedTurn();

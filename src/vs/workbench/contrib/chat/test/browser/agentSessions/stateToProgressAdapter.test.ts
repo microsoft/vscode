@@ -287,6 +287,11 @@ suite('stateToProgressAdapter', () => {
 		]);
 	});
 
+	test('a model router decision\'s details fold under a summary and stay out of the completed steps', () => {
+		const detail = systemNotificationToChatPart({ markdown: 'Routes offered (2)\n\n- **quick**: Small edits.' }, 'local', toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }));
+		assert.deepStrictEqual(detail?.kind === 'systemNotification' ? { collapsible: detail.collapsible, alwaysVisible: detail.alwaysVisible } : detail, { collapsible: true, alwaysVisible: true });
+	});
+
 	test('Fusion selections from other hosts are not shown, including their workflow hint', () => {
 		assert.deepStrictEqual([
 			'Using Single: one solver will work on your request.',
@@ -333,7 +338,10 @@ suite('stateToProgressAdapter', () => {
 	test('Fusion activity advances past shown milestones but yields to actual response content', () => {
 		const milestone = { kind: ResponsePartKind.SystemNotification, content: 'Main pass failed', _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress }) } as const;
 		const selected = { kind: ResponsePartKind.SystemNotification, content: 'Selected Single workflow', _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'selected' }) } as const;
+		const routerDecision: ToolCallResponsePart = { kind: ResponsePartKind.ToolCall, toolCall: createToolCallState({ _meta: toToolCallMeta({ toolKind: 'modelRouterDecision' }) }) };
 		assert.deepStrictEqual([
+			// The routing row shows a model router's decision, so its tool call is not response content.
+			getAgentHostActivityProgressId([routerDecision, milestone]),
 			getAgentHostActivityProgressId([]),
 			getAgentHostActivityProgressId([milestone]),
 			getAgentHostActivityProgressId([milestone, milestone]),
@@ -343,7 +351,7 @@ suite('stateToProgressAdapter', () => {
 			getAgentHostActivityProgressId([milestone, { kind: ResponsePartKind.Markdown, id: 'answer', content: 'Final answer' }]),
 			getAgentHostActivityProgressId([selected, { kind: ResponsePartKind.Markdown, id: 'answer', content: 'Final answer' }]),
 			getAgentHostActivityProgressId([{ kind: ResponsePartKind.SystemNotification, content: 'Other notification' }]),
-		], ['agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', 'agentHost.chatActivity:fusion:2', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', undefined, undefined, undefined]);
+		], ['agentHost.chatActivity:fusion:1', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', 'agentHost.chatActivity:fusion:2', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', undefined, undefined, undefined]);
 	});
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
