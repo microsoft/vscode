@@ -2181,14 +2181,12 @@ export class SessionsService extends Disposable implements ISessionsService {
 			if (resolved?.workspace.requiresWorkspaceTrust) {
 				// The agent works in every folder of the session, not only its first: those not yet trusted are asked for together
 				const folders = options?.folders ?? options?.workspaceConfig?.folders ?? [folderUri];
-				const trustInfos = await Promise.all(folders.map(folder => this.workspaceTrustManagementService.getUriTrustInfo(folder)));
-				const untrusted = folders.filter((_, index) => !trustInfos[index].trusted);
-				const trusted = !untrusted.length || await this.workspaceTrustRequestService.requestResourcesTrust({
-					uri: untrusted[0],
-					uris: untrusted,
-					message: untrusted.length > 1
-						? localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders.")
-						: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+				const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
+					uri: folderUri,
+					uris: folders,
+					// The dialog says the one it shows: those of the folders not yet trusted as it is shown
+					message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+					pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
 					remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
 				});
 				if (token.isCancellationRequested) {

@@ -26,6 +26,8 @@ export interface ResourceTrustRequestOptions {
 	 */
 	readonly uris?: readonly URI[];
 	readonly message?: string;
+	/** The message for when several of {@link uris} are asked for, as those already trusted are not. */
+	readonly pluralMessage?: string;
 	/** Label of the remote agent environment hosting the resource, when it is not on this computer. */
 	readonly remoteHostLabel?: string;
 }

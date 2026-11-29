@@ -1015,14 +1015,15 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 			// A request asked for exactly these resources answers for them. One asked for some of them answers only for
 			// what it showed: the others are checked again once it is answered, unless the user refused one of them.
 			const untrustedSet = new ResourceSet(untrusted);
-			const pending = [...this._resourcesTrustRequestUris].find(([, requested]) => requested.some(requestedUri => untrustedSet.has(requestedUri)));
-			if (pending) {
-				const [pendingUri, requested] = pending;
-				const pendingPromise = this._resourcesTrustRequestPromises.get(pendingUri);
-				if (requested.length === untrustedSet.size && requested.every(requestedUri => untrustedSet.has(requestedUri))) {
-					return pendingPromise;
-				}
-				if (await pendingPromise === false) {
+			const overlapping = [...this._resourcesTrustRequestUris].filter(([, requested]) => requested.some(requestedUri => untrustedSet.has(requestedUri)));
+			const same = overlapping.find(([, requested]) => requested.length === untrustedSet.size && requested.every(requestedUri => untrustedSet.has(requestedUri)));
+			if (same) {
+				return this._resourcesTrustRequestPromises.get(same[0]);
+			}
+			if (overlapping.length) {
+				// Each request answers for what its dialog showed: one the user refused answers for these too
+				const answers = await Promise.all(overlapping.map(([pendingUri]) => this._resourcesTrustRequestPromises.get(pendingUri)));
+				if (answers.includes(false)) {
 					return false;
 				}
 				continue;

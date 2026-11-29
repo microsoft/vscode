@@ -4572,9 +4572,7 @@ suite('SessionsManagementService', () => {
 			const trust = new class extends mock<IWorkspaceTrustRequestService>() {
 				override async requestResourcesTrust(): Promise<boolean> { trustRequests++; return trusted; }
 			};
-			const untrusted = new TestWorkspaceTrustManagementService();
-			untrusted.trusted = false;
-			const { view, service, customViewService, sessionsPartService } = createSessionsManagementService(active, disposables, provider, untrusted, trust);
+			const { view, service, customViewService, sessionsPartService } = createSessionsManagementService(active, disposables, provider, undefined, trust);
 			await view.openSession(active.resource);
 			showTestCustomView(customViewService, disposables);
 			const navigation = view.navigationRequest.get();
@@ -6360,7 +6358,7 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
-	test('openNewSession asks to trust the untrusted folders of the session in one request, and creates no session when declined', async () => {
+	test('openNewSession asks to trust all the folders of the session in one request, and creates no session when declined', async () => {
 		const alpha = URI.file('/alpha');
 		const beta = URI.file('/beta');
 		const workspace: ISessionWorkspace = {
@@ -6368,39 +6366,35 @@ suite('SessionsManagementService', () => {
 			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
 			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
 		};
-		const open = async (answer: boolean, folders: readonly URI[] | undefined, trustedFolders: readonly URI[] = [], workspaceConfig?: { uri: URI; name: string; folders: readonly URI[] }) => {
+		const open = async (answer: boolean, folders: readonly URI[] | undefined, workspaceConfig?: { uri: URI; name: string; folders: readonly URI[] }) => {
 			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
 			const provider = new class extends TestSessionsProvider {
 				constructor() { super(session); }
 				override resolveWorkspace(): ISessionWorkspace { return workspace; }
 			};
-			const trustManagement = new class extends TestWorkspaceTrustManagementService {
-				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trustedFolders.some(folder => folder.toString() === uri.toString()) }; }
-			};
-			const requests: { uris: string[]; plural: boolean }[] = [];
+			const requests: { uris: string[]; messages: boolean }[] = [];
 			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
 				override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
-					requests.push({ uris: (options.uris ?? [options.uri]).map(uri => uri.path), plural: !!options.message?.includes('these folders') });
+					// The trust service asks for those not yet trusted, and its dialog says one message or the other for them
+					requests.push({ uris: (options.uris ?? [options.uri]).map(uri => uri.path), messages: !!options.message && !!options.pluralMessage });
 					return answer;
 				}
 			};
-			const { view } = createSessionsManagementService(session, disposables, provider, trustManagement, trustRequest);
+			const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
 			const result = await view.openNewSession({ folderUri: alpha, folders, workspaceConfig });
 			return { requests, trustDeclined: result.trustDeclined, created: !!result.session };
 		};
 
 		assert.deepStrictEqual({
 			folders: await open(true, [alpha, beta]),
-			savedWorkspace: await open(true, undefined, [], { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] }),
-			oneUntrusted: await open(true, [alpha, beta], [alpha]),
-			allTrusted: await open(true, [alpha, beta], [alpha, beta]),
+			savedWorkspace: await open(true, undefined, { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			oneFolder: await open(true, undefined),
 			declined: await open(false, [alpha, beta]),
 		}, {
-			folders: { requests: [{ uris: ['/alpha', '/beta'], plural: true }], trustDeclined: false, created: true },
-			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], plural: true }], trustDeclined: false, created: true },
-			oneUntrusted: { requests: [{ uris: ['/beta'], plural: false }], trustDeclined: false, created: true },
-			allTrusted: { requests: [], trustDeclined: false, created: true },
-			declined: { requests: [{ uris: ['/alpha', '/beta'], plural: true }], trustDeclined: true, created: false },
+			folders: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: false, created: true },
+			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: false, created: true },
+			oneFolder: { requests: [{ uris: ['/alpha'], messages: true }], trustDeclined: false, created: true },
+			declined: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: true, created: false },
 		});
 	});
 
@@ -12168,9 +12162,7 @@ suite('SessionsManagementService', () => {
 			const trustRequestService = upcastPartial<IWorkspaceTrustRequestService>({
 				requestResourcesTrust: () => { trustRequested = true; return trust.p; },
 			});
-			const untrusted = new TestWorkspaceTrustManagementService();
-			untrusted.trusted = false;
-			const { service, view } = createSessionsManagementService(listed, disposables, provider, untrusted, trustRequestService);
+			const { service, view } = createSessionsManagementService(listed, disposables, provider, undefined, trustRequestService);
 			const slot = service.createNewSessionSlot();
 
 			const opening = view.openNewSession({ folderUri: folder, draftSlot: slot });

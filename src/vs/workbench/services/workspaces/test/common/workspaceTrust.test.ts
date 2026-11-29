@@ -1738,12 +1738,17 @@ suite('Workspace Trust', () => {
 		const beta = URI.file('/beta');
 		const gamma = URI.file('/gamma');
 
-		/** Runs the requests at once, answering each dialog shown, in turn, as `answers` says. */
-		async function requestTogether(requests: readonly (readonly URI[])[], answers: readonly boolean[]) {
+		/** Runs the requests at once, answering each dialog shown, in turn, as `answers` says; `undefined` when trusting fails. */
+		async function requestTogether(requests: readonly (readonly URI[])[], answers: readonly (boolean | undefined)[], lastShownAnswersFirst = false) {
 			const trusted = new Set<string>();
+			let failNext = false;
 			instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
 				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
 				override async setUrisTrust(uris: URI[], value: boolean) {
+					if (failNext) {
+						failNext = false;
+						throw new Error('Could not trust');
+					}
 					for (const uri of uris) {
 						if (value) {
 							trusted.add(uri.path);
@@ -1757,8 +1762,10 @@ suite('Workspace Trust', () => {
 			store.add(service.onDidInitiateResourcesTrustRequest(options => {
 				shown.push((options.uris ?? [options.uri]).map(uri => uri.path));
 				const answer = remaining.shift();
-				// As the dialog answers once it is shown
-				setTimeout(() => service.completeResourcesTrustRequest(options.uri, answer ? WorkspaceTrustUriResponse.Open : WorkspaceTrustUriResponse.Cancel));
+				failNext = answer === undefined;
+				// As the dialog answers once it is shown, or the dialog shown last answers first
+				const delay = lastShownAnswersFirst ? (answers.length - shown.length) * 10 : 0;
+				setTimeout(() => service.completeResourcesTrustRequest(options.uri, answer !== false ? WorkspaceTrustUriResponse.Open : WorkspaceTrustUriResponse.Cancel), delay);
 			}));
 			const results = await Promise.all(requests.map(uris => service.requestResourcesTrust({ uri: uris[0], uris })));
 			return { results, shown, trusted: [...trusted].sort() };
@@ -1771,6 +1778,9 @@ suite('Workspace Trust', () => {
 				sameTwice: await requestTogether([[alpha, beta], [alpha, beta]], [true]),
 				overlapping: await requestTogether([[alpha, beta], [alpha, gamma]], [true, true]),
 				singleDeclinedThenBoth: await requestTogether([[alpha], [alpha, beta]], [false]),
+				singleFailedThenBoth: await requestTogether([[alpha], [alpha, beta]], [undefined, true]),
+				// The second dialog is refused first: the batch waits for both and asks for neither again
+				twoSinglesThenBoth: await requestTogether([[alpha], [beta], [alpha, beta]], [true, false], true),
 			}, {
 				// The batch waits for the dialog of the one folder, then asks for the folder that is still untrusted
 				singleThenBoth: { results: [true, true], shown: [['/alpha'], ['/beta']], trusted: ['/alpha', '/beta'] },
@@ -1779,6 +1789,9 @@ suite('Workspace Trust', () => {
 				overlapping: { results: [true, true], shown: [['/alpha', '/beta'], ['/gamma']], trusted: ['/alpha', '/beta', '/gamma'] },
 				// The batch needs the folder the user just refused: it is not asked for again
 				singleDeclinedThenBoth: { results: [false, false], shown: [['/alpha']], trusted: [] },
+				// A request that ended without an answer is not a decline: the batch asks for both folders
+				singleFailedThenBoth: { results: [undefined, true], shown: [['/alpha'], ['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
+				twoSinglesThenBoth: { results: [true, false, false], shown: [['/alpha'], ['/beta']], trusted: ['/alpha'] },
 			});
 		});
 	});

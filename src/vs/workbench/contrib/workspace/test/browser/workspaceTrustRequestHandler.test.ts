@@ -141,6 +141,16 @@ suite('WorkspaceTrustRequestHandler', () => {
 		});
 	});
 
+	test('says the message for the number of folders it lists', async () => {
+		const messages = { message: 'One.', pluralMessage: 'Several.' };
+		const one = await getResourcesTrustPrompt({ uri: URI.file('/work/alpha'), uris: [URI.file('/work/alpha')], ...messages });
+		const several = await getResourcesTrustPrompt({ uri: URI.file('/work/alpha'), uris: [URI.file('/work/alpha'), URI.file('/work/beta')], ...messages });
+		assert.deepStrictEqual([one, several].map(prompt => ({ message: prompt.message, detail: prompt.details[0], button: prompt.buttons[0] })), [
+			{ message: 'Do you trust the authors of the files in this folder?', detail: 'One.', button: '&&Trust Folder & Continue' },
+			{ message: 'Do you trust the authors of the files in these folders?', detail: 'Several.', button: '&&Trust Folders & Continue' },
+		]);
+	});
+
 	test('names the remote agent environment of several folders in the plural', async () => {
 		const folder = (path: string) => URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'box', path });
 		const details = await getResourcesTrustDetails({
