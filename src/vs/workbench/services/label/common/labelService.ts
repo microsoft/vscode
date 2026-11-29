@@ -11,7 +11,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry, IWorkbenchContribution } from '../../../common/contributions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-import { IWorkspaceContextService, IWorkspace, isWorkspace, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier, WORKSPACE_EXTENSION, isUntitledWorkspace, isTemporaryWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspace, isWorkspace, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier, WORKSPACE_EXTENSION, isUntitledWorkspace, isTemporaryWorkspace, WorkbenchMode } from '../../../../platform/workspace/common/workspace.js';
 import { basenameOrAuthority, basename, dirname, joinPath } from '../../../../base/common/resources.js';
 import { tildify, getPathLabel } from '../../../../base/common/labels.js';
 import { ILabelService, ResourceLabelFormatter, ResourceLabelFormatting, IFormatterChangeEvent, Verbosity, ResourceLabelTemplateFormatter, IWorkspaceLabelDecorator } from '../../../../platform/label/common/label.js';
@@ -408,8 +408,8 @@ export class LabelService extends Disposable implements ILabelService {
 		if (isWorkspace(workspace)) {
 			// An editor window in Agents mode is labeled like a folder window when exactly one folder is mounted,
 			// and by its name otherwise: its workspace file is the Agents window's and never names it
-			if (workspace.name && !this.environmentService.isSessionsWindow) {
-				return workspace.folders.length === 1 ? this.getWorkspaceLabel(workspace.folders[0].uri, options) : workspace.name;
+			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents && !this.environmentService.isSessionsWindow) {
+				return workspace.folders.length === 1 ? this.getWorkspaceLabel(workspace.folders[0].uri, options) : workspace.name ?? '';
 			}
 
 			const identifier = toWorkspaceIdentifier(workspace);

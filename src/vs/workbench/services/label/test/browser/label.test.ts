@@ -9,7 +9,7 @@ import { TestEnvironmentService, TestLifecycleService, TestPathService, TestRemo
 import { URI } from '../../../../../base/common/uri.js';
 import { LabelService } from '../../common/labelService.js';
 import { TestContextService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
-import { Workspace as BaseWorkspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { WorkbenchMode, Workspace as BaseWorkspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { TestWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -981,15 +981,27 @@ suite('workspace label decorator', () => {
 		assert.deepStrictEqual(withDecorator, withoutDecorator);
 	});
 
-	test('outside the Agents window a named workspace is labeled by its name, or like a folder window with exactly one folder', () => {
+	test('an editor window in Agents mode is labeled by the workspace name, or like a folder window with exactly one folder', () => {
 		const workspaceFile = URI.file('/user/agent-sessions.code-workspace');
 		const named = new BaseWorkspace('id', [], false, workspaceFile, () => false, 'Agents Window');
 		const namedWithFolder = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' })], false, workspaceFile, () => false, 'Agents Window');
 		const namedWithFolders = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' }), new WorkspaceFolder({ uri: alternate, index: 1, name: 'alt' })], false, workspaceFile, () => false, 'Agents Window');
 		const verbosities = [undefined, Verbosity.SHORT, Verbosity.MEDIUM, Verbosity.LONG];
+		const agentsModeContextService = new class extends TestContextService {
+			override getWorkbenchMode(): WorkbenchMode { return WorkbenchMode.Agents; }
+		};
+		const agentsModeLabelService = disposables.add(new LabelService(
+			TestEnvironmentService,
+			agentsModeContextService,
+			new TestPathService(),
+			new TestRemoteAgentService(),
+			disposables.add(new TestStorageService()),
+			disposables.add(new TestLifecycleService()),
+			uriIdentityService
+		));
 		const sessionsWindowLabelService = disposables.add(new LabelService(
 			Object.create(TestEnvironmentService, { isSessionsWindow: { value: true } }),
-			new TestContextService(),
+			agentsModeContextService,
 			new TestPathService(),
 			new TestRemoteAgentService(),
 			disposables.add(new TestStorageService()),
@@ -998,16 +1010,18 @@ suite('workspace label decorator', () => {
 		));
 
 		assert.deepStrictEqual({
-			named: verbosities.map(verbose => labelService.getWorkspaceLabel(named, { verbose })),
-			namedWithFolder: labelService.getWorkspaceLabel(namedWithFolder),
-			namedWithFolders: labelService.getWorkspaceLabel(namedWithFolders),
-			unnamed: labelService.getWorkspaceLabel(new Workspace('id', [])),
+			named: verbosities.map(verbose => agentsModeLabelService.getWorkspaceLabel(named, { verbose })),
+			namedWithFolder: agentsModeLabelService.getWorkspaceLabel(namedWithFolder),
+			namedWithFolders: agentsModeLabelService.getWorkspaceLabel(namedWithFolders),
+			unnamed: agentsModeLabelService.getWorkspaceLabel(new Workspace('id', [])),
+			editorModeWithFolder: labelService.getWorkspaceLabel(namedWithFolder),
 			sessionsWindowWithFolder: sessionsWindowLabelService.getWorkspaceLabel(namedWithFolder),
 		}, {
 			named: ['Agents Window', 'Agents Window', 'Agents Window', 'Agents Window'],
 			namedWithFolder: 'repo',
 			namedWithFolders: 'Agents Window',
 			unnamed: '',
+			editorModeWithFolder: 'agent-sessions (Workspace)',
 			sessionsWindowWithFolder: 'agent-sessions (Workspace)',
 		});
 	});
