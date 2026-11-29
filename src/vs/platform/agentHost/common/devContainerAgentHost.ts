@@ -7,9 +7,26 @@ import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IRelayChannel } from './relayTransport.js';
 import { IDevContainerRepository, IDevContainerSampleSource } from './devContainerSamples.js';
+import { IDevContainerEnvironmentReference, IDevContainerEnvironmentSource } from './devContainerEnvironments.js';
 
 export const DEV_CONTAINER_AGENT_HOST_CHANNEL = 'devContainerAgentHost';
 export const VSCODE_REMOTE_CONTAINERS_SESSION_ENV = 'VSCODE_REMOTE_CONTAINERS_SESSION';
+
+/** Container engine that runs a Dev Container: Docker, or WSL containers (`wslc.exe`) on Windows. */
+export type DevContainerEngine = 'docker' | 'wslc';
+
+export const devContainerEngines: readonly DevContainerEngine[] = ['docker', 'wslc'];
+
+export function isDevContainerEngine(value: unknown): value is DevContainerEngine {
+	return devContainerEngines.includes(value as DevContainerEngine);
+}
+
+/** The container engines of a host, and the engine that already has a container or volume of a source. */
+export interface IDevContainerEngines {
+	readonly available: readonly DevContainerEngine[];
+	/** Reconnecting must use this engine, which holds the source's container and its Agent Host sessions. */
+	readonly existing?: DevContainerEngine;
+}
 
 /** Inputs required to start or reuse a workspace's Dev Container Agent Host. */
 export interface IDevContainerAgentHostWorkspaceConfig {
@@ -23,9 +40,35 @@ export interface IDevContainerAgentHostWorkspaceConfig {
 	readonly sandboxEnabled?: boolean;
 	/** Mount a per-container volume that keeps user and agent state across rebuilds. */
 	readonly persistUserState?: boolean;
+	/** Fail rather than start or create the folder's container when it is not running, e.g. when connecting without user action. */
+	readonly requireRunning?: boolean;
+	/** The container engine, Docker when omitted. */
+	readonly engine?: DevContainerEngine;
 }
 
-export type IDevContainerAgentHostConfig = IDevContainerAgentHostWorkspaceConfig | (Omit<IDevContainerAgentHostWorkspaceConfig, 'workspaceFolder'> & IDevContainerSampleSource);
+export type IDevContainerAgentHostConfig = IDevContainerAgentHostWorkspaceConfig
+	| (Omit<IDevContainerAgentHostWorkspaceConfig, 'workspaceFolder' | 'requireRunning'> & IDevContainerSampleSource)
+	| (Omit<IDevContainerAgentHostWorkspaceConfig, 'workspaceFolder' | 'requireRunning'> & IDevContainerEnvironmentSource);
+
+/**
+ * A folder's Dev Container on a container engine, such as one the Dev Containers extension opened for an editor window.
+ * Only containers that a connection with the folder's path reuses are listed: their id labels are the defaults for the
+ * folder and its default configuration file. A folder with containers in several engines is listed once.
+ */
+export interface IDevContainerHostFolderContainer {
+	/** The folder's `file` URI on the host, as the host creates it from the folder's path. */
+	readonly folder: string;
+	/** Whether a container of the folder is running, rather than created, paused, or stopped. */
+	readonly running: boolean;
+	/**
+	 * The engine of the folder's running container, or else of its other container, Docker's when both engines have one.
+	 * Docker when omitted, as by older hosts, which list only Docker's containers.
+	 */
+	readonly engine?: DevContainerEngine;
+}
+
+/** Identifies the container of a native workspace folder, a sample, or an environment. */
+export type DevContainerAgentHostSource = string | IDevContainerSampleSource | IDevContainerEnvironmentReference;
 
 /** Serializable connection metadata returned to the renderer. */
 export interface IDevContainerAgentHostConnectResult {
@@ -58,11 +101,18 @@ export interface IDevContainerAgentHostSandboxSupport {
 export interface IDevContainerAgentHostUserStateReport {
 	readonly connectionId: string;
 	readonly stage: 'mount' | 'up' | 'link' | 'userCommands';
-	/** `mount`: added, existingContainer, failed. `link`: linked, noMount, homeNotFound, failed. `up`, `userCommands`: succeeded, failed. */
+	/**
+	 * `mount`: added, existingContainer, skipped, failed. `link`: linked, noMount, homeNotFound, missingCapabilities, readOnlyRootfs,
+	 * homeInaccessible, stateNotRootOwned, untrustedState, failed. `up`, `userCommands`: succeeded, failed.
+	 */
 	readonly outcome: string;
-	/** Fixed identifier of what failed. */
+	/** Fixed identifier of what failed or why the stage was skipped. */
 	readonly reason?: string;
-	/** The link command's failed step. */
+	/** Cause of a failed `up` or `userCommands` that its failed command doesn't identify, see `getDevContainerUpErrorCause`. */
+	readonly errorCause?: string;
+	/** `up`: Whether it ran the lifecycle commands; otherwise, e.g., when user state persists, they run in `userCommands`. */
+	readonly lifecycleInUp?: boolean;
+	/** The link command's failed step, or the step that skipped linking. */
 	readonly step?: string;
 	readonly exitCode?: number;
 	/** Where the state volume is mounted: `workspaces` or `volume`. */
@@ -73,8 +123,34 @@ export interface IDevContainerAgentHostUserStateReport {
 	readonly existingFolders?: number;
 	readonly skippedFolders?: number;
 	readonly skipReasons?: string;
+	/** Whether the link command ran as `root` or as an `other` user. */
+	readonly scriptUser?: string;
+	/** The link command's effective capabilities. */
+	readonly capChown?: boolean;
+	readonly capDacOverride?: boolean;
+	readonly capDacReadSearch?: boolean;
+	readonly capFowner?: boolean;
+	/** Who owns the state folder: `root`, `user` (the container user) or `other`. */
+	readonly stateOwner?: string;
+	/** Who owns the volume's root folder: `root`, `user` (the container user) or `other`. */
+	readonly volumeOwner?: string;
+	/** The container's security settings, for link failures, see `getDevContainerSecurityOptions`. */
+	readonly capDropChown?: boolean;
+	readonly privileged?: boolean;
+	readonly usernsMode?: boolean;
+	readonly readonlyRootfs?: boolean;
+	readonly runtime?: string;
 	/** Sanitized error message of a failed stage, see `sanitizeDevContainerStateErrorMessage`. */
 	readonly errorMessage?: string;
+}
+
+/** What a connection attempt was doing when it failed; `timeout` when waiting for the Agent Host timed out. */
+export type DevContainerConnectStage = 'readConfig' | 'prepare' | 'mount' | 'up' | 'link' | 'userCommands' | 'agentHostStart' | 'connect' | 'timeout';
+
+/** A connection attempt failed, for telemetry. Not reported for cancelled attempts. */
+export interface IDevContainerAgentHostConnectFailure {
+	readonly connectionId: string;
+	readonly stage: DevContainerConnectStage;
 }
 
 export const IDevContainerAgentHostMainService = createDecorator<IDevContainerAgentHostMainService>('devContainerAgentHostMainService');
@@ -89,11 +165,54 @@ export interface IDevContainerAgentHostMainService extends IRelayChannel {
 	readonly onDidChangeSandboxSupport?: Event<IDevContainerAgentHostSandboxSupport>;
 	/** Reports how keeping user state on a volume went, including for failed startup. */
 	readonly onDidReportUserState?: Event<IDevContainerAgentHostUserStateReport>;
+	/** Reports the stage a connection attempt failed in, before `connect` rejects. */
+	readonly onDidFailConnect?: Event<IDevContainerAgentHostConnectFailure>;
 
 	/** Whether Docker can be resolved from the user's shell environment. */
 	isDockerAvailable(): Promise<boolean>;
+	/**
+	 * The container engines that can be resolved from the user's shell environment and, for a source, the engine that
+	 * already has its container or volume. Optional for the services of older remote hosts, which only support Docker.
+	 */
+	getEngines?(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines>;
 	connect(config: IDevContainerAgentHostConfig): Promise<IDevContainerAgentHostConnectResult>;
 	disconnect(connectionId: string): Promise<void>;
-	stopContainer(source: string | IDevContainerSampleSource): Promise<boolean>;
-	removeContainer(source: string | IDevContainerSampleSource): Promise<boolean>;
+	stopContainer(source: DevContainerAgentHostSource): Promise<boolean>;
+	/** Removes the container; an environment's Docker volume is removed with it. */
+	removeContainer(source: DevContainerAgentHostSource): Promise<boolean>;
+	/**
+	 * Whether this service's Docker engine has a volume of the Dev Container environment, false without Docker. Clients ask
+	 * the service on their own computer, so it is optional for the services of remote hosts.
+	 */
+	hasEnvironmentVolume?(environmentId: string): Promise<boolean>;
+	/**
+	 * The folder Dev Containers on this service's container engines, running or not, empty without an engine. An engine
+	 * that fails or stalls is left out; rejects only when every engine does. Optional for the services of remote hosts that
+	 * predate it, see `supportsAgentHostDevContainerFolderContainers`.
+	 */
+	listFolderContainers?(): Promise<readonly IDevContainerHostFolderContainer[]>;
+}
+
+/** The container engines of a service's host, only Docker for hosts that predate other engines. */
+export async function getDevContainerEngines(service: IDevContainerAgentHostMainService, source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
+	if (service.getEngines) {
+		return service.getEngines(source);
+	}
+	return { available: await service.isDockerAvailable() ? ['docker'] : [] };
+}
+
+/** Whether a service's host has any container engine for Dev Containers. */
+export async function isDevContainerEngineAvailable(service: IDevContainerAgentHostMainService): Promise<boolean> {
+	return (await getDevContainerEngines(service)).available.length > 0;
+}
+
+/** How long {@link IDevContainerAgentHostMainService.hasEnvironmentVolume} may take before a stalled Docker engine counts as not having the volume. */
+export const DevContainerEnvironmentVolumeLookupTimeoutMs = 10_000;
+
+/** How long {@link IDevContainerAgentHostMainService.listFolderContainers} may take for an engine before that stalled engine is left out. */
+export const DevContainerFolderContainersLookupTimeoutMs = 10_000;
+
+/** Whether a host accepts the name of a Dev Container connection, which its messages and log show. */
+export function isValidDevContainerConnectionName(name: string): boolean {
+	return !!name.trim() && !name.includes('\0');
 }

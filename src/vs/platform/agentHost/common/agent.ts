@@ -466,12 +466,13 @@ export type AgentCanvasOpenFailure = 'dismissed' | 'reloaded' | 'mismatchedDecla
 /**
  * The outcome of opening a canvas. `consentRequired` leaves the open pending until it is answered;
  * `consentDenied` means the extension was not allowed to load, and `retryable` whether asking again can help.
+ * `keptForSession` means the runtime keeps the decline for the rest of the session, so only a new session asks again.
  * `failed` is an open the runtime declined for a known {@link AgentCanvasOpenFailure reason}; other failures throw.
  */
 export type AgentCanvasOpenResult =
 	| { readonly kind: 'opened' }
 	| { readonly kind: 'consentRequired'; readonly consent: IAgentExtensionConsentRequest }
-	| { readonly kind: 'consentDenied'; readonly consent: IAgentExtensionConsentRequest; readonly retryable: boolean }
+	| { readonly kind: 'consentDenied'; readonly consent: IAgentExtensionConsentRequest; readonly retryable: boolean; readonly keptForSession?: boolean }
 	| { readonly kind: 'failed'; readonly failure: AgentCanvasOpenFailure };
 
 /** Closes one canvas that a live provider chat presents, notifying its canvas provider. */
@@ -751,6 +752,16 @@ export interface IAgentTokenUsageSummary {
 	readonly knownCacheReadTokens?: number;
 }
 
+/** Observed provider interactions and steering lineage. */
+export interface IAgentTurnInteraction {
+	readonly sdkSessionId: string;
+	readonly originalTurnId?: string;
+	readonly steeredFromTurn?: string;
+	readonly interactionIds: readonly string[];
+	readonly interactionIdsTruncated: boolean;
+	readonly steeringDelivery?: 'steering' | 'idle' | 'queued' | 'unknown';
+}
+
 /** A point-in-time snapshot; missing counters and missing snapshots remain unknown. */
 export interface IAgentTurnTokenUsage {
 	readonly summaries: readonly IAgentTokenUsageSummary[];
@@ -827,6 +838,8 @@ export interface AuthenticateParams {
 	readonly target?: AuthenticateTarget;
 	/** Unverified client-local account selection, stable across token renewals. */
 	readonly accountId?: string;
+	/** The OpenID Connect ID Token issued with `token`. Its claims are unverified, and it is never a bearer credential. */
+	readonly idToken?: string;
 	/** Optional client metadata. Hosts must remain usable when it is absent. */
 	readonly _meta?: Record<string, unknown>;
 }
@@ -1068,7 +1081,7 @@ export interface IAgentChatContext {
 	 * reason when the send used it, or with the bounded reason it was discarded
 	 * and the send launched one instead.
 	 */
-	readonly reportPrewarmedSession?: (discardReason?: string) => void;
+	readonly reportPrewarmedSession?: (discardReason?: string, claim?: IAgentPrewarmClaim) => void;
 	/**
 	 * Records, before progress can complete the addressed turn, that its send
 	 * materialized a deferred provider session without a pre-warmed one to
@@ -1105,6 +1118,12 @@ export interface IAgentChatContext {
 	readonly originalMessageText?: string;
 	/** Records provider timing for the current send or resumed execution. */
 	readonly sendStageRecorder?: IAgentProviderSendStageRecorder;
+	/**
+	 * The still-pending turn-start checkpoint capture, supplied only for the send of a
+	 * provider that sets {@link IAgentChats.awaitsTurnStartCheckpoint}. The provider
+	 * must await it before any tool of the turn runs and must not run tools if it rejects.
+	 */
+	readonly turnStartCheckpoint?: Promise<void>;
 	/** Whether the current turn is an automated Agent Merge repair turn. */
 	readonly agentMergeTurn?: boolean;
 	/**
@@ -1467,6 +1486,24 @@ export interface IAgentChatReleaseOptions {
 	readonly canContinue?: () => boolean;
 }
 
+/** What a deferred chat's composer would send with, used to shape its warm runtime ({@link IAgentChats.warmChat}). */
+export interface IAgentWarmChatSelection {
+	/** The model to warm with; `undefined` keeps the chat's current model. */
+	readonly model: ModelSelection | undefined;
+	/** The custom agent to warm with; `undefined` is the default agent. */
+	readonly agent: AgentSelection | undefined;
+}
+
+/** How a send found the pre-warmed provider session it used, for turn telemetry ({@link IAgentChatContext.reportPrewarmedSession}). */
+export interface IAgentPrewarmClaim {
+	/** When the used launch became ready, as `Date.now()` in the reporting process. */
+	readonly readyAt: number;
+	/** The draft's warm launches so far, including the used one; more than one means it was warmed again. */
+	readonly launchCount: number;
+	/** Whether the launch's background warm-up, such as MCP startup and tool initialization, had finished. */
+	readonly warmUpComplete: boolean;
+}
+
 /**
  * The chat-addressed operation surface an agent exposes for the chats
  * within a session.
@@ -1478,10 +1515,18 @@ export interface IAgentChatReleaseOptions {
  */
 export interface IAgentChats {
 	/**
+	 * Whether the provider awaits the turn-start checkpoint itself, before the
+	 * turn's first tool runs, via {@link IAgentChatContext.turnStartCheckpoint}.
+	 * The host then sends without waiting for the capture; otherwise it awaits
+	 * the capture before {@link sendMessage}.
+	 */
+	readonly awaitsTurnStartCheckpoint?: boolean;
+
+	/**
 	 * Optional pre-send preparation, such as materializing a deferred provider
 	 * session, after the turn's model/agent selection and working directories
 	 * are resolved. The host may run it concurrently with the turn-start
-	 * checkpoint capture and awaits both before {@link sendMessage} for the same
+	 * checkpoint capture and awaits it before {@link sendMessage} for the same
 	 * `turnId`, so implementations must not send a prompt or modify the working
 	 * tree. Preparation that is not needed must resolve without doing work.
 	 */
@@ -1505,8 +1550,15 @@ export interface IAgentChats {
 	 * disposing the chat discards it. Resolves `true` when a warm runtime is
 	 * live afterwards; a chat that cannot be warmed resolves `false` without
 	 * doing work.
+	 *
+	 * The host calls it again while the user composes. A warm runtime that
+	 * still matches `selection` is kept and its unclaimed lifetime extended;
+	 * one launched with another model or agent is replaced; and a chat whose
+	 * warm runtime expired or was torn down is warmed again. `selection` only
+	 * shapes the warm launch: the first send still selects its own model and
+	 * agent and replaces a launch that does not match them.
 	 */
-	warmChat?(chat: URI, context: IAgentChatContext): Promise<boolean>;
+	warmChat?(chat: URI, context: IAgentChatContext, selection?: IAgentWarmChatSelection): Promise<boolean>;
 
 	/**
 	 * Records why the host is not (yet) warming a deferred chat
@@ -1765,7 +1817,7 @@ export interface IAgentToolPendingConfirmationSignal {
 	 * The runtime currently sets it for managed Shell, Read, Edit, and Domain selector asks.
 	 */
 	readonly managedApprovalRequired?: boolean;
-	/** Host-only requirement for an explicit user decision instead of host auto-approval. */
+	/** Host-only requirement for an explicit user decision instead of host auto-approval; only an allow rule the user saved may stand in for it. */
 	readonly requiresUserConfirmation?: true;
 	/**
 	 * Host-only flag indicating that the runtime requested sandbox escalation.
@@ -2081,6 +2133,29 @@ export interface IAgentTurnModelResolution {
 	readonly routed?: IModelRoutedInfo;
 	/** Short notices shown in the turn. */
 	readonly notices: readonly string[];
+	/** The decisions asked of a model to resolve this turn, which the host shows so a pick can be checked. */
+	readonly decisions?: readonly IAgentTurnModelDecision[];
+}
+
+/** A decision an agent asked a model for to resolve a turn's model, as a chat shows it. */
+export interface IAgentTurnModelDecision {
+	/** Who decided, by an id that stays the same across turns, such as a model router's name. A chat's decisions by one decider are shown together. */
+	readonly decider: string;
+	/** The decider's display name. */
+	readonly label: string;
+	/** What was done with the answer, such as "Picked quick". */
+	readonly outcome: string;
+	/** A finished turn: its message is what was sent, and its response is what came back. */
+	readonly turn: Turn;
+	/** The model did not answer. */
+	readonly failed?: boolean;
+}
+
+/** How {@link IAgent.setChatWorkingDirectory} changes a chat's folders. */
+export interface IAgentChatWorkingDirectoryOptions {
+	readonly replaceSessionWorkspace?: boolean;
+	/** The chat's other folders, which it keeps after its new working directory. */
+	readonly additionalDirectories?: readonly URI[];
 }
 
 export interface IAgent {
@@ -2214,9 +2289,6 @@ export interface IAgent {
 	/** Streamed progress for an exact chat. */
 	readonly onDidChatProgress: Event<AgentSignal>;
 
-	/** Native snapshots can arrive after host cancellation or steering has already ended a turn. */
-	readonly onDidStoreTurnEdits?: Event<{ readonly chat: URI; readonly turnIds: readonly string[] }>;
-
 	/** Host-wide progress for provider setup, including work without a chat yet. */
 	readonly onDidReportProgress?: Event<Omit<ProgressParams, 'channel'>>;
 
@@ -2297,8 +2369,12 @@ export interface IAgent {
 	 */
 	setWorkingDirectory(chat: URI, context: URI | IAgentChatContext, workingDirectory: URI): Promise<void>;
 
-	/** Changes the addressed chat's backing. Shared roots may change only under the host's single-chat catalog lock. */
-	setChatWorkingDirectory?(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: { readonly replaceSessionWorkspace: boolean }): Promise<void>;
+	/**
+	 * Changes the addressed chat's backing. Shared roots may change only under the host's single-chat catalog lock.
+	 * With `additionalDirectories`, the chat keeps those other folders, after `workingDirectory`; otherwise it works
+	 * in `workingDirectory` only. Never with `replaceSessionWorkspace`.
+	 */
+	setChatWorkingDirectory?(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: IAgentChatWorkingDirectoryOptions): Promise<void>;
 
 	/** Return bounded diagnostics for an in-flight turn when supported. */
 	getTurnDiagnosticSnapshot?(chat: URI, turnId: string): IAgentTurnDiagnosticSnapshot | undefined;
@@ -2308,6 +2384,9 @@ export interface IAgent {
 
 	/** Read observed usage at terminal dispatch for this exact owning turn, excluding descendants and later delivery. */
 	getTurnTokenUsage?(chat: URI, turnId: string, parentToolCallId?: string): IAgentTurnTokenUsage | undefined;
+
+	/** Capture bounded provider interaction and steering lineage from cached state. */
+	getTurnInteraction?(chat: URI, turnId: string): IAgentTurnInteraction | undefined;
 
 	/** Record the host-remapped turn for a completed provider model call. */
 	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string): void;

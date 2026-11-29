@@ -113,6 +113,11 @@ export function registerSessionChatViewHost(input: ViewEditorInput, host: ISessi
 	});
 }
 
+/** What gives the session chat view of `input` what it shows, while one is registered ({@link registerSessionChatViewHost}). */
+export function getSessionChatViewHost(input: ViewEditorInput): ISessionChatViewHost | undefined {
+	return hosts.get(input);
+}
+
 /** What a chat editor shows, as far as its input-only state needs it. */
 export interface IInputOnlySessionView {
 	readonly primaryChatView: IObservable<Pick<AbstractChatView, 'inputOnly' | 'inputOnlyHeight' | 'canShowInputOnly' | 'enableInputOnly' | 'disableInputOnly' | 'setInputOnly'> | undefined>;
@@ -270,8 +275,10 @@ export class ChatEditorView extends Disposable implements IViewEditorView {
 	/** The session header drags the chat. */
 	get dragHandle(): HTMLElement { return this.sessionView.headerElement; }
 
-	/** The actions of the session header, which the tab bar of its group shows while the header hides. */
-	get titleMenu(): IEditorPaneTitleMenu { return this.sessionView.titleMenu; }
+	/** The actions of the session header, which the tab bar of its group shows while the header hides; none without the header. */
+	get titleMenu(): IEditorPaneTitleMenu | undefined { return this._showsHeader ? this.sessionView.titleMenu : undefined; }
+
+	private readonly _showsHeader: boolean;
 
 	private readonly _onDidChange = this._register(new Emitter<{ width: number; height: number } | undefined>());
 	readonly onDidChange: Event<{ width: number; height: number } | undefined> = this._onDidChange.event;
@@ -326,7 +333,9 @@ export class ChatEditorView extends Disposable implements IViewEditorView {
 			trackActiveGroup();
 		}));
 		const scopedInstantiationService = this._scopedServices.add(instantiationService.createChild(new ServiceCollection([IContextKeyService, scopedContextKeyService])));
-		const sessionView = this.sessionView = this._register(scopedInstantiationService.createInstance(ChatEditorContent, host?.hostOptions ?? SESSION_CHAT_VIEW_HOST_OPTIONS));
+		const hostOptions = host?.hostOptions ?? SESSION_CHAT_VIEW_HOST_OPTIONS;
+		this._showsHeader = hostOptions.showHeader ?? true;
+		const sessionView = this.sessionView = this._register(scopedInstantiationService.createInstance(ChatEditorContent, hostOptions));
 		this.element.appendChild(sessionView.element);
 		// Styled as the active session of the grid is.
 		sessionView.element.classList.add('is-active');
@@ -396,7 +405,7 @@ export function registerSessionChatViewEditor(): IDisposable {
 				viewType: SESSION_CHAT_VIEW_TYPE,
 				name: localize('sessionChatViewEditor', "Chat"),
 				providesTitle: true,
-				createView: (instantiationService, input) => instantiationService.createInstance(ChatEditorView, hosts.get(input)),
+				createView: (instantiationService, input) => instantiationService.createInstance(ChatEditorView, getSessionChatViewHost(input)),
 			}),
 			references: 0,
 		};

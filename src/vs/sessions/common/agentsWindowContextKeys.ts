@@ -5,7 +5,7 @@
 
 import { localize } from '../../nls.js';
 import { ContextKeyExpr, RawContextKey } from '../../platform/contextkey/common/contextkey.js';
-import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 import { DesktopLayoutContext, IsPhoneLayoutContext } from '../../workbench/contrib/sessions/common/contextkeys.js';
 
 /*
@@ -30,10 +30,12 @@ export const ActiveSessionCanvasReferenceContext = new RawContextKey<string>('ac
 
 //#region < --- Custom View Grid --- >
 
-export const CustomViewVisibleContext = new RawContextKey<boolean>('customViewVisible', false, localize('customViewVisible', "Whether a custom view is shown in place of the sessions grid. The side panel and the panel are hidden while it is."));
+export const CustomViewVisibleContext = new RawContextKey<boolean>('customViewVisible', false, localize('customViewVisible', "Whether a custom view is shown in place of the sessions grid."));
+export const CustomViewAllowsPanelContext = new RawContextKey<boolean>('customViewAllowsPanel', false, localize('customViewAllowsPanel', "Whether the active custom view keeps the desktop bottom panel available."));
 export const AutomationsCustomViewFocusContext = new RawContextKey<boolean>('automationsCustomViewFocus', false, localize('automationsCustomViewFocus', "Whether the Automations custom view has keyboard focus"));
 export const AutomationsHasItemsContext = new RawContextKey<boolean>('automationsHasItems', false, localize('automationsHasItems', "Whether there is at least one automation"));
 export const AutomationsHasOthersContext = new RawContextKey<boolean>('automationsHasOthers', false, localize('automationsHasOthers', "Whether there is a shared automation not known to be created by the current user"));
+export const ShowSharedAutomationsByOthersContext = new RawContextKey<boolean>('automationsShowSharedByOthers', false, localize('automationsShowSharedByOthers', "Whether shared automations created by others are shown"));
 
 //#endregion
 
@@ -59,10 +61,10 @@ export const SessionsAquariumActiveContext = new RawContextKey<boolean>('session
 
 export const EditorMaximizedContext = new RawContextKey<boolean>('editorMaximized', false, localize('editorMaximized', "Whether the editor area is maximized"));
 export const HasDockedDetailsContext = new RawContextKey<boolean>('agentSessionsHasDockedDetails', false, localize('agentSessionsHasDockedDetails', "Whether the desktop active editor has a docked detail panel (a managed Changes/Files tab or a text file editor)"));
-export const DesktopEditorHeaderLayoutContext = new RawContextKey<boolean>('agentSessionsDesktopEditorHeaderLayout', false, localize('agentSessionsDesktopEditorHeaderLayout', "Whether the desktop Agents window uses the editor header layout, where the editor header of the Changes tab spans the docked details"));
 export const DesktopChangesTabMissingContext = new RawContextKey<boolean>('agentSessionsDesktopChangesTabMissing', false, localize('agentSessionsDesktopChangesTabMissing', "Whether the desktop session supports a Changes editor but its tab is not currently open"));
 export const DesktopFilesTabMissingContext = new RawContextKey<boolean>('agentSessionsDesktopFilesTabMissing', false, localize('agentSessionsDesktopFilesTabMissing', "Whether the desktop session supports a Files tab but its tab is not currently open"));
 export const DesktopChangesTabAvailableContext = new RawContextKey<boolean>('agentSessionsDesktopChangesTabAvailable', false, localize('agentSessionsDesktopChangesTabAvailable', "Whether the desktop session supports a Changes editor"));
+export const ActiveSideChatTabContext = new RawContextKey<string>('sessionsActiveSideChatTab', '', localize('sessionsActiveSideChatTab', "The resource of the side chat whose tab is the active editor of the side panel"));
 export const DesktopFilesTabAvailableContext = new RawContextKey<boolean>('agentSessionsDesktopFilesTabAvailable', false, localize('agentSessionsDesktopFilesTabAvailable', "Whether the desktop session supports a Files editor"));
 
 //#endregion
@@ -70,15 +72,6 @@ export const DesktopFilesTabAvailableContext = new RawContextKey<boolean>('agent
 //#region < --- Mobile Layout --- >
 
 export const KeyboardVisibleContext = new RawContextKey<boolean>('sessionsKeyboardVisible', false, localize('sessionsKeyboardVisible', "Whether the virtual keyboard is visible"));
-
-/** Whether the docked Session Activity Bar makes the title bar's panel toggles redundant. */
-export const SessionActivityBarDockedContext = ContextKeyExpr.and(
-	DesktopLayoutContext,
-	IsPhoneLayoutContext.negate(),
-	EditorMaximizedContext.negate(),
-	ContextKeyExpr.equals(`config.${SESSION_ACTIVITY_BAR_SETTING}`, true),
-	ContextKeyExpr.equals(`config.${SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING}`, true),
-)!;
 
 /**
  * Whether the desktop layout shows the Session Activity Bar with its layout actions. It then hosts

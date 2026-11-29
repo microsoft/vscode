@@ -22,7 +22,8 @@ export interface ISessionGridSlot {
 	readonly placement?: ISessionGridPlacement;
 }
 
-export type SessionGridRequest = { readonly type: 'arrange' } | { readonly type: 'restore'; readonly grid: ISerializedGrid };
+/** A one-time change of the grid's geometry, delivered with its panes; a `reordered` swap's panes already give them swapped. */
+export type SessionGridRequest = { readonly type: 'arrange' | 'even' } | { readonly type: 'swap'; readonly first: string; readonly second: string; readonly reordered: boolean } | { readonly type: 'restore'; readonly grid: ISerializedGrid };
 
 /**
  * A session view hosted by the Sessions part, as seen by services and actions.
@@ -64,6 +65,8 @@ export interface ISessionView {
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult;
 	applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult>;
 	selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult;
+	/** Starts in the environment of a provider's sessions, as choosing it in the Environment picker does. */
+	selectEnvironment(providerId: string): WorkspaceSelectionResult;
 
 	/** Opens the given chat beside a reference chat, or the active group ("open to the side"). */
 	openChatToSide(resource: URI, referenceChatResource?: URI): Promise<void>;
