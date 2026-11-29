@@ -3,22 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { $, append, clearNode, setVisibility } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { mnemonicButtonLabel } from '../../../../base/common/labels.js';
-import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReader, observableSignal, observableValue } from '../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../workbench/browser/labels.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
 import { IChatWidget, IChatWidgetService } from '../../../../workbench/contrib/chat/browser/chat.js';
+import { FileAttachmentWidget } from '../../../../workbench/contrib/chat/browser/attachments/chatAttachmentWidgets.js';
 import { IChatContextPickService } from '../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ChatInteractivity, effectiveChatInteractivity, IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
@@ -30,15 +33,12 @@ interface ITarget {
 
 /**
  * Offers Add Context's Folder... in a running chat whose session can work in more folders, and adds the folders the user
- * picks to the chat. The chat's input shows the folders the chat works in besides its primary one as pills, also after
- * a request, and removing a pill removes its folder from the chat.
+ * picks to the chat. The chat's input shows the folders the chat works in besides its primary one as pills, which
+ * requests don't send, and removing a pill removes its folder from the chat.
  */
 export class ChatFoldersContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.sessionsChatFolders';
-
-	/** The prefix of the ids of the pills of a running chat's folders, apart from the new-chat composer's pills. */
-	private static readonly PILL_ID_PREFIX = 'chat-folder:';
 
 	private readonly _widgets = this._register(new DisposableMap<IChatWidget>());
 
@@ -49,6 +49,7 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
 		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
 		super();
 		this._register(chatContextPickService.registerChatContextItem({
@@ -129,9 +130,9 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 	}
 
 	/**
-	 * Keeps the pills in the widget's input to the folders its running chat works in besides its primary one, which the
-	 * chat can't remove. A request clears the input's attachments, and switching chats or restoring a draft replaces them:
-	 * the pills come back from the chat's folders.
+	 * Shows the folders the widget's running chat works in besides its primary one, which the chat can't remove, as pills
+	 * above the input. The pills only show the chat's folders: requests don't send them, as the agent already works in
+	 * them. Removing a pill removes its folder from the chat.
 	 */
 	private _showFolderPills(widget: IChatWidget): void {
 		if (this._widgets.has(widget)) {
@@ -139,9 +140,9 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		}
 		const store = new DisposableStore();
 		this._widgets.set(widget, store);
-		const input = widget.inputPart;
 		// The folders whose pills the user removed, by chat, until the chat no longer has them
 		const removing = new ResourceMap<ResourceSet>();
+		const removalsChanged = observableSignal(this);
 		// The session and chat of the chat the widget shows, looked up again only when the chat or its session changes
 		const shownChat = observableValue<ITarget | undefined>(this, undefined);
 		const lookUpShownChat = () => {
@@ -164,59 +165,55 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 				lookUpShownChat();
 			}
 		}));
-		const folders: IObservable<readonly URI[]> = derived(this, reader => {
+		const folders: IObservable<{ readonly chatResource: URI; readonly folders: readonly URI[] } | undefined> = derived(this, reader => {
+			removalsChanged.read(reader);
 			const target = shownChat.read(reader);
-			return target && this._canAddFolders(target, reader) ? target.chat.ownWorkingDirectories?.read(reader)?.slice(1) ?? [] : [];
-		});
-		const sync = () => {
-			const target = shownChat.get();
-			const chatRemovals = target && removing.get(target.chat.resource);
-			const shown = folders.get().filter(folder => !chatRemovals?.has(folder));
-			const pills = input.attachmentModel.attachments.filter(attachment => attachment.id.startsWith(ChatFoldersContribution.PILL_ID_PREFIX));
-			const stale = pills.filter(pill => !URI.isUri(pill.value) || !shown.some(folder => isEqual(folder, pill.value as URI)));
-			const missing = shown.filter(folder => !pills.some(pill => URI.isUri(pill.value) && isEqual(pill.value, folder)));
-			if (stale.length) {
-				input.attachmentModel.delete(...stale.map(pill => pill.id));
+			if (!target || !this._canAddFolders(target, reader)) {
+				return undefined;
 			}
-			if (missing.length) {
-				input.attachmentModel.addContext(...missing.map(folder => ({
-					kind: 'directory' as const,
-					id: `${ChatFoldersContribution.PILL_ID_PREFIX}${folder.toString()}`,
+			const chatRemovals = removing.get(target.chat.resource);
+			return { chatResource: target.chat.resource, folders: target.chat.ownWorkingDirectories?.read(reader)?.slice(1).filter(folder => !chatRemovals?.has(folder)) ?? [] };
+		});
+		const remove = (chatResource: URI, folder: URI) => {
+			let chatRemovals = removing.get(chatResource);
+			if (chatRemovals?.has(folder)) {
+				return;
+			}
+			if (!chatRemovals) {
+				chatRemovals = new ResourceSet();
+				removing.set(chatResource, chatRemovals);
+			}
+			chatRemovals.add(folder);
+			removalsChanged.trigger(undefined);
+			this._removeFolder(chatResource, folder).finally(() => {
+				chatRemovals.delete(folder);
+				if (!chatRemovals.size && removing.get(chatResource) === chatRemovals) {
+					removing.delete(chatResource);
+				}
+				if (!store.isDisposed) {
+					removalsChanged.trigger(undefined);
+				}
+			});
+		};
+
+		const row = $('.chat-attachments-container.chat-folders-container', { role: 'group', 'aria-label': localize('chatFolders.pills', "Folders of this chat") });
+		const pills = append(row, $('.chat-attached-context'));
+		widget.inputPart.attachmentsContainerElement.before(row);
+		store.add(toDisposable(() => row.remove()));
+		const labels = store.add(this.instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		store.add(autorun(reader => {
+			const shown = folders.read(reader);
+			clearNode(pills);
+			setVisibility(!!shown?.folders.length, row);
+			for (const folder of shown?.folders ?? []) {
+				const pill = reader.store.add(this.instantiationService.createInstance(FileAttachmentWidget, folder, undefined, {
+					kind: 'directory',
+					id: folder.toString(),
 					name: basename(folder),
 					fullName: folder.fsPath,
 					value: folder,
-				})));
-			}
-		};
-		store.add(autorun(reader => {
-			folders.read(reader);
-			sync();
-		}));
-		// Once the change is handled: a user's removal of a pill changes the attachments before it says which pill it was
-		const syncAfterAttachmentChange = store.add(new RunOnceScheduler(sync, 0));
-		store.add(input.attachmentModel.onDidChange(() => syncAfterAttachmentChange.schedule()));
-		store.add(input.onDidChangeContext(({ removed }) => {
-			for (const pill of removed ?? []) {
-				const target = shownChat.get();
-				if (pill.id.startsWith(ChatFoldersContribution.PILL_ID_PREFIX) && URI.isUri(pill.value) && target) {
-					const folder = pill.value;
-					const chatResource = target.chat.resource;
-					let chatRemovals = removing.get(chatResource);
-					if (!chatRemovals) {
-						chatRemovals = new ResourceSet();
-						removing.set(chatResource, chatRemovals);
-					}
-					chatRemovals.add(folder);
-					this._removeFolder(chatResource, folder).finally(() => {
-						chatRemovals.delete(folder);
-						if (!chatRemovals.size && removing.get(chatResource) === chatRemovals) {
-							removing.delete(chatResource);
-						}
-						if (!store.isDisposed) {
-							sync();
-						}
-					});
-				}
+				}, undefined, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, pills, labels));
+				reader.store.add(pill.onDidDelete(() => remove(shown!.chatResource, folder)));
 			}
 		}));
 	}

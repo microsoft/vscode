@@ -51,10 +51,11 @@ async function renderRunningChatWithAddedFolders(context: ComponentFixtureContex
 				upcastPartial<IFileDialogService>({}),
 				upcastPartial<IWorkspaceTrustRequestService>({}),
 				upcastPartial<INotificationService>({}),
+				instantiationService,
 			));
 		},
 	});
-	await waitForFixtureDomCondition(context.container, () => context.container.querySelectorAll('.chat-attached-context-attachment:not(.implicit)').length >= folders.length, context.disposableStore);
+	await waitForFixtureDomCondition(context.container, () => context.container.querySelectorAll('.chat-folders-container .chat-attached-context-attachment').length >= folders.length, context.disposableStore);
 }
 
 export default defineThemedFixtureGroup({ path: 'sessions/chat/' }, {

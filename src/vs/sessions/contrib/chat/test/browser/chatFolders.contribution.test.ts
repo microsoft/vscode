@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { $, append } from '../../../../../base/browser/dom.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -16,12 +17,14 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../../../workbench/contrib/chat/browser/chat.js';
-import { ChatAttachmentModel, IChatAttachmentChangeEvent } from '../../../../../workbench/contrib/chat/browser/attachments/chatAttachmentModel.js';
+import { ChatAttachmentModel } from '../../../../../workbench/contrib/chat/browser/attachments/chatAttachmentModel.js';
 import { IChatContextPickService, IChatContextValueItem } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { ChatInputPart } from '../../../../../workbench/contrib/chat/browser/widget/input/chatInputPart.js';
 import { IChatRequestVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
+import { ILanguageModelsService } from '../../../../../workbench/contrib/chat/common/languageModels.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ChatInteractivity, IChat, ISession, ISessionCapabilities, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { ChatFoldersContribution } from '../../browser/chatFolders.contribution.js';
 
 suite('ChatFoldersContribution', () => {
@@ -76,36 +79,23 @@ suite('ChatFoldersContribution', () => {
 			chats: observableValue('chats', chats),
 		});
 
-		let attachments: IChatRequestVariableEntry[] = [...options.attachments ?? []];
-		const onDidChangeAttachments = store.add(new Emitter<IChatAttachmentChangeEvent>());
-		const attachmentModel = upcastPartial<ChatAttachmentModel>({
-			get attachments() { return attachments; },
-			onDidChange: onDidChangeAttachments.event,
-			delete: (...ids: string[]) => {
-				attachments = attachments.filter(attachment => !ids.includes(attachment.id));
-				onDidChangeAttachments.fire({ deleted: ids, added: [], updated: [] });
-			},
-			addContext: (...added: IChatRequestVariableEntry[]) => {
-				attachments = [...attachments, ...added];
-				onDidChangeAttachments.fire({ deleted: [], added, updated: [] });
-			},
-			clear: () => {
-				const deleted = attachments.map(attachment => attachment.id);
-				attachments = [];
-				onDidChangeAttachments.fire({ deleted, added: [], updated: [] });
-			},
-		});
-		const onDidChangeContext = store.add(new Emitter<{ removed?: IChatRequestVariableEntry[] }>());
+		// The input's own attachments, which requests send; the folders' pills are not among them
+		const attachments: IChatRequestVariableEntry[] = [...options.attachments ?? []];
+		const input = $('.chat-input-container');
+		const attachmentsContainer = append(input, $('.chat-attachments-container'));
 		const onDidChangeViewModel = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
 		let shownChat = chatResource;
 		const widget = upcastPartial<IChatWidget>({
 			get viewModel() { return upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: shownChat }); },
 			onDidChangeViewModel: onDidChangeViewModel.event,
-			inputPart: upcastPartial<ChatInputPart>({ attachmentModel, onDidChangeContext: onDidChangeContext.event }),
+			inputPart: upcastPartial<ChatInputPart>({ attachmentModel: upcastPartial<ChatAttachmentModel>({ attachments, addContext: (...added: IChatRequestVariableEntry[]) => { attachments.push(...added); } }), attachmentsContainerElement: attachmentsContainer }),
 		});
 		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
 		const onDidRemoveWidget = store.add(new Emitter<IChatWidget>());
 		let lookups = 0;
+
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(ILanguageModelsService, upcastPartial<ILanguageModelsService>({}));
 
 		let item: IChatContextValueItem | undefined;
 		store.add(new ChatFoldersContribution(
@@ -146,16 +136,14 @@ suite('ChatFoldersContribution', () => {
 				requestResourcesTrust: async ({ uri }) => (options.trust ? await options.trust.p : true) && !options.untrusted?.some(untrusted => isEqual(untrusted, uri)),
 			}),
 			upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); return undefined!; } }),
+			instantiationService,
 		));
 
-		/** What the user sees: the input's attachments, by id. */
-		const pills = () => attachments.map(attachment => attachment.id);
-		/** The user removes a pill with its close button. */
-		const removePill = (id: string) => {
-			const pill = attachments.find(attachment => attachment.id === id)!;
-			attachmentModel.delete(id);
-			onDidChangeContext.fire({ removed: [pill] });
-		};
+		const pillElements = () => [...input.querySelectorAll<HTMLElement>('.chat-folders-container .chat-attached-context-attachment')];
+		/** What the user sees: the names of the folders' pills, and the input's attachments, which requests send. */
+		const pills = () => pillElements().map(pill => pill.textContent);
+		/** The user removes the folder's pill with its close button. */
+		const removePill = (name: string) => pillElements().find(pill => pill.textContent === name)!.querySelector<HTMLElement>('.monaco-button')!.click();
 		/** The widget shows another chat, with that chat's input. */
 		const showChat = (resource: URI) => {
 			const previousSessionResource = shownChat;
@@ -165,10 +153,8 @@ suite('ChatFoldersContribution', () => {
 		/** The user closes the widget; it keeps its view model. */
 		const closeWidget = () => onDidRemoveWidget.fire(widget);
 		const changeSessions = (event: Partial<ISessionsChangeEvent>) => onDidChangeSessions.fire({ added: [], removed: [], changed: [], ...event });
-		return { item: () => item!, widget, session, attachmentModel, calls, errors, pills, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
+		return { item: () => item!, widget, session, attachments, calls, errors, pills, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
 	}
-
-	const pillId = (folder: URI) => `chat-folder:${folder.toString()}`;
 
 	test('is offered only in a running chat whose session can work in more folders', async () => {
 		const enabled = async (options: IOptions) => {
@@ -195,53 +181,51 @@ suite('ChatFoldersContribution', () => {
 	});
 
 	test('adds the picked folders to the chat, which then show as pills; a folder that is not trusted or is refused does not', async () => {
-		const { item, widget, calls, errors, pills } = setup({ picked: [alpha, beta, gamma], untrusted: [beta], refused: [gamma] });
+		const { item, widget, calls, errors, pills, attachments } = setup({ picked: [alpha, beta, gamma], untrusted: [beta], refused: [gamma] });
 		const attached = await item().asAttachment(widget);
-		assert.deepStrictEqual({ attached, calls, pills: pills(), errors }, {
+		assert.deepStrictEqual({ attached, calls, pills: pills(), attachments, errors }, {
 			attached: undefined,
 			calls: ['add /chat-1 /work/alpha', 'add /chat-1 /work/gamma'],
-			pills: [pillId(alpha)],
+			pills: ['alpha'],
+			attachments: [],
 			errors: ['Could not add the folder \'gamma\' to this chat: The folder could not be changed'],
 		});
 	});
 
-	test('shows the chat\'s folders besides its primary one, also after a request clears the input', async () => {
-		const { attachmentModel, pills } = setup({ folders: [alpha, beta] });
-		const before = pills();
-		attachmentModel.clear();
-		await timeout(0);
-		assert.deepStrictEqual({ before, after: pills() }, { before: [pillId(alpha), pillId(beta)], after: [pillId(alpha), pillId(beta)] });
+	test('shows the chat\'s folders besides its primary one as pills that requests do not send', () => {
+		const { pills, attachments } = setup({ folders: [alpha, beta] });
+		assert.deepStrictEqual({ pills: pills(), attachments }, { pills: ['alpha', 'beta'], attachments: [] });
 	});
 
 	test('removing a pill removes its folder from the chat, and the pill does not come back meanwhile', async () => {
 		const removal = new DeferredPromise<void>();
 		const { calls, pills, removePill } = setup({ folders: [alpha, beta], removal });
-		removePill(pillId(alpha));
+		removePill('alpha');
 		await timeout(0);
 		const whileRemoving = pills();
 		removal.complete();
 		await timeout(0);
 		assert.deepStrictEqual({ calls, whileRemoving, after: pills() }, {
 			calls: ['remove /chat-1 /work/alpha'],
-			whileRemoving: [pillId(beta)],
-			after: [pillId(beta)],
+			whileRemoving: ['beta'],
+			after: ['beta'],
 		});
 	});
 
 	test('a pill whose folder the chat keeps comes back', async () => {
 		const { errors, pills, removePill } = setup({ folders: [alpha], refused: [alpha] });
-		removePill(pillId(alpha));
+		removePill('alpha');
 		await timeout(0);
 		assert.deepStrictEqual({ pills: pills(), errors }, {
-			pills: [pillId(alpha)],
+			pills: ['alpha'],
 			errors: ['Could not remove the folder \'alpha\' from this chat: The folder could not be changed'],
 		});
 	});
 
-	test('a widget without a running chat that can add folders shows no folder pills and keeps its other attachments', () => {
+	test('a widget without a running chat that can add folders shows no folder pills and keeps its attachments', () => {
 		const composerPill: IChatRequestVariableEntry = { kind: 'directory', id: `session-folder:${gamma.toString()}`, name: 'gamma', value: gamma };
-		const { pills } = setup({ isQuickChat: true, folders: [alpha], attachments: [composerPill] });
-		assert.deepStrictEqual(pills(), [composerPill.id]);
+		const { pills, attachments } = setup({ isQuickChat: true, folders: [alpha], attachments: [composerPill] });
+		assert.deepStrictEqual({ pills: pills(), attachments }, { pills: [], attachments: [composerPill] });
 	});
 
 	test('does nothing when the user cancels the folder dialog', async () => {
@@ -289,7 +273,7 @@ suite('ChatFoldersContribution', () => {
 	test('a pending removal in one chat does not hide the same folder in another', async () => {
 		const removal = new DeferredPromise<void>();
 		const { calls, pills, removePill, showChat } = setup({ folders: [alpha], otherFolders: [alpha], removal });
-		removePill(pillId(alpha));
+		removePill('alpha');
 		showChat(otherChatResource);
 		await timeout(0);
 		const otherChatWhileRemoving = pills();
@@ -297,8 +281,8 @@ suite('ChatFoldersContribution', () => {
 		await timeout(0);
 		assert.deepStrictEqual({ calls, otherChatWhileRemoving, after: pills() }, {
 			calls: ['remove /chat-1 /work/alpha'],
-			otherChatWhileRemoving: [pillId(alpha)],
-			after: [pillId(alpha)],
+			otherChatWhileRemoving: ['alpha'],
+			after: ['alpha'],
 		});
 	});
 
