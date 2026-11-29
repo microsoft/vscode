@@ -61,6 +61,9 @@ export interface IOpenWindowOptions extends IBaseOpenWindowsOptions {
 	readonly forceNewWindow?: boolean;
 	readonly preferNewWindow?: boolean;
 
+	/** With {@link forceNewWindow}, request that a local folder or workspace window start in Agents mode if supported. */
+	readonly agentsMode?: boolean;
+
 	readonly noRecentEntry?: boolean;
 
 	readonly addMode?: boolean;

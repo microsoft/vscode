@@ -176,7 +176,7 @@ interface IPathToOpen<T = IEditorOptions> extends IPath<T> {
 	label?: string;
 
 	/**
-	 * Whether the window was in Agents mode in the last session.
+	 * Whether to start the window in Agents mode, from an open request or restored state.
 	 */
 	readonly agentsMode?: boolean;
 }
@@ -968,6 +968,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 					pathsToOpen = pathsToOpen.filter(path => !isSingleFolderWorkspacePathToOpen(path));
 				}
 			}
+		}
+
+		if (openConfig.urisToOpen?.length && openConfig.agentsMode && openConfig.forceNewWindow && !openConfig.forceReuseWindow) {
+			pathsToOpen = pathsToOpen.map(path => {
+				const uri = isWorkspaceIdentifier(path.workspace) ? path.workspace.configPath : path.workspace?.uri;
+				return uri?.scheme === Schemas.file && !path.remoteAuthority ? { ...path, agentsMode: true } : path;
+			});
 		}
 
 		// The paths that were asked for, without windows restored next to them

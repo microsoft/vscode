@@ -36,6 +36,7 @@ import { KeybindingWeight } from '../../../../../platform/keybinding/common/keyb
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { coalesce } from '../../../../../base/common/arrays.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IPaneCompositePartService } from '../../../../services/panecomposite/browser/panecomposite.js';
@@ -44,6 +45,9 @@ import { WorkbenchListFocusContextKey } from '../../../../../platform/list/brows
 import { AGENT_SESSION_MARK_READ_ACTION_ID, AGENT_SESSION_MARK_UNREAD_ACTION_ID } from '../../../../common/chatSessionCommands.js';
 import { AICustomizationManagementCommands } from '../../common/aiCustomizationWorkspaceService.js';
 import { AgentsModeActive } from './agentsModeActions.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { ISession } from '../../../../services/sessions/common/session.js';
 
 const AGENT_SESSIONS_CATEGORY = localize2('chatSessions', "Chat Agent Sessions");
 
@@ -1049,15 +1053,16 @@ abstract class BaseOpenAgentSessionAction extends BaseAgentSessionAction {
 	async runWithSessions(sessions: IAgentSession[], accessor: ServicesAccessor): Promise<void> {
 		const chatWidgetService = accessor.get(IChatWidgetService);
 
-		const targetGroup = this.getTargetGroup();
 		for (const session of sessions) {
-			const uri = session.resource;
-
-			await chatWidgetService.openSession(uri, targetGroup, {
-				...this.getOptions(),
-				pinned: true
-			});
+			await this.openChatInTargetGroup(chatWidgetService, session.resource);
 		}
+	}
+
+	protected async openChatInTargetGroup(chatWidgetService: IChatWidgetService, resource: URI): Promise<void> {
+		await chatWidgetService.openSession(resource, this.getTargetGroup(), {
+			...this.getOptions(),
+			pinned: true
+		});
 	}
 
 	protected abstract getTargetGroup(): PreferredGroup;
@@ -1175,6 +1180,35 @@ export class OpenAgentSessionInNewWindowAction extends BaseOpenAgentSessionActio
 				group: 'navigation'
 			}]
 		});
+	}
+
+	override async run(accessor: ServicesAccessor, sessionContext?: IAgentSession | IMarshalledAgentSessionContext | readonly { readonly resource: URI }[]): Promise<void> {
+		if (!Array.isArray(sessionContext) || !accessor.get(IAgentsModeService).isActive) {
+			return super.run(accessor, sessionContext);
+		}
+
+		// Only the shared Sessions list passes full session rows with workspace and main chat information.
+		const sessions: readonly ISession[] = sessionContext;
+		if (sessions.some(session => typeof session?.workspace?.get !== 'function' || typeof session.mainChat?.get !== 'function')) {
+			return super.run(accessor, sessionContext);
+		}
+
+		const hostService = accessor.get(IHostService);
+		const chatWidgetService = accessor.get(IChatWidgetService);
+		for (const session of sessions) {
+			const workspace = session.workspace.get();
+			const workspaceUri = workspace?.workspaceConfig?.uri;
+			const folderUri = workspace?.folders[0]?.root;
+			const toOpen = workspaceUri?.scheme === Schemas.file ? { workspaceUri }
+				: folderUri?.scheme === Schemas.file ? { folderUri }
+					: undefined;
+			const chatResource = session.mainChat.get().resource;
+			if (toOpen) {
+				await hostService.openWindow([toOpen], { forceNewWindow: true, agentsMode: true, chatSessionToOpen: chatResource });
+			} else {
+				await this.openChatInTargetGroup(chatWidgetService, chatResource);
+			}
+		}
 	}
 
 	protected getTargetGroup(): PreferredGroup {

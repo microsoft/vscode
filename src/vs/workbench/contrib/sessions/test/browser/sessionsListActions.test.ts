@@ -14,6 +14,7 @@ import { CommandsRegistry } from '../../../../../platform/commands/common/comman
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IFolderToOpen, IOpenWindowOptions, IWindowOpenable } from '../../../../../platform/window/common/window.js';
 import { WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
@@ -51,12 +52,14 @@ suite('Sessions list actions', () => {
 			const context: Record<string, unknown> = { [ChatContextKeys.enabled.key]: true, [WorkbenchScopeContext.key]: 'all', [SessionSectionHasRootFolderContext.key]: true };
 			const shown = (type: string, overrides: Record<string, unknown> = {}) => !!when?.evaluate({ getValue: <T>(key: string) => ({ ...context, [SessionSectionTypeContext.key]: type, ...overrides })[key] as T });
 
-			const opened: { folder: string; forceNewWindow: boolean | undefined }[] = [];
+			const opened: { folder: string; forceNewWindow: boolean | undefined; agentsMode: boolean | undefined }[] = [];
+			let agentsModeActive = false;
 			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IAgentsModeService, { get isActive() { return agentsModeActive; } });
 			instantiationService.stub(IHostService, upcastPartial<IHostService>({
 				openWindow: async (toOpen?: unknown, options?: IOpenWindowOptions) => {
 					for (const window of toOpen as IWindowOpenable[]) {
-						opened.push({ folder: (window as IFolderToOpen).folderUri.toString(), forceNewWindow: options?.forceNewWindow });
+						opened.push({ folder: (window as IFolderToOpen).folderUri.toString(), forceNewWindow: options?.forceNewWindow, agentsMode: options?.agentsMode });
 					}
 				},
 			}));
@@ -75,6 +78,8 @@ suite('Sessions list actions', () => {
 			await runOn(section(worktree, otherWorktree));
 			await runOn(section(createSession('a', repo), createSession('c', otherRepo)));
 			await runOn(section(remote));
+			agentsModeActive = true;
+			await runOn(repositorySection(clone));
 
 			assert.deepStrictEqual({
 				shown: Object.fromEntries(['workspace', 'repository', 'environment', 'archived', 'quickchats', 'automations', 'canvases', 'external'].map(type => [type, shown(type)])),
@@ -111,10 +116,11 @@ suite('Sessions list actions', () => {
 				},
 				// The root of the section's first session, never a worktree
 				opened: [
-					{ folder: 'file:///work/repo', forceNewWindow: true },
-					{ folder: 'file:///work/repo', forceNewWindow: true },
-					{ folder: 'file:///work/repo', forceNewWindow: true },
-					{ folder: 'vscode-agent-host:/work/repo', forceNewWindow: true },
+					{ folder: 'file:///work/repo', forceNewWindow: true, agentsMode: undefined },
+					{ folder: 'file:///work/repo', forceNewWindow: true, agentsMode: undefined },
+					{ folder: 'file:///work/repo', forceNewWindow: true, agentsMode: undefined },
+					{ folder: 'vscode-agent-host:/work/repo', forceNewWindow: true, agentsMode: undefined },
+					{ folder: 'file:///work/repo', forceNewWindow: true, agentsMode: true },
 				],
 			});
 		} finally {

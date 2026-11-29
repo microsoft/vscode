@@ -27,6 +27,7 @@ import { WorkbenchListFocusContextKey } from '../../../../../platform/list/brows
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { ChatEntitlementContextKeys } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { SessionsCategories } from '../../common/categories.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
@@ -1115,7 +1116,10 @@ function createSessionsListActions(): DisposableStore {
 		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
 			const folderUri = section?.rootFolder;
 			if (folderUri) {
-				await accessor.get(IHostService).openWindow([{ folderUri }], { forceNewWindow: true });
+				await accessor.get(IHostService).openWindow([{ folderUri }], {
+					forceNewWindow: true,
+					agentsMode: accessor.get(IAgentsModeService).isActive || undefined,
+				});
 			}
 		}
 	}));

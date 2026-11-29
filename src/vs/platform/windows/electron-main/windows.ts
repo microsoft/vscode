@@ -106,6 +106,7 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
 	readonly waitMarkerFileURI?: URI;
 	readonly preferNewWindow?: boolean;
 	readonly forceNewWindow?: boolean;
+	readonly agentsMode?: boolean;
 	readonly forceNewTabbedWindow?: boolean;
 	readonly forceReuseWindow?: boolean;
 	readonly forceEmpty?: boolean;

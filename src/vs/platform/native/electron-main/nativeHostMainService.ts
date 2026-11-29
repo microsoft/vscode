@@ -351,6 +351,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 				urisToOpen: toOpen,
 				cli: this.environmentMainService.args,
 				forceNewWindow: options.forceNewWindow,
+				agentsMode: options.agentsMode,
 				forceReuseWindow: options.forceReuseWindow,
 				preferNewWindow: options.preferNewWindow,
 				diffMode: options.diffMode,
