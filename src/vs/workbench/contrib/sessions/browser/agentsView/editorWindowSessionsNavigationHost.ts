@@ -11,7 +11,7 @@ import { ISessionHost } from '../../../../services/sessions/browser/sessionHost.
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
 import { inheritableSessionTarget, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
-import type { IOpenChatOptions, IOpenSessionOptions } from '../sessionsService.js';
+import { IOpenChatOptions, IOpenSessionOptions, ISessionsService } from '../sessionsService.js';
 import { getEditorWindowComposerTarget, IEditorWindowSessionsPresenterService } from '../editorWindow/editorWindowSessionsPresenter.js';
 import { INewSessionTarget } from '../parts/chatView.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
@@ -43,6 +43,7 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 		@ISessionsProvidersService private readonly _sessionsProvidersService: ISessionsProvidersService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IEditorService private readonly _editorService: IEditorService,
+		@ISessionsService private readonly _sessionsService: ISessionsService,
 	) {
 		super();
 	}
@@ -108,7 +109,11 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 	 * its agent. The composer creates its sessions in any folder it is aimed at, also one outside the window.
 	 */
 	async openNewSessionLike(like: ISession | undefined, environmentOnly: boolean): Promise<void> {
-		await this._presenter.openComposer(like && this._getNewSessionTarget(like, environmentOnly), { newComposer: true });
+		// Supersedes the opens still resolving, of this host and of the sessions service, such as of the sessions list,
+		// which would otherwise show their session in place of the composer
+		this._open.start();
+		const target = like && this._getNewSessionTarget(like, environmentOnly);
+		await this._sessionsService.openNewSession({ folderUri: target?.folderUri, providerId: target?.providerId, sessionTypeId: target?.sessionTypeId, newComposer: true });
 	}
 
 	private _getNewSessionTarget(like: ISession, environmentOnly: boolean): INewSessionTarget {

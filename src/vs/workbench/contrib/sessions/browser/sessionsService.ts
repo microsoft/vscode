@@ -112,6 +112,11 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 	 * of the active session in the grid instead of replacing it in place.
 	 */
 	readonly toSide?: boolean;
+	/**
+	 * Where the window has composers of its own, such as an editor window's chat part: opens a new composer, aimed at exactly
+	 * {@link folderUri}, {@link providerId} and {@link sessionTypeId}, also without a folder, rather than at the window's folder.
+	 */
+	readonly newComposer?: boolean;
 	/** Require the created draft to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
 	/**

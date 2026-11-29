@@ -21,6 +21,7 @@ import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../pl
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { ISessionHost } from '../../../../../services/sessions/browser/sessionHost.js';
 import { EditorWindowSessionsService } from '../../../browser/agentsView/editorWindowSessionsService.js';
+import { ISessionsService } from '../../../browser/sessionsService.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
@@ -405,6 +406,7 @@ suite('EditorWindowSessionsService', () => {
 		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ acquire: () => toDisposable(() => { }) }));
 		instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 		instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+		instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({}));
 		const host = disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
 
 		const openingA = host.openSession(a.resource);
@@ -437,6 +439,7 @@ suite('EditorWindowSessionsService', () => {
 		instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({}));
 		instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 		instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+		instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({}));
 		const host = disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
 
 		await host.closeSession(b.session);
@@ -478,6 +481,7 @@ suite('EditorWindowSessionsService', () => {
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({}));
 			instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 			instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+			instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({}));
 			const target = opener === 'service'
 				? disposables.add(instantiationService.createInstance(EditorWindowSessionsService))
 				: disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
@@ -534,6 +538,7 @@ suite('EditorWindowSessionsService', () => {
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({}));
 			instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 			instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+			instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({}));
 			const target = opener === 'service'
 				? disposables.add(instantiationService.createInstance(EditorWindowSessionsService))
 				: disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
@@ -596,7 +601,10 @@ suite('EditorWindowSessionsService', () => {
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ activeEditor: undefined }));
 			instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 			instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
-			const host = kind === 'service' ? disposables.add(instantiationService.createInstance(EditorWindowSessionsService)) : disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
+			const service = disposables.add(instantiationService.createInstance(EditorWindowSessionsService));
+			instantiationService.stub(ISessionsService, service);
+			const navigationHost = disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
+			const host = kind === 'service' ? service : navigationHost;
 			const supersededBy = async (later: () => Promise<void>) => {
 				preparingA = new DeferredPromise<void>();
 				const openingA = host.openChat(a, a.mainChat.get().resource);
@@ -621,11 +629,15 @@ suite('EditorWindowSessionsService', () => {
 			};
 			const overSessionOpen = await sessionOpenSupersededBy(() => host.openChat(b, b.mainChat.get().resource));
 			const quickChatOverSessionOpen = host instanceof EditorWindowSessionsService ? await sessionOpenSupersededBy(async () => { host.openQuickChat(); }) : ['composer'];
+			// The New Session of a section of the sessions list, which the navigation host runs, over a session or a chat that
+			// the sessions list, or the host, still opens
+			const newSessionOverSessionOpen = await sessionOpenSupersededBy(() => navigationHost.openNewSessionLike(undefined, false));
+			const newSessionOverChatOpen = await supersededBy(() => navigationHost.openNewSessionLike(undefined, false));
 			registration.dispose();
-			return { bySession, byChat, byQuickChat, overSessionOpen, quickChatOverSessionOpen };
+			return { bySession, byChat, byQuickChat, overSessionOpen, quickChatOverSessionOpen, newSessionOverSessionOpen, newSessionOverChatOpen };
 		};
 
-		const expected = { bySession: ['b'], byChat: ['b chat'], byQuickChat: ['composer'], overSessionOpen: ['b chat'], quickChatOverSessionOpen: ['composer'] };
+		const expected = { bySession: ['b'], byChat: ['b chat'], byQuickChat: ['composer'], overSessionOpen: ['b chat'], quickChatOverSessionOpen: ['composer'], newSessionOverSessionOpen: ['composer'], newSessionOverChatOpen: ['composer'] };
 		assert.deepStrictEqual({ service: await run('service'), navigationHost: await run('navigation host') }, { service: expected, navigationHost: expected });
 	});
 

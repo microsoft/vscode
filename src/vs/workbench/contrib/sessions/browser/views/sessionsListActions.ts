@@ -930,12 +930,34 @@ const SessionGroupingSectionContext = ContextKeyExpr.and(
 const AgentsExperienceContext = ContextKeyExpr.or(IsSessionsWindowContext, WorkbenchModeContext.isEqualTo('agents'));
 
 /**
- * The New Session action of the sections of the Sessions list and its command for one environment of a section. Both
- * open the new session where the window opens it, see {@link ISessionsNavigationService.openNewSessionLike}.
+ * Registers the actions, menu items, keybindings and accessibility help of the sessions list that do not depend on the
+ * window it shows in, until every returned disposable is disposed: the Agents window and the Sessions view of an editor
+ * window share one registration, as its registrations are global.
  */
-function registerSessionSectionNewSessionActions(): IDisposable {
+let sessionsListActionsRegistration: { readonly store: DisposableStore; references: number } | undefined;
+export function registerSessionsListActions(): IDisposable {
+	if (!sessionsListActionsRegistration) {
+		sessionsListActionsRegistration = { store: createSessionsListActions(), references: 0 };
+	}
+	const registration = sessionsListActionsRegistration;
+	registration.references++;
+	let disposed = false;
+	return toDisposable(() => {
+		if (disposed) {
+			return;
+		}
+		disposed = true;
+		if (--registration.references === 0) {
+			registration.store.dispose();
+			sessionsListActionsRegistration = undefined;
+		}
+	});
+}
+
+function createSessionsListActions(): DisposableStore {
 	const store = new DisposableStore();
 
+	// The New Session action of the sections of the Sessions list and its command for one environment of a section. Both open the new session where the window opens it, see `ISessionsNavigationService.openNewSessionLike`.
 	store.add(registerAction2(class NewSessionForWorkspaceAction extends Action2 {
 		constructor() {
 			super({
@@ -991,39 +1013,6 @@ function registerSessionSectionNewSessionActions(): IDisposable {
 		const source = getNewSessionSources(section.sessions, accessor.get(ISessionsProvidersService), accessor.get(ISessionsManagementService)).find(source => source.environment.id === environment);
 		return source ? accessor.get(ISessionsNavigationService).openNewSessionLike(source.session, false) : undefined;
 	}));
-
-	return store;
-}
-
-/**
- * Registers the actions, menu items, keybindings and accessibility help of the sessions list that do not depend on the
- * window it shows in, until every returned disposable is disposed: the Agents window and the Sessions view of an editor
- * window share one registration, as its registrations are global.
- */
-let sessionsListActionsRegistration: { readonly store: DisposableStore; references: number } | undefined;
-export function registerSessionsListActions(): IDisposable {
-	if (!sessionsListActionsRegistration) {
-		sessionsListActionsRegistration = { store: createSessionsListActions(), references: 0 };
-	}
-	const registration = sessionsListActionsRegistration;
-	registration.references++;
-	let disposed = false;
-	return toDisposable(() => {
-		if (disposed) {
-			return;
-		}
-		disposed = true;
-		if (--registration.references === 0) {
-			registration.store.dispose();
-			sessionsListActionsRegistration = undefined;
-		}
-	});
-}
-
-function createSessionsListActions(): DisposableStore {
-	const store = new DisposableStore();
-
-	store.add(registerSessionSectionNewSessionActions());
 
 	// What marks the list's targets read or unread, which the commands of either window run
 	store.add(CommandsRegistry.registerCommand(SESSIONS_LIST_MARK_READ_COMMAND_ID, (accessor, context?: ISession | ISession[] | ISessionChatItem) => markSessionListTargetsRead(accessor, context, true)));

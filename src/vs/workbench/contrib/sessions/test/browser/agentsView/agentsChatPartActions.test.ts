@@ -44,6 +44,10 @@ import { isEqual, isEqualOrParent } from '../../../../../../base/common/resource
 import { EditorWindowComposerFoldersService, IEditorWindowComposerFolderOptions, IEditorWindowComposerFoldersService } from '../../../browser/editorWindow/editorWindowComposerFolders.js';
 import { ChatViewId } from '../../../../chat/browser/chat.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
+import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { ISessionOpenTelemetryService } from '../../../browser/sessionOpenTelemetryService.js';
+import { ISessionsService } from '../../../browser/sessionsService.js';
+import { EditorWindowSessionsService } from '../../../browser/agentsView/editorWindowSessionsService.js';
 
 suite('Agents chat part actions', () => {
 
@@ -105,6 +109,9 @@ suite('Agents chat part actions', () => {
 		instantiationService.stub(ISessionHost, upcastPartial<ISessionHost>({}));
 		instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 		instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(ISessionOpenTelemetryService, upcastPartial<ISessionOpenTelemetryService>({}));
+		instantiationService.stub(ISessionsService, store.add(instantiationService.createInstance(EditorWindowSessionsService)));
 		instantiationService.stub(ISessionsNavigationService, store.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost)));
 		return instantiationService.invokeFunction(async accessor => {
 			await CommandsRegistry.getCommand(commandId)!.handler(accessor, arg, ...(window?.environment ? [window.environment] : []));
@@ -164,7 +171,11 @@ suite('Agents chat part actions', () => {
 			getValue: <T>(key: string) => ({ [ChatContextKeys.enabled.key]: aiEnabled, [SessionSectionHasNonCloudRepositoryContext.key]: nonCloudRepository, [SessionSectionHasSessionsContext.key]: true, [SessionSectionTypeContext.key]: type, [WorkbenchModeContext.key]: mode })[key] as T,
 		}));
 		const sectionTypes = ['workspace', 'repository', 'environment', 'inbox', 'working', 'archived'];
-		const shownIn = (mode: string, aiEnabled = true, nonCloudRepository = true) => sectionTypes.filter(type => shows(SessionSectionToolbarMenuId, type, mode, aiEnabled, nonCloudRepository) && shows(Menus.SessionSectionContext, type, mode, aiEnabled, nonCloudRepository));
+		// The section types each menu shows it for, the section's toolbar and its context menu apart
+		const shownIn = (mode: string, aiEnabled = true, nonCloudRepository = true) => ({
+			toolbar: sectionTypes.filter(type => shows(SessionSectionToolbarMenuId, type, mode, aiEnabled, nonCloudRepository)),
+			contextMenu: sectionTypes.filter(type => shows(Menus.SessionSectionContext, type, mode, aiEnabled, nonCloudRepository)),
+		});
 		const folder = createSession('folder', '/work/app', '/work/app.worktrees/feature', 1);
 		// A session of a .code-workspace with two folders
 		const multiRoot = createSession('multiRoot', '/work/hello', '/work/hello', 1);
@@ -180,10 +191,10 @@ suite('Agents chat part actions', () => {
 			folder: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section(folder)),
 			codeWorkspace: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section(codeWorkspace)),
 		}, {
-			agentsMode: ['workspace', 'repository', 'environment'],
-			agentsModeCloudRepository: ['workspace', 'repository', 'environment'],
-			agentsModeAIDisabled: [],
-			editorMode: [],
+			agentsMode: { toolbar: ['workspace', 'repository', 'environment'], contextMenu: ['workspace', 'repository', 'environment'] },
+			agentsModeCloudRepository: { toolbar: ['workspace', 'repository', 'environment'], contextMenu: ['workspace', 'repository', 'environment'] },
+			agentsModeAIDisabled: { toolbar: [], contextMenu: [] },
+			editorMode: { toolbar: [], contextMenu: [] },
 			folder: [{ folder: '/work/app', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
 			codeWorkspace: [{ folder: '/work/hello', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
 		});

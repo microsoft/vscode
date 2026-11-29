@@ -266,6 +266,11 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 		if (!draftSlot) {
 			// A new session supersedes an open still resolving, which would otherwise show its session in place of the composer
 			this._open.start();
+			if (options?.newComposer) {
+				const { folderUri, providerId, sessionTypeId } = options;
+				await this._presenter.openComposer(folderUri || providerId || sessionTypeId ? { folderUri, providerId, sessionTypeId } : undefined, { sideBySide: options.toSide, newComposer: true });
+				return { session: undefined, trustDeclined: false };
+			}
 			// In the folder asked for, else the window's, with what is asked for: without a folder, the composer's picker keeps its own
 			const folderUri = options?.folderUri ?? getEditorWindowComposerTarget(this._workspaceContextService, this._editorService)?.folderUri;
 			const target = folderUri
