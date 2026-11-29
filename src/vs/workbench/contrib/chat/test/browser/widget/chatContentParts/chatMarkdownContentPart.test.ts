@@ -960,10 +960,12 @@ suite('ChatMarkdownContentPart', () => {
 
 		test('theme icons do not change the math source attribute', () => {
 			const domNode = createMarkdownPart(new MarkdownString('$$\n\\verb|$(check)|\n$$', { supportThemeIcons: true })).domNode;
+			const equation = domNode.querySelector('.vscode-katex-container');
 			assert.deepStrictEqual({
-				latex: domNode.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
+				latex: equation?.getAttribute('data-latex'),
+				source: equation?.getAttribute('data-latex-source'),
 				math: !!domNode.querySelector('.katex-html [style]'),
-			}, { latex: '\\verb|$(check)|', math: true });
+			}, { latex: '\\verb|$(check)|', source: '$$\n\\verb|$(check)|\n$$', math: true });
 		});
 	});
 

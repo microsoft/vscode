@@ -47,6 +47,7 @@ import { IEditorService, SIDE_GROUP } from '../../../../../services/editor/commo
 import { AccessibilityWorkbenchSettingId } from '../../../../accessibility/browser/accessibilityConfiguration.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { MarkedKatexSupport } from '../../../../markdown/browser/markedKatexSupport.js';
+import { katexContainerSourceAttributeName } from '../../../../markdown/common/markedKatexExtension.js';
 import type { MarkedExtension, Tokens } from '../../../../../../base/common/marked/marked.js';
 import { extractCodeblockUrisFromText, extractVulnerabilitiesFromText } from '../../../common/widget/annotations.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
@@ -81,6 +82,7 @@ import { IChatOutputPartStateCache, IOutputPartState } from './chatOutputPartSta
 import './media/chatMarkdownPart.css';
 
 const $ = dom.$;
+const allowedChatMathAttributes = [...allowedMarkdownHtmlAttributes, katexContainerSourceAttributeName];
 
 /** Horizontal padding and border of a blockquote, see `.rendered-markdown blockquote` in chat.css. */
 const BLOCKQUOTE_HORIZONTAL_INSET = 10 + 16 + 5;
@@ -507,7 +509,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 				markedExtensions: [...markedExtensions, ...(markdownRenderOptions?.markedExtensions ?? [])],
 				sanitizerConfig: {
 					...(renderMath
-						? MarkedKatexSupport.getSanitizerOptions({ allowedTags: allowedChatMarkdownHtmlTags, allowedAttributes: allowedMarkdownHtmlAttributes })
+						? MarkedKatexSupport.getSanitizerOptions({ allowedTags: allowedChatMarkdownHtmlTags, allowedAttributes: allowedChatMathAttributes })
 						: { allowedTags: { override: allowedChatMarkdownHtmlTags } }),
 					...markdownRenderOptions?.sanitizerConfig,
 					allowedMediaSchemes: { augment: [AGENT_HOST_SCHEME] },

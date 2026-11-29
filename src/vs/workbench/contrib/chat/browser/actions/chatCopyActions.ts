@@ -37,7 +37,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatRequestViewModel, IChatResponseViewModel, isChatTreeItem, isRequestVM, isResponseVM } from '../../common/model/chatViewModel.js';
 import { IChatWidgetService, isChatContextMenuActionContext, unwrapChatContextMenuActionContext } from '../chat.js';
 import { CHAT_CATEGORY, stringifyItem } from './chatActions.js';
-import { toPortableMarkdown } from '../widget/chatClipboard.js';
+import { getChatMathSelectionText, toPortableMarkdown } from '../widget/chatClipboard.js';
 import { ChatEditorInput } from '../widgetHosts/editor/chatEditorInput.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { isUntitledChatSession } from '../../common/model/chatUri.js';
@@ -325,10 +325,16 @@ export function registerChatCopyActions() {
 			// If there is a text selection, and focus is inside the widget, copy the selected text.
 			// Otherwise, context menu with no selection -> copy the full item
 			const nativeSelection = dom.getActiveWindow().getSelection();
-			const selectedText = nativeSelection?.toString();
-			if (widget && selectedText && selectedText.length > 0 && dom.isAncestor(dom.getActiveElement(), widget.domNode)) {
-				await clipboardService.writeText(selectedText);
-				return;
+			if (widget && nativeSelection && dom.isAncestor(dom.getActiveElement(), widget.domNode)) {
+				const mathText = getChatMathSelectionText(nativeSelection, widget.domNode);
+				const selectedText = mathText ?? nativeSelection.toString();
+				if (selectedText) {
+					await clipboardService.writeText(selectedText);
+					return;
+				}
+				if (mathText === '') {
+					return;
+				}
 			}
 
 			if (!isRequestVM(item) && !isResponseVM(item)) {

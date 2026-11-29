@@ -55,7 +55,7 @@ import { resolveResponseSelection } from '../responseSelectionResolver.js';
 import { CodeBlockPart } from './chatContentParts/codeBlockPart.js';
 import { ChatCollapsibleContentPart } from './chatContentParts/chatCollapsibleContentPart.js';
 import { ChatListDelegate, ChatListItemRenderer, IChatListItemTemplate, IChatRendererDelegate } from './chatListRenderer.js';
-import { cloneVisibleSelection, getLinkTarget, sanitizeChatClipboardFragment } from './chatClipboard.js';
+import { cloneVisibleSelection, getChatMathSelectionText, getLinkTarget, sanitizeChatClipboardFragment } from './chatClipboard.js';
 import { ChatEditorOptions } from './chatOptions.js';
 import { ChatPendingDragController } from './chatPendingDragAndDrop.js';
 
@@ -890,9 +890,8 @@ export class ChatListWidget extends Disposable {
 	}
 
 	/**
-	 * Rewrites the rich-text flavor of a copied selection so links that only resolve here
-	 * don't paste as `vscode-file:` targets or local paths. Selections whose links all resolve
-	 * elsewhere are left to the browser, which keeps the styling other apps rely on.
+	 * Rewrites selections containing rendered math or links that only resolve in this window.
+	 * Leave other selections to the browser so they retain native rich-text styling.
 	 */
 	private handleCopy(e: ClipboardEvent): void {
 		const selection = dom.getWindow(this._container).getSelection();
@@ -900,13 +899,12 @@ export class ChatListWidget extends Disposable {
 			return;
 		}
 
+		const mathText = getChatMathSelectionText(selection, this._container);
 		// Cloning a range never yields the anchors around it, so ask the selection what it
 		// touches: otherwise a selection inside a link looks clean while the browser still
 		// copies the enclosing anchor.
 		// eslint-disable-next-line eslint-js/no-restricted-syntax
-		const touched = Array.from(this._container.querySelectorAll('a, img'))
-			.filter(element => selection.containsNode(element, true));
-		if (!touched.length) {
+		if (mathText === undefined && !Array.from(this._container.querySelectorAll('a, img')).some(element => selection.containsNode(element, true))) {
 			return;
 		}
 
@@ -919,8 +917,16 @@ export class ChatListWidget extends Disposable {
 			ranges.push(range);
 		}
 
-		const fragments = ranges.map(range => cloneVisibleSelection(range, this._container));
-		if (!fragments.map(fragment => sanitizeChatClipboardFragment(fragment)).some(Boolean)) {
+		const fragments = ranges.map(range => {
+			if (mathText === undefined) {
+				return cloneVisibleSelection(range, this._container);
+			}
+			const ancestor = range.commonAncestorContainer;
+			const content = (dom.isHTMLElement(ancestor) ? ancestor : ancestor.parentElement)?.closest('p, .chat-markdown-part');
+			// A selection inside a paragraph pastes inline, not as a new paragraph with its own margins.
+			return cloneVisibleSelection(range, content?.localName === 'p' ? content : content?.parentNode ?? ancestor, true);
+		});
+		if (!fragments.map(fragment => sanitizeChatClipboardFragment(fragment)).some(Boolean) && mathText === undefined) {
 			return;
 		}
 
@@ -929,7 +935,7 @@ export class ChatListWidget extends Disposable {
 			holder.appendChild(fragment);
 		}
 
-		e.clipboardData.setData(Mimes.text, selection.toString());
+		e.clipboardData.setData(Mimes.text, mathText ?? selection.toString());
 		e.clipboardData.setData(Mimes.html, holder.innerHTML);
 		e.preventDefault();
 	}

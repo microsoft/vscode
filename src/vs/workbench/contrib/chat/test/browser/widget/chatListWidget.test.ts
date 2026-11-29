@@ -86,6 +86,7 @@ import { MockChatModelFeedbackSurveyService } from '../feedbackSurvey/mockChatMo
 import { IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { PROMPT_TIMELINE_STICKY_SCROLL_SETTING } from '../../../common/promptTimeline.js';
 import { katexContainerClassName } from '../../../../markdown/common/markedKatexExtension.js';
+import { MarkedKatexSupport } from '../../../../markdown/browser/markedKatexSupport.js';
 import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../../../files/browser/fileConstants.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import '../../../../files/browser/fileActions.contribution.js';
@@ -699,6 +700,127 @@ suite('ChatListWidget', () => {
 		widget.setVisible(true);
 		return { disposables, instantiationService, configurationService, model, viewModel, container, widget, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
+
+	async function renderChatForCopy(...turns: readonly (readonly [string, string])[]) {
+		const { disposables, model, widget, container } = createWidget({}, configuration => {
+			configuration.setUserConfiguration(ChatConfiguration.EnableMath, true);
+			configuration.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, false);
+		});
+		const hadStyles = !!mainWindow.document.head.querySelector('link.katex');
+		await MarkedKatexSupport.loadExtension(mainWindow);
+		const stylesheet = mainWindow.document.head.querySelector<HTMLLinkElement>('link.katex')!;
+		if (!hadStyles) {
+			disposables.add(toDisposable(() => stylesheet.remove()));
+		}
+		if (!stylesheet.sheet) {
+			await new Promise<void>(resolve => stylesheet.addEventListener('load', () => resolve(), { once: true }));
+		}
+		for (const [prompt, answer] of turns) {
+			const request = model.addRequest({ text: prompt, parts: [new ChatRequestTextPart(new OffsetRange(0, prompt.length), new Range(1, 1, 1, prompt.length + 1), prompt)] }, { variables: [] }, 0);
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(answer) });
+			request.response!.complete();
+		}
+		widget.layout(600, 500);
+		widget.refresh();
+		const range = mainWindow.document.createRange();
+		const selection = mainWindow.getSelection()!;
+		disposables.add(toDisposable(() => selection.removeAllRanges()));
+		const copy = () => {
+			selection.removeAllRanges();
+			selection.addRange(range);
+			const nativeText = selection.toString();
+			const clipboardData = new DataTransfer();
+			range.startContainer.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+			return { nativeText, clipboardData };
+		};
+		return { container, range, copy };
+	}
+
+	test('copies selected rendered equations as their delimited source without extending the surrounding prose', async () => {
+		const expression = '$$\n\\int_{-\\infty}^{\\infty} e^{-x^2}\n$$';
+		const markdown = `Before **selected** $ \\frac{a}{2} $ and \`$code$  span\`.  \nSee [file](file:///example/file) and [docs](https://example.com).\n\n${expression}\n\nAfter text, then $u^2+v$, then $$b$$.\n\n$\nc\n$\n$$\nd\n$$\n\n\`\`\`tex\n$fenced$\n\`\`\``;
+		const { container, range, copy } = await renderChatForCopy(['Example', markdown]);
+		const content = container.querySelector('.interactive-response .chat-markdown-part')!;
+		const glyph = content.querySelector('.katex-display .katex-html .mord.mathnormal')!.firstChild!;
+		range.selectNodeContents(glyph);
+		const partial = copy().clipboardData;
+		const parser = new DOMParser();
+		const partialRich = parser.parseFromString(partial.getData('text/html'), 'text/html').body;
+		const paragraph = content.querySelectorAll('p')[1];
+		range.setStart(paragraph.firstChild!, 6);
+		range.setEnd(paragraph.querySelector('.katex-html .mathnormal')!.firstChild!, 1);
+		const partialWithProse = copy().clipboardData;
+		const proseRich = parser.parseFromString(partialWithProse.getData('text/html'), 'text/html').body;
+		proseRich.querySelector('.katex-mathml')?.remove(); // Ignore the clipped accessible twin when comparing visible content.
+		const equations = [...content.querySelectorAll(`.${katexContainerClassName}`)];
+		range.selectNode(equations.at(-3)!);
+		const inlineDoubleDollar = copy().clipboardData.getData('text/plain');
+		range.setStartBefore(equations.at(-2)!);
+		range.setEndAfter(equations.at(-1)!);
+		const adjacentBlocks = copy().clipboardData.getData('text/plain');
+		range.setStart(content.querySelector('strong')!.firstChild!, 2);
+		range.setEnd(paragraph.firstChild!, 6);
+		const mixed = copy().clipboardData;
+		const html = mixed.getData('text/html');
+		assert.deepStrictEqual({
+			partialEquation: [partial.getData('text/plain'), partialRich.textContent],
+			partialWithProse: [partialWithProse.getData('text/plain'), proseRich.textContent, !!proseRich.querySelector('p')],
+			inlineDoubleDollar,
+			adjacentBlocks,
+			mixed: mixed.getData('text/plain'),
+			richMath: html.includes('<math') && html.includes('katex-html') && html.includes('display: table-cell'),
+			fractionBar: /class="frac-line"[^>]*border-bottom: [^;"]*solid/.test(html),
+			formatting: html.includes('<strong>lected</strong>'),
+			portableLink: html.includes('href="https://example.com'),
+			localTarget: html.includes('file:///'),
+		}, {
+			partialEquation: [expression, 'e'],
+			partialWithProse: ['text, then $u^2+v$', 'text, then u', false],
+			inlineDoubleDollar: '$$b$$',
+			adjacentBlocks: '$\nc\n$\n$$\nd\n$$',
+			mixed: `lected $ \\frac{a}{2} $ and $code$  span.\nSee file and docs.\n\n${expression}\n\nAfter `,
+			richMath: true,
+			fractionBar: true,
+			formatting: true,
+			portableLink: true,
+			localTarget: false,
+		});
+	});
+
+	test('copy excludes equation boundaries with no selected glyphs', async () => {
+		const { container, range, copy } = await renderChatForCopy(['Example', 'Left $a^2$ or $b$ right']);
+		const paragraph = container.querySelector('.interactive-response .chat-markdown-part p')!;
+		const visuals = paragraph.querySelectorAll('.katex-html');
+		const first = mainWindow.document.createTreeWalker(visuals[1], NodeFilter.SHOW_TEXT).nextNode()!;
+		const walker = mainWindow.document.createTreeWalker(visuals[0], NodeFilter.SHOW_TEXT);
+		let last: Node = visuals[0];
+		while (walker.nextNode()) {
+			last = walker.currentNode;
+		}
+		range.setStart(last, last.textContent!.length);
+		range.setEnd(first, 0);
+		assert.strictEqual(copy().clipboardData.getData('text/plain'), ' or ');
+	});
+
+	test('copies across chat turns and changes only response equations in the plain text', async () => {
+		const { container, range, copy } = await renderChatForCopy(['Prompt $p$', 'First $a$ end.'], ['Next prompt', 'Second $b$ end.']);
+		const request = container.querySelector('.interactive-request .rendered-markdown p, .interactive-request .chat-request-text, .interactive-request .chat-request-text-part')!;
+		const responses = container.querySelectorAll('.interactive-response .chat-markdown-part p');
+		range.setStart(request.firstChild!, 2);
+		range.setEnd(responses[1].lastChild!, 3);
+		const { nativeText, clipboardData } = copy();
+		const prefix = nativeText.slice(0, nativeText.indexOf('First ') + 'First '.length);
+		const between = nativeText.slice(nativeText.indexOf(' end.'), nativeText.indexOf('Second ') + 'Second '.length);
+		range.setStart(responses[0].querySelector('.katex-html .mathnormal')!.firstChild!, 0);
+		range.setEnd(responses[1].querySelector('.katex-html .mathnormal')!.firstChild!, 1);
+		const betweenResponses = copy().clipboardData.getData('text/plain');
+		range.selectNodeContents(request);
+		assert.deepStrictEqual({
+			fromRequest: clipboardData.getData('text/plain'),
+			betweenResponses,
+			requestOnly: copy().clipboardData.types,
+		}, { fromRequest: `${prefix}$a$${between}$b$ en`, betweenResponses: `$a$${between}$b$`, requestOnly: [] });
+	});
 
 	for (const complete of [false, true]) {
 		test(`renders a newly opened large response once when measured preceding rows push it out of the initial viewport (complete=${complete})`, async () => {

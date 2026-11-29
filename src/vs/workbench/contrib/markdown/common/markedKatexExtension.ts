@@ -8,6 +8,7 @@ import { escape, htmlAttributeEncodeValue } from '../../../../base/common/string
 export const mathInlineRegExp = /(?<![a-zA-Z0-9])(?<dollars>\${1,2})(?!\.|\(["'])((?:\\.|[^\\\n])*?(?:\\.|[^\\\n\$]))\k<dollars>(?![a-zA-Z0-9])/; // Non-standard, but ensure opening $ is not preceded and closing $ is not followed by word/number characters, opening $ not followed by ., (", ('
 export const katexContainerClassName = 'vscode-katex-container';
 export const katexContainerLatexAttributeName = 'data-latex';
+export const katexContainerSourceAttributeName = 'data-latex-source';
 
 const inlineRule = new RegExp('^' + mathInlineRegExp.source);
 
@@ -39,10 +40,11 @@ export namespace MarkedKatexExtension {
 					displayMode: token.displayMode,
 				});
 
-				// Wrap in a container with attribute as a fallback for extracting the original LaTeX source
-				// This ensures we can always retrieve the source even if the annotation element is not present.
-				// Encode `$` so that theme icon rendering, which runs on the rendered HTML, cannot insert tags into the attribute.
-				out = `<span class="${katexContainerClassName}" ${katexContainerLatexAttributeName}="${htmlAttributeEncodeValue(token.text).replaceAll('$', '&#36;')}">${html}</span>`;
+				// Theme icon rendering must not expand `$()` inside either source attribute.
+				const encode = (value: string) => htmlAttributeEncodeValue(value).replaceAll('$', '&#36;');
+				// Block tokens consume the line break following the closing delimiter, if present.
+				const source = isBlock ? token.raw.replace(/\n$/, '') : token.raw;
+				out = `<span class="${katexContainerClassName}" ${katexContainerLatexAttributeName}="${encode(token.text)}" ${katexContainerSourceAttributeName}="${encode(source)}">${html}</span>`;
 			} catch {
 				// On failure, just show the original text including the wrapping $ or $$.
 				// Escape it: this output is inserted as HTML, also when the Markdown does not support HTML.
