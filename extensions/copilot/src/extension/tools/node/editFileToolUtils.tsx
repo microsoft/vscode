@@ -457,41 +457,24 @@ function trySimilarityMatch(text: string, oldStr: string, newStr: string, eol: s
 	const newLines = newStr.split(eol);
 	const identical = getIndenticalLines(oldLines, newLines);
 
-	let bestMatch = { startLine: -1, startOffset: 0, oldLength: 0, similarity: 0 };
-	let startOffset = 0;
+	let bestMatch = { startLine: -1, similarity: 0 };
 
 	// Sliding window approach to find the best matching section
 	for (let i = 0; i <= lines.length - oldLines.length; i++) {
 		let totalSimilarity = 0;
-		let oldLength = 0;
 
 		// Calculate similarity for each line in the window
-		let startOffsetIdenticalIncr = 0;
-		let endOffsetIdenticalIncr = 0;
 		for (let j = 0; j < oldLines.length; j++) {
-			const similarity = calculateSimilarity(oldLines[j], lines[i + j]);
-			totalSimilarity += similarity;
-			oldLength += lines[i + j].length;
-
-			if (j < identical.leading) {
-				startOffsetIdenticalIncr += lines[i + j].length + eol.length;
-			}
-			if (j >= oldLines.length - identical.trailing) {
-				endOffsetIdenticalIncr += lines[i + j].length + eol.length;
-			}
+			totalSimilarity += calculateSimilarity(oldLines[j], lines[i + j]);
 		}
 
 		const avgSimilarity = totalSimilarity / oldLines.length;
 		if (avgSimilarity > threshold && avgSimilarity > bestMatch.similarity) {
 			bestMatch = {
 				startLine: i + identical.leading,
-				startOffset: startOffset + startOffsetIdenticalIncr,
 				similarity: avgSimilarity,
-				oldLength: oldLength + (oldLines.length - 1) * eol.length - startOffsetIdenticalIncr - endOffsetIdenticalIncr,
 			};
 		}
-
-		startOffset += lines[i].length + eol.length;
 	}
 
 	if (bestMatch.startLine === -1) {
@@ -499,7 +482,6 @@ function trySimilarityMatch(text: string, oldStr: string, newStr: string, eol: s
 	}
 
 	// Replace the matched section
-	const newStrMinimized = newLines.slice(identical.leading, newLines.length - identical.trailing).join(eol);
 	const matchStart = bestMatch.startLine - identical.leading;
 	const afterIdx = matchStart + oldLines.length - identical.trailing;
 
@@ -509,13 +491,15 @@ function trySimilarityMatch(text: string, oldStr: string, newStr: string, eol: s
 		...lines.slice(afterIdx),
 	].join(eol);
 
+	// Edit only the text that changed, so that pure insertions and deletions of lines keep their EOLs
+	const identicalChars = getIdenticalChars(text, newText);
 	return {
 		text: newText,
 		type: 'similarity',
 		editPosition: [{
-			start: bestMatch.startOffset,
-			end: bestMatch.startOffset + bestMatch.oldLength,
-			text: newStrMinimized,
+			start: identicalChars.leading,
+			end: text.length - identicalChars.trailing,
+			text: newText.slice(identicalChars.leading, newText.length - identicalChars.trailing),
 		}],
 		similarity: bestMatch.similarity,
 		suggestion: `Used similarity matching (${(bestMatch.similarity * 100).toFixed(1)}% similar). Verify the replacement.`

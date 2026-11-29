@@ -518,6 +518,23 @@ describe('replace_string_in_file - applyEdit', () => {
 			expect(result.updatedFile).toContain('const b = 20');
 		});
 
+		test('similarity match inserts and deletes whole lines', async () => {
+			const input = 'function calculate(items) {\n\tlet total = 0;\n\treturn total;\n}\n';
+			const withInsertion = 'function calculate(items) {\n\tlet total = 0;\n\ttotal += 1;\n\treturn total;\n}\n';
+			// `totl` is a typo, so only similarity matching finds these lines
+			setText(input);
+			const inserted = await doApplyEdit('\tlet totl = 0;\n\treturn total;', '\tlet totl = 0;\n\ttotal += 1;\n\treturn total;');
+			setText(withInsertion);
+			const deleted = await doApplyEdit('\tlet totl = 0;\n\ttotal += 1;\n\treturn total;', '\tlet totl = 0;\n\treturn total;');
+			expect({
+				inserted: applyTextEdits(input, inserted.edits),
+				deleted: applyTextEdits(withInsertion, deleted.edits),
+			}).toEqual({
+				inserted: withInsertion,
+				deleted: input,
+			});
+		});
+
 		describe('similarity match - edge cases for slice calculations', () => {
 			let prev: number;
 			beforeEach(() => {
