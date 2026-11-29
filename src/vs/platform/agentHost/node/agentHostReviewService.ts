@@ -12,13 +12,15 @@ import { ILogService } from '../../log/common/log.js';
 import { AgentSession } from '../common/agent.js';
 import { buildFolderChangesetOwnerUri, ChangesetKind, parseChangesetUri, parseFolderChangesetOwnerUri } from '../common/changesetUri.js';
 import { getWorkingDirectoryScopeId } from '../common/agentHostWorkingDirectories.js';
-import { EMPTY_TREE_OBJECT, IAgentHostGitService, META_DIFF_BASE_BRANCH, resolveDiffBaseBranchName } from '../common/agentHostGitService.js';
+import { EMPTY_TREE_OBJECT, IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { buildReviewedRefName, IAgentHostReviewService } from '../common/agentHostReviewService.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
-import { isAhpChatChannel, isDefaultChatUri, parseChatUri, readSessionGitState, type URI as ProtocolURI } from '../common/state/sessionState.js';
+import { IAgentHostSessionStateStore, readSessionBaseBranch } from '../common/agentHostSessionStateStore.js';
+import { isAhpChatChannel, readSessionGitState, type URI as ProtocolURI } from '../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource } from './agentHostBranchChangesetScope.js';
+import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 
 /**
  * Resolved git context shared by the review operations: the repository root,
@@ -49,8 +51,10 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
+		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
 		@IAgentHostGitStateService private readonly _gitStateService: IAgentHostGitStateService,
 		@ILogService private readonly _logService: ILogService,
+		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 	) {
 		super();
 
@@ -82,19 +86,12 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 			throw new Error(`Changeset owner has no working directory: ${parsed.ownerUri}`);
 		}
 
-		const databaseOwner = isDefaultChatUri(scope.sourceUri) ? scope.sessionUri : scope.sourceUri;
-		const databaseRef = this._sessionDataService.openDatabase(URI.parse(databaseOwner));
-		let persistedBaseBranch: string | undefined;
-		try {
-			persistedBaseBranch = await databaseRef.object.getMetadata(META_DIFF_BASE_BRANCH);
-		} finally {
-			databaseRef.dispose();
-		}
+		const persistedBaseBranch = readSessionBaseBranch(await this._sessionStateStore.load(URI.parse(scope.sessionUri)), this._chatOwnership.isRegisteredDefaultChat(scope.sourceUri) ? undefined : scope.sourceUri);
 
 		const workingDirectory = URI.parse(scope.workingDirectories[0]);
-		const gitStateBaseBranch = this._gitStateService.getSessionGitState?.(scope.sourceUri)?.baseBranchName
-			?? (!isAhpChatChannel(scope.sourceUri) || isDefaultChatUri(scope.sourceUri) ? readSessionGitState(sessionState._meta)?.baseBranchName : undefined);
-		const baseBranch = resolveDiffBaseBranchName(persistedBaseBranch, gitStateBaseBranch);
+		const gitStateBaseBranch = this._gitStateService.getSessionGitState?.(scope.sourceUri)?.baseBranchRef
+			?? (!isAhpChatChannel(scope.sourceUri) || this._chatOwnership.isRegisteredDefaultChat(scope.sourceUri) ? readSessionGitState(sessionState._meta)?.baseBranchRef : undefined);
+		const baseBranch = persistedBaseBranch || gitStateBaseBranch;
 		await this._sequencer.queue(parsed.ownerUri, async () => {
 			for (const resource of resources) {
 				await this._setReviewed(parsed.ownerUri, workingDirectory, baseBranch, URI.parse(resource), reviewed);
@@ -123,15 +120,15 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 			return;
 		}
 		const sourceOwner = buildFolderChangesetOwnerUri(
-			parseChatUri(sourceSession)?.session ?? sourceSession,
+			this._containingSession(sourceSession),
 			getWorkingDirectoryScopeId(sourceWorkingDirectories.map(uri => uri.toString())),
 		);
 		const targetOwner = buildFolderChangesetOwnerUri(
-			parseChatUri(targetSession)?.session ?? targetSession,
+			this._containingSession(targetSession),
 			getWorkingDirectoryScopeId(targetWorkingDirectories.map(uri => uri.toString())),
 		);
 		const sourceRef = buildReviewedRefName(this._sanitizedOwnerId(sourceOwner));
-		const legacySourceRef = buildReviewedRefName(this._sanitizedOwnerId(parseChatUri(sourceSession)?.session ?? sourceSession));
+		const legacySourceRef = buildReviewedRefName(this._sanitizedOwnerId(this._containingSession(sourceSession)));
 		const targetRef = buildReviewedRefName(this._sanitizedOwnerId(targetOwner));
 		const seenRepositories = new Set<string>();
 		for (const workingDirectory of targetWorkingDirectories) {
@@ -200,10 +197,10 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 	}
 
 	private async _getReviewedPaths(session: ProtocolURI, workingDirectory: URI, baseBranch: string | undefined): Promise<ReadonlySet<string>> {
-		const context = await this._resolveContext(session, workingDirectory, baseBranch);
+		// No reviewed ref yet means nothing has been reviewed, so skip
+		// resolving the baseline (merge-base and tree lookups).
+		const context = await this._resolveContext(session, workingDirectory, baseBranch, { requireReviewedCommit: true });
 		if (!context?.reviewedCommit) {
-			// No reviewed ref yet means
-			// nothing has been reviewed.
 			return new Set();
 		}
 
@@ -229,9 +226,26 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 		return new Set(changed.filter(path => !unreviewedSet.has(path)));
 	}
 
-	private async _resolveContext(session: ProtocolURI, workingDirectory: URI, baseBranch: string | undefined): Promise<IReviewContext | undefined> {
+	/**
+	 * @param options.requireReviewedCommit Return `undefined` without resolving
+	 * the baseline when the session has no reviewed ref.
+	 */
+	private async _resolveContext(session: ProtocolURI, workingDirectory: URI, baseBranch: string | undefined, options?: { readonly requireReviewedCommit?: boolean }): Promise<IReviewContext | undefined> {
 		const repoRoot = await this._gitService.getRepositoryRoot(workingDirectory);
 		if (!repoRoot) {
+			return undefined;
+		}
+
+		const reviewedRef = buildReviewedRefName(this._sanitizedOwnerId(session));
+		let reviewedCommit = await this._gitService.revParse(repoRoot, reviewedRef);
+		const folderOwner = parseFolderChangesetOwnerUri(session);
+		let legacyReviewedCommit: string | undefined;
+		if (!reviewedCommit && folderOwner) {
+			const legacyReviewedRef = buildReviewedRefName(this._sanitizedOwnerId(folderOwner.sessionUri));
+			legacyReviewedCommit = await this._gitService.revParse(repoRoot, legacyReviewedRef);
+			reviewedCommit = legacyReviewedCommit;
+		}
+		if (!reviewedCommit && options?.requireReviewedCommit) {
 			return undefined;
 		}
 
@@ -247,15 +261,8 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 			return undefined;
 		}
 
-		const reviewedRef = buildReviewedRefName(this._sanitizedOwnerId(session));
-		let reviewedCommit = await this._gitService.revParse(repoRoot, reviewedRef);
-		const folderOwner = parseFolderChangesetOwnerUri(session);
-		if (!reviewedCommit && folderOwner) {
-			const legacyReviewedRef = buildReviewedRefName(this._sanitizedOwnerId(folderOwner.sessionUri));
-			reviewedCommit = await this._gitService.revParse(repoRoot, legacyReviewedRef);
-			if (reviewedCommit) {
-				await this._gitService.updateRef(repoRoot, reviewedRef, reviewedCommit);
-			}
+		if (legacyReviewedCommit) {
+			await this._gitService.updateRef(repoRoot, reviewedRef, legacyReviewedCommit);
 		}
 		const reviewedTree = reviewedCommit
 			? await this._gitService.revParse(repoRoot, `${reviewedCommit}^{tree}`) ?? baselineTree
@@ -273,7 +280,7 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 			return;
 		}
 
-		const containingSession = parseChatUri(session)?.session ?? session;
+		const containingSession = this._containingSession(session);
 		const reviewedOwners = new Set<ProtocolURI>([
 			session,
 			buildFolderChangesetOwnerUri(containingSession, getWorkingDirectoryScopeId(workingDirectories)),
@@ -318,14 +325,19 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 		}
 	}
 
+	/** The session that owns a chat (from the registry), or the session itself. */
+	private _containingSession(sessionOrChat: ProtocolURI): ProtocolURI {
+		return isAhpChatChannel(sessionOrChat) ? this._chatOwnership.requireChatOwner(sessionOrChat) : sessionOrChat;
+	}
+
 	private _sanitizedOwnerId(owner: ProtocolURI): string {
 		const workspace = parseFolderChangesetOwnerUri(owner);
 		if (workspace) {
 			const sessionId = AgentSession.id(workspace.sessionUri).replace(/[^a-zA-Z0-9_.-]/g, '-');
 			return `${sessionId}-workspace-${workspace.scopeId}`;
 		}
-		const chat = parseChatUri(owner);
-		const sessionId = AgentSession.id(chat?.session ?? owner).replace(/[^a-zA-Z0-9_.-]/g, '-');
+		const chat = isAhpChatChannel(owner);
+		const sessionId = AgentSession.id(this._containingSession(owner)).replace(/[^a-zA-Z0-9_.-]/g, '-');
 		if (!chat) {
 			return sessionId;
 		}

@@ -5,7 +5,7 @@
 
 import { PerformanceMark } from '../../../../base/common/performance.js';
 import { IBrowserWorkbenchEnvironmentService } from '../browser/environmentService.js';
-import { IColorScheme, INativeWindowConfiguration, IOSConfiguration, IPath, IPathsToWaitFor } from '../../../../platform/window/common/window.js';
+import { IColorScheme, INativeWindowConfiguration, IOSConfiguration, IPath, IPathsToWaitFor, IWindowFolderLocation } from '../../../../platform/window/common/window.js';
 import { IEnvironmentService, INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { refineServiceDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { AbstractNativeEnvironmentService } from '../../../../platform/environment/common/environmentService.js';
@@ -34,6 +34,12 @@ export interface INativeWorkbenchEnvironmentService extends IBrowserWorkbenchEnv
 		isInitialStartup?: boolean;
 		isCodeCaching?: boolean;
 		perfMarks: PerformanceMark[];
+		/**
+		 * Whether main started the window in Agents mode, which it remembers per
+		 * window across reloads and restarts. The window may still not apply it,
+		 * for example when the mode is turned off.
+		 */
+		agentsMode?: boolean;
 	};
 
 	// --- Main
@@ -43,6 +49,12 @@ export interface INativeWorkbenchEnvironmentService extends IBrowserWorkbenchEnv
 	readonly sqmId: string;
 	readonly devDeviceId: string;
 	readonly isPortable: boolean;
+
+	// --- Folder Location
+	/** The alternate location the window was started at, if any. */
+	readonly folderLocation?: IWindowFolderLocation;
+	/** Set when the window was meant to start at an alternate location that no longer exists. */
+	readonly folderLocationMissing?: { readonly label: string };
 
 	// --- Paths
 	readonly execPath: string;
@@ -73,6 +85,10 @@ export class NativeWorkbenchEnvironmentService extends AbstractNativeEnvironment
 	@memoize
 	get isPortable() { return this.configuration.isPortable; }
 
+	get folderLocation() { return this.configuration.folderLocation; }
+
+	get folderLocationMissing() { return this.configuration.folderLocationMissing; }
+
 	@memoize
 	get remoteAuthority() { return this.configuration.remoteAuthority; }
 
@@ -95,7 +111,8 @@ export class NativeWorkbenchEnvironmentService extends AbstractNativeEnvironment
 			accessibilitySupport: this.configuration.accessibilitySupport,
 			perfMarks: this.configuration.perfMarks,
 			isInitialStartup: this.configuration.isInitialStartup,
-			isCodeCaching: typeof this.configuration.codeCachePath === 'string'
+			isCodeCaching: typeof this.configuration.codeCachePath === 'string',
+			agentsMode: this.configuration.agentsMode
 		};
 	}
 

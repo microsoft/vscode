@@ -3,105 +3,41 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Emitter, Event } from '../../../../base/common/event.js';
-import { Disposable, IReference, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { scopesMatch } from '../../../../base/common/oauth.js';
+import { coalesce } from '../../../../base/common/arrays.js';
+import { cancelOnDispose, CancellationToken } from '../../../../base/common/cancellation.js';
+import { asGitHubAccount } from '../../../../base/common/defaultAccount.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
+import { Event } from '../../../../base/common/event.js';
+import { DisposableStore, IReference, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
-import { COPILOT_INTEGRATION_ID } from '../../../../platform/endpoint/common/licenseAgreement.js';
+import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { withGitHubCredentialDeadline } from '../../../../platform/github/common/githubCredentialService.js';
-import { deriveGitHubEndpoints, GITHUB_DOT_COM_COPILOT_API_BASE_URI } from '../../../../platform/github/common/githubEndpoints.js';
+import { deriveGitHubEndpoints } from '../../../../platform/github/common/githubEndpoints.js';
 import { createGitHubClientMetadata } from '../../../../platform/github/common/githubRequestMetadata.js';
-import { GitHubService, IGitHubClient } from '../../../../platform/github/common/githubService.js';
-import { GitHubAuthorizationContext, GitHubClientOptions, GitHubCredentialChange, GitHubRequestError, IGitHubCredentialProvider } from '../../../../platform/github/common/githubTypes.js';
+import { GitHubService, IGitHubClient, IGitHubRequestProviderScope } from '../../../../platform/github/common/githubService.js';
+import { IGitHubAccountClient } from '../../../../platform/github/common/account/account.js';
+import { AccountClient } from '../../../../platform/github/common/account/accountClient.js';
+import { IGitHubAnonymousClient } from '../../../../platform/github/common/anonymous/anonymous.js';
+import { GitHubClientOptions, GitHubRequestError } from '../../../../platform/github/common/githubTypes.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { ITelemetryService, TELEMETRY_CRASH_REPORTER_SETTING_ID, TELEMETRY_OLD_SETTING_ID, TELEMETRY_SETTING_ID } from '../../../../platform/telemetry/common/telemetry.js';
 import { getTelemetryLevel } from '../../../../platform/telemetry/common/telemetryUtils.js';
-import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationService } from '../../authentication/common/authentication.js';
-import { IWorkbenchGitHubService } from '../common/githubService.js';
-
-interface IGitHubSessionGrant {
-	readonly accountId: string;
-	readonly scopes: readonly string[];
-	readonly authorizationServer: string | undefined;
-}
-
-class WorkbenchGitHubCredentialProvider extends Disposable implements IGitHubCredentialProvider {
-	private readonly _sessions = new Map<string, { version: number; grants: Map<string, IGitHubSessionGrant> }>();
-	private readonly _onDidChangeSessions = this._register(new Emitter<{ providerId: string; event: AuthenticationSessionsChangeEvent }>());
-	readonly onDidChangeSessions = this._onDidChangeSessions.event;
-	readonly onDidChange: Event<GitHubCredentialChange> = Event.map(this.onDidChangeSessions, event => ({
-		providerId: event.providerId,
-		sessionIds: [...event.event.changed ?? [], ...event.event.removed ?? []].map(session => session.id),
-	}));
-
-	constructor(private readonly _authenticationService: IAuthenticationService) {
-		super();
-		this._register(toDisposable(() => this._sessions.clear()));
-		this._register(_authenticationService.onDidChangeSessions(event => {
-			const state = this._sessions.get(event.providerId);
-			const changed = event.event.changed?.filter(session => {
-				const previous = state?.grants.get(session.id);
-				return !previous || previous.accountId !== session.account.id
-					|| previous.authorizationServer !== session.authorizationServer?.toString()
-					|| !scopesMatch(previous.scopes, session.scopes);
-			});
-			if (state) {
-				state.version++;
-				for (const session of event.event.removed ?? []) {
-					state.grants.delete(session.id);
-				}
-				for (const session of [...event.event.added ?? [], ...event.event.changed ?? []]) {
-					state.grants.set(session.id, sessionGrant(session));
-				}
-			}
-			if (event.event.added?.length || event.event.removed?.length || changed?.length) {
-				this._onDidChangeSessions.fire({ providerId: event.providerId, event: { ...event.event, changed } });
-			}
-		}));
-	}
-
-	async getSessions(providerId: string, signal: AbortSignal): Promise<readonly AuthenticationSession[]> {
-		signal.throwIfAborted();
-		let state = this._sessions.get(providerId);
-		if (!state) {
-			state = { version: 0, grants: new Map() };
-			this._sessions.set(providerId, state);
-		}
-		while (true) {
-			const version = state.version;
-			const sessions = await this._authenticationService.getSessions(providerId, [], { silent: true }, true);
-			signal.throwIfAborted();
-			if (state.version !== version) {
-				continue;
-			}
-			state.grants = new Map(sessions.map(session => [session.id, sessionGrant(session)]));
-			return sessions;
-		}
-	}
-
-	async getToken(context: GitHubAuthorizationContext, signal: AbortSignal): Promise<string | undefined> {
-		const sessions = await this.getSessions(context.providerId, signal);
-		return sessions.find(session => session.id === context.sessionId
-			&& session.authorizationServer?.toString() === context.authorizationServer
-			&& scopesMatch(session.scopes, context.scopes))?.accessToken;
-	}
-}
-
-function sessionGrant(session: AuthenticationSession): IGitHubSessionGrant {
-	return { accountId: session.account.id, scopes: [...session.scopes], authorizationServer: session.authorizationServer?.toString() };
-}
+import { AuthenticationSession, IAuthenticationExtensionsService, IAuthenticationService } from '../../authentication/common/authentication.js';
+import { IWorkbenchGitHubService, toGitHubAuthorizationContext } from '../common/githubService.js';
+import { getWorkbenchMissionControlOptions, WorkbenchGitHubCredentialProvider } from './githubCredentialProvider.js';
 
 export class WorkbenchGitHubService extends GitHubService implements IWorkbenchGitHubService {
 
 	readonly onDidChangeDefaultClient: Event<void>;
 	private readonly _credentialProvider: WorkbenchGitHubCredentialProvider;
 	private readonly _defaultClient = this._register(new MutableDisposable<IReference<IGitHubClient>>());
-	private readonly _lifetime = new AbortController();
+	private readonly _apiScope = this._register(new MutableDisposable<IGitHubRequestProviderScope>());
+	private readonly _disposeToken = cancelOnDispose(this._store);
 	private _defaultClientGeneration = 0;
 	private _defaultSessionAccountId: string | undefined;
 
@@ -110,14 +46,17 @@ export class WorkbenchGitHubService extends GitHubService implements IWorkbenchG
 		@IDefaultAccountService private readonly _defaultAccountService: IDefaultAccountService,
 		@ILogService logService: ILogService,
 		@ITelemetryService telemetryService: ITelemetryService,
-		@IProductService productService: IProductService,
+		@IProductService private readonly _productService: IProductService,
 		@IConfigurationService configurationService: IConfigurationService,
+		@IAuthenticationExtensionsService private readonly _authenticationExtensionsService: IAuthenticationExtensionsService,
 	) {
 		const credentialProvider = new WorkbenchGitHubCredentialProvider(authenticationService);
 		super({
 			credentialProvider,
+			useBrowserRedirects: true,
+			connectorsApiBaseUri: _productService.defaultChatAgent?.mcpConnectorsUrl,
 			telemetrySource: isWeb ? 'web' : 'workbench',
-			clientMetadata: createGitHubClientMetadata(productService, 'workbench', 'browser'),
+			clientMetadata: createGitHubClientMetadata(_productService, 'workbench', 'browser'),
 			onDidChangeTelemetryLevel: Event.map(Event.filter(configurationService.onDidChangeConfiguration, event =>
 				event.affectsConfiguration(TELEMETRY_SETTING_ID)
 				|| event.affectsConfiguration(TELEMETRY_OLD_SETTING_ID)
@@ -126,68 +65,133 @@ export class WorkbenchGitHubService extends GitHubService implements IWorkbenchG
 		}, logService, telemetryService);
 		this._credentialProvider = this._register(credentialProvider);
 		let defaultAccountKey = this._getDefaultAccountKey();
+		const hasDefaultAccountKeyChanged = () => {
+			const key = this._getDefaultAccountKey();
+			if (key === defaultAccountKey) {
+				return false;
+			}
+			defaultAccountKey = key;
+			this._defaultSessionAccountId = undefined;
+			return true;
+		};
 		this.onDidChangeDefaultClient = Event.any(
-			Event.signal(Event.filter(_defaultAccountService.onDidChangeDefaultAccount, () => {
-				const key = this._getDefaultAccountKey();
-				if (key === defaultAccountKey) {
-					return false;
-				}
-				defaultAccountKey = key;
-				this._defaultSessionAccountId = undefined;
-				return true;
-			}, this._store)),
+			Event.filter(Event.any(Event.signal(_defaultAccountService.onDidChangeDefaultAccount), Event.signal(configurationService.onDidChangeConfiguration)), hasDefaultAccountKeyChanged, this._store),
 			Event.signal(Event.filter(credentialProvider.onDidChangeSessions, event =>
 				event.providerId === _defaultAccountService.getDefaultAccountAuthenticationProvider().id
-				&& [...event.event.added ?? [], ...event.event.changed ?? [], ...event.event.removed ?? []].some(session =>
+				&& (this._usesSeparateGitHubAccount() || [...event.event.added ?? [], ...event.event.changed ?? [], ...event.event.removed ?? []].some(session =>
 					!this._defaultSessionAccountId || session.account.id === this._defaultSessionAccountId
 					|| session.id === this._defaultClient.value?.object.authorization.sessionId
-					|| session.id === _defaultAccountService.currentDefaultAccount?.sessionId
-				), this._store)),
+					|| session.id === asGitHubAccount(_defaultAccountService.currentDefaultAccount)?.sessionId
+				)), this._store)),
+			Event.signal(Event.filter(_authenticationExtensionsService.onDidChangeAccountPreference, event =>
+				this._usesSeparateGitHubAccount()
+				&& event.providerId === _defaultAccountService.getDefaultAccountAuthenticationProvider().id
+				&& event.extensionIds.some(extensionId => this._getPreferredExtensionIds().some(preferredId => ExtensionIdentifier.equals(preferredId, extensionId))), this._store)),
 		);
 		this._register(this.onDidChangeDefaultClient(() => {
 			this._defaultClientGeneration++;
 			this._defaultClient.clear();
 		}));
-		this._register(toDisposable(() => this._lifetime.abort(new GitHubRequestError('GitHub service was disposed', 'unknown'))));
 	}
 
-	async acquireDefaultAccountClient(signal: AbortSignal): Promise<IReference<IGitHubClient>> {
-		const generation = this._defaultClientGeneration;
-		const combinedSignal = AbortSignal.any([signal, this._lifetime.signal]);
-		const { options, accountId } = await withGitHubCredentialDeadline(combinedSignal, signal => this._getDefaultAccountOptions(signal));
-		combinedSignal.throwIfAborted();
+	async acquireAnonymousApiClient(cancellationToken: CancellationToken): Promise<IGitHubAnonymousClient> {
+		CancellationToken.throwIfCanceled(cancellationToken);
+		return this.acquireAnonymousClient();
+	}
+
+	async acquireDefaultAccountClient(cancellationToken: CancellationToken): Promise<IReference<IGitHubClient>> {
+		return this.withLifetime(cancellationToken, async token => {
+			const { options } = await this.resolveDefaultAccountOptions(token);
+			this._defaultClient.value = this.acquireClient(options);
+			return this.acquireClient(options);
+		});
+	}
+
+	async acquireAccountApiClient(providerId: string, session: AuthenticationSession, cancellationToken: CancellationToken): Promise<IGitHubAccountClient> {
+		const authorization = toGitHubAuthorizationContext(providerId, session);
+		return this.withLifetime(cancellationToken, async token => {
+			const options = await withGitHubCredentialDeadline(token, token => this._credentialProvider.resolveClient(authorization, token));
+			CancellationToken.throwIfCanceled(token);
+			const client = await this.acquireApiClient(options, token);
+			if (token.isCancellationRequested) {
+				client.dispose();
+				CancellationToken.throwIfCanceled(token);
+			}
+			return client;
+		});
+	}
+
+	async acquireDefaultAccountApiClient(cancellationToken: CancellationToken): Promise<IGitHubAccountClient> {
+		return this.withLifetime(cancellationToken, async token => {
+			const { options, accountId, generation } = await this.resolveDefaultAccountOptions(token);
+			const client = await this.acquireApiClient({ ...options, authorization: { ...options.authorization, accountId } }, token);
+			try {
+				CancellationToken.throwIfCanceled(token);
+				if (generation !== this._defaultClientGeneration) {
+					throw new GitHubRequestError(localize('githubAccountChanged', "The selected GitHub account changed. Try again."), 'authentication');
+				}
+				return client;
+			} catch (error) {
+				client.dispose();
+				throw error;
+			}
+		});
+	}
+
+	protected async acquireApiClient(options: GitHubClientOptions, cancellationToken: CancellationToken): Promise<IGitHubAccountClient> {
+		CancellationToken.throwIfCanceled(cancellationToken);
+		const scope = this._apiScope.value ??= this.createRequestProviderScope(this._credentialProvider);
+		const reference = scope.acquireClient(options);
+		return new AccountClient(reference.object.authorization, reference.object, reference);
+	}
+
+	private async resolveDefaultAccountOptions(cancellationToken: CancellationToken): Promise<{ options: GitHubClientOptions; accountId: string; generation: number }> {
+		const { options, accountId, generation } = await withGitHubCredentialDeadline(cancellationToken, cancellationToken => this._getDefaultAccountOptions(cancellationToken));
+		CancellationToken.throwIfCanceled(cancellationToken);
 		if (generation !== this._defaultClientGeneration) {
 			throw new GitHubRequestError(localize('githubAccountChanged', "The selected GitHub account changed. Try again."), 'authentication');
 		}
 		this._defaultSessionAccountId = accountId;
-		this._defaultClient.value = this.acquireClient(options);
-		return this.acquireClient(options);
+		return { options, accountId, generation };
 	}
 
-	async acquireSessionClient(providerId: string, sessionId: string, signal: AbortSignal): Promise<IReference<IGitHubClient>> {
-		const combinedSignal = AbortSignal.any([signal, this._lifetime.signal]);
-		const options = await withGitHubCredentialDeadline(combinedSignal, signal => this._getSessionOptions(providerId, sessionId, signal));
-		combinedSignal.throwIfAborted();
-		return this.acquireClient(options);
+	private async withLifetime<T>(token: CancellationToken, task: (token: CancellationToken) => Promise<T>): Promise<T> {
+		const lifetime = new DisposableStore();
+		try {
+			return await task(CancellationToken.any([token, this._disposeToken], lifetime));
+		} catch (error) {
+			if (isCancellationError(error) && this._disposeToken.isCancellationRequested && !token.isCancellationRequested) {
+				throw new GitHubRequestError('GitHub service was disposed', 'unknown');
+			}
+			throw error;
+		} finally {
+			lifetime.dispose();
+		}
 	}
 
 	private _getDefaultAccountKey(): string {
-		const account = this._defaultAccountService.currentDefaultAccount;
+		const account = asGitHubAccount(this._defaultAccountService.currentDefaultAccount);
 		const provider = account?.authenticationProvider ?? this._defaultAccountService.getDefaultAccountAuthenticationProvider();
-		return JSON.stringify([provider.id, account?.sessionId, provider.enterprise, provider.enterprise ? this._defaultAccountService.resolveGitHubUrl('') : undefined]);
+		return JSON.stringify([provider.id, account?.sessionId, provider.enterprise, provider.enterprise ? this._defaultAccountService.resolveGitHubUrl('') : undefined, this._usesSeparateGitHubAccount()]);
 	}
 
-	private async _getDefaultAccountOptions(signal: AbortSignal): Promise<{ options: GitHubClientOptions; accountId: string }> {
-		signal.throwIfAborted();
-		const account = this._defaultAccountService.currentDefaultAccount ?? await this._defaultAccountService.getDefaultAccount();
-		signal.throwIfAborted();
-		if (!account) {
-			throw new GitHubRequestError(localize('githubAuthenticationRequired', "Sign in to GitHub to load GitHub data."), 'authentication');
+	private async _getDefaultAccountOptions(cancellationToken: CancellationToken): Promise<{ options: GitHubClientOptions; accountId: string; generation: number }> {
+		CancellationToken.throwIfCanceled(cancellationToken);
+		const defaultAccount = this._defaultAccountService.currentDefaultAccount ?? await this._defaultAccountService.getDefaultAccount();
+		CancellationToken.throwIfCanceled(cancellationToken);
+		if (!defaultAccount) {
+			throw signInRequired();
 		}
-		const provider = account.authenticationProvider;
-		const sessions = await this._credentialProvider.getSessions(provider.id, signal);
-		signal.throwIfAborted();
-		const selected = sessions.find(session => session.id === account.sessionId);
+		const account = asGitHubAccount(defaultAccount);
+		const generation = this._defaultClientGeneration;
+		const current = asGitHubAccount(this._defaultAccountService.currentDefaultAccount);
+		if (account && (!current || account.sessionId !== current.sessionId || account.authenticationProvider.id !== current.authenticationProvider.id)) {
+			throw new GitHubRequestError(localize('githubAccountChanged', "The selected GitHub account changed. Try again."), 'authentication');
+		}
+		const provider = account?.authenticationProvider ?? this._defaultAccountService.getDefaultAccountAuthenticationProvider();
+		const sessions = await this._credentialProvider.getSessions(provider.id, cancellationToken);
+		CancellationToken.throwIfCanceled(cancellationToken);
+		const selected = account ? sessions.find(session => session.id === account.sessionId) : this._getSeparateAccountSession(provider.id, sessions);
 		if (!selected) {
 			throw new GitHubRequestError(localize('githubSessionUnavailable', "The selected GitHub session is unavailable."), 'authentication');
 		}
@@ -203,36 +207,54 @@ export class WorkbenchGitHubService extends GitHubService implements IWorkbenchG
 		if (provider.enterprise && !enterpriseUri) {
 			throw new GitHubRequestError(localize('githubUrlUnavailable', "The GitHub Enterprise URL is unavailable. Sign in and try again."), 'authentication');
 		}
-		return { options: this._sessionOptions(provider.id, repositorySession, enterpriseUri), accountId: selected.account.id };
-	}
-
-	private async _getSessionOptions(providerId: string, sessionId: string, signal: AbortSignal): Promise<GitHubClientOptions> {
-		signal.throwIfAborted();
-		const sessions = await this._credentialProvider.getSessions(providerId, signal);
-		signal.throwIfAborted();
-		const session = sessions.find(session => session.id === sessionId);
-		if (!session) {
-			throw new GitHubRequestError(localize('githubSessionUnavailable', "The selected GitHub session is unavailable."), 'authentication');
-		}
-		const enterpriseUri = session.authorizationServer?.toString();
-		if (providerId !== 'github' && !enterpriseUri) {
-			throw new GitHubRequestError(localize('githubUrlUnavailable', "The GitHub Enterprise URL is unavailable. Sign in and try again."), 'authentication');
-		}
-		return this._sessionOptions(providerId, session, enterpriseUri);
-	}
-
-	private _sessionOptions(providerId: string, session: AuthenticationSession, enterpriseUri: string | undefined): GitHubClientOptions {
 		const endpoints = deriveGitHubEndpoints(enterpriseUri);
 		return {
-			authorization: { providerId, sessionId: session.id, scopes: session.scopes, ...(session.authorizationServer ? { authorizationServer: session.authorizationServer.toString() } : {}) },
-			apiBaseUri: endpoints.apiBaseUri,
-			graphQlUri: endpoints.graphQlUri,
-			missionControl: providerId === 'github' && endpoints.enterpriseHost === undefined ? {
-				endpoint: { apiBaseUri: `${GITHUB_DOT_COM_COPILOT_API_BASE_URI}/agents`, integrationId: COPILOT_INTEGRATION_ID },
-				copilotEndpoint: { apiBaseUri: GITHUB_DOT_COM_COPILOT_API_BASE_URI, integrationId: COPILOT_INTEGRATION_ID },
-			} : undefined,
+			options: {
+				authorization: {
+					providerId: provider.id,
+					sessionId: repositorySession.id,
+					scopes: repositorySession.scopes,
+					...(repositorySession.authorizationServer ? { authorizationServer: repositorySession.authorizationServer.toString() } : {}),
+				},
+				apiBaseUri: endpoints.apiBaseUri,
+				graphQlUri: endpoints.graphQlUri,
+				missionControl: getWorkbenchMissionControlOptions(provider.id, endpoints.enterpriseHost),
+			},
+			accountId: selected.account.id,
+			generation,
 		};
 	}
+
+	/** Whether a default account exists but is not a GitHub account, so repository data uses the person's separate GitHub account. */
+	private _usesSeparateGitHubAccount(): boolean {
+		const account = this._defaultAccountService.currentDefaultAccount;
+		return !!account && !asGitHubAccount(account);
+	}
+
+	private _getPreferredExtensionIds(): string[] {
+		return coalesce([this._productService.defaultChatAgent?.chatExtensionId, this._productService.defaultChatAgent?.extensionId]);
+	}
+
+	/**
+	 * A session of the GitHub account that repository data uses while the default account is not a GitHub account:
+	 * the account the Copilot extensions prefer, else the only account that is signed in. Throws when there is none.
+	 */
+	private _getSeparateAccountSession(providerId: string, sessions: readonly AuthenticationSession[]): AuthenticationSession {
+		// Mirrors the default account service's preferred-account lookup.
+		const preferredName = this._getPreferredExtensionIds()
+			.map(extensionId => this._authenticationExtensionsService.getAccountPreference(extensionId, providerId))
+			.find(name => name);
+		const selected = sessions.find(session => session.account.label === preferredName)
+			?? (new Set(sessions.map(session => session.account.id)).size === 1 ? sessions[0] : undefined);
+		if (!selected) {
+			throw signInRequired();
+		}
+		return selected;
+	}
+}
+
+function signInRequired(): GitHubRequestError {
+	return new GitHubRequestError(localize('githubAuthenticationRequired', "Sign in to GitHub to load GitHub data."), 'authentication');
 }
 
 registerSingleton(IWorkbenchGitHubService, WorkbenchGitHubService, InstantiationType.Delayed);

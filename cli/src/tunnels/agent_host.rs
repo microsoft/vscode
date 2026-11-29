@@ -63,6 +63,10 @@ pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// CLI and may therefore advertise the management RPC method to clients.
 pub const MANAGEMENT_SOCKET_ENV: &str = "VSCODE_AGENT_HOST_MANAGEMENT_SOCKET";
 const GITHUB_ENVIRONMENT_OPTIONS_ENV: &str = "VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS";
+/// Set to `1` for the server of an agent host started with
+/// `--client-forwarding`, and removed otherwise, so only the flag turns
+/// forwarding on. Read and removed by the agent host the server starts.
+const AGENT_HOST_CLIENT_FORWARDING_ENV: &str = "VSCODE_AGENT_HOST_CLIENT_FORWARDING";
 const GITHUB_ENVIRONMENT_READY_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_READY__:";
 
 #[derive(Clone, Serialize)]
@@ -72,6 +76,10 @@ pub struct GithubEnvironmentConfig {
 	pub account_id: String,
 	pub credential: String,
 	pub roots: Vec<String>,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub optional_roots: Vec<String>,
+	pub projects: Vec<String>,
+	pub default_directory: String,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
 	pub live: bool,
@@ -121,12 +129,14 @@ const UPGRADE_KILL_DELAY: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug)]
 pub struct AgentHostConfig {
 	pub server_data_dir: Option<String>,
-	pub user_data_dir: Option<String>,
 	pub github_environment: Option<GithubEnvironmentConfig>,
 	pub telemetry_level: Option<TelemetryLevel>,
 	pub without_connection_token: bool,
 	pub connection_token: Option<String>,
 	pub connection_token_file: Option<String>,
+	/// Whether the agent host forwards what clients offer to the processes
+	/// it starts, see `code agent host --client-forwarding`.
+	pub client_forwarding: bool,
 }
 
 /// State of the running VS Code server process. The process itself is
@@ -339,10 +349,6 @@ impl AgentHostManager {
 			cmd.arg("--server-data-dir");
 			cmd.arg(a);
 		}
-		if let Some(a) = &self.config.user_data_dir {
-			cmd.arg("--user-data-dir");
-			cmd.arg(a);
-		}
 		if let Some(level) = self.config.telemetry_level {
 			cmd.arg("--telemetry-level");
 			cmd.arg(level.to_string());
@@ -353,6 +359,11 @@ impl AgentHostManager {
 		if let Some(ct) = &self.config.connection_token_file {
 			cmd.arg("--connection-token-file");
 			cmd.arg(ct);
+		}
+		if self.config.client_forwarding {
+			cmd.env(AGENT_HOST_CLIENT_FORWARDING_ENV, "1");
+		} else {
+			cmd.env_remove(AGENT_HOST_CLIENT_FORWARDING_ENV);
 		}
 		cmd.env(MANAGEMENT_SOCKET_ENV, &self.management_socket_path);
 		cmd.env_remove("VSCODE_DEV");
@@ -2270,49 +2281,96 @@ async fn dial_gateway_target(
 /// and the selected target until either side closes or errors. Generic
 /// over both stream types so it is shared between the `Tcp` and `Socket`
 /// [`GatewayTargetWs`] variants.
+///
+/// Each direction is forwarded independently so that a slow write to one
+/// side never stops reads from it. With a single loop, a large frame
+/// being written to the client blocks reading from the client; once the
+/// tunnel's bounded buffers fill with client data, neither side can make
+/// progress.
+///
+/// When one side closes, both directions stop before the close is passed
+/// on, so a failure in the other direction cannot cancel it.
 async fn proxy_gateway_frames<A, B>(
 	log: &log::Logger,
-	mut client: WebSocketStream<A>,
-	mut target: WebSocketStream<B>,
+	client: WebSocketStream<A>,
+	target: WebSocketStream<B>,
 ) where
 	A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 	B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+	let (mut client_tx, mut client_rx) = client.split();
+	let (mut target_tx, mut target_rx) = target.split();
+	let closed = tokio::select! {
+		closed = forward_gateway_frames(log, &mut client_rx, &mut target_tx, "client", "target") => closed.then_some(GatewayPeer::Client),
+		closed = forward_gateway_frames(log, &mut target_rx, &mut client_tx, "target", "client") => closed.then_some(GatewayPeer::Target),
+	};
+	match closed {
+		Some(GatewayPeer::Client) => send_gateway_close(log, &mut target_tx, "target").await,
+		Some(GatewayPeer::Target) => send_gateway_close(log, &mut client_tx, "client").await,
+		None => {}
+	}
+}
+
+/// A side of a [`proxy_gateway_frames`] session.
+enum GatewayPeer {
+	Client,
+	Target,
+}
+
+/// How long to wait for a peer to accept a close frame when the other
+/// side of a gateway session closes.
+const GATEWAY_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Forwards frames from `from` to `to` until `from` closes or either side
+/// errors. Returns `true` when `from` closed, in which case the caller
+/// passes the close on to the other side.
+async fn forward_gateway_frames<R, W>(
+	log: &log::Logger,
+	from: &mut R,
+	to: &mut W,
+	from_name: &str,
+	to_name: &str,
+) -> bool
+where
+	R: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+	W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
 	loop {
-		tokio::select! {
-			msg = client.next() => match msg {
-				Some(Ok(Message::Close(_))) | None => {
-					let _ = target.close(None).await;
-					return;
-				}
-				Some(Ok(m)) => {
-					if let Err(e) = target.send(m).await {
-						debug!(log, "Gateway proxy: failed forwarding client frame to target: {:?}", e);
-						return;
-					}
-				}
-				Some(Err(e)) => {
-					debug!(log, "Gateway proxy: client connection error: {:?}", e);
-					return;
-				}
-			},
-			msg = target.next() => match msg {
-				Some(Ok(Message::Close(_))) | None => {
-					let _ = client.close(None).await;
-					return;
-				}
-				Some(Ok(m)) => {
-					if let Err(e) = client.send(m).await {
-						debug!(log, "Gateway proxy: failed forwarding target frame to client: {:?}", e);
-						return;
-					}
-				}
-				Some(Err(e)) => {
-					debug!(log, "Gateway proxy: target connection error: {:?}", e);
-					return;
+		match from.next().await {
+			Some(Ok(Message::Close(_))) | None => return true,
+			Some(Ok(m)) => {
+				if let Err(e) = to.send(m).await {
+					debug!(
+						log,
+						"Gateway proxy: failed forwarding {} frame to {}: {:?}",
+						from_name,
+						to_name,
+						e
+					);
+					return false;
 				}
 			}
+			Some(Err(e)) => {
+				debug!(
+					log,
+					"Gateway proxy: {} connection error: {:?}", from_name, e
+				);
+				return false;
+			}
 		}
+	}
+}
+
+/// Sends and flushes a close frame to `to`, giving up after
+/// [`GATEWAY_CLOSE_TIMEOUT`] if it does not accept it.
+async fn send_gateway_close<W>(log: &log::Logger, to: &mut W, to_name: &str)
+where
+	W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+	match tokio::time::timeout(GATEWAY_CLOSE_TIMEOUT, to.send(Message::Close(None))).await {
+		Ok(Ok(())) => {}
+		Ok(Err(e)) => debug!(log, "Gateway proxy: failed closing {}: {:?}", to_name, e),
+		Err(_) => debug!(log, "Gateway proxy: timed out closing {}", to_name),
 	}
 }
 
@@ -2337,12 +2395,12 @@ mod tests {
 			Arc::new(ReqwestSimpleHttp::new()),
 			AgentHostConfig {
 				server_data_dir: None,
-				user_data_dir: None,
 				github_environment: None,
 				telemetry_level: None,
 				without_connection_token: true,
 				connection_token: None,
 				connection_token_file: None,
+				client_forwarding: false,
 			},
 			activity,
 		)
@@ -2353,6 +2411,11 @@ mod tests {
 	/// does: `run_server` owns the process until it exits, so it is spawned
 	/// and only its readiness is awaited here. The returned handle completes
 	/// once the process has exited.
+	///
+	/// The process does not exit before its readiness has been observed: a
+	/// server that exits right after printing its readiness line races
+	/// `run_server`, which may observe the exit first and report that the
+	/// server exited before it was ready.
 	#[cfg(unix)]
 	async fn start_fake_server(
 		manager: &Arc<AgentHostManager>,
@@ -2372,9 +2435,14 @@ mod tests {
 		let bin_dir = server_dir.join(SERVER_FOLDER_NAME).join("bin");
 		std::fs::create_dir_all(&bin_dir).unwrap();
 		let script = bin_dir.join(release.quality.server_entrypoint());
+		let ready_observed = dir.join("ready-observed");
 		std::fs::write(
 			&script,
-			format!("#!/bin/sh\necho 'Agent host server listening on test'\n{body}\n"),
+			format!(
+				"#!/bin/sh\necho 'Agent host server listening on test'\n{body}\n\
+				 i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
+				ready_observed.display()
+			),
 		)
 		.unwrap();
 		std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2384,7 +2452,56 @@ mod tests {
 		let server =
 			tokio::spawn(async move { manager.run_server(release, server_dir, opener).await });
 		assert!(ready.wait().await.unwrap().is_ok());
+		std::fs::write(&ready_observed, b"").unwrap();
 		server
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn standalone_server_forwards_server_data_dir_without_user_data_dir() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut manager = make_test_manager(dir.path());
+		let server_data_dir = dir.path().join("server-data");
+		Arc::get_mut(&mut manager).unwrap().config.server_data_dir =
+			Some(server_data_dir.to_string_lossy().into_owned());
+		let argv = dir.path().join("argv");
+		let server = start_fake_server(
+			&manager,
+			dir.path(),
+			&format!("printf '%s\\n' \"$@\" > '{}'", argv.display()),
+		)
+		.await;
+		server.await.unwrap();
+		let argv = std::fs::read_to_string(argv).unwrap();
+		assert!(argv.contains(&format!(
+			"--server-data-dir\n{}\n",
+			server_data_dir.display()
+		)));
+		assert!(!argv.contains("--user-data-dir\n"));
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn client_forwarding_reaches_only_the_server_of_a_forwarding_agent_host() {
+		let mut seen = Vec::new();
+		for client_forwarding in [true, false] {
+			let dir = tempfile::tempdir().unwrap();
+			let mut manager = make_test_manager(dir.path());
+			Arc::get_mut(&mut manager).unwrap().config.client_forwarding = client_forwarding;
+			let env = dir.path().join("env");
+			let server = start_fake_server(
+				&manager,
+				dir.path(),
+				&format!(
+					"printf '%s' \"${{{AGENT_HOST_CLIENT_FORWARDING_ENV}-unset}}\" > '{}'",
+					env.display()
+				),
+			)
+			.await;
+			server.await.unwrap();
+			seen.push(std::fs::read_to_string(env).unwrap());
+		}
+		assert_eq!(seen, ["1", "unset"]);
 	}
 
 	#[cfg(unix)]
@@ -2397,12 +2514,14 @@ mod tests {
 			account_id: "123".into(),
 			credential: "test-credential".into(),
 			roots: vec![dir.path().to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.path().to_string_lossy().into_owned()],
+			default_directory: dir.path().to_string_lossy().into_owned(),
 			name: Some("build-machine".into()),
 			live: true,
 		};
 		let config = &mut Arc::get_mut(&mut manager).unwrap().config;
 		config.github_environment = Some(options.clone());
-		config.user_data_dir = Some(dir.path().join("profile").to_string_lossy().into_owned());
 		let gate = dir.path().join("relay-ready");
 		let bootstrap = dir.path().join("bootstrap.json");
 		let argv = dir.path().join("argv");
@@ -2437,7 +2556,7 @@ mod tests {
 			serde_json::to_value(&options).unwrap()
 		);
 		let argv = std::fs::read_to_string(argv).unwrap();
-		assert!(argv.contains("--user-data-dir\n"));
+		assert!(!argv.contains("--user-data-dir\n"));
 		assert!(!argv.contains("--enable-remote-auto-shutdown"));
 		assert!(!argv.contains("test-credential"));
 		assert!(!format!("{options:?}").contains("test-credential"));
@@ -2456,6 +2575,9 @@ mod tests {
 			account_id: "123".into(),
 			credential: "test-credential".into(),
 			roots: vec![dir.path().to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.path().to_string_lossy().into_owned()],
+			default_directory: dir.path().to_string_lossy().into_owned(),
 			name: None,
 			live: true,
 		});
@@ -2493,6 +2615,9 @@ mod tests {
 			account_id: "123".into(),
 			credential: "test-credential".into(),
 			roots: vec![dir.to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.to_string_lossy().into_owned()],
+			default_directory: dir.to_string_lossy().into_owned(),
 			name: None,
 			live: true,
 		});
@@ -3750,6 +3875,115 @@ mod tests {
 			other => panic!("expected error ack, got {other:?}"),
 		};
 		assert!(ack.contains(r#""ok":false"#), "got: {ack}");
+	}
+
+	/// The client keeps sending while a large target frame is still being
+	/// written to it, and only reads once its own sends complete. The proxy
+	/// must keep reading from the client while that write is blocked;
+	/// otherwise both sides wait on each other forever.
+	#[tokio::test]
+	async fn gateway_proxy_reads_client_while_writing_large_target_frame() {
+		const PIPE_CAPACITY: usize = 16 * 1024;
+		const LARGE_FRAME_LEN: usize = 1024 * 1024;
+		const CLIENT_FRAME_COUNT: usize = 64;
+		const CLIENT_FRAME_LEN: usize = 4 * 1024;
+
+		let (client_io, client_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		let (target_io, target_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		tokio::spawn(async move {
+			let client =
+				WebSocketStream::from_raw_socket(client_proxy_io, Role::Server, None).await;
+			let target =
+				WebSocketStream::from_raw_socket(target_proxy_io, Role::Client, None).await;
+			proxy_gateway_frames(&log::Logger::test(), client, target).await;
+		});
+		let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+		let mut target_ws = WebSocketStream::from_raw_socket(target_io, Role::Server, None).await;
+
+		let target_task = tokio::spawn(async move {
+			target_ws
+				.send(Message::Binary(vec![7u8; LARGE_FRAME_LEN].into()))
+				.await
+				.unwrap();
+			let mut received = 0;
+			while received < CLIENT_FRAME_COUNT {
+				match target_ws.next().await {
+					Some(Ok(Message::Binary(b))) => {
+						assert_eq!(b.len(), CLIENT_FRAME_LEN);
+						received += 1;
+					}
+					other => panic!("expected client frame at target, got {other:?}"),
+				}
+			}
+		});
+
+		let exchange = async {
+			// Let the proxy start writing the large frame before the client sends.
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			for _ in 0..CLIENT_FRAME_COUNT {
+				client_ws
+					.send(Message::Binary(vec![1u8; CLIENT_FRAME_LEN].into()))
+					.await
+					.unwrap();
+			}
+			match client_ws.next().await {
+				Some(Ok(Message::Binary(b))) => assert_eq!(b.len(), LARGE_FRAME_LEN),
+				other => panic!("expected large target frame at client, got {other:?}"),
+			}
+			target_task.await.unwrap();
+		};
+		tokio::time::timeout(Duration::from_secs(10), exchange)
+			.await
+			.expect("gateway proxy deadlocked forwarding frames in both directions");
+	}
+
+	/// The client closes while the target's pipe is full, so the proxy
+	/// cannot deliver the close yet. A frame from the target then fails to
+	/// reach the closing client. That failure must not cancel the pending
+	/// close: the target still receives it once it drains its pipe.
+	#[tokio::test]
+	async fn gateway_proxy_delivers_close_when_other_direction_fails() {
+		const PIPE_CAPACITY: usize = 16 * 1024;
+		// Masked client-role frame header: 2 bytes, 16-bit length, 4-byte mask.
+		const FILL_FRAME_LEN: usize = PIPE_CAPACITY - 8;
+
+		let (client_io, client_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		let (target_io, target_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		tokio::spawn(async move {
+			let client =
+				WebSocketStream::from_raw_socket(client_proxy_io, Role::Server, None).await;
+			let target =
+				WebSocketStream::from_raw_socket(target_proxy_io, Role::Client, None).await;
+			proxy_gateway_frames(&log::Logger::test(), client, target).await;
+		});
+		let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+		let mut target_ws = WebSocketStream::from_raw_socket(target_io, Role::Server, None).await;
+
+		let exchange = async {
+			// Fill the target pipe exactly, then close from the client.
+			client_ws
+				.send(Message::Binary(vec![1u8; FILL_FRAME_LEN].into()))
+				.await
+				.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			client_ws.send(Message::Close(None)).await.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			// Forwarding this to the closing client fails.
+			target_ws.send(Message::Text("late".into())).await.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+
+			match target_ws.next().await {
+				Some(Ok(Message::Binary(b))) => assert_eq!(b.len(), FILL_FRAME_LEN),
+				other => panic!("expected client frame at target, got {other:?}"),
+			}
+			match target_ws.next().await {
+				Some(Ok(Message::Close(_))) => {}
+				other => panic!("expected close at target, got {other:?}"),
+			}
+		};
+		tokio::time::timeout(Duration::from_secs(10), exchange)
+			.await
+			.expect("gateway proxy did not deliver the close");
 	}
 
 	fn ready_active_agent_host(
