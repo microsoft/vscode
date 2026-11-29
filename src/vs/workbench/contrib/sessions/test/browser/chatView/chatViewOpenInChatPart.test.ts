@@ -94,7 +94,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(options: { remote?: boolean; sessionsWindow?: boolean; setting?: boolean; orientation?: string; chatEnabled?: boolean; agentEnabled?: boolean; chatViewShows?: URI; lateHost?: boolean; partDeclinesNewChat?: boolean; localChatsShown?: boolean; partComposerInput?: string; viewOpenShows?: URI | null; duringNewChat?: () => void; duringReveal?: () => void; partParks?: boolean; chatOpenIn?: string; chatPartEnabledByOther?: boolean; agentsMode?: boolean; stable?: boolean; partClose?: Promise<void> } = {}) {
+	function setup(options: { remote?: boolean; sessionsWindow?: boolean; setting?: boolean; orientation?: string; chatEnabled?: boolean; agentEnabled?: boolean; chatViewShows?: URI; lateHost?: boolean; partDeclinesNewChat?: boolean; localChatsShown?: boolean; partComposerInput?: string; viewOpenShows?: URI | null; duringNewChat?: () => void; duringReveal?: () => void; partParks?: boolean; chatOpenIn?: string; chatPartEnabledByOther?: boolean; agentsMode?: boolean; stable?: boolean; partClose?: Promise<void>; prepareEditorOpen?: () => Promise<void> } = {}) {
 		const configurationService = new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsOpenChatIn]: options.chatOpenIn ?? openChatIn(options.setting ?? false), [ChatConfiguration.ChatViewSessionsOrientation]: options.orientation ?? 'sideBySide', [ChatConfiguration.AgentEnabled]: options.agentEnabled ?? true });
 		const contextKeyService = store.add(new ContextKeyService(configurationService));
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(options.chatEnabled ?? true);
@@ -145,7 +145,15 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		const editorOpens: { resource: URI; target: unknown; revealIfOpened: boolean | undefined; pinned?: boolean }[] = [];
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
 			getWidgetBySessionResource: resource => widgetOf(resource),
-			openSession: async (resource, target, openOptions) => { editorOpens.push({ resource, target, revealIfOpened: openOptions?.revealIfOpened, pinned: openOptions?.pinned }); return undefined; },
+			openSession: async (resource, target, openOptions, token) => {
+				if (options.prepareEditorOpen) {
+					await options.prepareEditorOpen();
+				}
+				if (!token?.isCancellationRequested) {
+					editorOpens.push({ resource, target, revealIfOpened: openOptions?.revealIfOpened, pinned: openOptions?.pinned });
+				}
+				return undefined;
+			},
 		}));
 		const presenters: IEditorWindowSessionsPresenter[] = [];
 		instantiationService.stub(IEditorWindowSessionsPresenterService, upcastPartial<IEditorWindowSessionsPresenterService>({
@@ -335,6 +343,36 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			opens: [],
 			handovers: ['view opens /session-1', 'part closes /session-1'],
 		});
+	});
+
+	test('switching to Editor Area keeps a local chat visible until it leaves the Chat view', async () => {
+		const resource = LocalChatSessionUri.forSession('local-chat');
+		const fixture = setup({ chatViewShows: resource });
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		const withLocalChat = { sessionsOnly: fixture.sessionsOnly.get(), shown: fixture.shown.view.get(), editors: [...fixture.editorOpens] };
+		fixture.shown.view.set(undefined, undefined);
+		assert.deepStrictEqual({ withLocalChat, afterClosing: fixture.sessionsOnly.get() }, {
+			withLocalChat: { sessionsOnly: false, shown: resource, editors: [] },
+			afterClosing: true,
+		});
+	});
+
+	test('switching back to Chat Panel cancels an Editor Area move already preparing to open', async () => {
+		const started = new DeferredPromise<void>();
+		const finish = new DeferredPromise<void>();
+		const fixture = setup({
+			chatViewShows: URI.parse('agent-host-copilot:/session-1'),
+			prepareEditorOpen: async () => {
+				await started.complete();
+				await finish.p;
+			},
+		});
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await started.p;
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatPanel);
+		await finish.complete();
+		await timeout(0);
+		assert.deepStrictEqual(fixture.editorOpens, []);
 	});
 
 	test('editorArea opens the chats of sessions as editors, revealing one that is open, and does not use the chat part', async () => {

@@ -221,6 +221,12 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		// chat part leaves to it, such as a local chat: the seam owns that rule.
 		const sessionsOnly = derived(this, reader => {
 			const setting = openChatIn.read(reader);
+			if (productService.quality !== 'stable' && setting === ChatViewSessionsOpenChatIn.EditorArea && this._chatViewHostService.chatViewHosts.read(reader)) {
+				const shown = this._chatViewHostService.shownSession.read(reader);
+				if (shown && getChatSessionType(shown.resource) === localChatSessionType) {
+					return false;
+				}
+			}
 			return (setting === ChatViewSessionsOpenChatIn.ChatArea || setting === ChatViewSessionsOpenChatIn.EditorArea) && sideBySide.read(reader) && chatAvailable.read(reader);
 		});
 		this._register(autorun(reader => {
@@ -329,7 +335,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			pinned: true,
 			// When moving from the view, let the widget service detach it first and then reveal an existing editor.
 			revealIfOpened: shouldRevealSessionEditor(this._chatWidgetService, resource) || undefined,
-		});
+		}, token);
 	}
 
 	/**
