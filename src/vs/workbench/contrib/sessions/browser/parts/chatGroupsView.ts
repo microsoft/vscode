@@ -1154,6 +1154,22 @@ export class ChatGroupsView extends Themable {
 		}
 	}
 
+	/**
+	 * Saves the layout of the groups of the session shown, with their current sizes, which another view restores when it
+	 * shows the session, such as the view the session moves to.
+	 */
+	saveLayout(): void {
+		this._persistLayout();
+	}
+
+	/** Gives the groups of each row and column equal sizes, keeping their arrangement. */
+	evenSizes(): void {
+		if (this._grid && this._groups.length > 1) {
+			this._grid.distributeViewSizes();
+			this._persistLayout();
+		}
+	}
+
 	moveActiveChatToAdjacentGroup(direction: 'previous' | 'next'): void {
 		const source = this._activeGroup;
 		const sourceIndex = source ? this._groups.indexOf(source) : -1;
@@ -1209,6 +1225,10 @@ export class ChatGroupsView extends Themable {
 
 	selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult {
 		return this._activeGroup?.view.selectNoWorkspace(options) ?? 'notReady';
+	}
+
+	selectEnvironment(providerId: string): WorkspaceSelectionResult {
+		return this._activeGroup?.view.selectEnvironment(providerId) ?? 'notReady';
 	}
 
 	prefillInput(text: string): void {

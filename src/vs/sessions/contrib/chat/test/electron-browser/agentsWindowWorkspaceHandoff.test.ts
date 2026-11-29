@@ -23,7 +23,7 @@ import { IChat, ISession } from '../../../../../workbench/services/sessions/comm
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IAgentsWindowWorkspaceHandoff } from '../../browser/agentsWindowWorkspaceHandoff.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { DevContainerAgentHostEnabledSettingId } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { IOpenNewSessionOptions } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
@@ -35,7 +35,7 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { remoteAgentHostSessionTypeId } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { RemoteAgentHostHandoffResult } from '../../../../common/remoteWorkspaceHandoff.js';
-import { observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { IChatWindow, IChatWindowOpenOptions } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
 import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
@@ -74,10 +74,11 @@ suite('Agents Window workspace handoff telemetry', () => {
 		const session = createTestSession('Session').session;
 		const chatResource = session.mainChat.get().resource.with({ fragment: 'additional-chat' });
 		const chat = { ...session.mainChat.get(), resource: chatResource };
-		const sessions = [{ ...session, chats: { get: () => [session.mainChat.get(), chat] } }];
+		const sessions = [{ ...session, chats: constObservable([session.mainChat.get(), chat]) }];
 		const management = {
 			_getMergedSessions: () => sessions,
 			_getAllSessions: () => sessions,
+			getInFlightNewSessionRequests: () => [],
 			uriIdentityService: { extUri },
 			getSession: () => undefined,
 			getSessionForChatResource: Reflect.get(SessionsManagementService.prototype, 'getSessionForChatResource') as (resource: URI) => { session: ISession } | undefined,
@@ -243,13 +244,14 @@ suite('Agents Window workspace handoff telemetry', () => {
 			_workspaceHandoff: { selectWorkspace: async (intent: IAgentsWindowWorkspaceHandoff) => { folders.push(intent.remote); } },
 			openExistingSession: async (resource: URI, _token: CancellationToken, remoteAuthority?: string) => {
 				sessions.push({ resource: resource.toString(), remoteAuthority });
-				return remoteAuthority?.startsWith('ssh-remote+') ? 'unsupported' as const : undefined;
+				return remoteAuthority?.startsWith('ssh-remote+') ? 'unsupported' as const : remoteAuthority ? resource.with({ scheme: 'remote-session' }) : undefined;
 			},
 		};
 		const handleOpenIntent = Reflect.get(SelectAgentsFolderContribution.prototype, 'handleOpenIntent') as (
 			this: typeof harness, workspace: URI | undefined, session: URI | undefined, isDefault: boolean, token: CancellationToken, telemetry: undefined,
 			draft: undefined, noWorkspace: boolean, showNewSession: boolean, revealRemoteAuthority: string | undefined
-		) => Promise<void>;
+		) => Promise<URI | undefined>;
+		const opened: (string | undefined)[] = [];
 		const tunnelFolder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+box', path: '/project' });
 		const sshFolder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+host', path: '/project' });
 		for (const [workspace, session, remoteAuthority] of [
@@ -259,9 +261,9 @@ suite('Agents Window workspace handoff telemetry', () => {
 			[sshFolder, 'agent-host-copilotcli:/session', 'ssh-remote+host'],
 			[undefined, 'agent-host-copilotcli:/session', 'ssh-remote+host'],
 		] as const) {
-			await handleOpenIntent.call(harness, workspace, URI.parse(session), false, CancellationToken.None, undefined, undefined, false, false, remoteAuthority);
+			opened.push((await handleOpenIntent.call(harness, workspace, URI.parse(session), false, CancellationToken.None, undefined, undefined, false, false, remoteAuthority))?.toString());
 		}
-		assert.deepStrictEqual({ sessions, folders }, {
+		assert.deepStrictEqual({ sessions, folders, opened }, {
 			sessions: [
 				{ resource: 'agent-host-copilotcli:/session', remoteAuthority: 'tunnel+box' },
 				{ resource: 'agent-host-copilotcli:/session', remoteAuthority: undefined },
@@ -270,6 +272,7 @@ suite('Agents Window workspace handoff telemetry', () => {
 				{ resource: 'agent-host-copilotcli:/session', remoteAuthority: 'ssh-remote+host' },
 			],
 			folders: [{ kind: 'ssh', folder: { remoteAuthority: 'ssh-remote+host', path: '/project' } }],
+			opened: ['remote-session:/session', undefined, undefined, undefined, undefined],
 		});
 	});
 
@@ -291,9 +294,10 @@ suite('Agents Window workspace handoff telemetry', () => {
 		const resolved: string[] = [];
 		const opened: string[] = [];
 		const notifications: string[] = [];
-		const results: ('unsupported' | undefined)[] = [];
+		const results: (string | undefined)[] = [];
 		const harness = {
-			resolveAndOpenRemoteSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'resolveAndOpenRemoteSession') as (resource: URI, remoteAuthority: string, token: CancellationToken) => Promise<'unsupported' | undefined>,
+			resolveAndOpenRemoteSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'resolveAndOpenRemoteSession') as (resource: URI, remoteAuthority: string, token: CancellationToken) => Promise<URI | 'unsupported' | undefined>,
+			openRemoteWindowSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'openRemoteWindowSession'),
 			remoteWorkspaceHandoffService: { resolveHost: async (remoteAuthority: string) => { resolved.push(remoteAuthority); return hosts[remoteAuthority]; } },
 			notificationService: { warn: (message: string) => { notifications.push(message); } },
 			logService: new NullLogService(),
@@ -313,10 +317,10 @@ suite('Agents Window workspace handoff telemetry', () => {
 			['ssh-remote+host', 'agent-host-copilotcli:/known#chat'],
 			['ssh-remote+editor', 'agent-host-copilotcli:/known#chat'],
 			['wsl+Ubuntu', 'agent-host-copilotcli:/known#chat'],
-			['dev-container+2f736f75726365', 'agent-host-copilotcli:/known#chat'],
 			['codespaces+host', 'agent-host-copilotcli:/known#chat'],
 		]) {
-			results.push(await harness.resolveAndOpenRemoteSession(URI.parse(resource), remoteAuthority, CancellationToken.None));
+			const result = await harness.resolveAndOpenRemoteSession(URI.parse(resource), remoteAuthority, CancellationToken.None);
+			results.push(URI.isUri(result) ? result.toString() : result);
 		}
 		assert.deepStrictEqual({ resolved, opened, notifications, results }, {
 			resolved: ['tunnel+box', 'tunnel+box', 'tunnel+box', 'tunnel+editor', 'tunnel+offline', 'tunnel+unknown', 'ssh-remote+host', 'ssh-remote+editor', 'wsl+Ubuntu'],
@@ -327,7 +331,62 @@ suite('Agents Window workspace handoff telemetry', () => {
 				'The session of your remote window could not be opened in the Agents Window. Tunnel \'unknown\' was not found for the signed-in accounts.',
 				'The session of your remote window can\'t be opened in the Agents Window, because the Agents Window is connected to a different agent host on the remote machine than your remote window.',
 			],
-			results: [undefined, undefined, undefined, 'unsupported', undefined, undefined, undefined, 'unsupported', undefined, 'unsupported', 'unsupported'],
+			results: [known.toString(), `${sessionType}:/known#focused`, undefined, 'unsupported', undefined, undefined, ssh.toString(), 'unsupported', wsl.toString(), 'unsupported'],
+		});
+	});
+
+	test('opens sessions of a Dev Container window through its folder\'s running container, or else falls back to its folder', async () => {
+		const configurationService = new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: true });
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const source = URI.file('/source');
+		const containerAuthority = agentHostAuthority('devcontainer:source');
+		const known = URI.parse(`${remoteAgentHostSessionTypeId(containerAuthority, 'copilotcli')}:/known#chat`);
+		const connects: { readonly folder: string; readonly requireRunning: boolean | undefined }[] = [];
+		const released: string[] = [];
+		const opened: string[] = [];
+		let running = true;
+		const harness = {
+			resolveAndOpenRemoteSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'resolveAndOpenRemoteSession') as (resource: URI, remoteAuthority: string, token: CancellationToken) => Promise<URI | 'unsupported' | undefined>,
+			resolveAndOpenDevContainerSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'resolveAndOpenDevContainerSession'),
+			openRemoteWindowSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'openRemoteWindowSession'),
+			configurationService,
+			workspaceTrustRequestService: { requestResourcesTrust: async () => true },
+			devContainerAgentHostService: {
+				connect: async (folder: URI, _token: CancellationToken, options?: { readonly requireRunning?: boolean }) => {
+					connects.push({ folder: folder.toString(), requireRunning: options?.requireRunning });
+					if (!running) {
+						throw new Error('The Dev Container of \'source\' is not running.');
+					}
+					return { providerId: 'container', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: containerAuthority, path: '/workspaces/source' }), release: async () => { released.push(folder.toString()); } };
+				},
+			},
+			notificationService: { warn: () => assert.fail('no notification') },
+			logService: new NullLogService(),
+			_focusedSessionHostService: { focusedHost: { get: () => ({ chatResource: { get: () => undefined } }) } },
+			waitForSessionAvailable: async (resource: URI) => extUri.isEqual(resource, known),
+			getSessionForResource: (resource: URI) => extUri.isEqual(resource, known) ? upcastPartial<ISession>({ resource }) : undefined,
+			sessionsService: { openChat: async (_session: ISession, chatResource: URI) => { opened.push(chatResource.toString()); } },
+		};
+		const devContainerAuthority = (config: string) => `dev-container+${encodeHex(VSBuffer.fromString(config))}`;
+		const open = async (remoteAuthority: string, chat = 'known') => {
+			const result = await harness.resolveAndOpenRemoteSession(URI.parse(`agent-host-copilotcli:/${chat}#chat`), remoteAuthority, CancellationToken.None);
+			return URI.isUri(result) ? result.toString() : result;
+		};
+		const results = [await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath })))];
+		// The container this window uses doesn't have it, for example when the window uses another agent host in it.
+		results.push(await open(devContainerAuthority(source.fsPath), 'unknown'));
+		// Another configuration file or Docker host may select another container of the folder.
+		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, configFile: URI.file('/source/.devcontainer/other/devcontainer.json').toJSON() }))));
+		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, settings: { context: 'remote' } }))));
+		running = false;
+		results.push(await open(devContainerAuthority(source.fsPath)));
+		// A volume's container has no source folder.
+		results.push(await open(devContainerAuthority(JSON.stringify({ volumeName: 'project', folder: 'project' }))));
+		assert.deepStrictEqual({ results, connects, released, opened }, {
+			results: [known.toString(), 'unsupported', 'unsupported', 'unsupported', 'unsupported', 'unsupported'],
+			connects: [{ folder: source.toString(), requireRunning: true }, { folder: source.toString(), requireRunning: true }, { folder: source.toString(), requireRunning: true }],
+			released: [source.toString(), source.toString()],
+			opened: [known.toString()],
 		});
 	});
 

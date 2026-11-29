@@ -12,8 +12,6 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IChatRequestAcceptedEvent, IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
@@ -26,13 +24,12 @@ suite('AutomationSessionsListingContribution', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	for (const mode of [AutomationSessionsListMode.Always, AutomationSessionsListMode.AfterReply, AutomationSessionsListMode.Never]) {
-		test(`shows an automation session once the user sends a message in it only when the setting is afterReply (${mode})`, () => {
+		test(`shows an automation session once the user sends a message in it only when the setting is afterReply, and a session left out while its canvas is in the sidebar regardless (${mode})`, () => {
 			const automation: ISession = { ...createTestSession('Automation').session, isAutomation: constObservable(true) };
 			const regular = createTestSession('Regular').session;
 			const scheduled: ISession = { ...createTestSession('Scheduled').session, isAutomation: constObservable(true), isScheduledChat: constObservable(true) };
 			const accepted = disposables.add(new Emitter<IChatRequestAcceptedEvent>());
 			const shown: string[] = [];
-			const telemetryService = new TestExperimentTriggerTelemetryService();
 			const instantiationService = disposables.add(new TestInstantiationService());
 			instantiationService.stub(IChatService, new class extends mock<IChatService>() {
 				override readonly onDidAcceptRequest = accepted.event;
@@ -45,25 +42,26 @@ suite('AutomationSessionsListingContribution', () => {
 			});
 			instantiationService.stub(ISessionsListModelService, new class extends mock<ISessionsListModelService>() {
 				override showRepliedAutomationSession(session: ISession): void {
-					shown.push(session.sessionId);
+					shown.push(`automation ${session.sessionId}`);
+				}
+				override showRepliedCanvasSession(session: ISession): void {
+					shown.push(`canvas ${session.sessionId}`);
 				}
 			});
 			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING]: mode }));
-			instantiationService.stub(ITelemetryService, telemetryService);
 			disposables.add(instantiationService.createInstance(AutomationSessionsListingContribution));
 			const accept = (chatSessionResource: URI) => accepted.fire({ chatSessionResource, isNewSession: false });
 
 			accept(regular.mainChat.get().resource);
 			accept(scheduled.mainChat.get().resource);
 			accept(URI.parse('test-session://unknown'));
-			const beforeAutomation = { shown: [...shown], triggers: [...telemetryService.triggers] };
+			const beforeAutomation = [...shown];
 			accept(automation.mainChat.get().resource);
 			accept(automation.mainChat.get().resource);
 
-			assert.deepStrictEqual({ beforeAutomation, shown, triggers: telemetryService.triggers }, {
-				beforeAutomation: { shown: [], triggers: [] },
-				shown: mode === AutomationSessionsListMode.AfterReply ? ['Automation', 'Automation'] : [],
-				triggers: [`config.${SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING}`],
+			assert.deepStrictEqual({ beforeAutomation, shown }, {
+				beforeAutomation: ['canvas Regular'],
+				shown: ['canvas Regular', ...(mode === AutomationSessionsListMode.AfterReply ? ['automation Automation', 'automation Automation'] : [])],
 			});
 		});
 	}

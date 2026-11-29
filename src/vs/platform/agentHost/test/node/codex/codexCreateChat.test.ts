@@ -41,6 +41,7 @@ import { CodexSessionConfigKey, type CodexPermissionsPreset } from '../../../com
 import { CODEX_COPILOT_MODEL_PROVIDER } from '../../../common/codexModelSelection.js';
 import { IAgentPluginManager } from '../../../common/agentPluginManager.js';
 import { ISessionDataService, type ISessionDatabase } from '../../../common/sessionDataService.js';
+import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../../node/agentHostFileEditCoordinator.js';
 import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../../common/agentHostCheckpointService.js';
 import { IAgentHostOTelService } from '../../../common/otel/agentHostOTelService.js';
 import { ArtifactServerToolName, SessionServerToolName } from '../../../common/serverToolNames.js';
@@ -257,6 +258,7 @@ async function createAgent(disposables: Pick<DisposableStore, 'add'>, options: I
 		syncCustomizations: async (_clientId, customizations) => customizations.map(customization => ({ customization })),
 	});
 	instantiationService.stub(ISessionDataService, options.sessionStore?.service ?? createTestSessionStore().service);
+	instantiationService.stub(IAgentHostFileEditCoordinator, disposables.add(new AgentHostFileEditCoordinator()));
 	instantiationService.stub(ICopilotApiService, { _serviceBrand: undefined, models: async () => models });
 	instantiationService.stub(ICodexProxyService, { _serviceBrand: undefined });
 	instantiationService.stub(IAgentConfigurationService, configurationService);
@@ -2366,6 +2368,35 @@ suite('CodexAgent workspace conversion', () => {
 		}, {
 			request: { threadId: target.entry.threadId, cwd: folder.fsPath },
 			roots: [scratch.fsPath, folder.fsPath], history, persisted: [scratch.fsPath, folder.fsPath],
+		});
+	});
+
+	test('chat isolation keeps the other folders the host passes after the new working directory', async () => {
+		const harness = await createWorkspaceHarness();
+		const { agent, peer, session, folder } = harness;
+		const target = await addIsolationPeer(harness, 'multi-folder-peer');
+		const other = URI.file(`${folder.fsPath}-other`);
+		// A chat of several folders, as the host offers moving its main folder
+		target.entry.workingDirectories = [target.entry.workingDirectory!, other];
+		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: target.chat };
+		// Without keeping its other folders, a multi-root chat still cannot move
+		const withoutOthers = await agent.setChatWorkingDirectory(target.chat, context, folder).then(() => 'moved', error => String(error).includes('multi-root') ? 'rejected' : String(error));
+		// Nor can a session-wide move of a multi-root configuration
+		const sessionWide = await agent.setWorkingDirectory(target.chat, context, folder).then(() => 'moved', error => String(error).includes('multi-root') ? 'rejected' : String(error));
+		const changing = agent.setChatWorkingDirectory(target.chat, context, folder, { additionalDirectories: [other] });
+		const request = await readNextRequest(peer.outbound);
+		confirmIsolationUpdate(harness, request);
+		await changing;
+		assert.deepStrictEqual({
+			withoutOthers,
+			sessionWide,
+			live: target.entry.workingDirectories?.map(directory => directory.fsPath),
+			persisted: (await agent['_metadataStore'].read(target.entry.sessionUri)).workingDirectories?.map(directory => directory.fsPath),
+		}, {
+			withoutOthers: 'rejected',
+			sessionWide: 'rejected',
+			live: [folder.fsPath, other.fsPath],
+			persisted: [folder.fsPath, other.fsPath],
 		});
 	});
 
