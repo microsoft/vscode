@@ -1473,8 +1473,6 @@ export class SessionsView extends ViewPane {
 				}
 				otherCount += Number(sessionsControl.hasArchivedFilter());
 				otherCount += Number(filters.isScheduledOnly() && this.configurationService.getValue<boolean>(SESSIONS_SEND_LATER_ENABLED_SETTING));
-				const grouping = this.scopedContextKeyService.getContextKeyValue<SessionsGrouping>(SessionsViewGroupingContext.key);
-				otherCount += Number(!sessionsControl.isWorkspaceGroupCapped() && (grouping === SessionsGrouping.Workspace || grouping === SessionsGrouping.Repository || grouping === SessionsGrouping.Environment));
 				for (const setting of [ChatConfiguration.ShowExternalAgentSessions, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING]) {
 					const { value, defaultValue } = this.configurationService.inspect(setting);
 					otherCount += Number(value !== defaultValue);

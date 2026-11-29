@@ -21,6 +21,18 @@ class FilterMenuActionViewItem extends ActionViewItem {
 		this.anchor?.setAttribute('aria-haspopup', 'menu');
 		this.anchor?.setAttribute('aria-expanded', 'false');
 	}
+
+	protected override updateChecked(): void {
+		if (!this.label) {
+			return;
+		}
+		this.label.classList.toggle('checked', this.action.checked === true);
+		if (this.action.checked) {
+			this.label.setAttribute('aria-description', localize('additionalSessionFiltersActive', "Additional session filters are active."));
+		} else {
+			this.label.removeAttribute('aria-description');
+		}
+	}
 }
 
 export class SessionsFilterRow extends Disposable {

@@ -119,6 +119,7 @@ suite('Sessions - View Menu', () => {
 			});
 			store.add(configurationService.onDidChangeConfigurationEmitter);
 			const scopedContextKeyService = store.add(new ContextKeyService(configurationService));
+			SessionsViewGroupingContext.bindTo(scopedContextKeyService).set(SessionsGrouping.Workspace);
 			const menuService = store.add(harnessState.instantiationService.createInstance(MenuService));
 			let shown: IContextMenuDelegate | undefined;
 			harnessState.instantiationService.stub(IContextMenuService, { showContextMenu: (delegate: IContextMenuDelegate) => { shown = delegate; } });
@@ -155,12 +156,15 @@ suite('Sessions - View Menu', () => {
 			assert.deepStrictEqual([...row.querySelectorAll('.scope-picker .action-label')].map(control => mainWindow.getComputedStyle(control).borderTopColor),
 				['rgb(96, 112, 128)', 'rgb(96, 112, 128)']);
 			const funnel = button('Filter Sessions');
-			const checked = () => funnel.getAttribute('aria-pressed');
+			const checked = () => funnel.classList.contains('checked');
 			const initial = checked();
 			funnel.click();
 			assert.ok(shown, 'Expected the funnel to open its menu');
 			const hasDuplicateScopePickers = shown.getActions().some(action => action.label === 'All Workspaces' || action.label === 'All Environments');
+			const expanded = funnel.getAttribute('aria-expanded');
 			shown.onHide?.(false);
+			list.setWorkspaceGroupCapped(false);
+			const showAllOnly = checked();
 			filters.setInboxWorkspace('none');
 			filters.setInboxEnvironment({ id: 'remote', label: 'Remote' });
 			const scopeOnly = checked();
@@ -168,6 +172,14 @@ suite('Sessions - View Menu', () => {
 			filters.setInboxEnvironment(undefined);
 			filters.setExcluded(harness, true);
 			const excluded = checked();
+			assert.deepStrictEqual({
+				role: funnel.getAttribute('role'),
+				hasPopup: funnel.getAttribute('aria-haspopup'),
+				expanded,
+				dismissed: funnel.getAttribute('aria-expanded'),
+				pressed: funnel.getAttribute('aria-pressed'),
+				description: funnel.getAttribute('aria-description'),
+			}, { role: 'button', hasPopup: 'menu', expanded: 'true', dismissed: 'false', pressed: null, description: 'Additional session filters are active.' });
 			filters.setExcluded(harness, false);
 			const cleared = checked();
 			const setExternalFilter = async (value: ChatExternalSessionsMode | undefined) => {
@@ -229,12 +241,12 @@ suite('Sessions - View Menu', () => {
 			view.openFind();
 			const descriptionId = findInput().getAttribute('aria-describedby');
 			const legacySearchHint = descriptionId ? mainWindow.document.getElementById(descriptionId)?.textContent : '';
-			assert.deepStrictEqual({ before, hasDuplicateScopePickers, initial, scopeOnly, excluded, cleared, externalOnly, externalCleared, searching, closed, after, legacySearchHint }, {
+			assert.deepStrictEqual({ before, hasDuplicateScopePickers, initial, showAllOnly, scopeOnly, excluded, cleared, externalOnly, externalCleared, searching, closed, after, legacySearchHint }, {
 				before: ['Scope Sessions to Workspace: All Workspaces', 'Filter Sessions by Environment: All Environments', 'Filter Sessions', 'Find Session'],
-				hasDuplicateScopePickers: false, initial: 'false', scopeOnly: 'false', excluded: 'true', cleared: 'false', externalOnly: 'true', externalCleared: 'false',
+				hasDuplicateScopePickers: false, initial: false, showAllOnly: false, scopeOnly: false, excluded: true, cleared: false, externalOnly: true, externalCleared: false,
 				searching: { rowHidden: true, searchHidden: false, hint: '3 filters applied', headerVisible: true, describedByHint: true, queryAfterBlur: 'needle' },
-				closed: { rowHidden: false, searchHidden: true, hintHidden: true, checked: 'true', focused: 'Find Session' },
-				after: { rowHidden: false, searchHidden: true, checked: 'true', scheduled: true, worktree, done: true },
+				closed: { rowHidden: false, searchHidden: true, hintHidden: true, checked: true, focused: 'Find Session' },
+				after: { rowHidden: false, searchHidden: true, checked: true, scheduled: true, worktree, done: true },
 				legacySearchHint: '',
 			});
 		} finally {
