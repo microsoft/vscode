@@ -23,8 +23,10 @@ suite('Markdown source editor auto-closing pairs', () => {
 		];
 		await vscode.workspace.fs.writeFile(file, new TextEncoder().encode(lines.join('\n').replaceAll('|', '')));
 		try {
-			const document = await vscode.workspace.openTextDocument(file);
+			const { document } = await vscode.window.showTextDocument(file, { preview: false });
+			// Wait for the Markdown grammar, then populate the editor model's line states before typing from the bottom.
 			await vscode.commands.executeCommand('_workbench.colorizeTextMateTokens', file);
+			await vscode.commands.executeCommand('editor.action.forceRetokenize');
 
 			// A typed character can change how a delimiter tokenizes the following lines.
 			for (let lineNumber = lines.length - 1; lineNumber >= 0; lineNumber--) {
