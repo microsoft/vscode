@@ -31,6 +31,7 @@ import { RemoteAgentService } from '../../../../remote/browser/remoteAgentServic
 import { IRemoteAgentService } from '../../../../remote/common/remoteAgentService.js';
 import { UserDataProfileService } from '../../../../userDataProfile/common/userDataProfileService.js';
 import { IUserDataProfileService } from '../../../../userDataProfile/common/userDataProfile.js';
+import { IAgentsModeWillChangeEvent } from '../../../../agentsMode/common/agentsMode.js';
 import { AGENTS_MODE_ENABLED_SETTING, agentsModeEnabledConfiguration, AgentsModeWorkspaceService } from '../../../browser/agents/agentsModeWorkspaceService.js';
 import { WorkspaceService } from '../../../browser/configurationService.js';
 import { IConfigurationCache } from '../../../common/configuration.js';
@@ -126,7 +127,7 @@ suite('AgentsModeWorkspaceService', () => {
 		disposables.add(testObject.onDidChangeWorkbenchState(state => events.push(`state:${state}`)));
 		disposables.add(testObject.onDidChangeWorkbenchScope(scope => events.push(`scope:${scope}`)));
 		disposables.add(testObject.onDidChangeWorkbenchMode(mode => events.push(`workbenchMode:${mode}`)));
-		disposables.add(testObject.onWillChangeAgentsMode(enabled => events.push(`willMode:${enabled}`)));
+		disposables.add(testObject.onWillChangeAgentsMode(e => events.push(`willMode:${e.active}`)));
 		disposables.add(testObject.onDidChangeAgentsMode(enabled => events.push(`mode:${enabled}`)));
 		disposables.add(testObject.onDidChangeConfiguration(e => {
 			for (const key of ['agentsMode.modeDefault', 'agentsMode.agentsDefault', 'agentsMode.userWins', 'agentsMode.readOnly', 'agentsMode.modeReadOnly']) {
@@ -165,23 +166,13 @@ suite('AgentsModeWorkspaceService', () => {
 		});
 	}));
 
-	test('reports entering through the switch events and clears it before resolving or leaving', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		const entering: boolean[] = [];
-		disposables.add(testObject.onWillChangeAgentsMode(() => entering.push(testObject.isEnteringAgentsMode)));
-		disposables.add(testObject.onDidChangeWorkbenchMode(() => entering.push(testObject.isEnteringAgentsMode)));
-		disposables.add(testObject.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration('agentsMode.modeDefault')) {
-				entering.push(testObject.isEnteringAgentsMode);
-			}
-		}));
-		disposables.add(testObject.onDidChangeAgentsMode(() => entering.push(testObject.isEnteringAgentsMode)));
+	test('reports going back into the mode with the workspace it left as resumed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const events: IAgentsModeWillChangeEvent[] = [];
+		disposables.add(testObject.onWillChangeAgentsMode(e => events.push(e)));
 		await testObject.setAgentsMode(true);
-		entering.push(testObject.isEnteringAgentsMode);
-		await testObject.setAgentsMode(true);
-		entering.push(testObject.isEnteringAgentsMode);
 		await testObject.setAgentsMode(false);
-		entering.push(testObject.isEnteringAgentsMode);
-		assert.deepStrictEqual(entering, [true, true, true, true, false, false, false, false, false, false, false]);
+		await testObject.setAgentsMode(true, 'empty-window');
+		assert.deepStrictEqual(events, [{ active: true, resumed: false }, { active: false, resumed: false }, { active: true, resumed: true }]);
 	}));
 
 	test('keeps the editor scope apart from the mode scope, fires only on a change, and is about all sessions again on entering the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

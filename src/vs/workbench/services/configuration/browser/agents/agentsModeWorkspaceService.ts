@@ -30,6 +30,7 @@ import { IConfigurationCache, IEditableWorkspaceContextService, IWorkbenchConfig
 import { WorkspaceService } from '../configurationService.js';
 import { AgentsConfigurationService } from './agentsConfigurationService.js';
 import { AgentsWorkspaceContextService } from './agentsWorkspaceContextService.js';
+import { IAgentsModeWillChangeEvent } from '../../../agentsMode/common/agentsMode.js';
 
 /**
  * Setting that opts local editor windows into Agents mode. Turning it on or off
@@ -158,7 +159,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	private readonly _onDidChangeWorkspaceFolders = this._register(new Emitter<IWorkspaceFoldersChangeEvent>());
 	readonly onDidChangeWorkspaceFolders = this._onDidChangeWorkspaceFolders.event;
 
-	private readonly _onWillChangeAgentsMode = this._register(new Emitter<boolean>());
+	private readonly _onWillChangeAgentsMode = this._register(new Emitter<IAgentsModeWillChangeEvent>());
 	/**
 	 * Fires as the window is about to enter or leave Agents mode, before
 	 * the switch changes anything.
@@ -181,8 +182,6 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 
 	private _isAgentsMode = false;
 	get isAgentsMode(): boolean { return this._isAgentsMode; }
-	private _isEnteringAgentsMode = false;
-	get isEnteringAgentsMode(): boolean { return this._isEnteringAgentsMode; }
 
 	/**
 	 * The folders of the window's own workspace, which it shows outside the mode. A single folder is named by its own location,
@@ -217,6 +216,8 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	 * Enters or leaves Agents mode in place. Resolves once the switch
 	 * was applied and its change events were fired. When entering, the mode's
 	 * workspace takes `workspaceId`, by default the editor workspace's current id.
+	 * Passing `workspaceId` goes back into the mode the window just left, which
+	 * the will-change event reports as resumed.
 	 */
 	setAgentsMode(enabled: boolean, workspaceId?: string): Promise<void> {
 		return this.switchQueue.queue(async () => {
@@ -228,18 +229,13 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id }, this.services.uriIdentityService);
 				this.agents.value = await this.createAgentsDelegates(workspace);
 			}
-			this._isEnteringAgentsMode = enabled;
-			try {
-				this._onWillChangeAgentsMode.fire(enabled);
-				this.switchDelegates(enabled);
-				if (!enabled) {
-					this.agents.clear();
-					this.agentsWorkspace.clear();
-				}
-				this._onDidChangeAgentsMode.fire(enabled);
-			} finally {
-				this._isEnteringAgentsMode = false;
+			this._onWillChangeAgentsMode.fire({ active: enabled, resumed: enabled && workspaceId !== undefined });
+			this.switchDelegates(enabled);
+			if (!enabled) {
+				this.agents.clear();
+				this.agentsWorkspace.clear();
 			}
+			this._onDidChangeAgentsMode.fire(enabled);
 		});
 	}
 
