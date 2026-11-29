@@ -15,7 +15,7 @@ import { markAsSingleton, type IDisposable } from '../../../../base/common/lifec
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { editorBackground, editorForeground, editorSelectionBackground, editorSelectionForeground, editorInactiveSelection } from '../../../../platform/theme/common/colorRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
-import { editorActiveLineNumber, editorGutter, editorGutterFoldingControlForeground, editorLineNumbers, editorLineHighlight, editorLineHighlightBorder, editorInactiveLineHighlight, editorCursorForeground, editorCursorBackground, editorMultiCursorPrimaryForeground, editorMultiCursorPrimaryBackground, editorMultiCursorSecondaryForeground, editorMultiCursorSecondaryBackground, editorWhitespaces, editorIndentGuide1, editorIndentGuide2, editorIndentGuide3, editorIndentGuide4, editorIndentGuide5, editorIndentGuide6, editorActiveIndentGuide1, editorActiveIndentGuide2, editorActiveIndentGuide3, editorActiveIndentGuide4, editorActiveIndentGuide5, editorActiveIndentGuide6 } from '../../../common/core/editorColorRegistry.js';
+import { editorActiveLineNumber, editorDimmedLineNumber, editorGutter, editorGutterFoldingControlForeground, editorLineNumbers, editorLineHighlight, editorLineHighlightBorder, editorInactiveLineHighlight, editorCursorForeground, editorCursorBackground, editorMultiCursorPrimaryForeground, editorMultiCursorPrimaryBackground, editorMultiCursorSecondaryForeground, editorMultiCursorSecondaryBackground, editorWhitespaces, editorIndentGuide1, editorIndentGuide2, editorIndentGuide3, editorIndentGuide4, editorIndentGuide5, editorIndentGuide6, editorActiveIndentGuide1, editorActiveIndentGuide2, editorActiveIndentGuide3, editorActiveIndentGuide4, editorActiveIndentGuide5, editorActiveIndentGuide6 } from '../../../common/core/editorColorRegistry.js';
 import { EditorFontLigatures, EditorOption, editorGpuAcceleration, RenderLineNumbersType, TextEditorCursorBlinkingStyle, TextEditorCursorStyle } from '../../../common/config/editorOptions.js';
 import { Position } from '../../../common/core/position.js';
 import { TokenizationRegistry } from '../../../common/languages.js';
@@ -281,6 +281,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _decorationMarginsStale = false;
 	/** Gutter label of each view line as last sent to the renderer (mirrors its line list). */
 	private _sentGutterLabels: (string | undefined)[] = [];
+	/** Gutter label color of each view line as last sent ({@link _getGutterLabelForeground}). */
+	private _sentGutterLabelForegrounds: (number | undefined)[] = [];
 	/** 1-based view lines in {@link _decorationWindow} with a `lineNumberClassName` decoration. */
 	private _decoratedGutterLines = new Set<number>();
 	/**
@@ -840,6 +842,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			text: lineData.content,
 			tokens: this._buildTokens(lineData.tokens, colorMap, defaultForeground, textStyle),
 			gutterLabel: this._getGutterLabel(viewLineNumber),
+			gutterLabelForeground: this._getGutterLabelForeground(viewLineNumber),
 			continuesWithWrappedLine: lineData.continuesWithWrappedLine,
 			fauxIndentLength: lineData.minColumn - 1,
 			// Re-sending a line replaces its folding control too.
@@ -1022,6 +1025,22 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return viewLineNumber === viewModel.getLineCount() && viewModel.getLineLength(viewLineNumber) === 0;
 	}
 
+	/**
+	 * The packed color of a 1-based view line's gutter label when it isn't a
+	 * line-number color: `editor.renderFinalNewline: dimmed` draws the final
+	 * newline's number in `editorLineNumber.dimmedForeground`, or else the
+	 * line-number color at 40% alpha, even on the active line, as
+	 * `LineNumbersOverlay` does.
+	 */
+	private _getGutterLabelForeground(viewLineNumber: number): number | undefined {
+		if (this._context.configuration.options.get(EditorOption.renderFinalNewline) !== 'dimmed' || !this._isFinalNewlineLine(viewLineNumber)) {
+			return undefined;
+		}
+		const theme = this._context.theme;
+		const color = theme.getColor(editorDimmedLineNumber) ?? theme.getColor(editorLineNumbers)?.transparent(0.4);
+		return color ? this._packColor(color, 0) : undefined;
+	}
+
 	/** Model line number of the primary cursor (for relative/interval labels). */
 	private _primaryCursorModelLineNumber(): number {
 		const primary = this._cursorPositions[0];
@@ -1133,6 +1152,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._editorView!.applyDelta(delta);
 			if (delta.type === 'replaceLines') {
 				this._sentGutterLabels.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabel));
+				this._sentGutterLabelForegrounds.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelForeground));
 				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
 				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
 			}
@@ -1160,14 +1180,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		spliceUnsent(this._sentGutterLabels, start, deleteCount, insertCount);
+		spliceUnsent(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
 		spliceUnsent(this._sentTextStyle, start, deleteCount, insertCount);
 		this._lineState.spliceLines(start, deleteCount, insertCount);
 	}
 
 	/**
-	 * Gutter labels depend on other lines (inserts/deletes renumber everything
-	 * below), the primary cursor (relative/interval) and the `lineNumbers`
-	 * option, and text styles on decorations and (high-contrast) selections, so
+	 * Gutter labels and their colors depend on other lines (inserts/deletes
+	 * renumber everything below them and move the final newline), the primary
+	 * cursor (relative/interval) and the `lineNumbers` and `renderFinalNewline`
+	 * options, and text styles on decorations and (high-contrast) selections, so
 	 * a line's stored payload can go stale without its content changing. Send
 	 * the renderer's lines that it does not have, or whose label or text style
 	 * differs. Lines are compared again only after something they depend on
@@ -1183,6 +1205,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._sendLines(start, end, line => this._sentTextStyle[line] === undefined
 			|| ((all || line < checked.start || line >= checked.end)
 				&& (this._getGutterLabel(line + 1) !== this._sentGutterLabels[line]
+					|| this._getGutterLabelForeground(line + 1) !== this._sentGutterLabelForegrounds[line]
 					|| (line + 1 >= styled.start && line + 1 <= styled.end
 						&& this._lineTextStyle(line + 1).key !== this._sentTextStyle[line]))));
 		this._lineStateDirty = false;
@@ -1278,6 +1301,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				onUnexpectedError(err);
 			}
 			this._sentGutterLabels = [];
+			this._sentGutterLabelForegrounds = [];
 			this._sentTextStyle = [];
 			this._lineState.reset();
 			this._lineStateDirty = true;
@@ -1775,7 +1799,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// (Wrapping-column changes surface separately via `onLineMappingChanged`.)
 		// The caret style/blink options may have changed, so re-arm blinking.
 		this._updateBlinking();
-		// `lineNumbers` decides the gutter labels.
+		// `lineNumbers` and `renderFinalNewline` decide the gutter labels.
 		this._lineStateDirty = true;
 		return true;
 	}

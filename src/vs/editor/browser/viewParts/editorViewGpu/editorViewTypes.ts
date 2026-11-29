@@ -105,6 +105,7 @@ export interface LineInput {
 	text: string;
 	tokens?: TokenInput[];
 	gutterLabel?: string;
+	gutterLabelForeground?: number;
 	continuesWithWrappedLine?: boolean;
 	fauxIndentLength?: number;
 	indentGuideCount?: number;
