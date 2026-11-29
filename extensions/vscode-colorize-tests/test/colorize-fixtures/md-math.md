@@ -176,9 +176,15 @@ $$ \% Should not be highlighted $$
 
 Literal \$ before `admin` and `admin` before \$.
 
-Odd \\\$$ before `code` and \$$ after. Both escaped: \$\$.
+Odd \\\$\$ before `code` and \$\$ after.
 
 Even \\$x\$ + y\\$ and \\$$x\$$ + y\\$$.
+
+Adjacent \$$x$ and \$$$x$$.
+
+Adjacent with a final escaped dollar: \$$x\$$. And \$$$x\$$$.
+
+Not a single opener: \\$$x$.
 
 Continue $$x\$$ past the escaped delimiter
     and close here\\$$ outside.

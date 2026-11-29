@@ -18,8 +18,9 @@
 	],
 	"repository": {
 		"math_inline_single": {
+			"comment": "Both inline openers reject a preceding dollar only when that dollar is unescaped (preceded by an even number of backslashes).",
 			"name": "markup.math.inline.markdown",
-			"match": "(?<=\\s|\\W|^)(?<!\\$)(\\$)(?!\\$)((?:\\\\.|[^\\\\])+?)(\\$)(?!\\$)(?=\\s|\\W|$)",
+			"match": "(?<=\\s|\\W|^)(?<!(?<!\\\\)(?:\\\\\\\\)*\\$)(\\$)(?!\\$)((?:\\\\.|[^\\\\])+?)(\\$)(?!\\$)(?=\\s|\\W|$)",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.math.begin.markdown"
@@ -39,7 +40,7 @@
 		},
 		"math_inline_double": {
 			"name": "markup.math.inline.markdown",
-			"match": "(?<=\\s|\\W|^)(?<!\\$)(\\$\\$)((?:\\\\.|[^\\\\])+?)(\\$\\$)(?!\\$)(?=\\s|\\W|$)",
+			"match": "(?<=\\s|\\W|^)(?<!(?<!\\\\)(?:\\\\\\\\)*\\$)(\\$\\$)((?:\\\\.|[^\\\\])+?)(\\$\\$)(?!\\$)(?=\\s|\\W|$)",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.math.begin.markdown"
