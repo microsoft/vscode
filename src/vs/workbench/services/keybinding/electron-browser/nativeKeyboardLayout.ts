@@ -15,6 +15,7 @@ import { DispatchConfig, readKeyboardConfig } from '../../../../platform/keyboar
 import { IKeyboardEvent } from '../../../../platform/keybinding/common/keybinding.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { INativeKeyboardLayoutService } from './nativeKeyboardLayoutService.js';
+import { WAYLAND_KEYMAP_SETTING_ID } from '../../../../platform/keyboardLayout/common/keyboardLayoutService.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 
 export class KeyboardLayoutService extends Disposable implements IKeyboardLayoutService {
@@ -43,7 +44,17 @@ export class KeyboardLayoutService extends Disposable implements IKeyboardLayout
 				this._keyboardMapper = null;
 				this._onDidChangeKeyboardLayout.fire();
 			}
+			if (e.affectsConfiguration(WAYLAND_KEYMAP_SETTING_ID)) {
+				this._reportWaylandKeymapSetting();
+			}
 		}));
+		this._reportWaylandKeymapSetting();
+	}
+
+	private _reportWaylandKeymapSetting(): void {
+		if (OS === OperatingSystem.Linux) {
+			this._nativeKeyboardLayoutService.setWaylandKeymapEnabled(this._configurationService.getValue<boolean>(WAYLAND_KEYMAP_SETTING_ID) !== false);
+		}
 	}
 
 	public getRawKeyboardMapping(): IKeyboardMapping | null {
