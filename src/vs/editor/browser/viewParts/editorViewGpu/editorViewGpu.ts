@@ -495,7 +495,6 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				return;
 			}
 			this._decorationResolver.inlineBoxes = this._editorView.supportsInlineBoxes === true;
-			this._decorationResolver.tokenFonts = this._editorView.supportsTokenFonts === true;
 
 			// The renderer is ready; the planner still holds its initial full-reload
 			// state, so the first present sizes the mirror and sends the lines it paints.
@@ -1686,8 +1685,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/**
 	 * Mirror `LinesLayout`'s top padding, view-zone whitespace and special
 	 * line heights so the renderer places lines where VS Code's layout (and
-	 * hit testing) expects them. Returns `false` when they are needed but the
-	 * installed renderer cannot draw them.
+	 * hit testing) expects them. Returns `false` when padding or view zones
+	 * are needed but the installed renderer cannot draw them.
 	 */
 	private _syncVerticalLayout(): boolean {
 		const layout = [this._context.configuration.options.get(EditorOption.padding).top];
@@ -1705,9 +1704,6 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return true;
 		}
 		const editorView = this._editorView;
-		if (lineHeights.length > 0 && !editorView?.supportsLineHeights) {
-			return false;
-		}
 		if (!editorView?.setVerticalLayout) {
 			return layout.length === 1 && layout[0] === 0;
 		}
@@ -1718,7 +1714,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		editorView.setVerticalLayout({
 			paddingTop: layout[0],
 			whitespaces,
-			...(editorView.supportsLineHeights ? { lineHeights: lineHeights.map(l => ({ line: l.lineNumber - 1, height: l.height })) } : {}),
+			lineHeights: lineHeights.map(l => ({ line: l.lineNumber - 1, height: l.height })),
 		});
 		this._verticalLayout = layout;
 		this._lineHeights = lineHeights;
@@ -1734,7 +1730,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		if (!this._syncVerticalLayout()) {
-			this._reportUnsupportedRenderer(localize('editorView.verticalLayoutUnsupported', "The installed @vscode/editor-view package does not support view zones, editor padding or variable line heights. Update the package to use GPU rendering with them. Using DOM rendering instead."));
+			this._reportUnsupportedRenderer(localize('editorView.verticalLayoutUnsupported', "The installed @vscode/editor-view package does not support view zones or editor padding. Update the package to use GPU rendering with them. Using DOM rendering instead."));
 			return;
 		}
 

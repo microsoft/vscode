@@ -7,13 +7,9 @@ installed by the distro.
 
 Bracket-pair guides and view zones require a renderer exposing
 `setBracketGuides` and `setVerticalLayout`; these APIs are not in the initial
-npm `0.0.1` release. Pin `0.0.5` or later in the distro: it has them and every
-other API this integration uses, such as the end-of-line labels, inline boxes
-and per-line gutter label colors that 0.0.4 added, and the lines of their own
-height and tokens in their own font (`supportsLineHeights`,
-`supportsTokenFonts`) that 0.0.5 added. Older releases ignore those optional
-fields and keep their earlier drawing; for lines of their own height they
-return to DOM rendering (see below).
+npm `0.0.1` release. Pin `0.0.5` in the distro: it has them and every other API
+this integration uses, such as the lines of their own height and the tokens in
+their own font that 0.0.5 added.
 
 ## Distro setup
 
@@ -60,8 +56,7 @@ optional node modules, through `resolveAmdNodeModulePath`: from
 - Older renderer without `setVerticalLayout`: GPU rendering continues while the
   editor has no top padding or view zones. As soon as either is needed, it reports
   an unsupported package error and returns to DOM rendering instead of drawing
-  lines in the wrong place. A renderer without `supportsLineHeights` (0.0.4 and
-  older) does the same once a line has its own height.
+  lines in the wrong place.
 
 The existing `on` renderer is independent of this package and is unchanged.
 
@@ -72,8 +67,8 @@ removing it. To use a published release:
 
 ```sh
 mkdir -p node_modules/@vscode/editor-view
-npm pack @vscode/editor-view@0.0.4 --pack-destination /tmp
-tar -xzf /tmp/vscode-editor-view-0.0.4.tgz -C node_modules/@vscode/editor-view --strip-components=1
+npm pack @vscode/editor-view@0.0.5 --pack-destination /tmp
+tar -xzf /tmp/vscode-editor-view-0.0.5.tgz -C node_modules/@vscode/editor-view --strip-components=1
 ```
 
 To use a local renderer build, run `npm run build` in the package, then link it:
@@ -245,8 +240,8 @@ the token's `decorationColor` unless it is `currentcolor`, so a deprecated
 call is struck through in the editor foreground, not its text color. A font
 family or size other than the editor's (TextMate `fontFamily`/`fontSize` theme
 rules, `editor.allowVariableFonts`, and decorations with `fontFamily` or
-`fontSize`) becomes the token's `fontFamily`/`fontSize`, which renderers with
-`supportsTokenFonts` draw it in.
+`fontSize`) becomes the token's `fontFamily`/`fontSize`, which the renderer
+draws it in.
 
 With a renderer that draws inline boxes, a class's background, padding, corner
 radii and `vertical-align: middle` become a box around each of its token spans
@@ -260,9 +255,8 @@ The rest of a class's CSS, which the GPU cannot draw in place of DOM text, is
 left out, and the parts above still apply: borders and outlines, background
 images, other text decoration lines (dotted, wavy or dashed lines, overlines,
 and underlines at the default position, such as `goto-definition-link`'s and
-the extension API's `textDecoration`), margins, font size or family on older
-renderers or in a box, letter
-spacing, `display` changes, shadows and filters, and `::before`/`::after`
+the extension API's `textDecoration`), margins, font size or family in a box,
+letter spacing, `display` changes, shadows and filters, and `::before`/`::after`
 content of an `inlineClassName` (for `beforeContentClassName` and
 `afterContentClassName`, see below). Font weights from 600 are drawn bold.
 Text with `opacity: 0` or `visibility: hidden` is drawn invisible and keeps

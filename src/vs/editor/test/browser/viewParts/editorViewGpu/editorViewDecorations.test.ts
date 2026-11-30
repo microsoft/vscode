@@ -356,7 +356,7 @@ suite('EditorViewDecorationResolver', () => {
 		const red = { id: undefined, foreground: 0xff0000ff };
 		assert.deepStrictEqual(
 			['chip', 'boxed', 'padded', 'small', 'spaced', 'underlined', 'wavy', 'overlined', 'semibold', 'block', 'before', 'short-ghost', 'ghost-hidden', 'zero-size', 'no-display'].map(style),
-			[red, red, red, red, red, red, undefined, undefined, { id: undefined, bold: true }, red, undefined, { id: undefined, foreground: 0xffffff80, italic: true }, { id: undefined, opacity: 0 }, undefined, undefined],
+			[red, red, red, { ...red, fontSize: 9 }, red, red, undefined, undefined, { id: undefined, bold: true }, red, undefined, { id: undefined, foreground: 0xffffff80, italic: true }, { id: undefined, opacity: 0 }, undefined, undefined],
 		);
 	});
 
@@ -454,7 +454,7 @@ suite('EditorViewDecorationResolver', () => {
 			.monaco-editor .swatch { box-sizing: border-box; width: 0.8em; margin: 0.1em 0.2em 0 0.2em; display: inline-block; border: 1px solid red; }
 		`);
 		inlineResolver.setFontInfo(font);
-		assert.strictEqual(inlineResolver.resolveInlineStyle('other-font'), undefined, 'renderer without inline boxes');
+		assert.strictEqual(inlineResolver.resolveInlineStyle('bordered'), undefined, 'renderer without inline boxes');
 		assert.strictEqual(inlineResolver.resolveInlineWidth('gap'), undefined, 'renderer without inline boxes');
 
 		inlineResolver.inlineBoxes = true;
@@ -490,7 +490,7 @@ suite('EditorViewDecorationResolver', () => {
 		);
 	});
 
-	test('resolves font family and size changes when the renderer draws token fonts', () => {
+	test('resolves font family and size changes to token fonts', () => {
 		// TextMate `fontSize` rules scale `--editor-font-size`, which the editor sets.
 		editorRoot.style.setProperty('--editor-font-size', '10px');
 		const inlineResolver = resolver(`
@@ -504,9 +504,6 @@ suite('EditorViewDecorationResolver', () => {
 			const resolved = inlineResolver.resolveInlineStyle(className);
 			return resolved && { ...resolved, id: undefined };
 		};
-		assert.deepStrictEqual(style('heading'), { id: undefined, foreground: 0xffcc00ff }, 'renderer without token fonts');
-
-		inlineResolver.tokenFonts = true;
 		assert.deepStrictEqual({
 			heading: style('heading'),
 			serif: style('serif'),
