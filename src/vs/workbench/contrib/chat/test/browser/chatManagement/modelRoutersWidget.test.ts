@@ -317,6 +317,44 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
+	test('a form taller than the page scrolls with the workbench\'s scrollbar, which follows the field that takes the focus', async () => {
+		const { container, widget, button } = createWidget();
+		widget.layout(200, 900);
+		button('Add Router').click();
+		const page = container.querySelector<HTMLElement>('.model-routers-form-page')!;
+		const viewport = page.querySelector<HTMLElement>('.model-routers-form-viewport')!;
+		const scrolled = new Promise<void>(resolve => store.add(DOM.addDisposableListener(viewport, DOM.EventType.SCROLL, () => resolve())));
+		container.querySelector<HTMLElement>('[aria-label="Guidance for route 2"]')!.focus();
+		await scrolled;
+		const slider = page.querySelector<HTMLElement>('.model-routers-form-scrollable > .scrollbar.vertical > .slider')!;
+		assert.deepStrictEqual({ scrollsNatively: mainWindow.getComputedStyle(viewport).overflowY, nativeScrollbarWidth: viewport.offsetWidth - viewport.clientWidth, scrolled: viewport.scrollTop > 0, sliderMoved: parseFloat(slider.style.top) > 0 }, {
+			scrollsNatively: 'auto',
+			nativeScrollbarWidth: 0,
+			scrolled: true,
+			sliderMoved: true,
+		});
+	});
+
+	test('a route removed while the form is scrolled down leaves the route that takes the focus in view', async () => {
+		const { container, widget, button } = createWidget();
+		widget.layout(100, 900);
+		button('Add Router').click();
+		button('Add Route').click();
+		const viewport = container.querySelector<HTMLElement>('.model-routers-form-viewport')!;
+		const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(() => resolve())));
+		container.querySelector<HTMLElement>('[aria-label="Guidance for route 3"]')!.focus();
+		await nextFrame();
+		container.querySelector<HTMLElement>('[aria-label="Remove Route 3"]')!.click();
+		await nextFrame();
+		const focused = mainWindow.document.activeElement as HTMLElement;
+		const field = focused.getBoundingClientRect();
+		const view = viewport.getBoundingClientRect();
+		assert.deepStrictEqual({ focused: focused.getAttribute('aria-label'), inView: field.top >= view.top && field.bottom <= view.bottom }, {
+			focused: 'Route 2 name',
+			inView: true,
+		});
+	});
+
 	test('a router the agent warns about opens in the form when its file reads as a router, and its only route needs no when', async () => {
 		const { container, fileService, button, type, shows } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/broken.model-router.yaml');
