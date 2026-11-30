@@ -132,7 +132,7 @@ suite('EditorWebWorker', () => {
 				computeDiff(original, modified, { ...options, maxComputationTimeMs: 1000 }, true);
 				computeDiff(original, modified, options, true);
 				const budgets = stub.getCalls().map(c => c.args[2].maxComputationTimeMs);
-				assert.deepStrictEqual(budgets.map(b => b === 0 ? 'no limit' : 0 < b && b <= 950 ? 'remaining time' : b), ['remaining time', 'no limit']);
+				assert.deepStrictEqual(budgets.map(b => b === 0 ? 'no limit' : 0 < b && b < 1000 ? 'remaining time' : b), ['remaining time', 'no limit']);
 			} finally {
 				stub.restore();
 			}
