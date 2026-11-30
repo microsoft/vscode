@@ -30,7 +30,7 @@ suite('BasicInplaceReplace', () => {
 		assert.strictEqual(navigate('1.15', false), '0.15');
 		assert.strictEqual(navigate('0.29', true), '1.29');
 		assert.strictEqual(navigate('4.35', true), '5.35');
-		assert.strictEqual(navigate('-1.15', true), '-0.15');
+		assert.strictEqual(navigate('-1.12', true), '-0.12');
 	});
 
 	test('value sets', () => {
