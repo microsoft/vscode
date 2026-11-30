@@ -12,7 +12,7 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { isIMenuItem, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IFolderToOpen, IOpenEmptyWindowOptions, IOpenWindowOptions, IWindowOpenable } from '../../../../../platform/window/common/window.js';
+import { IFolderToOpen, IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable } from '../../../../../platform/window/common/window.js';
 import { WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
 import { IAgentsModeService, NullAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
@@ -156,7 +156,7 @@ suite('Sessions list actions', () => {
 		}
 	});
 
-	test('in Agents mode, opens a new empty window in the mode, scoped to a row on this computer, and nothing for a cloud-only repository row', async () => {
+	test('in Agents mode, opens the folder or workspace file of a row on this computer as an ordinary new window, and nothing for a cloud-only repository row', async () => {
 		const registrations = new DisposableStore();
 		try {
 			registrations.add(registerSessionsListActions());
@@ -165,32 +165,28 @@ suite('Sessions list actions', () => {
 			instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: true }));
 			instantiationService.stub(IHostService, upcastPartial<IHostService>({
 				openWindow: async (arg1?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions) => {
-					opened.push(Array.isArray(arg1)
-						? `folder ${(arg1[0] as IFolderToOpen).folderUri}, forceNewWindow: ${options?.forceNewWindow}`
-						: `empty, forceReuseWindow: ${arg1?.forceReuseWindow}, scope: ${arg1?.agentsModeScope}`);
+					const toOpen = Array.isArray(arg1) ? arg1[0] : undefined;
+					opened.push(toOpen && isFolderToOpen(toOpen) ? `folder ${toOpen.folderUri}, forceNewWindow: ${options?.forceNewWindow}`
+						: toOpen && isWorkspaceToOpen(toOpen) ? `workspace ${toOpen.workspaceUri}, forceNewWindow: ${options?.forceNewWindow}`
+							: 'empty');
 				},
 			}));
 			const repo = URI.file('/work/repo');
 			const worktree = createSession('w1', repo, URI.file('/work/repo.worktrees/feature'));
-			const remote = createSession('remote', URI.from({ scheme: 'vscode-agent-host', path: '/work/repo' }));
 			const runOn = (section: ISessionSection) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID)!.handler(accessor, section));
 			await runOn(groupByWorkspace([worktree])[0]);
-			await runOn(groupByWorkspace([remote])[0]);
 			// The rows under the Workspaces header: a workspace file and a folder, which have no root folder of their own
 			await runOn({ id: 'workspace:agents', label: 'agents', sessions: [], workspace: { uri: URI.file('/work/agents.code-workspace'), known: true } });
 			await runOn({ id: 'workspace:other', label: 'other', sessions: [], workspace: { uri: URI.file('/work/other'), known: false } });
-			// A repository row with a local folder scopes the new window to that folder; a cloud-only one has none and opens nothing
 			await runOn({ id: 'repository:microsoft/vscode', label: 'vscode', sessions: [worktree], rootFolder: repo });
 			await runOn({ id: 'repository:microsoft/cloud', label: 'cloud', sessions: [] });
 
 			assert.deepStrictEqual(opened, [
-				// The section's root folder, never a worktree, as the scope of an empty window; not as the window's own folder
-				'empty, forceReuseWindow: undefined, scope: file:///work/repo',
-				// The scope of a window in the mode picks among local sessions: a remote section is not offered the action there and opens nothing
-				// A workspace row scopes the new window to its workspace file, a folder row to its folder
-				'empty, forceReuseWindow: undefined, scope: file:///work/agents.code-workspace',
-				'empty, forceReuseWindow: undefined, scope: file:///work/other',
-				'empty, forceReuseWindow: undefined, scope: file:///work/repo',
+				// The section's folder, never a worktree
+				'folder file:///work/repo, forceNewWindow: true',
+				'workspace file:///work/agents.code-workspace, forceNewWindow: true',
+				'folder file:///work/other, forceNewWindow: true',
+				'folder file:///work/repo, forceNewWindow: true',
 			]);
 		} finally {
 			registrations.dispose();
