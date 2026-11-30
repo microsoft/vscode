@@ -6,8 +6,9 @@
 import assert from 'assert';
 import { Color } from '../../../../../../base/common/color.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ColorScheme } from '../../../../../../platform/theme/common/theme.js';
 import { TestColorTheme } from '../../../../../../platform/theme/test/common/testThemeService.js';
-import { MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_UNFOCUSED_HOVER_BACKGROUND } from '../../../../../common/theme.js';
+import { MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, TAB_ACTIVE_BACKGROUND, TAB_HOVER_BACKGROUND, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_UNFOCUSED_HOVER_BACKGROUND } from '../../../../../common/theme.js';
 import { ColorThemeData } from '../../../../../services/themes/common/colorThemeData.js';
 import { applySessionViewThemeColors } from '../../../browser/parts/sessionBarStyles.js';
 import { activeSessionViewBackground, activeSessionViewForeground, inactiveSessionViewBackground, inactiveSessionViewForeground } from '../../../common/theme.js';
@@ -120,5 +121,55 @@ suite('Sessions - SessionBarStyles', () => {
 			unfocusedHoverActionBackground: hoverTabBackground.makeOpaque(background).toString(),
 			unfocusedActiveHoverActionBackground: activeHoverTabBackground.makeOpaque(background).toString(),
 		});
+	});
+
+	test('chat action backgrounds respect legacy and explicit modern colors', () => {
+		const element = document.createElement('div');
+		const theme = ColorThemeData.createLoadedEmptyTheme('test', 'test');
+		const read = () => {
+			applySessionViewThemeColors(element, theme, true);
+			return [
+				element.style.getPropertyValue('--chat-modern-tab-action-active-background'),
+				element.style.getPropertyValue('--chat-modern-tab-action-hover-background'),
+				element.style.getPropertyValue('--chat-modern-tab-action-active-hover-background'),
+				element.style.getPropertyValue('--chat-modern-tab-action-unfocused-active-background'),
+			];
+		};
+		theme.setCustomColors({
+			[activeSessionViewBackground]: '#102030',
+			[TAB_ACTIVE_BACKGROUND]: '#112233',
+			[TAB_HOVER_BACKGROUND]: '#445566',
+		});
+		const legacy = read();
+		theme.setCustomColors({
+			[activeSessionViewBackground]: '#102030',
+			[TAB_ACTIVE_BACKGROUND]: '#112233',
+			[TAB_HOVER_BACKGROUND]: '#445566',
+			[MODERN_EDITOR_TAB_ACTIVE_BACKGROUND]: '#778899',
+			[MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND]: '#abcdef',
+			[MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND]: '#123456',
+			[MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND]: '#789abc',
+		});
+		const explicit = read();
+		assert.deepStrictEqual({ legacy, explicit }, {
+			legacy: ['#112233', '#445566', '#445566', '#112233'],
+			explicit: ['#abcdef', '#123456', '#789abc', '#abcdef'],
+		});
+	});
+
+	test('chat action backgrounds use colors defined by the theme', () => {
+		const element = document.createElement('div');
+		const theme = ColorThemeData.createUnloadedThemeForThemeType(ColorScheme.DARK, {
+			[activeSessionViewBackground]: '#102030',
+			[MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND]: '#abcdef',
+			[MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND]: '#123456',
+			[MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND]: '#789abc',
+		});
+		applySessionViewThemeColors(element, theme, true);
+		assert.deepStrictEqual([
+			element.style.getPropertyValue('--chat-modern-tab-action-active-background'),
+			element.style.getPropertyValue('--chat-modern-tab-action-hover-background'),
+			element.style.getPropertyValue('--chat-modern-tab-action-active-hover-background'),
+		], ['#abcdef', '#123456', '#789abc']);
 	});
 });

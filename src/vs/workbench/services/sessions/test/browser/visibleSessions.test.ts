@@ -1127,6 +1127,27 @@ suite('VisibleSessions', () => {
 		});
 	});
 
+	test('swapSlots swaps the places of two slots, each keeping its session, pane and pin, and activates the first; anything but two distinct slots changes nothing', () => {
+		const replaced: string[] = [];
+		const model = createModel(session => replaced.push(session.sessionId));
+		const [A, B, C] = ['A', 'B', 'C'].map(id => stubSession(id));
+		model.restoreGrid([{ session: A, sticky: true }, { session: B, sticky: false }, { session: C, sticky: false }], 1);
+		const [paneOfA, paneOfB, paneOfC] = model.slotPanes.get();
+
+		const swapped = model.swapSlots('C', 'A');
+		const rejected = [model.swapSlots('A', 'A'), model.swapSlots('A', 'X'), model.swapSlots(undefined, 'A')];
+
+		assert.deepStrictEqual({ swapped, rejected, ...snapshot(model), panes: model.slotPanes.get(), replaced }, {
+			swapped: true,
+			rejected: [false, false, false],
+			visible: ['C', 'B', 'A'],
+			active: 'C',
+			sticky: ['A'],
+			panes: [paneOfC, paneOfB, paneOfA],
+			replaced: [],
+		});
+	});
+
 	suite('restoreGrid', () => {
 
 		test('builds the grid in order with the correct active and sticky slots', () => {
@@ -2014,6 +2035,35 @@ suite('VisibleSessions - active chat removal fallback', () => {
 			inWindow: ['main'],
 			back: ['main', 'second'],
 		});
+	});
+
+	test('an active chat that another surface takes from the grid falls back to the last tab, or to the nearest chat it came from when asked', () => {
+		const main = makeChat('main');
+		const source = makeChat('source');
+		const last = makeChat('last');
+		const side: IChat = { ...makeChat('side'), origin: { kind: ChatOriginKind.SideChat, parentChat: source.resource } };
+		const nested: IChat = { ...makeChat('nested'), origin: { kind: ChatOriginKind.SideChat, parentChat: side.resource } };
+		const { session } = createSession([main, source, side, nested, last]);
+		const model = createModel();
+		model.setActive(session);
+		const visible = model.activePane.get()!;
+		const fallbackWhenHidden = (chat: IChat, options?: { readonly showAncestorInstead?: boolean }) => {
+			model.setActiveChat(session, chat);
+			const hold = model.hideChatFromGrid(session.sessionId, chat.resource, options);
+			const fallback = visible.chat.get()?.title.get();
+			hold.dispose();
+			return fallback;
+		};
+
+		const fallbacks = {
+			byDefault: fallbackWhenHidden(side),
+			ancestor: fallbackWhenHidden(side, { showAncestorInstead: true }),
+		};
+		const sideHold = model.hideChatFromGrid(session.sessionId, side.resource, { showAncestorInstead: true });
+		const nestedFallback = fallbackWhenHidden(nested, { showAncestorInstead: true });
+		sideHold.dispose();
+
+		assert.deepStrictEqual({ ...fallbacks, nested: nestedFallback }, { byDefault: 'last', ancestor: 'source', nested: 'source' });
 	});
 });
 

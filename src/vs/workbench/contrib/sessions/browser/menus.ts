@@ -26,6 +26,8 @@ export const Menus = {
 	BlockedSessionsHeader: new MenuId('SessionsBlockedSessionsHeader'),
 	BlockedSessionsItem: new MenuId('SessionsBlockedSessionsItem'),
 	SidebarSessionsHeader: new MenuId('SessionsSidebarSessionsHeader'),
+	/** The New menu of the sessions header of the Agents window, which the dropdown of the New split button opens. */
+	SidebarSessionsNew: new MenuId('SessionsSidebarSessionsNew'),
 	SessionSectionNewSession: new MenuId('SessionsSessionSectionNewSession'),
 	SessionsViewFilter: new MenuId('SessionsViewPaneFilterSubMenu'),
 	SessionsViewOrdering: new MenuId('SessionsViewOrdering'),
@@ -96,6 +98,12 @@ export const Menus = {
 	 * dropdown puts the list on the left or right of the diffs.
 	 */
 	MultiDiffFileListToggle: new MenuId('SessionsMultiDiffFileListToggle'),
+	/**
+	 * The Toggle Files split button of the header row that a Changes editor draws itself, such as in an editor window:
+	 * Toggle Files is its primary action, and its dropdown switches the list between a list and a tree, and puts it on
+	 * either side of the diffs.
+	 */
+	ChangesEditorFileListToggle: new MenuId('SessionsChangesEditorFileListToggle'),
 	SessionsEditorTitle: new MenuId('SessionsEditorTitle'),
 	SessionsDiffEditorView: new MenuId('SessionsDiffEditorView'),
 	EmptyChangesActions: new MenuId('SessionsEmptyChangesActions'),
@@ -114,7 +122,6 @@ export const Menus = {
 	/** The positions of the Session Activity Bar, docked to the window edge or floating beside the chat, a submenu of {@link SessionActivityBarContext}. */
 	SessionActivityBarPosition: new MenuId('SessionActivityBarPosition'),
 	ChangesFilesView: new MenuId('SessionsChangesFilesView'),
-	ChangesFilesViewAndPosition: new MenuId('SessionsChangesFilesViewAndPosition'),
 	/**
 	 * Entries merged into the dropdown of the changes button bar's primary
 	 * button. A submenu contributed to its `primary` group names a group of

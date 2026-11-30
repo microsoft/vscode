@@ -146,6 +146,12 @@ export class ProtocolError extends Error {
 }
 
 /**
+ * An error a client raises itself, rather than an error response its host answered with, which may use the same code: its
+ * connection failures, timeouts, local authentication expiry, and its own validation of a host's result.
+ */
+export class ClientProtocolError extends ProtocolError { }
+
+/**
  * VS Code-specific extension: set the auth token on the server.
  * Not yet part of the official protocol.
  */

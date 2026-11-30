@@ -19,7 +19,7 @@ import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quic
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { extUri, extUriIgnorePathCase, IExtUri } from '../../../../../base/common/resources.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
-import { IFolderLocation, IResolvedFolderLocation, IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
+import { IFolderLocation, IResolvedFolderLocation, IWorkspaceFolderLocationProvider, IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { IWorkspaceContextService, Workspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { resolveOnboardingTarget } from '../../../onboarding/browser/spotlight/onboardingTarget.js';
 import { ISpotlightPayload } from '../../../onboarding/browser/spotlight/spotlightTypes.js';
@@ -30,6 +30,13 @@ import { IStatusbarEntry, IStatusbarService, StatusbarAlignment } from '../../..
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceEditingService } from '../../../../services/workspaces/common/workspaceEditing.js';
 import { FolderLocationStatusBarContribution, RETURN_TO_PRIMARY_FOLDER_LOCATION_COMMAND_ID, SWITCH_FOLDER_LOCATION_COMMAND_ID } from '../../browser/folderLocationStatusBar.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
+import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
+import { WorkspaceFolderLocationService } from '../../../../services/workspaces/common/workspaceFolderLocationService.js';
 
 function identityFake(getWorkspace: () => Workspace) {
 	return {
@@ -344,7 +351,7 @@ suite('FolderLocationStatusBarContribution', () => {
 			let workspace = new Workspace('id', [new WorkspaceFolder({ uri: atPrimary ? primary : alternate, name: 'project', index: 0 })], false, null, () => false, undefined, primary);
 			const accessor = {
 				get: (id: unknown) => id === IWorkspaceContextService ? { getWorkspace: () => workspace }
-					: id === IWorkspaceFolderLocationService ? { ...identityFake(() => workspace), getLocation: () => atPrimary ? undefined : { uri: alternate, label: 'Alternate', description: 'feature/x', icon: Codicon.gitBranch, group: 'Worktrees', providerId: 'worktrees' }, getLocationGroups: async () => { await lookup; return [{ providerId: 'worktrees', label: 'Worktrees', locations: [{ uri: alternate, label: 'Alternate', description: 'feature/x', icon: Codicon.gitBranch }, { uri: URI.file('/work/other'), label: 'Other' }] }]; } }
+					: id === IWorkspaceFolderLocationService ? { ...identityFake(() => workspace), getLocation: () => atPrimary ? undefined : { uri: alternate, label: 'Alternate', description: 'feature/x', icon: Codicon.gitBranch, group: 'Worktrees', providerId: 'worktrees' }, getLocationGroups: async () => { await lookup; return [{ providerId: 'worktrees', label: 'Worktrees', locations: [{ uri: alternate, label: 'Alternate', description: 'feature/x', icon: Codicon.gitBranch }, { uri: URI.file('/work/other'), label: 'Other', icon: Codicon.folder }] }]; } }
 						: id === IUriIdentityService ? { extUri }
 							: id === IQuickInputService ? {
 								createQuickPick: () => {
@@ -383,7 +390,7 @@ suite('FolderLocationStatusBarContribution', () => {
 				shown: [
 					{ uri: primary.toString(), label: 'project', iconClass: 'codicon codicon-folder', description: undefined },
 					{ uri: alternate.toString(), label: 'Alternate', iconClass: 'codicon codicon-git-branch', description: 'feature/x (Current)' },
-					{ uri: URI.file('/work/other').toString(), label: 'Other', iconClass: 'codicon codicon-git-branch-checkout', description: undefined }
+					{ uri: URI.file('/work/other').toString(), label: 'Other', iconClass: 'codicon codicon-folder', description: undefined }
 				],
 				active: alternate.toString(),
 				calls: []
@@ -507,7 +514,7 @@ suite('FolderLocationStatusBarContribution', () => {
 					};
 					const accessor = {
 						get: (id: unknown) => id === IWorkspaceContextService ? { getWorkspace: () => workspace }
-							: id === IWorkspaceFolderLocationService ? { ...identityFake(() => workspace), getLocation: () => extUri.isEqual(folder, primary) ? undefined : ({ uri: alternate, label: 'Alternate', group: 'Worktrees', providerId: 'worktrees' }), getLocationGroups: async () => locations.length ? [{ providerId: 'worktrees', label: 'Worktrees', locations }] : [] }
+							: id === IWorkspaceFolderLocationService ? { ...identityFake(() => workspace), getLocation: () => extUri.isEqual(folder, primary) ? undefined : ({ uri: alternate, label: 'Alternate', icon: Codicon.folder, group: 'Worktrees', providerId: 'worktrees' }), getLocationGroups: async () => locations.length ? [{ providerId: 'worktrees', label: 'Worktrees', locations }] : [] }
 								: id === IUriIdentityService ? { extUri }
 									: id === IActionWidgetService ? widget
 										: id === IWorkspaceEditingService ? { setFolderLocation: async (l: URI) => { calls.push(l.toString()); } } : undefined
@@ -515,7 +522,7 @@ suite('FolderLocationStatusBarContribution', () => {
 					await CommandsRegistry.getCommand(SWITCH_FOLDER_LOCATION_COMMAND_ID)!.handler(accessor, 'status.workspace.folderLocation');
 					return { calls, seededRows, rows: shownItems.length, focused, updateOptions };
 				};
-				const worktrees = [{ uri: alternate, label: 'Alternate' }, { uri: other, label: 'Other' }];
+				const worktrees = [{ uri: alternate, label: 'Alternate', icon: Codicon.folder }, { uri: other, label: 'Other', icon: Codicon.folder }];
 				const chooseWorktree = (label: string) => (items: ListItem[]) => {
 					// As the submenu runs its action, then selects its row
 					const row = items.find(item => item.submenuActions)!;
@@ -553,7 +560,7 @@ suite('FolderLocationStatusBarContribution', () => {
 				};
 				const accessor = {
 					get: (id: unknown) => id === IWorkspaceContextService ? { getWorkspace: () => workspace }
-						: id === IWorkspaceFolderLocationService ? { ...identityFake(() => workspace), getLocation: () => undefined, getLocationGroups: async () => [{ providerId: 'worktrees', label: 'Worktrees', locations: [{ uri: alternate, label: 'Alternate' }] }, { providerId: 'cloud', label: undefined, locations: [{ uri: URI.file('/work/cloud'), label: 'Cloud', icon: Codicon.cloud }] }] }
+						: id === IWorkspaceFolderLocationService ? { ...identityFake(() => workspace), getLocation: () => undefined, getLocationGroups: async () => [{ providerId: 'worktrees', label: 'Worktrees', locations: [{ uri: alternate, label: 'Alternate', icon: Codicon.folder }] }, { providerId: 'cloud', label: undefined, locations: [{ uri: URI.file('/work/cloud'), label: 'Cloud', icon: Codicon.cloud }] }] }
 							: id === IUriIdentityService ? { extUri }
 								: id === IActionWidgetService ? widget
 									: id === IWorkspaceEditingService ? { setFolderLocation: async () => { } } : undefined
@@ -564,6 +571,53 @@ suite('FolderLocationStatusBarContribution', () => {
 					{ label: 'Worktrees', check: 'blank', submenu: ['Alternate'] },
 					{ label: 'Cloud', check: 'blank', submenu: undefined },
 					{ label: 'project', check: 'check', submenu: undefined },
+				]);
+			} finally {
+				anchor.remove();
+			}
+		});
+
+		test('names the row of each provider\'s locations as the provider names them, with no name of its own for any kind of location', async () => {
+			const anchor = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+			anchor.id = 'status.workspace.folderLocation';
+			try {
+				type ListItem = { label: string; submenuActions?: { label: string }[] };
+				const workspace = new Workspace('id', [new WorkspaceFolder({ uri: primary, name: 'project', index: 0 })], false, null, () => false, undefined, primary);
+				const contextService = new TestContextService(workspace);
+				const labelService = new class extends mock<ILabelService>() {
+					override registerWorkspaceLabelDecorator() { return toDisposable(() => { }); }
+				}();
+				const uriIdentityService = ds.add(new UriIdentityService(ds.add(new FileService(new NullLogService()))));
+				const folderLocationService = ds.add(new WorkspaceFolderLocationService(uriIdentityService, contextService, labelService));
+				const provider = (id: string, label: string, locations: IFolderLocation[]): IWorkspaceFolderLocationProvider => ({
+					id,
+					label,
+					provideLocations: async () => locations,
+					resolveLocation: async (_primary, uri) => locations.find(candidate => extUri.isEqual(candidate.uri, uri)),
+				});
+				ds.add(folderLocationService.registerProvider(provider('worktrees', 'Worktrees', [{ uri: alternate, label: 'Alternate', icon: Codicon.folder }])));
+				ds.add(folderLocationService.registerProvider(provider('copies', 'Cloud Copies', [{ uri: URI.file('/work/copy'), label: 'Copy', icon: Codicon.folder }])));
+				let rows: ListItem[] = [];
+				let delegate!: { onSelect(item: unknown): void; onHide(): void };
+				const widget = {
+					show: (_user: string, _preview: boolean, _items: ListItem[], shownDelegate: typeof delegate) => { delegate = shownDelegate; },
+					focusItemById: () => { },
+					updateItems: (items: ListItem[]) => { rows = items; queueMicrotask(() => delegate.onHide()); },
+					hide: () => delegate.onHide()
+				};
+				const accessor = {
+					get: (id: unknown) => id === IWorkspaceContextService ? contextService
+						: id === IWorkspaceFolderLocationService ? folderLocationService
+							: id === IUriIdentityService ? uriIdentityService
+								: id === IActionWidgetService ? widget
+									: id === IWorkspaceEditingService ? { setFolderLocation: async () => { } } : undefined
+				} as unknown as ServicesAccessor;
+				await CommandsRegistry.getCommand(SWITCH_FOLDER_LOCATION_COMMAND_ID)!.handler(accessor, 'status.workspace.folderLocation');
+
+				assert.deepStrictEqual(rows.map(row => ({ label: row.label, submenu: row.submenuActions?.map(action => action.label) })), [
+					{ label: 'Worktrees', submenu: ['Alternate'] },
+					{ label: 'Cloud Copies', submenu: ['Copy'] },
+					{ label: 'project', submenu: undefined },
 				]);
 			} finally {
 				anchor.remove();
@@ -600,8 +654,8 @@ suite('FolderLocationStatusBarContribution', () => {
 					get: (id: unknown) => id === IWorkspaceContextService ? { getWorkspace: () => workspace }
 						: id === IWorkspaceFolderLocationService ? {
 							...identityFake(() => workspace),
-							getLocation: () => ({ uri: alternate, label: 'Alternate', group: 'Worktrees', providerId: 'two' }),
-							getLocationGroups: async () => [{ providerId: 'one', label: 'Worktrees', locations: [{ uri: first, label: 'First' }] }, { providerId: 'two', label: 'Worktrees', locations: [{ uri: alternate, label: 'Alternate' }, { uri: second, label: 'Second' }] }]
+							getLocation: () => ({ uri: alternate, label: 'Alternate', icon: Codicon.folder, group: 'Worktrees', providerId: 'two' }),
+							getLocationGroups: async () => [{ providerId: 'one', label: 'Worktrees', locations: [{ uri: first, label: 'First', icon: Codicon.folder }] }, { providerId: 'two', label: 'Worktrees', locations: [{ uri: alternate, label: 'Alternate', icon: Codicon.folder }, { uri: second, label: 'Second', icon: Codicon.folder }] }]
 						}
 							: id === IUriIdentityService ? { extUri }
 								: id === IActionWidgetService ? widget

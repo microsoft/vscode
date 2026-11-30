@@ -592,7 +592,7 @@ suite('PromptValidator', () => {
 			assert.deepStrictEqual(
 				markers.map(m => ({ severity: m.severity, message: m.message, tags: m.tags })),
 				[
-					{ severity: MarkerSeverity.Hint, message: `Attribute 'applyTo' is not supported in VS Code agent files. Supported: agents, argument-hint, description, disable-model-invocation, github, handoffs, hooks, model, model-policy, name, reasoning-effort, target, tools, user-invocable.`, tags: [MarkerTag.Unnecessary] },
+					{ severity: MarkerSeverity.Hint, message: `Attribute 'applyTo' is not supported in VS Code agent files. Supported: agents, argument-hint, description, disable-model-invocation, github, handoffs, hooks, model, model-policy, name, reasoning-effort, target, tools, user-invocable, vscode.`, tags: [MarkerTag.Unnecessary] },
 				]
 			);
 		});
@@ -1534,6 +1534,18 @@ suite('PromptValidator', () => {
 			assert.deepStrictEqual(markers, [], 'VS Code target should validate normally');
 		});
 
+		test('vscode target agent accepts wildcard tools', async () => {
+			const content = [
+				'---',
+				'description: "VS Code agent"',
+				'target: vscode',
+				`tools: ['*']`,
+				'---',
+				'Body',
+			].join('\n');
+			assert.deepStrictEqual(await validate(content, PromptsType.agent), []);
+		});
+
 		test('vscode target agent marks unknown tools as unnecessary hints', async () => {
 			const content = [
 				'---',
@@ -1816,6 +1828,17 @@ suite('PromptValidator', () => {
 			].join('\n');
 			const markers = await validate(content, PromptsType.agent);
 			assert.deepStrictEqual(markers.map(m => m.message), [], `No warnings about agents attribute when agent tool is in header`);
+		});
+
+		test('wildcard tools include agent tool when agents are specified', async () => {
+			const content = [
+				'---',
+				'description: "Test"',
+				`agents: ['agent', 'Plan']`,
+				`tools: ['*']`,
+				'---',
+			].join('\n');
+			assert.deepStrictEqual(await validate(content, PromptsType.agent), []);
 		});
 
 		test('agents attribute with non-empty value requires agent tool 4', async () => {

@@ -14,6 +14,7 @@ minimumReleaseAgeExclude:
   - '@vscode/*'
   - '@xterm/*'
   - node-pty
+  - vscode-textmate
 strictDepBuilds: true
 sideEffectsCache: false
 verifyDepsBeforeRun: false
@@ -39,7 +40,6 @@ allowBuilds:
   node-pty@1.2.0-beta.18: true
   ssh2: false
 overrides:
-  node-gyp-build: 4.8.1
   kerberos@2.1.1>node-addon-api: 7.1.0
   koffi: 3.2.1
   yauzl: ^3.3.1

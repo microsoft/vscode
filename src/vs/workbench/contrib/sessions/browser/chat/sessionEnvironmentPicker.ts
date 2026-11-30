@@ -75,6 +75,11 @@ export function getSessionCreationEnvironments(providers: readonly ISessionsProv
 	return environments;
 }
 
+/** Labels the environment that runs the selected folder in the Dev Container that the folder configures, unlike standalone Dev Containers. */
+export function getFolderDevContainerEnvironmentLabel(): string {
+	return localize('environmentPicker.container', "Dev Container for Folder");
+}
+
 /** Describes a remote independently of picker visibility so an existing draft can retain its destination. */
 export function getRemoteSessionCreationEnvironment(provider: ISessionsProvider, containerRequested = false): ISessionCreationEnvironment | undefined {
 	if (!isRemoteSessionCreationEnvironment(provider)) {
@@ -83,7 +88,7 @@ export function getRemoteSessionCreationEnvironment(provider: ISessionsProvider,
 	return {
 		id: containerRequested ? `container:${provider.id}` : provider.id,
 		kind: containerRequested ? 'container' : 'remote',
-		label: containerRequested ? localize('environmentPicker.container', "Dev Container") : provider.label,
+		label: containerRequested ? getFolderDevContainerEnvironmentLabel() : provider.label,
 		icon: containerRequested ? Codicon.remote : provider.icon, providerIds: [provider.id],
 		description: getAgentHostConnectionStatusLabel(provider.connectionStatus.get()),
 	};
@@ -155,6 +160,8 @@ export class SessionEnvironmentPicker extends Disposable {
 		private readonly selected: IObservable<ISessionCreationEnvironment | undefined>,
 		private readonly select: (environment: ISessionCreationEnvironment) => Promise<void>,
 		private readonly getActions: (environment: ISessionCreationEnvironment) => IAction[] = () => [],
+		/** A line shown below an environment, such as what switching to it changes for the draft. */
+		private readonly getDetail: (environment: ISessionCreationEnvironment) => string | undefined = () => undefined,
 		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
@@ -248,6 +255,7 @@ export class SessionEnvironmentPicker extends Disposable {
 			kind: ActionListItemKind.Action,
 			label: environment.label,
 			description: environment.description,
+			detail: this.getDetail(environment),
 			hover: { content: this.getEnvironmentHover(environment, escapeMarkdownSyntaxTokens) },
 			ariaDescription: this.getEnvironmentHover(environment, text => text),
 			submenuActions: showManage && this.isManagedInRemotes(environment) ? undefined : this.getActions(environment),
@@ -303,7 +311,7 @@ export class SessionEnvironmentPicker extends Disposable {
 				}
 			},
 		}, trigger, undefined, [], {
-			getAriaLabel: item => [item.description, item.ariaDescription].reduce<string>((label, part) => typeof part === 'string' && part
+			getAriaLabel: item => [item.description, item.detail, item.ariaDescription].reduce<string>((label, part) => typeof part === 'string' && part
 				? localize('environmentPicker.item', "{0}, {1}", label, part) : label, item.label ?? ''),
 			getWidgetAriaLabel: () => localize('environmentPicker.title', "Environment"),
 		}, ENVIRONMENT_PICKER_LIST_OPTIONS);

@@ -129,7 +129,7 @@ suite('SessionEnvironmentPicker', () => {
 		}, { environments: [], workspace, workspaceSelection: true });
 	});
 
-	test('connection descriptions use the shared Connected, Connecting and Disconnected labels', () => {
+	test('connection descriptions use the shared connection status labels', () => {
 		const states = [
 			RemoteAgentHostConnectionStatus.connected, RemoteAgentHostConnectionStatus.connecting,
 			RemoteAgentHostConnectionStatus.disconnected, RemoteAgentHostConnectionStatus.reconnecting,
@@ -139,7 +139,7 @@ suite('SessionEnvironmentPicker', () => {
 			...provider(`agenthost-remote-${index}`, 'remote'), connectionStatus: constObservable(connectionStatus),
 		}));
 		assert.deepStrictEqual(getSessionCreationEnvironments(providers).map(environment => environment.description), [
-			'Connected', 'Connecting', 'Disconnected', 'Disconnected', 'Disconnected',
+			'Connected', 'Connecting', 'Disconnected', 'Reconnecting', 'Update required',
 		]);
 	});
 
@@ -203,7 +203,7 @@ suite('SessionEnvironmentPicker', () => {
 				picker: environments.map(environment => environment.id),
 				resolved: selected && getEnvironmentWorkspaceProvider(selected, [remote], folder)?.id,
 			}, {
-				selected: { id: containerRequested ? `container:${remote.id}` : remote.id, kind: containerRequested ? 'container' : 'remote', label: containerRequested ? 'Dev Container' : remote.label, providers: [remote.id] },
+				selected: { id: containerRequested ? `container:${remote.id}` : remote.id, kind: containerRequested ? 'container' : 'remote', label: containerRequested ? 'Dev Container for Folder' : remote.label, providers: [remote.id] },
 				picker: ['local'], resolved: remote.id,
 			});
 		});
@@ -247,7 +247,7 @@ suite('SessionEnvironmentPicker', () => {
 		instantiation.stub(IRemoteAgentHostService, new NullRemoteAgentHostService());
 		instantiation.stub(IMissionControlEnvironmentService, { enabled: false, hosts: constObservable([]) });
 		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
-		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, cloud]), selected, async environment => selected.set(environment, undefined), () => []));
+		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, cloud]), selected, async environment => selected.set(environment, undefined), () => [], () => undefined));
 		const container = dom.$('div');
 		dom.append(container, dom.$('span', undefined, 'Repository'));
 		store.add(picker.render(container, {
@@ -273,6 +273,40 @@ suite('SessionEnvironmentPicker', () => {
 			ariaLabels: ['This Computer, Run this session directly on this computer', 'Cloud, Run this session in the cloud on GitHub'],
 			selected: 'cloud', ariaLabel: 'Environment where the agent runs: Cloud', expanded: 'false', toolbar: true,
 			tooltipLabels: ['Environment where the agent runs: This Computer', 'Environment where the agent runs: Cloud'],
+		});
+	});
+
+	test('shows an environment\'s detail below it and in its accessible name', () => {
+		const instantiation = store.add(new TestInstantiationService());
+		let items: readonly { readonly detail?: string; readonly label?: string }[] = [];
+		let ariaLabels: (string | undefined)[] = [];
+		instantiation.stub(IActionWidgetService, upcastPartial<IActionWidgetService>({
+			isVisible: false,
+			hide: () => { },
+			show: (...args: Parameters<IActionWidgetService['show']>) => {
+				const [, , shown, , , , , accessibilityProvider] = args;
+				items = shown;
+				ariaLabels = shown.map(item => accessibilityProvider?.getAriaLabel?.(item)?.toString());
+			},
+		}));
+		instantiation.stub(IMenuService, { getMenuActions: () => [] });
+		instantiation.stub(IContextKeyService, new MockContextKeyService());
+		instantiation.stub(IKeybindingService, new MockKeybindingService());
+		instantiation.stub(IHoverService, NullHoverService);
+		instantiation.stub(ICommandService, {});
+		const configuration = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: false });
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		instantiation.stub(IConfigurationService, configuration);
+		instantiation.stub(ISessionsProvidersService, { getProvider: () => undefined });
+		instantiation.stub(IRemoteAgentHostService, new NullRemoteAgentHostService());
+		instantiation.stub(IMissionControlEnvironmentService, { enabled: false, hosts: constObservable([]) });
+		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
+		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, cloud]), observableValue<ISessionCreationEnvironment | undefined>('environment', local), async () => { }, () => [], environment => environment === cloud ? 'Uses only one folder' : undefined));
+		store.add(picker.render(dom.$('div')));
+		picker.showPicker();
+		assert.deepStrictEqual({ details: items.map(item => item.detail), ariaLabels }, {
+			details: [undefined, 'Uses only one folder'],
+			ariaLabels: ['This Computer, Run this session directly on this computer', 'Cloud, Uses only one folder, Run this session in the cloud on GitHub'],
 		});
 	});
 
@@ -320,8 +354,8 @@ suite('SessionEnvironmentPicker', () => {
 					.map(item => ({ hover: item.hover?.content, aria: accessibilityProvider?.getAriaLabel?.(item)?.toString() }));
 			},
 		}));
-		const container: ISessionCreationEnvironment = { id: 'container:local', kind: 'container', label: 'Dev Container', icon: Codicon.remote, providerIds: [LOCAL_AGENT_HOST_PROVIDER_ID] };
-		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, cloud, ...getSessionCreationEnvironments(providers), container]), observableValue<ISessionCreationEnvironment | undefined>(store, local), async () => { }, () => []));
+		const container: ISessionCreationEnvironment = { id: 'container:local', kind: 'container', label: 'Dev Container for Folder', icon: Codicon.remote, providerIds: [LOCAL_AGENT_HOST_PROVIDER_ID] };
+		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, cloud, ...getSessionCreationEnvironments(providers), container]), observableValue<ISessionCreationEnvironment | undefined>(store, local), async () => { }, () => [], () => undefined));
 		store.add(picker.render(dom.$('div')));
 		picker.showPicker();
 		const remote = (name: string, hover: string, escaped = hover) => ({ hover: escaped, aria: `${name}, Disconnected, ${hover}` });
@@ -334,7 +368,7 @@ suite('SessionEnvironmentPicker', () => {
 			remote('desktop', 'Run this session on desktop, shared through GitHub Environments'),
 			remote('my_host*', 'Run this session on my_host*', 'Run this session on my\\_host\\*'),
 			remote('Jobs', 'Run this session on Jobs, registered by the Job_runner extension', 'Run this session on Jobs, registered by the Job\\_runner extension'),
-			{ hover: 'Run this session in a dev container for the selected folder', aria: 'Dev Container, Run this session in a dev container for the selected folder' },
+			{ hover: 'Run this session in a dev container for the selected folder', aria: 'Dev Container for Folder, Run this session in a dev container for the selected folder' },
 			{ hover: 'Connect over \\*SSH\\*', aria: 'SSH..., Connect over *SSH*' },
 			{ hover: undefined, aria: 'Other...' },
 			{ hover: 'Add, connect, and manage remote environments', aria: 'Manage Remote Environments..., Add, connect, and manage remote environments' },
@@ -438,7 +472,7 @@ suite('SessionEnvironmentPicker', () => {
 					selected.set(environment, undefined);
 				}, environment => environment.kind === 'remote' ? [toAction({
 					id: `manage.${environment.id}`, label: `Manage ${environment.label}`, run: () => { calls.push(`manage:${environment.label}`); },
-				})] : []));
+				})] : [], () => undefined));
 				const container = dom.$('div');
 				store.add(picker.render(container));
 				const trigger = container.querySelector<HTMLElement>('[role="button"]')!;
