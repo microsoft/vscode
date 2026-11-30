@@ -505,8 +505,8 @@ export class SessionCustomizationDiscovery extends Disposable {
 		const nextWatchRootUris = new ResourceMap<IWatchSpec>();
 		const toResolve = new ResourceSet();
 		const recursiveByDirectory = new ResourceMap<boolean>();
-		// User hook settings are a watch target, not a directory for creating hooks.
-		const filesToWatch = [joinPath(this._userHome, 'settings.json')];
+		// Settings and MCP configuration are watch targets, not discovery directories.
+		const filesToWatch = [joinPath(this._userHome, 'settings.json'), joinPath(this._userHome, 'mcp-config.json')];
 
 		for (const discoveredDir of discoveredDirectories) {
 			throwIfCancelled(token);
