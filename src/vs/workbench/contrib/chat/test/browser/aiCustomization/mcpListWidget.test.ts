@@ -8,6 +8,7 @@ import * as DOM from '../../../../../../base/browser/dom.js';
 import { Button, unthemedButtonStyles } from '../../../../../../base/browser/ui/button/button.js';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { Action, IAction, Separator } from '../../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -49,6 +50,7 @@ import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agent
 import { IMcpServer, IMcpService, IMcpWorkbenchService, IMcpSamplingService, IWorkbenchMcpServer, MCP_PLUGIN_COLLECTION_ID_PREFIX, McpCollectionDefinition, McpCollectionProvenance, McpConnectionState, McpServerDefinition, McpServerInstallState, McpServerTransportType } from '../../../../mcp/common/mcpTypes.js';
 import { DisableMcpServerForWorkspaceAction, DisableMcpServerGloballyAction, EnableMcpServerForWorkspaceAction, EnableMcpServerGloballyAction } from '../../../../mcp/browser/mcpServerActions.js';
 import { McpCommandIds } from '../../../../mcp/common/mcpCommandIds.js';
+import { ExternalDiscoverySource } from '../../../../mcp/common/mcpConfiguration.js';
 import {
 	AgentHostMcpServer,
 	authenticateMcpServer,
@@ -457,60 +459,81 @@ suite('mcpListWidget', () => {
 		});
 	});
 
-	test('offers to remove an agent host server only when its configuration file is editable', async () => {
+	test('uninstalls only provider-owned MCP configurations and treats cancellation as expected', async () => {
 		const sessionResource = URI.parse('agent-host-copilot:/session');
-		const editableSource = URI.file('/Users/test/.copilot/mcp-config.json');
-		const fileServer = createAgentHostServer({ id: 'file', name: 'file-server', sourceUri: editableSource });
-		const otherServer = createAgentHostServer({ id: 'other', name: 'other-server', sourceUri: URI.file('/Users/test/.vscode/mcp.json') });
-		const pluginServer = createAgentHostServer({ id: 'plugin', name: 'plugin-server', sourceUri: editableSource, isPluginProvided: true });
-		const removed: string[] = [];
-		const resolved: string[] = [];
-		let confirmed = true;
+		const source = URI.file('/Users/test/.copilot/mcp-config.json');
+		const configured = createAgentHostServer({ id: 'configured', name: 'config-key', sourceUri: source });
+		const plugin = createAgentHostServer({ ...configured, id: 'plugin', name: 'plugin', isPluginProvided: true });
+		const unknown = createAgentHostServer({ ...configured, id: 'unknown', name: 'unknown' });
+		const local = createMcpDetailTestServer(undefined, source);
+		const { collection, server } = local.readDefinitions().get();
+		assert.ok(collection && server);
+		const native: IMcpInstalledEntry = {
+			type: 'builtin-item',
+			id: 'native',
+			label: 'Server Display Name',
+			description: '',
+			localServer: {
+				...local,
+				definition: { ...server, label: configured.name },
+				readDefinitions: () => constObservable({ server, collection: { ...collection, discoverySource: ExternalDiscoverySource.Copilot, remoteAuthority: null } }),
+			},
+		};
+		const resource: ICustomizationMarketplaceResource = {
+			sourceId: 'testSource',
+			identifier: configured.name,
+			displayName: 'Server Display Name',
+			description: '',
+			mediaType: CustomizationMarketplaceMediaType.McpServer,
+			tags: [],
+			capabilities: [],
+			representativeQueries: [],
+		};
+		const installations = observableValue('installations', createCustomizationMarketplaceInstallationSnapshot([configured, plugin, unknown].map(server => ({
+			resource,
+			installationId: server === unknown ? undefined : server.id,
+			state: { kind: 'installed', target: { kind: 'mcp', id: server.id, name: server.name } },
+		}))));
+		const uninstalls: [URI, string][] = [];
+		const errors: string[] = [];
 		let menuActions: readonly IAction[] = [];
 		const widget = Object.assign(Object.create(McpListWidget.prototype), {
 			customizationHarnessService: { activeSessionResource: constObservable(sessionResource) },
-			agentHostCustomizationService: { ...createAgentHostCustomizations().service, getMcpServers: () => [fileServer, otherServer, pluginServer] },
-			agentPluginService: {},
-			commandService: {},
-			outputService: {},
-			logService: { debug: () => { } },
-			labelService: { getUriLabel: (uri: URI) => uri.path },
-			notificationService: { error: (message: string) => assert.fail(message) },
-			dialogService: { confirm: async () => ({ confirmed }) },
-			contextMenuService: { showContextMenu: (delegate: { getActions(): readonly IAction[]; onHide(): void }) => { menuActions = delegate.getActions(); delegate.onHide(); } },
-			mcpWorkbenchService: {
-				resolveEditableMcpServerConfiguration: async (source: URI, name: string) => {
-					resolved.push(name);
-					return source.toString() === editableSource.toString() ? { remove: async () => { removed.push(name); } } : undefined;
+			agentHostCustomizationService: { getMcpServers: () => [configured, unknown, plugin] },
+			marketplaceInstallService: {
+				installations,
+				uninstallProviderInstallation: async (session: URI, id: string) => {
+					uninstalls.push([session, id]);
+					throw new CancellationError();
 				},
 			},
-		}) as { showMcpServerActions(entry: unknown, anchor: HTMLElement): Promise<void> };
-		const showMenu = async (server: AgentHostMcpServer) => {
-			await widget.showMcpServerActions({ type: 'session-server-item', server }, document.body);
-			return menuActions;
+			getMcpServerManagementActions: () => [],
+			getMcpServerOutputHandler: () => undefined,
+			notificationService: { error: (message: string) => errors.push(message) },
+			contextMenuService: { showContextMenu: (delegate: { getActions(): readonly IAction[]; onHide(): void }) => { menuActions = delegate.getActions(); delegate.onHide(); } },
+		}) as { showMcpServerActions(entry: IMcpInstalledEntry, anchor: HTMLElement): void };
+		const getUninstall = (entry: IMcpInstalledEntry) => {
+			menuActions = [];
+			widget.showMcpServerActions(entry, document.body);
+			return menuActions.find(action => action.id === 'extensions.uninstall');
 		};
 
-		const fileMenu = await showMenu(fileServer);
-		const remove = fileMenu.find(action => action.id === 'mcpServer.activeSession.remove');
-		confirmed = false;
-		await remove?.run();
-		confirmed = true;
-		await remove?.run();
-		const otherMenu = await showMenu(otherServer);
-		const pluginMenu = await showMenu(pluginServer);
-
+		const uninstall = getUninstall(native);
+		assert.ok(uninstall);
+		await uninstall.run();
+		const known = getUninstall({ type: 'session-server-item', server: configured })?.label;
+		const unowned = getUninstall({ type: 'session-server-item', server: unknown })?.label;
+		const pluginProvided = getUninstall({ type: 'session-server-item', server: plugin })?.label;
+		installations.set(emptyCustomizationMarketplaceInstallationSnapshot, undefined);
+		await uninstall.run();
 		assert.deepStrictEqual({
-			fileMenuLast: fileMenu[fileMenu.length - 1].label,
-			otherHasRemove: otherMenu.some(action => action.id === 'mcpServer.activeSession.remove'),
-			pluginHasRemove: pluginMenu.some(action => action.id === 'mcpServer.activeSession.remove'),
-			resolved,
-			removed,
+			known, unowned, pluginProvided, uninstalls, errors,
 		}, {
-			fileMenuLast: 'Remove',
-			otherHasRemove: false,
-			pluginHasRemove: false,
-			resolved: ['file-server', 'other-server'],
-			removed: ['file-server'],
+			known: 'Uninstall',
+			unowned: undefined,
+			pluginProvided: undefined,
+			uninstalls: [[sessionResource, configured.id]],
+			errors: ['The MCP server changed. Open its menu and try again.'],
 		});
 	});
 
@@ -2555,6 +2578,7 @@ suite('mcpListWidget', () => {
 			const shownSkillBundles: string[] = [];
 			const openedExtensions: string[] = [];
 			const executedCommands: unknown[][] = [];
+			let confirmExtension = false;
 			let migrationRequests = 0;
 			const hostEnablementCalls: Parameters<IAgentHostCustomizationService['setCustomizationEnablement']>[] = [];
 			const runtimeServers = observableValue<readonly IMcpServer[]>('runtimeServers', []);
@@ -2682,6 +2706,7 @@ suite('mcpListWidget', () => {
 				extensionsWorkbenchService,
 				marketplaceInstallService,
 				customizationHarnessService,
+				dialogService: { confirm: async () => ({ confirmed: confirmExtension }) },
 				mcpService: { servers: runtimeServers },
 				workspaceService: { isSessionsWindow },
 				labelService,
@@ -2707,6 +2732,7 @@ suite('mcpListWidget', () => {
 				shownSkillBundles,
 				openedExtensions,
 				executedCommands,
+				confirmExtension: () => { confirmExtension = true; },
 				migrationRequests: () => migrationRequests,
 				hostEnablementCalls,
 				localEnablementCalls: () => localEnablementCalls,
@@ -3164,6 +3190,25 @@ suite('mcpListWidget', () => {
 				openedExtensions: ['GitHub.copilot-chat'],
 				executedCommands: [[McpCommandIds.ShowConfiguration, 'collection-1', 'server-1']],
 			});
+		});
+
+		test('extension-provided MCP uninstall only opens the extension after confirmation', async () => {
+			const ctx = createRenderer(createAgentHostServer(), false);
+			disposables.add(ctx.store);
+			const entry: Entry = {
+				type: 'builtin-item',
+				id: 'extension-server',
+				label: 'Extension Server',
+				description: '',
+				extensionId: new ExtensionIdentifier('publisher.extension'),
+				localServer: builtinLocalServer(),
+			};
+			const uninstall = ctx.menu(entry, entry.localServer).find(action => action.id === 'mcpServer.uninstallExtensionProvided');
+			assert.ok(uninstall);
+			await uninstall.run();
+			ctx.confirmExtension();
+			await uninstall.run();
+			assert.deepStrictEqual(ctx.openedExtensions, ['publisher.extension']);
 		});
 
 		function nativeServer(onShowOutput?: () => void) {
