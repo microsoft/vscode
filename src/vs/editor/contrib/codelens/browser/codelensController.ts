@@ -8,7 +8,7 @@ import { CancelablePromise, createCancelablePromise, disposableTimeout, RunOnceS
 import { onUnexpectedError, onUnexpectedExternalError } from '../../../../base/common/errors.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { StableEditorScrollState } from '../../../browser/stableEditorScroll.js';
-import { IActiveCodeEditor, ICodeEditor, IViewZoneChangeAccessor, MouseTargetType } from '../../../browser/editorBrowser.js';
+import { ICodeEditor, IViewZoneChangeAccessor } from '../../../browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, ServicesAccessor } from '../../../browser/editorExtensions.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 import { EDITOR_FONT_DEFAULTS } from '../../../common/config/fontInfo.js';
@@ -260,24 +260,6 @@ export class CodeLensContribution implements IEditorContribution {
 				this._disposeAllLenses(undefined, undefined);
 			}
 		}));
-		this._localToDispose.add(this._editor.onMouseDown(e => {
-			if (e.target.type !== MouseTargetType.CONTENT_WIDGET) {
-				return;
-			}
-			let target = e.target.element;
-			if (target?.tagName === 'SPAN') {
-				target = target.parentElement;
-			}
-			if (target?.tagName === 'A') {
-				for (const lens of this._lenses) {
-					const command = lens.getCommand(target as HTMLLinkElement);
-					if (command) {
-						this._commandService.executeCommand(command.id, ...(command.arguments || [])).catch(err => this._notificationService.error(err));
-						break;
-					}
-				}
-			}
-		}));
 		scheduler.schedule();
 	}
 
@@ -293,11 +275,12 @@ export class CodeLensContribution implements IEditorContribution {
 	}
 
 	private _renderCodeLensSymbols(symbols: CodeLensModel): void {
-		if (!this._editor.hasModel()) {
+		const editor = this._editor;
+		if (!editor.hasModel()) {
 			return;
 		}
 
-		const maxLineNumber = this._editor.getModel().getLineCount();
+		const maxLineNumber = editor.getModel().getLineCount();
 		const groups: CodeLensItem[][] = [];
 		let lastGroup: CodeLensItem[] | undefined;
 
@@ -321,13 +304,18 @@ export class CodeLensContribution implements IEditorContribution {
 			return;
 		}
 
-		const scrollState = StableEditorScrollState.capture(this._editor);
+		const scrollState = StableEditorScrollState.capture(editor);
 		const layoutInfo = this._getLayoutInfo();
 
-		this._editor.changeDecorations(decorationsAccessor => {
-			this._editor.changeViewZones(viewZoneAccessor => {
+		editor.changeDecorations(decorationsAccessor => {
+			editor.changeViewZones(viewZoneAccessor => {
 
 				const helper = new CodeLensHelper();
+				const createLens = (items: CodeLensItem[]) => new CodeLensWidget(
+					items, editor, helper, viewZoneAccessor, layoutInfo.codeLensHeight,
+					() => this._resolveCodeLensesInViewportSoon(),
+					command => this._commandService.executeCommand(command.id, ...(command.arguments || [])).catch(err => this._notificationService.error(err)),
+				);
 				let codeLensIndex = 0;
 				let groupsIndex = 0;
 
@@ -344,7 +332,7 @@ export class CodeLensContribution implements IEditorContribution {
 						groupsIndex++;
 						codeLensIndex++;
 					} else {
-						this._lenses.splice(codeLensIndex, 0, new CodeLensWidget(groups[groupsIndex], <IActiveCodeEditor>this._editor, helper, viewZoneAccessor, layoutInfo.codeLensHeight, () => this._resolveCodeLensesInViewportSoon()));
+						this._lenses.splice(codeLensIndex, 0, createLens(groups[groupsIndex]));
 						codeLensIndex++;
 						groupsIndex++;
 					}
@@ -358,7 +346,7 @@ export class CodeLensContribution implements IEditorContribution {
 
 				// Create extra symbols
 				while (groupsIndex < groups.length) {
-					this._lenses.push(new CodeLensWidget(groups[groupsIndex], <IActiveCodeEditor>this._editor, helper, viewZoneAccessor, layoutInfo.codeLensHeight, () => this._resolveCodeLensesInViewportSoon()));
+					this._lenses.push(createLens(groups[groupsIndex]));
 					groupsIndex++;
 				}
 
@@ -366,7 +354,7 @@ export class CodeLensContribution implements IEditorContribution {
 			});
 		});
 
-		scrollState.restore(this._editor);
+		scrollState.restore(editor);
 	}
 
 	private _resolveCodeLensesInViewportSoon(): void {

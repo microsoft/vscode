@@ -65,7 +65,7 @@ class CodeLensContentWidget implements IContentWidget {
 	private readonly _id: string;
 	private readonly _domNode: HTMLElement;
 	private readonly _editor: IActiveCodeEditor;
-	private readonly _commands = new Map<string, Command>();
+	private readonly _renderedParts: { node: HTMLElement; title: string; commandId: string | undefined }[] = [];
 
 	private _widgetPosition?: IContentWidgetPosition;
 	private _isEmpty: boolean = true;
@@ -73,6 +73,7 @@ class CodeLensContentWidget implements IContentWidget {
 	constructor(
 		editor: IActiveCodeEditor,
 		line: number,
+		private readonly _executeCommand: (command: Command) => void,
 	) {
 		this._editor = editor;
 		this._id = `codelens.widget-${(CodeLensContentWidget._idPool++)}`;
@@ -84,9 +85,7 @@ class CodeLensContentWidget implements IContentWidget {
 	}
 
 	withCommands(lenses: ReadonlyArray<CodeLens | undefined | null>, animate: boolean): void {
-		this._commands.clear();
-
-		const children: HTMLElement[] = [];
+		let partCount = 0;
 		let hasSymbol = false;
 		for (let i = 0; i < lenses.length; i++) {
 			const lens = lenses[i];
@@ -94,39 +93,50 @@ class CodeLensContentWidget implements IContentWidget {
 				continue;
 			}
 			hasSymbol = true;
-			if (lens.command) {
-				const title = renderLabelWithIcons(lens.command.title.trim());
-				if (lens.command.id) {
-					const id = `c${(CodeLensContentWidget._idPool++)}`;
-					children.push(dom.$('a', { id, title: lens.command.tooltip, role: 'button' }, ...title));
-					this._commands.set(id, lens.command);
-				} else {
-					children.push(dom.$('span', { title: lens.command.tooltip }, ...title));
-				}
+			const command = lens.command;
+			if (command) {
+				this._renderPart(partCount++, command.title.trim(), command);
 				if (i + 1 < lenses.length) {
-					children.push(dom.$('span', undefined, '\u00a0|\u00a0'));
+					this._renderPart(partCount++, '\u00a0|\u00a0');
 				}
 			}
 		}
 
 		if (!hasSymbol) {
-			// symbols but no commands
-			dom.reset(this._domNode, dom.$('span', undefined, 'no commands'));
-
+			this._renderPart(partCount++, 'no commands');
 		} else {
-			// symbols and commands
-			dom.reset(this._domNode, ...children);
 			if (this._isEmpty && animate) {
 				this._domNode.classList.add('fadein');
 			}
 			this._isEmpty = false;
 		}
+		for (const part of this._renderedParts.splice(partCount)) {
+			part.node.remove();
+		}
 	}
 
-	getCommand(link: HTMLLinkElement): Command | undefined {
-		return link.parentElement === this._domNode
-			? this._commands.get(link.id)
-			: undefined;
+	private _renderPart(index: number, title: string, command?: Command): void {
+		const commandId = command?.id;
+		let part = this._renderedParts[index];
+		// A refresh between mouse-down and click must not detach an unchanged target.
+		if (!part || part.title !== title || part.commandId !== commandId) {
+			const node = dom.$(commandId ? 'a' : 'span', commandId ? { role: 'button' } : undefined, ...renderLabelWithIcons(title));
+			if (part) {
+				part.node.replaceWith(node);
+			} else {
+				this._domNode.appendChild(node);
+			}
+			part = this._renderedParts[index] = { node, title, commandId };
+		}
+		if (command?.tooltip !== undefined) {
+			part.node.title = command.tooltip;
+		} else {
+			part.node.removeAttribute('title');
+		}
+		if (command?.id) {
+			// Even an unchanged link can have fresh command arguments after a provider refresh.
+			part.node.onclick = () => this._executeCommand(command);
+		}
 	}
 
 	getId(): string {
@@ -205,7 +215,8 @@ export class CodeLensWidget {
 		helper: CodeLensHelper,
 		viewZoneChangeAccessor: IViewZoneChangeAccessor,
 		heightInPx: number,
-		updateCallback: () => void
+		updateCallback: () => void,
+		private readonly _executeCommand: (command: Command) => void,
 	) {
 		this._editor = editor;
 		this._data = data;
@@ -246,7 +257,7 @@ export class CodeLensWidget {
 
 	private _createContentWidgetIfNecessary(): void {
 		if (!this._contentWidget) {
-			this._contentWidget = new CodeLensContentWidget(this._editor, this._viewZone.afterLineNumber + 1);
+			this._contentWidget = new CodeLensContentWidget(this._editor, this._viewZone.afterLineNumber + 1, this._executeCommand);
 			this._editor.addContentWidget(this._contentWidget);
 		} else {
 			this._editor.layoutContentWidget(this._contentWidget);
@@ -322,10 +333,6 @@ export class CodeLensWidget {
 				symbol.command = resolved.command || symbol.command;
 			}
 		}
-	}
-
-	getCommand(link: HTMLLinkElement): Command | undefined {
-		return this._contentWidget?.getCommand(link);
 	}
 
 	getLineNumber(): number {
