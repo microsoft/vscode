@@ -36,6 +36,7 @@ interface ITaskActions {
 	resolve(taskId: string, token: CancellationToken): Promise<CloudSandboxSessionsProvider>;
 	rename(taskId: string, title: string): Promise<void>;
 	archive(taskId: string, archived: boolean): Promise<void>;
+	pin(taskId: string, pinned: boolean): Promise<void>;
 	delete(taskId: string): Promise<void>;
 }
 
@@ -133,6 +134,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 		resource, providerId: CLOUD_SANDBOX_TASK_PROVIDER_ID, sessionType: CLOUD_SANDBOX_AGENT_PROVIDER, harness: 'copilot', environment: 'cloud',
 		icon: Codicon.cloud, createdAt: new Date(task.updatedAt ?? 0),
 		title, updatedAt, status, workspace, isRead, isArchived, modelId, mode, description, lastTurnEnd,
+		pinnedAt: derived(reader => summary.read(reader).pinnedAt),
 		mainChat: constObservable(mainChat),
 		application: property(session => session.application, reader => {
 			const task = summary.read(reader);
@@ -538,6 +540,7 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 
 	override renameSession(sessionId: string, title: string): Promise<void> { return this.actions.rename(this._taskId(sessionId), title); }
 	override archiveSession(sessionId: string): Promise<void> { return this.actions.archive(this._taskId(sessionId), true); }
+	setSessionPinned(sessionId: string, pinned: boolean): Promise<void> { return this.actions.pin(this._taskId(sessionId), pinned); }
 	override unarchiveSession(sessionId: string): Promise<void> { return this.actions.archive(this._taskId(sessionId), false); }
 	override deleteSession(sessionId: string): Promise<void> { return this.actions.delete(this._taskId(sessionId)); }
 	override async deleteSessions(sessionIds: readonly string[]): Promise<void> {

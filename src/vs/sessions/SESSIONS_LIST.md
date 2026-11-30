@@ -4,7 +4,7 @@
 
 ## Scope
 
-The Sessions list is the primary navigation surface in the Agents Window. It aggregates provider-neutral sessions into a grouped, filterable tree and owns user presentation state such as pins, custom groups, ordering, and collapsed sections.
+The Sessions list is the primary navigation surface in the Agents Window. It aggregates provider-neutral sessions into a grouped, filterable tree and owns user presentation state such as local pins, custom groups, ordering, and collapsed sections.
 
 This specification defines stable placement and state-ownership rules. Row styling, labels, icons, action placement, animation, picker workflows, and implementation algorithms belong in code and focused tests.
 
@@ -50,7 +50,7 @@ Archived
 ```
 
 - Archived sessions appear only in the final archived section.
-- Pinned sessions appear in the pinned section.
+- Pinned sessions appear in the pinned section. Both windows sync new Mission Control sandbox pins, not existing local pins. A cloud task previously pinned only in VS Code stays pinned locally; unpinning it changes only VS Code, and pinning it again creates a shared pin. When VS Code sees that the same task is already pinned for the signed-in user, it drops its local copy so a later unpin elsewhere takes effect. One existing inventory page carries the shared pins, newest first; an omitted snapshot is not an unpin. Neither discovery nor reconciliation adds a request or connects to the environment. Archiving a cloud task removes its pin; restoring does not re-pin it. Device-only sessions keep their local pins and relative order.
 - A valid custom-group membership places an unpinned, unarchived session in that group, including a quick chat. A session belongs to at most one group at any nesting depth.
 - When dedicated external sectioning is enabled, remaining external sessions appear together before the archived section. Pinning and custom-group membership retain their precedence; disabling sectioning returns external sessions to the ordinary grouping rules without changing that presentation state.
 - Under workspace or repository grouping, remaining unpinned quick chats appear in the dedicated chats section. Under date or environment grouping there is no chats section; quick chats follow that grouping like other sessions, and so do comparison groups without a workspace.

@@ -483,8 +483,8 @@ export interface ISessionsList {
 	closeFind(): void;
 	/** Forgets the collapse state of sections that only the previous grouping renders, keeping custom groups and other shared placements. */
 	resetSectionCollapseState(): void;
-	pinSession(session: ISession): void;
-	unpinSession(session: ISession): void;
+	pinSession(session: ISession): Promise<void> | void;
+	unpinSession(session: ISession): Promise<void> | void;
 	isSessionPinned(session: ISession): boolean;
 	isSessionInScope(session: ISession, reader?: IReader): boolean;
 	readonly filters: SessionsListFilters;
@@ -4230,10 +4230,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 		if (state.pinned) {
 			for (const session of ordered) {
-				this._sessionsListModelService.pinSession(session);
+				await this._sessionsListModelService.pinSession(session);
 			}
 		} else if (state.pinned === false) {
-			this._sessionsListModelService.unpinSessions(ordered.filter(session => this.isSessionPinned(session)));
+			await this._sessionsListModelService.unpinSessions(ordered.filter(session => this.isSessionPinned(session)));
 		}
 		if (inbox) {
 			if (destination.placement.kind === 'section') {
@@ -4421,21 +4421,22 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private finishCreateGroup(groupSessions: ISession[], name: string, parentId: string | undefined, renameInline: boolean): void {
-		this._sessionsListModelService.unpinSessions(groupSessions);
-		if (parentId !== undefined) {
-			// Show the new group's name editor inside its parent.
-			this.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
-			const parent = this.findTreeElement((element): element is ISessionGroupItem => isSessionGroupItem(element) && element.group.id === parentId);
-			if (parent) {
-				this.tree.expand(parent);
+		this.afterUnpinning(groupSessions, () => {
+			if (parentId !== undefined) {
+				// Show the new group's name editor inside its parent.
+				this.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
+				const parent = this.findTreeElement((element): element is ISessionGroupItem => isSessionGroupItem(element) && element.group.id === parentId);
+				if (parent) {
+					this.tree.expand(parent);
+				}
 			}
-		}
-		const group = this._sessionGroupsService.createGroup(name, groupSessions.map(s => s.sessionId), parentId);
-		if (renameInline) {
-			this._editingGroupId = group.id;
-		}
-		this.update();
-		this.revealGroup(group.id);
+			const group = this._sessionGroupsService.createGroup(name, groupSessions.map(s => s.sessionId), parentId);
+			if (renameInline) {
+				this._editingGroupId = group.id;
+			}
+			this.update();
+			this.revealGroup(group.id);
+		});
 	}
 
 	/** Scroll the group's header into view so its inline name editor is visible. */
@@ -4605,8 +4606,20 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return;
 		}
 		const groupSessions = sessions.filter(session => !session.isArchived.get());
-		this._sessionsListModelService.unpinSessions(groupSessions);
-		this._sessionGroupsService.addToGroup(groupSessions.map(s => s.sessionId), groupId);
+		this.afterUnpinning(groupSessions, () => this._sessionGroupsService.addToGroup(groupSessions.map(s => s.sessionId), groupId));
+	}
+
+	private afterUnpinning(sessions: ISession[], apply: () => void): void {
+		const unpin = this._sessionsListModelService.unpinSessions(sessions);
+		if (unpin) {
+			void unpin.then(() => {
+				if (!this._store.isDisposed) {
+					apply();
+				}
+			}).catch(error => this.notificationService.error(error));
+		} else {
+			apply();
+		}
 	}
 
 	private commitGroupEdit(group: ISessionGroup, name: string): void {
@@ -5989,13 +6002,22 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	// -- Pinning --
 
-	pinSession(session: ISession): void {
-		this._sessionsListModelService.pinSession(session);
-		this.revealOpenChatRow(session);
+	pinSession(session: ISession): Promise<void> | void {
+		return this.revealAfterPinChange(session, this._sessionsListModelService.pinSession(session));
 	}
 
-	unpinSession(session: ISession): void {
-		this._sessionsListModelService.unpinSession(session);
+	unpinSession(session: ISession): Promise<void> | void {
+		return this.revealAfterPinChange(session, this._sessionsListModelService.unpinSession(session));
+	}
+
+	private revealAfterPinChange(session: ISession, change: Promise<void> | void): Promise<void> | void {
+		if (change) {
+			return change.then(() => {
+				if (!this._store.isDisposed) {
+					this.revealOpenChatRow(session);
+				}
+			});
+		}
 		this.revealOpenChatRow(session);
 	}
 

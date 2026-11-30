@@ -139,6 +139,7 @@ export class CloudSandboxAgentHostContribution extends CloudSandboxSessionContri
 					},
 					rename: (taskId, title) => this._renameTask(taskId, title),
 					archive: (taskId, archived) => this._archiveTask(taskId, archived),
+					pin: (taskId, pinned) => this._pinTask(taskId, pinned),
 					delete: taskId => this._deleteTask(taskId),
 				});
 				store.add(this._sessionsProvidersService.registerSessionBackend(isWeb ? CLOUD_SANDBOX_CREATION_PROVIDER_ID : COPILOT_PROVIDER_ID, catalog));

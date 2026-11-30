@@ -637,6 +637,62 @@ suite('SessionsListModelService', () => {
 		assert.strictEqual(service.isSessionPinned(session), true);
 	});
 
+	test('a legacy cloud pin stays local until unpinned and pinned again', async () => {
+		const local = createSession('task');
+		service.pinSession(local);
+		const pinnedAt = observableValue<number | undefined>('server pin time', undefined);
+		const session = { ...local, pinnedAt };
+		sessions = [session];
+		sessionsChangedEmitter.fire({ added: [session], removed: [], changed: [] });
+		const calls: boolean[] = [];
+		instantiationService.get(ISessionsManagementService).setSessionPinned = async (target, pinned) => {
+			assert.strictEqual(target, session);
+			calls.push(pinned);
+			pinnedAt.set(pinned ? 1000 : undefined, undefined);
+		};
+		const states = [service.isSessionPinned(session)];
+		await service.pinSession(session);
+		await service.unpinSession(session);
+		states.push(service.isSessionPinned(session));
+		await service.pinSession(session);
+		states.push(service.isSessionPinned(session));
+		await service.unpinSessions([session]);
+		states.push(service.isSessionPinned(session));
+		assert.deepStrictEqual({ states, calls }, { states: [true, false, true, false], calls: [true, false] });
+	});
+
+	test('overlapping pins retire the local copy, even across a restart and an identity change', () => {
+		const previous = createSession('old-task');
+		const local = createSession('device-only');
+		service.pinSession(previous);
+		service.pinSession(local);
+		const pinnedAt = observableValue<number | undefined>('server pin time', 1000);
+		const shared = { ...createSession('task'), pinnedAt, previousIdentities: [{ sessionId: previous.sessionId, resource: previous.resource }] };
+		sessions = [shared, local];
+		sessionsChangedEmitter.fire({ added: [shared], removed: [], changed: [] });
+		service.dispose();
+		pinnedAt.set(undefined, undefined); // Unpinned elsewhere while VS Code was closed.
+		service = disposables.add(instantiationService.createInstance(SessionsListModelService));
+		assert.deepStrictEqual(sessions.map(session => service.isSessionPinned(session)), [false, true]);
+	});
+
+	test('a legacy cloud pin is discarded only after archive is confirmed', () => {
+		const local = createSession('task');
+		service.pinSession(local);
+		const isArchived = observableValue('archived', true);
+		const archivePending = observableValue('pending', true);
+		const session = { ...local, pinnedAt: constObservable(undefined), isArchived, archivePending };
+		sessions = [session];
+		const refresh = () => sessionsChangedEmitter.fire({ added: [], changed: [session], removed: [] });
+		refresh();
+		const pending = service.isSessionPinned(session);
+		archivePending.set(false, undefined);
+		refresh();
+		isArchived.set(false, undefined);
+		refresh();
+		assert.deepStrictEqual({ pending, restored: service.isSessionPinned(session) }, { pending: true, restored: false });
+	});
+
 	test('unpinSession marks session as not pinned', () => {
 		const session = createSession('s1');
 		service.pinSession(session);

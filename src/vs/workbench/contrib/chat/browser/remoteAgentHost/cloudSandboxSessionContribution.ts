@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { raceCancellation, raceCancellationError } from '../../../../../base/common/async.js';
+import { raceCancellation, raceCancellationError, SequencerByKey } from '../../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -104,7 +104,8 @@ function isDiscoveredSandboxSession(value: unknown): value is ICloudSandboxTask 
 		&& (candidate.hasRepository === undefined || typeof candidate.hasRepository === 'boolean')
 		&& (candidate.updatedAt === undefined || typeof candidate.updatedAt === 'string')
 		&& (candidate.isQueued === undefined || typeof candidate.isQueued === 'boolean')
-		&& (candidate.isArchived === undefined || typeof candidate.isArchived === 'boolean');
+		&& (candidate.isArchived === undefined || typeof candidate.isArchived === 'boolean')
+		&& (candidate.pinnedAt === undefined || Number.isFinite(candidate.pinnedAt));
 }
 
 /**
@@ -196,6 +197,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 	private _accountKey: string | undefined;
 	protected get accountKey(): string | undefined { return this._accountKey; }
 	private readonly _deletedTaskIds = new Set<string>();
+	private readonly _pinWrites = new SequencerByKey<string>();
 	private readonly _archiveRegistration = this._register(new MutableDisposable());
 
 	constructor(
@@ -224,7 +226,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 			get feedEnabled() { return contribution._configurationService.getValue<boolean>(CloudSandboxSessionFeedEnabledSettingId) === true; },
 			get hasTasks() { return contribution._tasks.size > 0; },
 			getAccountKey: () => this._apiService.getAccountKey(),
-			listSessions: (token, options) => this._apiService.listSessions(token, options),
+			listSessions: (token, options) => this._apiService.listSessions(token, options?.taskIds ? options : { ...options, includePins: true }),
 			restoreAccount: accountKey => this._restoreAccount(accountKey),
 			acceptResult: result => this._batchProviderChanges(() => this._reconcileDiscoveredSessions(result)),
 			pruneTasks: () => this._pruneStaleQueuedTasks(),
@@ -364,6 +366,9 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 				if (!task.isQueued) {
 					delete updated.isQueued;
 				}
+				if (task.isArchived) {
+					delete updated.pinnedAt;
+				}
 				this._storeTask(updated);
 			}
 		}
@@ -384,8 +389,20 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 				this._forgetTask(taskId);
 			}
 		}
-		this._onTasksChanged(visibleTasks.flatMap(task => {
-			const current = this._tasks.get(task.taskId);
+		const changedTasks = new Set(visibleTasks.map(task => task.taskId));
+		if (result.pins) {
+			// Pin/unpin need not change a task's updated_at, so an incremental task page can omit it.
+			for (const task of this._tasks.values()) {
+				const pinnedAt = task.isArchived ? undefined : result.pins.get(task.taskId);
+				if (task.pinnedAt !== pinnedAt) {
+					const updated = { ...task, pinnedAt };
+					this._storeTask(updated);
+					changedTasks.add(task.taskId);
+				}
+			}
+		}
+		this._onTasksChanged([...changedTasks].flatMap(id => {
+			const current = this._tasks.get(id);
 			return current ? [current] : [];
 		}), [...removedTaskIds]);
 		if (!hadTasks && this._tasks.size) {
@@ -602,6 +619,45 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		}
 	}
 
+	protected async _pinTask(taskId: string, pinned: boolean): Promise<void> {
+		const accountKey = this.accountKey;
+		if (!accountKey || !this._isEnabled()) {
+			throw new CancellationError();
+		}
+		const token = this._enabledCts.token;
+		await this._pinWrites.queue(taskId, async () => {
+			CancellationToken.throwIfCanceled(token);
+			const task = this._tasks.get(taskId);
+			if (!task) {
+				throw new CancellationError();
+			}
+			if (pinned && task.isArchived) {
+				throw new Error(localize('cloudSandbox.pinArchived', "Restore the session before pinning it."));
+			}
+			if ((task.pinnedAt !== undefined) === pinned) {
+				return;
+			}
+			let pinnedAt: number | undefined;
+			try {
+				pinnedAt = await this._apiService.setTaskPinned(taskId, pinned, token, accountKey);
+			} catch (error) {
+				if (error instanceof CloudSandboxRequestError && error.code === 'pin_limit_reached') {
+					throw new Error(localize('cloudSandbox.pinLimit', "Unpin another cloud session before pinning this one."));
+				}
+				throw error;
+			}
+			CancellationToken.throwIfCanceled(token);
+			const current = this._tasks.get(taskId);
+			if (current) {
+				this._discoveryController.invalidate();
+				const updated = { ...current, pinnedAt: current.isArchived ? undefined : pinnedAt };
+				this._storeTask(updated);
+				this._onTasksChanged([updated], []);
+				this._persistInventory();
+			}
+		});
+	}
+
 	protected async _archiveTask(taskId: string, archived: boolean): Promise<void> {
 		if (!this._tasks.has(taskId) || !this._isEnabled()) {
 			throw new CancellationError();
@@ -614,7 +670,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		const task = this._tasks.get(taskId);
 		if (task) {
 			this._discoveryController.invalidate();
-			const updated = { ...task, isArchived: archived };
+			const updated = { ...task, isArchived: archived, pinnedAt: undefined };
 			this._storeTask(updated);
 			this._onTasksChanged([updated], []);
 			this._persistInventory();
@@ -801,7 +857,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		if (session.taskId) {
 			const current = this._tasks.get(session.taskId);
 			if (current) {
-				const task = { ...current, ...session };
+				const task = { ...current, ...session, pinnedAt: session.isArchived ? undefined : current.pinnedAt };
 				this._storeTask(task);
 				this._onTasksChanged([task], []);
 			}

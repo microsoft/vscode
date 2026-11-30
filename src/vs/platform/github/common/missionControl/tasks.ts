@@ -11,6 +11,11 @@ import type { EnvironmentKind, PaginatedResponse, User } from './missionControl.
 /** Maximum task IDs accepted by one batch request. */
 export const MAX_TASK_BATCH_SIZE = 50;
 
+export interface PinnedTask {
+	readonly task: Task;
+	readonly pinned_at: string;
+}
+
 /** The current task state, derived from its most recent session. */
 export type TaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
 
@@ -457,6 +462,8 @@ type TaskListPagination =
 
 /** Additional query filters for the authenticated user's task list. */
 export type ListTasksOptions = ApiPaginationOptions<Omit<TaskListQuery, 'page'> & TaskListPagination & {
+	/** Include the viewer's visible task pins on the first page, independently of the task filters. */
+	readonly include_pins?: boolean;
 	/** Include tasks updated at or after this ISO 8601 timestamp. */
 	readonly since?: string;
 	/** Filter by artifact type. */
@@ -489,6 +496,8 @@ export type ListTasksOptions = ApiPaginationOptions<Omit<TaskListQuery, 'page'> 
 export interface ListTasksResponse {
 	/** The tasks on this page. */
 	readonly tasks: readonly Task[];
+	/** Absent when not requested or unavailable; an empty array is an authoritative snapshot. */
+	readonly pinned_tasks?: readonly PinnedTask[];
 	/** The total number of active, non-archived tasks. */
 	readonly total_active_count?: number;
 	/** The total number of active tasks waiting for user input. */
@@ -623,6 +632,9 @@ export interface ITasksClient {
 
 	/** POST /agents/tasks/{task_id}/archive or /unarchive: set the task's archived state without waking compute. */
 	setArchived(taskId: string, archived: boolean, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<Task>;
+
+	pin(taskId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<string>;
+	unpin(taskId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void>;
 
 	/** POST /agents/tasks/{task_id}/steer: submit input or a control command, acknowledged with HTTP 202. */
 	steer(taskId: string, request: SteerTaskRequest, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void>;

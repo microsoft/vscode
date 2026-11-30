@@ -19,7 +19,7 @@ import { MissionControlErrorMetadata, parseMissionControlErrorCode } from './mis
 export interface ApiEndpoint {
 	/** The complete HTTPS base, including the Mission Control route prefix. */
 	readonly apiBaseUri: string;
-	/** Approved feed gateway; the Copilot-hosted task proxy does not serve feed negotiation. */
+	/** Approved internal agents gateway for the session feed and task pins. */
 	readonly feedApiBaseUri?: string;
 	/** Approved credential gateway for identity-token exchanges and token sealing. */
 	readonly identityApiBaseUri?: string;

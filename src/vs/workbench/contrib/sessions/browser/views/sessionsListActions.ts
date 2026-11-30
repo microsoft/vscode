@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { asArray } from '../../../../../base/common/arrays.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
@@ -1591,15 +1592,9 @@ function createSessionsListActions(): DisposableStore {
 				}]
 			});
 		}
-		run(accessor: ServicesAccessor, context?: ISession | ISession[]): void {
-			if (!context) {
-				return;
-			}
-			const sessions = Array.isArray(context) ? context : [context];
-			const view = getActiveSessionsView(accessor);
-			for (const session of sessions) {
-				view?.sessionsControl?.pinSession(session);
-			}
+		async run(accessor: ServicesAccessor, context?: ISession | ISession[]): Promise<void> {
+			const control = getActiveSessionsView(accessor)?.sessionsControl;
+			await Promise.all(asArray(context ?? []).map(session => control?.pinSession(session)));
 		}
 	}));
 
@@ -1629,15 +1624,9 @@ function createSessionsListActions(): DisposableStore {
 				}]
 			});
 		}
-		run(accessor: ServicesAccessor, context?: ISession | ISession[]): void {
-			if (!context) {
-				return;
-			}
-			const sessions = Array.isArray(context) ? context : [context];
-			const view = getActiveSessionsView(accessor);
-			for (const session of sessions) {
-				view?.sessionsControl?.unpinSession(session);
-			}
+		async run(accessor: ServicesAccessor, context?: ISession | ISession[]): Promise<void> {
+			const control = getActiveSessionsView(accessor)?.sessionsControl;
+			await Promise.all(asArray(context ?? []).map(session => control?.unpinSession(session)));
 		}
 	}));
 

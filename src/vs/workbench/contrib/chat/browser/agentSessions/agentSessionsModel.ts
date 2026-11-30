@@ -148,7 +148,7 @@ export interface IAgentSession extends IAgentSessionData {
 	setArchived(archived: boolean): void;
 
 	isPinned(): boolean;
-	setPinned(pinned: boolean): void;
+	setPinned(pinned: boolean): Promise<void> | void;
 
 	isRead(): boolean;
 	isMarkedUnread(): boolean;
@@ -585,11 +585,11 @@ export class AgentSessionsModel extends Disposable implements IAgentSessionsMode
 		this._sessions = new ResourceMap<IInternalAgentSession>();
 
 		this.cache = this.instantiationService.createInstance(AgentSessionsCache);
+		this.sessionStates = this.cache.loadSessionStates();
 		for (const data of this.cache.loadCachedSessions()) {
 			const session = this.toAgentSession(data);
 			this._sessions.set(session.resource, session);
 		}
-		this.sessionStates = this.cache.loadSessionStates();
 
 		this.logger = this._register(this.instantiationService.createInstance(
 			AgentSessionsLogger,
@@ -819,6 +819,7 @@ export class AgentSessionsModel extends Disposable implements IAgentSessionsMode
 						status: item.status ?? AgentSessionStatus.Completed,
 						statusKnown: item.status !== undefined,
 						archived: item.archived,
+						pinnedAt: item.pinnedAt,
 						canArchive: item.canArchive,
 						providerIsRead: shouldKeepOpenSessionRead ? true : item.isRead,
 						timing: item.timing,
@@ -911,6 +912,12 @@ export class AgentSessionsModel extends Disposable implements IAgentSessionsMode
 	}
 
 	private toAgentSession(data: IInternalAgentSessionData): IInternalAgentSession {
+		if (data.pinnedAt !== undefined && (data.pinnedAt !== null || data.archived)) {
+			const state = this.resolveStateEntry(data);
+			if (state?.pinned) {
+				this.sessionStates.set(data.resource, { ...state, pinned: false });
+			}
+		}
 		return {
 			...data,
 			children: data.children?.map(child => this.toAgentSession(child)),
@@ -1009,15 +1016,18 @@ export class AgentSessionsModel extends Disposable implements IAgentSessionsMode
 	}
 
 	private isPinned(session: IInternalAgentSessionData): boolean {
-		return this.resolveStateEntry(session)?.pinned ?? false;
+		return typeof session.pinnedAt === 'number' || this.resolveStateEntry(session)?.pinned === true;
 	}
 
-	private setPinned(session: IInternalAgentSessionData, pinned: boolean): void {
-		if (pinned === this.isPinned(session)) {
+	private setPinned(session: IInternalAgentSessionData, pinned: boolean): Promise<void> | void {
+		const state = this.resolveStateEntry(session);
+		if (session.pinnedAt !== undefined && !state?.pinned) {
+			return this.chatSessionsService.setChatSessionItemPinned(session.resource, pinned);
+		}
+		if (pinned === (state?.pinned ?? false)) {
 			return; // no change
 		}
 
-		const state = this.resolveStateEntry(session) ?? {};
 		this.sessionStates.set(session.resource, { ...state, pinned });
 
 		this._onDidChangeSessions.fire();
@@ -1269,6 +1279,7 @@ interface ISerializedAgentSession {
 	readonly isRead?: boolean;
 
 	readonly metadata: { [key: string]: unknown } | undefined;
+	readonly pinnedAt?: number | null;
 
 	readonly legacyResource?: string;
 
@@ -1318,6 +1329,7 @@ export class AgentSessionsCache {
 			status: isSessionInProgressStatus(session.status) ? AgentSessionStatus.Completed : session.status, // never cache sessions as in progress, this needs to be live state
 			statusKnown: session.statusKnown,
 			archived: session.archived,
+			pinnedAt: session.pinnedAt,
 			isRead: session.providerIsRead,
 
 			timing: session.timing,
@@ -1357,6 +1369,7 @@ export class AgentSessionsCache {
 					status: session.status,
 					statusKnown: session.statusKnown ?? parentSession === undefined,
 					archived: session.archived,
+					pinnedAt: session.pinnedAt,
 					providerIsRead: session.isRead,
 
 					timing: {

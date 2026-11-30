@@ -1121,6 +1121,8 @@ export interface ISessionEnvironment {
 }
 
 export interface ISession {
+	/** Provider-owned pin timestamp; absent observable means pinning is profile-local. */
+	readonly pinnedAt?: IObservable<number | undefined>;
 	/** Globally unique session ID (`providerId:localId`). */
 	readonly sessionId: string;
 	/** Resource URI identifying this session. */

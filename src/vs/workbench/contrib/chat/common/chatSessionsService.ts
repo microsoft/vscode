@@ -284,6 +284,8 @@ export interface IChatSessionItem {
 		readonly deletions: number;
 	} | readonly IChatSessionFileChange[] | readonly IChatSessionFileChange2[];
 	readonly archived?: boolean;
+	/** Provider-owned pin time, or null for an unpinned item. Omit for profile-local pins. */
+	readonly pinnedAt?: number | null;
 	/** Whether a child chat supports archiving independently of its parent. */
 	readonly canArchive?: boolean;
 	/**
@@ -925,6 +927,7 @@ export interface IChatSessionItemController {
 	 * Set the authoritative archived state for the session identified by `resource`.
 	 */
 	setChatSessionItemArchived?(resource: URI, archived: boolean): void;
+	setChatSessionItemPinned?(resource: URI, pinned: boolean): Promise<void>;
 
 	/**
 	 * Set the authoritative read state for the session identified by `resource`.
@@ -1095,6 +1098,7 @@ export interface IChatSessionsService {
 	 * Sets archived state by delegating to the registered item controller.
 	 */
 	setChatSessionItemArchived(sessionResource: URI, archived: boolean): void;
+	setChatSessionItemPinned(sessionResource: URI, pinned: boolean): Promise<void>;
 
 	/**
 	 * Whether the registered item controller owns read state for the session.

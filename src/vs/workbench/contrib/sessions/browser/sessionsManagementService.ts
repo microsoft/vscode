@@ -1601,6 +1601,15 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		}
 	}
 
+	async setSessionPinned(session: ISession, pinned: boolean): Promise<void> {
+		// Pinning belongs to the listing provider even when a live runtime is attached.
+		const provider = this.sessionsProvidersService.getProvider(session.providerId);
+		if (!provider?.setSessionPinned) {
+			throw new Error(localize('sessions.pinUnavailable', "This session's provider is unavailable for pinning."));
+		}
+		await provider.setSessionPinned(session.sessionId, pinned);
+	}
+
 	async archiveSession(session: ISession): Promise<void> {
 		await this._cancelSessionRequests(session);
 		await this._getProvider(session)?.archiveSession(session.sessionId);

@@ -20,7 +20,7 @@ import { observableConfigValue } from '../../../../platform/observable/common/pl
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { agentSessionNeedsInputForeground } from '../../../common/agentsColors.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../common/sessionConfig.js';
-import { ISession, SessionStatus } from '../../../services/sessions/common/session.js';
+import { ISession, isSessionArchiveConfirmed, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { getSessionInboxActivity, isSessionInboxStateCurrent, SessionInboxAction, SessionInboxState } from '../common/sessionInbox.js';
 import { ISessionAttentionService } from '../common/sessionAttentionService.js';
@@ -57,11 +57,11 @@ export interface ISessionListModelChangeEvent {
 }
 
 /**
- * Service that manages UI-only state for sessions: pinned, manual sort order, and
+ * Manages pinning, manual sort order, and
  * which automation sessions and sessions whose canvas is in the sidebar are shown in the sessions list.
  * The order of a session's nested chats is owned by its provider, never by the list.
  *
- * This state is purely local (persisted in storage) and not synced to providers.
+ * New pins use the provider when supported. Existing profile-local pins are never uploaded.
  * Extracted from SessionsList so it can be consumed by any component (title bar,
  * views, actions) without going through the view.
  *
@@ -77,9 +77,9 @@ export interface ISessionsListModelService {
 
 	// -- Pinning --
 
-	pinSession(session: ISession): void;
-	unpinSession(session: ISession): void;
-	unpinSessions(sessions: ISession[]): void;
+	pinSession(session: ISession): Promise<void> | void;
+	unpinSession(session: ISession): Promise<void> | void;
+	unpinSessions(sessions: ISession[]): Promise<void> | void;
 	isSessionPinned(session: ISession): boolean;
 
 	/**
@@ -158,7 +158,7 @@ export interface ISessionsListModelService {
 	 */
 	hideCanvasSessions(sessions: readonly ISession[]): () => void;
 
-	// -- Legacy read-state migration --
+	// -- Local state migration --
 
 	/** One-time, per-session migration of the legacy read set into provider-owned read state. */
 	migrateLegacyReadState(session: ISession): void;
@@ -322,12 +322,12 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 		this._legacyReadSessionIds = legacyRead.size > 0 ? legacyRead : undefined;
 		this._migratedReadSessionIds = this.loadSet(SessionsListModelService.READ_MIGRATION_DONE_KEY);
 
-		this.migratePreviousIdentities(this.sessionsManagementService.getSessions());
+		this.reconcileLocalListState(this.sessionsManagementService.getSessions());
 		// A session replaced by one with another ID, such as one its host hands off to another connection, continues as it
 		this._register(this.sessionsManagementService.onDidReplaceSession(({ from, to }) => this.migrateIdentities([[from.sessionId, to.sessionId]])));
 		this._register(this.sessionsManagementService.onDidChangeSessions(() => {
 			const sessions = this.sessionsManagementService.getSessions();
-			this.migratePreviousIdentities(sessions);
+			this.reconcileLocalListState(sessions);
 			this.updateDefaultPlacement(sessions);
 		}));
 		this.updateDefaultPlacement(this.sessionsManagementService.getSessions());
@@ -385,8 +385,20 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 
 	// -- Legacy read-state migration --
 
-	private migratePreviousIdentities(sessions: readonly ISession[]): void {
+	private reconcileLocalListState(sessions: readonly ISession[]): void {
 		this.migrateIdentities(sessions.flatMap(session => (session.previousIdentities ?? []).map((previous): [string, string] => [previous.sessionId, session.sessionId])));
+		let pinsChanged = false;
+		for (const session of sessions) {
+			if (this._pinnedSessionIds.has(session.sessionId) && session.pinnedAt
+				&& (session.pinnedAt.get() !== undefined || isSessionArchiveConfirmed(session))) {
+				// Don't resurrect the old local pin on a later shared unpin or restore.
+				this._pinnedSessionIds.delete(session.sessionId);
+				pinsChanged = true;
+			}
+		}
+		if (pinsChanged) {
+			this.saveSet(PINNED_SESSIONS_KEY, this._pinnedSessionIds);
+		}
 	}
 
 	/**
@@ -485,27 +497,32 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 
 	// -- Pinning --
 
-	pinSession(session: ISession): void {
+	pinSession(session: ISession): Promise<void> | void {
 		if (this._pinnedSessionIds.has(session.sessionId)) {
 			return;
+		}
+		if (session.pinnedAt) {
+			return this.setProviderPinned(session, true);
 		}
 		this._pinnedSessionIds.add(session.sessionId);
 		this.saveSet(PINNED_SESSIONS_KEY, this._pinnedSessionIds);
 		this._onDidChange.fire({ changes: [{ sessionId: session.sessionId, kind: SessionListModelChangeKind.Pinned }] });
 	}
 
-	unpinSession(session: ISession): void {
-		if (!this._pinnedSessionIds.has(session.sessionId)) {
-			return;
+	unpinSession(session: ISession): Promise<void> | void {
+		if (session.pinnedAt && !this._pinnedSessionIds.has(session.sessionId)) {
+			return this.setProviderPinned(session, false);
 		}
-		this._pinnedSessionIds.delete(session.sessionId);
-		this.saveSet(PINNED_SESSIONS_KEY, this._pinnedSessionIds);
-		this._onDidChange.fire({ changes: [{ sessionId: session.sessionId, kind: SessionListModelChangeKind.Pinned }] });
+		return this.unpinSessions([session]);
 	}
 
-	unpinSessions(sessions: ISession[]): void {
+	unpinSessions(sessions: ISession[]): Promise<void> | void {
+		const remote: Promise<void>[] = [];
 		const changed: { sessionId: string; kind: SessionListModelChangeKind }[] = [];
 		for (const session of sessions) {
+			if (session.pinnedAt?.get() !== undefined) {
+				remote.push(this.setProviderPinned(session, false));
+			}
 			if (this._pinnedSessionIds.delete(session.sessionId)) {
 				changed.push({ sessionId: session.sessionId, kind: SessionListModelChangeKind.Pinned });
 			}
@@ -514,10 +531,18 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 			this.saveSet(PINNED_SESSIONS_KEY, this._pinnedSessionIds);
 			this._onDidChange.fire({ changes: changed });
 		}
+		if (remote.length) {
+			return Promise.all(remote).then(() => { });
+		}
 	}
 
 	isSessionPinned(session: ISession): boolean {
-		return this._pinnedSessionIds.has(session.sessionId);
+		return session.pinnedAt?.get() !== undefined || this._pinnedSessionIds.has(session.sessionId);
+	}
+
+	private async setProviderPinned(session: ISession, pinned: boolean): Promise<void> {
+		await this.sessionsManagementService.setSessionPinned(session, pinned);
+		this._onDidChange.fire({ changes: [{ sessionId: session.sessionId, kind: SessionListModelChangeKind.Pinned }] });
 	}
 
 	pinSection(sectionId: string): void {

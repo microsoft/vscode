@@ -15,7 +15,7 @@ import { localize } from '../../../nls.js';
 import { IGitHubAccountClient } from '../../github/common/account/account.js';
 import { ApiRequestOptions } from '../../github/common/client/request.js';
 import { isRetryableMissionControlError } from '../../github/common/missionControl/missionControlError.js';
-import { MAX_TASK_BATCH_SIZE, type GetTaskResponse, type ListTasksOptions, type Task } from '../../github/common/missionControl/tasks.js';
+import { MAX_TASK_BATCH_SIZE, type GetTaskResponse, type ListTasksOptions, type PinnedTask, type Task } from '../../github/common/missionControl/tasks.js';
 import { ILogService } from '../../log/common/log.js';
 import { CLOUD_SANDBOX_AGENT_SLUG, CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, CloudSandboxRequestError, type CloudSandboxDiscoveryTrigger, type ICloudSandboxDiscoveredSession, type ICloudSandboxDiscoveryDiagnostics, type ICloudSandboxDiscoveryOptions, type ICloudSandboxDiscoveryResult, type ICloudSandboxTask } from './cloudSandboxAgentHost.js';
 import { SessionStatus } from './state/sessionState.js';
@@ -318,6 +318,7 @@ export class CloudSandboxDiscovery extends Disposable {
 				}
 			}
 		}
+		let pinItems: readonly PinnedTask[] | undefined;
 		// Separate repository scopes include workspace-less sandboxes as well as repository sessions.
 		for (const { withRepository, archived } of targeted ? [] : [
 			{ withRepository: true, archived: false }, { withRepository: false, archived: false },
@@ -331,6 +332,7 @@ export class CloudSandboxDiscovery extends Disposable {
 				with_repo: withRepository,
 				is_archived: archived,
 				include_counts: false,
+				...(options?.includePins && withRepository && !archived ? { include_pins: true } : {}),
 				...(since ? { since, include_environment_kinds: 'managed-sandbox' } : {}),
 			};
 			try {
@@ -345,6 +347,9 @@ export class CloudSandboxDiscovery extends Disposable {
 				}
 				if (generation === this._discoveryGeneration) {
 					this._discoveryAuthorizationFailure = undefined;
+				}
+				if (query.include_pins) {
+					pinItems = response.data.pinned_tasks;
 				}
 				if (response.serverDate !== undefined) {
 					const serverTime = Date.parse(response.serverDate);
@@ -383,6 +388,15 @@ export class CloudSandboxDiscovery extends Disposable {
 			}
 		}
 
+		const pinnedOnly = new Set<string>();
+		const pins = pinItems && new Map(pinItems.map(item => [item.task.id, Date.parse(item.pinned_at)]));
+		for (const { task } of pinItems ?? []) {
+			if (!tasks.has(task.id) && isCloudSandboxTask(task)) {
+				pinnedOnly.add(task.id);
+				recordTask({ ...task, hasRepository: (task.repository?.id ?? 0) > 0 });
+			}
+		}
+		const pinSnapshot = pins ? { pins } : undefined;
 		const scannedTaskIds = new Set(tasks.keys());
 		if (since) {
 			for (const [id, cached] of cache) {
@@ -423,12 +437,13 @@ export class CloudSandboxDiscovery extends Disposable {
 				}
 				const previous = cache.get(task.id);
 				const binding = previous?.session;
-				const { repositoryId, session: summary } = await this._taskSummary(task, previous, repositoryId => repositoryLookups.get(repositoryId));
+				const { repositoryId, session: summary } = await this._taskSummary(task, previous, repositoryId =>
+					pinnedOnly.has(task.id) ? Promise.resolve(this._repositoryNames.get(repositoryId)) : repositoryLookups.get(repositoryId));
 				const session: ICloudSandboxTask = {
 					...summary,
 					...(binding?.environmentId && binding.sessionId ? { environmentId: binding.environmentId, sessionId: binding.sessionId } : {}),
 				};
-				const cached: ICachedSandboxTask = { summary: task, repositoryId, session };
+				const cached: ICachedSandboxTask = { summary: task, repositoryId: pinnedOnly.has(task.id) && !session.repoName ? undefined : repositoryId, session };
 				if (repositoryId !== undefined && !session.repoName) {
 					telemetry.repositoryEnrichmentMissCount = (telemetry.repositoryEnrichmentMissCount ?? 0) + 1;
 				}
@@ -544,13 +559,13 @@ export class CloudSandboxDiscovery extends Disposable {
 			})}`);
 		}
 		if (partial) {
-			return { kind: 'partial', sessions, removedTaskIds: [...removed], ...(!targeted && !truncated ? { inventoryComplete: true } : {}), ...(targeted ? { failedTaskIds: [...failedTaskIds] } : {}) };
+			return { kind: 'partial', sessions, ...pinSnapshot, removedTaskIds: [...removed], ...(!targeted && !truncated ? { inventoryComplete: true } : {}), ...(targeted ? { failedTaskIds: [...failedTaskIds] } : {}) };
 		}
 		return targeted || since
-			? { kind: 'incremental', sessions, removedTaskIds: [...removed] }
+			? { kind: 'incremental', sessions, ...pinSnapshot, removedTaskIds: [...removed] }
 			: includeArchived
-				? { kind: 'complete', sessions, ...(removed.size ? { removedTaskIds: [...removed] } : {}) }
-				: { kind: 'scoped', sessions, removedTaskIds: [...removed] };
+				? { kind: 'complete', sessions, ...pinSnapshot, ...(removed.size ? { removedTaskIds: [...removed] } : {}) }
+				: { kind: 'scoped', sessions, ...pinSnapshot, removedTaskIds: [...removed] };
 	}
 
 

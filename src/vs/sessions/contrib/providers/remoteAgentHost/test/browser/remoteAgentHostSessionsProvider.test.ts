@@ -579,7 +579,9 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 			override readonly onDidChangeProviders = Event.None;
 			override getProviders() { return [provider]; }
-			override getProvider<T extends ISessionsProvider>(id: string): T | undefined { return id === provider.id ? provider as T : undefined; }
+			override getProvider<T extends ISessionsProvider>(id: string, sessionId?: string): T | undefined {
+				return id === provider.id ? (sessionId ? provider.getSessionProvider?.(sessionId) ?? provider : provider) as T : undefined;
+			}
 		}());
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IUriIdentityService, { extUri: extUriIgnorePathCase });
@@ -596,7 +598,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		return disposables.add(instantiationService.createInstance(SessionsManagementService));
 	}
 
-	function createTaskCatalog(tasks: readonly ICloudSandboxTask[]) {
+	function createTaskCatalog(tasks: readonly ICloudSandboxTask[], pin: (taskId: string, pinned: boolean) => Promise<void> = async () => { }) {
 		class Runtime extends CloudSandboxSessionsProvider {
 			createCatalog(): CloudSandboxTaskSessionsProvider {
 				return this._instantiationService.createInstance(CloudSandboxTaskSessionsProvider);
@@ -613,7 +615,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		catalog.initialize({
 			accountKey: () => 'account',
 			resolve: async () => { throw new Error('Read-state changes must not acquire an execution.'); },
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, pin, delete: async () => { },
 		});
 		return { runtime, catalog, storage };
 	}
@@ -661,6 +663,22 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			macOrWindowsHost: folderBranches('mac-host'),
 			unnamespacedLookalike: folderBranches('lookalike-host'),
 		}, { linuxHost: [undefined, undefined], macOrWindowsHost: [undefined, 'main'], unnamespacedLookalike: [undefined, isLinux ? undefined : 'main'] });
+	});
+
+	test('pins a catalog task by its task ID before and after attaching its runtime', async () => {
+		const task = { taskId: 'task', sessionId: 'execution', environmentId: 'env', name: 'Session', pinnedAt: 1000 };
+		const writes: [string, boolean][] = [];
+		const { catalog, runtime } = createTaskCatalog([task], async (id, pinned) => { writes.push([id, pinned]); });
+		catalog.setTasks([task]);
+		const management = createManagementService(catalog);
+		const [session] = catalog.getSessions();
+		await management.setSessionPinned(session, false);
+		catalog.attach(task.taskId, runtime, task);
+		catalog.setTasks([{ ...task, pinnedAt: undefined }]);
+		await management.setSessionPinned(session, true);
+		assert.deepStrictEqual({ writes, pinnedAt: session.pinnedAt?.get(), subscriptions: [...connection.sessionSubscribeCounts] }, {
+			writes: [['task', false], ['task', true]], pinnedAt: undefined, subscriptions: [],
+		});
 	});
 
 	test('without a listing scope, a provider that lists its sessions its own way finds by lookup exactly the sessions it lists', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -1000,7 +1018,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, pin: async () => { }, delete: async () => { },
 		});
 		const resources = (sessions: readonly ISession[]) => sessions.map(session => session.resource.toString());
 		const events: { added: string[]; removed: string[]; changed: string[] }[] = [];
@@ -1077,7 +1095,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, pin: async () => { }, delete: async () => { },
 		});
 		// The host discovers the session before its task binding is known: a legacy row
 		runtime.seedSessions([createSession('task-session', { provider: 'copilot', session: AgentSession.uri('ahp-session', 'task-session'), summary: 'Task' })]);
@@ -1123,7 +1141,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, pin: async () => { }, delete: async () => { },
 		});
 		catalog.setTasks(tasks);
 		catalog.attach(tasks[0].taskId, runtime, tasks[0]);
@@ -1176,7 +1194,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			const catalog = disposables.add(runtime.createCatalog());
 			catalog.initialize({
 				accountKey: () => 'account', resolve: async () => runtime,
-				rename: async () => { }, archive: async () => { }, delete: async () => { },
+				rename: async () => { }, archive: async () => { }, pin: async () => { }, delete: async () => { },
 			});
 			catalog.attach(task.taskId, runtime, task);
 			const events: { added: number; changed: number; removed: number }[] = [];

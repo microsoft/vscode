@@ -12,7 +12,7 @@ import { PageOptions } from '../client/types.js';
 import { GitHubRequestError } from '../githubTypes.js';
 import { PaginatedResponse } from './missionControl.js';
 import { MissionControlClient, paginated, parseEnvironmentKind, parseUser } from './missionControlClient.js';
-import { AhpPayload, CreateTaskRequest, GetTaskResponse, ITasksClient, ListTaskEventsResponse, ListTasksOptions, ListTasksResponse, MAX_TASK_BATCH_SIZE, Repository, SessionFeedConnection, SteerTaskRequest, Task, TaskAHPEventsResponse, TaskArtifact, TaskClient, UpdateTaskRequest } from './tasks.js';
+import { AhpPayload, CreateTaskRequest, GetTaskResponse, ITasksClient, ListTaskEventsResponse, ListTasksOptions, ListTasksResponse, MAX_TASK_BATCH_SIZE, PinnedTask, Repository, SessionFeedConnection, SteerTaskRequest, Task, TaskAHPEventsResponse, TaskArtifact, TaskClient, UpdateTaskRequest } from './tasks.js';
 
 export class TasksClient implements ITasksClient {
 	constructor(private readonly _client: MissionControlClient) { }
@@ -55,7 +55,8 @@ export class TasksClient implements ITasksClient {
 			response => paginated(response, parseListTasksResponse(response.data)),
 			pages => {
 				const last = pages[pages.length - 1];
-				return { ...last, data: { ...last.data, tasks: pages.flatMap(page => page.data.tasks) } };
+				const pins = pages[0].data.pinned_tasks;
+				return { ...last, data: { ...last.data, tasks: pages.flatMap(page => page.data.tasks), ...(pins !== undefined ? { pinned_tasks: pins } : {}) } };
 			}
 		);
 	}
@@ -140,6 +141,20 @@ export class TasksClient implements ITasksClient {
 			expectedStatus: 200,
 			options,
 		}, cancellationToken, response => parseTask(response.data, taskId));
+	}
+
+	pin(taskId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<string> {
+		return this._client.request({
+			domain: 'tasks', method: 'PUT', path: `${taskPath(taskId)}/pin`, expectedStatus: [200, 201], options,
+		}, cancellationToken, response => parse.object({
+			type: parse.exact('task'), task_id: parse.exact(taskId), pinned_at: parse.dateTime,
+		})(response.data).pinned_at);
+	}
+
+	unpin(taskId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void> {
+		return this._client.request({
+			domain: 'tasks', method: 'DELETE', path: `${taskPath(taskId)}/pin`, expectedStatus: 204, responseBody: 'none', options,
+		}, cancellationToken, () => { });
 	}
 
 	steer(taskId: string, request: SteerTaskRequest, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void> {
@@ -345,9 +360,13 @@ function parseTaskDetail(value: unknown, expectedId?: string): GetTaskResponse {
 	};
 }
 
-/** Parses a page of tasks and its aggregate counts. */
+const parsePinnedTask = parse.copyObject<PinnedTask>({ task: parseTask, pinned_at: parse.dateTime });
+const parsePinKind = parse.object({ type: parse.string });
+
+/** Parses a page of tasks and its optional response metadata. */
 export const parseListTasksResponse = parse.object<ListTasksResponse>({
 	tasks: parse.arrayOf(parseTask),
+	pinned_tasks: parse.optional(value => parse.arrayOf(item => parsePinKind(item).type === 'task' ? parsePinnedTask(item) : undefined)(value).filter(item => item !== undefined)),
 	total_active_count: parse.optional(parse.nonNegativeInteger),
 	total_waiting_for_user_count: parse.optional(parse.nonNegativeInteger),
 	total_archived_count: parse.optional(parse.nonNegativeInteger),

@@ -782,10 +782,8 @@ export class PinAgentSessionAction extends BaseAgentSessionAction {
 		});
 	}
 
-	runWithSessions(sessions: IAgentSession[]): void {
-		for (const session of sessions) {
-			session.setPinned(true);
-		}
+	async runWithSessions(sessions: IAgentSession[]): Promise<void> {
+		await Promise.all(sessions.map(session => session.setPinned(true)));
 	}
 }
 
@@ -816,10 +814,8 @@ export class UnpinAgentSessionAction extends BaseAgentSessionAction {
 		});
 	}
 
-	runWithSessions(sessions: IAgentSession[]): void {
-		for (const session of sessions) {
-			session.setPinned(false);
-		}
+	async runWithSessions(sessions: IAgentSession[]): Promise<void> {
+		await Promise.all(sessions.map(session => session.setPinned(false)));
 	}
 }
 

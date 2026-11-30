@@ -59,9 +59,10 @@ function getMissionControlNextPagePath(apiBaseUri: string, responseUrl: string, 
 		return path;
 	}
 	const target = new URL(path, current);
+	target.searchParams.delete('include_pins');
 	const supplied = new Set(target.searchParams.keys());
 	for (const [key, value] of current.searchParams) {
-		if (key !== 'page' && key !== 'cursor' && !supplied.has(key)) {
+		if (key !== 'page' && key !== 'cursor' && key !== 'include_pins' && !supplied.has(key)) {
 			target.searchParams.append(key, value);
 		}
 	}
@@ -90,15 +91,20 @@ export class LocalMissionControlRequestProvider extends BufferedApiRequestProvid
 
 	protected async execute(request: Omit<ApiRequest, 'body'>, cancellationToken: CancellationToken, bodyText?: string): Promise<ApiResponse<string | undefined>> {
 		const metadata = parseRequest(request);
-		if (metadata.method === 'HEAD' || metadata.method === 'PUT' || metadata.redirect || metadata.responseBody === 'json'
+		const pinTask = metadata.domain === 'tasks' && /^\/tasks\/[a-zA-Z0-9_-]+\/pin$/.test(metadata.path) && bodyText === undefined;
+		if (metadata.method === 'HEAD' || (metadata.method === 'PUT' && !pinTask) || metadata.redirect || metadata.responseBody === 'json'
 			|| metadata.method === 'GET' && bodyText !== undefined || /[\t]/.test(metadata.path)) {
 			throw new GitHubRequestError('Invalid Mission Control operation', 'validation');
 		}
 		const feed = metadata.path === '/feed/connect';
+		const pins = pinTask && (metadata.method === 'PUT' || metadata.method === 'DELETE');
 		const identity = metadata.path === '/environments/tokens';
 		const sealing = /^\/environments\/[^/?#]+\/seal-token$/.test(metadata.path);
 		if (feed && (!this.endpoint.feedApiBaseUri || metadata.method !== 'GET' || bodyText !== undefined)) {
 			throw new GitHubRequestError('No approved Mission Control feed endpoint is configured for this operation', 'validation');
+		}
+		if (pins && !this.endpoint.feedApiBaseUri) {
+			throw new GitHubRequestError('No approved Mission Control gateway is configured for pinning', 'validation');
 		}
 		if (identity && (!this.endpoint.identityApiBaseUri || metadata.method !== 'POST' || bodyText !== '{}')) {
 			throw new GitHubRequestError('No approved Mission Control identity endpoint is configured for this operation', 'validation');
@@ -106,7 +112,7 @@ export class LocalMissionControlRequestProvider extends BufferedApiRequestProvid
 		if (sealing && (!this.endpoint.identityApiBaseUri || metadata.method !== 'POST' || bodyText === undefined)) {
 			throw new GitHubRequestError('No approved Mission Control sealing endpoint is configured for this operation', 'validation');
 		}
-		const endpoint = feed ? { ...this.endpoint, apiBaseUri: this.endpoint.feedApiBaseUri! }
+		const endpoint = feed || pins ? { ...this.endpoint, apiBaseUri: this.endpoint.feedApiBaseUri! }
 			: identity || sealing ? { ...this.endpoint, apiBaseUri: this.endpoint.identityApiBaseUri! } : this.endpoint;
 		// Model catalogs use the API version that exposes token-pricing metadata.
 		const apiVersion = metadata.method === 'GET' && metadata.path === '/swe/models' ? '2026-06-01' : endpoint.apiVersion;
