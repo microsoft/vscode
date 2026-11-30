@@ -122,8 +122,7 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 
 	private readonly typescriptServerSpawner: TypeScriptServerSpawner;
 	private serverState: ServerState.State = ServerState.None;
-	private lastStart: number;
-	private numberRestarts: number;
+	private recentCrashTimes: number[] = [];
 	private _isPromptingAfterCrash = false;
 	private isRestarting: boolean = false;
 	private hasServerFatallyCrashedTooManyTimes = false;
@@ -171,8 +170,6 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		this.versionProvider = services.versionProvider;
 		this.processFactory = services.processFactory;
 
-		this.lastStart = Date.now();
-
 		let resolve: () => void;
 		let reject: () => void;
 		const p = new Promise<void>((res, rej) => {
@@ -180,8 +177,6 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 			reject = rej;
 		});
 		this._onReady = { promise: p, resolve: resolve!, reject: reject! };
-
-		this.numberRestarts = 0;
 
 		this._configuration = services.serviceConfigurationProvider.loadFromWorkspace();
 		this.versionProvider.updateConfiguration(this._configuration);
@@ -329,8 +324,7 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		if (fromUserAction) {
 			// Reset crash trackers
 			this.hasServerFatallyCrashedTooManyTimes = false;
-			this.numberRestarts = 0;
-			this.lastStart = Date.now();
+			this.recentCrashTimes = [];
 		}
 
 		this.serverState = this.startService(true);
@@ -419,7 +413,6 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 			onFatalError: (command, err) => this.fatalError(command, err),
 		});
 		this.serverState = new ServerState.Running(handle, apiVersion, undefined, true);
-		this.lastStart = Date.now();
 
 
 		/* __GDPR__FRAGMENT__
@@ -655,8 +648,9 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		}
 
 		if (restart) {
-			const diff = Date.now() - this.lastStart;
-			this.numberRestarts++;
+			// Count crashes however long each run lasted: running out of memory on a large project can take minutes
+			const now = Date.now();
+			this.recentCrashTimes = [...this.recentCrashTimes.filter(time => now - time < 60 * 60 * 1000 /* 1 hour */), now];
 			let startService = true;
 
 			const plugins = this.pluginManager.plugins;
@@ -667,46 +661,30 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 			};
 			let prompt: Thenable<undefined | vscode.MessageItem> | undefined = undefined;
 
-			if (this.numberRestarts > 5) {
-				this.numberRestarts = 0;
-				if (diff < 10 * 1000 /* 10 seconds */) {
-					this.lastStart = Date.now();
-					startService = false;
-					this.hasServerFatallyCrashedTooManyTimes = true;
-					if (pluginsForCrashPrompt.length) {
-						prompt = vscode.window.showErrorMessage<vscode.MessageItem>(
-							vscode.l10n.t("The JS/TS language service immediately crashed 5 times. The service will not be restarted.\nThis may be caused by a plugin contributed by one of these extensions: {0}.\nPlease try disabling these extensions before filing an issue against VS Code.", pluginExtensionList));
-					} else if (!plugins.length) {
-						prompt = vscode.window.showErrorMessage(
-							vscode.l10n.t("The JS/TS language service immediately crashed 5 times. The service will not be restarted."),
-							reportIssueItem);
-					}
-
-					/* __GDPR__
-						"serviceExited" : {
-							"owner": "mjbvz",
-							"${include}": [
-								"${TypeScriptCommonProperties}"
-							]
-						}
-					*/
-					this.telemetryReporter.logTelemetry('serviceExited');
-				} else if (diff < 60 * 1000 * 5 /* 5 Minutes */) {
-					this.lastStart = Date.now();
-					if (!this._isPromptingAfterCrash) {
-						if (pluginsForCrashPrompt.length) {
-							prompt = vscode.window.showWarningMessage<vscode.MessageItem>(
-								vscode.l10n.t("The JS/TS language service crashed 5 times in the last 5 Minutes.\nThis may be caused by a plugin contributed by one of these extensions: {0}\nPlease try disabling these extensions before filing an issue against VS Code.", pluginExtensionList));
-						} else if (!plugins.length) {
-							prompt = vscode.window.showWarningMessage(
-								vscode.l10n.t("The JS/TS language service crashed 5 times in the last 5 Minutes."),
-								reportIssueItem);
-						}
-					}
+			if (this.recentCrashTimes.length >= 5) {
+				startService = false;
+				this.hasServerFatallyCrashedTooManyTimes = true;
+				// Always tell the user, also when Copilot Chat's plugin is the only one, which is never blamed for a crash
+				if (pluginsForCrashPrompt.length) {
+					prompt = vscode.window.showErrorMessage<vscode.MessageItem>(
+						vscode.l10n.t("The JS/TS language service crashed 5 times in the last hour. The service will not be restarted.\nThis may be caused by a plugin contributed by one of these extensions: {0}.\nPlease try disabling these extensions before filing an issue against VS Code.", pluginExtensionList));
+				} else {
+					prompt = vscode.window.showErrorMessage(
+						vscode.l10n.t("The JS/TS language service crashed 5 times in the last hour. The service will not be restarted."),
+						reportIssueItem);
 				}
+
+				/* __GDPR__
+					"serviceExited" : {
+						"owner": "mjbvz",
+						"${include}": [
+							"${TypeScriptCommonProperties}"
+						]
+					}
+				*/
+				this.telemetryReporter.logTelemetry('serviceExited');
 			} else if (['vscode-insiders', 'code-oss'].includes(vscode.env.uriScheme)) {
 				// Prompt after a single restart
-				this.numberRestarts = 0;
 				if (!this._isPromptingAfterCrash) {
 					if (pluginsForCrashPrompt.length) {
 						prompt = vscode.window.showWarningMessage<vscode.MessageItem>(

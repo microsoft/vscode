@@ -32,9 +32,9 @@ suite('WorkspaceTrustRequestHandler', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function getResourcesTrustDetails(options: ResourceTrustRequestOptions): Promise<string[]> {
+	async function getResourcesTrustPrompt(options: ResourceTrustRequestOptions): Promise<{ message: string; buttons: string[]; details: string[] }> {
 		const resourcesTrustRequest = disposables.add(new Emitter<ResourceTrustRequestOptions>());
-		const details = new DeferredPromise<string[]>();
+		const shown = new DeferredPromise<{ message: string; buttons: string[]; details: string[] }>();
 
 		const trustRequestService = new class extends mock<IWorkspaceTrustRequestService>() {
 			override readonly onDidInitiateOpenFilesTrustRequest = Event.None;
@@ -43,7 +43,11 @@ suite('WorkspaceTrustRequestHandler', () => {
 		};
 		const dialogService = new class extends mock<IDialogService>() {
 			override async prompt<T>(prompt: IPrompt<T>) {
-				details.complete((prompt.custom && typeof prompt.custom === 'object' ? prompt.custom.markdownDetails ?? [] : []).map(detail => detail.markdown.value));
+				shown.complete({
+					message: prompt.message,
+					buttons: (prompt.buttons ?? []).map(button => button.label),
+					details: (prompt.custom && typeof prompt.custom === 'object' ? prompt.custom.markdownDetails ?? [] : []).map(detail => detail.markdown.value),
+				});
 				return { result: undefined };
 			}
 		};
@@ -60,7 +64,11 @@ suite('WorkspaceTrustRequestHandler', () => {
 		disposables.add(new WorkspaceTrustRequestHandler(dialogService, new class extends mock<ICommandService>() { }, labelService, new TestContextService(), disposables.add(new TestWorkspaceTrustManagementService()), trustRequestService, environmentService, productService));
 		resourcesTrustRequest.fire(options);
 
-		return details.p;
+		return shown.p;
+	}
+
+	async function getResourcesTrustDetails(options: ResourceTrustRequestOptions): Promise<string[]> {
+		return (await getResourcesTrustPrompt(options)).details;
 	}
 
 	test('names the remote agent environment and explains the trust scope', async () => {
@@ -114,6 +122,84 @@ suite('WorkspaceTrustRequestHandler', () => {
 			'Trusting this folder will also mark it as trusted in Code - OSS.',
 		]);
 	});
+	test('asks for several folders in one prompt that lists them all', async () => {
+		const prompt = await getResourcesTrustPrompt({
+			uri: URI.file('/work/alpha'),
+			uris: [URI.file('/work/alpha'), URI.file('/work/beta')],
+			message: 'Message.',
+		});
+
+		assert.deepStrictEqual({ ...prompt, details: prompt.details.filter((_, index) => index !== 1) }, {
+			message: 'Do you trust the authors of the files in these folders?',
+			buttons: ['&&Trust Folders & Continue'],
+			details: [
+				'Message.',
+				'`/work/alpha`',
+				'`/work/beta`',
+				'Trusting these folders will also mark them as trusted in Code - OSS.',
+			],
+		});
+	});
+
+	test('lists the folders, even one named like a workspace file, and says the workspace when only its file is left', async () => {
+		const workspaceFile = URI.file('/work/ab.code-workspace');
+		const withFolders = await getResourcesTrustPrompt({
+			uri: URI.file('/work/alpha'),
+			uris: [URI.file('/work/alpha'), URI.file('/work/archive.code-workspace')],
+			workspaceFile,
+			message: 'One.',
+			pluralMessage: 'Several.',
+		});
+		const fileOnly = await getResourcesTrustPrompt({ uri: workspaceFile, uris: [], workspaceFile, message: 'One.', pluralMessage: 'Several.' });
+		assert.deepStrictEqual([withFolders, fileOnly], [{
+			message: 'Do you trust the authors of the files in these folders?',
+			buttons: ['&&Trust Folders & Continue'],
+			details: [
+				'Several.',
+				withFolders.details[1],
+				'`/work/alpha`',
+				'`/work/archive.code-workspace`',
+				'Trusting these folders will also mark them as trusted in Code - OSS.',
+			],
+		}, {
+			message: 'Do you trust the authors of the files in this workspace?',
+			buttons: ['&&Trust Workspace & Continue'],
+			details: [
+				'You are trying to open an untrusted workspace. Do you trust the authors of this content?',
+				fileOnly.details[1],
+				'`/work/ab.code-workspace`',
+				'Trusting this workspace will also mark it as trusted in Code - OSS.',
+			],
+		}]);
+	});
+
+	test('says the message for the number of folders it lists', async () => {
+		const messages = { message: 'One.', pluralMessage: 'Several.' };
+		const one = await getResourcesTrustPrompt({ uri: URI.file('/work/alpha'), uris: [URI.file('/work/alpha')], ...messages });
+		const several = await getResourcesTrustPrompt({ uri: URI.file('/work/alpha'), uris: [URI.file('/work/alpha'), URI.file('/work/beta')], ...messages });
+		assert.deepStrictEqual([one, several].map(prompt => ({ message: prompt.message, detail: prompt.details[0], button: prompt.buttons[0] })), [
+			{ message: 'Do you trust the authors of the files in this folder?', detail: 'One.', button: '&&Trust Folder & Continue' },
+			{ message: 'Do you trust the authors of the files in these folders?', detail: 'Several.', button: '&&Trust Folders & Continue' },
+		]);
+	});
+
+	test('names the remote agent environment of several folders in the plural', async () => {
+		const folder = (path: string) => URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'box', path });
+		const details = await getResourcesTrustDetails({
+			uri: folder('/work/alpha'),
+			uris: [folder('/work/alpha'), folder('/work/beta')],
+			message: 'Message.',
+			remoteHostLabel: 'Dev Box',
+		});
+
+		assert.deepStrictEqual(details.slice(2), [
+			'`/work/alpha`',
+			'`/work/beta`',
+			'These folders are hosted on the remote agent environment `Dev Box`.',
+			'Your decision is saved in Code - OSS on this computer and lets agent sessions read, modify, and run commands in these folders on `Dev Box`. It does not change any trust settings on the remote environment.',
+		]);
+	});
+
 	test('the startup trust prompt names the folder it will trust while at an alternate location', async () => {
 		const primary = URI.file('/safe/project');
 		const alternate = URI.file('/external/checkouts/feature');

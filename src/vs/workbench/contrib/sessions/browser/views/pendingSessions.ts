@@ -19,8 +19,10 @@ import { WorkbenchToolBar } from '../../../../../platform/actions/browser/toolba
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
 import { UNKNOWN_SESSION_APPLICATION_ID } from '../../../../services/sessions/common/sessionApplication.js';
+import { getScheduledRequestTimeLabel, renderScheduledRequestTime } from '../../../chat/browser/widget/chatScheduledRequestTime.js';
+import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { SessionsListFilters } from './sessionsListFilters.js';
-import type { SessionListItem } from './sessionsList.js';
+import type { SessionListItem } from './sessionsListCommon.js';
 
 /** Unsent work owned by the caller, never a provider-created session. */
 export interface IPendingSessionItem {
@@ -29,6 +31,7 @@ export interface IPendingSessionItem {
 	readonly kind: 'draft' | 'scheduled';
 	readonly title: string;
 	readonly description: string;
+	readonly runAt?: string;
 	readonly folderUri?: URI;
 	readonly providerId?: string;
 	readonly sessionType?: string;
@@ -51,16 +54,23 @@ export function isPendingSessionItem(item: SessionListItem): item is IPendingSes
 	return 'pendingSession' in item && item.pendingSession === true;
 }
 
-export function matchesPendingSession(item: IPendingSessionItem, filters: SessionsListFilters, inbox: boolean, providerIds?: readonly string[]): boolean {
+export function matchesPendingSession(item: IPendingSessionItem, filters: SessionsListFilters, options: {
+	readonly applyScope: boolean;
+	readonly ignoreEnvironmentExclusions: boolean;
+	readonly providerIds?: readonly string[];
+	/** Knows the folders of a picked workspace row. */
+	readonly workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>;
+}): boolean {
+	const { applyScope, ignoreEnvironmentExclusions, providerIds, workspaces } = options;
 	if (providerIds && (!item.providerId || !providerIds.includes(item.providerId))) {
 		return false;
 	}
 	if (item.harness && filters.isExcluded({ kind: 'harness', id: item.harness })
-		|| !inbox && item.environmentId && filters.isExcluded({ kind: 'environment', id: item.environmentId })
+		|| !ignoreEnvironmentExclusions && item.environmentId && filters.isExcluded({ kind: 'environment', id: item.environmentId })
 		|| item.applicationId && item.applicationId !== UNKNOWN_SESSION_APPLICATION_ID && item.environmentId && filters.isExcluded({ kind: 'application', environment: item.environmentId, id: item.applicationId })) {
 		return false;
 	}
-	if (inbox) {
+	if (applyScope) {
 		const { environment, workspace } = filters.inboxScope;
 		if (environment && item.environmentId !== environment.id) {
 			return false;
@@ -69,8 +79,16 @@ export function matchesPendingSession(item: IPendingSessionItem, filters: Sessio
 			return item.isQuickChat === true;
 		}
 		if (workspace) {
-			return item.isQuickChat !== true && item.environmentId === workspace.environment
-				&& !!item.folderUri && getComparisonKey(item.folderUri) === workspace.resource;
+			if (item.isQuickChat === true || !item.folderUri || !item.environmentId) {
+				return false;
+			}
+			const itemFolder = { environment: item.environmentId, resource: getComparisonKey(item.folderUri) };
+			if (workspace.workspaceRow) {
+				// An unsent item records its folder, not its workspace file: it is of a workspace row when in one of its folders
+				const folders = workspaces?.getWorkspace(URI.parse(workspace.resource))?.folders ?? [];
+				return folders.some(folder => filters.isSameInboxWorkspace(itemFolder, { environment: workspace.environment, resource: getComparisonKey(folder) }));
+			}
+			return filters.isSameInboxWorkspace(itemFolder, workspace);
 		}
 	}
 	return true;
@@ -103,9 +121,10 @@ export function getPendingSessionAriaLabel(item: IPendingSessionItem): string {
 }
 
 function getPendingSessionDescription(item: IPendingSessionItem): string {
+	const description = item.kind === 'scheduled' && item.runAt ? getScheduledRequestTimeLabel(item.runAt) : item.description;
 	return item.kind === 'scheduled' && item.folderUri
-		? localize('pendingScheduledWorkspace', "{0} - {1}", basename(item.folderUri), item.description)
-		: item.description;
+		? localize('pendingScheduledWorkspace', "{0} - {1}", basename(item.folderUri), description)
+		: description;
 }
 
 interface IPendingSessionTemplate {
@@ -117,6 +136,7 @@ interface IPendingSessionTemplate {
 	readonly toolbar: WorkbenchToolBar;
 	readonly toolbarContainer: HTMLElement;
 	readonly disposables: DisposableStore;
+	readonly elementDisposables: DisposableStore;
 }
 
 export class PendingSessionRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, IPendingSessionTemplate> {
@@ -131,6 +151,7 @@ export class PendingSessionRenderer implements ITreeRenderer<SessionListItem, Fu
 
 	renderTemplate(container: HTMLElement): IPendingSessionTemplate {
 		const disposables = new DisposableStore();
+		const elementDisposables = disposables.add(new DisposableStore());
 		container.classList.add('session-item');
 		const icon = DOM.append(container, DOM.$('.session-icon', { 'aria-hidden': 'true' }));
 		const main = DOM.append(container, DOM.$('.session-main'));
@@ -151,10 +172,11 @@ export class PendingSessionRenderer implements ITreeRenderer<SessionListItem, Fu
 		}
 		disposables.add(Gesture.ignoreTarget(toolbarContainer));
 		const description = DOM.append(main, DOM.$('.session-details-row'));
-		return { icon, scheduledIndicator, title, description, compactDescription, toolbar, toolbarContainer, disposables };
+		return { icon, scheduledIndicator, title, description, compactDescription, toolbar, toolbarContainer, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: IPendingSessionTemplate): void {
+		template.elementDisposables.clear();
 		const item = node.element;
 		if (!isPendingSessionItem(item)) {
 			return;
@@ -164,9 +186,17 @@ export class PendingSessionRenderer implements ITreeRenderer<SessionListItem, Fu
 		DOM.reset(template.icon, icon);
 		template.scheduledIndicator.classList.toggle('visible', item.kind === 'scheduled');
 		template.title.set(item.title, createMatches(node.filterData));
-		const description = getPendingSessionDescription(item);
-		template.description.textContent = description;
-		template.compactDescription.textContent = description;
+		const updateDescription = () => {
+			const description = getPendingSessionDescription(item);
+			template.description.textContent = description;
+			template.compactDescription.textContent = description;
+			template.description.closest('[role="treeitem"]')?.setAttribute('aria-label', getPendingSessionAriaLabel(item));
+		};
+		if (item.kind === 'scheduled' && item.runAt) {
+			template.elementDisposables.add(renderScheduledRequestTime(item.runAt, template.description, updateDescription));
+		} else {
+			updateDescription();
+		}
 		template.toolbar.setActions(item.kind === 'draft' ? getPendingSessionActions(item, false).filter(action => action.id !== 'sessions.drafts.resume') : [toAction({
 			id: 'sessions.pending.actions',
 			label: localize('pendingSessionActions', "More Actions..."),
@@ -176,6 +206,7 @@ export class PendingSessionRenderer implements ITreeRenderer<SessionListItem, Fu
 	}
 
 	disposeElement(_node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: IPendingSessionTemplate): void {
+		template.elementDisposables.clear();
 		template.toolbar.setActions([]);
 	}
 

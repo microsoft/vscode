@@ -10,11 +10,12 @@ import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions
 import { localize, localize2 } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
-import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { FocusedViewContext } from '../../../../common/contextkeys.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { ChatContextKeyExprs, ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatEditingSession } from '../../common/editing/chatEditingService.js';
@@ -24,7 +25,9 @@ import { ChatViewId, IChatWidgetService, unwrapChatContextMenuActionContext } fr
 import { IVoiceSessionController } from '../voiceClient/voiceSessionController.js';
 import { ChatViewPane } from '../widgetHosts/viewPane/chatViewPane.js';
 import { EditingSessionAction, EditingSessionActionContext, getEditingSessionContext } from '../chatEditing/chatEditingActions.js';
-import { ACTION_ID_NEW_CHAT, ACTION_ID_NEW_EDIT_SESSION, CHAT_CATEGORY, clearChatSessionPreservingType, handleCurrentEditingSession } from './chatActions.js';
+import { ACTION_ID_NEW_CHAT, ACTION_ID_NEW_EDIT_SESSION, ACTION_ID_OPEN_CHAT, CHAT_CATEGORY, clearChatSessionPreservingType, handleCurrentEditingSession } from './chatActions.js';
+import { isChatViewTitleActionContext } from '../../common/actions/chatActions.js';
+import { IChatViewHostService } from '../chatViewHost.js';
 import { clearChatEditor } from './chatClear.js';
 import { AgentSessionProviders, AgentSessionsViewerOrientation } from '../agentSessions/agentSessions.js';
 
@@ -72,7 +75,7 @@ export class NewChatAction extends Action2 {
 			title: localize2('chat.newEdits.label', "New Chat"),
 			category: CHAT_CATEGORY,
 			icon: Codicon.plus,
-			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat)),
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.or(ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat), ChatContextKeys.chatViewNewChatsOpenInEditor)),
 			f1: true,
 			menu: [
 				{
@@ -98,19 +101,76 @@ export class NewChatAction extends Action2 {
 					primary: KeyMod.CtrlCmd | KeyCode.KeyN,
 					secondary: [KeyMod.WinCtrl | KeyCode.KeyL]
 				},
-				when: ContextKeyExpr.and(ChatContextKeys.inChatSession, ChatContextKeys.inChatEditor.negate())
+				when: ContextKeyExpr.or(
+					ContextKeyExpr.and(ChatContextKeys.inChatSession, ChatContextKeys.inChatEditor.negate()),
+					ContextKeyExpr.and(FocusedViewContext.isEqualTo(ChatViewId), ChatContextKeys.chatViewNewChatsOpenInEditor)
+				)
 			}
 		});
 	}
 
 	async run(accessor: ServicesAccessor, ...args: unknown[]) {
-		const actionContext = unwrapChatContextMenuActionContext(args[0]);
-		const executeCommandContext = isNewEditSessionActionContext(actionContext) ? actionContext : undefined;
-
-		// Context from toolbar or lastFocusedWidget
-		const context = getEditingSessionContext(accessor, [actionContext, ...args.slice(1)]);
-		await runNewChatAction(accessor, context, executeCommandContext);
+		await runNewChatCommand(accessor, args);
 	}
+}
+
+/** Runs New Chat, of any of its icons, with the arguments of its command. */
+async function runNewChatCommand(accessor: ServicesAccessor, args: unknown[]): Promise<void> {
+	const actionContext = unwrapChatContextMenuActionContext(args[0]);
+	const executeCommandContext = isNewEditSessionActionContext(actionContext) ? actionContext : undefined;
+	const chatViewHostService = accessor.get(IChatViewHostService);
+	const instantiationService = accessor.get(IInstantiationService);
+
+	// For the Chat view, such as from its title, a host that replaces it may start the new chat itself: once it shows, so that
+	// a request that follows, such as of Run Prompt in New Chat, goes to it. Without one, New Chat runs as it always did.
+	if (!actionContext || isChatViewTitleActionContext(actionContext)) {
+		if (chatViewHostService.replaced.get()) {
+			if (await chatViewHostService.newChat()) {
+				return;
+			}
+		} else if (chatViewHostService.newChatsOpenInEditor.get()) {
+			await accessor.get(ICommandService).executeCommand(ACTION_ID_OPEN_CHAT);
+			return;
+		} else if (chatViewHostService.chatsOpenElsewhere.get() && await chatViewHostService.newChat(undefined, { ownChat: true })) {
+			// While the chats open elsewhere, such as in editors, the Chat view's own new chat shows its composer, also in place of one it shows
+			return;
+		}
+	}
+
+	// Context from toolbar or lastFocusedWidget
+	await instantiationService.invokeFunction(accessor => runNewChatAction(accessor, getEditingSessionContext(accessor, [actionContext, ...args.slice(1)]), executeCommandContext));
+}
+
+export const NEW_CHAT_ICON_VARIANTS = [
+	{ idSuffix: '.copilotIcon', iconValue: 'copilot', icon: Codicon.copilot },
+	{ idSuffix: '.newSessionIcon', iconValue: 'new-session', icon: Codicon.newSession },
+	{ idSuffix: '.commentIcon', iconValue: 'comment', icon: Codicon.comment },
+] as const;
+
+/** New Chat with the icon of `variant`, which the Chat view's title shows instead of the default one in an experiment. */
+export function newChatIconVariantAction(variant: typeof NEW_CHAT_ICON_VARIANTS[number]) {
+	return class extends Action2 {
+		constructor() {
+			super({
+				id: ACTION_ID_NEW_CHAT + variant.idSuffix,
+				title: localize2('chat.newEdits.label', "New Chat"),
+				category: CHAT_CATEGORY,
+				icon: variant.icon,
+				precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.or(ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat), ChatContextKeys.chatViewNewChatsOpenInEditor)),
+				f1: false,
+				menu: [{
+					id: MenuId.ChatNewMenu,
+					group: '1_open',
+					order: 1,
+					when: ChatContextKeys.newChatButtonExperimentIcon.isEqualTo(variant.iconValue)
+				}]
+			});
+		}
+
+		async run(accessor: ServicesAccessor, ...args: unknown[]) {
+			await runNewChatCommand(accessor, args);
+		}
+	};
 }
 
 export function registerNewChatActions() {
@@ -143,37 +203,8 @@ export function registerNewChatActions() {
 
 	registerAction2(NewChatAction);
 
-	const iconVariants = [
-		{ idSuffix: '.copilotIcon', iconValue: 'copilot', icon: Codicon.copilot },
-		{ idSuffix: '.newSessionIcon', iconValue: 'new-session', icon: Codicon.newSession },
-		{ idSuffix: '.commentIcon', iconValue: 'comment', icon: Codicon.comment },
-	] as const;
-
-	for (const variant of iconVariants) {
-		registerAction2(class extends Action2 {
-			constructor() {
-				super({
-					id: ACTION_ID_NEW_CHAT + variant.idSuffix,
-					title: localize2('chat.newEdits.label', "New Chat"),
-					category: CHAT_CATEGORY,
-					icon: variant.icon,
-					precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat)),
-					f1: false,
-					menu: [{
-						id: MenuId.ChatNewMenu,
-						group: '1_open',
-						order: 1,
-						when: ChatContextKeys.newChatButtonExperimentIcon.isEqualTo(variant.iconValue)
-					}]
-				});
-			}
-
-			async run(accessor: ServicesAccessor, ...args: unknown[]) {
-				const executeCommandContext = isNewEditSessionActionContext(args[0]) ? args[0] : undefined;
-				const context = getEditingSessionContext(accessor, args);
-				await runNewChatAction(accessor, context, executeCommandContext);
-			}
-		});
+	for (const variant of NEW_CHAT_ICON_VARIANTS) {
+		registerAction2(newChatIconVariantAction(variant));
 	}
 
 	CommandsRegistry.registerCommandAlias(ACTION_ID_NEW_EDIT_SESSION, ACTION_ID_NEW_CHAT);

@@ -8,10 +8,10 @@ import * as dom from '../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Action, toAction } from '../../../../../base/common/actions.js';
-import { disposableTimeout } from '../../../../../base/common/async.js';
+import { disposableTimeout, raceTimeout, RunOnceScheduler } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isErrorWithActions, toErrorMessage } from '../../../../../base/common/errorMessage.js';
-import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
+import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, derivedObservableWithCache, disposableObservableValue, IObservable, IReader, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, waitForState } from '../../../../../base/common/observable.js';
@@ -22,6 +22,7 @@ import { generateUuid } from '../../../../../base/common/uuid.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
@@ -29,33 +30,38 @@ import { observableConfigValue } from '../../../../../platform/observable/common
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { getSessionWorkspaceProperties } from '../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { getSessionWorkspaceProperties, readSessionIsolation } from '../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { localize } from '../../../../../nls.js';
-import { ICreateNewSessionOptions, INewSessionDraftSlot, ISendRequestOptions, ISessionsManagementService, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
-import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace, isSessionCreated, SESSION_WORKSPACE_GROUP_GITHUB } from '../../../../services/sessions/common/session.js';
+import { ICreateNewSessionOptions, INewSessionDraftSlot, ISendRequestOptions, ISessionsManagementService, trackNewSessionRequestEnd, trackNewSessionRequestSent, WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
+import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated, SESSION_WORKSPACE_GROUP_GITHUB } from '../../../../services/sessions/common/session.js';
 import { IOpenNewSessionResult, ISessionsService } from '../sessionsService.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
-import { ISessionsProvider } from '../../common/sessionsProvider.js';
+import { ISessionDraftConfiguration, ISessionsProvider, ISessionWorktreeConfiguration } from '../../common/sessionsProvider.js';
 import { getNoWorkspaceDescription, getQuickChatProviderLabel, getRemoteQuickChatSelectedLabel } from './noWorkspaceChoice.js';
 import { shouldShowGitHubWorkspaceGroupSignIn } from '../../../../services/sessions/browser/sessionsAuthGate.js';
 import { AGENTIC_SIGN_IN_COMMAND_ID, FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_COMMAND_ID, FOCUS_NEW_SESSION_HARNESS_PICKER_COMMAND_ID, FOCUS_NEW_SESSION_WORKSPACE_PICKER_COMMAND_ID } from '../../common/sessionCommands.js';
-import { IAgentHostSessionsProvider, isAgentHostEnvironmentAvailable, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
-import { NewSessionComposerFocusContext, NewSessionCreationProviderIdContext } from '../../common/contextkeys.js';
+import { getSessionConfigProvider, IAgentHostSessionsProvider, isAgentHostEnvironmentAvailable, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
+import { NewSessionComposerFocusContext, NewSessionCreationProviderIdContext, bindNewSessionFolderPickerOffersNewWorktree } from '../../common/contextkeys.js';
+import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IAquariumService, IMountedToggleHandle } from '../aquarium.js';
-import { IWorkspacePickerNoWorkspaceOption, IWorkspacePickerTrigger, WorkspacePicker } from './sessionWorkspacePicker.js';
+import { IWorkspacePickerNewWorktreeOption, IWorkspacePickerNoWorkspaceOption, IWorkspacePickerTrigger, WorkspacePicker } from './sessionWorkspacePicker.js';
 import { NewWorktreeChoice } from './newWorktreeChoice.js';
+import { NewWorktreeCheckbox } from './newWorktreeCheckbox.js';
+import { INewSessionWorktreeSendChoiceProvider, INewSessionWorktreeSendChoiceService, NewSessionWorktreeSendChoice } from './newSessionWorktreeSendChoice.js';
+import { WorktreeSendChoiceTarget } from '../../../chat/browser/agentSessions/worktreeSendChoiceTarget.js';
+import { IChatSubmitRequest, IChatSubmitRequestHandlerService } from '../../../chat/browser/chatSubmitRequestHandlerService.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { WebWorkspacePicker } from './webWorkspacePicker.js';
-import { getStoredSessionOptionsExpanded, SessionOptionsRow, storeSessionOptionsExpanded } from './sessionOptionsRow.js';
-import { IconOnlySessionPickers } from './iconOnlySessionPickers.js';
 import { IPickedSessionType, IPreferredSessionType } from './sessionTypePicker.js';
 import { INewChatComposerInputOptions, NEW_SESSION_PROMPT_PLACEHOLDER } from './newChatComposerInput.js';
 import { SharedChatInputComposer } from './sharedChatInputComposer.js';
-import { getDefaultSessionCreationEnvironment, getEnvironmentWorkspaceProvider, getRemoteSessionCreationEnvironment, getSessionCreationEnvironments, ISessionCreationEnvironment, SessionEnvironmentPicker } from './sessionEnvironmentPicker.js';
+import { getDefaultSessionCreationEnvironment, getEnvironmentWorkspaceProvider, getFolderDevContainerEnvironmentLabel, getPickedSessionCreationEnvironment, getRemoteSessionCreationEnvironment, getSessionCreationEnvironments, ISessionCreationEnvironment, SessionEnvironmentPicker } from './sessionEnvironmentPicker.js';
 import { NoAgentHostEmptyState } from './noAgentHostEmptyState.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
-import { IChatViewOptions, INewSessionDraftHost, INewSessionTarget } from '../parts/chatView.js';
+import { IChatViewOptions, INewSessionDraftHost, INewSessionTarget, INewSessionViewOptions } from '../parts/chatView.js';
+import { INewSessionPresentationController } from '../newSessionPresentation.js';
 import { NewChatUserInteraction } from './newChatUserInteraction.js';
 import { WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../services/sessions/common/workspaceSelection.js';
 import { ISessionPickerFocusOptions, ISessionPickerVisibility, noSessionPickerVisibility } from '../../common/sessionPickerVisibility.js';
@@ -64,14 +70,16 @@ import { AgentFeedbackState, IAgentFeedback } from '../agentFeedbackModel.js';
 import { buildNewSessionPrompt } from '../agentFeedbackAttachmentEntry.js';
 import { SessionInputBannerWidget } from '../sessionInputBanners/sessionInputBannerWidget.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { ChatInputTipPresenter } from '../../../chat/browser/widget/input/chatInputTipPresenter.js';
 import { chatInputStackClass, chatInputStackSlotClass, chatInputSurfaceStackClass, ChatInputStackSlot, setChatInputStackSlot } from '../../../chat/browser/widget/input/chatInputStack.js';
 import { IChatPetService } from '../../../chat/browser/chatPetService.js';
 import { IChatWidget } from '../../../chat/browser/chat.js';
+import { IChatContextPickService } from '../../../chat/browser/attachments/chatContextPickService.js';
 import type { IChatPetPlatformOccupation } from '../../../chat/browser/widget/chatPetWidget.js';
 import { IChatTipService } from '../../../chat/browser/chatTipService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
-import { ChatModeKind } from '../../../chat/common/constants.js';
+import { ChatConfiguration, ChatModeKind } from '../../../chat/common/constants.js';
 import { ILanguageModelsService } from '../../../chat/common/languageModels.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
@@ -82,12 +90,13 @@ import { AgentsWindowUsage } from '../../../chat/common/agentsWindowUsage.js';
 import { INewSessionComposerService, INewSessionTargetLabels, NewSessionWorkspacePreselectionSource } from '../newSessionComposerService.js';
 import { ISessionDraftsService, SessionDraftComposer } from '../sessionDraftsService.js';
 import { IScheduledChatsService } from '../scheduledChatsService.js';
+import { renderScheduledRequestTime } from '../../../chat/browser/widget/chatScheduledRequestTime.js';
 import { ISavedSessionDraft } from '../../common/savedSessionDrafts.js';
 import { writeNewChatDraftState } from '../../common/newChatDraftState.js';
 import { Menus } from '../menus.js';
 import { getAdditionalFolderContextId, getAdditionalRepositoryContextId } from '../../common/newChatContextIds.js';
 import { NewSessionBannerPriority, NewSessionBanners } from '../../common/newSessionBanners.js';
-import { COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, COMPARE_AGENTS_ENABLED_SETTING, COMPARE_AGENTS_OPEN_IN_GRID_SETTING, COMPARE_AGENTS_SHOW_PICKER_HINT_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, NEW_SESSION_WELCOME_MESSAGES_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../common/chatConstants.js';
+import { COMPARE_AGENTS_ENABLED_SETTING, COMPARE_AGENTS_OPEN_IN_GRID_SETTING, COMPARE_AGENTS_SHOW_PICKER_HINT_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_WELCOME_MESSAGES_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../common/chatConstants.js';
 import { getNewSessionWelcomePhrases, INewSessionWelcomeMessagesConfiguration } from '../../common/welcomePhrases.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { getSessionComparisonWorkspaceError, ISessionComparisonHarness, ISessionComparisonService } from '../../common/sessionComparison.js';
@@ -101,6 +110,7 @@ import type { INewSessionInputController } from '../newSessionInputPresentation.
 import { NewChatConnectorRecommendations } from './newChatConnectorRecommendations.js';
 import { FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_WHEN, FOCUS_NEW_SESSION_HARNESS_PICKER_WHEN, FOCUS_NEW_SESSION_WORKSPACE_PICKER_WHEN } from './newChatPickerKeybinding.js';
 import { WelcomeName } from './welcomeName.js';
+import { NewSessionWelcomeGraphic } from './newSessionWelcomeGraphic.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
@@ -109,9 +119,13 @@ import { filterConfigurationToSchema } from '../../../chat/browser/widget/input/
 import { createSessionComparisonHarness } from '../sessionComparisonConfiguration.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { SessionsView, SessionsViewId } from '../views/sessionsView.js';
-import { SessionsGrouping } from '../views/sessionsList.js';
+import { SessionsGrouping } from '../views/sessionsListCommon.js';
+import { registerSessionsListConfiguration } from '../sessionsConfiguration.js';
 
 // #region --- New Chat Widget ---
+
+/** How long a send waits for a draft that replaced one for its workspace's folders to be checked for the choices it kept. */
+const CARRIED_CHOICES_CHECK_TIMEOUT = 30_000;
 
 /**
  * Minimum number of started sessions required before showing promotions and other notifications above the
@@ -143,13 +157,49 @@ export function areNewSessionWelcomePhrasesEnabled(configurationService: IConfig
 	return configurationService.getValue<boolean>(NEW_SESSION_WELCOME_PHRASES_SETTING);
 }
 
+/**
+ * Whether worktree support of editor windows is on ({@link ChatConfiguration.EditorWindowEnableWorktree}): a composer restricted
+ * to its folders, such as an editor window's, offers New Worktree only then, as its other entry points do.
+ */
+function isWorktreeSupportEnabled(configurationService: IConfigurationService): boolean {
+	return !!configurationService.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree);
+}
+
+/** The prefix of the ids of the pills of the folders the user added to a new session. */
+const SESSION_FOLDER_CONTEXT_ID_PREFIX = 'session-folder:';
+
 export function isSessionWorkspaceOptOutEnabled(configurationService: IConfigurationService): boolean {
 	return configurationService.getValue<boolean>(WORKSPACE_OPT_OUT_SETTING) === true;
+}
+
+/**
+ * Whether a new-session composer composes as the Agents window's does, with its welcome, chats without a workspace and
+ * any folder, while it is in an editor window: only in the chat area (a composer with a draft host there), while the
+ * window is about all sessions (it has no {@link IWorkspaceContextService.getWorkbenchScope workbench scope}), such as an
+ * empty window. Not in a folder window, whose composers work in its folders, nor in the Chat view.
+ *
+ * Exported for tests only.
+ */
+export function composesForAllSessions(composer: { readonly inEditorWindow: boolean; readonly inChatArea: boolean; readonly workbenchScope: URI | undefined }): boolean {
+	return composer.inEditorWindow && composer.inChatArea && composer.workbenchScope === undefined;
 }
 
 export function isSessionEnvironmentPickerEnabled(configurationService: IConfigurationService): boolean {
 	return !isWeb
 		&& configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING) === true;
+}
+
+/** A requested new worktree ({@link INewSessionTarget.placement}) for the draft of {@link folderUri}, once created. */
+interface IPendingWorktreePlacement {
+	readonly folderUri: URI;
+	/** The draft that the creation of {@link folderUri}'s draft installed, or that replaced it since; unset while it runs. */
+	readonly sessionId: string | undefined;
+	/** The draft shown as it was requested, which never takes it. */
+	readonly previousSessionId: string | undefined;
+	/** Whether it was reported that the draft cannot work in a new worktree. */
+	readonly unavailableReported?: boolean;
+	/** Whether the placement is a remembered preference: where it cannot apply, it is dropped without a report. */
+	readonly isPreference?: boolean;
 }
 
 /**
@@ -162,14 +212,31 @@ function isTypingInEditableElement(): boolean {
 	return !!activeElement && dom.isEditableElement(activeElement);
 }
 
+/** What a composer shows below its input about its latest background send. */
+export type BackgroundSendStatus =
+	/** The request went out, and its message is not sent yet, such as while its session's agent sets up. */
+	| { readonly kind: 'starting' }
+	/** The request's message was sent, in `session`, which can be opened. */
+	| { readonly kind: 'sent'; readonly session: ISession }
+	/** A comparison started its attempts. */
+	| { readonly kind: 'comparisonStarted' };
+
 export class NewChatWidget extends Disposable {
 
 	private readonly _usage: AgentsWindowUsage;
 	private readonly _workspacePicker: WorkspacePicker;
 	private readonly _newChatInput: SharedChatInputComposer;
 	private readonly _savedDraftComposer: SessionDraftComposer | undefined;
+	private readonly _isDraftPreview = derived(this, reader => !!this._savedDraftComposer?.preview.read(reader));
+	private readonly _scheduledDraftLabel = observableValue<string | undefined>(this, undefined);
+	private readonly _savingScheduledDraft = observableValue(this, false);
 	private readonly _restoringSavedDraft = observableValue(this, false);
 	private readonly _savedDraftTargetUnavailable = observableValue(this, false);
+	/**
+	 * The requested target's draft that is yet to work in a new worktree ({@link INewSessionTarget.placement}): the folder
+	 * whose draft is being created, then the draft that creation installed, which alone takes it.
+	 */
+	private readonly _pendingWorktreePlacement = observableValue<IPendingWorktreePlacement | undefined>(this, undefined);
 	private _savedDraftTargetSessionId: string | undefined;
 	private _inputContentElement: HTMLElement | undefined;
 	private readonly _preserveCustomView: boolean;
@@ -180,9 +247,7 @@ export class NewChatWidget extends Disposable {
 	/** The slot of a {@link _detached} composer's drafts. */
 	private readonly _draftSlot: INewSessionDraftSlot;
 	private readonly _backgroundSend: boolean;
-	private readonly _backgroundSendStatus = observableValue<string | undefined>(this, undefined);
-	private _lastBackgroundSentSessionResource: URI | undefined;
-	private _lastBackgroundSentSession: ISession | undefined;
+	private readonly _backgroundSendStatus = observableValue<BackgroundSendStatus | undefined>(this, undefined);
 	private _lastBackgroundSendOptions: ISendRequestOptions | undefined;
 	private readonly _pickedEnvironment = observableValue<ISessionCreationEnvironment | undefined>(this, undefined);
 	private readonly _environmentWorkspaces = new Map<string, URI>();
@@ -192,6 +257,8 @@ export class NewChatWidget extends Disposable {
 	private readonly _environmentPicker: SessionEnvironmentPicker;
 	/** New Worktree, for a composer restricted to its folders, such as an editor window's. */
 	private readonly _newWorktree: NewWorktreeChoice | undefined;
+	/** Whether the composer offers New Worktree as a checkbox beside its workspace picker, instead of in the picker. */
+	private readonly _newWorktreeCheckboxVisible: IObservable<boolean>;
 	private _changingEnvironment = false;
 	private readonly _chatTipPresenter = this._register(new MutableDisposable<ChatInputTipPresenter>());
 	private _inputController: INewSessionInputController | undefined;
@@ -201,6 +268,8 @@ export class NewChatWidget extends Disposable {
 	/** Recreates the draft once a better/late-registering provider can serve the folder (see {@link _createNewSession}). */
 	private readonly _pendingPreferredUpgrade = new MutableDisposable<IDisposable>();
 	private readonly _newSessionCreation = new MutableDisposable<IDisposable>();
+	private _worktreeChoiceCount = 0;
+	private readonly _pendingRequestedModel = this._register(new MutableDisposable<IDisposable>());
 	/** Waits until a hosted composer's draft offers the requested custom agent ({@link _applyRequestedSelection}). */
 	private readonly _pendingRequestedAgent = this._register(new MutableDisposable<IDisposable>());
 	private readonly _noWorkspaceRestore = this._register(new MutableDisposable<IDisposable>());
@@ -217,10 +286,17 @@ export class NewChatWidget extends Disposable {
 	 */
 	private readonly _activeEmptyState = this._register(disposableObservableValue<NoAgentHostEmptyState | undefined>(this, undefined));
 	private _workspacePickerRow: HTMLElement | undefined;
+	/** The New Worktree checkbox beside the workspace picker, once rendered. */
+	private _newWorktreeCheckbox: NewWorktreeCheckbox | undefined;
+	/** The drafts whose first request waits while the user is asked where it works. */
+	private readonly _askingWorktreeOnSend = new Set<string>();
+	/** Whether the composer is in an editor window ({@link _inEditorWindow} tells whether it composes as one). */
+	private readonly _inEditorWindowHost: boolean;
+	/** Whether it composes as the Agents window's composer does, while in an editor window: see {@link composesForAllSessions}. */
+	private readonly _composesForAllSessions: IObservable<boolean>;
 	private _workspaceRepositoryControlsHost: HTMLElement | undefined;
 	private _workspaceSessionOptionsHost: HTMLElement | undefined;
-	private readonly _sessionOptionsExpanded = observableValue(this, true);
-	private readonly _iconOnlyPickers: IconOnlySessionPickers;
+	private _presentation: INewSessionPresentationController | undefined;
 	private _quickChatHeaderPickerHost: HTMLElement | undefined;
 	private _welcomeMessageTitle: HTMLElement | undefined;
 	private _welcomePetPlatform: HTMLElement | undefined;
@@ -236,8 +312,6 @@ export class NewChatWidget extends Disposable {
 	private readonly _workspaceOptOutTarget: IObservable<ICreateNewSessionOptions | undefined>;
 	private readonly _workspaceOptOutEnabled: IObservable<boolean>;
 	private readonly _compareAgentsEnabled: IObservable<boolean>;
-	private readonly _screenReaderOptimized: IObservable<boolean>;
-	private readonly _collapsedSessionOptionsShowIcons: IObservable<boolean>;
 	private readonly _showWelcomePhrases: IObservable<boolean>;
 
 	/** Draft comments shared by every uncreated new-session composer. */
@@ -259,7 +333,7 @@ export class NewChatWidget extends Disposable {
 	}
 
 	constructor(
-		private readonly options: IChatViewOptions & {
+		private readonly options: INewSessionViewOptions & {
 			readonly inputVisible?: IObservable<boolean>;
 			readonly petHostPreferred?: IObservable<boolean>;
 			readonly initialAttachments?: readonly IChatRequestVariableEntry[];
@@ -286,6 +360,8 @@ export class NewChatWidget extends Disposable {
 		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
 		@IStorageService private readonly storageService: IStorageService,
 		@INewSessionComposerService private readonly newSessionComposerService: INewSessionComposerService,
+		@IHoverService private readonly hoverService: IHoverService,
+		@IChatSubmitRequestHandlerService chatSubmitRequestHandlerService: IChatSubmitRequestHandlerService,
 		@ICommandService private readonly commandService: ICommandService,
 		@ISessionComparisonService private readonly sessionComparisonService: ISessionComparisonService,
 		@INotificationService private readonly notificationService: INotificationService,
@@ -293,10 +369,20 @@ export class NewChatWidget extends Disposable {
 		@ILanguageModelsService private readonly languageModelsService: ILanguageModelsService,
 		@ISessionDraftsService private readonly sessionDraftsService: ISessionDraftsService,
 		@IScheduledChatsService private readonly scheduledChatsService: IScheduledChatsService,
+		@INewSessionWorktreeSendChoiceService private readonly worktreeSendChoiceService: INewSessionWorktreeSendChoiceService,
+		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
+		@IChatContextPickService private readonly chatContextPickService: IChatContextPickService,
 	) {
 		super();
 		this._preserveCustomView = options.preserveCustomView === true;
 		this._draftHost = options.newSessionDraft;
+		this._inEditorWindowHost = !this.contextKeyService.getContextKeyValue<boolean>(IsSessionsWindowContext.key);
+		if (this._inEditorWindowHost) {
+			// The settings of the composer, which only the Agents window registers itself
+			this._register(registerSessionsListConfiguration());
+		}
+		const workbenchScope = observableFromEvent(this, workspaceContextService.onDidChangeWorkbenchScope, () => workspaceContextService.getWorkbenchScope());
+		this._composesForAllSessions = derived(this, reader => composesForAllSessions({ inEditorWindow: this._inEditorWindowHost, inChatArea: !!this._draftHost, workbenchScope: workbenchScope.read(reader) }));
 		this._detached = this._preserveCustomView || !!this._draftHost;
 		this._savedDraftComposer = this._detached ? undefined : sessionDraftsService.createComposer();
 		this._draftSlot = this._draftHost?.slot ?? this.sessionsManagementService.defaultNewSessionSlot;
@@ -307,8 +393,6 @@ export class NewChatWidget extends Disposable {
 		this._register(this._newSessionCreation);
 		// A send outlives the composer, which is then no longer the latest place of any send.
 		this._register(toDisposable(() => this._lastBackgroundSendOptions = undefined));
-
-		this._restoreSessionOptionsExpanded();
 
 		// The session of the pane that hosts the composer, which shows its draft.
 		this._paneSession = options.session ?? constObservable(undefined);
@@ -337,17 +421,6 @@ export class NewChatWidget extends Disposable {
 				event.affectsConfiguration(ENVIRONMENT_PICKER_SETTING)),
 			() => isSessionEnvironmentPickerEnabled(this.configurationService),
 		);
-		this._screenReaderOptimized = observableFromEvent(
-			this,
-			this.accessibilityService.onDidChangeScreenReaderOptimized,
-			() => this.accessibilityService.isScreenReaderOptimized(),
-		);
-		this._collapsedSessionOptionsShowIcons = observableFromEvent(
-			this,
-			Event.filter(this.configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING)),
-			() => this.configurationService.getValue<boolean>(COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING),
-		);
-		this._iconOnlyPickers = this._register(this.instantiationService.createInstance(IconOnlySessionPickers, element => this._newChatInput.getRepositoryControlId(element)));
 		this._showWelcomePhrases = observableFromEvent(
 			this,
 			Event.filter(this.configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(NEW_SESSION_WELCOME_PHRASES_SETTING)),
@@ -378,7 +451,7 @@ export class NewChatWidget extends Disposable {
 			const source = getDefaultSessionCreationEnvironment(environments, folderUri, providerId);
 			const sourceProvider = source?.kind !== 'cloud' && source && folderUri && getEnvironmentWorkspaceProvider(source, providers, folderUri);
 			if (source && folderUri && sourceProvider && this._workspacePicker.getDevContainerWorkspaceAvailability(folderUri, sourceProvider.id) === true) {
-				environments.push({ id: `container:${source.id}`, kind: 'container', label: localize('environmentPicker.container', "Dev Container"), icon: Codicon.remote, providerIds: source.providerIds });
+				environments.push({ id: `container:${source.id}`, kind: 'container', label: getFolderDevContainerEnvironmentLabel(), icon: Codicon.remote, providerIds: source.providerIds });
 			} else if (picked?.kind === 'container' && environments.some(environment => environment.providerIds.some(id => picked.providerIds.includes(id)))) {
 				environments.push(picked);
 			}
@@ -396,9 +469,8 @@ export class NewChatWidget extends Disposable {
 			this._environmentWorkspaceChanged.read(reader);
 			const providerId = this._workspacePicker?.selectedResolved?.providerId ?? session?.providerId;
 			const selectedProvider = providerId ? this.sessionsProvidersService.getProvider(providerId) : undefined;
-			const selected = picked
-				? environments.find(environment => environment.id === picked.id) ?? picked
-				: getDefaultSessionCreationEnvironment(environments, this._workspacePicker?.selectedFolderUri, providerId, !!containerRequested, selectedProvider,
+			const selected = (picked && getPickedSessionCreationEnvironment(picked, environments, this.sessionsProvidersService.getProviders()))
+				?? getDefaultSessionCreationEnvironment(environments, this._workspacePicker?.selectedFolderUri, providerId, !!containerRequested, selectedProvider,
 					this._workspacePicker?.preselectionSource === NewSessionWorkspacePreselectionSource.CheckedWorkspace);
 			return selected && previous?.id === selected.id && previous.label === selected.label
 				&& previous.providerIds.length === selected.providerIds.length && previous.providerIds.every((id, index) => id === selected.providerIds[index])
@@ -408,7 +480,7 @@ export class NewChatWidget extends Disposable {
 			sessionTypesChanged.read(reader);
 			return this._getWorkspaceOptOutTarget(this._environment.read(reader), this._session.read(reader));
 		});
-		this._environmentPicker = this._register(this.instantiationService.createInstance(SessionEnvironmentPicker, this._environments, this._environment, environment => this._selectEnvironment(environment), environment => this._workspacePicker.getEnvironmentActions(environment)));
+		this._environmentPicker = this._register(this.instantiationService.createInstance(SessionEnvironmentPicker, this._environments, this._environment, environment => this._selectEnvironment(environment), environment => this._workspacePicker.getEnvironmentActions(environment), environment => this._getEnvironmentDetail(environment)));
 
 		// On web (vscode.dev / insiders.vscode.dev), use {@link WebWorkspacePicker}
 		// which scopes recents to the active host and renders as a bottom
@@ -416,14 +488,28 @@ export class NewChatWidget extends Disposable {
 		// {@link WorkspacePicker} is fine — phones never run there.
 		const draftHostAllowedFolders = this._draftHost?.allowedFolders;
 		this._newWorktree = draftHostAllowedFolders && this.instantiationService.createInstance(NewWorktreeChoice, this._session, derived(this, reader => draftHostAllowedFolders.read(reader).length > 0));
+		this._newWorktreeCheckboxVisible = this._createNewWorktreeCheckboxVisible(this._newWorktree, draftHostAllowedFolders);
+		// Restricted to its folders, the composer offers New Worktree itself, in its folder picker or as a checkbox
+		this._register(bindNewSessionFolderPickerOffersNewWorktree(this.contextKeyService, draftHostAllowedFolders));
+		const newWorktree = this._newWorktree;
+		if (newWorktree) {
+			// As its first request is sent in its folder, the draft can be asked to work in a new worktree instead
+			this._register(chatSubmitRequestHandlerService.register({
+				id: 'newSession.worktreeSendChoice',
+				tryHandle: request => this._handleWorktreeSendChoice(request),
+			}));
+		}
 		const PickerCtor = isWeb ? WebWorkspacePicker : WorkspacePicker;
 		this._workspacePicker = this._register(this.instantiationService.createInstance(PickerCtor, {
+			searchWorkspaceTargetDirectly: this.options.newSessionPresentation.searchWorkspaceTargetDirectly,
+			supportsSessionFolders: derived(this, reader => this._supportsSessionFolders(reader)),
 			environment: this._environment,
 			environmentPickerEnabled,
-			canRestoreWorkspace: () => !this._isQuickChatComposer.get() || this._newChatInput?.canApplyWorkspaceDefault === true,
+			canRestoreWorkspace: () => !this._savedDraftComposer?.isRestoring && !this._savedDraftTargetUnavailable.get()
+				&& (!this._isQuickChatComposer.get() || this._newChatInput?.canApplyWorkspaceDefault === true),
 			onUserSelection: () => {
-				this._savedDraftTargetUnavailable.set(false, undefined);
-				newSessionComposerService.notifyUserWorkspaceSelection();
+				this._savedDraftComposer?.cancelRecovery();
+				this._onUserWorkspaceSelection();
 			},
 			whenSelectionAccepted: async () => {
 				const session = this._pendingWorkspaceCreation ? (await this._pendingWorkspaceCreation).session : this._session.get();
@@ -442,12 +528,14 @@ export class NewChatWidget extends Disposable {
 				}
 				return undefined;
 			},
-			// A composer restricted to its folders, such as an editor window's, always creates its sessions in one
-			getNoWorkspaceOption: () => this._draftHost?.allowedFolders?.get().length ? undefined : this._getNoWorkspaceOption(),
+			// An editor window, whose composers are the ones restricted to its folders, has no chat without a workspace: none is
+			// offered, and one chosen elsewhere is not restored. The Agents window's composers offer it.
+			// A chat-area composer of an editor window offers it while it composes for all sessions, as the Agents window's do
+			getNoWorkspaceOption: (this._inEditorWindowHost && this._draftHost) || (!this._inEditorWindowHost && !this._draftHost?.allowedFolders) ? () => this._getNoWorkspaceOption() : undefined,
 			ownNoWorkspaceSelection: !!this._draftHost,
 			allowedFolders: this._draftHost?.allowedFolders,
 			getAllowedFolderPresentation: this._draftHost?.getFolderPresentation && (folderUri => this._draftHost?.getFolderPresentation?.(folderUri)),
-			newWorktree: this._newWorktree,
+			newWorktree: newWorktree && this._getPickerNewWorktree(newWorktree),
 		}));
 		if (this._newWorktree) {
 			// The user's choice, or the default, settles after the configuration's last change: the trigger shows what it settled on
@@ -464,6 +552,7 @@ export class NewChatWidget extends Disposable {
 			const activeSession = this._session.read(reader);
 			activeSession?.isQuickChat?.read(reader);
 			this._draftHost?.allowedFolders?.read(reader);
+			this._applyRequestedWorktreePlacement();
 			this._newWorktree?.applyDefault();
 			this._workspacePicker.refreshTriggerLabel();
 			if (!activeSession) {
@@ -480,6 +569,7 @@ export class NewChatWidget extends Disposable {
 				this._syncWorkspacePickerDevContainerMode(activeSession, false, WorkspaceSelectionOrigin.SessionSync);
 				this._environmentWorkspaceChanged.trigger(undefined);
 				// Its isolation, such as New Worktree, shows in the trigger
+				this._applyRequestedWorktreePlacement();
 				this._newWorktree?.applyDefault();
 				this._workspacePicker.refreshTriggerLabel();
 			}));
@@ -520,7 +610,11 @@ export class NewChatWidget extends Disposable {
 				return this._isComparisonPending(reader, comparisonConfigResolving);
 			})));
 		const canSendRequest = derived(reader => {
-			if (this._restoringSavedDraft.read(reader) || this._savedDraftTargetUnavailable.read(reader)) {
+			if (this._savingScheduledDraft.read(reader) || this._restoringSavedDraft.read(reader) || this._savedDraftTargetUnavailable.read(reader) || !!this._pendingWorktreePlacement.read(reader)) {
+				return false;
+			}
+			const scheduled = this._savedDraftComposer?.preview.read(reader);
+			if (scheduled && !scheduled.request.read(reader)?.runAt) {
 				return false;
 			}
 			const session = this._session.read(reader);
@@ -569,7 +663,19 @@ export class NewChatWidget extends Disposable {
 
 		const backgroundSend = this._backgroundSend;
 		const newChatInput = this.instantiationService.createInstance(SharedChatInputComposer, {
+			selectEnvironment: async providerId => {
+				const provider = this.sessionsProvidersService.getProvider(providerId);
+				const environment = provider && getRemoteSessionCreationEnvironment(provider);
+				if (!environment) {
+					throw new Error(localize('environmentPicker.unavailable', "This environment is no longer available."));
+				}
+				await this._selectEnvironment(environment);
+				this._newChatInput.focus();
+			},
 			inputEditorOptions: this.options.inputEditorOptions,
+			separateSessionControls: this.options.newSessionPresentation.separateSessionControls,
+			submitOverride: anchor => this._submitScheduledDraft(anchor),
+			shouldPersistInput: () => !this._isDraftPreview.get(),
 			session: this._session,
 			getWorkspacePreselectionSource: () => this._isQuickChatComposer.get()
 				? NewSessionWorkspacePreselectionSource.None
@@ -581,12 +687,21 @@ export class NewChatWidget extends Disposable {
 			canApplyWorkspaceDefault: () => this._canApplyWorkspaceDefault(),
 			sendRequest: async ({ query, attachments, background, userInteraction }) => this._send(query, attachments, background, userInteraction),
 			inputSnapshot: this._draftHost?.input,
+			// The composer of its pane's draft is gone once the draft is sent; a send that didn't start goes to the composer that shows now.
+			restoreUnsentInput: this._detached ? undefined : input => !!this.newSessionComposerService.activeComposer.get()?.restoreUnsentInput?.(input),
+			getSavedDraftId: () => this._savedDraftComposer && this.sessionDraftsService.getDraftRevision(this._savedDraftComposer) ? this._savedDraftComposer.id : undefined,
 			onDidChangeDraft: this._savedDraftComposer ? input => this._savedDraftComposer!.updateInput(input) : undefined,
-			onWillSendDraft: this._savedDraftComposer ? input => {
-				this._captureSavedDraftTarget();
-				this._savedDraftComposer!.willSend(input);
-			} : undefined,
-			onDidSendDraft: this._savedDraftComposer ? accepted => this._savedDraftComposer!.didSend(accepted) : undefined,
+			onWillSendDraft: input => {
+				this._sendingSessionFolders = true;
+				if (this._savedDraftComposer) {
+					this._captureSavedDraftTarget();
+					this._savedDraftComposer.willSend(input);
+				}
+			},
+			onDidSendDraft: accepted => {
+				this._savedDraftComposer?.didSend(accepted);
+				this._didSendSessionFolders(accepted);
+			},
 			canSchedule: derived(this, reader => {
 				this.scheduledChatsService.enabled.read(reader);
 				this.scheduledChatsService.availableProviders.read(reader);
@@ -609,9 +724,12 @@ export class NewChatWidget extends Disposable {
 				return this._comparisonSelection.enabled.get() || !this._inputController || this._inputController.confirmBeforeSend(query);
 			},
 			modelPickerComparison: this._comparisonSelection,
-			sendButtonLabel: derived(this, reader => this._comparisonSelection.enabled.read(reader)
-				? localize('comparisonPicker.runAttempts', "Run {0} Attempts", this._comparisonSelection.attemptModelIds.read(reader).length)
-				: undefined),
+			sendButtonLabel: derived(this, reader => this._isDraftPreview.read(reader)
+				? this._scheduledDraftLabel.read(reader)
+				: this._comparisonSelection.enabled.read(reader)
+					? localize('comparisonPicker.runAttempts', "Run {0} Attempts", this._comparisonSelection.attemptModelIds.read(reader).length)
+					: undefined),
+			sendButtonLabelOnly: this._isDraftPreview,
 			inputVisible: this.options.inputVisible,
 			hostVisible: this.options.hostVisible,
 			hideChatWidgetWhileHidden: this.options.hideChatWidgetWhileHidden,
@@ -654,27 +772,14 @@ export class NewChatWidget extends Disposable {
 		const savedDraftRegistration = this._register(new MutableDisposable());
 		this._newChatInput = this._register(newChatInput);
 		if (this._savedDraftComposer) {
-			this._register(autorun(reader => {
-				const session = this._session.read(reader);
-				session?.modelId.read(reader);
-				session?.mode.read(reader);
-				session?.workspace.read(reader);
-				this._environment.read(reader);
-				if (session) {
-					const provider = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId);
-					if (provider?.sessionConfig) {
-						reader.store.add(provider.sessionConfig.onDidChangeSessionConfig(id => {
-							if (id === session.sessionId) {
-								this._captureSavedDraftTarget();
-							}
-						}));
-					}
-				}
-				this._captureSavedDraftTarget();
-			}));
+			this._register(this._trackSavedDraftTarget());
 			savedDraftRegistration.value = this.sessionDraftsService.registerComposer(this._savedDraftComposer,
-				(draft, token) => this._restoreSavedDraft(draft, token),
-				() => this._newChatInput.setDraft({ inputText: '', attachments: [] }));
+				(draft, token, preserveFocus) => this._restoreSavedDraft(draft, token, preserveFocus),
+				() => {
+					this._savedDraftTargetUnavailable.set(false, undefined);
+					this._newChatInput.setDraft({ inputText: '', attachments: [] });
+				},
+				() => this._newChatInput.focus());
 			this._register(this._trackSavedDraftVisibility());
 		}
 		this._register(this._trackSessionPreparation());
@@ -729,11 +834,12 @@ export class NewChatWidget extends Disposable {
 		}));
 
 		this._register(this._workspacePicker.onDidSelectWorkspace(folderUri => this._handleWorkspaceSelection(folderUri, this._workspacePicker.selectionSnapshot.origin !== WorkspaceSelectionOrigin.User)));
+		this._register(this._workspacePicker.onDidChangeSelectedWorkspaceFolders(() => this._handleSelectedWorkspaceFoldersChange().catch(onUnexpectedError)));
 		this._register(this._workspacePicker.onDidSelectWorkspaceMode(({ folderUri, preferDevContainer }) => {
 			const environment = this._environment.get();
 			this._preferredDevContainerFolderUri = preferDevContainer || environment?.kind === 'container' ? folderUri : undefined;
 			if (preferDevContainer && environment && environment.kind !== 'container') {
-				this._pickedEnvironment.set({ ...environment, id: `container:${environment.id}`, kind: 'container', label: localize('environmentPicker.container', "Dev Container"), icon: Codicon.remote }, undefined);
+				this._pickedEnvironment.set({ ...environment, id: `container:${environment.id}`, kind: 'container', label: getFolderDevContainerEnvironmentLabel(), icon: Codicon.remote }, undefined);
 			}
 		}));
 		this._register(this._workspacePicker.onDidSelectContext(context => {
@@ -767,12 +873,14 @@ export class NewChatWidget extends Disposable {
 			this._newChatInput.focus();
 		}));
 		this._register(this._workspacePicker.onDidRemoveAttachedContext(id => this._newChatInput.removeAttachment(id)));
+		this._registerSessionFolders();
 		const syncAttachedContext = () => this._workspacePicker.syncAttachedContext(this._newChatInput.attachments);
 		syncAttachedContext();
 		this._register(this._newChatInput.onDidChangeAttachments(() => {
 			syncAttachedContext();
 		}));
 		this._register(this._newChatInput.sessionTypePicker.onDidSelectSessionType(async pick => {
+			this._savedDraftComposer?.cancelRecovery();
 			this._savedDraftTargetUnavailable.set(false, undefined);
 			this.newSessionComposerService.notifyUserWorkspaceSelection();
 			this._requestTarget(target => ({ ...target, providerId: pick?.providerId, sessionTypeId: pick?.sessionTypeId }));
@@ -784,7 +892,7 @@ export class NewChatWidget extends Disposable {
 				this._newChatInput.focus();
 				return;
 			}
-			await this._onWorkspaceSelected(this._workspacePicker.selectedFolderUri, pick);
+			await this._selectSessionType(this._workspacePicker.selectedFolderUri, pick);
 			this._newChatInput.focus();
 		}));
 		this._register(this.sessionsManagementService.onDidChangeSessionTypes(() => this._restoreNoWorkspaceDraft()));
@@ -794,6 +902,14 @@ export class NewChatWidget extends Disposable {
 		}
 		if (this._draftHost) {
 			this._register(this._reseedAfterFailedSend(this._draftHost));
+			// Its host aims it at another folder, such as where the window's folder moved: its draft is created there
+			if (this._draftHost.onDidRetarget) {
+				this._register(this._draftHost.onDidRetarget(target => {
+					if (!isSessionCreated(this._session.get())) {
+						this._seedRequestedTarget(target);
+					}
+				}));
+			}
 		}
 
 		// Comment 2: Re-evaluate the tip when the selected model changes, because
@@ -816,13 +932,52 @@ export class NewChatWidget extends Disposable {
 			const folderUri = workspace?.folders[0]?.root;
 			this._handlePromptOptionsWorkspaceChange(previousFolderUri, folderUri);
 			previousFolderUri = folderUri;
-			this._syncWorkspacePickerFromSessionWorkspace(workspace);
+			this._syncWorkspacePickerFromSessionWorkspace(session, workspace);
 		}));
+
+		this._register(autorun(reader => {
+			providersChanged.read(reader);
+			workspacePickerSelectionChanged.read(reader);
+			const continuation = this._readContinuation(reader);
+			if (continuation) {
+				void this._followSuccessor(continuation.folderUri, continuation.providerId, continuation.successorFolderUri, continuation.successorProviderId, continuation.mapResource);
+			}
+		}));
+	}
+
+	/**
+	 * The provider that continues the selected workspace's host, such as a shared remote's direct connection that is
+	 * connected again, whose GitHub environment then becomes unavailable, or the GitHub environment that takes over a
+	 * remote disconnected with Keep Sharing.
+	 */
+	private _readContinuation(reader: IReader): { folderUri: URI; providerId: string; successorFolderUri: URI; successorProviderId: string; mapResource: (resource: URI) => URI | undefined } | undefined {
+		const folderUri = this._workspacePicker.selectedFolderUri;
+		const providerId = this._workspacePicker.selectedResolved?.providerId;
+		if (!folderUri || !providerId) {
+			return undefined;
+		}
+		const provider = this.sessionsProvidersService.getProvider(providerId);
+		const successor = provider && isAgentHostProvider(provider) ? provider.successor?.read(reader) : undefined;
+		const successorFolderUri = successor?.mapResource(folderUri);
+		if (successor && successorFolderUri) {
+			return { folderUri, providerId, successorFolderUri, successorProviderId: successor.providerId, mapResource: resource => successor.mapResource(resource) };
+		}
+		for (const candidate of this.sessionsProvidersService.getProviders()) {
+			const predecessor = candidate.id !== providerId && isAgentHostProvider(candidate) ? candidate.predecessor?.read(reader) : undefined;
+			const candidateFolderUri = predecessor?.providerId === providerId ? predecessor.mapResource(folderUri) : undefined;
+			if (predecessor && candidateFolderUri) {
+				return { folderUri, providerId, successorFolderUri: candidateFolderUri, successorProviderId: candidate.id, mapResource: resource => predecessor.mapResource(resource) };
+			}
+		}
+		return undefined;
 	}
 
 	private _trackSessionPreparation(): IDisposable {
 		const changed = observableSignalFromEvent(this, this._newChatInput.onDidChangeInput);
 		return autorun(reader => {
+			if (this._isDraftPreview.read(reader)) {
+				return;
+			}
 			changed.read(reader);
 			const session = this._session.read(reader);
 			if (session && !isSessionCreated(session, reader) && !session.isNewSessionRequestInProgress?.read(reader)
@@ -850,10 +1005,10 @@ export class NewChatWidget extends Disposable {
 		});
 	}
 
-	private _syncWorkspacePickerFromSessionWorkspace(workspace: ISessionWorkspace | undefined): void {
+	private _syncWorkspacePickerFromSessionWorkspace(session: ISession | undefined, workspace: ISessionWorkspace | undefined): void {
 		const folderUri = workspace?.folders[0]?.root;
-		if (folderUri && !this._workspacePicker.matchesSelectedWorkspace(workspace)) {
-			this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, origin: WorkspaceSelectionOrigin.SessionSync });
+		if (session && folderUri && !this._workspacePicker.matchesSelectedWorkspace(workspace)) {
+			this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, origin: WorkspaceSelectionOrigin.SessionSync, sessionWorkspaceUri: this._getDraftWorkspaceConfig(session.sessionId, workspace)?.uri, sessionFolders: workspace?.folders.map(folder => folder.root) });
 		}
 	}
 
@@ -886,6 +1041,16 @@ export class NewChatWidget extends Disposable {
 		this._register(toDisposable(() => composerFocus.reset()));
 		const chatWidgetContainer = dom.append(element, dom.$('.new-chat-widget-container'));
 		const chatWidgetContent = this._inputContentElement = dom.append(chatWidgetContainer, dom.$(`.new-chat-widget-content.${chatInputStackClass}`));
+		this._presentation = this._register(this.options.newSessionPresentation.create(false, this.instantiationService));
+		this._presentation.render(chatWidgetContainer, chatWidgetContent);
+		if (!this._inEditorWindow && (!this._detached || this._composesForAllSessions.get())) {
+			this._register(this.instantiationService.createInstance(NewSessionWelcomeGraphic, {
+				content: chatWidgetContent,
+				layoutRoot: chatWidgetContainer,
+				visible: this.options.inputVisible ?? constObservable(true),
+				composing: observableFromEvent(this, this._newChatInput.onDidChangeInput, () => !!this._newChatInput.getInputValue().trim()),
+			}));
+		}
 		const welcomeMessage = dom.append(chatWidgetContent, dom.$('.new-session-welcome-message'));
 		const welcomeMessageTitle = dom.append(welcomeMessage, dom.$('h2.new-session-welcome-message-title'));
 		this._welcomeMessageTitle = welcomeMessageTitle;
@@ -990,18 +1155,19 @@ export class NewChatWidget extends Disposable {
 		}
 
 		this._renderFeedbackBanner(chatWidgetContent);
-		this._newChatInput.render(chatWidgetContent, parent);
+		this._trackScheduledDraftLabel(chatWidgetContent);
+		const belowInputSurfaces = dom.$(`.new-session-below-input-surfaces.${chatInputSurfaceStackClass}`);
+		// Files and other attachments can be dropped anywhere on the view, not only on the input.
+		this._newChatInput.render(chatWidgetContent, parent, { notices: belowInputSurfaces, dropTarget: element });
 		this._register(autorun(reader => {
 			const isQuickChat = this._isQuickChatComposer.read(reader);
 			const isWorkspacePickerQuickChat = this._isWorkspacePickerQuickChat.read(reader);
-			chatWidgetContent.classList.add('experimental-new-session-composer');
 			this._newChatInput.placeRepositoryControls(
 				!isQuickChat || isWorkspacePickerQuickChat
 					? this._workspaceRepositoryControlsHost
 					: undefined
 			);
 		}));
-		const belowInputSurfaces = dom.append(chatWidgetContent, dom.$(`.new-session-below-input-surfaces.${chatInputSurfaceStackClass}`));
 		const updateBelowInputSurfacesHeight = () => {
 			if (chatWidgetContainer.closest('.phone-layout')) {
 				belowInputSurfaces.style.removeProperty('max-height');
@@ -1023,7 +1189,7 @@ export class NewChatWidget extends Disposable {
 			onDidChangeInputValue: this._newChatInput.onDidChangeInput,
 		}, undefined));
 
-		// The tip, migration notice and worktree suggestion below the input show one at a time, by priority,
+		// The tip, migration notice and worktree suggestion show one at a time, by priority,
 		// and only once the user started enough sessions.
 		const banners = this._register(this.instantiationService.createInstance(NewSessionBanners));
 		const chatTipContainer = dom.$(`.new-session-getting-started-tip.new-session-getting-started-tip-below.chat-getting-started-tip-container.${chatInputStackSlotClass}`);
@@ -1033,11 +1199,11 @@ export class NewChatWidget extends Disposable {
 			this._inputController = this._register(this.options.newSessionInput.createComposer(belowInputSurfaces, {
 				session: this._session,
 				pickerVisibility: this._newChatInput.pickerVisibility,
-				visible: derived(this, reader => (this.options.hostVisible?.read(reader) ?? true) && (this.options.inputVisible?.read(reader) ?? true)),
+				visible: derived(this, reader => this._isShown(reader)),
 				getInputValue: () => this._newChatInput.getInputValue(),
 				onDidChangeInput: this._newChatInput.onDidChangeInput,
 				focusInput: () => this.focusInput(),
-				revealIsolationPicker: () => this._sessionOptionsExpanded.set(true, undefined),
+				revealIsolationPicker: () => this._presentation?.revealOptions?.(),
 				openIsolationPicker: () => this.focusWorktreePicker({ focusValue: 'worktree' }),
 				banners,
 			}, this.instantiationService));
@@ -1257,6 +1423,9 @@ export class NewChatWidget extends Disposable {
 	 * unless an active session already exists (then just sync the picker to it).
 	 */
 	private _seedWorkspaceDraft(): void {
+		if (this._savedDraftComposer?.isRestoring) {
+			return;
+		}
 		const restoredFolderUri = this._workspacePicker.selectedFolderUri;
 		if (this._syncWorkspacePickerFromActiveSession()) {
 			if (this._draftHost) {
@@ -1273,6 +1442,11 @@ export class NewChatWidget extends Disposable {
 		}
 		if (restoredFolderUri) {
 			void this._createNewSession(restoredFolderUri);
+		} else if (this._inEditorWindow) {
+			const folderUri = this._getEditorWindowFolder();
+			if (folderUri) {
+				this._seedRequestedTarget({ folderUri });
+			}
 		} else {
 			void this._restoreNoWorkspaceDraft();
 		}
@@ -1294,13 +1468,86 @@ export class NewChatWidget extends Disposable {
 				this._seedRequestedTarget(target);
 			} else if (folderUri) {
 				void this._createNewSession(folderUri);
+			} else if (this._inEditorWindow) {
+				const windowFolderUri = this._getEditorWindowFolder();
+				if (windowFolderUri) {
+					this._seedRequestedTarget({ folderUri: windowFolderUri });
+				}
 			} else {
 				this.selectNoWorkspace(undefined, { userSelection: false });
 			}
 		});
 	}
 
+	private _trackScheduledDraftLabel(parent: HTMLElement): void {
+		const preview = this._savedDraftComposer?.preview;
+		if (!preview) {
+			return;
+		}
+		this._register(autorun(reader => {
+			const source = preview.read(reader);
+			parent.classList.toggle('scheduled-draft', !!source);
+			const item = source?.request.read(reader);
+			if (item?.runAt) {
+				reader.store.add(renderScheduledRequestTime(item.runAt, parent, label => this._scheduledDraftLabel.set(label, undefined), true));
+			} else if (!source || !this._savingScheduledDraft.read(reader)) {
+				this._scheduledDraftLabel.set(source ? item?.description ?? localize('scheduledDraft.finished', "No Longer Scheduled") : undefined, undefined);
+			}
+		}));
+	}
+
+	private async _submitScheduledDraft(anchor?: HTMLElement, reschedule = false): Promise<boolean | undefined> {
+		const composer = this._savedDraftComposer;
+		const scheduled = composer?.preview.get();
+		if (!composer || !scheduled) {
+			return undefined;
+		}
+		if (this._savingScheduledDraft.get()) {
+			return false;
+		}
+		const session = this._session.get();
+		if (!session || !scheduled.request.get()?.runAt) {
+			throw new Error(localize('scheduledDraft.unavailable', "This request is no longer available to edit."));
+		}
+		if (this._comparisonSelection.enabled.get() || this._feedbackItems.get().length) {
+			throw new Error(localize('sendLater.compositionUnsupported', "Send Later is available for a single new-session request without pending review feedback."));
+		}
+		this._savingScheduledDraft.set(true, undefined);
+		composer.isScheduling = true;
+		this._newChatInput.setInputEnabled(false);
+		try {
+			const save = async (sendNow: boolean) => {
+				this._captureSavedDraftTarget();
+				const input = this._newChatInput.getDraft();
+				const target = composer.target;
+				await scheduled.save(input, target, session);
+				composer.markScheduledSaved(input, target);
+				if (sendNow) {
+					await scheduled.sendNow();
+				}
+				composer.isScheduling = false;
+				this.sessionDraftsService.stowAndClear(composer);
+			};
+			if (reschedule) {
+				await scheduled.reschedule(anchor, () => save(true));
+			} else {
+				await save(false);
+			}
+			return true;
+		} finally {
+			this._savingScheduledDraft.set(false, undefined);
+			composer.isScheduling = false;
+			this._newChatInput.setInputEnabled(true);
+			this._newChatInput.focus();
+		}
+	}
+
 	private async _scheduleRequest(anchor: HTMLElement | undefined): Promise<(() => void) | undefined> {
+		const scheduled = this._savedDraftComposer?.preview.get();
+		if (scheduled) {
+			await this._submitScheduledDraft(anchor, true);
+			return undefined;
+		}
 		const composer = this._savedDraftComposer;
 		const session = this._session.get();
 		if (!composer || !session || this._comparisonSelection.enabled.get() || this._feedbackItems.get().length) {
@@ -1316,6 +1563,8 @@ export class NewChatWidget extends Disposable {
 			if (accepted) {
 				return () => {
 					this.sessionDraftsService.finishScheduledComposer(composer, revision);
+					// Clearing the input took the pills of the scheduled chat's folders
+					this._didSendSessionFolders(true);
 					this.scheduledChatsService.releaseSource(compositionId);
 				};
 			}
@@ -1332,6 +1581,10 @@ export class NewChatWidget extends Disposable {
 			const composer = this._savedDraftComposer;
 			if (wasVisible && !visible && composer && !composer.isSending && !composer.isScheduling && !composer.isRestoring) {
 				this._captureSavedDraftTarget();
+				if (composer.preview.read(undefined) && composer.hasScheduledChanges.read(undefined)) {
+					wasVisible = visible;
+					return;
+				}
 				try {
 					this.sessionDraftsService.stowAndClear(composer);
 				} catch (error) {
@@ -1342,15 +1595,18 @@ export class NewChatWidget extends Disposable {
 		});
 	}
 
-	private _captureSavedDraftTarget(): void {
+	private _captureSavedDraftTarget(restorationComplete = false): void {
 		const composer = this._savedDraftComposer;
 		const session = this._session.get();
-		if (!composer || this._restoringSavedDraft.get() || this._savedDraftTargetUnavailable.get() || !session || isSessionCreated(session)) {
+		if (!composer || (!restorationComplete && composer.isRestoring) || this._restoringSavedDraft.get() || this._savedDraftTargetUnavailable.get() || !session || isSessionCreated(session)) {
 			return;
 		}
 		const provider = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId);
-		composer.target = {
-			folderUri: session.isQuickChat?.get() ? undefined : this._workspacePicker.selectedFolderUri,
+		const isQuickChat = session.isQuickChat?.get();
+		composer.updateTarget({
+			folderUri: isQuickChat ? undefined : this._workspacePicker.selectedFolderUri,
+			sessionWorkspaceUri: isQuickChat ? undefined : this._workspacePicker.selectedSessionWorkspace?.uri,
+			sessionFolders: isQuickChat ? undefined : this._workspacePicker.sessionFolderUris,
 			providerId: session.providerId,
 			sessionTypeId: session.sessionType,
 			modelId: session.modelId.get(),
@@ -1361,11 +1617,57 @@ export class NewChatWidget extends Disposable {
 			applicationId: session.application.get().id,
 			requireDevContainer: this._environment.get()?.kind === 'container',
 			groupId: composer.target.groupId,
-		};
+		});
 		this._savedDraftTargetSessionId = session.sessionId;
 	}
 
-	private async _restoreSavedDraft(draft: ISavedSessionDraft, token: CancellationToken = CancellationToken.None): Promise<void> {
+	private _trackSavedDraftTarget(): IDisposable {
+		const store = new DisposableStore();
+		// The folders the user adds to or removes from the draft's session change the picker's selection before, or
+		// without, a change of the draft. Another folder or workspace is captured once its draft replaces this one.
+		store.add(this._workspacePicker.onDidChangeSelection(() => {
+			if (this._isDraftSelection()) {
+				this._captureSavedDraftTarget();
+			}
+		}));
+		store.add(autorun(reader => {
+			this._restoringSavedDraft.read(reader);
+			this._savedDraftTargetUnavailable.read(reader);
+			const session = this._session.read(reader);
+			session?.modelId.read(reader);
+			session?.mode.read(reader);
+			session?.workspace.read(reader);
+			this._environment.read(reader);
+			if (session) {
+				const provider = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId);
+				const configProvider = provider && getSessionConfigProvider(provider);
+				if (configProvider) {
+					reader.store.add(configProvider.onDidChangeSessionConfig(id => {
+						if (id === session.sessionId) {
+							this._captureSavedDraftTarget();
+						}
+					}));
+				}
+				const modelConfiguration = provider?.getAutomationModelConfiguration?.(session.sessionId);
+				if (modelConfiguration?.onDidChange) {
+					reader.store.add(modelConfiguration.onDidChange(() => this._captureSavedDraftTarget()));
+				}
+			}
+			this._captureSavedDraftTarget();
+		}));
+		return store;
+	}
+
+	/** Whether the picker selects the folder and workspace of the draft it shows, as opposed to one it will create. */
+	private _isDraftSelection(): boolean {
+		const session = this._session.get();
+		const workspace = session?.workspace.get();
+		const extUri = this.uriIdentityService.extUri;
+		return !!session && extUri.isEqual(this._workspacePicker.selectedFolderUri, workspace?.folders[0]?.root)
+			&& extUri.isEqual(this._workspacePicker.selectedSessionWorkspace?.uri, this._getDraftWorkspaceConfig(session.sessionId, workspace)?.uri);
+	}
+
+	private async _restoreSavedDraft(draft: ISavedSessionDraft, token: CancellationToken = CancellationToken.None, preserveFocus = false): Promise<void> {
 		this._restoringSavedDraft.set(true, undefined);
 		this._pendingPreferredUpgrade.clear();
 		this._newSessionCreation.clear();
@@ -1379,10 +1681,29 @@ export class NewChatWidget extends Disposable {
 			this._savedDraftTargetUnavailable.set(true, undefined);
 			this._newChatInput.setInputEnabled(false);
 			this._newChatInput.setDraft(draft.input);
-			writeNewChatDraftState(this.storageService, draft.input);
+			if (!this._isDraftPreview.get()) {
+				writeNewChatDraftState(this.storageService, draft.input, draft.id);
+			}
 			if (this._savedDraftComposer) {
 				this._savedDraftComposer.id = draft.id;
 				this._savedDraftComposer.target = target;
+			}
+			const providerId = target.providerId;
+			if (preserveFocus && providerId) {
+				// Reload recovery can precede provider registration and session-type discovery.
+				const available = observableFromEvent(this, this.sessionsManagementService.onDidChangeSessionTypes, () => {
+					const provider = this.sessionsProvidersService.getProvider(providerId);
+					return !!provider && (!target.sessionTypeId || provider.sessionTypes.some(type => type.id === target.sessionTypeId));
+				});
+				const cancellation = new CancellationTokenSource(token);
+				try {
+					await raceTimeout(waitForState(available, available => available, undefined, cancellation.token), 10_000);
+				} finally {
+					cancellation.dispose(true);
+				}
+				if (token.isCancellationRequested || this._store.isDisposed) {
+					return;
+				}
 			}
 			const provider = target.providerId ? this.sessionsProvidersService.getProvider(target.providerId) : undefined;
 			if (target.providerId && (!provider || (target.sessionTypeId && !provider.sessionTypes.some(type => type.id === target.sessionTypeId)))) {
@@ -1391,7 +1712,7 @@ export class NewChatWidget extends Disposable {
 			const environment = this._environments.get().find(candidate => candidate.id === target.environmentId);
 			this._pickedEnvironment.set(environment, undefined);
 			if (target.folderUri) {
-				this._workspacePicker.setSelectedWorkspace(target.folderUri, { fireEvent: false, providerId: target.providerId, preferDevContainer: target.requireDevContainer, persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft });
+				this._workspacePicker.setSelectedWorkspace(target.folderUri, { fireEvent: false, providerId: target.providerId, preferDevContainer: target.requireDevContainer, persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft, sessionWorkspaceUri: target.sessionWorkspaceUri, sessionFolders: target.sessionFolders });
 			}
 			const options: ICreateNewSessionOptions = {
 				providerId: target.providerId,
@@ -1403,9 +1724,34 @@ export class NewChatWidget extends Disposable {
 				isolationMode: target.configuration?.isolationMode,
 				branch: target.configuration?.branch,
 			};
-			const session = target.folderUri
-				? (await this.sessionsService.openNewSession({ ...options, folderUri: target.folderUri, requireDevContainer: target.requireDevContainer, preserveNavigation: true }, token)).session
-				: this.sessionsService.openQuickChat(options, true);
+			// The workspace and folders of the draft's session, as the picker restored them
+			const workspaceConfig = target.folderUri ? this._workspacePicker.selectedWorkspaceConfig : undefined;
+			const folders = target.folderUri ? this._workspacePicker.sessionFolderUris : undefined;
+			const extUri = this.uriIdentityService.extUri;
+			const workspaceUnavailable = () => new Error(localize('draft.workspaceUnavailable', "The saved draft's workspace is unavailable. Its content has been kept."));
+			// A saved workspace the picker no longer resolves, also by a former name, or saved folders it does not select,
+			// would restore the draft in its folder alone
+			const restoresSession = !!target.folderUri && (!!target.sessionWorkspaceUri || !!target.sessionFolders?.length);
+			// The same folders in any order: a workspace's folders can be reordered after the draft was saved
+			const isSameFolderSet = (candidates: readonly URI[], expected: readonly URI[]) => candidates.length === expected.length
+				&& expected.every(folder => candidates.some(candidate => extUri.isEqual(candidate, folder)));
+			const sessionWorkspace = this._workspacePicker.selectedSessionWorkspace;
+			// A workspace whose file can no longer be read keeps only its last known folders: it is not restored
+			const isSavedWorkspace = !!sessionWorkspace && !sessionWorkspace.missing && !!target.sessionWorkspaceUri
+				&& [sessionWorkspace.uri, ...sessionWorkspace.previousUris ?? []].some(uri => extUri.isEqual(uri, target.sessionWorkspaceUri));
+			// Folders added to the draft that its workspace now lists are the workspace's own, and no longer added
+			const restoredFolders = folders ?? (isSavedWorkspace ? sessionWorkspace.folders : undefined) ?? [];
+			if ((target.folderUri && target.sessionWorkspaceUri && !isSavedWorkspace)
+				|| (target.folderUri && target.sessionFolders?.length && !isSameFolderSet(restoredFolders, target.sessionFolders))) {
+				throw workspaceUnavailable();
+			}
+			const opened = target.folderUri
+				? await this.sessionsService.openNewSession({ ...options, folderUri: target.folderUri, requireDevContainer: target.requireDevContainer, preserveNavigation: true, ...(workspaceConfig ? { workspaceConfig } : undefined), ...(folders ? { folders } : undefined) }, token)
+				: undefined;
+			if (opened?.created && opened.session) {
+				this._requestedWorkspaceConfig = { sessionId: opened.session.sessionId, config: workspaceConfig };
+			}
+			const session = target.folderUri ? opened?.session : this.sessionsService.openQuickChat(options, true);
 			if (token.isCancellationRequested) {
 				return;
 			}
@@ -1413,10 +1759,17 @@ export class NewChatWidget extends Disposable {
 				throw new Error(localize('draft.targetUnavailable', "The saved draft's workspace or agent is unavailable. Its content has been kept."));
 			}
 			const workspace = session.workspace.get();
+			// A draft that already existed, which a failed creation falls back to, is the draft's session only with its workspace
+			// file and the same folders
+			const requestedFolders = folders ?? workspaceConfig?.folders ?? (target.folderUri ? [target.folderUri] : []);
+			const isOtherSession = (existing: ISessionWorkspace) => !isSameFolderSet(existing.folders.map(folder => folder.root), requestedFolders)
+				|| !extUri.isEqual(existing.workspaceConfig?.uri, workspaceConfig?.uri);
 			if (target.folderUri
-				? !workspace || !this._workspacePicker.isWorkspaceOfFolder(workspace, target.folderUri)
+				? !workspace || !this._workspacePicker.isWorkspaceOfFolder(workspace, target.folderUri) || (restoresSession && !opened?.created && isOtherSession(workspace))
+				// A created draft whose agent no longer works in all of the draft's folders
+				|| (!!opened?.created && !!target.sessionFolders?.length && !isSameFolderSet(workspace.folders.map(folder => folder.root), target.sessionFolders))
 				: !session.isQuickChat?.get()) {
-				throw new Error(localize('draft.workspaceUnavailable', "The saved draft's workspace is unavailable. Its content has been kept."));
+				throw workspaceUnavailable();
 			}
 			await this.sessionsManagementService.configureNewSessionDraft(session, options, token);
 			if (token.isCancellationRequested || this._store.isDisposed) {
@@ -1428,7 +1781,57 @@ export class NewChatWidget extends Disposable {
 			this._restoringSavedDraft.set(false, undefined);
 			this._newChatInput.setInputEnabled(true);
 		}
-		this._newChatInput.focus();
+		this._captureSavedDraftTarget(true);
+		if (!preserveFocus) {
+			this._newChatInput.focus();
+		}
+	}
+
+	/** New Worktree in the workspace picker: not while the checkbox beside it offers it. */
+	private _getPickerNewWorktree(newWorktree: NewWorktreeChoice): IWorkspacePickerNewWorktreeOption {
+		return {
+			isAvailable: () => isWorktreeSupportEnabled(this.configurationService) && !this._newWorktreeCheckboxVisible.get() && newWorktree.isAvailable(),
+			isSelected: () => newWorktree.isSelected(),
+			setSelected: selected => this._setNewWorktreeByUser(newWorktree, selected),
+		};
+	}
+
+	/** The user's choice of New Worktree, which the requested target keeps as its placement for the composer's next draft. */
+	private async _setNewWorktreeByUser(newWorktree: NewWorktreeChoice, selected: boolean): Promise<boolean> {
+		const previous = this._draftHost?.requestedTarget?.get();
+		this._requestTarget(target => ({ ...target, placement: selected ? 'worktree' : undefined, placementIsPreference: undefined }));
+		const chosen = this._draftHost?.requestedTarget?.get();
+		const choice = ++this._worktreeChoiceCount;
+		const applied = await newWorktree.setSelected(selected);
+		// Undone only while this is the latest choice and the composer still aims at its folder: other picks, such as the model, stay
+		const current = this._draftHost?.requestedTarget?.get();
+		if (!applied && !this._store.isDisposed && chosen && current && choice === this._worktreeChoiceCount && current.folderUri?.toString() === chosen.folderUri?.toString() && current.providerId === chosen.providerId) {
+			this._requestTarget(target => ({ ...target, placement: previous?.placement, placementIsPreference: previous?.placementIsPreference }));
+		}
+		return applied;
+	}
+
+	/**
+	 * Whether a composer restricted to its folders offers New Worktree as a checkbox: with worktree support on, where AI features
+	 * are on, none of its folders has a worktree to pick from, its draft can work in a new worktree, and the Chat view shows the sessions list
+	 * that has no No Workspace of its own.
+	 */
+	private _createNewWorktreeCheckboxVisible(newWorktree: NewWorktreeChoice | undefined, allowedFolders: IObservable<readonly URI[]> | undefined): IObservable<boolean> {
+		if (!newWorktree || !allowedFolders) {
+			return constObservable(false);
+		}
+		const chatEnabled = observableFromEvent(this, Event.filter(this.contextKeyService.onDidChangeContext, e => e.affectsSome(new Set([ChatContextKeys.enabled.key]))), () => this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled));
+		// The Sessions list of the Chat view, by the setting's ID, as the Chat view's own New Worktree checkbox reads it
+		const sessionsListEnabled = observableConfigValue<boolean>('chat.viewSessions.sessionsList.enabled', false, this.configurationService);
+		const worktreeSupport = observableConfigValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree, false, this.configurationService);
+		return derived(this, reader => {
+			if (!worktreeSupport.read(reader) || !chatEnabled.read(reader) || sessionsListEnabled.read(reader)) {
+				return false;
+			}
+			this._environmentWorkspaceChanged.read(reader);
+			this._session.read(reader);
+			return !allowedFolders.read(reader).some(folder => this._draftHost?.getFolderPresentation?.(folder)?.kind === 'worktree') && newWorktree.isAvailable();
+		});
 	}
 
 	private _seedRequestedTarget(target: INewSessionTarget): void {
@@ -1439,10 +1842,223 @@ export class NewChatWidget extends Disposable {
 				this._reconcileWorkspaceEnvironment({ providerId: target.providerId, preferDevContainer: true });
 			}
 			// Not persisted: the main composer's last workspace stays its own.
-			this._workspacePicker.setSelectedWorkspace(target.folderUri, { fireEvent: false, providerId: target.providerId, ...(target.requireDevContainer ? { preferDevContainer: true } : {}), persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft });
-			void this._createNewSession(target.folderUri, pick);
+			// A workspace file is selected as the workspace, so the draft is created in it
+			this._workspacePicker.setSelectedWorkspace(target.folderUri, { fireEvent: false, providerId: target.providerId, ...(target.requireDevContainer ? { preferDevContainer: true } : {}), persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft, ...(target.workspaceConfig ? { sessionWorkspaceUri: target.workspaceConfig.uri } : {}) });
+			const placement: IPendingWorktreePlacement | undefined = target.placement === 'worktree' && isWorktreeSupportEnabled(this.configurationService) ? { folderUri: target.folderUri, sessionId: undefined, previousSessionId: this._session.get()?.sessionId, isPreference: target.placementIsPreference } : undefined;
+			this._pendingWorktreePlacement.set(placement, undefined);
+			const creation = this._createNewSession(target.folderUri, pick);
+			if (placement) {
+				void creation.then(result => this._bindWorktreePlacement(placement, result), () => this._bindWorktreePlacement(placement, undefined));
+			}
+		} else if (this._inEditorWindow) {
+			// An editor window has no chat without a workspace: the draft works in the window's folder
+			const folderUri = this._getEditorWindowFolder();
+			if (folderUri) {
+				this._seedRequestedTarget({ ...target, folderUri });
+			} else {
+				this._pendingWorktreePlacement.set(undefined, undefined);
+			}
 		} else {
+			this._pendingWorktreePlacement.set(undefined, undefined);
 			this._selectRequestedNoWorkspace(target);
+		}
+	}
+
+	/**
+	 * Whether it composes as an editor window's composer does, which has no chat without a workspace and works in the window's
+	 * folder, unlike the Agents window's: not while it composes for all sessions ({@link composesForAllSessions}).
+	 */
+	private get _inEditorWindow(): boolean {
+		return this._inEditorWindowHost && !this._composesForAllSessions.get();
+	}
+
+	/** The folder of a draft in an editor window that nothing else aims at one: the picked folder, else the window's first. */
+	private _getEditorWindowFolder(): URI | undefined {
+		return this._workspacePicker.selectedFolderUri ?? this._draftHost?.allowedFolders?.get()[0];
+	}
+
+	/** The user picked a workspace: a saved draft's unavailable target and a requested new worktree no longer apply. */
+	private _onUserWorkspaceSelection(): void {
+		this._savedDraftTargetUnavailable.set(false, undefined);
+		// The user's own choice of workspace wins over the requested placement
+		this._pendingWorktreePlacement.set(undefined, undefined);
+		this.newSessionComposerService.notifyUserWorkspaceSelection();
+	}
+
+	/**
+	 * Replaces the draft of `folderUri` with one of the agent the user picked. Where the user chose New Worktree for the
+	 * replaced draft, or one is still requested for it, the new draft works in a new worktree too, as a preference: it is
+	 * dropped where the picked agent cannot work in one.
+	 */
+	private async _selectSessionType(folderUri: URI | undefined, pick: IPreferredSessionType | undefined): Promise<void> {
+		const pending = this._pendingWorktreePlacement.get();
+		const pendingForFolder = !!folderUri && !!pending && this.uriIdentityService.extUri.isEqual(pending.folderUri, folderUri);
+		const chosen = !!this._newWorktree?.isUserChosen() && this._newWorktree.isSelected();
+		const placement: IPendingWorktreePlacement | undefined = folderUri && isWorktreeSupportEnabled(this.configurationService) && (chosen || pendingForFolder)
+			? { folderUri, sessionId: undefined, previousSessionId: this._session.get()?.sessionId, isPreference: pendingForFolder ? pending.isPreference : true }
+			: undefined;
+		this._pendingWorktreePlacement.set(placement, undefined);
+		let result: IOpenNewSessionResult | undefined;
+		try {
+			result = await this._onWorkspaceSelected(folderUri, pick);
+		} finally {
+			if (placement) {
+				this._bindWorktreePlacement(placement, result);
+			}
+		}
+	}
+
+	private _warnNewWorktreeUnavailable(): void {
+		this.notificationService.warn(localize('newChatWidget.newWorktreeUnavailable', "This agent cannot start a session in a new worktree. The new chat works in the folder."));
+	}
+
+	/**
+	 * As the first request of the draft is sent and it would work in its folder, asks the registered provider whether it
+	 * works in a new worktree instead ({@link INewSessionWorktreeSendChoiceService}), while the send waits, and applies the
+	 * answer; the send then goes out once, where chosen. Never where the user chose for the draft, nor with AI features off.
+	 * Returns whether it took the request in place of the send: only one sent again while it asks, as the first is sent.
+	 */
+	private async _handleWorktreeSendChoice(request: IChatSubmitRequest): Promise<boolean> {
+		const session = this._session.get();
+		if (!session || !isEqual(request.sessionResource, session.resource) || !isWorktreeSupportEnabled(this.configurationService)) {
+			return false;
+		}
+		if (this._askingWorktreeOnSend.has(session.sessionId)) {
+			return true;
+		}
+		const provider = this.worktreeSendChoiceService.provider.get();
+		const newWorktree = this._newWorktree;
+		const folder = session.workspace.get()?.folders[0]?.root;
+		// Without a control of its own, there is nothing that the provider's question could anchor on
+		if (!provider || !newWorktree || !folder || !this._getWorktreeSendChoiceControl() || isSessionCreated(session) || session.isQuickChat?.get()
+			|| !this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled)
+			|| this._pendingWorktreePlacement.get()
+			|| !newWorktree.isAvailable() || newWorktree.isSelected() || newWorktree.isUserChosen()
+			|| !this._isRecentChatInFolder(provider, folder, session.resource)) {
+			return false;
+		}
+		// Held from the question to the answer applied: the send then goes out once, from the composer.
+		this._askingWorktreeOnSend.add(session.sessionId);
+		try {
+			let choice: NewSessionWorktreeSendChoice | undefined;
+			try {
+				// `undefined` is no answer, such as where the question could not be shown: the request is sent in the folder.
+				choice = await provider.requestSendChoice(session.resource);
+			} catch (error) {
+				// Nothing changed yet: the request is sent in the folder, as it would have been
+				onUnexpectedError(error);
+				return false;
+			}
+			// Only to the draft it asked for: one the user switched from or closed meanwhile is not sent by the composer.
+			const isSourceDraft = () => !this._store.isDisposed && this._session.get()?.sessionId === session.sessionId;
+			if (choice !== 'worktree' || !isSourceDraft()) {
+				return false;
+			}
+			// As the draft is once its agent settled the write, not as the write tells: an agent can take the write without
+			// New Worktree, or reject it after it showed New Worktree. Read as it is, also where it can no longer change.
+			const applied = newWorktree.isAvailable() && await newWorktree.setSelected(true) && newWorktree.getIsolation() === 'worktree';
+			if (applied || !isSourceDraft()) {
+				return false;
+			}
+			if (newWorktree.getIsolation() !== 'folder') {
+				await newWorktree.setSelected(false);
+			}
+			if (!isSourceDraft()) {
+				return false;
+			}
+			// Only in its folder, as its agent tells, is it sent there
+			if (newWorktree.getIsolation() !== 'folder') {
+				// Neither in a new worktree as chosen, nor in its folder: not sent, and the draft is kept for the user.
+				this.notificationService.error(localize('newChatWidget.worktreeSendChoiceFailed', "The request was not sent because the new chat could not be set up to work in a new worktree or in its folder. Your draft was kept."));
+				throw new CancellationError();
+			}
+			this._warnNewWorktreeUnavailable();
+		} finally {
+			this._askingWorktreeOnSend.delete(session.sessionId);
+		}
+		return false;
+	}
+
+	/** Never at the cost of the request: where the provider fails to tell, there is no choice. */
+	private _isRecentChatInFolder(provider: INewSessionWorktreeSendChoiceProvider, folder: URI, draft: URI): boolean {
+		try {
+			return provider.isRecentChatInFolder(folder, draft);
+		} catch (error) {
+			onUnexpectedError(error);
+			return false;
+		}
+	}
+
+	/**
+	 * Marks `element` as the target of the registered provider's callout while the provider asks about the composer's draft
+	 * and `element` is where the composer offers New Worktree now ({@link WorktreeSendChoiceTarget}).
+	 */
+	private _markWorktreeSendChoiceTarget(element: HTMLElement): IDisposable {
+		const draft = derived(this, reader => this._session.read(reader)?.resource);
+		return autorun(reader => {
+			const provider = this.worktreeSendChoiceService.provider.read(reader);
+			if (provider) {
+				reader.store.add(this.instantiationService.createInstance(WorktreeSendChoiceTarget, element, provider, draft, () => this._getWorktreeSendChoiceControl() === element));
+			}
+		});
+	}
+
+	/** Where the composer offers New Worktree: its checkbox while shown, else its workspace picker. */
+	private _getWorktreeSendChoiceControl(): HTMLElement | undefined {
+		const checkbox = this._newWorktreeCheckboxVisible.get() ? this._newWorktreeCheckbox?.element : undefined;
+		const control = checkbox ?? this._workspacePickerRow;
+		return control?.isConnected ? control : undefined;
+	}
+
+	/** Whether `session` works in `folderUri`. */
+	private _isDraftOfFolder(session: ISession, folderUri: URI): boolean {
+		return !!session.workspace.get()?.folders.some(folder => this.uriIdentityService.extUri.isEqual(folder.root, folderUri) || this.uriIdentityService.extUri.isEqual(folder.workingDirectory, folderUri));
+	}
+
+	/**
+	 * Binds `placement` to the draft its creation installed, and applies it; drops it where the creation installed none, such
+	 * as one the user declined to trust the folder of, or one that a newer creation superseded, or once the composer is gone.
+	 */
+	private _bindWorktreePlacement(placement: IPendingWorktreePlacement, result: IOpenNewSessionResult | undefined): void {
+		if (this._pendingWorktreePlacement.get() !== placement) {
+			return;
+		}
+		const session = result?.session;
+		const installed = !!session && !this._store.isDisposed && this._session.get()?.sessionId === session.sessionId;
+		this._pendingWorktreePlacement.set(installed ? { ...placement, sessionId: session.sessionId } : undefined, undefined);
+		this._applyRequestedWorktreePlacement();
+	}
+
+	/**
+	 * Makes the draft that the requested target's creation installed work in a new worktree, once and as the user's own
+	 * choice, as soon as its agent's configuration of it is known; it cannot be sent before. Another draft, such as the one
+	 * shown while the creation runs, takes nothing. A new draft of the same folder that replaces the installed one, such as
+	 * of an agent that connected since, takes it instead; any other draft cancels it. An agent that cannot work in a new
+	 * worktree, such as of a folder that is no Git repository, is reported once, and the draft is not sent in its folder:
+	 * it waits for a new worktree, until the user picks a workspace.
+	 */
+	private _applyRequestedWorktreePlacement(): void {
+		let placement = this._pendingWorktreePlacement.get();
+		const session = this._session.get();
+		if (!placement?.sessionId || !session || isSessionCreated(session)) {
+			return;
+		}
+		if (session.sessionId !== placement.sessionId) {
+			if (session.sessionId === placement.previousSessionId || !this._isDraftOfFolder(session, placement.folderUri)) {
+				this._pendingWorktreePlacement.set(undefined, undefined);
+				return;
+			}
+			placement = { ...placement, sessionId: session.sessionId };
+			this._pendingWorktreePlacement.set(placement, undefined);
+		}
+		if (this._newWorktree?.isAvailable()) {
+			this._pendingWorktreePlacement.set(undefined, undefined);
+			this._newWorktree.setSelected(true);
+		} else if ((!this._newWorktree || this._newWorktree.isResolved()) && placement.isPreference) {
+			this._pendingWorktreePlacement.set(undefined, undefined);
+		} else if ((!this._newWorktree || this._newWorktree.isResolved()) && !placement.unavailableReported) {
+			this._pendingWorktreePlacement.set({ ...placement, unavailableReported: true }, undefined);
+			this.notificationService.warn(localize('newChatWidget.requestedWorktreeUnavailable', "This new chat cannot work in a new worktree of this folder, so it cannot be sent. Pick another workspace to send it."));
 		}
 	}
 
@@ -1540,6 +2156,7 @@ export class NewChatWidget extends Disposable {
 	private _applyRequestedSelection(session: ISession | undefined): void {
 		const target = this._draftHost?.requestedTarget?.get();
 		this._pendingRequestedAgent.clear();
+		this._pendingRequestedModel.clear();
 		if (!session || !target || isSessionCreated(session) || !this._isRequestedAgent(session, target)) {
 			return;
 		}
@@ -1622,10 +2239,35 @@ export class NewChatWidget extends Disposable {
 			return;
 		}
 		const folderUri = session.workspace.get()?.folders[0]?.root;
-		if (provider.getModelsSnapshotForCreation?.(folderUri, session.sessionType, modelId).desiredModelResolution.kind !== 'available') {
+		const resolution = provider.getModelsSnapshotForCreation?.(folderUri, session.sessionType, modelId).desiredModelResolution;
+		if (resolution?.kind === 'pending') {
+			this._waitForRequestedModel(provider, session, modelId);
+			return;
+		}
+		if (resolution?.kind !== 'available') {
 			return;
 		}
 		provider.setModel(session.sessionId, chat.resource, modelId, ChatModelSource.Chosen);
+	}
+
+	/** Applies the requested model once its catalog has loaded, unless the draft is replaced, sent or its requested model changes. */
+	private _waitForRequestedModel(provider: ISessionsProvider, session: ISession, modelId: string): void {
+		this._pendingRequestedModel.value = provider.onDidChangeModels(() => {
+			const current = this._session.get();
+			if (current?.sessionId !== session.sessionId || isSessionCreated(current) || this._draftHost?.requestedTarget?.get()?.modelId !== modelId) {
+				this._pendingRequestedModel.clear();
+				return;
+			}
+			const folderUri = session.workspace.get()?.folders[0]?.root;
+			const kind = provider.getModelsSnapshotForCreation?.(folderUri, session.sessionType, modelId).desiredModelResolution.kind;
+			if (kind === 'pending') {
+				return;
+			}
+			this._pendingRequestedModel.clear();
+			if (kind === 'available') {
+				this._applyRequestedModel(provider, session, modelId);
+			}
+		});
 	}
 
 	/** Replaces the host's requested target with what `change` makes of it, for a change by the user. */
@@ -1719,8 +2361,12 @@ export class NewChatWidget extends Disposable {
 	}
 
 	private async _restoreNoWorkspaceDraft(): Promise<void> {
-		// A hosted composer creates the drafts of what its host requests, and waits for its agent itself.
-		if (this._draftHost?.requestedTarget?.get()) {
+		if (this._savedDraftComposer?.isRestoring) {
+			return;
+		}
+		// A hosted composer creates the drafts of what its host requests, and waits for its agent itself; an editor window
+		// has no chat without a workspace.
+		if (this._draftHost?.requestedTarget?.get() || this._inEditorWindow) {
 			return;
 		}
 		if (this._workspaceSelectionCleared && !this._workspacePicker.isNoWorkspaceSelected()) {
@@ -1809,7 +2455,8 @@ export class NewChatWidget extends Disposable {
 		if (origin === WorkspaceSelectionOrigin.RestoredDraft) {
 			this._reconcileWorkspaceEnvironment({ providerId: activeSession.providerId, preferDevContainer });
 		}
-		this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, providerId: activeSession.providerId, persist, preferDevContainer, origin });
+		const workspace = activeSession.workspace.get();
+		this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, providerId: activeSession.providerId, persist, preferDevContainer, origin, sessionWorkspaceUri: this._getDraftWorkspaceConfig(activeSession.sessionId, workspace)?.uri, sessionFolders: workspace?.folders.map(folder => folder.root) });
 		return folderUri;
 	}
 
@@ -1846,6 +2493,8 @@ export class NewChatWidget extends Disposable {
 		folderUri: URI,
 		userPick = this._newChatInput.sessionTypePicker.getUserPickedSessionType(),
 		handoff?: { readonly token: CancellationToken; readonly providerId?: string; readonly preferDevContainer?: boolean },
+		background?: boolean,
+		draftOptions?: ICreateNewSessionOptions,
 	): Promise<IOpenNewSessionResult> {
 		this._pendingPreferredUpgrade.clear();
 		const creationCts = new CancellationTokenSource(handoff?.token);
@@ -1861,7 +2510,7 @@ export class NewChatWidget extends Disposable {
 		let changedWhilePending = false;
 		pendingChange.add(this.sessionsManagementService.onDidChangeSessionTypes(() => changedWhilePending = true));
 		let result: IOpenNewSessionResult;
-		const creation = this._createSessionNow(folderUri, userPick, creationCts.token, handoff?.providerId);
+		const creation = this._createSessionNow(folderUri, userPick, creationCts.token, handoff?.providerId, background, draftOptions);
 		this._pendingWorkspaceCreation = creation;
 		try {
 			result = await creation;
@@ -1907,7 +2556,7 @@ export class NewChatWidget extends Disposable {
 		//    (first) type, which can change as the folder's session-type list
 		//    grows.
 		if (!result.session || !userPick || !this._isPreferredServable(folderUri, userPick)) {
-			this._scheduleRecreateOnProviderChange(folderUri, userPick, result.session, changedWhilePending);
+			this._scheduleRecreateOnProviderChange(folderUri, userPick, result.session, changedWhilePending, background, draftOptions);
 		}
 		return result;
 	}
@@ -1933,7 +2582,12 @@ export class NewChatWidget extends Disposable {
 	 * apply to the main window's.
 	 */
 	private _takesGlobalComposerActions(reader: IReader): boolean {
-		return this._isMainWindowComposer() && (this.options.hostVisible?.read(reader) ?? true) && (this.options.inputVisible?.read(reader) ?? true);
+		return this._isMainWindowComposer() && this._isShown(reader);
+	}
+
+	/** Whether the composer shows: both its host and its input are visible. */
+	private _isShown(reader: IReader): boolean {
+		return (this.options.hostVisible?.read(reader) ?? true) && (this.options.inputVisible?.read(reader) ?? true);
 	}
 
 	private _getCustomizationTargetLabels(reader: IReader | undefined): INewSessionTargetLabels {
@@ -1959,12 +2613,88 @@ export class NewChatWidget extends Disposable {
 		return { voiceTarget: this._isMainWindowComposer() };
 	}
 
+	/**
+	 * Offers Add Context's Folder... to add folders to the session of the selected folder, and shows the folders the user
+	 * added as pills in the input, which the user removes as attachments. The picker keeps the folders.
+	 */
+	private _registerSessionFolders(): void {
+		this._register(this.chatContextPickService.registerChatContextItem({
+			type: 'valuePick',
+			label: localize('newChatWidget.addSessionFolders', "Folder..."),
+			icon: Codicon.folder,
+			// Only in this composer, while its session can work in more folders
+			isEnabled: widget => widget === this._newChatInput.widget && this._workspacePicker.canAddSessionFolders,
+			asAttachment: async () => {
+				await this._workspacePicker.promptForSessionFolders();
+				return undefined;
+			},
+		}));
+		this._register(this._workspacePicker.onDidChangeSelection(() => this._syncSessionFolderPills()));
+		this._register(this._newChatInput.onDidRemoveAttachments(removed => {
+			for (const pill of removed) {
+				if (pill.id.startsWith(SESSION_FOLDER_CONTEXT_ID_PREFIX) && URI.isUri(pill.value)) {
+					this._workspacePicker.removeSessionFolder(pill.value);
+				}
+			}
+		}));
+		// The input's attachments are replaced, such as by a restored draft: show the folders again. Once the change is
+		// handled: a user's removal of a pill changes the attachments before it says which pill the user removed.
+		const syncAfterAttachmentChange = this._register(new RunOnceScheduler(() => this._syncSessionFolderPills(), 0));
+		this._register(this._newChatInput.onDidChangeAttachments(() => syncAfterAttachmentChange.schedule()));
+		this._syncSessionFolderPills();
+	}
+
+	private _syncingSessionFolderPills = false;
+	/** Whether the input is cleared for a send, which takes the pills of the folders the session is sent with. */
+	private _sendingSessionFolders = false;
+
+	/** Updates the pills to the folders the user added to the session of the selection. */
+	private _syncSessionFolderPills(): void {
+		if (this._syncingSessionFolderPills || this._sendingSessionFolders) {
+			return;
+		}
+		const extUri = this.uriIdentityService.extUri;
+		const folders = this._workspacePicker.addedSessionFolderUris;
+		const pills = this._newChatInput.attachments.filter(attachment => attachment.id.startsWith(SESSION_FOLDER_CONTEXT_ID_PREFIX));
+		const stale = pills.filter(pill => !URI.isUri(pill.value) || !folders.some(folder => extUri.isEqual(folder, pill.value as URI)));
+		const missing = folders.filter(folder => !pills.some(pill => URI.isUri(pill.value) && extUri.isEqual(pill.value, folder)));
+		if (!stale.length && !missing.length) {
+			return;
+		}
+		this._syncingSessionFolderPills = true;
+		try {
+			for (const pill of stale) {
+				this._newChatInput.removeAttachment(pill.id);
+			}
+			if (missing.length) {
+				this._newChatInput.addAttachments(...missing.map(folder => ({
+					kind: 'directory' as const,
+					id: `${SESSION_FOLDER_CONTEXT_ID_PREFIX}${folder.toString()}`,
+					name: basename(folder),
+					fullName: folder.fsPath,
+					value: folder,
+				})));
+			}
+		} finally {
+			this._syncingSessionFolderPills = false;
+		}
+	}
+
+	/** Starts the next session without the folders the user added, once a sent one has taken them. */
+	private _didSendSessionFolders(accepted: boolean): void {
+		this._sendingSessionFolders = false;
+		if (accepted) {
+			this._workspacePicker.resetSessionFolders();
+		}
+		this._syncSessionFolderPills();
+	}
+
 	private _requestsDevContainer(folderUri: URI | undefined): boolean {
 		const target = this._draftHost?.requestedTarget?.get();
 		return !!folderUri && !!target?.requireDevContainer && !!target.folderUri && this.uriIdentityService.extUri.isEqual(target.folderUri, folderUri);
 	}
 
-	private async _createSessionNow(folderUri: URI, userPick: IPreferredSessionType | undefined, token: CancellationToken, providerId?: string): Promise<IOpenNewSessionResult> {
+	private async _createSessionNow(folderUri: URI, userPick: IPreferredSessionType | undefined, token: CancellationToken, providerId?: string, background?: boolean, draftOptions?: ICreateNewSessionOptions): Promise<IOpenNewSessionResult> {
 		// Prefer the user's explicit pick when its provider can serve the
 		// folder; otherwise fall back to the preferred (first) session type.
 		const preferredPick = userPick && this._isPreferredServable(folderUri, userPick)
@@ -1976,18 +2706,38 @@ export class NewChatWidget extends Disposable {
 			this.logService.trace('Waiting for a compatible harness in the selected environment.');
 			return { session: undefined, trustDeclined: false };
 		}
+		const selectedWorkspaceConfig = this._workspacePicker.selectedWorkspaceConfig;
+		const workspaceConfig = selectedWorkspaceConfig && this.uriIdentityService.extUri.isEqual(selectedWorkspaceConfig.folders[0], folderUri) ? selectedWorkspaceConfig : undefined;
+		const sessionFolders = this._workspacePicker.sessionFolderUris;
+		const folders = sessionFolders && this.uriIdentityService.extUri.isEqual(sessionFolders[0], folderUri) ? sessionFolders : undefined;
 		try {
 			const result = await this.sessionsService.openNewSession({
 				folderUri,
 				preserveNavigation: true,
+				...(workspaceConfig ? { workspaceConfig } : undefined),
+				...(folders ? { folders } : undefined),
 				...(this._draftHost ? { draftSlot: this._draftHost.slot } : this._preserveCustomView ? { preserveCustomView: true } : {}),
 				...(environment?.kind === 'container' || this._requestsDevContainer(folderUri) ? { requireDevContainer: true } : undefined),
+				...(background ? { background: true } : undefined),
+				// The choices of the draft this one replaces, for the same agent only
+				...(draftOptions && preferredPick === userPick && preferredPick?.providerId === draftOptions.providerId && preferredPick?.sessionTypeId === draftOptions.sessionTypeId ? {
+					draftConfiguration: draftOptions.draftConfiguration,
+					modelId: draftOptions.modelId,
+					modeId: draftOptions.modeId,
+					permissionLevel: draftOptions.permissionLevel,
+					isolationMode: draftOptions.isolationMode,
+					branch: draftOptions.branch,
+				} : undefined),
 				...(preferredPick
 					? { providerId: preferredPick.providerId, sessionTypeId: preferredPick.sessionTypeId }
 					: fallbackProviderId
 						? { providerId: fallbackProviderId }
 						: undefined),
 			}, token);
+			// A creation that fails shows a draft that was not requested in this configuration
+			if (result.created && result.session) {
+				this._requestedWorkspaceConfig = { sessionId: result.session.sessionId, config: workspaceConfig };
+			}
 			if (this._draftHost) {
 				this._applyRequestedSelection(result.session);
 			}
@@ -1998,16 +2748,17 @@ export class NewChatWidget extends Disposable {
 		}
 	}
 
-	private _scheduleRecreateOnProviderChange(folderUri: URI, userPick: IPreferredSessionType | undefined, created: ISession | undefined, replayMissedChange: boolean): void {
+	private _scheduleRecreateOnProviderChange(folderUri: URI, userPick: IPreferredSessionType | undefined, created: ISession | undefined, replayMissedChange: boolean, background?: boolean, draftOptions?: ICreateNewSessionOptions): void {
 		const store = new DisposableStore();
-		store.add(this.sessionsManagementService.onDidChangeSessionTypes(() => this._recreateOnProviderChange(folderUri, userPick, created)));
+		store.add(this.sessionsManagementService.onDidChangeSessionTypes(() => this._recreateOnProviderChange(folderUri, userPick, created, background, draftOptions)));
 		this._pendingPreferredUpgrade.value = store;
 		if (replayMissedChange) {
-			this._recreateOnProviderChange(folderUri, userPick, created);
+			this._recreateOnProviderChange(folderUri, userPick, created, background, draftOptions);
 		}
 	}
 
-	private _recreateOnProviderChange(folderUri: URI, userPick: IPreferredSessionType | undefined, created: ISession | undefined): void {
+	/** @param draftOptions The choices of a draft the recreated one replaces, which it keeps. */
+	private _recreateOnProviderChange(folderUri: URI, userPick: IPreferredSessionType | undefined, created: ISession | undefined, background?: boolean, draftOptions?: ICreateNewSessionOptions): void {
 		if (created) {
 			const active = this._session.get();
 			if (active?.sessionId !== created.sessionId || isSessionCreated(active)) {
@@ -2037,10 +2788,14 @@ export class NewChatWidget extends Disposable {
 				}
 			}
 		}
-		void this._createNewSession(folderUri, userPick);
+		void this._createNewSession(folderUri, userPick, undefined, background, draftOptions);
 	}
 
 	selectNoWorkspace(options?: ICreateNewSessionOptions, selectionOptions?: ISelectNoWorkspaceOptions): ISession | undefined {
+		// Only the Agents window has chats without a workspace
+		if (this._inEditorWindow) {
+			return undefined;
+		}
 		this._pendingPreferredUpgrade.clear();
 		this._newSessionCreation.clear();
 		const userSelection = selectionOptions?.userSelection !== false;
@@ -2121,6 +2876,9 @@ export class NewChatWidget extends Disposable {
 	}
 
 	private _getNoWorkspaceOption(): IWorkspacePickerNoWorkspaceOption | undefined {
+		if (this._inEditorWindow) {
+			return undefined;
+		}
 		const isWorkspacePickerQuickChat = this._isWorkspacePickerQuickChat.get();
 		const environment = this._environment.get();
 		if (environment?.kind === 'container') {
@@ -2193,14 +2951,15 @@ export class NewChatWidget extends Disposable {
 			selectionChanged.read(reader);
 			return !!this._workspaceOptOutTarget.read(reader)
 				&& !!this._workspacePicker.selectedFolderUri
-				// A composer restricted to its folders, such as an editor window's, always creates its sessions in one
+				// A composer in an editor window, or restricted to its folders, always creates its sessions in one
+				&& (!this._inEditorWindowHost || this._composesForAllSessions.read(reader))
 				&& !this._draftHost?.allowedFolders?.read(reader).length;
 		});
 		const selectsRepository = isWeb && !!this.agentHostFilterService.selectedHost?.sessionCreationProviderId;
 		const workspaceTrigger: IWorkspacePickerTrigger = {
 			label: selectsRepository ? localize('newSessionWorkspacePicker.repository', "Select Repository") : localize('newSessionWorkspacePicker.workspace', "Workspace"),
 			ariaLabel: selectsRepository ? localize('newSessionWorkspacePicker.repositoryAriaLabel', "Choose a repository for the new session") : localize('newSessionWorkspacePicker.workspaceAriaLabel', "Choose a workspace for the new session"),
-			tooltip: localize('newSessionWorkspacePicker.workspaceTooltip', "Project for the agent to work on"),
+			tooltip: () => this._workspacePicker.getSelectedLocationDescription() ?? localize('newSessionWorkspacePicker.workspaceTooltip', "Project for the agent to work on"),
 			focusCommand: {
 				id: FOCUS_NEW_SESSION_WORKSPACE_PICKER_COMMAND_ID,
 				when: FOCUS_NEW_SESSION_WORKSPACE_PICKER_WHEN,
@@ -2214,30 +2973,29 @@ export class NewChatWidget extends Disposable {
 		const row = this._workspacePicker.renderCategoryTriggers(container, [
 			workspaceTrigger,
 		], undefined, this._newChatInput.pickerHoverDelegate);
-		store.add(this._renderPlaceRow(container, row));
+		const newWorktreeChoice = this._newWorktree;
+		if (newWorktreeChoice) {
+			this._newWorktreeCheckbox = store.add(new NewWorktreeCheckbox(row, { isSelected: () => newWorktreeChoice.isSelected(), setSelected: selected => this._setNewWorktreeByUser(newWorktreeChoice, selected) }, this._newWorktreeCheckboxVisible, reader => {
+				this._environmentWorkspaceChanged.read(reader);
+				this._session.read(reader);
+			}, this.hoverService, this._newChatInput.pickerHoverDelegate));
+			store.add(this._markWorktreeSendChoiceTarget(this._newWorktreeCheckbox.element));
+		}
 		store.add(autorun(reader => {
 			if (canOptOut.read(reader)) {
 				logSettingExperimentTrigger(this.telemetryService, WORKSPACE_OPT_OUT_SETTING);
 			}
 		}));
-		const sessionOptionsRow = store.add(new SessionOptionsRow(row, container, {
-			user: 'NewChatWidget.sessionOptions',
+		const presentation = store.add(this._presentation!.renderWorkspaceOptions(container, row, {
 			hoverDelegate: this._newChatInput.pickerHoverDelegate,
-			screenReaderOptimized: this._screenReaderOptimized,
-			expanded: this._sessionOptionsExpanded,
-			collapsedShowIcons: this._collapsedSessionOptionsShowIcons,
-			setExpanded: expanded => this._setSessionOptionsExpandedFromUser(expanded),
-			// The icons-vs-hidden setting only changes what a collapsed tray shows, so log the
-			// experiment trigger when the composer actually reaches that collapsed state — before
-			// the setting is read, so both arms count and users who never collapse don't dilute it.
-			onDidCollapse: () => logSettingExperimentTrigger(this.telemetryService, COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING),
+			getRepositoryControlId: element => this._newChatInput.getRepositoryControlId(element),
 			onDidChangeLayout: () => this._onDidChangeChatPetPlatform.fire(),
-			iconOnlyPickers: this._iconOnlyPickers,
 		}));
-		const sessionOptions = sessionOptionsRow.details;
+		const sessionOptions = presentation.sessionTypePickerHost;
 		const environmentPicker = store.add(new MutableDisposable<ReturnType<SessionEnvironmentPicker['render']>>());
-		const repositoryControlsHost = sessionOptionsRow.repositoryControlsHost;
+		const repositoryControlsHost = presentation.repositoryControlsHost;
 		this._workspacePickerRow = row;
+		store.add(this._markWorktreeSendChoiceTarget(row));
 		this._workspaceRepositoryControlsHost = repositoryControlsHost;
 		this._workspaceSessionOptionsHost = sessionOptions;
 		this._renderSessionTypePicker(sessionOptions, false);
@@ -2256,13 +3014,13 @@ export class NewChatWidget extends Disposable {
 			} else {
 				environmentPicker.clear();
 			}
-			sessionOptionsRow.layout();
+			presentation.layout?.();
 		}));
 		store.add(autorun(reader => {
 			const isVisible = this._environmentPicker.isVisible.read(reader);
 			this._newChatInput.pickerVisibility.setVisible('environment', isVisible);
 		}));
-		sessionOptionsRow.layout();
+		presentation.layout?.();
 		this._newChatInput.pickerVisibility.setVisible('workspace', true);
 		store.add(toDisposable(() => {
 			if (this._workspacePickerRow === row) {
@@ -2280,7 +3038,23 @@ export class NewChatWidget extends Disposable {
 		return this._changingEnvironment || (this._workspaceOptOutEnabled.get() && !this._workspacePicker.selectedFolderUri);
 	}
 
+	/**
+	 * Says what switching the draft to `environment` leaves out: a folder's Dev Container runs one folder, not all the
+	 * folders of a workspace of several folders.
+	 */
+	private _getEnvironmentDetail(environment: ISessionCreationEnvironment): string | undefined {
+		// Doesn't name the folder: which one the switch selects is only known once it resolves, which may probe availability
+		if (environment.kind !== 'container' || environment.id === this._environment.get()?.id || (this._session.get()?.workspace.get()?.folders.length ?? 0) < 2) {
+			return undefined;
+		}
+		return localize('newChatWidget.devContainerOneFolderOnly', "Uses one folder; the other folders of this workspace are not included");
+	}
+
 	private async _selectEnvironment(environment: ISessionCreationEnvironment): Promise<void> {
+		if (this._savedDraftComposer) {
+			this._savedDraftComposer.cancelRecovery();
+			this._savedDraftTargetUnavailable.set(false, undefined);
+		}
 		const previousEnvironment = this._environment.get();
 		if (environment.id === previousEnvironment?.id) {
 			return;
@@ -2306,9 +3080,11 @@ export class NewChatWidget extends Disposable {
 		if (!folderUri || !workspace) {
 			this._changingEnvironment = true;
 			try {
+				// Without a workspace to offer, such as an extension's host of jobs, working without one is the choice.
+				const onlyNoWorkspace = environment.kind === 'remote' && !this._workspacePicker.offersWorkspaces(environment);
 				if ((environment.kind === 'local' || environment.kind === 'remote' || this._workspaceOptOutTarget.get())
-					&& (session?.isQuickChat?.get() || this._workspaceOptOutEnabled.get())) {
-					this._workspacePicker.selectNoWorkspace(false);
+					&& (session?.isQuickChat?.get() || this._workspaceOptOutEnabled.get() || onlyNoWorkspace)) {
+					this._workspacePicker.selectNoWorkspace(false, !onlyNoWorkspace);
 					await this._onWorkspaceSelected(undefined);
 				} else {
 					this._workspacePicker.clearSelection();
@@ -2338,6 +3114,56 @@ export class NewChatWidget extends Disposable {
 			}
 		}
 		if (this._pickedEnvironment.get() === environment) {
+			this.accessibilityService.status(localize('environmentPicker.selected', "Environment: {0}", environment.label));
+		}
+	}
+
+	/**
+	 * Moves the selected workspace to the provider that continues its host, such as a shared remote's direct connection
+	 * once it is connected again or the GitHub environment of a remote disconnected with Keep Sharing, keeping the input,
+	 * the agent and a Dev Container where the new provider offers them. It happens in the background: focus stays where it is.
+	 */
+	private async _followSuccessor(folderUri: URI, providerId: string, successorFolderUri: URI, successorProviderId: string, mapResource: (resource: URI) => URI | undefined): Promise<void> {
+		const session = this._session.get();
+		if (session && isSessionCreated(session)) {
+			return;
+		}
+		const extUri = this.uriIdentityService.extUri;
+		const host = this._draftHost;
+		// Read before the environment changes: the picker returns only a pick for the composer's current provider.
+		const userPick = host ? undefined : this._newChatInput.sessionTypePicker.getUserPickedSessionType();
+		const sessionProvider = session ? this.sessionsProvidersService.getProvider(session.providerId, session.sessionId) : undefined;
+		const preferDevContainer = this._environment.get()?.kind === 'container'
+			|| extUri.isEqual(this._preferredDevContainerFolderUri, folderUri)
+			|| this._requestsDevContainer(folderUri)
+			|| (!!session && !!sessionProvider && isAgentHostProvider(sessionProvider) && sessionProvider.isDevContainerRequested?.(session.sessionId) === true);
+		// The source's files, such as attached ones, cannot be read once it disconnects.
+		this._newChatInput.remapDraftResources(mapResource);
+		this._newChatInput.saveState();
+		this._pendingPreferredUpgrade.clear();
+		this._newSessionCreation.clear();
+		this._reconcileWorkspaceEnvironment({ providerId: successorProviderId, preferDevContainer });
+		this._preferredDevContainerFolderUri = preferDevContainer ? successorFolderUri : undefined;
+		const target = host?.requestedTarget?.get();
+		if (host?.setRequestedTarget && target && extUri.isEqual(target.folderUri, folderUri)) {
+			host.setRequestedTarget({ ...target, folderUri: successorFolderUri, providerId: target.providerId === providerId ? successorProviderId : target.providerId }, 'background');
+		}
+		// What a hosted composer follows is not the main composer's selection.
+		this._workspacePicker.setSelectedWorkspace(successorFolderUri, { fireEvent: false, providerId: successorProviderId, persist: !host, preferDevContainer, origin: this._workspacePicker.selectionSnapshot.origin });
+		// The agent the draft waits for, such as one its host requests or the user picked that the shared host did not
+		// offer, goes before the one it fell back to. The new provider can advertise its agents only later: an explicit
+		// pick upgrades the draft once it does.
+		const requested = target && extUri.isEqual(target.folderUri, folderUri) ? target : userPick;
+		const sessionTypeId = (requested && (!requested.providerId || requested.providerId === providerId) ? requested.sessionTypeId : undefined) ?? session?.sessionType;
+		const pick = sessionTypeId ? { providerId: successorProviderId, sessionTypeId } : undefined;
+		await this._onWorkspaceSelected(successorFolderUri, pick, true);
+		const environment = this._environment.get();
+		if (
+			environment && !this._store.isDisposed
+			&& (this.options.hostVisible?.get() ?? true) && (this.options.inputVisible?.get() ?? true)
+			&& extUri.isEqual(this._workspacePicker.selectedFolderUri, successorFolderUri)
+			&& this._workspacePicker.selectedResolved?.providerId === successorProviderId
+		) {
 			this.accessibilityService.status(localize('environmentPicker.selected', "Environment: {0}", environment.label));
 		}
 	}
@@ -2435,10 +3261,6 @@ export class NewChatWidget extends Disposable {
 			&& supportsWorktreeIsolation;
 	}
 
-	private _renderPlaceRow(container: HTMLElement, chipRow: HTMLElement): IDisposable {
-		return this.options.renderNewSessionHeader?.(container, chipRow) ?? Disposable.None;
-	}
-
 	private _renderSessionTypePicker(container: HTMLElement, prependBeforeSiblings: boolean): void {
 		this._newChatInput.sessionTypePicker.render(container, {
 			className: 'sessions-chat-session-type-picker sessions-workspace-category-picker-slot',
@@ -2461,49 +3283,32 @@ export class NewChatWidget extends Disposable {
 	}
 
 	focusEnvironmentPicker(): void {
-		this._sessionOptionsExpanded.set(true, undefined);
+		this._presentation?.revealOptions?.();
 		this._environmentPicker.showPicker();
 	}
 
 	focusHarnessPicker(): void {
-		this._sessionOptionsExpanded.set(true, undefined);
+		this._presentation?.revealOptions?.();
 		this._newChatInput.sessionTypePicker.showPicker();
 	}
 
 	focusBranchPicker(): void {
-		this._sessionOptionsExpanded.set(true, undefined);
+		this._presentation?.revealOptions?.();
 		this._newChatInput.pickerVisibility.focusPicker('branch');
 	}
 
 	focusWorktreePicker(options?: ISessionPickerFocusOptions): void {
-		this._sessionOptionsExpanded.set(true, undefined);
+		this._presentation?.revealOptions?.();
 		this._newChatInput.pickerVisibility.focusPicker('worktree', options);
 	}
 
 	focusSyncAction(): void {
-		this._sessionOptionsExpanded.set(true, undefined);
+		this._presentation?.revealOptions?.();
 		this._newChatInput.pickerVisibility.focusPicker('sync');
 	}
 
 	openModelComparison(): void {
 		this._newChatInput.modelPicker?.openComparison?.();
-	}
-
-	/** Restores an explicit user choice, or uses the experiment-controlled initial state. */
-	private _restoreSessionOptionsExpanded(): void {
-		const storedExpanded = getStoredSessionOptionsExpanded(this.storageService);
-		let initialExpanded = storedExpanded ?? true;
-		const hasCreatedSession = this._usage.createdSessionCount > 0;
-		if (storedExpanded === undefined && !hasCreatedSession) {
-			logSettingExperimentTrigger(this.telemetryService, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING);
-			initialExpanded = this.configurationService.getValue<boolean>(NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING) ?? true;
-		}
-		this._sessionOptionsExpanded.set(initialExpanded, undefined);
-	}
-
-	private _setSessionOptionsExpandedFromUser(expanded: boolean): void {
-		this._sessionOptionsExpanded.set(expanded, undefined);
-		storeSessionOptionsExpanded(this.storageService, expanded);
 	}
 
 	private _renderEmptyState(container: HTMLElement): IDisposable {
@@ -2699,30 +3504,73 @@ export class NewChatWidget extends Disposable {
 		// A composer of a host of its own, such as a chat window's, shows the status of its background sends.
 		const showBackgroundSendStatus = this._backgroundSend || !!background && (!!this._draftHost || this.viewsService.getViewWithId<SessionsView>(SessionsViewId)?.grouping === SessionsGrouping.Inbox);
 		if (showBackgroundSendStatus) {
-			this._lastBackgroundSentSessionResource = undefined;
-			this._lastBackgroundSentSession = undefined;
 			this._backgroundSendStatus.set(undefined, undefined);
 			this._lastBackgroundSendOptions = undefined;
 		}
+		// What is sent goes to the selection it was sent for, or a draft that replaced its own as its workspace's folders changed
+		const selectionId = this._workspacePicker.selectionId;
+		// The draft sent is the one shown as Send is pressed: another taken only as its replacement. What else is sent, the
+		// feedback and the agents to compare, is also as it is then.
 		let session = this._session.get();
-		// A hosted composer creating its draft again, such as after a send that failed, sends once it has it.
-		if (!session && this._draftHost && this._pendingWorkspaceCreation) {
-			await this._pendingWorkspaceCreation;
-			session = this._session.get();
+		const pendingCreation = this._pendingWorkspaceCreation;
+		const feedbackItems = [...this._feedbackItems.get()];
+		const comparison = this._getComparisonIntent();
+		while (this._workspaceFoldersReconciliation) {
+			await this._workspaceFoldersReconciliation.catch(() => undefined);
+		}
+		// A hosted composer creating its draft again, such as after a send that failed, sends the draft that creation makes
+		if (!session && this._draftHost && pendingCreation) {
+			const created = await pendingCreation.catch(() => undefined);
+			// Not a draft it fell back to, which it did not create
+			session = created?.created ? created.session : undefined;
 		}
 		if (!session) {
 			this._workspacePicker.showPicker();
 			return false;
 		}
-		const workspaceValid = await this._workspacePicker.validateSelectedWorkspace().catch(error => {
-			this.logService.error('Failed to validate workspace:', error);
-			this.notificationService.error(localize('newSession.workspaceValidationFailed', "Could not check the session's workspace: {0}", toErrorMessage(error)));
-			return false;
-		});
-		if (!workspaceValid || session !== this._session.get()) {
+		// The workspace is validated for the draft that is sent: again for a draft that replaced it meanwhile
+		for (let attempt = 0; ; attempt++) {
+			const folderUri = this._workspacePicker.selectedFolderUri;
+			const workspaceValid = await this._workspacePicker.validateSelectedWorkspace().catch(error => {
+				this.logService.error('Failed to validate workspace:', error);
+				this.notificationService.error(localize('newSession.workspaceValidationFailed', "Could not check the session's workspace: {0}", toErrorMessage(error)));
+				return false;
+			});
+			// The selection followed its workspace to another folder while the former one was validated, which the picker
+			// reports as not valid: the folder it is in now is validated
+			const followedToOtherFolder = !workspaceValid && this._hasSelectionFollowedFrom(folderUri, selectionId);
+			if (followedToOtherFolder && attempt < 2) {
+				// The draft sent stays what replacements are traced from: another draft is taken only as its replacement
+				continue;
+			}
+			if (followedToOtherFolder) {
+				this.notificationService.warn(localize('newChatWidget.workspaceFoldersChanged', "The folders of this session's workspace changed. Check the workspace and send again."));
+				return false;
+			}
+			if (!workspaceValid || !this._session.get()) {
+				return false;
+			}
+			const reconciled = await this._reconcileDraftBeforeSend(session, selectionId);
+			if (!reconciled) {
+				return false;
+			}
+			// Checked once more after the last wait, with nothing awaited until it is sent: the draft, or its replacement, in the
+			// folder validated in this round
+			if (this._isCurrentSendTarget(reconciled, selectionId, folderUri)) {
+				session = reconciled;
+				break;
+			}
+			if (attempt >= 2) {
+				this.notificationService.warn(localize('newChatWidget.workspaceFoldersChanged', "The folders of this session's workspace changed. Check the workspace and send again."));
+				return false;
+			}
+			session = reconciled;
+		}
+		// A comparison is sent as it was asked for, or not at all: a replacement of the draft can change or reset it
+		if (this._getComparisonIntent() !== comparison) {
+			this.notificationService.warn(localize('newChatWidget.comparisonChanged', "The agents to compare changed before the request was sent. Check them and send again."));
 			return false;
 		}
-		const feedbackItems = [...this._feedbackItems.get()];
 		const workspaceRoots = this._getWorkspaceRoots(session);
 		const request = buildNewSessionPrompt(query, feedbackItems, workspaceRoots);
 		const requestContext = new Map<string, IChatRequestVariableEntry>();
@@ -2740,7 +3588,7 @@ export class NewChatWidget extends Disposable {
 			}
 			const started = await this._sendComparison(session, request, requestContext, showBackgroundSendStatus);
 			if (showBackgroundSendStatus && started && !this._newChatInput.hasInput) {
-				this._backgroundSendStatus.set(localize('newSession.comparisonStarted', "Comparison started"), undefined);
+				this._backgroundSendStatus.set({ kind: 'comparisonStarted' }, undefined);
 			}
 			return started;
 		}
@@ -2777,6 +3625,18 @@ export class NewChatWidget extends Disposable {
 			if (showBackgroundSendStatus) {
 				this._lastBackgroundSendOptions = sendOptions;
 			}
+			// The composer says how a send it keeps showing goes: one the user asked to send in the background. An ordinary
+			// send of a composer that sends all its requests in the background, such as Enter in the Agents Launcher, leaves
+			// for its session instead, so its status would only wait there, stale, for the composer to show again.
+			const showsStatus = requestedInBackground && (this._backgroundSend || !!this._draftHost);
+			// Shown as sent once: as soon as its message was sent, which can be well before its session has started, or else as it starts.
+			let shownAsSent = false;
+			const showSent = (sent: ISession) => {
+				if (!shownAsSent && showsStatus && this._lastBackgroundSendOptions === sendOptions && !this._newChatInput.hasInput) {
+					shownAsSent = true;
+					this._backgroundSendStatus.set({ kind: 'sent', session: sent }, undefined);
+				}
+			};
 			const pending = new DisposableStore();
 			pending.add(Event.once(
 				Event.filter(this.sessionsManagementService.onDidSendRequest, event => event.options === sendOptions)
@@ -2788,15 +3648,20 @@ export class NewChatWidget extends Disposable {
 						label: localize('newSession.openSentSession', "Open Session"),
 						run: () => this.sessionsService.openSession(event.session.resource, { source: 'link', forceMainChat: true }).catch(onUnexpectedError),
 					}]);
-				} else if (showBackgroundSendStatus && this._lastBackgroundSendOptions === sendOptions && !this._newChatInput.hasInput) {
-					this._lastBackgroundSentSessionResource = event.session.resource;
-					this._lastBackgroundSentSession = event.session;
-					this._backgroundSendStatus.set(localize('newSession.messageSent', "Message sent"), undefined);
+				} else {
+					showSent(event.session);
 				}
 				this._pendingBackgroundSends.deleteAndDispose(sendOptions);
 			}));
 			if (this._draftHost) {
 				pending.add(this._clearBackgroundSendOnFailure(this._draftHost.slot, session, sendOptions));
+				// Its session can take a while to start, such as while its agent sets up, but can be opened as soon as its message
+				// was sent. Only a hosted composer says so meanwhile: it follows the request to its end, which clears the status of
+				// a session that doesn't start.
+				if (showsStatus) {
+					this._backgroundSendStatus.set({ kind: 'starting' }, undefined);
+					pending.add(trackNewSessionRequestSent(this.sessionsManagementService, this._draftHost.slot, session, showSent));
+				}
 			}
 			this._pendingBackgroundSends.set(sendOptions, pending);
 		}
@@ -2816,6 +3681,9 @@ export class NewChatWidget extends Disposable {
 			userInteraction?.cancel(isCancellationError(e) || e instanceof WorkspaceNotTrustedError ? 'cancelled' : 'error');
 			hostTracking?.dispose();
 			this._pendingBackgroundSends.deleteAndDispose(sendOptions);
+			if (this._lastBackgroundSendOptions === sendOptions) {
+				this._backgroundSendStatus.set(undefined, undefined);
+			}
 			if (!isCancellationError(e) && !(e instanceof WorkspaceNotTrustedError)) {
 				this.logService.error('Failed to send request:', e);
 				this.notificationService.error(isErrorWithActions(e) ? e : localize('newSession.sendFailed', "Failed to start session: {0}", toErrorMessage(e)));
@@ -2943,67 +3811,92 @@ export class NewChatWidget extends Disposable {
 	}
 
 	private _renderBackgroundSendStatus(container: HTMLElement): void {
-		const status = dom.append(container, dom.$('.new-session-send-status'));
+		const statusElement = dom.append(container, dom.$('.new-session-send-status'));
+		// Followed across its states, so that a pointer that already rests on it as its message is sent pauses its expiry.
+		const hovered = observableValue(this, false);
+		this._register(dom.addDisposableListener(statusElement, dom.EventType.MOUSE_ENTER, () => hovered.set(true, undefined)));
+		this._register(dom.addDisposableListener(statusElement, dom.EventType.MOUSE_LEAVE, () => hovered.set(false, undefined)));
 		this._register(autorun(reader => {
-			const message = this._backgroundSendStatus.read(reader);
-			dom.clearNode(status);
-			status.style.visibility = message ? '' : 'hidden';
-			status.style.display = this._backgroundSend || message ? '' : 'none';
-			if (message) {
-				const checkmark = renderIcon(Codicon.check);
-				checkmark.setAttribute('aria-hidden', 'true');
-				dom.append(status, dom.$('span.new-session-send-status-message', undefined, message), checkmark);
-				this.accessibilityService.status(message);
-				const sessionResource = this._lastBackgroundSentSessionResource;
-				const sentSession = this._lastBackgroundSentSession;
-				const draftHost = this._draftHost;
-				if (sessionResource) {
-					reader.store.add(this.instantiationService.createInstance(Link, status, {
-						label: localize('newSession.openSentSession', "Open Session"),
-						href: sessionResource.toString(),
-					}, {
-						opener: () => {
-							// A hosted composer opens the session in its own window, never in the main window.
-							const opened = draftHost && sentSession
-								? draftHost.openStartedSession(sentSession)
-								: this.sessionsService.openSession(sessionResource, { source: this._backgroundSend ? 'inbox' : 'link', forceMainChat: true });
-							void opened.catch(onUnexpectedError);
-						},
-					}));
-					const dismissal = reader.store.add(new MutableDisposable<IDisposable>());
-					let remaining = 8000;
-					let startedAt = Date.now();
-					let hovered = false;
-					let focused = false;
-					const updateDismissal = () => {
-						if (hovered || focused) {
-							if (dismissal.value) {
-								remaining -= Date.now() - startedAt;
-								dismissal.clear();
-							}
-						} else if (!dismissal.value) {
-							startedAt = Date.now();
-							dismissal.value = disposableTimeout(() => {
-								this._lastBackgroundSentSessionResource = undefined;
-								this._lastBackgroundSentSession = undefined;
-								this._backgroundSendStatus.set(undefined, undefined);
-							}, Math.max(0, remaining));
-						}
-					};
-					reader.store.add(dom.addDisposableListener(status, dom.EventType.MOUSE_ENTER, () => { hovered = true; updateDismissal(); }));
-					reader.store.add(dom.addDisposableListener(status, dom.EventType.MOUSE_LEAVE, () => { hovered = false; updateDismissal(); }));
-					reader.store.add(dom.addDisposableListener(status, dom.EventType.FOCUS_IN, () => { focused = true; updateDismissal(); }));
-					reader.store.add(dom.addDisposableListener(status, dom.EventType.FOCUS_OUT, () => { focused = false; updateDismissal(); }));
-					updateDismissal();
-				} else {
-					reader.store.add(disposableTimeout(() => this._backgroundSendStatus.set(undefined, undefined), 5000));
-				}
+			const status = this._backgroundSendStatus.read(reader);
+			dom.clearNode(statusElement);
+			statusElement.style.visibility = status ? '' : 'hidden';
+			statusElement.style.display = this._backgroundSend || status ? '' : 'none';
+			if (!status) {
+				return;
 			}
+			const message = status.kind === 'starting'
+				? localize('newSession.startingSession', "Starting session")
+				: status.kind === 'sent'
+					? localize('newSession.messageSent', "Message sent")
+					: localize('newSession.comparisonStarted', "Comparison started");
+			const icon = status.kind === 'starting'
+				? dom.$('span.new-session-send-status-spinner', undefined, renderIcon(ThemeIcon.modify(Codicon.loading, 'spin')))
+				: renderIcon(Codicon.check);
+			icon.setAttribute('aria-hidden', 'true');
+			dom.append(statusElement, dom.$('span.new-session-send-status-message', undefined, message), icon);
+			if (status.kind === 'starting') {
+				// Until its message was sent or its session has started, which replaces it; a session that doesn't start clears it.
+				// Announced only once it lasts, so that a message that is sent right away is announced once, as sent.
+				reader.store.add(disposableTimeout(() => this.accessibilityService.status(message), 1000));
+				return;
+			}
+			this.accessibilityService.status(message);
+			if (status.kind === 'comparisonStarted') {
+				reader.store.add(disposableTimeout(() => this._backgroundSendStatus.set(undefined, undefined), 5000));
+				return;
+			}
+			let sentSession = status.session;
+			const draftHost = this._draftHost;
+			const linkLabel = localize('newSession.openSentSession', "Open Session");
+			const link = reader.store.add(this.instantiationService.createInstance(Link, statusElement, {
+				label: linkLabel,
+				href: sentSession.resource.toString(),
+			}, {
+				opener: () => {
+					// A hosted composer opens the session in its own window, never in the main window.
+					const opened = draftHost
+						? draftHost.openStartedSession(sentSession)
+						: this.sessionsService.openSession(sentSession.resource, { source: this._backgroundSend ? 'inbox' : 'link', forceMainChat: true });
+					void opened.catch(onUnexpectedError);
+				},
+			}));
+			// It opens the session as it is now: one whose message was sent can be replaced, such as by the session its provider
+			// commits under another identity, which retires the session it replaces.
+			reader.store.add(this.sessionsManagementService.onDidReplaceSession(({ from, to }) => {
+				if (from.sessionId === sentSession.sessionId) {
+					sentSession = to;
+					link.link = { label: linkLabel, href: to.resource.toString() };
+				}
+			}));
+			// It expires only while it can be seen. It waits while hovered or focused, and while the composer is hidden, such
+			// as the Agents Launcher once the user switched away before the message was sent.
+			const dismissal = reader.store.add(new MutableDisposable<IDisposable>());
+			let remaining = 8000;
+			let startedAt = Date.now();
+			let pointerRests = false;
+			let focused = false;
+			let hidden = false;
+			const updateDismissal = () => {
+				if (pointerRests || focused || hidden) {
+					if (dismissal.value) {
+						remaining -= Date.now() - startedAt;
+						dismissal.clear();
+					}
+				} else if (!dismissal.value) {
+					startedAt = Date.now();
+					dismissal.value = disposableTimeout(() => this._backgroundSendStatus.set(undefined, undefined), Math.max(0, remaining));
+				}
+			};
+			reader.store.add(dom.addDisposableListener(statusElement, dom.EventType.FOCUS_IN, () => { focused = true; updateDismissal(); }));
+			reader.store.add(dom.addDisposableListener(statusElement, dom.EventType.FOCUS_OUT, () => { focused = false; updateDismissal(); }));
+			reader.store.add(autorun(stateReader => {
+				pointerRests = hovered.read(stateReader);
+				hidden = !this._isShown(stateReader);
+				updateDismissal();
+			}));
 		}));
 		this._register(this._newChatInput.onDidChangeInput(() => {
 			if (this._newChatInput.hasInput) {
-				this._lastBackgroundSentSessionResource = undefined;
-				this._lastBackgroundSentSession = undefined;
 				this._backgroundSendStatus.set(undefined, undefined);
 				this._lastBackgroundSendOptions = undefined;
 			}
@@ -3048,11 +3941,271 @@ export class NewChatWidget extends Disposable {
 		}
 	}
 
+	/** Replacing the draft after its workspace's folders changed; a send waits for it. */
+	private _workspaceFoldersReconciliation: Promise<void> | undefined;
+	/** The draft that replaced each draft as its workspace's folders changed. */
+	private readonly _workspaceFoldersReplacements = new WeakMap<ISession, ISession>();
+	/** Replacements that did not keep a choice of the draft they replaced, and the drafts that replaced them in turn: a send is refused once, so that the user checks them. */
+	private readonly _draftsWithoutKeptChoices = new WeakSet<ISession>();
+	/** Checking that the latest replacement kept the choices it was created with; a send to it waits for it. */
+	private readonly _carriedChoicesCheck = this._register(new MutableDisposable<{ readonly session: ISession; readonly checked: Promise<void>; dispose(): void }>());
+
+	/**
+	 * Checks, once its configuration resolved, that `replacement`, created with the choices of the draft it replaced, kept
+	 * the isolation and base branch it was created with (`carried`), which its new folders may not offer, as a folder that
+	 * is no repository offers no worktree. Its folders do not change its agent's model, mode or permissions. When it did not
+	 * keep them, or its configuration does not resolve in time, it is marked, so that a send is refused once. Nothing is
+	 * applied to it, so that choices the user makes on it stand.
+	 */
+	private _checkCarriedChoices(replacement: ISession, carried: ISessionWorktreeConfiguration): void {
+		const provider = this.sessionsProvidersService.getProvider(replacement.providerId, replacement.sessionId);
+		if (!provider || !carried.isolationMode && !carried.branch) {
+			this._carriedChoicesCheck.clear();
+			return;
+		}
+		const cts = new CancellationTokenSource();
+		const check: { readonly session: ISession; checked: Promise<void>; dispose(): void } = { session: replacement, checked: Promise.resolve(), dispose: () => cts.dispose(true) };
+		check.checked = (async () => {
+			// Its configuration resolved by its host, rather than as it is seeded until then, or it is no longer shown, as when
+			// the user picks another workspace
+			const resolved = isAgentHostProvider(provider) ? provider.whenSessionConfigResolved(replacement.sessionId, cts.token).then(() => 'resolved' as const, () => undefined) : Promise.resolve('resolved' as const);
+			const hidden = waitForState(derived(reader => this._session.read(reader) !== replacement), isHidden => isHidden, undefined, cts.token).then(() => 'hidden' as const, () => undefined);
+			const state = await raceTimeout(Promise.race([resolved, hidden]), CARRIED_CHOICES_CHECK_TIMEOUT);
+			// Not when another replacement or the composer superseded it, or it is no longer shown
+			if (cts.token.isCancellationRequested || state === 'hidden') {
+				if (this._carriedChoicesCheck.value === check) {
+					this._carriedChoicesCheck.clear();
+				}
+				return;
+			}
+			const kept = state === 'resolved' ? this._getEffectiveWorktreeConfiguration(replacement) : undefined;
+			if (!kept || (carried.isolationMode && kept.isolationMode !== carried.isolationMode) || (carried.branch && kept.branch !== carried.branch)) {
+				this._draftsWithoutKeptChoices.add(replacement);
+			}
+			if (this._carriedChoicesCheck.value === check) {
+				this._carriedChoicesCheck.clear();
+			}
+		})();
+		this._carriedChoicesCheck.value = check;
+	}
+
+	/** The isolation and base branch `draft` works with, as its host resolved its configuration, named as draft choices name them. */
+	private _getEffectiveWorktreeConfiguration(draft: ISession): ISessionWorktreeConfiguration {
+		const provider = this.sessionsProvidersService.getProvider(draft.providerId, draft.sessionId);
+		const config = provider?.sessionConfig?.getSessionConfig(draft.sessionId, draft.mainChat.get().resource);
+		if (!config) {
+			const configuration = provider?.getDraftSessionConfiguration?.(draft.sessionId);
+			return { isolationMode: configuration?.isolationMode, branch: configuration?.branch };
+		}
+		// The host may leave a value at its default out of the values
+		const valueOf = (property: { readonly key: string; readonly schema: { readonly default?: unknown } } | undefined) => property && (config.values[property.key] ?? property.schema.default);
+		const workspace = getSessionWorkspaceProperties(config.schema);
+		const isolation = readSessionIsolation(workspace.isolation, valueOf(workspace.isolation));
+		const branch = valueOf(workspace.baseBranch);
+		return { isolationMode: isolation === 'folder' ? 'workspace' : isolation, branch: typeof branch === 'string' ? branch : undefined };
+	}
+
+	/**
+	 * A draft works in its workspace's folders as they are: a draft not yet sent, in a workspace whose folders changed, is
+	 * replaced, as when the user adds or removes a folder, without moving focus. Changes are handled one at a time, each
+	 * once any creation of a draft has settled, against the selection as it is then, so that the last one applies. Nothing
+	 * changes for a session that started.
+	 */
+	private _handleSelectedWorkspaceFoldersChange(): Promise<void> {
+		const previous = this._workspaceFoldersReconciliation;
+		const reconciliation = (async () => {
+			// A failed change, which its own caller reports, does not hold up the ones after it
+			await previous?.catch(() => undefined);
+			while (this._pendingWorkspaceCreation) {
+				await this._pendingWorkspaceCreation.catch(() => undefined);
+			}
+			const folderUri = this._workspacePicker.selectedFolderUri;
+			const session = this._session.get();
+			// A workspace that can no longer be selected is not replaced by its former folder alone: the draft is not sent
+			if (!folderUri || !session || isSessionCreated(session) || this._workspacePicker.isSelectedWorkspaceUnavailable || this._isCurrentWorkspaceSelection(folderUri)) {
+				return;
+			}
+			const host = this._draftHost;
+			if (host?.setRequestedTarget && !this.uriIdentityService.extUri.isEqual(host.requestedTarget?.get()?.folderUri, folderUri)) {
+				host.setRequestedTarget({ ...host.requestedTarget?.get(), folderUri }, 'background');
+			}
+			const selectionId = this._workspacePicker.selectionId;
+			// The replacement is created with the draft's agent and choices, such as its model, mode, isolation and, while it
+			// starts in the same folder, base branch: only its folders change
+			const draftOptions = this._getDraftOptions(session, folderUri);
+			// In the background, as following another folder does: the edit does not bring the draft forward
+			const result = await this._onWorkspaceSelected(folderUri, { providerId: session.providerId, sessionTypeId: session.sessionType }, true, draftOptions);
+			const replacement = result?.created ? result.session : undefined;
+			// Its replacement is the draft it created, while it is shown for the same selection: not one it fell back to, nor
+			// another, such as one the user created meanwhile for another agent
+			if (replacement && replacement !== session && replacement === this._session.get() && selectionId === this._workspacePicker.selectionId) {
+				this._workspaceFoldersReplacements.set(session, replacement);
+				// Choices the draft did not keep are told until a send
+				if (this._draftsWithoutKeptChoices.delete(session)) {
+					this._draftsWithoutKeptChoices.add(replacement);
+				}
+				// An agent that cannot work in the new folders is replaced by another, which has its own choices
+				if (replacement.providerId === session.providerId && replacement.sessionType === session.sessionType) {
+					this._checkCarriedChoices(replacement, { isolationMode: draftOptions.isolationMode, branch: draftOptions.branch });
+				}
+			}
+		})();
+		this._workspaceFoldersReconciliation = reconciliation;
+		const clear = () => {
+			if (this._workspaceFoldersReconciliation === reconciliation) {
+				this._workspaceFoldersReconciliation = undefined;
+			}
+		};
+		reconciliation.then(clear, clear);
+		return reconciliation;
+	}
+
+	/**
+	 * The draft to send: `session`, or the draft that replaced it in its workspace's folders as they are now, once any
+	 * replacement settles, while the selection is the one it was sent for (`selectionId`). `undefined` for another
+	 * selection, which the user picked after sending, or, with the user told, when no draft works in the folders: the
+	 * input is kept.
+	 */
+	private async _reconcileDraftBeforeSend(session: ISession, selectionId: number): Promise<ISession | undefined> {
+		for (; ;) {
+			const { draft, pendingCheck } = await this._reconcileDraftBeforeSendOnce(session, selectionId);
+			if (!pendingCheck) {
+				return draft;
+			}
+			// A replacement is sent once it is checked to have kept the choices it was created with
+			await pendingCheck;
+		}
+	}
+
+	/** The draft to send as the folders and selection are now, or the check of the draft to send while it is checked. */
+	private async _reconcileDraftBeforeSendOnce(session: ISession, selectionId: number): Promise<{ readonly draft?: ISession; readonly pendingCheck?: Promise<void> }> {
+		while (this._workspaceFoldersReconciliation) {
+			await this._workspaceFoldersReconciliation.catch(() => undefined);
+		}
+		// `session`, or a draft that replaced it as its workspace's folders changed
+		const isSessionOrReplacement = (candidate: ISession) => {
+			const seen = new Set<ISession>();
+			for (let draft: ISession | undefined = session; draft && !seen.has(draft); draft = this._workspaceFoldersReplacements.get(draft)) {
+				if (draft === candidate) {
+					return true;
+				}
+				seen.add(draft);
+			}
+			return false;
+		};
+		const isSameSelection = () => this._workspacePicker.selectionId === selectionId;
+		let current = this._session.get();
+		if (current && isSameSelection() && isSessionOrReplacement(current) && !isSessionCreated(current) && !this._isDraftInSelectedWorkspaceFolders(current)) {
+			await this._handleSelectedWorkspaceFoldersChange().catch(error => this.logService.error('Failed to replace the draft for its workspace\'s folders:', error));
+			current = this._session.get();
+		}
+		// Another selection, or its draft: the user picked it after sending, which sends nothing
+		if (!current || !isSameSelection() || !isSessionOrReplacement(current)) {
+			return {};
+		}
+		const check = this._carriedChoicesCheck.value;
+		if (!isSessionCreated(current) && check?.session === current) {
+			return { pendingCheck: check.checked };
+		}
+		if (!isSessionCreated(current) && this._draftsWithoutKeptChoices.has(current)) {
+			this._draftsWithoutKeptChoices.delete(current);
+			this.notificationService.warn(localize('newChatWidget.draftChoicesNotKept', "Not all of this chat's settings could be kept when its workspace's folders changed. Check its agent, model and worktree settings, then send again."));
+			return {};
+		}
+		if (isSessionCreated(current) ? current === session : this._isDraftInSelectedWorkspaceFolders(current)) {
+			return { draft: current };
+		}
+		this.notificationService.warn(localize('newChatWidget.workspaceFoldersChanged', "The folders of this session's workspace changed. Check the workspace and send again."));
+		return {};
+	}
+
+	/**
+	 * The choices of a draft, to keep them in a draft that replaces it, as a saved draft is restored.
+	 * @param folderUri The folder the draft that replaces it starts in, which keeps its base branch only when it is the
+	 * draft's, as a branch is its repository's.
+	 */
+	private _getDraftOptions(session: ISession, folderUri?: URI): ICreateNewSessionOptions {
+		const draftConfiguration = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId)?.getDraftSessionConfiguration?.(session.sessionId);
+		const keepBranch = !folderUri || this.uriIdentityService.extUri.isEqual(session.workspace.get()?.folders[0]?.root, folderUri);
+		const { branch: _branch, ...withoutBranch } = draftConfiguration ?? {};
+		const configuration: ISessionDraftConfiguration | undefined = draftConfiguration && !keepBranch ? withoutBranch : draftConfiguration;
+		return {
+			providerId: session.providerId,
+			sessionTypeId: session.sessionType,
+			...(configuration ? { draftConfiguration: configuration } : {}),
+			modelId: configuration?.modelId ?? session.modelId.get(),
+			modeId: configuration?.mode ?? session.mode.get()?.id,
+			permissionLevel: configuration?.permissionLevel,
+			isolationMode: configuration?.isolationMode,
+			branch: configuration?.branch,
+		};
+	}
+
+	/** The agents a send compares, `undefined` when it does not compare them, as a key that changes with them. */
+	private _getComparisonIntent(): string | undefined {
+		const selection = this._comparisonSelection;
+		return selection.enabled.get()
+			? JSON.stringify({ attempts: selection.attempts.get(), judge: selection.judgeModelId.get(), synthesizer: selection.synthesizerModelId.get() })
+			: undefined;
+	}
+
+	/** Whether the selection a send for `selectionId` is for is the same, but in another folder than `folderUri` now. */
+	private _hasSelectionFollowedFrom(folderUri: URI | undefined, selectionId: number): boolean {
+		return this._workspacePicker.selectionId === selectionId && !this.uriIdentityService.extUri.isEqual(this._workspacePicker.selectedFolderUri, folderUri);
+	}
+
+	/**
+	 * Whether `session` is still what a send for `selectionId` goes to: the current draft, in its workspace's folders as
+	 * they are, with the picker on the folder it validated.
+	 */
+	private _isCurrentSendTarget(session: ISession, selectionId: number, validatedFolderUri: URI | undefined): boolean {
+		return this._session.get() === session && this._workspacePicker.selectionId === selectionId && !this._workspaceFoldersReconciliation
+			&& this.uriIdentityService.extUri.isEqual(this._workspacePicker.selectedFolderUri, validatedFolderUri)
+			&& (isSessionCreated(session) || this._isDraftInSelectedWorkspaceFolders(session));
+	}
+
+	/**
+	 * Whether a draft works in its workspace's folders as the picker reads them now. A draft outside a workspace, with
+	 * none selected, has nothing to compare.
+	 */
+	private _isDraftInSelectedWorkspaceFolders(session: ISession): boolean {
+		if (this._workspacePicker.isSelectedWorkspaceUnavailable) {
+			return false;
+		}
+		const folderUri = this._workspacePicker.selectedFolderUri;
+		const workspace = session.workspace.get();
+		if (!folderUri || !workspace || (!this._getDraftWorkspaceConfig(session.sessionId, workspace) && !this._workspacePicker.selectedWorkspaceConfig)) {
+			return true;
+		}
+		return this.uriIdentityService.extUri.isEqual(workspace.folders[0]?.root, folderUri) && this._isSelectedWorkspaceConfig(session, folderUri);
+	}
+
+	/** The workspace configuration this composer requested its draft in, for a provider that does not record it. */
+	private _requestedWorkspaceConfig: { readonly sessionId: string; readonly config: ISessionWorkspaceConfig | undefined } | undefined;
+
+	/**
+	 * The workspace configuration the draft `sessionId` of `workspace` is in: as it records it, or as this composer
+	 * requested it, for a provider that does not record it.
+	 */
+	private _getDraftWorkspaceConfig(sessionId: string, workspace: ISessionWorkspace | undefined): ISessionWorkspaceConfig | undefined {
+		const requested = this._requestedWorkspaceConfig;
+		return workspace?.workspaceConfig ?? (requested && requested.sessionId === sessionId ? requested.config : undefined);
+	}
+
+	/**
+	 * Whether the composer offers more folders for the session of its draft: only once the draft says its agent works in
+	 * them ({@link ISessionCapabilities.supportsChatFolders}). A provider that cannot drops the folders it is created with.
+	 */
+	private _supportsSessionFolders(reader: IReader): boolean {
+		return this._session.read(reader)?.capabilities.read(reader).supportsChatFolders === true;
+	}
+
 	private _isCurrentWorkspaceSelection(folderUri: URI | undefined): boolean {
 		const session = this._session.get();
 		if (!folderUri || !session || isSessionCreated(session) || this._pendingWorkspaceCreation
 			|| !this.uriIdentityService.extUri.isEqual(session.workspace.get()?.folders[0]?.root, folderUri)
-			|| this._workspacePicker.selectedResolved?.providerId !== session.providerId) {
+			|| this._workspacePicker.selectedResolved?.providerId !== session.providerId
+			|| !this._isSelectedWorkspaceConfig(session, folderUri)) {
 			return false;
 		}
 		const provider = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId);
@@ -3061,12 +4214,39 @@ export class NewChatWidget extends Disposable {
 	}
 
 	/**
+	 * Whether a draft is in the workspace configuration the picker selects for `folderUri`, as it was configured (the same
+	 * file with the same folders, or none), and works in the folders the user added. Not in all the configured folders,
+	 * which a provider may reduce to the first.
+	 */
+	private _isSelectedWorkspaceConfig(session: ISession, folderUri: URI): boolean {
+		const extUri = this.uriIdentityService.extUri;
+		const selected = this._workspacePicker.selectedWorkspaceConfig;
+		const config = selected && extUri.isEqual(selected.folders[0], folderUri) ? selected : undefined;
+		const workspace = session.workspace.get();
+		const draftConfig = this._getDraftWorkspaceConfig(session.sessionId, workspace);
+		const sameConfig = !draftConfig || !config
+			? !draftConfig && !config
+			: extUri.isEqual(draftConfig.uri, config.uri)
+			&& draftConfig.folders.length === config.folders.length
+			&& draftConfig.folders.every((folder, index) => extUri.isEqual(folder, config.folders[index]));
+		// The folders the user added: those the draft works in besides its configured ones
+		const configuredFolders = draftConfig?.folders ?? [folderUri];
+		const draftAdded = (workspace?.folders ?? []).map(folder => folder.root).filter(root => !configuredFolders.some(folder => extUri.isEqual(folder, root)));
+		const added = this._workspacePicker.addedSessionFolderUris;
+		return sameConfig
+			&& draftAdded.length === added.length
+			&& added.every(folder => draftAdded.some(root => extUri.isEqual(root, folder)));
+	}
+
+	/**
 	 * Handles a workspace selection from the workspace picker and creates a
 	 * new session for it. Workspace trust (when required) is requested by
 	 * {@link ISessionsService.openNewSession} itself — a single gate shared
 	 * by every path that creates a concrete session for a folder.
+	 *
+	 * @param draftOptions The choices of a draft this one replaces in the same workspace, such as its model and isolation.
 	 */
-	private async _onWorkspaceSelected(folderUri: URI | undefined, userPick?: IPreferredSessionType): Promise<void> {
+	private async _onWorkspaceSelected(folderUri: URI | undefined, userPick?: IPreferredSessionType, background?: boolean, draftOptions?: ICreateNewSessionOptions): Promise<IOpenNewSessionResult | undefined> {
 		this._workspaceSelectionCleared = !folderUri && this._workspaceOptOutEnabled.get();
 		const workspaceOptOutTarget = this._workspaceSelectionCleared ? this._workspaceOptOutTarget.get() : undefined;
 		// Cancel any in-flight upgrade for a previous selection.
@@ -3108,7 +4288,7 @@ export class NewChatWidget extends Disposable {
 			return;
 		}
 
-		const result = await this._createNewSession(folderUri, userPick);
+		const result = await this._createNewSession(folderUri, userPick, undefined, background, draftOptions);
 		if (refreshingPromptOptions && !result.session) {
 			this._newChatInput.showPromptOptions(undefined);
 		}
@@ -3116,6 +4296,7 @@ export class NewChatWidget extends Disposable {
 			// Don't leave the picker showing the declined folder as selected.
 			this._workspacePicker.removeFromRecents(folderUri);
 		}
+		return result;
 	}
 
 	private async _refreshPromptOptions(): Promise<void> {
@@ -3208,20 +4389,35 @@ export class NewChatWidget extends Disposable {
 		}
 	}
 
+	/** The environment that runs a provider's sessions, also before the Environment picker lists it. */
+	private _getProviderEnvironment(providerId: string): ISessionCreationEnvironment | undefined {
+		const environment = this._environments.get().find(environment => environment.kind !== 'container' && environment.providerIds.includes(providerId));
+		if (environment) {
+			return environment;
+		}
+		const provider = this.sessionsProvidersService.getProvider(providerId);
+		return provider && getRemoteSessionCreationEnvironment(provider);
+	}
+
+	/** Starts in the environment of a provider's sessions, as choosing it in the Environment picker does. */
+	selectEnvironment(providerId: string): WorkspaceSelectionResult {
+		const environment = this._environment.get() && this._getProviderEnvironment(providerId);
+		if (!environment) {
+			return 'notReady';
+		}
+		this._selectEnvironment(environment).catch(onUnexpectedError);
+		return 'applied';
+	}
+
 	private _reconcileWorkspaceEnvironment(options: ISelectWorkspaceOptions): void {
 		const providerId = options.providerId;
 		if (!providerId || !this._environment.get()) {
 			return;
 		}
-		const environments = this._environments.get();
-		let environment = environments.find(environment => environment.kind !== 'container' && environment.providerIds.includes(providerId));
-		if (!environment) {
-			const provider = this.sessionsProvidersService.getProvider(providerId);
-			environment = provider && getRemoteSessionCreationEnvironment(provider);
-		}
+		const environment = this._getProviderEnvironment(providerId);
 		if (environment) {
 			this._pickedEnvironment.set(options.preferDevContainer
-				? { ...environment, id: `container:${environment.id}`, kind: 'container', label: localize('environmentPicker.container', "Dev Container"), icon: Codicon.remote }
+				? { ...environment, id: `container:${environment.id}`, kind: 'container', label: getFolderDevContainerEnvironmentLabel(), icon: Codicon.remote }
 				: environment, undefined);
 		}
 	}
@@ -3235,7 +4431,13 @@ export class NewChatWidget extends Disposable {
 			this._reconcileWorkspaceEnvironment(options);
 		}
 		this._preferredDevContainerFolderUri = options?.preferDevContainer ? folderUri : undefined;
-		this._workspacePicker.setSelectedWorkspace(folderUri, { providerId: options?.providerId, preferDevContainer: options?.preferDevContainer, origin: options?.selectionOrigin });
+		this._workspacePicker.setSelectedWorkspace(folderUri, {
+			providerId: options?.providerId,
+			preferDevContainer: options?.preferDevContainer,
+			origin: options?.selectionOrigin,
+			...(options?.workspaceConfig ? { sessionWorkspaceUri: options.workspaceConfig.uri } : undefined),
+			...(options?.folders ? { sessionFolders: options.folders } : undefined),
+		});
 		const selection = this._workspacePicker.selectionSnapshot;
 		return selection.state === 'selected' && this.uriIdentityService.extUri.isEqual(selection.folderUri, folderUri) ? 'applied' : 'notReady';
 	}
