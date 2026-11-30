@@ -291,6 +291,17 @@ function getUserMarketplaceSource(settings: Awaited<ReturnType<CopilotClient['rp
 	return source.ref ? `${value}#${source.ref}` : value;
 }
 
+function getManagedMarketplaceNames(settings: Awaited<ReturnType<CopilotManagedSettingsResolver['resolve']>>['resolved']['settings']): ReadonlySet<string> {
+	if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+		return new Set();
+	}
+	const marketplaces = settings.extraKnownMarketplaces;
+	if (!marketplaces || typeof marketplaces !== 'object' || Array.isArray(marketplaces)) {
+		return new Set();
+	}
+	return new Set(Object.keys(marketplaces));
+}
+
 export async function getCopilotManagedSettingsDiagnostics(
 	managedSettings: Pick<CopilotClient['rpc']['managedSettings'], 'resolve'>,
 	token: string | undefined,
@@ -3938,16 +3949,35 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const userSettings = !session && !chat
 			? await this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.user.settings.get())
 			: undefined;
-		return marketplaces.map(marketplace => ({
-			name: marketplace.name,
-			source: userSettings && !marketplace.managed && !marketplace.isDefault && !marketplace.team
-				? getUserMarketplaceSource(userSettings.settings, marketplace.name) ?? marketplace.source
-				: marketplace.source,
-			isDefault: marketplace.isDefault === true,
-			managed: marketplace.managed === true,
-			available: marketplace.available !== false,
-			...(marketplace.team === true ? { team: true } : {}),
-		}));
+		const managedNames = liveSession ? undefined : await this._getManagedMarketplaceNames();
+		return marketplaces.map(marketplace => {
+			const managed = marketplace.managed === true || managedNames?.has(marketplace.name) === true;
+			return {
+				name: marketplace.name,
+				source: userSettings && !managed && !marketplace.isDefault && !marketplace.team
+					? getUserMarketplaceSource(userSettings.settings, marketplace.name) ?? marketplace.source
+					: marketplace.source,
+				isDefault: marketplace.isDefault === true,
+				managed,
+				available: marketplace.available !== false,
+				...(marketplace.team === true ? { team: true } : {}),
+			};
+		});
+	}
+
+	/**
+	 * The runtime applies managed settings per SDK session, so its sessionless marketplace inventory does not mark
+	 * policy-delivered marketplaces as managed. Derive them from the resolved account and device policy instead.
+	 */
+	private async _getManagedMarketplaceNames(): Promise<ReadonlySet<string>> {
+		try {
+			const client = await this._ensureClient();
+			const policy = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
+			return getManagedMarketplaceNames(policy.resolved.settings);
+		} catch (error) {
+			this._logService.warn('[Copilot] Could not resolve managed settings for the plugin marketplace inventory', error);
+			return new Set();
+		}
 	}
 
 	async addPluginMarketplace(session: URI | undefined, source: string, chat?: URI): Promise<IAgentPluginMarketplace> {
