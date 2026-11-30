@@ -73,6 +73,9 @@ export class SnippetCompletion implements CompletionItem {
 	}
 }
 
+/** Recovering a resume point for word patterns with assertions needs a full word lookup per position, so cap those per request. */
+const maxRecoveryLookups = 64;
+
 class SnippetLine {
 	private readonly _scopes: ILineWordScope[] = [];
 	readonly text: string;
@@ -98,34 +101,47 @@ class SnippetLine {
 	/** Find a point where the original forward walk can resume without inventing or losing an anchor. */
 	scanStart(firstMatchColumn: number, wordStart: number): number {
 		let start = Math.min(firstMatchColumn, wordStart);
-		while (start > 1) {
+		// Replaying the walk through an unbroken run of word characters costs time proportional to the run.
+		// Beyond two lookup windows the original anchors only depend on where clipped lookups landed, so stop there.
+		const limit = Math.max(1, start - 2 * getWordAtTextMaxLength());
+		const budget = { lookups: maxRecoveryLookups };
+		while (start > limit) {
 			const scope = this._scopeAt(start - 2);
 			const offset = start - 1 - scope.offset;
-			const characters = simpleWordCharacters.get(scope.wordDefinition);
-			if (characters && (!characters.test(scope.text[offset - 1]) || (start < wordStart && offset < scope.text.length && !characters.test(scope.text[offset])))) {
+			const characters = wordCharacters.get(scope.wordDefinition);
+			if (characters && (!characters.consumable.test(scope.text[offset - 1]) || (start < wordStart && offset < scope.text.length && !characters.consumable.test(scope.text[offset])))) {
 				return start;
 			}
 			// A word ending at the cutoff emits that anchor and advances past it.
 			const canJoinAtEnd = start < wordStart && (this.wordAt(start)?.endColumn ?? start) === start;
-			const crossing = this._crossingWordStart(scope, offset, canJoinAtEnd ? offset + 1 : offset, characters !== undefined);
+			const crossing = this._crossingWordStart(scope, offset, canJoinAtEnd ? offset + 1 : offset, characters, budget);
 			if (crossing === undefined) {
 				return start;
 			}
-			start = crossing;
+			start = Math.max(crossing, limit);
 		}
 		return start;
 	}
 
 	/** A word that skips the cutoff must start within one word-lookup window to its left. */
-	private _crossingWordStart(scope: ILineWordScope, cutoff: number, requiredEnd: number, canSlice: boolean): number | undefined {
+	private _crossingWordStart(scope: ILineWordScope, cutoff: number, requiredEnd: number, characters: IWordCharacters | undefined, budget: { lookups: number }): number | undefined {
 		const { text, wordDefinition } = scope;
 		if (requiredEnd > text.length) {
 			return undefined;
 		}
 		const maxLength = getWordAtTextMaxLength();
-		const from = Math.max(0, requiredEnd - maxLength);
+		let from = Math.max(0, requiredEnd - maxLength);
+		if (characters) {
+			// A crossing word consumes every character up to the required end, so it starts after the last one it can't consume.
+			for (let i = requiredEnd - 1; i >= from; i--) {
+				if (!characters.consumable.test(text[i])) {
+					from = i + 1;
+					break;
+				}
+			}
+		}
 		const fullScope = text.length <= maxLength;
-		if (fullScope || canSlice) {
+		if (fullScope || characters?.sliceable) {
 			// For simple patterns, the longest permissible input covers matches on shorter clipped windows too.
 			const sticky = new RegExp(wordDefinition.source, wordDefinition.sticky ? wordDefinition.flags : wordDefinition.flags + 'y');
 			for (let i = from; i < cutoff; i++) {
@@ -137,7 +153,7 @@ class SnippetLine {
 			}
 		} else {
 			// A clipped input can change what an assertion matches; use the editor's actual lookup in that case.
-			for (let i = from; i < cutoff; i++) {
+			for (let i = from; i < cutoff && budget.lookups-- > 0; i++) {
 				const word = this.wordAt(scope.offset + i + 1);
 				if (word && word.endColumn >= scope.offset + requiredEnd + 1) {
 					return word.startColumn;
@@ -148,24 +164,61 @@ class SnippetLine {
 	}
 }
 
-/** For simple word definitions a character excluded by every atom is a guaranteed word boundary. */
-const simpleWordCharacters = new WeakCachedFunction((definition: RegExp): RegExp | undefined => {
+interface IWordCharacters {
+	/** Matches every character that a match of the word definition can consume. */
+	readonly consumable: RegExp;
+	/** Whether a match on a slice of the text is also a match on the whole text, which assertions can break. */
+	readonly sliceable: boolean;
+}
+
+/** For simple word definitions a character excluded by every atom is a guaranteed word boundary. Assertions consume nothing, so their atoms don't count. */
+const wordCharacters = new WeakCachedFunction((definition: RegExp): IWordCharacters | undefined => {
 	if (!/^[gi]*$/.test(definition.flags)) {
 		return undefined;
 	}
-	const tokens = /(?<atom>\[(?:\\.|[^\]\\])*\]|\\[dDsSwW]|\\[^\w]|[^\\[\]().|*+?{}^$]|\.)|\(\?:|\((?!\?)|[)|?*+]/gy;
+	const source = definition.source;
+	const tokens = /(?<assertion>\(\?<?[=!])|(?<atom>\[(?:\\.|[^\]\\])*\]|\\[dDsSwW]|\\[^\w]|[^\\[\]().|*+?{}^$]|\.)|\(\?:|\((?!\?)|[)|?*+]/gy;
 	const atoms = new Set<string>();
-	while (tokens.lastIndex < definition.source.length) {
-		const match = tokens.exec(definition.source);
+	let sliceable = true;
+	while (tokens.lastIndex < source.length) {
+		const match = tokens.exec(source);
 		if (!match) {
 			return undefined;
 		}
-		if (match.groups?.atom) {
+		if (match.groups?.assertion) {
+			const end = endOfGroup(source, tokens.lastIndex);
+			if (end === undefined) {
+				return undefined;
+			}
+			tokens.lastIndex = end;
+			sliceable = false;
+		} else if (match.groups?.atom) {
 			atoms.add(match.groups.atom);
 		}
 	}
-	return atoms.size ? new RegExp([...atoms].join('|'), definition.ignoreCase ? 'i' : '') : undefined;
+	return atoms.size ? { consumable: new RegExp([...atoms].join('|'), definition.ignoreCase ? 'i' : ''), sliceable } : undefined;
 });
+
+/** The index after the parenthesis that closes a group whose content starts at `start`. */
+function endOfGroup(source: string, start: number): number | undefined {
+	let depth = 1;
+	for (let i = start; i < source.length; i++) {
+		if (source[i] === '\\') {
+			i++;
+		} else if (source[i] === '[') {
+			for (i++; i < source.length && source[i] !== ']'; i++) {
+				if (source[i] === '\\') {
+					i++;
+				}
+			}
+		} else if (source[i] === '(') {
+			depth++;
+		} else if (source[i] === ')' && --depth === 0) {
+			return i + 1;
+		}
+	}
+	return undefined;
+}
 
 /** Every suffix starting here or later is a subsequence of the snippet prefix. */
 function firstMatchingColumn(text: string, endColumn: number, prefix: string): number {
@@ -195,12 +248,13 @@ export class SnippetCompletionProvider implements CompletionItemProvider {
 		const sw = new StopWatch();
 
 		const line = position.lineNumber;
+		// resolving the language tokenizes the line when cheap, so do it before reading word scopes
+		const languageId = this._getLanguageIdAtPosition(model, position);
 		const word = model.getWordAtPosition(position) ?? { startColumn: position.column, endColumn: position.column, word: '' };
 		const snippetLine = new SnippetLine(model, line, word.startColumn, this._languageConfigurationService);
 
 		const columnOffset = position.column - 1;
 		const triggerCharacterLow = context.triggerCharacter?.toLowerCase() ?? '';
-		const languageId = this._getLanguageIdAtPosition(model, position);
 		const languageConfig = this._languageConfigurationService.getLanguageConfiguration(languageId);
 		const available = await this._snippets.getSnippets(languageId, model.uri);
 		if (model.isDisposed() || token.isCancellationRequested) {

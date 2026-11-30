@@ -653,6 +653,36 @@ suite('SnippetsService', function () {
 		}
 	});
 
+	test('bounded snippet anchor recovery does not grow with long word runs or separator runs', async function () {
+		const config = instantiationService.get(ILanguageConfigurationService);
+		const cssLike = () => /(#?-?\d*\.\d\w*%?)|(::?[\w-]*(?=[^,{;]*[,{]))|(([@#.!])?[\w\-?]+%?|[@#!.])/g;
+		const cases = [
+			{ wordPattern: /[a-z]+/g, prefix: 'bar', text: (length: number) => 'a'.repeat(length) },
+			{ wordPattern: cssLike(), prefix: 'abc', text: (length: number) => ';'.repeat(length) + 'a' },
+			{ wordPattern: cssLike(), prefix: 'abc', text: (length: number) => 'a'.repeat(length) },
+		];
+		const execCalls: number[][] = [];
+		for (const { wordPattern, prefix, text } of cases) {
+			disposables.add(config.register('fooLang', { wordPattern }));
+			const provider = new SnippetCompletionProvider(languageService, new SimpleSnippetService([new Snippet(false, [], prefix, prefix, '', prefix, '', SnippetSource.User, generateUuid())]), config);
+			const exec = spy(wordPattern, 'exec');
+			try {
+				const counts: number[] = [];
+				for (const length of [5_000, 50_000]) {
+					const model = disposables.add(instantiateTextModel(instantiationService, text(length), 'fooLang'));
+					exec.resetHistory();
+					await provider.provideCompletionItems(model, new Position(1, model.getLineMaxColumn(1)), defaultCompletionContext);
+					counts.push(exec.callCount);
+				}
+				execCalls.push(counts);
+			} finally {
+				exec.restore();
+			}
+		}
+		// each request does the same small amount of word-pattern work, however long the line is
+		assert.deepStrictEqual(execCalls.map(([shorter, longer]) => longer === shorter && longer < 5_000), [true, true, true], JSON.stringify(execCalls));
+	});
+
 	test('bounded snippet matching uses the triggering line while snippets load', async function () {
 		const deferred = new DeferredPromise<Snippet[]>();
 		const service = new class extends SimpleSnippetService {
@@ -687,19 +717,27 @@ suite('SnippetsService', function () {
 		}));
 		const snippets = new SimpleSnippetService([':three!z', 'two:three!z'].map(prefix => new Snippet(false, [], prefix, prefix, '', prefix, '', SnippetSource.User, generateUuid())));
 		const provider = new SnippetCompletionProvider(languageService, snippets, config);
-		const model = disposables.add(instantiateTextModel(instantiationService, 'one:two:three!z;', 'fooLang'));
-		model.tokenization.forceTokenization(1);
-		const requests = [5, 14, 16].map(column => provider.provideCompletionItems(model, new Position(1, column), defaultCompletionContext));
-		model.applyEdits([EditOperation.insert(new Position(1, 1), 'shift')]);
-		const ranges = (await Promise.all(requests)).map(list => list.suggestions.map(item => {
-			const { insert, replace } = item.range as CompletionItemRanges;
-			return [item.insertText, insert.startColumn, insert.endColumn, replace.endColumn];
-		}));
-		assert.deepStrictEqual(ranges, [
+		const results: unknown[] = [];
+		// without forced tokenization, the provider must tokenize the line before reading its word scopes
+		for (const tokenizeFirst of [true, false]) {
+			const columns = [5, 14, 16];
+			const models = columns.map(() => disposables.add(instantiateTextModel(instantiationService, 'one:two:three!z;', 'fooLang')));
+			if (tokenizeFirst) {
+				models.forEach(model => model.tokenization.forceTokenization(1));
+			}
+			const requests = columns.map((column, i) => provider.provideCompletionItems(models[i], new Position(1, column), defaultCompletionContext));
+			models.forEach(model => model.applyEdits([EditOperation.insert(new Position(1, 1), 'shift')]));
+			results.push((await Promise.all(requests)).map(list => list.suggestions.map(item => {
+				const { insert, replace } = item.range as CompletionItemRanges;
+				return [item.insertText, insert.startColumn, insert.endColumn, replace.endColumn];
+			})));
+		}
+		const expected = [
 			[['two:three!z', 5, 5, 16]],
 			[['two:three!z', 5, 14, 16]],
 			[[':three!z', 14, 16, 16], ['two:three!z', 5, 16, 16]]
-		]);
+		];
+		assert.deepStrictEqual(results, [expected, expected]);
 	});
 
 	test('issue #61296: VS code freezes when editing CSS fi`le with emoji', async function () {
