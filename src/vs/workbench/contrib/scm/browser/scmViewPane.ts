@@ -5,7 +5,7 @@
 
 import './media/scm.css';
 import { Event, Emitter } from '../../../../base/common/event.js';
-import { basename, dirname } from '../../../../base/common/resources.js';
+import { basename, dirname, IExtUri } from '../../../../base/common/resources.js';
 import { IDisposable, Disposable, DisposableStore, combinedDisposable, dispose, toDisposable, MutableDisposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { ViewPane, IViewPaneOptions, ViewAction } from '../../../browser/parts/views/viewPane.js';
 import { append, $, clearNode, isPointerEvent, isActiveElement } from '../../../../base/browser/dom.js';
@@ -1453,6 +1453,41 @@ class CollapseAllAction extends ViewAction<SCMViewPane> {
 
 registerAction2(CollapseAllAction);
 
+/**
+ * Runs reveals of a resource in the Source Control view one at a time. While a
+ * reveal runs, only the latest request waits to run next. A request that
+ * replaces a waiting request for the same resource keeps that request's
+ * expansion of collapsed ancestors, so that a reveal which keeps the collapse
+ * state (when the view is shown) does not drop the expansion requested by an
+ * editor change.
+ */
+export class SCMRevealQueue extends Disposable {
+
+	private readonly throttler = this._register(new Throttler());
+	private queued: { readonly uri: URI; readonly expandCollapsed: boolean } | undefined;
+
+	constructor(
+		private readonly extUri: IExtUri,
+		private readonly reveal: (uri: URI, expandCollapsed: boolean) => Promise<void>
+	) {
+		super();
+	}
+
+	queue(uri: URI, expandCollapsed: boolean): Promise<void> {
+		const keepsExpansion = this.queued?.expandCollapsed === true && this.extUri.isEqual(this.queued.uri, uri);
+		const request = { uri, expandCollapsed: expandCollapsed || keepsExpansion };
+		this.queued = request;
+
+		return this.throttler.queue(() => {
+			if (this.queued === request) {
+				this.queued = undefined;
+			}
+
+			return this.reveal(request.uri, request.expandCollapsed);
+		});
+	}
+}
+
 export class SCMViewPane extends ViewPane {
 
 	private readonly _onDidLayout: Emitter<void>;
@@ -1540,7 +1575,7 @@ export class SCMViewPane extends ViewPane {
 	private readonly visibilityDisposables = new DisposableStore();
 
 	private readonly treeOperationSequencer = new Sequencer();
-	private readonly revealResourceThrottler = new Throttler();
+	private readonly revealQueue: SCMRevealQueue;
 	private readonly updateChildrenThrottler = new Throttler();
 
 	private viewModeContextKey: IContextKey<ViewMode>;
@@ -1626,7 +1661,8 @@ export class SCMViewPane extends ViewPane {
 
 		Event.any(this.scmService.onDidAddRepository, this.scmService.onDidRemoveRepository, this.scmViewService.onDidChangeRepositories)(() => this._onDidChangeViewWelcomeState.fire(), this, this.disposables);
 
-		this.disposables.add(this.revealResourceThrottler);
+		this.revealQueue = this.disposables.add(new SCMRevealQueue(this.uriIdentityService.extUri,
+			(uri, expandCollapsed) => this.treeOperationSequencer.queue(() => this.revealResource(uri, expandCollapsed))));
 		this.disposables.add(this.updateChildrenThrottler);
 	}
 
@@ -1929,38 +1965,38 @@ export class SCMViewPane extends ViewPane {
 			return;
 		}
 
-		this.revealResourceThrottler.queue(
-			() => this.treeOperationSequencer.queue(
-				async () => {
-					for (const repository of this.scmViewService.visibleRepositories) {
-						const item = this.items.get(repository);
+		this.revealQueue.queue(uri, expandCollapsed);
+	}
 
-						if (!item) {
-							continue;
-						}
+	private async revealResource(uri: URI, expandCollapsed: boolean): Promise<void> {
+		for (const repository of this.scmViewService.visibleRepositories) {
+			const item = this.items.get(repository);
 
-						// go backwards from last group
-						for (let j = repository.provider.groups.length - 1; j >= 0; j--) {
-							const groupItem = repository.provider.groups[j];
-							const resource = this.viewMode === ViewMode.Tree
-								? groupItem.resourceTree.getNode(uri)?.element
-								: groupItem.resources.find(r => this.uriIdentityService.extUri.isEqual(r.sourceUri, uri));
+			if (!item) {
+				continue;
+			}
 
-							if (resource) {
-								if (!expandCollapsed && this.isHiddenByCollapsedAncestor(resource)) {
-									continue;
-								}
+			// go backwards from last group
+			for (let j = repository.provider.groups.length - 1; j >= 0; j--) {
+				const groupItem = repository.provider.groups[j];
+				const resource = this.viewMode === ViewMode.Tree
+					? groupItem.resourceTree.getNode(uri)?.element
+					: groupItem.resources.find(r => this.uriIdentityService.extUri.isEqual(r.sourceUri, uri));
 
-								await this.tree.expandTo(resource);
-								this.tree.reveal(resource);
-
-								this.tree.setSelection([resource]);
-								this.tree.setFocus([resource]);
-								return;
-							}
-						}
+				if (resource) {
+					if (!expandCollapsed && this.isHiddenByCollapsedAncestor(resource)) {
+						continue;
 					}
-				}));
+
+					await this.tree.expandTo(resource);
+					this.tree.reveal(resource);
+
+					this.tree.setSelection([resource]);
+					this.tree.setFocus([resource]);
+					return;
+				}
+			}
+		}
 	}
 
 	private isHiddenByCollapsedAncestor(element: TreeElement): boolean {
