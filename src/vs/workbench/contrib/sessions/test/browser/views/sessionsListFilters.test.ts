@@ -29,6 +29,7 @@ import { IUriIdentityService } from '../../../../../../platform/uriIdentity/comm
 import { extUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { getInboxWorkspaceFilter, getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterOptions, getWorktreeFilterKeys, IInboxScope, listsQuickChatsIn, SessionFilter, sessionFilterKey, SessionsListFilters, SessionsWorktreeOpener } from '../../../browser/views/sessionsListFilters.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../../common/sessionConfig.js';
+import { IPendingSessionItem, matchesPendingSession } from '../../../browser/views/pendingSessions.js';
 
 suite('SessionsListFilters', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -423,6 +424,31 @@ suite('SessionsListFilters', () => {
 			known: ['inWorkspace', 'beforeRename'],
 			// Without the workspace known, only the sessions of its current file
 			unknown: ['inWorkspace'],
+		});
+	});
+
+	test('a workspace row pick shows the drafts and scheduled items in its folders, which record no workspace file', () => {
+		const filters = createFilters();
+		const workspaceFile = getTestWorkspaceFile('agents');
+		const app = URI.file('/home/user/projects/app');
+		const lib = URI.file('/home/user/projects/lib');
+		const workspaces = { getWorkspace: (uri: URI) => extUri.isEqual(uri, workspaceFile) ? upcastPartial<IRecentSessionWorkspace>({ uri: workspaceFile, folders: [app, lib] }) : undefined };
+		const pending = (id: string, folderUri: URI | undefined, environmentId = 'local', isQuickChat?: boolean): IPendingSessionItem => ({
+			pendingSession: true, id, kind: 'draft', title: id, description: '', folderUri, environmentId, isQuickChat, actions: [], open: async () => { },
+		});
+		const items = [
+			pending('inDefaultFolder', app),
+			pending('inOtherFolder', lib),
+			pending('unrelated', URI.file('/home/user/projects/other')),
+			pending('remote', lib, 'ssh:other'),
+			pending('quickChat', undefined, 'local', true),
+		];
+		filters.setInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, 'Agents'));
+		const matched = (known?: typeof workspaces) => items.filter(item => matchesPendingSession(item, filters, { applyScope: true, ignoreEnvironmentExclusions: false, workspaces: known })).map(item => item.id);
+		assert.deepStrictEqual({ known: matched(workspaces), unknown: matched() }, {
+			known: ['inDefaultFolder', 'inOtherFolder'],
+			// Without the workspace known, its folders are not either
+			unknown: [],
 		});
 	});
 

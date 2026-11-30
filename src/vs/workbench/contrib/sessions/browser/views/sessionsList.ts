@@ -2670,6 +2670,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			applyScope: scopedByBar,
 			ignoreEnvironmentExclusions,
 			providerIds: scopedProviderIds,
+			workspaces: this.workspacesService,
 		};
 		const pendingItems = [
 			...(this.options.scheduledSessions?.get() ?? []),
