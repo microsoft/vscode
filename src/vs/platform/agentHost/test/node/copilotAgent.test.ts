@@ -22,7 +22,7 @@ import { isCustomizationEnabled } from '../../common/customizationEnablement.js'
 import { constants as fsConstants } from 'fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
-import { VSBuffer } from '../../../../base/common/buffer.js';
+import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { DeferredPromise, raceTimeout, Throttler, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
@@ -6347,9 +6347,9 @@ suite('CopilotAgent', () => {
 			assert.deepStrictEqual(await acquisition, { kind: 'unavailable' });
 			await authenticationService.authenticate({
 				resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: 'synthetic-identity',
-				accountId: 'selected',
+				accountId: 'selected', idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 			}, [agent]);
-			assert.deepStrictEqual(await provider({ kind: 'identity', clientId: copilotEntraClientId, accountId: 'selected', reason: 'renewal' }, { isCancellationRequested: false, onCancellationRequested: Event.None }), { kind: 'identity', accountId: 'selected' });
+			assert.deepStrictEqual(await provider({ kind: 'identity', clientId: copilotEntraClientId, accountId: 'selected', reason: 'renewal' }, { isCancellationRequested: false, onCancellationRequested: Event.None }), { kind: 'identity', accountId: 'selected', tenantId: 'tenant' });
 			const resourcesDuringAuthority = {
 				microsoftOptional: agent.getProtectedResources().some(resource => resource.resource === copilotEntraDiscoveryResource && resource.required === false),
 				github: agent.getProtectedResources().filter(resource => resource.resource !== copilotEntraDiscoveryResource),
@@ -6457,7 +6457,7 @@ suite('CopilotAgent', () => {
 		const client = new TestCopilotClient([], []);
 		if (!options.failDiscovery) {
 			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', selectionId: 'opaque-emu' };
+			const service = { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
@@ -6467,7 +6467,7 @@ suite('CopilotAgent', () => {
 							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
 							cancel: async () => { },
 						}),
-						getActive: async () => ({ account: { ...service, active: true, derivedFrom: 'runtime-base' } }),
+						getActive: async () => ({ account: { ...service, active: true, supportsInference: true, derivedFrom: 'runtime-base' } }),
 						switchActive: async () => { throw new Error('unexpected account switch'); },
 					}),
 				}),
@@ -6820,7 +6820,7 @@ suite('CopilotAgent', () => {
 			if (hasMicrosoft) {
 				await authenticationService.authenticate({
 					resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: 'microsoft-identity',
-					accountId: 'selected-microsoft',
+					accountId: 'selected-microsoft', idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 				}, [agent]);
 			}
 			const microsoftRequest = {
@@ -6860,7 +6860,7 @@ suite('CopilotAgent', () => {
 				optional: true,
 				github: hasGitHub ? 'scoped-github' : undefined,
 				scopedMicrosoft: undefined,
-				identity: hasMicrosoft ? { kind: 'identity', accountId: 'selected-microsoft' } : { kind: 'unavailable' },
+				identity: hasMicrosoft ? { kind: 'identity', accountId: 'selected-microsoft', tenantId: 'tenant' } : { kind: 'unavailable' },
 				microsoft: hasMicrosoft ? { kind: 'token', accountId: 'selected-microsoft', accessToken: 'microsoft-resource' } : { kind: 'unavailable' },
 				ordinaryGithub: hasGitHub ? 'github-credential' : undefined,
 				microsoftAccount: hasMicrosoft ? 'selected-microsoft' : undefined,
