@@ -3419,63 +3419,44 @@ suite('AgentHostClientTools', () => {
 			});
 		});
 
-		test('executes a claimed client tool exactly once, with chat context', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testRunTaskTool]);
+		test('waits for a late claimant before executing a confirmable client tool with chat context', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testConfirmTool]);
 			const sessionResource = URI.parse('agent-host-copilot:/session-1');
 			const backendSession = AgentSession.uri('copilot', 'session-1').toString();
 			const chat = buildDefaultChatUri(backendSession);
-			connection.applySessionAction(URI.parse(chat), chatTurnStarted('turn-1', 'run the task', '2025-01-01T00:00:00.000Z'));
-			connection.applySessionAction(URI.parse(chat), {
-				type: ActionType.ChatToolCallStart,
-				turnId: 'turn-1',
-				toolCallId: 'client-tool-1',
-				toolName: 'runTask',
-				displayName: 'Run Task',
-				contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
-			});
-			connection.applySessionAction(URI.parse(chat), {
-				type: ActionType.ChatToolCallReady,
-				turnId: 'turn-1',
-				toolCallId: 'client-tool-1',
-				invocationMessage: 'Run Task',
-				toolInput: '{"task":"build"}',
-				confirmed: ToolCallConfirmationReason.NotNeeded,
-			});
+			const turnId = 'turn-1';
+			connection.applySessionAction(URI.parse(chat), chatTurnStarted(turnId, 'use the tool', '2025-01-01T00:00:00.000Z'));
 			await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
-			connection.applySessionAction(URI.parse(backendSession), {
-				type: ActionType.SessionInputNeededSet,
-				request: {
-					id: 'execution-1',
-					kind: SessionInputRequestKind.ToolClientExecution,
-					chat,
-					turnId: 'turn-1',
-					clientId: connection.clientId,
-					toolCall: {
-						status: ToolCallStatus.Running,
-						toolCallId: 'client-tool-1',
-						toolName: 'runTask',
-						displayName: 'Run Task',
-						invocationMessage: 'Run Task',
-						toolInput: '{"task":"build"}',
-						confirmed: ToolCallConfirmationReason.NotNeeded,
-						contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
-					},
-				},
-			});
-			await timeout(5001);
+			const call = {
+				toolCallId: 'client-tool-1',
+				toolName: testConfirmTool.toolReferenceName!,
+				displayName: testConfirmTool.displayName,
+				invocationMessage: testConfirmTool.displayName,
+				toolInput: '{}',
+			};
+			applyRunningClientExecution(connection, chat, turnId, call);
+			await timeout(0);
+			const invocationsBeforeClaim = toolsService.invokedToolCalls.length;
+
+			connection.applySessionAction(URI.parse(chat), chatToolCallStart(turnId, call.toolCallId, call.toolName, call.displayName, {
+				contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+			}));
+			connection.applySessionAction(URI.parse(chat), chatToolCallReady(turnId, call.toolCallId, call.invocationMessage, {
+				toolInput: call.toolInput,
+				confirmed: ToolCallConfirmationReason.NotNeeded,
+			}));
+			await timeout(UNOBSERVED_CLIENT_TOOL_GRACE_MS + 1);
 
 			assert.deepStrictEqual({
-				// A live turn observer renders the call, so the watcher runs it
-				// once with chat context (not per-observer, not headless).
-				invocations: toolsService.invokedToolCalls
-					.filter(invocation => invocation.chatStreamToolCallId === 'client-tool-1')
-					.map(invocation => invocation.context !== undefined),
-				declines: connection.dispatchedActions.filter(entry =>
-					entry.action.type === ActionType.ChatToolCallComplete
-					&& entry.action.result.error?.code === 'clientUnavailable').length,
+				invocationsBeforeClaim,
+				invocations: toolsService.invokedToolCalls.map(invocation => [invocation.callId, invocation.context?.sessionResource.toString(), invocation.toolSessionResource?.toString()]),
+				completions: connection.dispatchedActions.flatMap(({ channel, action }) => action.type === ActionType.ChatToolCallComplete
+					? [[channel, action.toolCallId, action.result.success]]
+					: []),
 			}, {
-				invocations: [true],
-				declines: 0,
+				invocationsBeforeClaim: 0,
+				invocations: [[call.toolCallId, sessionResource.toString(), sessionResource.toString()]],
+				completions: [[chat, call.toolCallId, true]],
 			});
 		}));
 
