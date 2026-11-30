@@ -48,6 +48,9 @@ export enum NotificationTelemetryId {
 	WorkingCopySaveParticipants = 'files.workingCopySaveParticipants',
 	FileOperationParticipants = 'files.operationParticipants',
 	UpdateOutdatedBuildReminder = 'update.outdatedBuildReminder',
+	AppleContainerInstall = 'appleContainer.install',
+	AppleContainerInstallResult = 'appleContainer.install.result',
+	AppleContainerInstallError = 'appleContainer.install.error',
 }
 
 export enum NotificationActionTelemetryId {
