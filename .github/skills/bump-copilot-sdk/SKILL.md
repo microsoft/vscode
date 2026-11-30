@@ -14,10 +14,12 @@ Invoking this skill authorizes pushing a branch to `microsoft/vscode`, opening o
 ## 1. Choose the version and check the release
 
 ```bash
-npm view @microsoft/copilot-sdk dist-tags
-npm view @microsoft/copilot-sdk@<version> copilotCliVersion
+FEED=https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/npm/registry/
+npm view @microsoft/copilot-sdk dist-tags --registry=$FEED
+npm view @microsoft/copilot-sdk@<version> copilotCliVersion --registry=$FEED
 ```
 
+Query the VS Code feed (step 2 explains why) rather than the default registry, which can be days behind.
 Use the version the user asked for. For "latest", compare the stable and prerelease tags with the current pin in the root `package.json`, and don't downgrade.
 
 Then confirm that upstream finished publishing. Find the `publish.yml` run in `github/copilot-agent-runtime` that released this SDK version and check that it succeeded, including both Node SDK publish jobs: public npm and the internal feed. VS Code's CI installs from the internal feed, so a package that's only on public npm still breaks CI. One commit can produce several releases, so match the run by the version in its title or inputs, not just by commit.
@@ -40,20 +42,28 @@ If the run failed or is still running, stop and tell the user. Don't switch to a
 
 Pin exact versions (no `^`). `copilotRuntimeVersion` must equal the SDK's `copilotCliVersion`; loading the build scripts fails if they differ.
 
+Resolve and install the SDK from the VS Code feed, which is where CI installs from. Upstream publishes SDK builds to it directly, so new versions are available right away. Other npm registries, including the default proxy on managed Microsoft machines, withhold packages for about 7 days after publication, so a new SDK version is missing there or looks like a 404. They can also record mirror `tarball:` URLs in the lockfile, which CI rejects. Pass the feed per command rather than changing the user's npm configuration:
+
 ```bash
-pnpm update --workspace-root @microsoft/copilot-sdk@<version> --lockfile-only --ignore-scripts
-pnpm -C remote update @microsoft/copilot-sdk@<version> --lockfile-only --ignore-scripts
+pnpm update --workspace-root @microsoft/copilot-sdk@<version> --lockfile-only --ignore-scripts --registry=$FEED
+pnpm -C remote update @microsoft/copilot-sdk@<version> --lockfile-only --ignore-scripts --registry=$FEED
 # Edit copilotRuntimeVersion in both package.json files, then:
-node -e "const fs=require('fs');for(const f of ['pnpm-lock.yaml','remote/pnpm-lock.yaml']){fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace(/, tarball: [^}]+}/g,'}'))}"
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --registry=$FEED
 pnpm run gulp --tasks-simple
 ```
 
-The `node -e` line removes `tarball:` URLs. When your npm registry is a mirror whose download URLs don't follow the standard registry layout, pnpm records each package's mirror URL in the lockfile. CI installs from a different registry and rejects those URLs. The lockfiles on `main` have no `tarball:` entries. `pnpm run gulp --tasks-simple` loads the build scripts, which checks `copilotRuntimeVersion`.
+`pnpm update` also updates the SDK version in `package.json`. `pnpm run gulp --tasks-simple` loads the build scripts, which checks `copilotRuntimeVersion`.
 
-Before continuing, check the lockfile diff. It should change only `@microsoft/copilot-sdk` and its eight `@microsoft/copilot-sdk-<platform>` packages, and contain no `tarball:`. If other packages changed, find out why.
+If the feed returns 401, or 404 for a version you know exists, the credentials are missing or expired. Refresh them for the feed without changing the user's registry, then retry once:
 
-If the registry returns 401 or doesn't have the version yet, follow "Package feed authentication" in `.github/copilot-instructions.md`. The SDK packages are exempt from the repository's minimum release age (`minimumReleaseAgeExclude` in both `pnpm-workspace.yaml` files), so a version published today is fine.
+```bash
+printf 'registry=%s\n' "$FEED" > "$TMPDIR/vscode-feed.npmrc"
+artifacts-npm-credprovider -c "$TMPDIR/vscode-feed.npmrc"
+```
+
+If `artifacts-npm-credprovider` isn't installed, install it with the first command of the root `setup-feed` script. If sign-in needs the user, ask them to complete it. See "Package feed authentication" in `.github/copilot-instructions.md`.
+
+Before continuing, check the lockfile diff. It should change only `@microsoft/copilot-sdk` and its eight `@microsoft/copilot-sdk-<platform>` packages, and contain no `tarball:` entries. If other packages changed, find out why.
 
 ## 3. Compile and adapt
 
@@ -104,11 +114,11 @@ Snapshots and fixtures are generated; never hand-edit them. Don't loosen asserti
    ```
 3. Watch the GitHub workflow runs with `gh run watch <run-id> --exit-status`, also in the background.
 
-Pipeline 720 builds VS Code for every desktop platform and architecture, runs the Agent Host E2E tests on Windows x64, Linux x64, and macOS arm64, and checks the Linux x64 and arm64 deb and rpm package dependencies. It doesn't sign or publish anything, and it doesn't build Alpine or web.
+Pipeline 720 builds VS Code for every desktop platform and architecture, runs the Agent Host E2E tests on Windows x64, Linux x64, and macOS arm64, and builds unsigned Linux x64 and arm64 deb and rpm packages, which checks their dependencies. It doesn't sign or publish anything, and it doesn't build Alpine or web.
 
 One passing 720 build on the final commit is enough. After pushing a fix, queue a new build and cancel the obsolete one. When a job fails, read its log: retry infrastructure failures once, and fix real failures.
 
-If a **Package Dependencies** job fails, the SDK's native binaries require a shared library or library version that isn't in `build/linux/{debian,rpm}/dep-lists.ts`. Find which binary added it and whether the supported Linux distributions provide it, and ask the user before updating the lists.
+If a Linux **Package** job fails with "The dependencies list has changed", the SDK's native binaries require a shared library or library version that isn't in `build/linux/{debian,rpm}/dep-lists.ts`. Find which binary added it and whether the supported Linux distributions provide it, and ask the user before updating the lists.
 
 ## 6. PR description and final report
 
