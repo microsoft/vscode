@@ -294,12 +294,6 @@ export interface IWorkspaceFoldersWillChangeEvent {
 	 */
 	readonly isFolderLocationChange?: boolean;
 
-	/**
-	 * Whether the folders change because the window shows another workspace in place (see
-	 * `WorkspaceService.showWorkspace`), not because the user added them.
-	 */
-	readonly isWorkspaceShown?: boolean;
-
 	join(promise: Promise<void>): void;
 }
 

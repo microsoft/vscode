@@ -85,8 +85,6 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	private readonly workspaceConfiguration: WorkspaceConfiguration;
 	private cachedFolderConfigs: DisposableMap<URI, FolderConfiguration> = this._register(new DisposableMap(new ResourceMap()));
 	private readonly workspaceEditingQueue: Queue<void>;
-	/** Whether {@link showWorkspace} is showing a workspace, which runs alone in {@link workspaceEditingQueue}. */
-	private showingWorkspace = false;
 
 	private readonly _onDidChangeConfiguration: Emitter<IConfigurationChangeEvent> = this._register(new Emitter<IConfigurationChangeEvent>());
 	public readonly onDidChangeConfiguration: Event<IConfigurationChangeEvent> = this._onDidChangeConfiguration.event;
@@ -580,15 +578,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	 * {@link onWillChangeWorkspaceFolders}, which would never complete.
 	 */
 	showWorkspace(identifier: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
-		return this.workspaceEditingQueue.queue(async () => {
-			// Its folders change event tells that the window shows them, not that the user added them
-			this.showingWorkspace = true;
-			try {
-				await this.initialize(identifier, folderLocation);
-			} finally {
-				this.showingWorkspace = false;
-			}
-		});
+		return this.workspaceEditingQueue.queue(() => this.initialize(identifier, folderLocation));
 	}
 
 	updateWorkspaceTrust(trusted: boolean): void {
@@ -1103,8 +1093,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			},
 			changes,
 			fromCache,
-			isFolderLocationChange,
-			isWorkspaceShown: this.showingWorkspace || undefined
+			isFolderLocationChange
 		});
 		try { await Promises.settled(joiners); } catch (error) { /* Ignore */ }
 	}

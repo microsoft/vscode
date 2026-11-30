@@ -383,8 +383,7 @@ export class WorkspaceTrustUXHandler extends Disposable implements IWorkbenchCon
 
 	private registerListeners(): void {
 		this._register(this.workspaceContextService.onWillChangeWorkspaceFolders(e => {
-			// A window showing another workspace in place, such as an editor window in Agents mode, adds no folders on the user's behalf
-			if (e.fromCache || e.isFolderLocationChange || e.isWorkspaceShown) {
+			if (e.fromCache || e.isFolderLocationChange) {
 				return;
 			}
 			if (!this.workspaceTrustEnablementService.isWorkspaceTrustEnabled()) {

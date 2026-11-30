@@ -80,7 +80,7 @@ suite('Workspace trust prompt in Agents mode', () => {
 		agentsModeService.setTrustResolver(async uris => uris.every(uri => trustedUris.has(uri.toString())));
 
 		const prompts: string[] = [];
-		const trustChanges: string[][] = [];
+		const trustChanges: { uris: string[]; trusted: boolean }[] = [];
 		// The window is trusted: the trust it had before the workspace it shows changed
 		const workspaceTrust = new class extends mock<IWorkspaceTrustManagementService>() {
 			override readonly onDidChangeTrust = Event.None;
@@ -89,7 +89,7 @@ suite('Workspace trust prompt in Agents mode', () => {
 			override isWorkspaceTrusted() { return true; }
 			override async getUriTrustInfo(uri: URI): Promise<IWorkspaceTrustUriInfo> { return { uri, trusted: trustedUris.has(uri.toString()) }; }
 			override async setUrisTrust(uris: URI[], trusted: boolean) {
-				trustChanges.push(uris.map(uri => uri.path));
+				trustChanges.push({ uris: uris.map(uri => uri.path), trusted });
 				for (const uri of uris) {
 					if (trusted) {
 						trustedUris.add(uri.toString());
@@ -126,24 +126,60 @@ suite('Workspace trust prompt in Agents mode', () => {
 			new class extends mock<IWorkbenchEnvironmentService>() { },
 			new class extends mock<IFileService>() { },
 		));
-		return { fileService, workspaceService, workspaceTrust, agentsModeService, prompts, trustChanges };
+		return { fileService, workspaceService, workspaceTrust, agentsModeService, prompts, trustChanges, windowFolder };
 	}
 
-	test('never prompts for nor sets the trust of an untrusted folder a session shows, nor of the window\'s own untrusted folder shown again on leaving', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		const session = joinPath(ROOT, 'session');
+	/** Whether the restricted setting of `folder` applies, as it does only outside Restricted Mode, and whether `folder` is trusted. */
+	async function trustState(window: Awaited<ReturnType<typeof createWindow>>, folder: URI) {
+		return { restricted: window.workspaceService.getValue(restrictedKey), restrictedSettingInFolder: window.workspaceService.restrictedSettings.workspace?.includes(restrictedKey) ?? false, folderTrusted: (await window.workspaceTrust.getUriTrustInfo(folder)).trusted };
+	}
+
+	test('asks once whether to trust an untrusted session folder it shows, and keeps it untrusted and restricted when the user declines', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const untrustedSession = joinPath(ROOT, 'untrusted-session');
-		const { fileService, workspaceService, workspaceTrust, agentsModeService, prompts, trustChanges } = await createWindow([session]);
-		await fileService.createFolder(session);
-		await fileService.writeFile(joinPath(untrustedSession, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [restrictedKey]: 'untrusted' })));
-		await agentsModeService.setActive(true);
+		const window = await createWindow([]);
+		await window.fileService.writeFile(joinPath(untrustedSession, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [restrictedKey]: 'untrusted' })));
+		await window.agentsModeService.setActive(true);
 
-		// A session that does not require trust shows its untrusted folder: the window stays in Restricted Mode for it
-		await agentsModeService.showWorkspace({ folders: [{ uri: untrustedSession }] }, () => true);
-		const untrustedShown = { restricted: workspaceService.getValue(restrictedKey), trusted: (await workspaceTrust.getUriTrustInfo(untrustedSession)).trusted };
-		await agentsModeService.showWorkspace({ folders: [{ uri: session }] }, () => true);
-		// The window's own folder is not trusted
-		await agentsModeService.setActive(false);
+		await window.agentsModeService.showWorkspace({ folders: [{ uri: untrustedSession }] }, () => true);
 
-		assert.deepStrictEqual({ prompts, trustChanges, untrustedShown }, { prompts: [], trustChanges: [], untrustedShown: { restricted: 'default', trusted: false } });
+		assert.deepStrictEqual({ prompts: window.prompts, trustChanges: window.trustChanges, ...await trustState(window, untrustedSession) }, {
+			prompts: ['Do you trust the authors of the files in this folder?'],
+			// Declining records the folder as not trusted: nothing is trusted on the user's behalf
+			trustChanges: [{ uris: [untrustedSession.path], trusted: false }],
+			restricted: 'default',
+			restrictedSettingInFolder: true,
+			folderTrusted: false,
+		});
+	}));
+
+	test('asks whether to trust the window\'s own untrusted folder as it shows it again on leaving the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const session = joinPath(ROOT, 'session');
+		const window = await createWindow([session]);
+		await window.fileService.createFolder(session);
+		await window.agentsModeService.setActive(true);
+		await window.agentsModeService.showWorkspace({ folders: [{ uri: session }] }, () => true);
+
+		await window.agentsModeService.setActive(false);
+
+		assert.deepStrictEqual({ prompts: window.prompts, trustChanges: window.trustChanges, folders: window.workspaceService.getWorkspace().folders.map(folder => folder.uri.path) }, {
+			prompts: ['Do you trust the authors of the files in this folder?'],
+			trustChanges: [{ uris: [window.windowFolder.path], trusted: false }],
+			folders: [window.windowFolder.path],
+		});
+	}));
+
+	test('does not ask about a trusted session folder it shows', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const session = joinPath(ROOT, 'session');
+		const window = await createWindow([session]);
+		await window.fileService.createFolder(session);
+		await window.agentsModeService.setActive(true);
+
+		await window.agentsModeService.showWorkspace({ folders: [{ uri: session }] }, () => true);
+
+		assert.deepStrictEqual({ prompts: window.prompts, trustChanges: window.trustChanges, folders: window.workspaceService.getWorkspace().folders.map(folder => folder.uri.path) }, {
+			prompts: [],
+			trustChanges: [],
+			folders: [session.path],
+		});
 	}));
 });
