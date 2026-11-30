@@ -1251,6 +1251,8 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	width: 100%;
 	height: 100%;
 	box-sizing: border-box;
+	/* Above what the chat layers over its content, such as its sticky scroll, its pet and its scroll-down button, which the drop covers too. */
+	z-index: 20;
 
 	display: none;
 }
@@ -1259,6 +1261,14 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	display: flex;
 	align-items: center;
 	justify-content: center;
+}
+
+/*
+ * While it only shows that the input takes the drag, the drag reaches the input under it: the overlay would otherwise
+ * replace what is under the drag as the input takes it, which ends the drag over it without a `dragleave`.
+ */
+.chat-dnd-overlay.chat-dnd-overlay-input-hint {
+	pointer-events: none;
 }
 
 .chat-dnd-overlay .attach-context-overlay-text {
@@ -3669,7 +3679,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	line-height: unset;
 }
 
-.interactive-session .chat-used-context.show-checkmarks .chat-used-context-label .monaco-button {
+.interactive-session .chat-used-context:is(.show-checkmarks, .chat-model-router-routing) .chat-used-context-label .monaco-button {
 	gap: 4px;
 	margin-left: 0;
 }
@@ -3699,12 +3709,12 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	color: var(--vscode-icon-foreground) !important;
 }
 
-/* Hide the leading icon on collapsible parts by default; show-checkmarks restores it */
+/* Hide the leading icon on collapsible parts by default; show-checkmarks restores it, and a model router's routing line always shows its icon */
 .interactive-session .chat-used-context-label .monaco-icon-button > .codicon:first-child:not(.chat-collapsible-hover-chevron):not(.codicon-error-compact):not(.codicon-warning-compact) {
 	display: none;
 }
 
-.interactive-session .chat-used-context.show-checkmarks .chat-used-context-label .monaco-icon-button > .codicon:first-child:not(.chat-collapsible-hover-chevron) {
+.interactive-session .chat-used-context:is(.show-checkmarks, .chat-model-router-routing) .chat-used-context-label .monaco-icon-button > .codicon:first-child:not(.chat-collapsible-hover-chevron) {
 	display: inline-block;
 }
 
@@ -3902,9 +3912,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 }
 
 .chat-working-progress:not(.chat-working-progress-generic-label) > .chat-working-progress-leading-stats::after {
-	/* The separator between the stats themselves. */
-	content: ' \00b7  ';
-	white-space: pre;
+	content: '\00b7';
 }
 
 /* Trailing stats follow the phrase, label or activities, after the same separator. Those keep their width and the stats
@@ -3919,36 +3927,51 @@ have to be updated for changes to the rules above, or to support more deeply nes
 }
 
 .chat-working-progress > .chat-working-progress-trailing-stats::before {
-	content: ' \00b7  ';
-	white-space: pre;
+	content: '\00b7';
 }
 
-/* After activities, the separator rests in the slot of their chevron instead, so that slot leaves no gap. */
+/* Every separator in the row is a dot centered in a slot of the same width: around the stats and between them. */
+.chat-working-progress > .chat-working-progress-leading-stats::after,
+.chat-working-progress > .chat-working-progress-trailing-stats::before,
+.chat-working-progress > .chat-live-response-stats > .chat-live-response-stats-separator {
+	display: inline-block;
+	width: var(--vscode-spacing-size120);
+	text-align: center;
+}
+
+/* After activities, the button draws the separator instead, sharing that slot with its chevron so they can swap in place. */
 .chat-working-progress-has-activities > .chat-working-progress-trailing-stats::before {
 	content: none;
 }
 
-/* The same space follows the slot as leads it, so what the slot shows sits midway between the label and the stats. */
-.chat-working-progress-has-activities > .chat-working-progress-trailing-stats {
-	margin-inline-start: var(--vscode-spacing-size20);
-}
+.chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-item .monaco-button.chat-pill-button.secondary {
+	display: grid;
+	grid-template-columns: auto minmax(0, auto) auto;
+	align-items: center;
+	gap: 0;
 
-.chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-button {
-	position: relative;
+	> .chat-pill-icon {
+		grid-area: 1 / 1;
+	}
+
+	> .chat-pill-label {
+		grid-area: 1 / 2;
+	}
 }
 
 .chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-button::after {
 	content: '\00b7';
-	position: absolute;
-	inset-block: 0;
-	inset-inline-end: 0;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: var(--vscode-codiconFontSize-compact);
+	grid-area: 1 / 3;
+	width: var(--vscode-spacing-size120);
+	text-align: center;
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-chat-font-size-body-s);
 	transition: opacity 100ms ease-in-out;
+}
+
+.chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-button .chat-pill-chevron.codicon {
+	grid-area: 1 / 3;
+	justify-self: center;
 }
 
 /* The chevron takes the separator's place in the states that show it, so nothing moves. */
