@@ -4659,6 +4659,69 @@ suite('ModernUIContribution', () => {
 		]);
 	});
 
+	test('uses connected editor strip colors for shared tabs and the Agents panel', () => {
+		const root = appendElement(document.body, 'monaco-workbench modern-ui-tabs modern-ui-connected-editor-tabs agent-sessions-workbench');
+		store.add(toDisposable(() => root.remove()));
+		const style = appendElement(root, 'theme');
+		const themeStyle = document.createElement('style');
+		style.appendChild(themeStyle);
+		const strip = appendElement(root, 'modern-ui-editor-tab-strip');
+		const panel = appendElement(root, 'part panel bottom panel-labels');
+		const panelProbe = appendElement(panel, 'panel-strip-probe');
+		panelProbe.style.backgroundColor = 'var(--modern-ui-connected-tab-strip-background)';
+		const colors = (customizations: Record<string, string>) => {
+			const theme = ColorThemeData.createUnloadedTheme('vs', {
+				[editorBackground]: '#ffffff',
+				[EDITOR_GROUP_HEADER_TABS_BACKGROUND]: '#f8f8f8',
+				[EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND]: '#e5e5e5',
+			});
+			theme.setCustomColors(customizations);
+			themeStyle.textContent = generateColorThemeCSS(theme, '.monaco-workbench', themingRegistry.getThemingParticipants(), TestEnvironmentService).code;
+			return [getWindow(strip).getComputedStyle(strip).backgroundColor, getWindow(panelProbe).getComputedStyle(panelProbe).backgroundColor];
+		};
+
+		assert.deepStrictEqual([
+			colors({}),
+			colors({ [EDITOR_GROUP_HEADER_TABS_BACKGROUND]: '#ae0e0e' }),
+			colors({ [EDITOR_GROUP_HEADER_TABS_BACKGROUND]: '#ae0e0e', [EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND]: '#123456' }),
+			colors({}),
+		], [
+			['rgb(229, 229, 229)', 'rgb(229, 229, 229)'],
+			['rgb(174, 14, 14)', 'rgb(174, 14, 14)'],
+			['rgb(18, 52, 86)', 'rgb(18, 52, 86)'],
+			['rgb(229, 229, 229)', 'rgb(229, 229, 229)'],
+		]);
+	});
+
+	test('shared tab dividers follow editor tab states', () => {
+		const root = appendElement(document.body, 'monaco-workbench modern-ui-tabs');
+		root.style.setProperty('--vscode-tab-divider', '#123456');
+		root.style.setProperty('--vscode-strokeThickness', '1px');
+		root.style.setProperty('--vscode-spacing-size160', '16px');
+		store.add(toDisposable(() => root.remove()));
+		const list = appendElement(root, 'modern-ui-editor-tab-list');
+		const first = appendElement(list, 'modern-ui-editor-tab active');
+		const second = appendElement(list, 'modern-ui-editor-tab');
+		const divider = () => ({
+			content: getWindow(second).getComputedStyle(second, '::before').content,
+			color: getWindow(second).getComputedStyle(second, '::before').backgroundColor,
+		});
+		const pill = divider();
+		root.classList.add('modern-ui-connected-editor-tabs');
+		const connectedActive = divider();
+		first.classList.remove('active');
+		const connectedInactive = divider();
+		root.classList.add('hc-black');
+		const highContrast = divider();
+
+		assert.deepStrictEqual({ pill, connectedActive, connectedInactive, highContrast }, {
+			pill: { content: '""', color: 'rgb(18, 52, 86)' },
+			connectedActive: { content: 'none', color: 'rgba(0, 0, 0, 0)' },
+			connectedInactive: { content: '""', color: 'rgb(18, 52, 86)' },
+			highContrast: { content: 'none', color: 'rgba(0, 0, 0, 0)' },
+		});
+	});
+
 	test('keeps selected pill surfaces visible beneath transparent tab actions', () => {
 		const root = appendElement(document.body, 'monaco-workbench modern-ui modern-ui-tabs modern-ui-connected-editor-tabs');
 		store.add(toDisposable(() => root.remove()));
