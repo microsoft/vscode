@@ -427,6 +427,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			run: () => {
 				this.selectedMachine = key;
 				this.selectedSessionIds.clear();
+				this.explicitSelections.clear();
 				this.renderRows();
 			},
 		}));
@@ -1157,7 +1158,9 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 
 	private renderWorktreeCell(template: IWorktreeCellTemplate, column: WorktreeColumn, worktree: ISessionWorktree): void {
 		template.worktree = worktree;
-		const signature = column === 'storage' ? this.getWorktreeStorageLabel(worktree) : this.getRenderedRowSignature(worktree);
+		const signature = column === 'storage' ? this.getWorktreeStorageLabel(worktree)
+			: column === 'machine' ? getWorktreeCleanupEnvironment(worktree, this.sessionsProvidersService).label
+				: this.getRenderedRowSignature(worktree);
 		if (template.signature !== signature) {
 			template.render(worktree);
 			template.signature = signature;

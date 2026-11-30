@@ -194,6 +194,60 @@ suite('SessionWorktreeCleanupEditor', () => {
 		});
 	});
 
+	test('machine changes keep selections cleared across measurement updates and refresh', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const remote = createUnlinkedWorktree('remote');
+		const worktrees = [createWorktree('local', '/repos/app'), { ...remote, unlinkedWorktree: { ...remote.unlinkedWorktree, providerId: 'remote' } }];
+		let publish: ((worktrees: readonly ISessionWorktree[]) => void) | undefined;
+		const { editor, container } = createEditor({
+			getWorktrees: async (_age, update) => { publish = update; return worktrees; },
+		}, undefined, BaseEvent.None, upcastPartial<ISessionsProvidersService>({
+			getProvider: <T extends ISessionsProvider>(id: string) => upcastPartial<ISessionsProvider>({
+				environment: id === 'test' ? { id: 'local', label: 'Local' } : { id: 'remote', label: 'Remote' },
+			}) as T,
+		}));
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		selectAllWorktrees(container);
+		await menuActions(container, 'machine').find(action => action.label === 'Remote')!.run();
+		publish!(worktrees);
+		await timeout(100);
+		const afterMeasurement = [...container.querySelectorAll('.session-worktree-cleanup-row [role="checkbox"]')].map(node => node.getAttribute('aria-checked'));
+		container.querySelector<HTMLElement>('[aria-label="Refresh Worktrees"]')!.click();
+		await timeout(0);
+		const afterRefresh = [...container.querySelectorAll('.session-worktree-cleanup-row [role="checkbox"]')].map(node => node.getAttribute('aria-checked'));
+		await menuActions(container, 'machine').find(action => action.label === 'All Machines')!.run();
+		publish!(worktrees);
+		await timeout(100);
+		assert.deepStrictEqual({
+			afterMeasurement, afterRefresh,
+			afterReturning: [...container.querySelectorAll('.session-worktree-cleanup-row [role="checkbox"]')].map(node => node.getAttribute('aria-checked')),
+		}, { afterMeasurement: ['false'], afterRefresh: ['false'], afterReturning: ['false', 'false'] });
+	}));
+
+	test('refresh updates an unchanged unlinked row when its machine is renamed', async () => {
+		let label = 'build-server';
+		const worktrees = [createUnlinkedWorktree('remote')];
+		const { editor, container } = createEditor({
+			getWorktrees: async () => worktrees,
+		}, undefined, BaseEvent.None, upcastPartial<ISessionsProvidersService>({
+			getProvider: <T extends ISessionsProvider>() => upcastPartial<ISessionsProvider>({
+				environment: { id: 'remote', label },
+			}) as T,
+		}));
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		const original = container.querySelector('.machine')?.textContent;
+		label = 'renamed-server';
+		container.querySelector<HTMLElement>('[aria-label="Refresh Worktrees"]')!.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			original,
+			refreshed: container.querySelector('.machine')?.textContent,
+			announced: container.querySelector('.session-worktree-cleanup-row')?.parentElement?.getAttribute('aria-label')?.includes(label),
+			filterLabels: menuActions(container, 'machine').map(action => action.label),
+		}, { original: 'build-server', refreshed: 'renamed-server', announced: true, filterLabels: ['All Machines', 'renamed-server'] });
+	});
+
 	test('refresh reloads inventory without retaining confirmed removal rows', async () => {
 		const removed = createWorktree('removed', '/repos/app');
 		const failed = { ...createWorktree('failed', '/repos/app', 'archived'), cleanupStatus: { state: 'failed' as const, message: 'locked' } };

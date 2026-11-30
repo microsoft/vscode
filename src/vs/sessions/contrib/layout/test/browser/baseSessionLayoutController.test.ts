@@ -95,11 +95,80 @@ suite('BaseLayoutController', () => {
 		harness.activeSessionObs.set(session, undefined);
 		await timeout(0);
 		harness.activeEditorInput = store.add(new SessionWorktreeCleanupEditorInput());
+		harness.onDidActiveEditorChange.fire();
 		harness.applyWorkingSetCalls = [];
 		harness.activeSessionObs.set(undefined, undefined);
 		await timeout(0);
-		assert.deepStrictEqual(harness.applyWorkingSetCalls, []);
+		const deferred = { applies: [...harness.applyWorkingSetCalls], restore: describeWorkingSetRestore() };
+		harness.activeEditorInput = undefined;
+		harness.onDidActiveEditorChange.fire();
+		await timeout(0);
+		assert.deepStrictEqual({ deferred, applies: harness.applyWorkingSetCalls, restore: describeWorkingSetRestore() }, {
+			deferred: { applies: [], restore: { owner: undefined, restoring: true, applying: false } },
+			applies: ['empty'],
+			restore: { owner: undefined, restoring: false, applying: false },
+		});
 	});
+
+	for (const chatLayoutMode of [undefined, 'chat'] as const) {
+		test(`defers working sets during Cleanup without overwriting incoming editors (${chatLayoutMode ?? 'legacy'})`, async () => {
+			createController({ useModal: 'some', chatLayoutMode, desktopLayout: true, workspaceFolders: [{ uri: URI.file('/repo') }] });
+			const sessionA = makeSession(URI.parse('session:a'));
+			const sessionB = makeSession(URI.parse('session:b'));
+			const sessionC = makeSession(URI.parse('session:c'));
+			const fileA = store.add(new TestStubEditorInput(URI.file('/repo/a.ts')));
+			const fileB = store.add(new TestStubEditorInput(URI.file('/repo/b.ts')));
+			harness.visibleEditorsList = [{}];
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			harness.activeGroupEditors = [fileB];
+			harness.activeEditorInput = fileB;
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			harness.activeGroupEditors = [fileA];
+			harness.activeEditorInput = store.add(new SessionWorktreeCleanupEditorInput());
+			harness.onDidActiveEditorChange.fire();
+			harness.applyWorkingSetCalls = [];
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			const savesBeforeShutdown = harness.saveWorkingSetCalls.length;
+			harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+			const deferred = {
+				applies: [...harness.applyWorkingSetCalls],
+				restoring: describeWorkingSetRestore().restoring,
+				shutdownSavedIncoming: harness.saveWorkingSetCalls.length !== savesBeforeShutdown,
+			};
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			const returnedToOriginal = {
+				applies: [...harness.applyWorkingSetCalls],
+				restoring: describeWorkingSetRestore().restoring,
+			};
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			harness.activeSessionObs.set(sessionC, undefined);
+			await timeout(0);
+			harness.activeEditorInput = undefined;
+			harness.onDidActiveEditorChange.fire();
+			await timeout(0);
+			const afterClose = { applies: [...harness.applyWorkingSetCalls], restoring: describeWorkingSetRestore().restoring };
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			const restoredB = harness.activeGroupEditors.map(editor => editor.resource?.toString());
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			assert.deepStrictEqual({
+				deferred, returnedToOriginal, afterClose, restoredB,
+				restoredA: harness.activeGroupEditors.map(editor => editor.resource?.toString()),
+			}, {
+				deferred: { applies: [], restoring: true, shutdownSavedIncoming: false },
+				returnedToOriginal: { applies: [], restoring: false },
+				afterClose: { applies: ['empty'], restoring: false },
+				restoredB: [fileB.resource.toString()],
+				restoredA: [fileA.resource.toString()],
+			});
+		});
+	}
 
 	test('the side panel\'s command, run in a chat window, toggles the editor of that window, never the side panel of the main window, whatever key the user binds to it', () => {
 		disposables.add(BaseLayoutController.registerSidePaneToggleAction());

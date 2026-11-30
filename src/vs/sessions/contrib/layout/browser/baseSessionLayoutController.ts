@@ -512,6 +512,8 @@ export abstract class BaseLayoutController extends Disposable {
 		const workspaceFoldersObs = observableFromEvent(
 			this._workspaceContextService.onDidChangeWorkspaceFolders,
 			() => this._workspaceContextService.getWorkspace().folders);
+		const cleanupActive = observableFromEvent(this._editorService.onDidActiveEditorChange,
+			() => this._editorService.activeEditor instanceof SessionWorktreeCleanupEditorInput);
 
 		// Publish the intended working-set owner immediately, before workspace
 		// hydration allows its working set to apply. This prevents live editors
@@ -534,6 +536,10 @@ export abstract class BaseLayoutController extends Disposable {
 		const activeSessionForWorkingSet = derivedObservableWithCache<IEditorWorkingSetTarget>(this, (reader, lastValue) => {
 			const workspaceFolders = workspaceFoldersObs.read(reader);
 			const target = activeEditorWorkingSetTarget.read(reader);
+			// Keep the window-wide cleanup tool alive without treating the incoming owner's editors as restored.
+			if (cleanupActive.read(reader)) {
+				return lastValue ?? { shown: undefined, key: undefined, owner: undefined };
+			}
 			// The target keeps its owner while the session switches between chats that share it; readiness follows the chat
 			// the main window shows of that session now, whose workspace the folders sync to.
 			const live = this._shownByMainWindow(reader);
@@ -610,7 +616,7 @@ export abstract class BaseLayoutController extends Disposable {
 			if (previous.shown && isEqual(current.key, currentWorkingSetTarget.key)) {
 				const immediate = this._takePendingEditorWorkingSetRestore(current.key);
 				if (immediate) {
-					if (isEqual(current.key, this._settledEditorWorkingSetKey)) {
+					if (isEqual(current.key, this._settledEditorWorkingSetKey) && !cleanupActive.get()) {
 						this._applyPendingEditorWorkingSetRestore(immediate);
 					} else {
 						immediate.restore.dispose();
@@ -1316,10 +1322,6 @@ export abstract class BaseLayoutController extends Disposable {
 			if (isStaleChatOwner() || !this._editorWorkingSetService.beginApply(owner)) {
 				return;
 			}
-			// Cleanup is a window-wide tool, including when archiving the open session changes the layout owner.
-			if (this._editorService.activeEditor instanceof SessionWorktreeCleanupEditorInput) {
-				return;
-			}
 			if (sessionResource) {
 				this._unappliedWorkingSets.delete(sessionResource);
 			}
@@ -1437,6 +1439,10 @@ export abstract class BaseLayoutController extends Disposable {
 	}
 
 	private _saveWorkingSet(sessionResource: URI): void {
+		if (this._pendingEditorWorkingSetRestore && isEqual(this._pendingEditorWorkingSetRestore.key, sessionResource)
+			&& !isEqual(this._settledEditorWorkingSetKey, sessionResource)) {
+			return;
+		}
 		const mainEditors = this._editorGroupsService.mainPart.groups.flatMap(group => group.editors);
 		if (this._workingSets.has(sessionResource) && this._unappliedWorkingSets.has(sessionResource) && mainEditors.length > 0 && mainEditors.every(editor => editor instanceof EmptyFileEditorInput)) {
 			return;
