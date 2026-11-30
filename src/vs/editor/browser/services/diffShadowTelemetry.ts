@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
+import { ITelemetryService, TelemetryLevel } from '../../../platform/telemetry/common/telemetry.js';
 import { DiffShadowCaller, IDiffShadowMeasurement } from '../../common/services/diffShadow.js';
 
 export interface IDiffShadowSamplingOptions {
@@ -95,6 +95,10 @@ export class DiffShadowTelemetry {
 	) { }
 
 	tryStart(caller: DiffShadowCaller): number | undefined {
+		// The event would be dropped, so do not spend worker time on it.
+		if (this._telemetryService.telemetryLevel < TelemetryLevel.USAGE) {
+			return undefined;
+		}
 		return this._sampler.tryStart(caller);
 	}
 

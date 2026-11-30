@@ -208,6 +208,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 
 		const originalLines = original.getLinesContent();
 		const modifiedLines = modified.getLinesContent();
+		const sw = shadowId !== undefined ? StopWatch.create() : undefined;
 		const diffComputer = new DiffComputer(originalLines, modifiedLines, {
 			shouldComputeCharChanges: false,
 			shouldPostProcessCharChanges: false,
@@ -215,7 +216,6 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 			shouldMakePrettyDiff: true,
 			maxComputationTime: 1000
 		});
-		const sw = shadowId !== undefined ? StopWatch.create() : undefined;
 		const changes = diffComputer.computeDiff().changes;
 		if (shadowId !== undefined && sw) {
 			this._diffShadowRuns.scheduleDirtyDiff(shadowId, { originalLines, modifiedLines, ignoreTrimWhitespace, currentMs: sw.elapsed(), currentChanges: changes });

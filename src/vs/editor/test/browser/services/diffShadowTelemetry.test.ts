@@ -5,6 +5,8 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { mock } from '../../../../base/test/common/mock.js';
+import { ITelemetryService, TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../../platform/telemetry/common/telemetryUtils.js';
 import { DiffShadowSampler, DiffShadowTelemetry, IDiffShadowSamplingOptions } from '../../../browser/services/diffShadowTelemetry.js';
 import { IDiffShadowMeasurement } from '../../../common/services/diffShadow.js';
@@ -42,7 +44,8 @@ suite('DiffShadowTelemetry', () => {
 
 	test('logs one event per measurement and counts it towards the cap', async () => {
 		const events: { eventName: string; data: unknown }[] = [];
-		const telemetryService = new class extends NullTelemetryServiceShape {
+		const telemetryService = new class extends mock<ITelemetryService>() {
+			override readonly telemetryLevel = TelemetryLevel.USAGE;
 			override publicLog2(eventName?: string, data?: unknown): void {
 				events.push({ eventName: eventName!, data });
 			}
@@ -67,5 +70,10 @@ suite('DiffShadowTelemetry', () => {
 			],
 			next: undefined,
 		});
+	});
+
+	test('does not sample when usage telemetry is disabled', () => {
+		const telemetry = new DiffShadowTelemetry(new NullTelemetryServiceShape(), createSampler([0], [0]));
+		assert.deepStrictEqual(telemetry.tryStart('dirtyDiff'), undefined);
 	});
 });
