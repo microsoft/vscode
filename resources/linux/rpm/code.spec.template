@@ -51,11 +51,6 @@ cp usr/share/zsh/site-functions/_%{name} %{buildroot}%{_datadir}/zsh/site-functi
 %post
 @@COPILOT_LINK_HELPER@@
 
-# Remove the legacy bin command if this is the stable build
-if [ "%{name}" = "code" ]; then
-	rm -f /usr/local/bin/code
-fi
-
 vscode_copilot_link install "%{name}" || :
 
 # Register yum repository
