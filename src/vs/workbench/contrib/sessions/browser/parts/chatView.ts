@@ -17,7 +17,7 @@ import { IEditorOptions } from '../../../../../editor/common/config/editorOption
 import { IAgentsWindowDraft } from '../../../../../platform/window/common/window.js';
 import { defaultProgressBarStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IProgressScope, ScopedProgressIndicator } from '../../../../services/progress/browser/progressIndicator.js';
-import { IChat, ISession } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspaceConfig } from '../../../../services/sessions/common/session.js';
 import { INewSessionDraftSlot } from '../../common/sessionsManagement.js';
 import { IComposerInputSnapshot } from '../../common/newChatDraftState.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
@@ -143,6 +143,8 @@ export interface INewSessionDraftHost {
 export interface INewSessionTarget {
 	/** The folder of the drafts; none for a workspace-less quick chat, which only the Agents window has: an editor window's drafts work in its folder. */
 	readonly folderUri?: URI;
+	/** The `.code-workspace` file the drafts are created in, whose default folder is {@link folderUri}, selected in the composer as its workspace. */
+	readonly workspaceConfig?: ISessionWorkspaceConfig;
 	readonly providerId?: string;
 	readonly sessionTypeId?: string;
 	/** Applied when the session type offers it; otherwise the agent's default model. */
@@ -162,6 +164,8 @@ export interface INewSessionTarget {
 	 * Worktree for it. A draft whose agent cannot is reported, not created in the folder silently.
 	 */
 	readonly placement?: 'worktree';
+	/** Whether {@link placement} is a remembered preference, which the composer drops silently where it cannot apply it. */
+	readonly placementIsPreference?: boolean;
 }
 
 /** A background send of a composer ({@link INewSessionDraftHost.trackBackgroundSend}). */
@@ -209,6 +213,11 @@ export interface ISessionViewHostOptions {
 	 * session is created; `false` by default.
 	 */
 	readonly showComposerHeader?: boolean;
+	/**
+	 * Whether the session header shows that the chat is working, as the tab of a chat editor does, in place of the working
+	 * indicator below the chat; `false` by default.
+	 */
+	readonly showTitleProgress?: boolean;
 	/** Whether the Session Activity Bar shows beside the chats; `true` by default. */
 	readonly showActivityBar?: boolean;
 	/** Options of the inputs of the chats. */
@@ -340,6 +349,11 @@ export abstract class AbstractChatView extends Disposable implements ISerializab
 	 */
 	selectWorkspace(_folderUri: URI, _options?: ISelectWorkspaceOptions): WorkspaceSelectionResult {
 		return 'notReady';
+	}
+
+	/** Views without a workspace picker have no workspace selection. */
+	getWorkspaceSelectionId(): number | undefined {
+		return undefined;
 	}
 
 	applyDraft(_draft: IAgentsWindowDraft, _folderUri: URI | undefined, _options: ISelectWorkspaceOptions, _token: CancellationToken): Promise<WorkspaceSelectionResult> {

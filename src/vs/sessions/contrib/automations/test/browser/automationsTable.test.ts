@@ -32,17 +32,18 @@ import { IAutomationDescriptor } from '../../../../../workbench/contrib/chat/com
 import { AutomationCatalogueState, AutomationMutationGuard, IAutomationService, IGuardedAutomationUpdateResult, IUpdateAutomationOptions } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IAutomationDialogService, IShowAutomationDialogOptions } from '../../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
 import { IAutomationRunner, IAutomationRunDispatch, IAutomationRunOperation } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
-import { SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { AutomationsModalCommands } from '../../browser/automationsModalActions.js';
 import { AutomationCommands } from '../../browser/automationCommands.js';
 import { AutomationsModalWidget } from '../../browser/automationsModalWidget.js';
 import { TableAutomationService, TableEnvironmentService, TableRemoteService, tableAutomation, setupModalHistoryServices } from './automationsTableTestUtils.js';
+import { createDragEvent, fileDataTransfer, ProtectedModeDataTransfer } from './automationDragTestUtils.js';
 import { createTestSession } from '../../../sessions/test/browser/sessionsListTestUtils.js';
 import { SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { AutomationDisableConditionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
-import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionIsArchivedContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 
@@ -123,7 +124,7 @@ suite('Automations modal table', () => {
 			override readonly onDidExecuteCommand = BaseEvent.None;
 			override async executeCommand<T>(id: string, ...args: readonly unknown[]): Promise<T> {
 				commands.push({ id, args });
-				if ([AutomationsModalCommands.createWithAgent.id, AutomationsModalCommands.run.id, AutomationCommands.edit.id, AutomationCommands.run.id].includes(id)) {
+				if ([AutomationsModalCommands.createWithAgent.id, AutomationsModalCommands.run.id, AutomationCommands.edit.id, AutomationCommands.run.id, AutomationCommands.showSharedByOthers.id].includes(id)) {
 					const result: unknown = await services.invokeFunction(CommandsRegistry.getCommand(id)!.handler, ...args);
 					return result as T;
 				}
@@ -651,6 +652,16 @@ suite('Automations modal table', () => {
 		});
 	});
 
+	test('dragging an automation file over the modal offers to import it', () => {
+		const { widget } = setup();
+		const file = new File(['x'], 'review.automation.md', { type: 'text/markdown' });
+		widget.domNode.dispatchEvent(createDragEvent(dom.EventType.DRAG_ENTER, new ProtectedModeDataTransfer(fileDataTransfer(file))));
+		const overlay = widget.domNode.querySelector('.automation-import-drop-overlay');
+		assert.deepStrictEqual({ className: overlay?.className, label: overlay?.textContent }, {
+			className: 'automation-import-drop-overlay visible accept', label: 'Import Automation File',
+		});
+	});
+
 	test('a local view option remains reachable when cloud automations are disabled', async () => {
 		store.add(MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalViewOptions, {
 			command: { id: 'test.localViewOption', title: 'Local View Option' }, group: '2_organize', order: 1,
@@ -722,22 +733,22 @@ suite('Automations modal table', () => {
 	});
 
 	test('follows main visibility for shared automations created by others', async () => {
-		const { automations, configurationService, names } = setup();
+		const { automations, names, openContextMenu, menuService } = setup();
 		automations.automations.set([
 			...automations.automations.get(),
 			tableAutomation('other', 'Other shared', { ownership: 'repository', isCreatedByCurrentUser: false }),
 		], undefined);
-		const hidden = names();
-		await configurationService.setUserConfiguration(SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING, true);
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			affectsConfiguration: key => key === SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING,
-			affectedKeys: new Set([SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING]),
-			change: { keys: [SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING], overrides: [] },
-			source: ConfigurationTarget.USER,
-		});
-		assert.deepStrictEqual({ hidden, shown: names() }, {
-			hidden: ['Alpha manual', 'Bravo daily', 'Charlie shared'],
-			shown: ['Alpha manual', 'Bravo daily', 'Charlie shared', 'Other shared'],
+		const action = () => getFlatActionBarActions(menuService.getMenuActions(AgentsWindowMenus.AutomationsModalViewOptions, openContextMenu(0).contextKeyService!))
+			.find(action => action.id === AutomationCommands.showSharedByOthers.id)!;
+		const snapshot = () => ({ names: names(), checked: action().checked });
+		const hidden = snapshot();
+		await action().run();
+		const shown = snapshot();
+		await action().run();
+		assert.deepStrictEqual({ hidden, shown, hiddenAgain: snapshot() }, {
+			hidden: { names: ['Alpha manual', 'Bravo daily', 'Charlie shared'], checked: false },
+			shown: { names: ['Alpha manual', 'Bravo daily', 'Charlie shared', 'Other shared'], checked: true },
+			hiddenAgain: { names: ['Alpha manual', 'Bravo daily', 'Charlie shared'], checked: false },
 		});
 	});
 

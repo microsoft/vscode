@@ -242,6 +242,7 @@ import './contrib/mcp/browser/mcp.contribution.js';
 import './contrib/mcp/browser/mcp.view.contribution.js';
 import './contrib/chat/browser/chatSessions/chatSessions.contribution.js';
 import './contrib/sessions/browser/editorWindow/editorWindowSessions.contribution.js';
+import './contrib/sessionChanges/browser/sessionChanges.contribution.js';
 import './contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution.js';
 import './contrib/sessions/browser/chatView/chatViewOpenInChatPart.contribution.js';
 import './contrib/sessions/providers/agentsView/browser/agentsViewProviders.contribution.js';
@@ -321,6 +322,9 @@ import './contrib/mergeEditor/browser/mergeEditor.contribution.js';
 
 // Multi Diff Editor
 import './contrib/multiDiffEditor/browser/multiDiffEditor.contribution.js';
+
+// Named Layouts
+import './contrib/namedLayouts/browser/namedLayouts.contribution.js';
 
 // Commands
 import './contrib/commands/common/commands.contribution.js';
