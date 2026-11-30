@@ -89,7 +89,7 @@ suite('SessionsWindowScopeController', () => {
 		// Each Sessions view of the window creates its own controller
 		const createController = () => store.add(new SessionsWindowScopeController(constObservable(false), workspace, configuration, identity, contextKeyService, upcastPartial<IChatEntitlementService>({ sentimentObs: sentiment }),
 			upcastPartial<IAgentsModeService>({ windowFolders, startScope, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event }), storage,
-			sessionWorkspaces, upcastPartial<ISessionsService>({ openNewSession: async options => { newSessions.push(options); return upcastPartial<IOpenNewSessionResult>({}); } })));
+			sessionWorkspaces, upcastPartial<ISessionsService>({ openNewSession: async options => { if (options?.newComposer) { throw new Error('unexpected new composer'); } newSessions.push(options); return upcastPartial<IOpenNewSessionResult>({}); } })));
 		const controller = createController();
 		const filters = () => store.add(new SessionsListFilters(storage, store.add(new NullLogService()), configuration, identity));
 		const setEnabled = async (value: boolean) => {
