@@ -1894,11 +1894,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const separateGroupsAndWorkspaces = this.isSeparateGroupsAndWorkspaces(grouping);
 		const scoped = this.options.scoped?.get() === true;
 		const hasSessionScope = this.options.sessionScope?.get() !== undefined;
-		const scopeBar = this.options.scopeBar?.get() === true;
-		const scopeChips = this.options.scopeChips?.get() === true;
-		const scopePickFixed = this.options.scopePickFixed?.get() === true;
-		const inboxScopeBar = this.options.inboxScopeBar?.get() !== false;
-		const scopedByBar = this.appliesScopeBarPick();
+		const appliesScopeFilters = this.appliesScopeFilters();
+		const appliesScopeBarPick = this.appliesScopeBarPick();
 		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
 		// The user's workspaces list without sessions unless a scope narrows the list, not merely as its scope filters show
 		const narrowed = this.isListNarrowedByScope();
@@ -1911,7 +1908,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const scheduledOnly = !!(this.options.schedulingEnabled?.get() && this.filters.isScheduledOnly());
 		const draftsSection = this.options.pendingSections?.get().find(section => section.id === 'drafts');
 		const pendingFilters = {
-			applyScope: scopedByBar,
+			applyScope: appliesScopeBarPick,
 			ignoreEnvironmentExclusions,
 			providerIds: scopedProviderIds,
 			workspaces: this.workspacesService,
@@ -1943,10 +1940,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			listedWorkspaceLabels,
 			scoped,
 			hasSessionScope,
-			scopeBar,
-			scopeChips,
-			scopePickFixed,
-			inboxScopeBar,
+			appliesScopeFilters,
+			appliesScopeBarPick,
+			ignoreEnvironmentExclusions,
+			hasQuickChatsSection: this.hasQuickChatsSection,
 			listsQuickChats: this.options.listsQuickChats?.get() ?? true,
 			quickChatsInTimeGrouping: !!this.options.quickChatsInTimeGrouping,
 			offersWorktreeFilter: this.options.offersWorktreeFilter?.get() !== false,
@@ -2930,7 +2927,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * placement precedence below custom groups. Date sections share one sort
 	 * order, so a session may render in either of them.
 	 */
-	private getUngroupedSectionIds(session: ISession, listWorkspaces: ISessionListWorkspaces | undefined = this._renderSnapshot.listWorkspaces): readonly string[] {
+	private getUngroupedSectionIds(session: ISession, listWorkspacesContext: Pick<ISessionsListSearchContext, 'listWorkspaces'> = this._renderSnapshot): readonly string[] {
 		if (this.options.grouping() === SessionsGrouping.Inbox) {
 			return [this.getInboxSection(session)];
 		}
@@ -2942,7 +2939,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return [QUICK_CHATS_SECTION_ID];
 		}
 		if (grouping !== SessionsGrouping.Date) {
-			return [getSessionGroupingSectionId(session, grouping, listWorkspaces)];
+			return [getSessionGroupingSectionId(session, grouping, listWorkspacesContext.listWorkspaces)];
 		}
 		return DATE_SECTION_IDS;
 	}
@@ -5696,7 +5693,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (repository) {
 			add('repository', `${repository.owner}/${repository.name}`);
 		}
-		for (const name of this.getSessionGroupSearchNames(session, searchContext.comparisonSectionIds, searchContext.listWorkspaces)) {
+		for (const name of this.getSessionGroupSearchNames(session, searchContext)) {
 			add('group', name);
 		}
 		for (const folder of workspace?.folders ?? []) {
@@ -5721,10 +5718,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * {@link getRowGroupDepth}, that is the group the session is a member of, or else the group that its workspace,
 	 * repository, or environment section is placed in, and their parents.
 	 */
-	private getSessionGroupSearchNames(session: ISession, comparisonSectionIds: ReadonlyMap<string, string> = this._renderSnapshot.comparisonSectionIds, listWorkspaces: ISessionListWorkspaces | undefined = this._renderSnapshot.listWorkspaces): string[] {
+	private getSessionGroupSearchNames(session: ISession, searchContext: Pick<ISessionsListSearchContext, 'comparisonSectionIds' | 'listWorkspaces'> = this._renderSnapshot): string[] {
 		let groupId = this.getRenderedSessionGroup(session)?.id;
 		if (groupId === undefined && !session.isArchived.get() && !this.isSessionPinned(session)) {
-			const [sectionId] = this.getUngroupedSectionIds(session, listWorkspaces);
+			const [sectionId] = this.getUngroupedSectionIds(session, searchContext);
 			groupId = sectionId === undefined ? undefined : this.getSectionParentId(sectionId);
 		}
 		const names: string[] = [];
@@ -5737,7 +5734,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			// A comparison's header shows its title rather than its group's name.
 			names.push(this.sessionComparisonService.comparisons.get().find(comparison => comparison.groupId === group.id)?.title ?? group.name);
-			const comparisonSectionId = comparisonSectionIds.get(group.id);
+			const comparisonSectionId = searchContext.comparisonSectionIds.get(group.id);
 			groupId = group.parentId ?? (comparisonSectionId === undefined ? undefined : this.getSectionParentId(comparisonSectionId));
 		}
 		return names;

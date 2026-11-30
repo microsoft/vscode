@@ -232,10 +232,10 @@ export interface ISessionsListModelInput {
 	readonly listedWorkspaceLabels: readonly string[];
 	readonly scoped: boolean;
 	readonly hasSessionScope: boolean;
-	readonly scopeBar: boolean;
-	readonly scopeChips: boolean;
-	readonly scopePickFixed: boolean;
-	readonly inboxScopeBar: boolean;
+	readonly appliesScopeFilters: boolean;
+	readonly appliesScopeBarPick: boolean;
+	readonly ignoreEnvironmentExclusions: boolean;
+	readonly hasQuickChatsSection: boolean;
 	readonly listsQuickChats: boolean;
 	readonly quickChatsInTimeGrouping: boolean;
 	readonly offersWorktreeFilter: boolean;
@@ -341,11 +341,8 @@ export interface IPrecomputedInboxFilter extends ISessionsListFilterResult {
 export function filterSessionsForList(input: ISessionsListModelInput): ISessionsListFilterResult {
 	const {
 		sessions,
-		grouping,
-		scopeBar,
-		scopeChips,
-		scopePickFixed,
-		inboxScopeBar,
+		appliesScopeBarPick,
+		ignoreEnvironmentExclusions,
 		listsQuickChats,
 		offersWorktreeFilter,
 		excludeArchived,
@@ -364,10 +361,6 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 		extUri,
 	} = input;
 
-	const inbox = grouping === SessionsGrouping.Inbox;
-	const appliesScopeFilters = scopePickFixed || scopeBar || scopeChips;
-	const scopedByBar = (inbox && inboxScopeBar) || appliesScopeFilters;
-	const ignoreEnvironmentExclusions = inbox || (scopeBar && !scopePickFixed);
 	const isEligible = (session: ISession) => isSessionInScope(session) && (listsQuickChats || !isQuickChatSession(session));
 	let filtered = sessions.filter(isEligible);
 	const availableWorktrees = offersWorktreeFilter ? getWorktreeFilterKeys(filtered, () => true, extUri) : new Set<string>();
@@ -399,7 +392,7 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 	if (pendingSessionMoves.size > 0) {
 		filtered = filtered.filter(session => !pendingSessionMoves.has(session.sessionId));
 	}
-	if (scopedByBar) {
+	if (appliesScopeBarPick) {
 		filtered = filtered.filter(session => matchesInboxScope(session));
 	}
 	filtered = filtered.filter(session => {
@@ -427,10 +420,9 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		listedWorkspaceLabels,
 		scoped,
 		hasSessionScope,
-		scopeBar,
-		scopeChips,
-		scopePickFixed,
-		inboxScopeBar,
+		appliesScopeFilters,
+		appliesScopeBarPick,
+		hasQuickChatsSection,
 		excludeArchived,
 		archivedSessionsAvailable,
 		archivedSectionLabel,
@@ -482,9 +474,6 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	} = input;
 
 	const inbox = grouping === SessionsGrouping.Inbox;
-	const appliesScopeFilters = scopePickFixed || scopeBar || scopeChips;
-	const scopedByBar = (inbox && inboxScopeBar) || appliesScopeFilters;
-	const hasQuickChatsSection = scopeBar || !scoped;
 	const quickChatsInTimeGrouping = input.quickChatsInTimeGrouping && hasQuickChatsSection;
 	const renderValidUntil = computeRenderValidUntil(sessions, now);
 
@@ -636,10 +625,10 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			if (!comparison) {
 				continue;
 			}
-			const comparisonSessions = scopedByBar && hasInboxScope
+			const comparisonSessions = appliesScopeBarPick && hasInboxScope
 				? sortedMembersByGroupId.get(group.id)!
 				: getComparisonSessions(comparison, getSessionByResource);
-			if ((scopedByBar && hasInboxScope && comparisonSessions.length === 0) || !isComparisonInScope(comparison)) {
+			if ((appliesScopeBarPick && hasInboxScope && comparisonSessions.length === 0) || !isComparisonInScope(comparison)) {
 				continue;
 			}
 			const environmentId = grouping === SessionsGrouping.Environment
@@ -1188,7 +1177,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 							element: {
 								placeholder: true as const,
 								sectionId: id,
-								label: scopedByBar && hasInboxScope ? localize('inboxScopeEmpty', "No Inbox activity matches this scope.") : localize('inboxEmpty', "Your inbox is clear"),
+								label: appliesScopeBarPick && hasInboxScope ? localize('inboxScopeEmpty', "No Inbox activity matches this scope.") : localize('inboxEmpty', "Your inbox is clear"),
 							},
 						}],
 					};

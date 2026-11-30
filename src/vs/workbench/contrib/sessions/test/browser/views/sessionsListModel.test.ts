@@ -112,10 +112,10 @@ suite('Sessions - SessionsListModel', () => {
 			listedWorkspaceLabels: [],
 			scoped: false,
 			hasSessionScope: false,
-			scopeBar: false,
-			scopeChips: false,
-			scopePickFixed: false,
-			inboxScopeBar: true,
+			appliesScopeFilters: false,
+			appliesScopeBarPick: false,
+			ignoreEnvironmentExclusions: false,
+			hasQuickChatsSection: true,
 			listsQuickChats: true,
 			quickChatsInTimeGrouping: false,
 			offersWorktreeFilter: true,
@@ -389,21 +389,24 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
-	test('applies scopeBar and list-side session scope consistently across filtering, quick chats, and empty placeholder', () => {
+	test('applies resolved scope policy and list-side session scope consistently across filtering, quick chats, and empty placeholder', () => {
 		const here = createSession('here', { workspaceLabel: 'Repo', updatedAt: NOW - 2_000 });
 		const other = createSession('other', { workspaceLabel: 'Other', updatedAt: NOW - 1_000 });
 		const quick = createSession('quick', { quickChat: true, updatedAt: NOW - 500 });
-		const observedScopedByBar: boolean[] = [];
+		const observedIgnoreEnvExclusions: boolean[] = [];
 
 		const barQuickOnly = buildSessionsListModel(createInput({
 			grouping: SessionsGrouping.Workspace,
 			sessions: [here, other, quick],
 			scoped: true,
-			scopeBar: true,
+			appliesScopeFilters: true,
+			appliesScopeBarPick: true,
+			ignoreEnvironmentExclusions: true,
+			hasQuickChatsSection: true,
 			activeSession: other,
 			isSessionInScope: session => session.sessionId === 'quick',
-			matchesFilter: (_session, scopedByBar) => {
-				observedScopedByBar.push(scopedByBar);
+			matchesFilter: (_session, ignoreEnvExclusions) => {
+				observedIgnoreEnvExclusions.push(ignoreEnvExclusions);
 				return true;
 			},
 			matchesInboxScope: session => session.sessionId === 'quick',
@@ -416,23 +419,13 @@ suite('Sessions - SessionsListModel', () => {
 			isSessionInScope: () => false,
 		}));
 
-		const fixedPickEnvFlag: boolean[] = [];
-		buildSessionsListModel(createInput({
-			grouping: SessionsGrouping.Workspace,
-			sessions: [here],
-			scopeBar: true,
-			scopePickFixed: true,
-			matchesFilter: (_session, ignoreEnvExclusions) => {
-				fixedPickEnvFlag.push(ignoreEnvExclusions);
-				return true;
-			},
-		}));
-
 		const chipsEnvFlag: boolean[] = [];
 		const chipsEmpty = buildSessionsListModel(createInput({
 			grouping: SessionsGrouping.Workspace,
 			sessions: [here],
-			scopeChips: true,
+			appliesScopeFilters: true,
+			appliesScopeBarPick: true,
+			ignoreEnvironmentExclusions: false,
 			matchesFilter: (_session, ignoreEnvExclusions) => {
 				chipsEnvFlag.push(ignoreEnvExclusions);
 				return true;
@@ -442,15 +435,13 @@ suite('Sessions - SessionsListModel', () => {
 
 		assert.deepStrictEqual({
 			barTree: describeNodes(barQuickOnly.children),
-			scopedByBar: observedScopedByBar,
-			fixedPickEnvFlag,
+			ignoreEnvExclusions: observedIgnoreEnvExclusions,
 			chipsEnvFlag,
 			chipsTree: describeNodes(chipsEmpty.children),
 			emptyTree: describeNodes(emptySessionScope.children),
 		}, {
 			barTree: [{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'quick' }] }],
-			scopedByBar: [true],
-			fixedPickEnvFlag: [false],
+			ignoreEnvExclusions: [true],
 			chipsEnvFlag: [false],
 			chipsTree: [{ placeholder: SCOPE_EMPTY_PLACEHOLDER_ID }],
 			emptyTree: [{ placeholder: SCOPE_EMPTY_PLACEHOLDER_ID }],
@@ -628,7 +619,7 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
-	test('ignores hidden Inbox scope bar pick when inboxScopeBar is false', () => {
+	test('applies appliesScopeBarPick consistently to Inbox filtering and empty placeholder', () => {
 		const ready = createSession('r1', { status: SessionStatus.NeedsInput, updatedAt: NOW - 500 });
 		const attention = new Map<string, IInboxSessionAttention>([
 			['r1', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false }],
@@ -638,7 +629,7 @@ suite('Sessions - SessionsListModel', () => {
 			grouping: SessionsGrouping.Inbox,
 			sessions: [ready],
 			inboxAttention: attention,
-			inboxScopeBar: false,
+			appliesScopeBarPick: false,
 			hasInboxScope: true,
 			matchesInboxScope: () => false,
 		}));
@@ -646,17 +637,29 @@ suite('Sessions - SessionsListModel', () => {
 		const hiddenBarEmpty = buildSessionsListModel(createInput({
 			grouping: SessionsGrouping.Inbox,
 			sessions: [],
-			inboxScopeBar: false,
+			appliesScopeBarPick: false,
 			hasInboxScope: true,
 		}));
-		const emptyPlaceholder = [...(hiddenBarEmpty.children[0]?.children ?? [])][0]?.element;
+		const hiddenEmptyPlaceholder = [...(hiddenBarEmpty.children[0]?.children ?? [])][0]?.element;
+
+		const shownBarEmpty = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Inbox,
+			sessions: [ready],
+			inboxAttention: attention,
+			appliesScopeBarPick: true,
+			hasInboxScope: true,
+			matchesInboxScope: () => false,
+		}));
+		const shownEmptyPlaceholder = [...(shownBarEmpty.children[0]?.children ?? [])][0]?.element;
 
 		assert.deepStrictEqual({
 			populatedTree: describeNodes(hiddenBarPopulated.children),
-			emptyLabel: emptyPlaceholder && isSessionPlaceholder(emptyPlaceholder) ? emptyPlaceholder.label : undefined,
+			hiddenEmptyLabel: hiddenEmptyPlaceholder && isSessionPlaceholder(hiddenEmptyPlaceholder) ? hiddenEmptyPlaceholder.label : undefined,
+			shownEmptyLabel: shownEmptyPlaceholder && isSessionPlaceholder(shownEmptyPlaceholder) ? shownEmptyPlaceholder.label : undefined,
 		}, {
 			populatedTree: [{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'r1' }] }],
-			emptyLabel: 'Your inbox is clear',
+			hiddenEmptyLabel: 'Your inbox is clear',
+			shownEmptyLabel: 'No Inbox activity matches this scope.',
 		});
 	});
 });
