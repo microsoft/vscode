@@ -157,10 +157,8 @@
 		font-size: var(--vscode-fontSize-body1);
 		white-space: nowrap;
 		cursor: pointer;
-		/* A tab too wide for the header cuts its label short, so that every tab stays in reach */
 		flex: 0 1 auto;
 		min-width: 0;
-		overflow: hidden;
 		color: var(--vscode-tab-inactiveForeground);
 		background-color: var(--vscode-tab-inactiveBackground);
 
@@ -185,8 +183,10 @@
 			display: none;
 		}
 
+		/* A tab too wide for the header cuts its label short, so that every tab stays in reach */
 		.modal-editor-tab-label {
 			min-width: 0;
+			overflow: hidden;
 		}
 
 		.monaco-icon-label {
@@ -284,6 +284,8 @@
 		--modern-ui-editor-tab-unfocused-active-background: var(--modern-ui-connected-tab-active-background);
 		--modern-ui-editor-tab-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
 		--modern-ui-editor-tab-unfocused-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
+		/* Room for the curve after the last tab, which the tabs clip at their end */
+		padding-inline-end: var(--modern-ui-connected-tab-shoulder-radius);
 	}
 
 	.modal-editor-tab {
