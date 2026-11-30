@@ -194,7 +194,11 @@ as it would above DOM text:
 
 Content widgets and carets get positions from the renderer through
 `RenderingContext`,
-because the DOM view lines hold no text in this mode. The renderer loads
+because the DOM view lines hold no text in this mode. They measure before the
+frame presents, so the renderer gets the editor's configuration as soon as an
+option or the model's tab size changes; otherwise the frame that applies a font
+change would place them, and set the scroll width, in the previous font. The
+renderer loads
 asynchronously, and until then these measurements find nothing, so the caret
 and widgets stay hidden. When it is ready, `View` renders every part again
 rather than waiting for an event that may never come: a click in an empty
