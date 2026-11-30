@@ -1212,6 +1212,51 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
+		test('closing from a tab leaves pinned editors to middle clicks, other selected editors and the focus alone', async () => {
+			const { parts, editorService } = await createModalEditorService('some');
+			const models = disposables.add(new TestHeaderTabEditorInput('Models', true));
+			const json = disposables.add(new TestHeaderTabEditorInput('models.json', false));
+			const yaml = disposables.add(new TestHeaderTabEditorInput('router.yaml', false));
+			const notes = disposables.add(new TestHeaderTabEditorInput('notes.md', false));
+			await editorService.openEditor(models, { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(json, { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(notes, { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(yaml, { pinned: true }, MODAL_GROUP);
+			const modalPart = parts.activeModalEditorPart!;
+			const group = modalPart.activeGroup;
+			const tab = (name: string) => Array.from((modalPart.modalElement as HTMLElement).querySelectorAll<HTMLElement>('.modal-editor-tabs [role="tab"]')).find(tab => tab.textContent === name)!;
+			const names = () => group.editors.map(editor => editor.getName());
+			const snapshots: unknown[] = [];
+
+			// A pinned editor is kept from closing on a middle click, as in the tabs of an editor group
+			group.stickEditor(json);
+			tab('models.json').dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+			await timeout(0);
+			snapshots.push(names());
+			group.unstickEditor(json);
+
+			// A selection of several editors is not closed along with the editor of the tab
+			await group.setSelection(yaml, [models]);
+			const editorClosed = Event.toPromise(group.onDidCloseEditor);
+			tab('router.yaml').querySelector<HTMLElement>('.modal-editor-tab-actions .action-label')!.click();
+			await editorClosed;
+			snapshots.push(names());
+
+			// Closing an inactive editor keeps the focus on the active tab
+			await group.openEditor(models);
+			tab('Models').focus();
+			await group.closeEditor(json);
+			snapshots.push({ tabs: names(), focused: (modalPart.modalElement as HTMLElement).ownerDocument.activeElement?.textContent });
+
+			assert.deepStrictEqual(snapshots, [
+				['models.json', 'Models', 'notes.md', 'router.yaml'],
+				['models.json', 'Models', 'notes.md'],
+				{ tabs: ['Models', 'notes.md'], focused: 'Models' },
+			]);
+
+			await modalPart.close();
+		});
+
 		test('leaves the tabs to the editor group when it shows them', async () => {
 			const { parts, editorService } = await createModalEditorService('all');
 

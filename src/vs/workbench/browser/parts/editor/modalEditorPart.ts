@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/modalEditorPart.css';
-import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventType, getWindow, hide, IDimension, isHTMLElement, setVisibility, show } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventType, getWindow, hide, IDimension, isAncestorOfActiveElement, isHTMLElement, setVisibility, show } from '../../../../base/browser/dom.js';
 import { GlobalPointerMoveMonitor } from '../../../../base/browser/globalPointerMoveMonitor.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { ActionBar, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
@@ -35,7 +35,7 @@ import { EditorCommandsContextActionRunner } from './editorTabsControl.js';
 import { IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, USE_MODAL_EDITOR_SETTING, UseModalEditorMode } from '../../../services/editor/common/editorService.js';
 import { EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaContext, EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, EditorPartModalSidebarVisibleContext } from '../../../common/contextkeys.js';
-import { EditorInputCapabilities, EditorResourceAccessor, IEditorCommandsContext, SideBySideEditor, Verbosity } from '../../../common/editor.js';
+import { EditorCloseMethod, EditorInputCapabilities, EditorResourceAccessor, IEditorCommandsContext, preventEditorClose, SideBySideEditor, Verbosity } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { ResourceLabel } from '../../labels.js';
 import { IHostService } from '../../../services/host/browser/host.js';
@@ -529,11 +529,13 @@ export class ModalEditorPart {
 				actions = editorTabDisposables.add(new ActionBar(append(element, $('div.modal-editor-tab-actions')), { ariaLabel: localize('modalEditorTabActions', "Tab actions"), actionRunner }));
 				actions.push(closeEditorAction, { icon: true, label: false, keybinding: this.keybindingService.lookupKeybinding(closeEditorAction.id)?.getLabel() });
 
-				// Close on middle click, as the tabs of an editor group do
+				// Close on middle click, as the tabs of an editor group do, unless a pinned editor is kept from closing that way
 				editorTabDisposables.add(addDisposableListener(element, EventType.AUXCLICK, e => {
 					if (e.button === 1) {
 						EventHelper.stop(e, true);
-						actionRunner.run(closeEditorAction);
+						if (!preventEditorClose(group, editor, EditorCloseMethod.MOUSE, editorPart.partOptions)) {
+							actionRunner.run(closeEditorAction);
+						}
 					}
 				}));
 			}
@@ -580,8 +582,16 @@ export class ModalEditorPart {
 				&& group.editors.some(editor => resolveModalEditorOptions(editor)?.showEditorsInHeader);
 			const editors = showEditorTabs ? group.editors : [];
 
+			// The header shows one selected tab, so a selection of several editors
+			// made in the tabs of the group is not left for a tab to close
+			if (showEditorTabs && group.activeEditor && group.selectedEditors.length > 1) {
+				void group.setSelection(group.activeEditor, []);
+			}
+
 			// Keep the tabs of unchanged editors, and with them the keyboard focus
+			let restoreFocus = false;
 			if (!equals(editors, [...editorTabs.keys()])) {
+				restoreFocus = isAncestorOfActiveElement(editorTabsList);
 				editorTabDisposables.clear();
 				editorTabs.clear();
 				clearNode(editorTabsList);
@@ -607,6 +617,11 @@ export class ModalEditorPart {
 				tab.element.setAttribute('aria-selected', String(active));
 				tab.element.tabIndex = active ? 0 : -1; // Only the active tab can be focused into
 				tab.actions?.setFocusable(active);
+			}
+
+			// A focused tab that is gone hands the focus to the active tab, so it stays in the modal
+			if (restoreFocus && group.activeEditor) {
+				editorTabs.get(group.activeEditor)?.element.focus();
 			}
 
 			headerElement.classList.toggle('has-editor-tabs', showEditorTabs);
