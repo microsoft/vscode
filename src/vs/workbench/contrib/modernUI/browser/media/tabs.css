@@ -932,7 +932,7 @@
 }
 
 .modern-ui-tabs .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .action-label,
-.modern-ui-tabs.agent-sessions-workbench:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked):not(:hover):not(:focus) > .action-label {
+.modern-ui-tabs.agent-sessions-workbench:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked):not(:hover):not(:focus) > .action-label {
 	color: var(--vscode-modernTab-activeForeground) !important;
 }
 

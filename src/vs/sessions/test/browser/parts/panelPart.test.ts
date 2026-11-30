@@ -6,6 +6,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { Color } from '../../../../base/common/color.js';
 import { IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -21,6 +22,10 @@ import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts, Position } 
 import { ViewDescriptorService } from '../../../../workbench/services/views/browser/viewDescriptorService.js';
 import { TestLayoutService, workbenchInstantiationService } from '../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestConfigurationService } from '../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ColorScheme } from '../../../../platform/theme/common/theme.js';
+import { editorBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { PANEL_INACTIVE_TITLE_FOREGROUND } from '../../../../workbench/common/theme.js';
+import { ColorThemeData } from '../../../../workbench/services/themes/common/colorThemeData.js';
 // eslint-disable-next-line local/code-import-patterns
 import '../../../../workbench/contrib/modernUI/browser/media/tabs.css';
 import { PanelPart } from '../../../browser/parts/panelPart.js';
@@ -630,6 +635,32 @@ suite('Sessions - Panel Part', () => {
 			themeTabBorder: 'rgb(170, 187, 204)',
 			themeHeaderBorder: 'rgb(221, 238, 255)',
 		});
+	});
+
+	test('high contrast panel tabs retain their semantic inactive foreground', () => {
+		for (const [themeClass, scheme] of [['hc-black', ColorScheme.HIGH_CONTRAST_DARK], ['hc-light', ColorScheme.HIGH_CONTRAST_LIGHT]] as const) {
+			const theme = ColorThemeData.createUnloadedThemeForThemeType(scheme);
+			const foreground = theme.getColor(PANEL_INACTIVE_TITLE_FOREGROUND)!;
+			const background = theme.getColor(editorBackground)!;
+			const root = mainWindow.document.createElement('div');
+			root.className = `monaco-workbench agent-sessions-workbench modern-ui-tabs ${themeClass}`;
+			root.style.setProperty('--vscode-foreground', foreground.toString());
+			root.style.setProperty('--vscode-agentsPanel-background', background.toString());
+			root.style.setProperty('--vscode-editorGroupHeader-tabsBackground', background.toString());
+			mainWindow.document.body.appendChild(root);
+			disposables.add({ dispose: () => root.remove() });
+			const { secondActionItem } = createPanelTab(root);
+			const label = secondActionItem.querySelector<HTMLElement>('.action-label')!;
+			label.style.color = foreground.toString();
+			const pill = mainWindow.getComputedStyle(label).color;
+			root.classList.add('modern-ui-connected-editor-tabs');
+			const connected = mainWindow.getComputedStyle(label).color;
+			assert.deepStrictEqual({ pill, connected, meetsTextContrast: foreground.getContrastRatio(background) >= 4.5 }, {
+				pill: Color.Format.CSS.formatRGB(foreground),
+				connected: Color.Format.CSS.formatRGB(foreground),
+				meetsTextContrast: true,
+			}, themeClass);
+		}
 	});
 
 	test('lets the panel frame own only the first connected tab leading edge', () => {

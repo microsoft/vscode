@@ -783,6 +783,10 @@
 	background-color: var(--modern-ui-editor-tab-action-hover-background);
 }
 
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group:not(.modern-ui-editor-tab-group-active) .session-chat-tabs-bar .chat-composite-bar-tab:not(.active) > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-action-unfocused-hover-background);
+}
+
 .modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab.active > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
 	background-color: var(--modern-ui-editor-tab-custom-action-active-background, transparent);
 }
