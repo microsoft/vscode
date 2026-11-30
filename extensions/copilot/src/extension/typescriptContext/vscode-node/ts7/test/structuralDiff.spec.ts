@@ -83,6 +83,27 @@ suite('TypeScript 7 structural diff', () => {
 		});
 	});
 
+	// Like the documents of a pull request, which name the file of the repository either by its local path or by its path in the repository.
+	for (const [kind, fileUri] of [
+		['local', vscode.Uri.file(path.join(fixtureDirectory, 'component.tsx')).with({ scheme: 'pr', query: JSON.stringify({ isBase: false }) })],
+		['repository', vscode.Uri.from({ scheme: 'githubcommit', path: '/src/component.tsx', query: JSON.stringify({ commit: 'head' }) })],
+	] as const) {
+		test(`analyzes a document without a backing file using its ${kind} path to choose how to parse the contents`, async () => {
+			const original = 'function View() { return <div>1</div>; }';
+			const modified = 'function View() { return <div>2</div>; }';
+			const result = await compute(original, modified, [{
+				originalRange: rangeOf(original, '1'), modifiedRange: rangeOf(modified, '2'),
+			}], fileUri, 'typescriptreact', fileUri.with({ query: JSON.stringify({ isBase: true }) }));
+			assert.deepStrictEqual({
+				names: result.root.children.map(node => node.modifiedItem?.name),
+				requests: native.requests,
+			}, {
+				names: ['View'],
+				requests: [fileUri.fsPath, fileUri.fsPath],
+			});
+		});
+	}
+
 	test('keeps simultaneous staged and unstaged requests for the same backing file isolated', async () => {
 		const head = 'function before() { return 1; }';
 		const index = 'function renamed() { return 1; }';

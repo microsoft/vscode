@@ -25,7 +25,7 @@ interface StructuralDiffApiProvider extends vscode.Disposable {
 
 /**
  * Parses only the supplied document contents, independently of any project, so that computing a structural diff
- * neither updates a project nor discards its type checker. The backing file only determines how the contents are
+ * neither updates a project nor discards its type checker. The file name only determines how the contents are
  * parsed, for example as TSX.
  */
 export class TS7StructuralDiffProvider implements vscode.StructuralDiffProvider, vscode.Disposable {
@@ -37,8 +37,8 @@ export class TS7StructuralDiffProvider implements vscode.StructuralDiffProvider,
 	}
 
 	async provideStructuralDiff(originalDocument: vscode.TextDocument, modifiedDocument: vscode.TextDocument, context: vscode.StructuralDiffContext, token: vscode.CancellationToken): Promise<vscode.StructuralDiff | undefined> {
-		const fileUri = StructuralDiffDocuments.getBackingFile(modifiedDocument);
-		if (fileUri === undefined) {
+		const fileName = StructuralDiffDocuments.getFileName(modifiedDocument);
+		if (fileName === undefined) {
 			return undefined;
 		}
 		const checkCancellation = StructuralDiffDocuments.createCancellationCheck(originalDocument, modifiedDocument, token);
@@ -51,10 +51,10 @@ export class TS7StructuralDiffProvider implements vscode.StructuralDiffProvider,
 			return undefined;
 		}
 		let result: vscode.StructuralDiff;
-		const original = await api.createSourceFile(fileUri.fsPath, originalText);
+		const original = await api.createSourceFile(fileName, originalText);
 		try {
 			checkCancellation();
-			const modified = await api.createSourceFile(fileUri.fsPath, modifiedText);
+			const modified = await api.createSourceFile(fileName, modifiedText);
 			try {
 				checkCancellation();
 				result = computeStructuralDiff(original.sourceFile, modified.sourceFile, context, token);

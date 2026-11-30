@@ -14,13 +14,25 @@ import { URI } from '../../../util/vs/base/common/uri';
 export namespace StructuralDiffDocuments {
 
 	/**
+	 * Returns the name of the file whose version the modified document shows, or `undefined` if the document is not
+	 * a TypeScript document. The name decides how both texts are parsed, names the root item and identifies test
+	 * files; the file is not read. Documents without a backing file, for example those of a pull request, are named
+	 * by their path.
+	 */
+	export function getFileName(document: vscode.TextDocument): string | undefined {
+		if (!isTypeScript(document)) {
+			return undefined;
+		}
+		return (getBackingFile(document) ?? document.uri).fsPath;
+	}
+
+	/**
 	 * Returns the file whose version the modified document shows, or `undefined` if the document is not
 	 * a TypeScript working file or Git snapshot. A Git snapshot is resolved from its metadata rather than
 	 * its possibly decorated path.
 	 */
 	export function getBackingFile(document: vscode.TextDocument): vscode.Uri | undefined {
-		if ((document.uri.scheme !== 'file' && document.uri.scheme !== 'git')
-			|| (document.languageId !== 'typescript' && document.languageId !== 'typescriptreact')) {
+		if ((document.uri.scheme !== 'file' && document.uri.scheme !== 'git') || !isTypeScript(document)) {
 			return undefined;
 		}
 		if (document.uri.scheme === 'file') {
@@ -48,5 +60,9 @@ export namespace StructuralDiffDocuments {
 				throw new CancellationError();
 			}
 		};
+	}
+
+	function isTypeScript(document: vscode.TextDocument): boolean {
+		return document.languageId === 'typescript' || document.languageId === 'typescriptreact';
 	}
 }

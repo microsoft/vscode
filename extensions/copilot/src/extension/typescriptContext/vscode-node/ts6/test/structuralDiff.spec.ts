@@ -61,6 +61,26 @@ suite('TypeScript 6 structural diff', () => {
 		});
 	});
 
+	test('sends the path of a document without a backing file, such as that of a pull request', async () => {
+		const fileNames: string[] = [];
+		const provider = new TS6StructuralDiffProvider(async args => {
+			fileNames.push(args.fileName);
+			return serve(args);
+		});
+		const prUri = uri.with({ scheme: 'pr', query: JSON.stringify({ isBase: false }) });
+		const original = 'function review() { return 1; }';
+		const modified = 'function review() { return 2; }';
+		const result = await provider.provideStructuralDiff(
+			createTextDocumentData(prUri.with({ query: JSON.stringify({ isBase: true }) }), original, 'typescript').document,
+			createTextDocumentData(prUri, modified, 'typescript').document,
+			{ changes: [{ originalRange: rangeOf(original, '1'), modifiedRange: rangeOf(modified, '2') }] },
+			CancellationToken.None);
+		assert.deepStrictEqual({ fileNames, names: result?.root.children?.map(node => node.modifiedItem?.name) }, {
+			fileNames: [uri.fsPath],
+			names: ['review'],
+		});
+	});
+
 	for (const [name, response, error] of [
 		['a plugin failure', { seq: 0, type: 'response', command: '_.copilot.structuralDiff', request_seq: 0, success: true, body: { error: protocol.ErrorCode.exception, message: 'Plugin failed' } }, /Plugin failed/],
 		['a cancelled request', { type: 'cancelled' }, isCancellationError],
@@ -101,6 +121,15 @@ suite('TypeScript 6 structural diff', () => {
 		const provider = new TS6StructuralDiffProvider(async () => { throw failure; }, async () => { throw new Error('File not found'); });
 		const document = createTextDocumentData(toGitUri(uri, ''), 'const value = 1;', 'typescript').document;
 		await assert.rejects(provider.provideStructuralDiff(document, document, { changes: [] }, CancellationToken.None), error => error === failure);
+	});
+
+	test('rejects with the request failure without opening a file when a document without a backing file is requested before tsserver has a project', async () => {
+		const failure = new Error('Unrecognized JSON command: _.copilot.structuralDiff');
+		const opened: vscode.Uri[] = [];
+		const provider = new TS6StructuralDiffProvider(async () => { throw failure; }, async fileUri => { opened.push(fileUri); });
+		const document = createTextDocumentData(uri.with({ scheme: 'pr' }), 'const value = 1;', 'typescript').document;
+		await assert.rejects(provider.provideStructuralDiff(document, document, { changes: [] }, CancellationToken.None), error => error === failure);
+		assert.deepStrictEqual(opened, []);
 	});
 
 	test('does not send a request for an already cancelled request', async () => {
