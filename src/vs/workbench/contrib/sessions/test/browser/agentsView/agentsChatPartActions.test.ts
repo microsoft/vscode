@@ -11,7 +11,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, WorkbenchMode } from '../../../../../../platform/workspace/common/workspace.js';
 import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_ID } from '../../../../../common/chatSessionCommands.js';
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
@@ -29,7 +29,7 @@ import { KeybindingsRegistry } from '../../../../../../platform/keybinding/commo
 import { Menus } from '../../../browser/menus.js';
 import { SessionIsCreatedContext, SessionSupportsRenameContext } from '../../../common/contextkeys.js';
 import { INewSessionTarget } from '../../../browser/parts/chatView.js';
-import { ISessionSection, SessionItemContextMenuId, SessionSectionToolbarMenuId } from '../../../browser/views/sessionsList.js';
+import { SessionItemContextMenuId } from '../../../browser/views/sessionsListCommon.js';
 import { buildTestSession } from '../../common/testSessionBuilder.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { isEqual, isEqualOrParent } from '../../../../../../base/common/resources.js';
@@ -54,7 +54,8 @@ suite('Agents chat part actions', () => {
 	function run(commandId: string, arg: unknown, folderOptions?: IEditorWindowComposerFolderOptions, chatPart = true) {
 		const opened: { readonly target: INewSessionTarget | undefined; readonly newComposer: boolean | undefined }[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ onDidChangeWorkspaceFolders: Event.None, getWorkspace: () => upcastPartial<IWorkspace>({ folders: [] }) }));
+		// A window about a workspace, outside the Agents mode, whose folders the composers' folder options govern
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ onDidChangeWorkspaceFolders: Event.None, getWorkspace: () => upcastPartial<IWorkspace>({ folders: [] }), onDidChangeWorkbenchScope: Event.None, getWorkbenchScope: () => URI.file('/work/repo'), onDidChangeWorkbenchMode: Event.None, getWorkbenchMode: () => WorkbenchMode.Editor }));
 		const composerFolders = instantiationService.createInstance(EditorWindowComposerFoldersService);
 		if (folderOptions) {
 			store.add(composerFolders.setComposerFolderOptions(() => folderOptions));
@@ -82,44 +83,18 @@ suite('Agents chat part actions', () => {
 
 	const menuWhen = (menu: Parameters<typeof MenuRegistry.getMenuItems>[0], commandId: string) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).find(item => item.command.id === commandId)?.when?.serialize();
 
-	test('starts a new session in the worktree of a Worktree section, as its latest session, but not in its Other section; and in the folder of a session', async () => {
+	test('starts a new session in the folder of a session, also in the Chat view while no chat part presents the window\'s sessions', async () => {
 		store.add(registerAgentsViewNewSessionActions());
-		const older = createSession('older', '/work/repo', '/work/repo.worktrees/feature', 1);
-		const latest = { ...createSession('latest', '/work/repo', '/work/repo.worktrees/feature', 2), sessionType: 'claude' };
-		const section = (id: string) => upcastPartial<ISessionSection>({ id, label: id, sessions: [older, latest] });
+		const session = { ...createSession('session', '/work/repo', '/work/repo.worktrees/feature', 1), sessionType: 'claude' };
 
 		assert.deepStrictEqual({
-			worktree: await run('workbench.action.agentsView.newSessionInWorktree', section(`worktree:${URI.file('/work/repo.worktrees/feature').toString()}`)),
-			other: await run('workbench.action.agentsView.newSessionInWorktree', section('worktree:other')),
-			sameFolder: await run('workbench.action.agentsView.newSessionInSameFolder', older),
-			menus: {
-				sectionToolbar: menuWhen(SessionSectionToolbarMenuId, 'workbench.action.agentsView.newSessionInWorktree'),
-				sectionContext: menuWhen(Menus.SessionSectionContext, 'workbench.action.agentsView.newSessionInWorktree'),
-				session: menuWhen(SessionItemContextMenuId, 'workbench.action.agentsView.newSessionInSameFolder'),
-			},
+			chatPart: await run('workbench.action.agentsView.newSessionInSameFolder', session),
+			chatView: await run('workbench.action.agentsView.newSessionInSameFolder', session, undefined, false),
+			menu: menuWhen(SessionItemContextMenuId, 'workbench.action.agentsView.newSessionInSameFolder'),
 		}, {
-			worktree: [{ folder: '/work/repo.worktrees/feature', providerId: 'local-agent-host', sessionTypeId: 'claude', noWorkspace: false, newComposer: true }],
-			other: [],
-			sameFolder: [{ folder: '/work/repo.worktrees/feature', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
-			menus: {
-				sectionToolbar: 'chatIsEnabled && sessionSection.type == \'worktree\'',
-				sectionContext: 'chatIsEnabled && sessionSection.type == \'worktree\'',
-				session: 'chatIsEnabled',
-			},
-		});
-	});
-
-	test('starts a new session in the folder of a session or a Worktree section in the Chat view, while no chat part presents the window\'s sessions', async () => {
-		store.add(registerAgentsViewNewSessionActions());
-		const session = createSession('session', '/work/repo', '/work/repo.worktrees/feature', 1);
-		const section = upcastPartial<ISessionSection>({ id: `worktree:${URI.file('/work/repo.worktrees/feature').toString()}`, label: 'feature', sessions: [session] });
-
-		assert.deepStrictEqual({
-			worktree: await run('workbench.action.agentsView.newSessionInWorktree', section, undefined, false),
-			sameFolder: await run('workbench.action.agentsView.newSessionInSameFolder', session, undefined, false),
-		}, {
-			worktree: [{ folder: '/work/repo.worktrees/feature', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
-			sameFolder: [{ folder: '/work/repo.worktrees/feature', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
+			chatPart: [{ folder: '/work/repo.worktrees/feature', providerId: 'local-agent-host', sessionTypeId: 'claude', noWorkspace: false, newComposer: true }],
+			chatView: [{ folder: '/work/repo.worktrees/feature', providerId: 'local-agent-host', sessionTypeId: 'claude', noWorkspace: false, newComposer: true }],
+			menu: 'chatIsEnabled',
 		});
 	});
 
@@ -140,13 +115,11 @@ suite('Agents chat part actions', () => {
 		const folderOf = async (commandId: string, arg: unknown) => (await run(commandId, arg, folderOptions)).map(({ folder }) => folder ?? 'the window\'s');
 
 		assert.deepStrictEqual({
-			worktreeSection: await folderOf('workbench.action.agentsView.newSessionInWorktree', upcastPartial<ISessionSection>({ id: `worktree:${worktree.toString()}`, label: 'feature', sessions: [aliased] })),
 			aliased: await folderOf('workbench.action.agentsView.newSessionInSameFolder', aliased),
 			inside: await folderOf('workbench.action.agentsView.newSessionInSameFolder', inside),
 			insideAliased: await folderOf('workbench.action.agentsView.newSessionInSameFolder', insideAliased),
 			outside: await folderOf('workbench.action.agentsView.newSessionInSameFolder', outside),
 		}, {
-			worktreeSection: ['/links/feature'],
 			aliased: ['/links/feature'],
 			inside: ['/work/repo'],
 			insideAliased: ['/links/feature'],

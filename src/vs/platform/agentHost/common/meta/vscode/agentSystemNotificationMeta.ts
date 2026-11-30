@@ -7,6 +7,8 @@ export const enum AgentSystemNotificationKind {
 	/** A content-free milestone in a HydraFusion workflow. */
 	FusionProgress = 'fusionProgress',
 	WorktreeCreationFailure = 'worktreeCreationFailure',
+	/** The session's worktree was checked out with Git LFS pointer files, because `git-lfs` could not be run. */
+	WorktreeGitLfsUnavailable = 'worktreeGitLfsUnavailable',
 	/** The session successfully changed to a requested workspace. */
 	WorkspaceTransition = 'workspaceTransition',
 	/** An automatic approval review did not finish before its deadline. */
@@ -33,6 +35,8 @@ export const enum AgentSystemNotificationKind {
 	ManagedPluginPreparationFailure = 'managedPluginPreparationFailure',
 	/** A note from the model router about what it did for this turn. */
 	ModelRouterSuggestion = 'modelRouterSuggestion',
+	/** Part of what a model router sent its decision model: a summary line, and details that open under it. */
+	ModelRouterDecisionDetail = 'modelRouterDecisionDetail',
 	/** Something a user-configured hook did, or that happened to it; see {@link IAgentSystemNotificationHookMeta}. */
 	Hook = 'hook',
 }
@@ -41,16 +45,22 @@ export const enum AgentSystemNotificationKind {
 export const enum AgentHookOutcome {
 	/** The hook could not start or exited with an error. */
 	Failed = 'failed',
+	/** A hook blocked the prompt of the turn the notification is in; its message is the hook's reason. */
+	Blocked = 'blocked',
+	/** The provider reported a warning about a hook, such as its message when it exits with code 2 where that does not block, or a part of its answer that was not used. */
+	Warned = 'warned',
 }
 
 const knownHookOutcomes: ReadonlySet<string> = new Set<string>([
 	AgentHookOutcome.Failed,
+	AgentHookOutcome.Blocked,
+	AgentHookOutcome.Warned,
 ]);
 
 /** Identifies the hook a {@link AgentSystemNotificationKind.Hook} notification reports. */
 export interface IAgentSystemNotificationHookMeta {
-	/** The hook event as named by the provider, for example `sessionStart` or `preToolUse`. */
-	readonly type: string;
+	/** The hook event as named by the provider, for example `sessionStart` or `preToolUse`, when the provider reports it. */
+	readonly type?: string;
 	readonly outcome: AgentHookOutcome;
 	/** Where the hook was loaded from, such as its hook file, when the provider reports it. */
 	readonly source?: string;
@@ -65,6 +75,8 @@ export const enum AgentSystemNotificationWorkspaceKind {
 
 export const enum AgentSystemNotificationSeverity {
 	Warning = 'warning',
+	/** Something stopped the user's request, such as a hook blocking the prompt. */
+	Error = 'error',
 }
 
 export type AgentFusionProgressStatus = 'selected' | 'completed' | 'failed' | 'cancelled' | 'degraded';
@@ -74,6 +86,7 @@ const VSCODE_FUSION_MODEL_META_KEY = 'vscode.chat.fusionModel';
 const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.FusionProgress,
 	AgentSystemNotificationKind.WorktreeCreationFailure,
+	AgentSystemNotificationKind.WorktreeGitLfsUnavailable,
 	AgentSystemNotificationKind.WorkspaceTransition,
 	AgentSystemNotificationKind.AutomaticApprovalReviewTimedOut,
 	AgentSystemNotificationKind.AutomaticApprovalReviewAborted,
@@ -87,6 +100,7 @@ const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.ByokToolLimitExceeded,
 	AgentSystemNotificationKind.ManagedPluginPreparationFailure,
 	AgentSystemNotificationKind.ModelRouterSuggestion,
+	AgentSystemNotificationKind.ModelRouterDecisionDetail,
 	AgentSystemNotificationKind.Hook,
 ]);
 
@@ -125,7 +139,7 @@ export function readAgentSystemNotificationMeta(source: IHasSystemNotificationMe
 	const hook = readHookMeta(meta.hook);
 	return {
 		kind: typeof kind === 'string' && knownKinds.has(kind) ? kind as AgentSystemNotificationKind : undefined,
-		severity: meta.severity === AgentSystemNotificationSeverity.Warning ? meta.severity : undefined,
+		severity: meta.severity === AgentSystemNotificationSeverity.Warning || meta.severity === AgentSystemNotificationSeverity.Error ? meta.severity : undefined,
 		workspaceKind: workspaceKind === AgentSystemNotificationWorkspaceKind.Folder || workspaceKind === AgentSystemNotificationWorkspaceKind.Worktree ? workspaceKind : undefined,
 		workspaceName: typeof meta.workspaceName === 'string' ? meta.workspaceName : undefined,
 		fusionStatus: typeof fusionStatus === 'string' && fusionStatuses.has(fusionStatus) ? fusionStatus as AgentFusionProgressStatus : undefined,
@@ -139,11 +153,11 @@ function readHookMeta(value: unknown): IAgentSystemNotificationHookMeta | undefi
 		return undefined;
 	}
 	const { type, outcome, source, message } = value as Record<string, unknown>;
-	if (typeof type !== 'string' || !type || typeof outcome !== 'string' || !knownHookOutcomes.has(outcome)) {
+	if (typeof outcome !== 'string' || !knownHookOutcomes.has(outcome)) {
 		return undefined;
 	}
 	return {
-		type,
+		...(typeof type === 'string' && type ? { type } : {}),
 		outcome: outcome as AgentHookOutcome,
 		...(typeof source === 'string' && source ? { source } : {}),
 		...(typeof message === 'string' && message ? { message } : {}),

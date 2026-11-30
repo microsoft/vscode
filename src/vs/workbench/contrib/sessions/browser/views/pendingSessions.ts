@@ -21,8 +21,7 @@ import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.j
 import { UNKNOWN_SESSION_APPLICATION_ID } from '../../../../services/sessions/common/sessionApplication.js';
 import { getScheduledRequestTimeLabel, renderScheduledRequestTime } from '../../../chat/browser/widget/chatScheduledRequestTime.js';
 import { SessionsListFilters } from './sessionsListFilters.js';
-import { SessionRowIndent, setSessionRowIndentGuides } from './sessionsListIndentGuides.js';
-import type { SessionListItem } from './sessionsList.js';
+import type { SessionListItem } from './sessionsListCommon.js';
 
 /** Unsent work owned by the caller, never a provider-created session. */
 export interface IPendingSessionItem {
@@ -54,16 +53,21 @@ export function isPendingSessionItem(item: SessionListItem): item is IPendingSes
 	return 'pendingSession' in item && item.pendingSession === true;
 }
 
-export function matchesPendingSession(item: IPendingSessionItem, filters: SessionsListFilters, inbox: boolean, providerIds?: readonly string[]): boolean {
+export function matchesPendingSession(item: IPendingSessionItem, filters: SessionsListFilters, options: {
+	readonly applyScope: boolean;
+	readonly ignoreEnvironmentExclusions: boolean;
+	readonly providerIds?: readonly string[];
+}): boolean {
+	const { applyScope, ignoreEnvironmentExclusions, providerIds } = options;
 	if (providerIds && (!item.providerId || !providerIds.includes(item.providerId))) {
 		return false;
 	}
 	if (item.harness && filters.isExcluded({ kind: 'harness', id: item.harness })
-		|| !inbox && item.environmentId && filters.isExcluded({ kind: 'environment', id: item.environmentId })
+		|| !ignoreEnvironmentExclusions && item.environmentId && filters.isExcluded({ kind: 'environment', id: item.environmentId })
 		|| item.applicationId && item.applicationId !== UNKNOWN_SESSION_APPLICATION_ID && item.environmentId && filters.isExcluded({ kind: 'application', environment: item.environmentId, id: item.applicationId })) {
 		return false;
 	}
-	if (inbox) {
+	if (applyScope) {
 		const { environment, workspace } = filters.inboxScope;
 		if (environment && item.environmentId !== environment.id) {
 			return false;
@@ -72,8 +76,8 @@ export function matchesPendingSession(item: IPendingSessionItem, filters: Sessio
 			return item.isQuickChat === true;
 		}
 		if (workspace) {
-			return item.isQuickChat !== true && item.environmentId === workspace.environment
-				&& !!item.folderUri && getComparisonKey(item.folderUri) === workspace.resource;
+			return item.isQuickChat !== true && !!item.folderUri && !!item.environmentId
+				&& filters.isSameInboxWorkspace({ environment: item.environmentId, resource: getComparisonKey(item.folderUri) }, workspace);
 		}
 	}
 	return true;
@@ -157,8 +161,6 @@ export class PendingSessionRenderer implements ITreeRenderer<SessionListItem, Fu
 		}
 		disposables.add(Gesture.ignoreTarget(toolbarContainer));
 		const description = DOM.append(main, DOM.$('.session-details-row'));
-		// Pending rows only render in the top-level Drafts section.
-		setSessionRowIndentGuides(container, 0, SessionRowIndent.Item);
 		return { icon, scheduledIndicator, title, description, compactDescription, toolbar, toolbarContainer, disposables, elementDisposables };
 	}
 

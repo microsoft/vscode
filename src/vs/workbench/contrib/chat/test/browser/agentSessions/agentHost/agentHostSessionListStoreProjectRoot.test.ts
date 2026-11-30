@@ -18,6 +18,7 @@ import { ROOT_STATE_URI, SessionStatus, withSessionMultiRootMetadata, withSessio
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../../platform/workspace/common/workspace.js';
+import { IAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { AgentHostSessionListStore, IAgentHostSessionListConnection } from '../../../../browser/agentSessions/agentHost/agentHostSessionListStore.js';
 
 suite('AgentHostSessionListStore - project root', () => {
@@ -33,9 +34,11 @@ suite('AgentHostSessionListStore - project root', () => {
 		...(workspaceFile ? { _meta: withSessionMultiRootMetadata(undefined, { workspaceFile: URI.file(workspaceFile).toString() }) } : {}),
 	});
 
-	/** The sessions list of a window on `folders`, of the workspace file `configuration` if any, while matching by project root as `matchProjectRoot` says. */
-	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly string[]; readonly configuration?: string }) {
+	/** The sessions list of a window on `folders`, of the workspace file `configuration` if any, in Agents mode if `agentsMode`, while matching by project root as `matchProjectRoot` says. */
+	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly string[]; readonly configuration?: string; readonly agentsMode?: boolean }) {
 		const matchProjectRoot = observableValue('matchProjectRoot', false);
+		const listAllSessions = observableValue('listAllSessions', false);
+		let calls = 0;
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ registerSessionResource: (backendSession: URI) => backendSession }));
@@ -45,18 +48,21 @@ suite('AgentHostSessionListStore - project root', () => {
 			onDidChangeWorkspaceFolders: Event.None,
 			onDidChangeWorkbenchState: Event.None,
 		}));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: !!options?.agentsMode }));
 		const onDidNotification = store.add(new Emitter<INotification>());
 		const connection: IAgentHostSessionListConnection = {
 			onDidNotification: onDidNotification.event,
 			resourceUris: identityAgentHostResourceUriMapper,
-			listSessions: async () => [...sessions],
+			listSessions: async () => { calls++; return [...sessions]; },
 			disposeChat: async () => { },
 			disposeSession: async () => { },
 			dispatch: () => { },
 		};
-		const list = store.add(instantiationService.createInstance(AgentHostSessionListStore, connection, { matchProjectRoot }));
+		const list = store.add(instantiationService.createInstance(AgentHostSessionListStore, connection, { matchProjectRoot, listAllSessions }));
 		return {
 			matchProjectRoot,
+			listAllSessions,
+			calls: () => calls,
 			notify: (notification: INotification) => onDidNotification.fire(notification),
 			shown: () => list.getSessions('copilot').map(entry => entry.rawId).sort(),
 			settle: async () => {
@@ -65,6 +71,28 @@ suite('AgentHostSessionListStore - project root', () => {
 			},
 		};
 	}
+
+	test('the new list owns scope over the complete inventory and restoring the legacy list narrows it again', async () => {
+		const { listAllSessions, matchProjectRoot, shown, settle, calls } = createList([
+			session('here', '/work/vscode/src', '/work/vscode'),
+			session('other', '/work/other', '/work/other'),
+			{ ...session('quick', '/scratch/quick', '/scratch'), _meta: withSessionWorkspaceless(undefined, true) },
+		]);
+		await settle();
+		const legacy = shown();
+		listAllSessions.set(true, undefined);
+		await settle();
+		const full = shown();
+		const before = calls();
+		matchProjectRoot.set(true, undefined);
+		await settle();
+		const unchanged = calls() === before;
+		listAllSessions.set(false, undefined);
+		await settle();
+		assert.deepStrictEqual({ legacy, full, unchanged, restored: shown() }, {
+			legacy: ['here'], full: ['here', 'other', 'quick'], unchanged: true, restored: ['here'],
+		});
+	});
 
 	test('while matching by project root, also lists the sessions whose project is a folder of the window, such as in its worktrees, and lists them again as it turns on and off', async () => {
 		const { matchProjectRoot, shown, settle } = createList([
@@ -127,6 +155,23 @@ suite('AgentHostSessionListStore - project root', () => {
 
 		assert.deepStrictEqual(shown(), ['this-workspace']);
 	});
+	test('in Agents mode, whose workspace carries the Agents window\'s workspace file, lists every session without folders like an empty window, and by that workspace file with folders', async () => {
+		const sessions = [
+			session('agents-window', '/work/vscode/src', '/work/vscode', '/user/agent-sessions.code-workspace'),
+			session('other-workspace', '/work/vscode/src', '/work/vscode', '/work/other.code-workspace'),
+			session('folder', '/work/tools/src', '/work/tools'),
+		];
+		const withoutFolders = createList(sessions, { folders: [], configuration: '/user/agent-sessions.code-workspace', agentsMode: true });
+		const withFolder = createList(sessions, { folders: ['/work/vscode'], configuration: '/user/agent-sessions.code-workspace', agentsMode: true });
+		await withoutFolders.settle();
+		await withFolder.settle();
+
+		assert.deepStrictEqual({ withoutFolders: withoutFolders.shown(), withFolder: withFolder.shown() }, {
+			withoutFolders: ['agents-window', 'folder', 'other-workspace'],
+			withFolder: ['agents-window'],
+		});
+	});
+
 	test('while the window\'s folder is at one of its worktrees, still lists the sessions whose project is the folder\'s own location', async () => {
 		const { matchProjectRoot, shown, settle } = createList([
 			session('main-checkout', '/work/vscode', '/work/vscode'),

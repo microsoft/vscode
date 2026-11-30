@@ -33,7 +33,7 @@ import '../../../../../workbench/browser/actions/listCommands.js';
 import { IChatScheduledRequest } from '../../../../../workbench/contrib/chat/common/model/chatViewModel.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { IPendingSessionItem, IPendingSessionSection } from '../../../../../workbench/contrib/sessions/browser/views/pendingSessions.js';
-import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
 import { buildTestSession } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
 import { createListHarness, createTestSession, IListHarness } from './sessionsListTestUtils.js';
@@ -56,6 +56,39 @@ suite('Sessions - pending list items', () => {
 		}
 		harness.instantiationService.invokeFunction(CommandsRegistry.getCommand('list.select')!.handler);
 	}
+
+	test('pending rows obey the workspace bar outside Inbox and default window scope when the bar is absent', () => {
+		const harness = createListHarness(disposables, []);
+		const pending = [
+			item('here', { folderUri: URI.file('/work/repo') }),
+			item('other', { folderUri: URI.file('/work/other') }),
+			item('quick', { isQuickChat: true }),
+		];
+		const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+			grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created,
+			pendingSections: constObservable<readonly IPendingSessionSection[]>([{ id: 'drafts', label: 'Drafts', items: pending }]),
+			scopeBar: constObservable(true), onSessionOpen: () => { },
+		}));
+		const shown = () => {
+			list.setItemCollapsed({ section: 'drafts' }, false);
+			return pending.filter(item => list.getItemRow({ pendingSession: item.id })).map(item => item.id);
+		};
+		list.filters.setInboxWorkspace({ environment: 'local', resource: getComparisonKey(URI.file('/work/repo')), label: 'repo' });
+		const workspace = shown();
+		list.filters.setInboxWorkspace('none');
+		const quick = shown();
+		list.filters.setInboxWorkspace(undefined);
+		const all = shown();
+		const scoped = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+			grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created,
+			pendingSections: constObservable<readonly IPendingSessionSection[]>([{ id: 'drafts', label: 'Drafts', items: pending }]),
+			pendingSessionScope: constObservable((item: IPendingSessionItem) => item.id === 'here'), onSessionOpen: () => { },
+		}));
+		scoped.setItemCollapsed({ section: 'drafts' }, false);
+		assert.deepStrictEqual({ workspace, quick, all, window: pending.filter(item => scoped.getItemRow({ pendingSession: item.id })).map(item => item.id) }, {
+			workspace: ['here'], quick: ['quick'], all: ['here', 'other', 'quick'], window: ['here'],
+		});
+	});
 
 	for (const grouping of [SessionsGrouping.Workspace, SessionsGrouping.Repository, SessionsGrouping.Environment, SessionsGrouping.Date, SessionsGrouping.Inbox]) {
 		test(`drafts and new-session schedules share Drafts after Pinned in ${grouping}`, () => {
@@ -747,6 +780,46 @@ suite('Sessions - pending list items', () => {
 			startPrevented: start.defaultPrevented, endPrevented: end.defaultPrevented, opened,
 			preview: mainWindow.document.querySelector('.monaco-hover .session-scheduled-card-text')?.textContent,
 		}, { startPrevented: false, endPrevented: false, opened: [], preview: 'Check the build' });
+	});
+
+	test('pending filtering composes environment exclusions with chip scope outside Inbox', () => {
+		const harness = createListHarness(disposables, []);
+		const folder = URI.file('/work/project');
+		const draft = item('local-draft', { folderUri: folder });
+		const scheduled = item('local-scheduled', { kind: 'scheduled', folderUri: folder });
+		const other = item('other', { folderUri: URI.file('/work/other') });
+		const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(400, 800), {
+			grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created,
+			scopeChips: constObservable(true),
+			pendingSections: constObservable<readonly IPendingSessionSection[]>([{ id: 'drafts', label: 'Drafts', items: [draft, other] }]),
+			scheduledSessions: constObservable([scheduled]), onSessionOpen: () => { },
+		}));
+		list.layout(800, 400);
+		list.filters.setInboxWorkspace({ environment: 'local', resource: getComparisonKey(folder), label: 'Project' });
+		list.setItemCollapsed({ section: 'drafts' }, false);
+		const visible = () => [draft, scheduled, other].filter(item => !!list.getItemRow({ pendingSession: item.id })).map(item => item.id);
+		const scoped = visible();
+		list.filters.setExcluded({ kind: 'environment', id: 'local' }, true);
+		assert.deepStrictEqual({ scoped, excluded: visible() }, { scoped: ['local-draft', 'local-scheduled'], excluded: [] });
+	});
+
+	test('pending rows keep the Environment filter when the bar\'s pick is fixed, and leave it to the bar otherwise, also when that changes', () => {
+		const harness = createListHarness(disposables, []);
+		const drafts = [item('local'), item('remote', { environmentId: 'remote' })];
+		const scopePickFixed = observableValue('scopePickFixed', true);
+		const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(400, 800), {
+			grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created,
+			pendingSections: constObservable<readonly IPendingSessionSection[]>([{ id: 'drafts', label: 'Drafts', items: drafts }]),
+			scopeBar: constObservable(true), scopePickFixed, onSessionOpen: () => { },
+		}));
+		list.filters.setExcluded({ kind: 'environment', id: 'remote' }, true);
+		list.setItemCollapsed({ section: 'drafts' }, false);
+		const visible = () => drafts.filter(item => !!list.getItemRow({ pendingSession: item.id })).map(item => item.id);
+		const fixed = visible();
+		scopePickFixed.set(false, undefined);
+		const picked = visible();
+		scopePickFixed.set(true, undefined);
+		assert.deepStrictEqual({ fixed, picked, fixedAgain: visible() }, { fixed: ['local'], picked: ['local', 'remote'], fixedAgain: ['local'] });
 	});
 
 	test('pending filtering composes harness, environment and application with strict Inbox workspace scope', () => {

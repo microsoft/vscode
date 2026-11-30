@@ -78,7 +78,7 @@ shared, side-effect-free selection contract.
 
 - `selectSystemWideKeybindings(items, context?)` — a **pure** function that filters the full set of
   resolved keybindings down to eligible candidates. Eligibility: `item.systemWide && !item.isDefault &&
-  item.command && item.resolvedKeybinding && getElectronAccelerator() !== null` and the accelerator
+  item.command && item.resolvedKeybinding && getElectronGlobalShortcutAccelerator() !== null` and the accelerator
   has not already been claimed. Given the context of a window, it then adds the default ones whose
   `when` clause holds there, unless the accelerator is claimed or bound by the user to another
   command; it leaves those out silently. Returns `{ candidates, unsupported, duplicates }` so the

@@ -16,9 +16,10 @@ import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { IRequestService } from '../../../request/common/request.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
-import { devContainerEnvironmentImage, devContainerEnvironmentUri, findDevContainerEnvironment } from '../../common/devContainerEnvironments.js';
+import type { DevContainerEngine } from '../../common/devContainerAgentHost.js';
+import { devContainerEnvironmentImage, devContainerEnvironmentUri, findDevContainerEnvironment, parseDevContainerEnvironmentWorkspaceFolder } from '../../common/devContainerEnvironments.js';
 import { DevContainerAgentHostMainService } from '../../node/devContainerAgentHostService.js';
-import { devContainerEnvironmentLabel, devContainerVolumeLabel, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from '../../node/devContainerEnvironments.js';
+import { devContainerEnvironmentLabel, devContainerVolumeLabel, hasDevContainerEnvironmentVolume, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from '../../node/devContainerEnvironments.js';
 import { getDevContainerStateVolumeLabels, getDevContainerStateVolumeName } from '../../node/devContainerState.js';
 
 suite('Dev Container environments', () => {
@@ -101,7 +102,14 @@ suite('Dev Container environments', () => {
 			},
 			devcontainer: async () => ({ stdout: JSON.stringify({ outcome: 'success', containerId: 'container', remoteUser: 'vscode', remoteWorkspaceFolder: '/workspaces/ubuntu-3' }), stderr: '', code: 0 }),
 		});
-		assert.deepStrictEqual({ created, workspace: prepared.remoteWorkspaceFolder }, { created: ['ubuntu-2', 'ubuntu-3'], workspace: '/workspaces/ubuntu-3' });
+		// Open in VS Code reads the volume and folder from the workspace folder; they match the container's labels.
+		const labels = prepared.cliArgs.filter((_, index) => prepared.cliArgs[index - 1] === '--id-label');
+		assert.deepStrictEqual({ created, workspace: prepared.remoteWorkspaceFolder, volume: parseDevContainerEnvironmentWorkspaceFolder(prepared.remoteWorkspaceFolder), labels }, {
+			created: ['ubuntu-2', 'ubuntu-3'],
+			workspace: '/workspaces/ubuntu-3',
+			volume: { volumeName: 'ubuntu-3', folder: 'ubuntu-3' },
+			labels: ['vsc.devcontainer.volume.name=ubuntu-3', 'vsc.devcontainer.volume.folder=ubuntu-3'],
+		});
 	});
 
 	test('never gives a new environment a name whose state volume exists, nor mounts a state volume of another environment', async () => {
@@ -210,6 +218,9 @@ suite('Dev Container environments', () => {
 		const configuration = new TestConfigurationService({});
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const host = store.add(new class extends DevContainerAgentHostMainService {
+			protected override async _resolveEngineExecutable(engine: DevContainerEngine) {
+				return engine === 'docker' ? 'docker' : undefined;
+			}
 			protected override async _runDocker(args: readonly string[]) {
 				calls.push(args.join(' '));
 				const stdout = args[0] === 'ps' ? 'first\nsecond\n'
@@ -264,6 +275,19 @@ suite('Dev Container environments', () => {
 		});
 	});
 
+	test('finds an environment\'s volume in a Docker engine by its identifier label', async () => {
+		const calls: string[] = [];
+		const has = (stdout: string) => hasDevContainerEnvironmentVolume(environmentId, async args => {
+			calls.push(args.join(' '));
+			return { stdout, stderr: '', code: 0 };
+		});
+		assert.deepStrictEqual({ found: await has(`${volumeName}\n`), missing: await has(''), calls }, {
+			found: true,
+			missing: false,
+			calls: [1, 2].map(() => `volume ls --filter label=${devContainerEnvironmentLabel}=${environmentId} --format {{.Name}}`),
+		});
+	});
+
 	test('only removes volumes labeled with the environment', async () => {
 		const calls: string[] = [];
 		await removeDevContainerEnvironment(environmentId, join(cacheDirectory, 'environment'), async args => {
@@ -282,6 +306,9 @@ suite('Dev Container environments', () => {
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		let dockerAvailable = false;
 		const host = store.add(new class extends DevContainerAgentHostMainService {
+			protected override async _resolveEngineExecutable(engine: DevContainerEngine) {
+				return engine === 'docker' ? 'docker' : undefined;
+			}
 			protected override async _runDocker(args: readonly string[]) {
 				if (!dockerAvailable) {
 					return { stdout: '', stderr: 'Cannot connect to the Docker daemon', code: 1 };
