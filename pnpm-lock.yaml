@@ -374,8 +374,8 @@ importers:
         specifier: ^3.1.0
         version: 3.1.0
       vscode-textmate:
-        specifier: ^9.3.2
-        version: 9.3.2
+        specifier: ^9.4.0
+        version: 9.4.0
       ws:
         specifier: ^8.19.0
         version: 8.21.0
@@ -11867,8 +11867,8 @@ packages:
     resolution: {integrity: sha512-oygEhcZEd4qjC46LdfN8s8I/U8EU2hNL1J8ZKKHAe3o+Wrm2YwLHk6d9HXkIWO48UQbwByM4Ns635SqctO8eTA==}
     engines: {vscode: ^1.85.0}
 
-  vscode-textmate@9.3.2:
-    resolution: {integrity: sha512-n2uGbUcrjhUEBH16uGA0TvUfhWwliFZ1e3+pTjrkim1Mt7ydB41lV08aUvsi70OlzDWp6X7Bx3w/x3fAXIsN0Q==}
+  vscode-textmate@9.4.0:
+    resolution: {integrity: sha512-Atz4eCs8R2fpF9hHVa6MwkmEL7YGvjlQBwCQuMxRuWArrO3O+Y/cTUYrA4UIM3bj4iR5IEHjN7anPeuszwu5MA==}
 
   vscode-uri@3.0.2:
     resolution: {integrity: sha512-jkjy6pjU1fxUvI51P+gCsxg1u2n8LSt0W6KrCNQceaziKzff74GoWmjVG46KieVzybO1sttPQmYfrwSHey7GUA==}
@@ -23379,7 +23379,7 @@ snapshots:
     dependencies:
       tas-client: 0.4.6
 
-  vscode-textmate@9.3.2: {}
+  vscode-textmate@9.4.0: {}
 
   vscode-uri@3.0.2: {}
 
