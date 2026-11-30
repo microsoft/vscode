@@ -27,7 +27,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 	function createBlocker(
 		supportsBatteryPower = true,
 		powerSource: () => boolean | Promise<boolean> = () => onBattery,
-		watchPowerChanges?: (onChange: (onBattery: boolean | undefined) => void, onError: (error: Error) => void) => IDisposable,
+		watchPowerChanges?: (onChange: () => void, onError: (error: Error) => void) => IDisposable,
 	): AgentHostElectronPowerSaveBlocker {
 		const log = new class extends NullLogService {
 			override warn(message: string): void {
@@ -120,7 +120,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 
 	test('responds to native power changes and restarts a failed monitor', async () => {
 		await runWithFakedTimers({}, async () => {
-			let onChange: (onBattery: boolean | undefined) => void = () => { throw new Error('No monitor'); };
+			let onChange: () => void = () => { throw new Error('No monitor'); };
 			let onError: (error: Error) => void = () => { throw new Error('No monitor'); };
 			let watches = 0;
 			let unwatches = 0;
@@ -133,7 +133,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 			blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
 			await timeout(0);
 			onBattery = true;
-			onChange(undefined);
+			onChange();
 			await timeout(0);
 			onError(new Error('Monitor exited'));
 			onBattery = false;
@@ -146,25 +146,31 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 		});
 	});
 
-	test('releases immediately when the monitor reports battery power and reacquires after confirming AC', async () => {
-		const pending = [new DeferredPromise<boolean>(), new DeferredPromise<boolean>(), new DeferredPromise<boolean>()];
+	test('releases on every power notification and only reacquires after a fresh AC result', async () => {
+		const pending = [new DeferredPromise<boolean>(), new DeferredPromise<boolean>(), new DeferredPromise<boolean>(), new DeferredPromise<boolean>()];
 		let next = 0;
-		let onChange: (onBattery: boolean | undefined) => void = () => { throw new Error('No monitor'); };
+		let onChange: () => void = () => { throw new Error('No monitor'); };
 		const blocker = createBlocker(true, () => pending[next++].p, change => {
 			onChange = change;
 			return toDisposable(() => { });
 		});
 		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
 		await pending[0].complete(false);
-		onChange(true);
+		onChange();
 		const released = { starts, stops };
-		onChange(false);
-		const whileProbing = { starts, stops };
+		onChange();
 		await pending[1].complete(false);
-		await pending[2].complete(false);
+		const afterStaleAC = { starts, stops };
+		await pending[2].complete(true);
+		const onBattery = { starts, stops };
+		onChange();
+		const whileProbing = { starts, stops };
+		await pending[3].complete(false);
 		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'release' }));
-		assert.deepStrictEqual({ released, whileProbing, starts, stops }, {
+		assert.deepStrictEqual({ released, afterStaleAC, onBattery, whileProbing, starts, stops }, {
 			released: { starts: 1, stops: 1 },
+			afterStaleAC: { starts: 1, stops: 1 },
+			onBattery: { starts: 1, stops: 1 },
 			whileProbing: { starts: 1, stops: 1 },
 			starts: 2,
 			stops: 2,
@@ -172,7 +178,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 	});
 
 	test('ignores a late power monitor event after disposal', async () => {
-		let onChange: (onBattery: boolean | undefined) => void = () => { throw new Error('No monitor'); };
+		let onChange: () => void = () => { throw new Error('No monitor'); };
 		let watches = 0;
 		const blocker = createBlocker(true, () => onBattery, change => {
 			watches++;
@@ -182,7 +188,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
 		await Promise.resolve();
 		blocker.dispose();
-		onChange(true);
+		onChange();
 		assert.deepStrictEqual({ probes, starts, stops, watches }, { probes: 1, starts: 1, stops: 1, watches: 1 });
 	});
 
@@ -226,7 +232,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 });
 
 suite('watchMacPowerChanges', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	class FakeMonitorProcess extends EventEmitter {
 		readonly stdout = new Readable({ read() { } });
@@ -239,23 +245,25 @@ suite('watchMacPowerChanges', () => {
 	}
 
 	function watch(child: FakeMonitorProcess) {
-		const changes: (boolean | undefined)[] = [];
+		let changes = 0;
 		const errors: string[] = [];
-		const watcher = watchMacPowerChanges(onBattery => changes.push(onBattery), error => errors.push(error.message), () => child);
-		return { changes, errors, watcher };
+		const watcher = disposables.add(watchMacPowerChanges(() => changes++, error => errors.push(error.message), () => child));
+		return { get changes() { return changes; }, errors, watcher };
 	}
 
-	test('reports power sources from split output lines and stops on disposal', () => {
+	test('reports all stdout chunks including partial lines and stops on disposal', () => {
 		const child = new FakeMonitorProcess();
-		const { changes, errors, watcher } = watch(child);
+		const monitor = watch(child);
 		child.stdout.emit('data', Buffer.from('pmset is in logging mode now.\n'));
 		child.stdout.emit('data', Buffer.from('Now drawing from \'Battery'));
 		child.stdout.emit('data', Buffer.from(' Power\'\n -InternalBattery-0\t99%; discharging\n'));
 		child.stdout.emit('data', Buffer.from('Now drawing from \'AC Power\'\n'));
-		watcher.dispose();
+		monitor.watcher.dispose();
+		monitor.watcher.dispose();
 		child.stdout.emit('data', Buffer.from('Now drawing from \'Battery Power\'\n'));
+		child.emit('error', new Error('Late error'));
 		child.emit('close', null, 'SIGTERM');
-		assert.deepStrictEqual({ changes, errors, kills: child.kills }, { changes: [undefined, undefined, true, false], errors: [], kills: 1 });
+		assert.deepStrictEqual({ changes: monitor.changes, errors: monitor.errors, kills: child.kills }, { changes: 4, errors: [], kills: 1 });
 	});
 
 	test('reports process errors and unexpected exits with stderr', () => {
