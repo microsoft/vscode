@@ -2309,9 +2309,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	}
 
 	setSize(part: Parts, size: IViewSize): void {
-		this.workbenchGrid.resizeView(this.getPart(part), size);
+		const view = this.getPart(part);
+		const previousSize = this.workbenchGrid.getViewSize(view);
+		this.workbenchGrid.resizeView(view, size);
+
 		if (this.isLockablePart(part) && this.isPartSizeLocked(part) && !this.isPartMaximizedForLock(part) && this.isVisible(part, mainWindow)) {
-			this.captureLockedSize(part);
+			const currentSize = this.workbenchGrid.getViewSize(view);
+			const dimension = this.getPartLockOrientation(part) === Orientation.VERTICAL ? 'height' : 'width';
+			if (currentSize[dimension] !== previousSize[dimension]) {
+				this.captureLockedSize(part);
+			}
 		}
 	}
 
@@ -2396,17 +2403,19 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		}
 
 		const view = this.getPartViewForLock(part);
-		const isVertical = this.getPartLockOrientation(part) === Orientation.VERTICAL;
+		const orientation = this.getPartLockOrientation(part);
 
 		if (grid) {
+			const dimension = orientation === Orientation.VERTICAL ? 'height' : 'width';
+			const currentSize = grid.getViewSize(view)[dimension];
 			if (this.isVisible(part, mainWindow)) {
-				const viewSize = grid.getViewSize(view);
-				return Math.round(isVertical ? viewSize.height : viewSize.width);
+				return Math.round(currentSize);
 			}
 
-			const cached = grid.getViewCachedVisibleSize(view);
-			if (typeof cached === 'number' && cached > 0) {
-				return Math.round(cached);
+			// The grid retains the other dimension even when the view is hidden.
+			const hiddenSize = grid.getViewCachedVisibleSize(view, orientation) ?? currentSize;
+			if (hiddenSize > 0) {
+				return Math.round(hiddenSize);
 			}
 		}
 
@@ -2514,7 +2523,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		switch (part) {
 			case Parts.SIDEBAR_PART:
 				viewSize = this.workbenchGrid.getViewSize(this.sideBarPartView);
-				this.workbenchGrid.resizeView(this.sideBarPartView, {
+				this.setSize(part, {
 					width: viewSize.width + sizeChangePxWidth,
 					height: viewSize.height
 				});
@@ -2523,7 +2532,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			case Parts.PANEL_PART:
 				viewSize = this.workbenchGrid.getViewSize(this.panelPartView);
 
-				this.workbenchGrid.resizeView(this.panelPartView, {
+				this.setSize(part, {
 					width: viewSize.width + (isHorizontal(this.getPanelPosition()) ? 0 : sizeChangePxWidth),
 					height: viewSize.height + (isHorizontal(this.getPanelPosition()) ? sizeChangePxHeight : 0)
 				});
@@ -2531,7 +2540,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				break;
 			case Parts.AUXILIARYBAR_PART:
 				viewSize = this.workbenchGrid.getViewSize(this.auxiliaryBarPartView);
-				this.workbenchGrid.resizeView(this.auxiliaryBarPartView, {
+				this.setSize(part, {
 					width: viewSize.width + sizeChangePxWidth,
 					height: viewSize.height
 				});
@@ -2541,7 +2550,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 				// Single Editor Group
 				if (this.editorGroupService.mainPart.count === 1) {
-					this.workbenchGrid.resizeView(this.editorPartView, {
+					this.setSize(part, {
 						width: viewSize.width + sizeChangePxWidth,
 						height: viewSize.height + sizeChangePxHeight
 					});
@@ -2556,7 +2565,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 					// try resizing the full editor part
 					const { width: newWidth, height: newHeight } = this.editorGroupService.mainPart.getSize(activeGroup);
 					if ((sizeChangePxHeight && height === newHeight) || (sizeChangePxWidth && width === newWidth)) {
-						this.workbenchGrid.resizeView(this.editorPartView, {
+						this.setSize(part, {
 							width: viewSize.width + (sizeChangePxWidth && width === newWidth ? sizeChangePxWidth : 0),
 							height: viewSize.height + (sizeChangePxHeight && height === newHeight ? sizeChangePxHeight : 0)
 						});
@@ -2566,10 +2575,6 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				break;
 			default:
 				return; // Cannot resize other parts
-		}
-
-		if (this.isLockablePart(part) && this.isPartSizeLocked(part) && !this.isPartMaximizedForLock(part) && this.isVisible(part, mainWindow)) {
-			this.captureLockedSize(part);
 		}
 	}
 

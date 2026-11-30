@@ -618,13 +618,16 @@ export class Grid<T extends IView = IView> extends Disposable {
 	}
 
 	/**
-	 * Get the cached visible size of a {@link IView view}. This was the size
-	 * of the view at the moment it last became hidden.
+	 * Get the size of a {@link IView view} along its split axis when it became hidden.
 	 *
 	 * @param view The {@link IView view}.
+	 * @param orientation If provided, only return the cached size when its axis matches.
 	 */
-	getViewCachedVisibleSize(view: T): number | undefined {
+	getViewCachedVisibleSize(view: T, orientation?: Orientation): number | undefined {
 		const location = this.getViewLocation(view);
+		if (orientation !== undefined && orientation !== getLocationOrientation(this.orientation, location)) {
+			return undefined;
+		}
 		return this.gridview.getViewCachedVisibleSize(location);
 	}
 

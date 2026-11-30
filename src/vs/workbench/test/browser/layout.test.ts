@@ -1933,6 +1933,7 @@ suite('Workbench layout chat part', () => {
 
 		function createResizableLayout(options?: {
 			readonly panelPosition?: Position;
+			readonly editorGroupCount?: number;
 			readonly panelAlignment?: PanelAlignment;
 			readonly widths?: { readonly window?: number; readonly sideBar?: number; readonly auxiliaryBar?: number };
 			readonly saved?: ISavedLayout;
@@ -1951,6 +1952,16 @@ suite('Workbench layout chat part', () => {
 			const grid = (Reflect.get(result.layout, 'createWorkbenchGrid') as () => SerializableGrid<ISerializableView>).call(result.layout);
 			Reflect.set(result.layout, 'workbenchGrid', grid);
 			store.add(grid);
+
+			let groupSize = { width: 100, height: 100 };
+			Reflect.set(result.layout, 'editorGroupService', {
+				mainPart: {
+					count: options?.editorGroupCount ?? 1,
+					activeGroup: {},
+					getSize: () => groupSize,
+					setSize: (_group: unknown, size: typeof groupSize) => { groupSize = size; }
+				}
+			});
 
 			const resizeWindow = (width: number, height = currentHeight) => {
 				currentWidth = width;
@@ -2048,6 +2059,45 @@ suite('Workbench layout chat part', () => {
 				events: [true, false],
 			});
 		});
+
+		for (const panelPosition of [Position.BOTTOM, Position.TOP, Position.RIGHT]) {
+			test(`locking the hidden editor captures its width with a maximized ${positionToString(panelPosition)} panel`, () => {
+				const { layout, resizeWindow, views } = createResizableLayout({ panelPosition });
+				const width = layout.getSize(Parts.EDITOR_PART).width;
+
+				layout.toggleMaximizedPanel();
+				layout.setPartSizeLocked(Parts.EDITOR_PART, true);
+				const lockedWidth = views.get(Parts.EDITOR_PART)!.lockedWidth;
+				layout.toggleMaximizedPanel();
+				resizeWindow(650);
+				resizeWindow(1600);
+
+				assert.deepStrictEqual([lockedWidth, layout.getSize(Parts.EDITOR_PART).width], [width, width]);
+			});
+		}
+
+		for (const { name, groupCount, resize } of [
+			{ name: 'a height resize command', groupCount: 1, resize: (layout: Layout) => layout.resizePart(Parts.EDITOR_PART, 0, 40) },
+			{ name: 'an internal group resize', groupCount: 2, resize: (layout: Layout) => layout.resizePart(Parts.EDITOR_PART, 40, 0) },
+			{
+				name: 'a height-only setSize call', groupCount: 1, resize: (layout: Layout) => {
+					const { width, height } = layout.getSize(Parts.EDITOR_PART);
+					layout.setSize(Parts.EDITOR_PART, { width, height: height + 40 });
+				}
+			},
+		]) {
+			test(`a squeezed editor retains its locked width after ${name}`, () => {
+				const { layout, resizeWindow } = createResizableLayout({ editorGroupCount: groupCount });
+				const width = layout.getSize(Parts.EDITOR_PART).width;
+
+				layout.setPartSizeLocked(Parts.EDITOR_PART, true);
+				resizeWindow(650);
+				resize(layout);
+				resizeWindow(1600);
+
+				assert.strictEqual(layout.getSize(Parts.EDITOR_PART).width, width);
+			});
+		}
 
 		test('locking panel preserves height when bottom and width when right', () => {
 			const { layout, resizeWindow } = createResizableLayout({
