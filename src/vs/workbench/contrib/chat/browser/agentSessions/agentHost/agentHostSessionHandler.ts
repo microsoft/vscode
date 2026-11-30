@@ -8370,7 +8370,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const message = localize('agentHost.workspaceTrust', "AI features are currently only supported in trusted workspaces.");
 		const localFolders = folders.filter(folder => folder.scheme === Schemas.file);
 		const localWorkspaceFile = workspaceFile?.scheme === Schemas.file ? workspaceFile : undefined;
-		if (localFolders.length === 0) {
+		if (localFolders.length === 0 && !localWorkspaceFile) {
 			if (!this._workspaceTrustManagementService.isWorkspaceTrusted()) {
 				onInteractionRequired();
 			}

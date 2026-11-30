@@ -10117,6 +10117,43 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
+		test('asks for the saved workspace file of a session whose folders are not local, even in a trusted window', async () => {
+			const { agentHostService, chatAgentService, trustController } = createContribution(disposables);
+			trustController.result = false;
+			trustController.workspaceTrusted = true;
+			const alpha = URI.from({ scheme: 'vscode-remote', authority: 'box', path: '/repo-alpha' });
+			const workspaceFile = URI.file('/workspaces/ab.code-workspace');
+			const backendSession = AgentSession.uri('copilot', 'workspace-remote-roots');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(),
+					provider: 'copilot',
+					title: 'Workspace',
+					status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(),
+					modifiedAt: new Date().toISOString(),
+					workingDirectories: [alpha.toString()],
+				}),
+				_meta: { multiRoot: { workspaceFile: workspaceFile.toString() } },
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+			});
+			agentHostService.addSession({ session: backendSession, startTime: 1000, modifiedTime: 2000, summary: 'Workspace', workingDirectories: [alpha] });
+			disposables.add(agentHostService.getSubscription(StateComponents.Session, backendSession));
+
+			const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+			const result = await registered.impl.invoke(
+				makeRequest({ message: 'Hello', sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/workspace-remote-roots' }) }),
+				() => { }, [], CancellationToken.None,
+			);
+
+			assert.deepStrictEqual({ result, workspaceTrustCalls: trustController.workspaceTrustCalls, uris: trustController.resourcesTrustUris.map(uri => uri.toString()) }, {
+				result: {},
+				workspaceTrustCalls: 0,
+				uris: [workspaceFile.toString()],
+			});
+		});
+
 		test('asks for the untrusted folders of a session of several folders in one request', async () => {
 			const { agentHostService, chatAgentService, trustController } = createContribution(disposables);
 			trustController.result = false;
