@@ -696,6 +696,7 @@ export class SessionsView extends ViewPane {
 	private createControls(parent: HTMLElement): void {
 		const scopesWindow = this.windowScope.scopesWindow;
 		const phoneLayout = isPhoneLayout(this.layoutService);
+		const inboxScopeBar = this.windowScope.inboxBarEnabled;
 		const repositories = this.workspaceFolderRepositories;
 		const scope = new SessionsInScope(
 			derived(this, reader => this.scoped?.read(reader) && !scopesWindow.read(reader) ? repositories.folders.read(reader) : undefined),
@@ -791,6 +792,7 @@ export class SessionsView extends ViewPane {
 			pendingSessionScope,
 			scopeBar: scopesWindow,
 			scopePickFixed: this.windowScope.scopePickFixed,
+			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,
 			inboxAutoAdvance: this.inboxAutoAdvance,
@@ -849,7 +851,7 @@ export class SessionsView extends ViewPane {
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
 		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;
-			return inInbox.read(reader) && this.windowScope.isScopeBarWindow.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled);
+			return inInbox.read(reader) && inboxScopeBar.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled);
 		});
 		this._register(autorun(reader => {
 			if (inboxScope.setVisible(scopeVisible.read(reader))) {
@@ -1299,8 +1301,10 @@ export class SessionsView extends ViewPane {
 				}
 			}
 			const environmentPickedByBar = sessionsControl.ignoresEnvironmentExclusions(reader);
+			// Inbox without its bar ignores the bar's environment as well, so it includes every environment
+			const barEnvironment = sessionsControl.appliesScopeBarPick(reader) ? sessionsControl.filters.inboxScope.environment : undefined;
 			const isEnvironmentIncluded = (id: string) => environmentPickedByBar
-				? !sessionsControl.filters.inboxScope.environment || sessionsControl.filters.inboxScope.environment.id === id
+				? !barEnvironment || barEnvironment.id === id
 				: !sessionsControl.filters.isExcluded({ kind: 'environment', id });
 			const includedEnvironments = [...environmentLabels].filter(([id]) => isEnvironmentIncluded(id));
 			const selectedWorktree = sessionsControl.filters.getSelectedWorktree(new Set(options.filter(option => option.filter.kind === 'worktree').map(option => option.filter.id)));

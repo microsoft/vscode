@@ -9,8 +9,9 @@ import { Disposable, MutableDisposable, toDisposable } from '../../../../../base
 import { autorun, derived, IObservable, IReader, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { basename, extname } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { observableConfigValue, observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { hasWorkspaceFileExtension, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
@@ -18,6 +19,7 @@ import { IAgentsModeService } from '../../../../services/agentsMode/common/agent
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchWorkspaceContextService } from '../../../../services/workspaces/common/workbenchWorkspaceContextService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { ISessionsService } from '../sessionsService.js';
 import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilters.js';
@@ -60,10 +62,14 @@ export class SessionsWindowScopeController extends Disposable {
 	private static readonly AGENTS_MODE_START_SCOPE_PICKED_STORAGE_KEY = 'sessions.agentsModeStartScopePicked';
 
 	/**
-	 * Whether this window is one whose Inbox shows the workspace bar: the Agents window and empty editor windows. Folder and
-	 * multi-root editor windows keep their own folders as their scope, so they show no bar, except in Agents mode.
+	 * Whether this window is one that offers the workspace bar: the Agents window and empty editor windows. Folder and
+	 * multi-root editor windows keep their own folders as their scope, so they show no bar, except in Agents mode. The bar
+	 * shows only in Inbox, and only while Inbox's own setting for it is on ({@link inboxBarEnabled}).
 	 */
 	readonly isScopeBarWindow: IObservable<boolean>;
+
+	/** Whether Inbox's own setting enables its bar in this window. */
+	readonly inboxBarEnabled: IObservable<boolean>;
 
 	/**
 	 * Whether the workspace pick scopes the window and the view's lists in every grouping: while a window with folders of its
@@ -73,7 +79,7 @@ export class SessionsWindowScopeController extends Disposable {
 
 	/**
 	 * Whether the pick is fixed, which it is whenever it {@link scopesWindow scopes the window}: the user cannot change it.
-	 * The Inbox bar shows it read-only and Reset Filters keeps it.
+	 * The Inbox bar, where it shows, shows it read-only, and Reset Filters keeps it.
 	 */
 	readonly scopePickFixed: IObservable<boolean>;
 
@@ -91,6 +97,7 @@ export class SessionsWindowScopeController extends Disposable {
 
 	constructor(
 		@IWorkbenchWorkspaceContextService workspaceContextService: IWorkbenchWorkspaceContextService,
+		@IConfigurationService configurationService: IConfigurationService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
@@ -112,6 +119,8 @@ export class SessionsWindowScopeController extends Disposable {
 			windowChanged.read(reader);
 			return workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents || workspaceContextService.getWorkbenchState() === WorkbenchState.EMPTY;
 		});
+		const inboxBarSetting = observableConfigValue<boolean>(SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, false, configurationService);
+		this.inboxBarEnabled = derived(this, reader => inboxBarSetting.read(reader) && this.isScopeBarWindow.read(reader));
 		const aiAvailable = derived(this, reader => !!chatEnabled.read(reader) && !chatEntitlementService.sentimentObs.read(reader).hidden);
 		const inFolderAgentsMode = derived(this, reader => {
 			windowChanged.read(reader);
