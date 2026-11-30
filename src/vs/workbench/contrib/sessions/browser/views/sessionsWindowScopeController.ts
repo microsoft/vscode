@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReader, ISettableObservable, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
@@ -19,6 +20,8 @@ import { IWorkbenchWorkspaceContextService } from '../../../../services/workspac
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISession } from '../../../../services/sessions/common/session.js';
+import { ISessionsService } from '../sessionsService.js';
 import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilters.js';
 
 /**
@@ -72,9 +75,10 @@ export class SessionsWindowScopeController extends Disposable {
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
-		@IAgentsModeService agentsModeService: IAgentsModeService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
+		@ISessionsService private readonly sessionsService: ISessionsService,
 	) {
 		super();
 		const chatEnabled = observableContextKey<boolean>(ChatContextKeys.enabled.key, contextKeyService);
@@ -173,10 +177,20 @@ export class SessionsWindowScopeController extends Disposable {
 		return this.sessionWorkspacesService.getWorkspace(workspaceFile);
 	}
 
-	/** Switches the {@link offersWorkspaceToggle workspace toggle} between All Workspaces and the window's own workspace. */
-	setShowAllWorkspaces(showAll: boolean): void {
+	/**
+	 * Switches the {@link offersWorkspaceToggle workspace toggle} between All Workspaces and the window's own workspace. Going
+	 * back to the window's own workspace while it shows `shownSession` of another workspace starts a new session in the
+	 * window's folder instead, so that the window shows its own folder again.
+	 */
+	setShowAllWorkspaces(showAll: boolean, shownSession?: ISession): void {
 		this.storageService.store(SessionsWindowScopeController.AGENTS_MODE_SHOW_ALL_WORKSPACES_STORAGE_KEY, showAll, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		// Picks the window's folder again at once, which the shown session is then matched against
 		this._showAllWorkspaces.set(showAll, undefined);
+		const filters = this.scopeBarFilters.get();
+		const folderUri = this.agentsModeService.windowFolders.at(0);
+		if (!showAll && shownSession && filters && folderUri && this.scopePickFixed.get() && !filters.matchesInboxScope(shownSession, undefined, this.sessionWorkspacesService)) {
+			this.sessionsService.openNewSession({ folderUri, cancelRestore: true }).catch(onUnexpectedError);
+		}
 	}
 
 	/** Sets the filters of the view's bar, whose workspace pick scopes the window while {@link scopePickFixed}. */

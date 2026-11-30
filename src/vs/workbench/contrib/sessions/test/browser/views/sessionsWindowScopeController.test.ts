@@ -27,6 +27,7 @@ import { getInboxWorkspaceOptions, SessionsListFilters } from '../../../browser/
 import { buildTestSession } from '../../common/testSessionBuilder.js';
 import { SessionsWindowScopeController } from '../../../browser/views/sessionsWindowScopeController.js';
 import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
+import { IOpenNewSessionOptions, IOpenNewSessionResult, ISessionsService } from '../../../browser/sessionsService.js';
 
 suite('SessionsWindowScopeController', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -84,8 +85,10 @@ suite('SessionsWindowScopeController', () => {
 		const storage = store.add(new InMemoryStorageService());
 		const logService = store.add(new NullLogService());
 		const sessionWorkspaces = new TestSessionWorkspacesService();
+		const newSessions: string[] = [];
+		const sessionsService = upcastPartial<ISessionsService>({ openNewSession: async (options?: IOpenNewSessionOptions) => { newSessions.push(`${options?.folderUri?.path}`); return upcastPartial<IOpenNewSessionResult>({}); } });
 		// Each Sessions view of the window creates its own controller
-		const createController = () => store.add(new SessionsWindowScopeController(workspace, configuration, identity, contextKeyService, chatEntitlementService, agentsModeService, storage, sessionWorkspaces));
+		const createController = () => store.add(new SessionsWindowScopeController(workspace, configuration, identity, contextKeyService, chatEntitlementService, agentsModeService, storage, sessionWorkspaces, sessionsService));
 		if (openViewOnEnter) {
 			store.add(configuration.onDidChangeConfiguration(e => {
 				if (agentsMode.isActive && e.affectsConfiguration(ChatConfiguration.ChatViewSessionsListEnabled)) {
@@ -96,7 +99,7 @@ suite('SessionsWindowScopeController', () => {
 			controller = createController();
 		}
 		const filters = () => store.add(new SessionsListFilters(storage, logService, configuration, identity));
-		return { get controller() { return controller; }, get openedFilters() { return openedFilters; }, createController, workspace, configuration, filters, sentiment, setAgentsMode, openView, scopeWrites };
+		return { get controller() { return controller; }, get openedFilters() { return openedFilters; }, createController, workspace, configuration, filters, sentiment, setAgentsMode, openView, scopeWrites, newSessions };
 	}
 
 	test('a Sessions view opened after a folder window entered Agents mode starts on the window folder, not the stored pick', () => {
@@ -382,6 +385,24 @@ suite('SessionsWindowScopeController', () => {
 			folder: { before: notScoped, entered: { offered: true, fixed: true, scope: '/work/app' }, all: { offered: true, fixed: true, scope: undefined }, own: { offered: true, fixed: true, scope: '/work/app' }, left: notScoped },
 			// An empty window has no folder of its own to switch from
 			empty: { before: notScoped, entered: notScoped, all: notScoped, own: notScoped, left: notScoped },
+		});
+	});
+
+	test('going back to the window\'s own folder from All Workspaces clears a shown session of another workspace, starting a new session in the folder, and keeps one of the folder', async () => {
+		const run = async (workspace: string) => {
+			const { controller, filters, setAgentsMode, newSessions } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });
+			controller.setScopeBarFilters(filters());
+			setAgentsMode(true);
+			const shown = buildTestSession({ id: workspace, title: workspace, workspace }).session;
+			controller.setShowAllWorkspaces(true, shown);
+			const whileShowingAll = [...newSessions];
+			controller.setShowAllWorkspaces(false, shown);
+			await Promise.resolve();
+			return { whileShowingAll, newSessions };
+		};
+		assert.deepStrictEqual({ otherWorkspace: await run('other'), ownFolder: await run('app') }, {
+			otherWorkspace: { whileShowingAll: [], newSessions: ['/home/user/projects/app'] },
+			ownFolder: { whileShowingAll: [], newSessions: [] },
 		});
 	});
 

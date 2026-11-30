@@ -1079,7 +1079,7 @@ export class SessionsView extends ViewPane {
 			return undefined;
 		}
 		const showAll = !this.windowScope.showAllWorkspaces.get();
-		this.windowScope.setShowAllWorkspaces(showAll);
+		this.windowScope.setShowAllWorkspaces(showAll, this._mainWindowHost.session.get());
 		return showAll;
 	}
 
