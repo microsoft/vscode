@@ -59,6 +59,8 @@ export interface IRecentWorkspace {
 	readonly workspace: ISessionWorkspace;
 	readonly providerId: string;
 	readonly checked: boolean;
+	/** The workspace this folder was picked as the default folder of, when it is the checked entry. */
+	readonly sessionWorkspaceUri?: URI;
 	readonly source: 'agents' | 'vscode' | 'vscodeWorkspace';
 }
 
@@ -66,6 +68,7 @@ interface IStoredRecentWorkspace {
 	readonly uri: UriComponents;
 	readonly providerId?: string;
 	readonly checked: boolean;
+	readonly sessionWorkspace?: UriComponents;
 }
 
 /** A `.code-workspace` file recently opened in VS Code, as read from the file. */
@@ -111,8 +114,11 @@ export interface ISessionsRecentWorkspacesService {
 	/** Resolves the full retained history for search without starting repository metadata discovery. */
 	getWorkspaceCatalog(collapseWorktrees?: boolean): IRecentWorkspace[];
 
-	/** Records `folderUri` as most-recently used; `checked` un-checks every other entry. */
-	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean): void;
+	/**
+	 * Records `folderUri` as most-recently used; `checked` un-checks every other entry. A checked entry also keeps the
+	 * workspace `sessionWorkspaceUri` the folder was picked for, so the picker can restore the workspace, not only its folder.
+	 */
+	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI): void;
 
 	/** Removes `folderUri` from the recent list, wherever it came from (own history or VS Code's recents). */
 	removeRecentWorkspace(folderUri: URI, removeCollapsedWorktrees?: boolean): void;
@@ -245,13 +251,14 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			const folderUri = URI.revive(entry.uri);
 			const resolved = this._resolveWorkspace(folderUri, entry.providerId, resolveMetadata);
 			if (resolved && !this.isWorkspaceDismissed(resolved.workspace.folders[0]?.root ?? resolved.workspace.uri)) {
-				recents.push({ workspace: resolved.workspace, providerId: resolved.providerId, checked: entry.checked, source });
+				const sessionWorkspaceUri = entry.checked && entry.sessionWorkspace ? URI.revive(entry.sessionWorkspace) : undefined;
+				recents.push({ workspace: resolved.workspace, providerId: resolved.providerId, checked: entry.checked, ...(sessionWorkspaceUri ? { sessionWorkspaceUri } : {}), source });
 			}
 		}
 		return recents;
 	}
 
-	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean): void {
+	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI): void {
 		this._updateExcludedVSCodeFolders([folderUri], false);
 		const recents = this._getStoredRecentWorkspaces();
 		const filtered = recents.map(p => {
@@ -266,7 +273,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			return p;
 		}).filter((p): p is IStoredRecentWorkspace => p !== undefined);
 
-		const entry: IStoredRecentWorkspace = { uri: folderUri.toJSON(), providerId, checked };
+		const entry: IStoredRecentWorkspace = { uri: folderUri.toJSON(), providerId, checked, ...(checked && sessionWorkspaceUri ? { sessionWorkspace: sessionWorkspaceUri.toJSON() } : {}) };
 		const updated = [entry, ...filtered].slice(0, MAX_RECENT_WORKSPACES);
 		if (checked) {
 			this.storageService.remove(STORAGE_KEY_NO_WORKSPACE_CHECKED, StorageScope.PROFILE);
