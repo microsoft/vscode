@@ -898,7 +898,8 @@ export class AgentHostSandboxNotification extends Disposable {
 			});
 			return;
 		}
-		// The host probed its sandbox support at startup, so it reports the repair only after a restart.
+		// Always restart, even when the verification reports that no restart is required: the sandbox
+		// caches its host support for the whole session, so the repair takes effect only after a restart.
 		const isLocal = this._isLocalCertificateHost(host);
 		const hostName = isLocal ? undefined : this._getHostName(host);
 		const restart = isLocal
