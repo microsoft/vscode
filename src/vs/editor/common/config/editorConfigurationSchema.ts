@@ -103,6 +103,7 @@ const editorConfiguration: IConfigurationNode = {
 			scope: ConfigurationScope.WINDOW,
 			description: nls.localize('editor.textMateWebAssembly', "Controls whether TextMate grammars are tokenized by the WebAssembly build of the Rust port of vscode-textmate instead of its JavaScript implementation. Requires a window reload."),
 			tags: ['experimental'],
+			experiment: { mode: 'startup' },
 		},
 		'editor.experimental.asyncTokenization': {
 			type: 'boolean',
