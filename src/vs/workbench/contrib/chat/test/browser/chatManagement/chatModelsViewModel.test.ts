@@ -361,6 +361,26 @@ suite('ChatModelsViewModel', () => {
 		});
 	});
 
+	test('does not rebuild the table for later refreshes while a provider is still resolving', async () => {
+		const reopenedViewModel = store.add(new ChatModelsViewModel(languageModelsService));
+		await reopenedViewModel.refresh();
+		let resolveModels!: () => void;
+		const modelsResolved = new Promise<void>(resolve => resolveModels = resolve);
+		languageModelsService.selectLanguageModels = async () => {
+			await modelsResolved;
+			return [];
+		};
+		let changes = 0;
+		store.add(reopenedViewModel.onDidChange(() => changes++));
+
+		const refreshes = [reopenedViewModel.refresh(), reopenedViewModel.refresh()];
+		const changesWhileResolving = changes;
+		resolveModels();
+		await Promise.all(refreshes);
+
+		assert.deepStrictEqual({ changesWhileResolving, changes }, { changesWhileResolving: 0, changes: 2 });
+	});
+
 	test('distinguishes the ChatGPT subscription from a custom group with the same name', async () => {
 		const service = new MockLanguageModelsService();
 		service.addVendor({ vendor: 'codex', displayName: 'Codex', managementCommand: undefined, when: undefined, configuration: undefined });

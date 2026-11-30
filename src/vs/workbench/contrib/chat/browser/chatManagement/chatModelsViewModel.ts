@@ -140,6 +140,7 @@ export class ChatModelsViewModel extends Disposable {
 	private readonly collapsedGroups = new Set<string>();
 	private searchValue: string = '';
 	private modelsSorted: boolean = false;
+	private hasRefreshed: boolean = false;
 
 	private _sessionType: string | undefined;
 
@@ -479,10 +480,13 @@ export class ChatModelsViewModel extends Disposable {
 	}
 
 	async refresh(): Promise<void> {
-		// Show the models that are already resolved right away. Resolving every vendor can take long,
-		// or never finish when a single provider does not respond, and vendors that resolve without
-		// changes do not fire a change event.
-		this.refreshAllVendors();
+		if (!this.hasRefreshed) {
+			// Show the models that are already resolved right away. Resolving every vendor can take long,
+			// or never finish when a single provider does not respond, and vendors that resolve without
+			// changes do not fire a change event. Later refreshes keep the listed models until resolved.
+			this.hasRefreshed = true;
+			this.refreshAllVendors();
+		}
 		await this.languageModelsService.selectLanguageModels({});
 		this.refreshAllVendors();
 	}
