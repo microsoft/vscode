@@ -431,18 +431,19 @@ export const enum AgentExtensionConsentOption {
 }
 
 /**
- * A Copilot extension that waits for the user's consent before it loads: to read sensitive
- * environment variables, or to load with privileged capabilities. Carries names only, never values.
+ * A Copilot extension that waits for the user's consent before it loads: to start, or to read sensitive
+ * environment variables. Carries names only, never values.
  */
 export interface IAgentExtensionConsentRequest {
 	/** Identifies this request until it is answered. */
 	readonly id: string;
-	readonly kind: 'environment' | 'capabilities';
+	/** What is asked. `capabilities` comes only from hosts that ask about privileged capabilities instead of the start itself. */
+	readonly kind: 'environment' | 'launch' | 'capabilities';
 	/** Source-qualified extension identifier, such as `user:my-canvas`. */
 	readonly extensionName: string;
 	/** Short extension name for display. */
 	readonly displayName: string;
-	/** The requested environment variable names, or the requested capabilities. */
+	/** The requested environment variable names or capabilities; empty for `launch`. */
 	readonly items: readonly string[];
 	/** Whether the decision can be remembered for all sessions ({@link AgentExtensionConsentOption.AlwaysAllow} and {@link AgentExtensionConsentOption.Never}). */
 	readonly persistable: boolean;
@@ -1770,7 +1771,7 @@ export const enum AgentPermissionKind {
 	Memory = 'memory',
 	Workflow = 'workflow',
 	ExtensionManagement = 'extension-management',
-	ExtensionPermissionAccess = 'extension-permission-access',
+	ExtensionLaunch = 'extension-launch',
 	ExtensionEnvAccess = 'extension-env-access',
 }
 

@@ -609,7 +609,7 @@ export const AgentHostMcpSamplingAllowedServersConfigKey = 'mcpSamplingAllowedSe
 /** Host-persisted per-server decisions for loading and using MCP-served skills. */
 export const AgentHostMcpSkillsServerApprovalsConfigKey = 'mcpSkillsServerApprovals';
 
-/** Host-persisted per-extension-identity decisions for privileged capabilities. */
+/** Host-persisted per-extension-identity decisions for starting extensions and reading sensitive environment variables. */
 export const AgentHostExtensionPermissionApprovalsConfigKey = 'extensionPermissionApprovals';
 
 /** Root config key forwarded from the renderer for Copilot connector discovery. */
@@ -1066,7 +1066,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostExtensionPermissionApprovalsConfigKey]: schemaProperty<Record<string, 'allow' | 'deny'>>({
 		type: 'object',
 		title: localize('agentHost.config.extensionPermissionApprovals.title', "Extension Permission Approvals"),
-		description: localize('agentHost.config.extensionPermissionApprovals.description', "Per-extension-identity decisions for letting Copilot extensions load with privileged capabilities, such as registering hooks, or read sensitive environment variables, in all sessions on this agent host. Identities include the extension name and the requested capabilities or variable names. Decisions about a project's extensions to read sensitive environment variables are never stored. Remove an entry to ask again."),
+		description: localize('agentHost.config.extensionPermissionApprovals.description', "Per-extension-identity decisions for letting Copilot extensions start, or read sensitive environment variables, in all sessions on this agent host. Identities are the extension name, followed by the requested variable names for environment variables. Decisions about a project's extensions to read sensitive environment variables are never stored. Remove an entry to ask again."),
 		additionalProperties: { type: 'string', title: localize('agentHost.config.extensionPermissionApprovals.entry', "Extension Permission Decision"), enum: ['allow', 'deny'] },
 		default: {},
 	}),

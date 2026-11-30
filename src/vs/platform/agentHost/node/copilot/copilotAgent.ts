@@ -3718,7 +3718,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			const replacement = await this._resolveSessionCanvasChat(session, chat, operationContext, 'openSessionCanvas');
 			const result = await replacement.openCanvas(request);
 			// A runtime that keeps a decline across a resume turns the extension away without asking, so only a new session asks again.
-			if (retried && request.extensionId && result.kind === 'failed' && result.failure === 'startFailed' && !replacement.hasRequestedExtensionConsent(request.extensionId)) {
+			if (retried && result.kind === 'failed' && result.failure === 'startFailed' && !replacement.hasRequestedExtensionConsent(retried)) {
 				this._logService.info(`[Copilot:${session.toString()}] The runtime kept the declined extension consent across the retry: extension=${request.extensionId}`);
 				return { kind: 'consentDenied', consent: retried, retryable: false, keptForSession: true };
 			}

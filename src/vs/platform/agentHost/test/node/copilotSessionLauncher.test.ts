@@ -522,7 +522,7 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const context: Extract<CopilotAccountContext, { kind: 'ready' }> = {
 		kind: 'ready', entraAccountId: 'identity',
-		choice: { service: 'm365', selectionId: 'selected', host: 'https://m365.example', accountName: 'account', resource: 'https://m365.example' },
+		choice: { service: 'm365', accountId: 'selected', host: 'https://m365.example', accountName: 'account', resource: 'https://m365.example' },
 	};
 
 	function setup(workingDirectory = testWorkingDirectory) {
