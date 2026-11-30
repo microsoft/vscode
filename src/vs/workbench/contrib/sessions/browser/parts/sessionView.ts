@@ -528,6 +528,11 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		return standaloneView ? standaloneView.selectWorkspace(folderUri, options) : this._groupsView.selectWorkspace(folderUri, options);
 	}
 
+	getWorkspaceSelectionId(): number | undefined {
+		const standaloneView = this._visibleStandaloneView;
+		return standaloneView ? standaloneView.getWorkspaceSelectionId() : this._groupsView.getWorkspaceSelectionId();
+	}
+
 	applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult> {
 		return this._standaloneView.get()?.applyDraft(draft, folderUri, options, token) ?? Promise.resolve('notReady');
 	}

@@ -561,6 +561,16 @@ export class WorkspacePicker extends Disposable {
 	/** The selections that followed the selected workspace's file, which {@link selectionId} leaves out. */
 	private _workspaceFollowingSelections = 0;
 
+	/**
+	 * Changes with every change of the selection, from any source: the user's picks, another's, restores, clears, its
+	 * session's folders and its workspace's file. Unlike {@link selectionId}, it tells whether anything changed at all.
+	 */
+	get selectionRevision(): number {
+		return this._selectionRevision;
+	}
+
+	private _selectionRevision = 0;
+
 	/** Removes a folder the user added to the session of the selected folder. */
 	removeSessionFolder(folder: URI): void {
 		const extUri = this.uriIdentityService.extUri;
@@ -734,6 +744,8 @@ export class WorkspacePicker extends Disposable {
 		@IProductService productService: IProductService,
 	) {
 		super();
+		// First, so that the revision has moved for every other listener of a change
+		this._register(Event.any<unknown>(this._onDidChangeSelection.event, this._onDidSelectWorkspace.event)(() => this._selectionRevision++));
 		// Read from the configuration, not the workspaces service, so that the service is only created while workspaces are on
 		this._workspacesEnabled = observableSessionWorkspacesEnabled(this.configurationService, productService);
 		let initialized = false;
