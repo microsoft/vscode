@@ -3580,7 +3580,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.appliesScopeBarPick() && !this.filters.matchesInboxScope(session, undefined, this.workspacesService)) {
 			// A fixed pick can't be reset: it stays on the window's folder while the window is in Agents mode
 			if (this.options.scopePickFixed?.get()) {
-				throw new Error(localize('sessionsList.outsideFixedScope', "This session is outside the folders of this window. To reveal it, leave Agents mode."));
+				throw new Error(localize('sessionsList.outsideFixedScope', "This session belongs to another folder. Open that folder in a window to reveal it."));
 			}
 			throw new Error(this.isInboxLayout()
 				? localize('sessionsList.outsideInboxScope', "This session is outside the current Inbox scope. Reset the scope to reveal it.")

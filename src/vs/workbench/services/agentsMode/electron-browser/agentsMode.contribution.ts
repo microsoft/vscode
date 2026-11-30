@@ -1,0 +1,53 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { IChatEntitlementService } from '../../chat/common/chatEntitlementService.js';
+import { AGENT_FIRST_ENABLED_SETTING } from '../../configuration/browser/agents/agentsModeWorkspaceService.js';
+import { IAgentsModeService } from '../common/agentsMode.js';
+
+/**
+ * Keeps the window in Agents mode exactly while {@link AGENT_FIRST_ENABLED_SETTING} is on and AI features are not hidden:
+ * it enters or leaves the mode live as either changes. The window's main enters the mode already as the window starts so.
+ */
+export class AgentsModeSettingContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.agentsModeSetting';
+
+	constructor(
+		@IAgentsModeService agentsModeService: IAgentsModeService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
+	) {
+		super();
+		if (!agentsModeService.isSupported) {
+			return;
+		}
+
+		// The setting is experiment controlled with mode `startup`: an experiment value arrives as a change of the default
+		// value, which applies only as the window starts. So the value is read once and then follows only the user's changes.
+		let settingEnabled = configurationService.getValue(AGENT_FIRST_ENABLED_SETTING) === true;
+		const update = () => {
+			const enabled = settingEnabled && !chatEntitlementService.sentiment.hidden;
+			if (enabled !== agentsModeService.isActive) {
+				agentsModeService.setActive(enabled).catch(onUnexpectedError);
+			}
+		};
+		this._register(configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(AGENT_FIRST_ENABLED_SETTING) && e.source !== ConfigurationTarget.DEFAULT) {
+				settingEnabled = configurationService.getValue(AGENT_FIRST_ENABLED_SETTING) === true;
+				update();
+			}
+		}));
+		this._register(chatEntitlementService.onDidChangeSentiment(() => update()));
+		// The setting or AI features may have changed while the window started
+		update();
+	}
+}
+
+registerWorkbenchContribution2(AgentsModeSettingContribution.ID, AgentsModeSettingContribution, WorkbenchPhase.BlockStartup);

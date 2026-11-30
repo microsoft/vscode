@@ -13,7 +13,8 @@ import { domContentLoaded } from '../../base/browser/dom.js';
 import { onUnexpectedError } from '../../base/common/errors.js';
 import { URI } from '../../base/common/uri.js';
 import { WorkspaceService } from '../services/configuration/browser/configurationService.js';
-import { AgentsModeWorkspaceService } from '../services/configuration/browser/agents/agentsModeWorkspaceService.js';
+import { ChatAIDisabledSettingId } from '../../platform/chat/common/chatSettings.js';
+import { AGENT_FIRST_ENABLED_SETTING, AgentsModeWorkspaceService } from '../services/configuration/browser/agents/agentsModeWorkspaceService.js';
 import { AgentsModeService } from '../services/agentsMode/browser/agentsModeService.js';
 import { IAgentsModeService, NullAgentsModeService } from '../services/agentsMode/common/agentsMode.js';
 import '../services/configuration/electron-browser/agentsModeConfiguration.js';
@@ -343,6 +344,11 @@ export class DesktopMain extends Disposable {
 			})
 		]);
 
+		// Agents mode: the setting decides it for every window unless AI features are disabled, entered before trust is evaluated
+		if (agentsModeService.isSupported && configurationService.getValue(AGENT_FIRST_ENABLED_SETTING) === true && configurationService.getValue(ChatAIDisabledSettingId) !== true) {
+			await agentsModeService.setActive(true);
+		}
+
 		// Workspace Trust Service
 		const canonicalUriService = this._register(new CanonicalUriService());
 		serviceCollection.set(ICanonicalUriService, canonicalUriService);
@@ -419,8 +425,8 @@ export class DesktopMain extends Disposable {
 			onUnexpectedError(error);
 		}
 
-		// Local editor windows can switch in place into Agents mode, when the user opted in
-		if (AgentsModeWorkspaceService.supportsAgentsMode(productService, environmentService, workspaceService, !!this.configuration.backupPath)) {
+		// Local editor windows can switch in place into Agents mode
+		if (AgentsModeWorkspaceService.supportsAgentsMode(productService, environmentService, !!this.configuration.backupPath)) {
 			const agentsModeWorkspaceService = this._register(new AgentsModeWorkspaceService(workspaceService, { userDataProfileService, userDataProfilesService, uriIdentityService, fileService, policyService, logService, configurationCache, environmentService }));
 			return { configurationService: agentsModeWorkspaceService, agentsModeService: new AgentsModeService(agentsModeWorkspaceService) };
 		}

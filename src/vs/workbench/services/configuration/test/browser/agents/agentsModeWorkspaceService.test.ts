@@ -31,7 +31,7 @@ import { RemoteAgentService } from '../../../../remote/browser/remoteAgentServic
 import { IRemoteAgentService } from '../../../../remote/common/remoteAgentService.js';
 import { UserDataProfileService } from '../../../../userDataProfile/common/userDataProfileService.js';
 import { IUserDataProfileService } from '../../../../userDataProfile/common/userDataProfile.js';
-import { AGENTS_MODE_ENABLED_SETTING, agentsModeEnabledConfiguration, AgentsModeWorkspaceService } from '../../../browser/agents/agentsModeWorkspaceService.js';
+import { AGENT_FIRST_ENABLED_SETTING, agentsModeEnabledConfiguration, AgentsModeWorkspaceService } from '../../../browser/agents/agentsModeWorkspaceService.js';
 import { WorkspaceService } from '../../../browser/configurationService.js';
 import { IConfigurationCache } from '../../../common/configuration.js';
 import { ConfigurationEditingError, ConfigurationEditingErrorCode } from '../../../common/configurationEditing.js';
@@ -463,51 +463,35 @@ suite('AgentsModeWorkspaceService', () => {
 		assert.deepStrictEqual(events, ['default', 'markdown']);
 	}));
 
-	test('is only supported in local editor windows with a backup path, outside Stable, and the Agents mode setting on', () => {
+	test('is only supported in local editor windows with a backup path, outside Stable, whatever the Agents mode setting', () => {
 		const insider = { quality: 'insider' };
 		const local = { remoteAuthority: undefined, isExtensionDevelopment: false, isSessionsWindow: false };
-		const reads: string[] = [];
-		const settings = (values: Record<string, unknown>) => ({
-			getValue: <T>(key?: unknown, _overrides?: unknown) => { reads.push(key as string); return values[key as string] as T; },
-		});
-		const setting = (value: unknown) => settings({ [AGENTS_MODE_ENABLED_SETTING]: value });
 
-		const supported = {
-			enabled: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting(true), true),
-			dev: AgentsModeWorkspaceService.supportsAgentsMode({ quality: undefined }, local, setting(true), true),
-			settingOff: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting(false), true),
-			settingUnset: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting(undefined), true),
-			settingTruthy: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting('true'), true),
-			noBackup: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting(true), false),
-			workspacesFilterOnly: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, settings({ 'sessions.list.workspacesFilter.enabled': true }), true),
-			remote: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, remoteAuthority: 'ssh-remote+host' }, setting(true), true),
-			extensionDevelopment: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, isExtensionDevelopment: true }, setting(true), true),
-			agentsWindow: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, isSessionsWindow: true }, setting(true), true),
-		};
-		reads.length = 0;
-		const stable = AgentsModeWorkspaceService.supportsAgentsMode({ quality: 'stable' }, local, setting(true), true);
-
-		assert.deepStrictEqual({ supported, stable, stableReads: reads }, {
-			supported: { enabled: true, dev: true, settingOff: false, settingUnset: false, settingTruthy: false, noBackup: false, workspacesFilterOnly: false, remote: false, extensionDevelopment: false, agentsWindow: false },
-			stable: false,
-			stableReads: [],
-		});
+		assert.deepStrictEqual({
+			insider: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, true),
+			dev: AgentsModeWorkspaceService.supportsAgentsMode({ quality: undefined }, local, true),
+			stable: AgentsModeWorkspaceService.supportsAgentsMode({ quality: 'stable' }, local, true),
+			noBackup: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, false),
+			remote: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, remoteAuthority: 'ssh-remote+host' }, true),
+			extensionDevelopment: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, isExtensionDevelopment: true }, true),
+			agentsWindow: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, isSessionsWindow: true }, true),
+		}, { insider: true, dev: true, stable: false, noBackup: false, remote: false, extensionDevelopment: false, agentsWindow: false });
 	});
 
 	test('the setting is not registered in Stable, and is registered in Insiders and dev builds', () => {
 		const registered = (quality: string | undefined) => {
 			configurationRegistry.deregisterConfigurations([agentsModeEnabledConfiguration]);
 			AgentsModeWorkspaceService.registerEnabledConfiguration(configurationRegistry, quality);
-			return configurationRegistry.getConfigurationProperties()[AGENTS_MODE_ENABLED_SETTING] !== undefined;
+			return configurationRegistry.getConfigurationProperties()[AGENT_FIRST_ENABLED_SETTING] !== undefined;
 		};
 
 		assert.deepStrictEqual({ stable: registered('stable'), insider: registered('insider'), dev: registered(undefined) }, { stable: false, insider: true, dev: true });
 	});
 
 	test('a window in a non-default profile reads the Agents mode setting from the default profile', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		await fileService.writeFile(applicationSettingsResource, VSBuffer.fromString(`{ "${AGENTS_MODE_ENABLED_SETTING}": true }`));
+		await fileService.writeFile(applicationSettingsResource, VSBuffer.fromString(`{ "${AGENT_FIRST_ENABLED_SETTING}": true }`));
 		await testObject.reloadConfiguration();
 
-		assert.strictEqual(AgentsModeWorkspaceService.supportsAgentsMode({ quality: 'insider' }, { remoteAuthority: undefined, isExtensionDevelopment: false, isSessionsWindow: false }, testObject, true), true);
+		assert.strictEqual(testObject.getValue(AGENT_FIRST_ENABLED_SETTING), true);
 	}));
 });

@@ -191,18 +191,18 @@ suite('NativeWorkspaceEditingService - extension host recovery', () => {
 		assert.deepStrictEqual(calls, ['stop', 'agentsMode:false', 'restoreHistory', 'start']);
 	});
 
-	test('leaves Agents mode, which brings back the editor history from before the mode, before the storage switches', async () => {
-		const { service, calls } = setupServices(undefined, true, undefined, true);
-		service.result = { workspace: { id: 'new', configPath: URI.file('/new.code-workspace') } };
-		await service.enterWorkspace(URI.file('/new.code-workspace'));
-		const enteredFromMode = calls.splice(0);
+	test('leaves Agents mode, which brings back the editor history from before the mode, before the storage switches, and enters it again in the new workspace', async () => {
+		const enter = async (inAgentsMode: boolean) => {
+			const { service, calls } = setupServices(undefined, true, undefined, inAgentsMode);
+			service.result = { workspace: { id: 'new', configPath: URI.file('/new.code-workspace') } };
+			await service.enterWorkspace(URI.file('/new.code-workspace'));
+			return calls;
+		};
 
-		await service.enterWorkspace(URI.file('/other.code-workspace'));
-		const enteredOutsideMode = calls.splice(0);
-
-		assert.deepStrictEqual({ enteredFromMode, enteredOutsideMode }, {
-			// The saved history is in the storage of the left workspace: leaving the mode restores it before the storage switches
-			enteredFromMode: ['stop', 'agentsMode:false', 'restoreHistory', 'switchStorage:true', 'start'],
+		assert.deepStrictEqual({ enteredFromMode: await enter(true), enteredOutsideMode: await enter(false) }, {
+			// The saved history is in the storage of the left workspace: leaving the mode restores it before the storage switches.
+			// The window then enters the mode again under the new workspace's id, as the mode is on for every window
+			enteredFromMode: ['stop', 'agentsMode:false', 'restoreHistory', 'switchStorage:true', 'agentsMode:true', 'start'],
 			enteredOutsideMode: ['stop', 'switchStorage:true', 'start'],
 		});
 	});

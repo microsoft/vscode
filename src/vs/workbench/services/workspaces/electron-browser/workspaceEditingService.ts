@@ -200,6 +200,15 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 		};
 	}
 
+	/** Enters Agents mode again in the workspace the window entered, under that workspace's id. */
+	private async enterAgentsMode(): Promise<void> {
+		try {
+			await this.agentsModeService.setActive(true);
+		} catch (error) {
+			this.logService.error(error);
+		}
+	}
+
 	async enterWorkspace(workspaceUri: URI): Promise<void> {
 		const stopped = await this.extensionService.stopExtensionHosts(localize('restartExtensionHost.reason', "Opening a multi-root workspace"));
 		if (!stopped) {
@@ -210,6 +219,7 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 		let entered = false;
 		try {
 			// The window serves the empty workspace again before it enters the new one
+			const leftAgentsMode = this.agentsModeService.isActive;
 			restoreAgentsMode = await this.leaveAgentsMode();
 
 			const oldWorkspace = toWorkspaceIdentifier(this.contextService.getWorkspace());
@@ -236,6 +246,11 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 			if (result) {
 				// Fire event to allow participants to join
 				await this.fireDidEnterWorkspace(oldWorkspace, result.workspace);
+
+				// The window was in Agents mode only as it puts every window in it: the new workspace is in it as well
+				if (leftAgentsMode) {
+					await this.enterAgentsMode();
+				}
 			} else {
 				await restoreAgentsMode(); // the window stays in its workspace
 			}

@@ -8430,7 +8430,7 @@ suite('Sessions - SessionsList', () => {
 			const fixed = message();
 			scopePickFixed.set(false, undefined);
 			assert.deepStrictEqual({ fixed, picked: message() }, {
-				fixed: 'This session is outside the folders of this window. To reveal it, leave Agents mode.',
+				fixed: 'This session belongs to another folder. Open that folder in a window to reveal it.',
 				picked: 'This session is outside the current Sessions scope. Reset the scope to reveal it.',
 			});
 		});
