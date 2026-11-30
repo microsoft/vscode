@@ -142,6 +142,49 @@ suite('DefaultConfiguration', () => {
 		assert.deepStrictEqual(actual, { 'test.configurationDefaultsOverride': 'newoverrideValue' });
 	});
 
+	function registerAgentsModeSettings(): void {
+		configurationRegistry.registerConfiguration({
+			'id': 'test.agentsMode',
+			'type': 'object',
+			'properties': {
+				'test.agentsMode.override': { 'type': 'string', 'default': 'defaultValue', agentsMode: { default: 'agentsValue' } },
+				'test.agentsMode.experiment': { 'type': 'string', 'default': 'defaultValue', agentsMode: { default: 'agentsValue' } },
+			}
+		});
+	}
+
+	test('Agents mode defaults take precedence over cached overrides before the cache is refreshed, except experiment values', async () => {
+		registerAgentsModeSettings();
+		localStorage.setItem(DefaultConfiguration.DEFAULT_OVERRIDES_CACHE_EXISTS_KEY, 'yes');
+		await configurationCache.write(cacheKey, JSON.stringify({ 'test.agentsMode.override': 'cachedValue', 'test.agentsMode.experiment': 'experimentValue', '$experimentKeys': ['test.agentsMode.experiment'] }));
+		const testObject = disposables.add(new DefaultConfiguration('default', configurationCache, TestEnvironmentService, new NullLogService()));
+		await testObject.initialize();
+		const values = () => ({ override: testObject.configurationModel.getValue('test.agentsMode.override'), experiment: testObject.configurationModel.getValue('test.agentsMode.experiment') });
+
+		testObject.setAgentsMode(true);
+		const inAgentsMode = values();
+		testObject.setAgentsMode(false);
+		const inEditor = values();
+
+		assert.deepStrictEqual({ inAgentsMode, inEditor }, {
+			inAgentsMode: { override: 'agentsValue', experiment: 'experimentValue' },
+			inEditor: { override: 'cachedValue', experiment: 'experimentValue' },
+		});
+	});
+
+	test('experiment values are recorded in the cache', async () => {
+		registerAgentsModeSettings();
+		const testObject = disposables.add(new DefaultConfiguration('default', configurationCache, TestEnvironmentService, new NullLogService()));
+		await testObject.initialize();
+		testObject.reload();
+		const promise = Event.toPromise(testObject.onDidChangeConfiguration);
+		configurationRegistry.registerDefaultConfigurations([{ overrides: { 'test.agentsMode.override': 'overrideValue' } }, { overrides: { 'test.agentsMode.experiment': 'experimentValue' }, source: 'experiments' }]);
+		await promise;
+
+		const actual = JSON.parse(await configurationCache.read(cacheKey));
+		assert.deepStrictEqual(actual, { 'test.agentsMode.override': 'overrideValue', 'test.agentsMode.experiment': 'experimentValue', '$experimentKeys': ['test.agentsMode.experiment'] });
+	});
+
 	test('configuration default overrides are removed from cache if there are no overrides', async () => {
 		const testObject = disposables.add(new DefaultConfiguration('default', configurationCache, TestEnvironmentService, new NullLogService()));
 		await testObject.initialize();

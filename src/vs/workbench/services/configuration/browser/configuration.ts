@@ -33,8 +33,13 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	static readonly DEFAULT_OVERRIDES_CACHE_EXISTS_KEY = 'DefaultOverridesCacheExists';
 
+	/** Lists, in the cache, the cached overrides that are experiment values, which take precedence also in Agents mode. */
+	private static readonly EXPERIMENT_KEYS_CACHE_PROPERTY = '$experimentKeys';
+
 	private readonly configurationRegistry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 	private cachedConfigurationDefaultsOverrides: IStringDictionary<unknown> = {};
+	private cachedExperimentKeys = new Set<string>();
+	private applyAgentsModeDefaults = false;
 	private readonly cacheKey: ConfigurationKey;
 
 	constructor(
@@ -51,7 +56,20 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 	}
 
 	protected override getConfigurationDefaultOverrides(): IStringDictionary<unknown> {
-		return this.cachedConfigurationDefaultsOverrides;
+		if (!this.applyAgentsModeDefaults) {
+			return this.cachedConfigurationDefaultsOverrides;
+		}
+		// In Agents mode, a setting's `agentsMode.default` takes precedence over a cached override, unless that is an experiment value
+		const properties = this.configurationRegistry.getConfigurationProperties();
+		const excludedProperties = this.configurationRegistry.getExcludedConfigurationProperties();
+		const overrides: IStringDictionary<unknown> = {};
+		for (const [key, value] of Object.entries(this.cachedConfigurationDefaultsOverrides)) {
+			const propertySchema = properties[key] ?? excludedProperties[key];
+			if (propertySchema?.agentsMode?.default === undefined || this.cachedExperimentKeys.has(key)) {
+				overrides[key] = value;
+			}
+		}
+		return overrides;
 	}
 
 	override async initialize(): Promise<ConfigurationModel> {
@@ -61,6 +79,7 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	override reload(): ConfigurationModel {
 		this.cachedConfigurationDefaultsOverrides = {};
+		this.cachedExperimentKeys = new Set();
 		this.updateCachedConfigurationDefaultsOverrides();
 		return super.reload();
 	}
@@ -68,8 +87,6 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 	hasCachedConfigurationDefaultsOverrides(): boolean {
 		return !isEmptyObject(this.cachedConfigurationDefaultsOverrides);
 	}
-
-	private applyAgentsModeDefaults = false;
 
 	/**
 	 * Applies each setting's `agentsMode.default`, rather than its `default`, while the window is in Agents mode.
@@ -100,7 +117,13 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 					if (localStorage.getItem(DefaultConfiguration.DEFAULT_OVERRIDES_CACHE_EXISTS_KEY)) {
 						const content = await this.configurationCache.read(this.cacheKey);
 						if (content) {
-							this.cachedConfigurationDefaultsOverrides = JSON.parse(content);
+							const cached = JSON.parse(content);
+							const experimentKeys = isObject(cached) ? (cached as IStringDictionary<unknown>)[DefaultConfiguration.EXPERIMENT_KEYS_CACHE_PROPERTY] : undefined;
+							if (Array.isArray(experimentKeys)) {
+								this.cachedExperimentKeys = new Set(experimentKeys.filter(key => typeof key === 'string'));
+								delete (cached as IStringDictionary<unknown>)[DefaultConfiguration.EXPERIMENT_KEYS_CACHE_PROPERTY];
+							}
+							this.cachedConfigurationDefaultsOverrides = cached;
 						}
 					}
 				} catch (error) { /* ignore */ }
@@ -119,6 +142,7 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	private async updateCachedConfigurationDefaultsOverrides(): Promise<void> {
 		const cachedConfigurationDefaultsOverrides: IStringDictionary<unknown> = {};
+		const experimentKeys = new Set<string>();
 		const defaultConfigurations = this.configurationRegistry.getRegisteredDefaultConfigurations();
 		for (const defaultConfiguration of defaultConfigurations) {
 			if (defaultConfiguration.donotCache) {
@@ -132,13 +156,18 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 					} else {
 						cachedConfigurationDefaultsOverrides[key] = value;
 					}
+					if (defaultConfiguration.source === 'experiments') {
+						experimentKeys.add(key);
+					} else {
+						experimentKeys.delete(key);
+					}
 				}
 			}
 		}
 		try {
 			if (Object.keys(cachedConfigurationDefaultsOverrides).length) {
 				localStorage.setItem(DefaultConfiguration.DEFAULT_OVERRIDES_CACHE_EXISTS_KEY, 'yes');
-				await this.configurationCache.write(this.cacheKey, JSON.stringify(cachedConfigurationDefaultsOverrides));
+				await this.configurationCache.write(this.cacheKey, JSON.stringify(experimentKeys.size ? { ...cachedConfigurationDefaultsOverrides, [DefaultConfiguration.EXPERIMENT_KEYS_CACHE_PROPERTY]: [...experimentKeys] } : cachedConfigurationDefaultsOverrides));
 			} else {
 				localStorage.removeItem(DefaultConfiguration.DEFAULT_OVERRIDES_CACHE_EXISTS_KEY);
 				await this.configurationCache.remove(this.cacheKey);

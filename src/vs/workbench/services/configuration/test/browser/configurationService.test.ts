@@ -1072,6 +1072,34 @@ function convertToWorkspacePayload(folder: URI): ISingleFolderWorkspaceIdentifie
 	};
 }
 
+/** An in-memory file system whose `stat` can be held, such as to hold the validation of workspace folders. */
+class HeldStatFileSystemProvider extends InMemoryFileSystemProvider {
+
+	static readonly scheme = 'vscode-held';
+
+	private held: { readonly reached: DeferredPromise<void>; readonly release: DeferredPromise<void> } | undefined;
+
+	/** Holds the next `stat` until {@link release}; resolves once it is reached. */
+	holdStat(): Promise<void> {
+		this.held = { reached: new DeferredPromise<void>(), release: new DeferredPromise<void>() };
+		return this.held.reached.p;
+	}
+
+	release(): void {
+		this.held?.release.complete();
+		this.held = undefined;
+	}
+
+	override async stat(resource: URI) {
+		const held = this.held;
+		if (held) {
+			held.reached.complete();
+			await held.release.p;
+		}
+		return super.stat(resource);
+	}
+}
+
 class ConfigurationCache implements IConfigurationCache {
 	needsCaching(resource: URI): boolean { return false; }
 	async read(): Promise<string> { return ''; }
@@ -1354,8 +1382,8 @@ suite('WorkspaceContextService - Folder', () => {
 			{ folder: folder.toString(), uri: folder, events: 3, isCurrent: true });
 	});
 
-	function registerSwitchSettings(): { workspaceKey: string; folderKey: string; agentsKey: string } {
-		const keys = { workspaceKey: 'configurationService.switch.workspaceSetting', folderKey: 'configurationService.switch.folderSetting', agentsKey: 'configurationService.switch.agentsSetting' };
+	function registerSwitchSettings(): { workspaceKey: string; folderKey: string; agentsKey: string; restrictedKey: string } {
+		const keys = { workspaceKey: 'configurationService.switch.workspaceSetting', folderKey: 'configurationService.switch.folderSetting', agentsKey: 'configurationService.switch.agentsSetting', restrictedKey: 'configurationService.switch.restrictedSetting' };
 		const node: IConfigurationNode = {
 			id: '_test_switch',
 			type: 'object',
@@ -1363,6 +1391,7 @@ suite('WorkspaceContextService - Folder', () => {
 				[keys.workspaceKey]: { type: 'string', default: 'default' },
 				[keys.folderKey]: { type: 'string', default: 'default', scope: ConfigurationScope.RESOURCE },
 				[keys.agentsKey]: { type: 'string', default: 'editor', agentsMode: { default: 'agents' } },
+				[keys.restrictedKey]: { type: 'string', default: 'default', restricted: true },
 			}
 		};
 		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
@@ -1431,6 +1460,75 @@ suite('WorkspaceContextService - Folder', () => {
 			inEditor: { mode: WorkbenchMode.Editor, value: 'editor' },
 			modes: [WorkbenchMode.Agents, WorkbenchMode.Editor],
 			changes: [{ agents: true, removedFolder: true }, { agents: true, removedFolder: false }],
+		});
+	});
+
+	test('switchWorkspace() away from a workspace brings none of its settings back, restricted ones included, as defaults or trust change later', async () => {
+		const { workspaceKey, restrictedKey } = registerSwitchSettings();
+		const workspace = await createSwitchWorkspace('a', ['SwitchA'], { [workspaceKey]: 'a', [restrictedKey]: 'a' });
+		const values = () => ({ workspace: testObject.getValue(workspaceKey), restricted: testObject.getValue(restrictedKey) });
+		await testObject.switchWorkspace(workspace, { mode: WorkbenchMode.Editor, trusted: true });
+		const inWorkspace = values();
+
+		await testObject.switchWorkspace({ id: 'other' }, { mode: WorkbenchMode.Editor, trusted: false });
+		const node: IConfigurationNode = { id: '_test_switch_later', type: 'object', properties: { 'configurationService.switch.later': { type: 'string', default: 'later' } } };
+		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		registry.registerConfiguration(node);
+		disposables.add(toDisposable(() => registry.deregisterConfigurations([node])));
+		const afterDefaultsChange = values();
+		testObject.updateWorkspaceTrust(true);
+		const afterTrustChange = values();
+
+		assert.deepStrictEqual({ inWorkspace, afterDefaultsChange, afterTrustChange }, {
+			inWorkspace: { workspace: 'a', restricted: 'a' },
+			afterDefaultsChange: { workspace: 'default', restricted: 'default' },
+			afterTrustChange: { workspace: 'default', restricted: 'default' },
+		});
+	});
+
+	test('switchWorkspace() makes a change of the previous workspace file still under way apply nothing', async () => {
+		const { workspaceKey } = registerSwitchSettings();
+		const held = disposables.add(new HeldStatFileSystemProvider());
+		disposables.add(folderFileService.registerProvider(HeldStatFileSystemProvider.scheme, held));
+		const heldFolder = URI.from({ scheme: HeldStatFileSystemProvider.scheme, path: '/held' });
+		await folderFileService.createFolder(heldFolder);
+		const workspace = await createSwitchWorkspace('a', ['SwitchA'], { [workspaceKey]: 'a' });
+		await testObject.switchWorkspace(workspace, { mode: WorkbenchMode.Editor });
+
+		// The workspace file gains a folder, whose validation is held while the window switches to an empty workspace
+		await folderFileService.writeFile(workspace.configPath, VSBuffer.fromString(JSON.stringify({ folders: [{ path: 'SwitchA' }, { uri: heldFolder.toString() }], settings: { [workspaceKey]: 'b' } })));
+		const validating = held.holdStat();
+		const reload = testObject.reloadConfiguration(ConfigurationTarget.WORKSPACE);
+		await validating;
+		await testObject.switchWorkspace({ id: 'other' }, { mode: WorkbenchMode.Editor });
+		held.release();
+		await reload;
+
+		const actual = testObject.getWorkspace();
+		assert.deepStrictEqual(
+			{ state: testObject.getWorkbenchState(), folders: actual.folders.map(folder => folder.uri.toString()), value: testObject.getValue(workspaceKey) },
+			{ state: WorkbenchState.EMPTY, folders: [], value: 'default' });
+	});
+
+	test('switchWorkspace() opens a folder at another location of it, which keeps the folder as its identity', async () => {
+		const repository = joinPath(ROOT, 'Repository');
+		const worktree = joinPath(ROOT, 'Worktree');
+		await folderFileService.createFolder(repository);
+		await folderFileService.createFolder(worktree);
+		const windowId = testObject.getWorkspace().id;
+		const snapshot = () => {
+			const workspace = testObject.getWorkspace();
+			return { keepsId: workspace.id === windowId, uri: workspace.uri?.toString(), folder: workspace.folders[0].uri.toString(), name: workspace.folders[0].name, isCurrent: testObject.isCurrentWorkspace(repository) };
+		};
+
+		await testObject.switchWorkspace(convertToWorkspacePayload(repository), { mode: WorkbenchMode.Agents, folderLocation: worktree });
+		const atWorktree = snapshot();
+		await testObject.setFolderLocation(repository);
+		const atRepository = snapshot();
+
+		assert.deepStrictEqual({ atWorktree, atRepository }, {
+			atWorktree: { keepsId: true, uri: repository.toString(), folder: worktree.toString(), name: 'Repository', isCurrent: true },
+			atRepository: { keepsId: true, uri: repository.toString(), folder: repository.toString(), name: 'Repository', isCurrent: true },
 		});
 	});
 });
