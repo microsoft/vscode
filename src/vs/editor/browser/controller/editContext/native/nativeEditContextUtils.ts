@@ -68,6 +68,12 @@ export class FocusTracker extends Disposable {
 					other.refreshFocusState();
 				}
 			}
+			// A focus change callback above can move focus again
+			const shadowRoot = getShadowRoot(this._domNode);
+			focused = this._domNode === (shadowRoot ? shadowRoot.activeElement : this._domNode.ownerDocument.activeElement);
+			if (this._isFocused === focused) {
+				return;
+			}
 		}
 		this._isFocused = focused;
 		this._onFocusChange(this._isFocused);
