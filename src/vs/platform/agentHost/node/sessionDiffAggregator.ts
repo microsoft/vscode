@@ -646,7 +646,11 @@ export async function computeTurnsDiffs(
 				const content = await db.readFileEditContent(identity.lastToolCallId, identity.lastFilePath);
 				afterText = content?.afterContent ? new TextDecoder().decode(content.afterContent) : '';
 			}
-			if (beforeText === afterText) {
+			// Created and deleted again, or kept in place with its contents restored: no net change. A file that moved,
+			// or that only appeared or disappeared, changed even when its contents did not.
+			const hasBefore = identity.firstKind !== FileEditKind.Create;
+			const hasAfter = identity.lastKind !== FileEditKind.Delete;
+			if (hasBefore === hasAfter && (!hasBefore || (beforeText === afterText && isSameFileEditPath(identity.firstFilePath, identity.terminalPath)))) {
 				return;
 			}
 			const counts = await diffService.computeDiffCounts(beforeText, afterText);
