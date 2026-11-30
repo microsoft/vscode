@@ -43,7 +43,8 @@ export interface IPixelSpinner extends IDisposable {
  * so consumers can control the visual color via the parent element's `color`
  * style or by setting `style.color` directly on the returned element.
  *
- * Respects `prefers-reduced-motion` by disabling the animation.
+ * Respects `prefers-reduced-motion` by disabling the animation, except where an ancestor enables motion with
+ * `monaco-enable-motion`.
  *
  * @param parent Optional parent to append the spinner to.
  * @param options Optional spinner configuration.
