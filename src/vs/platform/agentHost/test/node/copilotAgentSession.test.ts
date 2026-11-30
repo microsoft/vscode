@@ -379,6 +379,8 @@ class MockCopilotSession {
 	} = { commands: [] };
 	commandInvokeResult: Awaited<ReturnType<CopilotSession['rpc']['commands']['invoke']>> = { kind: 'text', text: '' };
 	commandInvokeError: Error | undefined;
+	/** What the runtime waits for before it lists or runs commands. */
+	commandHold: Promise<unknown> | undefined;
 	messages: SessionEvent[] = [];
 	currentToolMetadata: CurrentToolMetadata[] = [];
 	currentToolMetadataReads = 0;
@@ -805,11 +807,13 @@ class MockCopilotSession {
 			list: async (params?: unknown) => {
 				this.commandListCalls.push(params ?? null);
 				this.onCommandList?.();
+				await this.commandHold;
 				return this.commandListResult;
 			},
 			invoke: async (params: { name: string; input?: string }) => {
 				this.operationLog.push('commands.invoke');
 				this.commandInvokeCalls.push(params);
+				await this.commandHold;
 				if (this.commandInvokeError) {
 					throw this.commandInvokeError;
 				}
@@ -1385,7 +1389,7 @@ type TestPermissionRequest = TestPermissionRequestBase & ({
 	readonly toolTitle: string;
 	readonly readOnly?: boolean;
 	readonly permissionRecommendation?: Extract<PermissionRequest, { kind: 'mcp' }>['permissionRecommendation'];
-} | Extract<PermissionRequest, { kind: 'hook' | 'extension-permission-access' | 'extension-env-access' }>);
+} | Extract<PermissionRequest, { kind: 'hook' | 'extension-launch' | 'extension-env-access' }>);
 
 function toPermissionRequest(request: TestPermissionRequest): PermissionRequest {
 	switch (request.kind) {
@@ -1409,7 +1413,7 @@ function toPermissionRequest(request: TestPermissionRequest): PermissionRequest 
 		case 'mcp':
 			return { readOnly: false, ...request };
 		case 'hook':
-		case 'extension-permission-access':
+		case 'extension-launch':
 		case 'extension-env-access':
 			return request;
 	}
@@ -6420,7 +6424,7 @@ suite('CopilotAgentSession', () => {
 					};
 				},
 			});
-			void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+			void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health' }).then(result => otherAnswer.complete(result));
 			const resource = handoff.projections[0].resource.toString();
 			assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 			const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
@@ -6502,7 +6506,7 @@ suite('CopilotAgentSession', () => {
 						};
 					},
 				});
-				void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+				void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health' }).then(result => otherAnswer.complete(result));
 				assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 				await timeout(0);
 				const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
@@ -6541,7 +6545,7 @@ suite('CopilotAgentSession', () => {
 						};
 					},
 				});
-				void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+				void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health' }).then(result => otherAnswer.complete(result));
 				assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 				const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
 				const asked = await replacement.session.openCanvas(request);
@@ -21919,10 +21923,10 @@ Use the attached image as context.
 		});
 
 		suite('extension permission consent', () => {
-			const request: Extract<PermissionRequest, { kind: 'extension-permission-access' }> = {
-				kind: 'extension-permission-access', extensionName: 'plugin:grove-agent-monitor:grove-agent-monitor', capabilities: ['register hooks'],
+			const request: Extract<PermissionRequest, { kind: 'extension-launch' }> = {
+				kind: 'extension-launch', extensionName: 'plugin:grove-agent-monitor:grove-agent-monitor',
 			};
-			const identity = 'plugin:grove-agent-monitor:grove-agent-monitor (register hooks)';
+			const identity = request.extensionName;
 
 			function consentReady(signals: AgentSignal[]): ChatToolCallReadyAction {
 				const ready = getActions(signals).findLast((action): action is ChatToolCallReadyAction => action.type === ActionType.ChatToolCallReady);
@@ -21958,7 +21962,7 @@ Use the attached image as context.
 						chatToolCallStart('turn-consent', '<consent-id>', 'extension_permission_consent', 'Extensions'),
 						{
 							type: ActionType.ChatToolCallReady, turnId: 'turn-consent', toolCallId: '<consent-id>',
-							invocationMessage: `Extension 'grove-agent-monitor' (plugin:grove-agent-monitor:grove-agent-monitor) wants to load with these permissions: register hooks.`,
+							invocationMessage: `Extension 'grove-agent-monitor' (plugin:grove-agent-monitor:grove-agent-monitor) wants to start. Its code runs with access to this session.`,
 							confirmationTitle: 'Allow Extension grove-agent-monitor?',
 							options: [
 								{ id: 'allow-once', label: 'Allow Once', kind: 'approve' },
@@ -21972,6 +21976,60 @@ Use the attached image as context.
 					completed: { type: ActionType.ChatToolCallComplete, turnId: 'turn-consent', toolCallId: '<consent-id>', result: { success: true, pastTenseMessage: 'Allowed extension grove-agent-monitor' } },
 					rootConfigUpdates: [{ [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow' } }],
 					nextAnswer: { kind: 'approve-once' }, nextActions: [],
+				});
+			});
+
+			test('shows a queued request in the turn of a runtime command, which the runtime lists and runs only once the extension started', async () => {
+				const { session, runtime, mockSession, waitForSignal } = await createAgentSession(disposables);
+				mockSession.commandListResult = { commands: [{ name: 'env', kind: 'builtin', description: 'Show loaded environment details', allowDuringAgentExecution: true }] };
+				const response = runtime.handlePermissionRequest(request);
+				mockSession.commandHold = response;
+				const ready = waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady);
+				const sent = session.send('/env', undefined, 'turn-env');
+				const shown = await ready;
+				assert.ok(shown.kind === 'action' && shown.action.type === ActionType.ChatToolCallReady);
+				session.respondToPermissionRequest(shown.action.toolCallId, true, { selectedOptionId: 'allow-once' });
+				await sent;
+				assert.deepStrictEqual({ turnId: shown.action.turnId, answer: await response, invoked: mockSession.commandInvokeCalls }, { turnId: 'turn-env', answer: { kind: 'approve-once' }, invoked: [{ name: 'env' }] });
+			});
+
+			test('asks once when the runtime repeats a request that still waits for an answer', async () => {
+				const { session, runtime, signals } = await createAgentSession(disposables);
+				const first = runtime.handlePermissionRequest(request);
+				const repeated = runtime.handlePermissionRequest(request);
+				await session.send('Hello', undefined, 'turn-consent');
+				const shown = getActions(signals).filter(action => action.type === ActionType.ChatToolCallReady);
+				session.respondToPermissionRequest(shown[0].toolCallId, true, { selectedOptionId: 'allow-once' });
+				assert.deepStrictEqual({ shown: shown.length, first: await first, repeated: await repeated }, { shown: 1, first: { kind: 'approve-once' }, repeated: { kind: 'approve-once' } });
+			});
+
+			test('declines a waiting request when the session is destroyed, which the runtime can wait for before it disconnects', async () => {
+				const { session, runtime, mockSession } = await createAgentSession(disposables);
+				const response = runtime.handlePermissionRequest(request);
+				mockSession.disconnectGate = response.then(() => undefined);
+				await session.destroySession();
+				assert.deepStrictEqual({ answer: await response, later: await runtime.handlePermissionRequest(request), disconnectCalls: mockSession.disconnectCalls }, { answer: { kind: 'reject' }, later: { kind: 'reject' }, disconnectCalls: 1 });
+			});
+
+			test('asks in a runtime command turn after Allow All was turned off while the chat was idle', async () => {
+				const { session, runtime, mockSession, waitForSignal, setConfigValue, fireSessionConfigChange } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' } });
+				await session.send('Hello', undefined, 'turn-allow-all');
+				mockSession.fire('session.idle', {});
+				await waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete);
+				// Only a turn that sends a message applies the new mode, so the runtime still runs with Allow All.
+				setConfigValue(SessionConfigKey.AutoApprove, 'default');
+				fireSessionConfigChange({ [SessionConfigKey.AutoApprove]: 'default' });
+				mockSession.commandListResult = { commands: [{ name: 'env', kind: 'builtin', description: 'Show loaded environment details', allowDuringAgentExecution: true }] };
+				const response = runtime.handlePermissionRequest(request);
+				mockSession.commandHold = response;
+				const ready = waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady);
+				const sent = session.send('/env', undefined, 'turn-env');
+				const shown = await ready;
+				assert.ok(shown.kind === 'action' && shown.action.type === ActionType.ChatToolCallReady);
+				session.respondToPermissionRequest(shown.action.toolCallId, false, { selectedOptionId: 'not-now' });
+				await sent;
+				assert.deepStrictEqual({ appliedModes: mockSession.permissionModeSetCalls, asked: shown.action.confirmationTitle, answer: await response }, {
+					appliedModes: ['allow-all'], asked: 'Allow Extension grove-agent-monitor?', answer: { kind: 'reject' },
 				});
 			});
 
@@ -22006,17 +22064,17 @@ Use the attached image as context.
 				});
 			});
 
-			test('capability widening prompts again and Never persists a sorted identity', async () => {
-				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables, { rootValues: { [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow' } } });
+			test('a decision stored for requested capabilities asks again and Never persists the extension identity', async () => {
+				const capabilityIdentity = `${identity} (register hooks)`;
+				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables, { rootValues: { [AgentHostExtensionPermissionApprovalsConfigKey]: { [capabilityIdentity]: 'allow' } } });
 				await session.send('Hello', undefined, 'turn-consent');
-				const widerRequest = { ...request, capabilities: ['register hooks', 'read environment'] };
-				const response = runtime.handlePermissionRequest(widerRequest);
+				const response = runtime.handlePermissionRequest({ ...request, capabilities: ['register hooks'] });
 				session.respondToPermissionRequest(consentReady(signals).toolCallId, false, { selectedOptionId: 'deny-extension-always' });
 				const answer = await response;
 				signals.length = 0;
-				assert.deepStrictEqual({ answer, reordered: await runtime.handlePermissionRequest({ ...widerRequest, capabilities: [...widerRequest.capabilities].reverse() }), actions: getActions(signals), rootConfigUpdates }, {
-					answer: { kind: 'reject' }, reordered: { kind: 'reject' }, actions: [],
-					rootConfigUpdates: [{ [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow', 'plugin:grove-agent-monitor:grove-agent-monitor (read environment, register hooks)': 'deny' } }],
+				assert.deepStrictEqual({ answer, repeated: await runtime.handlePermissionRequest(request), actions: getActions(signals), rootConfigUpdates }, {
+					answer: { kind: 'reject' }, repeated: { kind: 'reject' }, actions: [],
+					rootConfigUpdates: [{ [AgentHostExtensionPermissionApprovalsConfigKey]: { [capabilityIdentity]: 'allow', [identity]: 'deny' } }],
 				});
 			});
 
