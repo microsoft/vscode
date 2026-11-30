@@ -2443,7 +2443,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			return;
 		}
 
-		if (!this.isPartSizeLocked(part)) {
+		// A maximized part fills the room the others leave, so its grid lock is suspended while its saved target is kept
+		if (!this.isPartSizeLocked(part) || this.isPartMaximizedForLock(part)) {
 			view.lockedWidth = undefined;
 			view.lockedHeight = undefined;
 			return;
@@ -2604,6 +2605,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		}
 
 		this.stateModel.setRuntimeValue(LayoutStateKeys.EDITOR_HIDDEN, hidden);
+
+		// A panel maximized over the hidden editor area takes its room, rather than the parts beside it (see `syncPartLockedSize`)
+		this.syncPartLockedSize(Parts.PANEL_PART);
 
 		// Adjust CSS
 		if (hidden) {
@@ -3000,6 +3004,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				auxiliaryBarVisible: this.isVisible(Parts.AUXILIARYBAR_PART)
 			};
 			this.stateModel.setRuntimeValue(LayoutStateKeys.AUXILIARYBAR_WAS_LAST_MAXIMIZED, true);
+			this.syncPartLockedSize(Parts.AUXILIARYBAR_PART);
 
 			// Taken before a hidden secondary side bar shows, as it takes its room from a chat part that fills the editor area
 			const chatPartOwnWidth = this.getChatPartOwnWidth();
@@ -3039,6 +3044,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		} else {
 			const state = assertReturnsDefined(this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_LAST_NON_MAXIMIZED_VISIBILITY));
 			this.stateModel.setRuntimeValue(LayoutStateKeys.AUXILIARYBAR_WAS_LAST_MAXIMIZED, false);
+			this.syncPartLockedSize(Parts.AUXILIARYBAR_PART);
 
 			this.inMaximizedAuxiliaryBarTransition = true;
 			try {

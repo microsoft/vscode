@@ -2076,6 +2076,57 @@ suite('Workbench layout chat part', () => {
 			});
 		}
 
+		for (const panelPosition of [Position.LEFT, Position.RIGHT]) {
+			test(`maximizing a width-locked ${positionToString(panelPosition)} panel suspends its lock until restored`, () => {
+				const { layout, resizeWindow } = createResizableLayout({ panelPosition });
+				const widths = () => [layout.getSize(Parts.SIDEBAR_PART).width, layout.getSize(Parts.PANEL_PART).width];
+				const [sideBarWidth, panelWidth] = widths();
+
+				layout.setPartSizeLocked(Parts.PANEL_PART, true);
+				layout.toggleMaximizedPanel();
+				const maximized = widths();
+				resizeWindow(1300);
+				const narrower = widths();
+				resizeWindow(1600);
+				layout.toggleMaximizedPanel();
+				const restored = widths();
+				resizeWindow(650);
+				resizeWindow(1600);
+
+				assert.deepStrictEqual({ maximized, narrower, restored, relayout: widths(), locked: layout.isPartSizeLocked(Parts.PANEL_PART) }, {
+					maximized: [sideBarWidth, maximized[1]],
+					narrower: [sideBarWidth, maximized[1] - 300],
+					restored: [sideBarWidth, panelWidth],
+					relayout: [sideBarWidth, panelWidth],
+					locked: true,
+				});
+				assert.ok(maximized[1] > panelWidth);
+			});
+		}
+
+		test('maximizing a width-locked secondary side bar suspends its lock until restored', () => {
+			const { layout, resizeWindow, views } = createResizableLayout({ widths: { sideBar: 300, auxiliaryBar: 350 } });
+			const widths = () => [layout.getSize(Parts.SIDEBAR_PART).width, layout.getSize(Parts.AUXILIARYBAR_PART).width];
+			const before = widths();
+
+			layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+			layout.setAuxiliaryBarMaximized(true);
+			const maximizedLock = views.get(Parts.AUXILIARYBAR_PART)!.lockedWidth;
+			resizeWindow(1300);
+			resizeWindow(1600);
+			layout.setAuxiliaryBarMaximized(false);
+			const restored = widths();
+			resizeWindow(650);
+			resizeWindow(1600);
+
+			assert.deepStrictEqual({ maximizedLock, restored, relayout: layout.getSize(Parts.AUXILIARYBAR_PART).width, lockedWidth: views.get(Parts.AUXILIARYBAR_PART)!.lockedWidth }, {
+				maximizedLock: undefined,
+				restored: before,
+				relayout: 350,
+				lockedWidth: 350,
+			});
+		});
+
 		for (const { name, groupCount, resize } of [
 			{ name: 'a height resize command', groupCount: 1, resize: (layout: Layout) => layout.resizePart(Parts.EDITOR_PART, 0, 40) },
 			{ name: 'an internal group resize', groupCount: 2, resize: (layout: Layout) => layout.resizePart(Parts.EDITOR_PART, 40, 0) },
