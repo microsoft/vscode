@@ -2302,7 +2302,12 @@ export class Repository implements Disposable {
 
 	async deleteWorktree(path: string, options?: { force?: boolean; label?: string }): Promise<void> {
 		await this.run(Operation.Worktree(false), async () => {
-			const worktree = this.repositoryResolver.getRepository(path);
+			// The resolver also returns the repository that contains a path, such as the main
+			// repository of a worktree that lies inside it, so only take an exact match.
+			const repository = this.repositoryResolver.getRepository(path);
+			const worktree = repository && (pathEquals(repository.root, path) || (repository.rootRealPath !== undefined && pathEquals(repository.rootRealPath, path)))
+				? repository
+				: undefined;
 
 			const deleteWorktree = async (options?: { force?: boolean }): Promise<void> => {
 				await this.repository.deleteWorktree(path, options);
