@@ -96,10 +96,10 @@ function reportManagedSettings(config: ResumeSessionOptions | undefined): void {
 	});
 }
 
-function returningSession(session: CopilotSession, onConfiguration?: (config: ResumeSessionOptions | undefined) => void): CopilotClient {
+function returningSession(session: CopilotSession, onConfiguration?: (config: ResumeSessionOptions | undefined, method: 'createSession' | 'resumeSession') => void): CopilotClient {
 	return {
-		createSession: async config => { onConfiguration?.(config); reportManagedSettings(config); return session; },
-		resumeSession: async (_id, config) => { onConfiguration?.(config); reportManagedSettings(config); return session; },
+		createSession: async config => { onConfiguration?.(config, 'createSession'); reportManagedSettings(config); return session; },
+		resumeSession: async (_id, config) => { onConfiguration?.(config, 'resumeSession'); reportManagedSettings(config); return session; },
 		rpc: { managedSettings: createUnmanagedCopilotSettings() },
 	} as CopilotClient;
 }
@@ -522,7 +522,7 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const context: Extract<CopilotAccountContext, { kind: 'ready' }> = {
 		kind: 'ready', entraAccountId: 'identity',
-		choice: { service: 'm365', selectionId: 'selected', host: 'https://m365.example', accountName: 'account', resource: 'https://m365.example' },
+		choice: { service: 'm365', accountId: 'selected', host: 'https://m365.example', accountName: 'account', resource: 'https://m365.example' },
 	};
 
 	function setup(workingDirectory = testWorkingDirectory) {
@@ -1964,6 +1964,54 @@ suite('CopilotSessionLauncher BYOK proxy lifecycle', () => {
 
 		const config = await launcher.resolveByokSessionConfig(sessionId);
 		assert.deepStrictEqual({ config, proxyStarts: proxy.starts }, { config: {}, proxyStarts: 0 });
+	});
+
+	test('a resume waits for the renderer to report the BYOK model its session ran on, and only then (#351155)', async () => {
+		const store = disposables.add(new DisposableStore());
+		const snapshots = store.add(new Emitter<IByokLmModelInfo[]>());
+		const registry = new ByokLmBridgeRegistry();
+		// A chat restored during startup: the renderer is connected, but its extensions have not registered their BYOK models yet.
+		store.add(registry.register('client-1', { chat: async (): Promise<IByokLmChatResult> => ({ output: [] }), onDidChangeModels: snapshots.event, onDidDelta: Event.None }));
+		snapshots.fire([]);
+		// Each launch opens its SDK session through a fake client that records the call and the BYOK models it registers.
+		const sdkCalls: { launch: string; method: string; byokModels: string[] }[] = [];
+		const launch = async (name: string, launcher: CopilotSessionLauncher, plan: { kind: 'create'; model: ModelSelection } | { kind: 'resume'; fallback: { model: ModelSelection } }) => {
+			const client = returningSession(upcastPartial<CopilotSession>({
+				sessionId: name, on: () => () => { }, disconnect: async () => { },
+				rpc: upcastPartial<CopilotSession['rpc']>({ agent: upcastPartial<CopilotSession['rpc']['agent']>(emptyAgentCatalog), options: { update: async () => ({ success: true }) } }),
+			}), (config, method) => sdkCalls.push({ launch: name, method, byokModels: (config?.inference?.models ?? []).map(model => `${model.provider}/${model.id}`) }));
+			store.add(await launcher.launch({
+				client, sessionId: name, workingDirectory: testWorkingDirectory, resolvedAgentName: undefined,
+				snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
+				activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
+				githubCredentials: CopilotGitHubSessionCredentials.fromToken('token'),
+				...plan,
+			}, testRuntime));
+		};
+		const launcherWith = (byokModelsEnabled: boolean) => createTestLauncher(undefined, { [AgentHostByokModelsEnabledConfigKey]: byokModelsEnabled }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { registry, proxyService: fakeProxyService().service });
+		const launcher = launcherWith(true);
+		const byokModel = { id: 'acme/Pool/claude' };
+
+		const resumed = launch('byokModel', launcher, { kind: 'resume', fallback: { model: byokModel } });
+		// These open their SDK session at once: only a resume has a model the runtime insists on, and only a BYOK one
+		// comes from the renderer. They start after the BYOK resume, which would have opened its own by now had it not waited.
+		await launch('create', launcher, { kind: 'create', model: byokModel });
+		await launch('copilotModel', launcher, { kind: 'resume', fallback: { model: { id: 'gpt-5' } } });
+		await launch('onDeviceModel', launcher, { kind: 'resume', fallback: { model: { id: 'vscode-on-device/mai-code-1.1-flash' } } });
+		await launch('byokDisabled', launcherWith(false), { kind: 'resume', fallback: { model: byokModel } });
+		const beforeModelReported = [...sdkCalls];
+		snapshots.fire([{ vendor: 'acme', id: 'claude', modelIdentifier: 'acme/Pool/claude' }]);
+		await resumed;
+
+		assert.deepStrictEqual({ beforeModelReported, afterModelReported: sdkCalls.slice(beforeModelReported.length) }, {
+			beforeModelReported: [
+				{ launch: 'create', method: 'createSession', byokModels: [] },
+				{ launch: 'copilotModel', method: 'resumeSession', byokModels: [] },
+				{ launch: 'onDeviceModel', method: 'resumeSession', byokModels: [] },
+				{ launch: 'byokDisabled', method: 'resumeSession', byokModels: [] },
+			],
+			afterModelReported: [{ launch: 'byokModel', method: 'resumeSession', byokModels: ['acme/Pool/claude'] }],
+		});
 	});
 
 });

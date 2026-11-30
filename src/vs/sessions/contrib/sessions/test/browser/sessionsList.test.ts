@@ -7,7 +7,7 @@ import { IGitHubService } from '../../../../../workbench/contrib/sessions/browse
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import assert from 'assert';
 import sinon from 'sinon';
-import { $, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
 import { DeferredPromise, retry, timeout } from '../../../../../base/common/async.js';
 import { IDelayedHoverOptions, isManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
@@ -125,7 +125,6 @@ import { createListHarness, createTestSession, IListHarnessOptions, ISortChangeR
 import { MobileSessionsListPresentation } from '../../../mobile/browser/mobileSessionsListPresentation.js';
 import { registerSessionsListActions, SessionsArchiveActionsContribution } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { SessionsView, SessionsViewGroupingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
-import { SessionsFilterRow } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFilterRow.js';
 import { computePullRequestIcon, GitHubCIOverallStatus, GitHubPullRequestState, IGitHubPullRequest } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/customizationsConstants.js';
@@ -408,13 +407,12 @@ suite('Sessions - SessionsList', () => {
 			comparisons: [comparison],
 		});
 		harness.managementService.unlistedSessions = attempts;
-		const render = (scoped?: IObservable<boolean>, scopeChips?: IObservable<boolean>) => {
+		const render = (scoped?: IObservable<boolean>) => {
 			const container = harness.createContainer(400, 1400);
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
 				grouping: () => SessionsGrouping.Workspace,
 				sorting: () => SessionsSorting.Created,
 				scoped,
-				scopeChips,
 				onSessionOpen: () => { },
 			}));
 			list.layout(1400, 400);
@@ -424,10 +422,9 @@ suite('Sessions - SessionsList', () => {
 			};
 		};
 
-		assert.deepStrictEqual({ unscoped: render(), scoped: render(constObservable(true)), chips: render(undefined, constObservable(true)) }, {
+		assert.deepStrictEqual({ unscoped: render(), scoped: render(constObservable(true)) }, {
 			unscoped: { sessions: ['here'], comparison: true },
 			scoped: { sessions: ['here'], comparison: false },
-			chips: { sessions: ['here'], comparison: false },
 		});
 	});
 
@@ -3996,24 +3993,20 @@ suite('Sessions - SessionsList', () => {
 
 		test('reports the Done default trigger when the filter dropdown opens, until an archived filter is chosen', () => {
 			const results = [false, true].map(chosen => {
-				const { list, triggers, harness } = renderList([createTestSession('Active').session], instantiationService => {
+				const { list, triggers } = renderList([createTestSession('Active').session], instantiationService => {
 					if (chosen) {
 						instantiationService.get(IStorageService).store('sessionsListControl.excludeArchived', true, StorageScope.PROFILE, StorageTarget.USER);
 					}
 				});
-				const container = harness.createContainer();
-				harness.store.add(harness.instantiationService.createInstance(SessionsFilterRow, container, () => {
-					list.reportFilterMenuShown();
-				}, () => { }));
-				const filter = container.querySelector<HTMLElement>('[aria-label="Filter Sessions"]');
 				const beforeShow = [...triggers];
-				filter?.click();
-				return { found: !!filter, beforeShow, afterShow: triggers };
+				// As the view reports it when its filter menu shows
+				list.reportFilterMenuShown();
+				return { beforeShow, afterShow: triggers };
 			});
 
 			assert.deepStrictEqual(results, [
-				{ found: true, beforeShow: [], afterShow: [`config.${SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING}`] },
-				{ found: true, beforeShow: [], afterShow: [] },
+				{ beforeShow: [], afterShow: [`config.${SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING}`] },
+				{ beforeShow: [], afterShow: [] },
 			]);
 		});
 
@@ -4481,7 +4474,7 @@ suite('Sessions - SessionsList', () => {
 		const foo: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/9/Foo.code-workspace'), name: 'Foo', folders: [URI.file('/work/vscode'), URI.file('/work/vscode-dev')], owned: true };
 		const harness = createListHarness(disposables, [createTestSession('in tools', { folders: [URI.file('/work/tools')], workspaceLabel: 'tools', workspaceResource: URI.file('/work/tools') }).session], { workspaces: [foo] });
 		void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
-		const rows = (separate: boolean, scope: { readonly scopeChips?: IObservable<boolean>; readonly scopeBar?: IObservable<boolean>; readonly scoped?: IObservable<boolean> }, pickTools = false) => {
+		const rows = (separate: boolean, scope: { readonly scopeBar?: IObservable<boolean>; readonly scoped?: IObservable<boolean> }, pickTools = false) => {
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 800), { grouping: () => SessionsGrouping.Workspace, separateGroupsAndWorkspaces: () => separate, sorting: () => SessionsSorting.Created, onSessionOpen: () => { }, ...scope }));
 			list.layout(800, 400);
 			// The workspace bar picks a workspace, or All Workspaces
@@ -4490,8 +4483,8 @@ suite('Sessions - SessionsList', () => {
 			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' ? describe(node.children) : node.id.startsWith('workspace:') ? [node.label] : []);
 			return describe(list.getTreeSnapshot());
 		};
-		// As the filter chips and the workspace bar show by their settings, with All Workspaces picked
-		const filters = { scopeChips: constObservable(true), scopeBar: constObservable(true) };
+		// As the workspace pick scopes the list, with All Workspaces picked
+		const filters = { scopeBar: constObservable(true) };
 		const scoped = { scoped: constObservable(true) };
 
 		assert.deepStrictEqual({
@@ -8384,10 +8377,9 @@ suite('Sessions - SessionsList', () => {
 			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
 			const inboxScopeBar = observableValue('inboxScopeBar', false);
 			const scopePickFixed = observableValue('scopePickFixed', false);
-			const scopeChips = observableValue('scopeChips', false);
 			const container = harness.createContainer();
 			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, container, {
-				grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, inboxScopeBar, scopePickFixed, scopeChips,
+				grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, inboxScopeBar, scopePickFixed,
 			}));
 			list.layout(800, 320);
 			const state = () => ({
@@ -8405,15 +8397,12 @@ suite('Sessions - SessionsList', () => {
 			const hiddenAgain = state();
 			scopePickFixed.set(true, undefined);
 			const fixed = state();
-			scopePickFixed.set(false, undefined);
-			scopeChips.set(true, undefined);
-			assert.deepStrictEqual({ hidden, shown, shownOnEmptyHost, hiddenAgain, fixed, chips: state(), kept: list.filters.hasInboxScope }, {
+			assert.deepStrictEqual({ hidden, shown, shownOnEmptyHost, hiddenAgain, fixed, kept: list.filters.hasInboxScope }, {
 				hidden: { rows: ['other-ready', 'ready'], emptyScope: false, revealsOutside: true },
 				shown: { rows: ['ready'], emptyScope: false },
 				shownOnEmptyHost: { rows: [], emptyScope: true },
 				hiddenAgain: { rows: ['other-ready', 'ready'], emptyScope: false },
 				fixed: { rows: [], emptyScope: true },
-				chips: { rows: [], emptyScope: true },
 				kept: true,
 			});
 		});
@@ -8441,7 +8430,7 @@ suite('Sessions - SessionsList', () => {
 			const fixed = message();
 			scopePickFixed.set(false, undefined);
 			assert.deepStrictEqual({ fixed, picked: message() }, {
-				fixed: 'This session is outside the folders of this window. To reveal it, turn on the \'sessions.list.workspacesFilter.enabled\' setting and pick its workspace.',
+				fixed: 'This session is outside the folders of this window. To reveal it, leave Agents mode.',
 				picked: 'This session is outside the current Sessions scope. Reset the scope to reveal it.',
 			});
 		});
@@ -8609,6 +8598,82 @@ suite('Sessions - SessionsList', () => {
 				repopulated: { expanded: 'false', sessions: [] },
 				revealed: { expanded: 'true', sessions: ['ready'] },
 				reloaded: { expanded: 'false', sessions: [] },
+			});
+		});
+
+		test('Inbox accessibility expansion acts on the targeted header', () => {
+			const ready = createTestSession('ready').session;
+			const done = createTestSession('done').session;
+			const harness = createListHarness(disposables, [ready, done]);
+			const model = disposables.add(harness.instantiationService.createInstance(SessionsListModelService));
+			harness.instantiationService.stub(ISessionsListModelService, model);
+			model.setInboxState([done], 'done');
+			const create = () => {
+				const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+					grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+				}));
+				list.layout(600, 320);
+				return list;
+			};
+			let list = create();
+			list.setSelectedItems([{ session: ready.resource }]);
+			list.setFocusedItem({ section: SessionInboxSection.ReadyForYou });
+			list.focus();
+			const state = () => ({
+				inbox: list.getItemRow({ section: SessionInboxSection.ReadyForYou })?.getAttribute('aria-expanded'),
+				done: list.getItemRow({ section: SessionInboxSection.Acknowledged })?.getAttribute('aria-expanded'),
+				inboxFocused: list.getItemRow({ section: SessionInboxSection.ReadyForYou })?.classList.contains('focused'),
+			});
+			const send = (target: HTMLElement, key: string, modifiers: KeyboardEventInit = {}) => {
+				const keyCode = key === 'ArrowLeft' ? 37 : 39;
+				const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, keyCode, ...modifiers });
+				target.dispatchEvent(event);
+				return event.defaultPrevented;
+			};
+			const initial = state();
+			const selectedBefore = list.getItemRow({ session: ready.resource })?.getAttribute('aria-selected');
+			const row = () => list.getItemRow({ section: SessionInboxSection.Acknowledged })!;
+			let bubbled = 0;
+			const tree = list.element.querySelector<HTMLElement>('.monaco-list')!;
+			disposables.add(addDisposableListener(tree, 'keydown', event => {
+				if (event.target === row()) {
+					bubbled++;
+				}
+			}));
+			const expanded = send(row(), 'ArrowRight');
+			const afterExpand = state();
+			send(row(), 'ArrowRight');
+			const afterRepeatedExpand = state();
+			const handledBubbled = bubbled;
+			const nested = send(row().querySelector<HTMLElement>('.session-section-label')!, 'ArrowLeft');
+			const modified = send(row(), 'ArrowLeft', { altKey: true });
+			const afterIgnored = state();
+			const collapsed = send(row(), 'ArrowLeft');
+			const afterCollapse = state();
+			send(row(), 'ArrowLeft');
+			const afterRepeatedCollapse = state();
+			const selectedAfter = list.getItemRow({ session: ready.resource })?.getAttribute('aria-selected');
+			list.dispose();
+			list = create();
+
+			assert.deepStrictEqual({
+				initial, expanded, afterExpand, afterRepeatedExpand, handledBubbled, nested, modified, afterIgnored,
+				collapsed, afterCollapse, afterRepeatedCollapse, selectedBefore, selectedAfter, restored: state(),
+			}, {
+				initial: { inbox: 'true', done: 'false', inboxFocused: true },
+				expanded: true,
+				afterExpand: { inbox: 'true', done: 'true', inboxFocused: true },
+				afterRepeatedExpand: { inbox: 'true', done: 'true', inboxFocused: true },
+				handledBubbled: 0,
+				nested: false,
+				modified: false,
+				afterIgnored: { inbox: 'true', done: 'true', inboxFocused: true },
+				collapsed: true,
+				afterCollapse: { inbox: 'true', done: 'false', inboxFocused: true },
+				afterRepeatedCollapse: { inbox: 'true', done: 'false', inboxFocused: true },
+				selectedBefore: 'true',
+				selectedAfter: 'true',
+				restored: { inbox: 'true', done: 'false', inboxFocused: false },
 			});
 		});
 
@@ -8815,6 +8880,34 @@ suite('Sessions - SessionsList', () => {
 			});
 		}
 
+		test('Inbox keeps the completed open chat selected when another session finishes', async () => {
+			const long = createTestSession('long', { status: SessionStatus.InProgress });
+			const quick = createTestSession('quick', { status: SessionStatus.InProgress });
+			const harness = createListHarness(disposables, [long.session, quick.session]);
+			stubSessionHosts(harness.instantiationService, disposables, {
+				session: constObservable({ session: quick.session, chat: quick.session.mainChat.get() }),
+			});
+			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+			const opened: string[] = [];
+			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+				grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated,
+				onSessionOpen: resource => { opened.push(resource.toString()); },
+			}));
+			list.layout(600, 320);
+			list.reveal(quick.session.resource);
+			quick.status.set(SessionStatus.Completed, undefined);
+			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			const afterQuick = list.getSelectedItems();
+			long.status.set(SessionStatus.Completed, undefined);
+			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+
+			assert.deepStrictEqual({ afterQuick, afterLong: list.getSelectedItems(), opened }, {
+				afterQuick: [{ session: quick.session.resource }],
+				afterLong: [{ session: quick.session.resource }],
+				opened: [],
+			});
+		});
+
 		test('empty inbox categories disappear and reappear as sessions arrive', () => {
 			const harness = createListHarness(disposables, []);
 			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
@@ -8919,43 +9012,6 @@ suite('Sessions - SessionsList', () => {
 				});
 			});
 		}
-
-		test('desktop find survives navigation and close restores the filtered list', async () => {
-			const matching = createTestSession('Needlex').session;
-			const other = createTestSession('Other').session;
-			const filtered = createTestSession('Needle archived', { isArchived: true }).session;
-			const harness = createListHarness(disposables, [matching, other, filtered]);
-			const container = harness.createContainer();
-			const findWidgetContainer = append(container, $('div'));
-			const list: TestSessionsList = disposables.add(harness.instantiationService.createInstance(TestSessionsList, container, {
-				grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created, onSessionOpen: () => { },
-				findWidgetContainer, keepFindOpenOnNavigation: () => true,
-				openSearchOnType: text => list.openFind(text),
-			}));
-			list.layout(400, 320);
-			list.setExcludeArchived(true);
-			const findInput = () => findWidgetContainer.querySelector<HTMLInputElement>('.monaco-tree-type-filter:not(.disabled) input');
-			const snapshot = () => ({ query: findInput()?.value, sessions: list.getVisibleSessions().map(session => session.sessionId).sort() });
-			list.openFind('needle');
-			const open = snapshot();
-			list.focus();
-			list.reveal(other.resource);
-			list.focusAutomations();
-			const navigating = snapshot();
-			list.focus();
-			mainWindow.document.activeElement?.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'x', bubbles: true }));
-			const input = findInput();
-			const typed = { ...snapshot(), selection: [input?.selectionStart, input?.selectionEnd] };
-			list.closeFind();
-			const closed = snapshot();
-			await retry(async () => assert.strictEqual(findWidgetContainer.querySelector('.monaco-tree-type-filter'), null), 25, 30);
-			assert.deepStrictEqual({ open, navigating, typed, closed }, {
-				open: { query: 'needle', sessions: ['Needlex'] },
-				navigating: { query: 'needle', sessions: ['Needlex'] },
-				typed: { query: 'needlex', sessions: ['Needlex'], selection: [7, 7] },
-				closed: { query: undefined, sessions: ['Needlex', 'Other'] },
-			});
-		});
 
 		for (const status of [SessionStatus.Completed, SessionStatus.InProgress]) {
 			test(`inbox search refreshes membership and counts after renaming (${status})`, async () => {
@@ -14321,35 +14377,28 @@ suite('Sessions - SessionsList', () => {
 			}, { before: false, during: true, after: false, filterPreserved: true });
 		});
 
-		test('spotlights a filtered session row without revealing its archive action or retaining recycled targets', async () => {
+		test('spotlights a filtered session row without revealing its archive action or retaining recycled targets', () => {
 			const session = createTestSession('Running session', { status: SessionStatus.InProgress, harness: 'claude' }).session;
 			const replacement = createTestSession('Replacement').session;
 			const harness = createListHarness(disposables, [session, replacement]);
 			harness.instantiationService.stub(ICustomViewService, { hideCustomView: () => { }, activeCustomView: constObservable(undefined) });
 			const container = harness.createContainer();
-			const findWidgetContainer = append(container, $('div'));
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
 				grouping: () => SessionsGrouping.Date,
 				sorting: () => SessionsSorting.Created,
 				onSessionOpen: () => assert.fail('Revealing onboarding must not open the session'),
-				findWidgetContainer,
-				keepFindOpenOnNavigation: () => true,
 			}));
 			list.layout(300, 400);
 			list.filters.setExcluded({ kind: 'harness', id: 'claude' }, true);
 			list.collapseAllSections();
 			const before = list.reveal(session.resource);
-			list.openFind('does not match');
 			const target = harness.store.add(list.revealSessionForOnboarding(session));
 			const row = findOnboardingTarget(mainWindow, target.targetId);
 			const during = {
 				visible: row?.checkVisibility(),
 				title: row?.querySelector('.session-title')?.textContent,
 				archiveActionForced: container.querySelectorAll('.archive-onboarding').length,
-				findOpen: !!findWidgetContainer.querySelector('.monaco-tree-type-filter:not(.disabled)'),
 			};
-			list.closeFind();
-			await retry(async () => assert.strictEqual(findWidgetContainer.querySelector('.monaco-tree-type-filter'), null), 25, 30);
 			list.update();
 			const afterUpdate = !!findOnboardingTarget(mainWindow, target.targetId);
 			harness.managementService.sessions = [replacement];
@@ -14364,7 +14413,7 @@ suite('Sessions - SessionsList', () => {
 				filterPreserved: list.filters.isExcluded({ kind: 'harness', id: 'claude' }),
 			}, {
 				before: false,
-				during: { visible: true, title: 'Running session', archiveActionForced: 0, findOpen: false },
+				during: { visible: true, title: 'Running session', archiveActionForced: 0 },
 				afterUpdate: true,
 				afterRecycle: false,
 				afterRelease: false,

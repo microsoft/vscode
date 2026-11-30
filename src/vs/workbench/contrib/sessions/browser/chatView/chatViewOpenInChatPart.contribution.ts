@@ -73,7 +73,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: ChatViewSessionsOpenChatIn.ChatPanel,
 			tags: ['experimental'],
 			experiment: { mode: 'startup' },
-			agentsMode: { default: ChatViewSessionsOpenChatIn.ChatArea },
 			markdownDescription: localize('chat.viewSessions.openChatIn', "Controls where the chat of a session opens when it is selected in the sessions of the Chat view."),
 		},
 	},
@@ -230,10 +229,9 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 
 		const openChatIn = observableConfigValue<string>(ChatConfiguration.ChatViewSessionsOpenChatIn, ChatViewSessionsOpenChatIn.ChatPanel, configurationService);
 		const orientation = observableConfigValue<unknown>(ChatConfiguration.ChatViewSessionsOrientation, 'sideBySide', configurationService);
-		// Side by side as configured; in Agents mode always, as its layout is the sessions beside the chat part: a stacked
-		// orientation, such as one that hiding the sessions sidebar outside the mode wrote to the user settings, does not apply
+		// Side by side as configured, also in Agents mode: entering or leaving the mode does not change the layout
+		const sideBySide = derived(this, reader => orientation.read(reader) !== 'stacked');
 		const agentsMode = observableFromEvent(this, agentsModeService.onDidChange, () => agentsModeService.isActive);
-		const sideBySide = derived(this, reader => agentsMode.read(reader) || orientation.read(reader) !== 'stacked');
 		// What the chat part's host needs to show chats: not with AI features disabled, nor with agents disabled
 		const available = ContextKeyExpr.and(ChatContextKeys.enabled, AgentsViewAvailable)!;
 		const availableKeys = new Set(available.keys());

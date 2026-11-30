@@ -34,7 +34,6 @@ import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSes
 import { ChatViewSessionsGroupingState, EditorWindowSessionsList } from '../agentsView/editorWindowSessionsList.js';
 import { ChatViewSessionsListContext, ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
 import { registerSessionsListAccessibilityHelp } from '../views/sessionsListActions.js';
-import { SessionsAgentsModeStartPick } from '../views/sessionsWindowScopeController.js';
 import { ChatViewSessionsListAccessibilityHelp } from './chatViewSessionsListAccessibilityHelp.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IEditorWindowSessionsRuntime } from '../editorWindow/editorWindowSessionsRuntime.js';
@@ -243,4 +242,3 @@ function registerSessionsSidebarToggle(): IDisposable {
 }
 
 registerWorkbenchContribution2(ChatViewSessionsGate.ID, ChatViewSessionsGate, WorkbenchPhase.AfterRestored);
-registerWorkbenchContribution2(SessionsAgentsModeStartPick.ID, SessionsAgentsModeStartPick, WorkbenchPhase.BlockRestore);

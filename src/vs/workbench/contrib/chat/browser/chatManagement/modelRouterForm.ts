@@ -236,7 +236,7 @@ export class ModelRouterForm extends Disposable {
 		this.routeDisposables.add(new ActionBar(DOM.append(header, $('.model-router-form-route-actions')))).push(removeAction, { icon: true, label: false });
 
 		const settings = DOM.append(card, $('.model-router-form-route-settings'));
-		const nameInput = this.appendInput(this.appendRouteField(settings, localize('modelRouterForm.route.name', "Name")), localize('modelRouterForm.route.name.placeholder', "feature"), localize('modelRouterForm.route.name.aria', "Route {0} name", position), this.routeDisposables);
+		const nameInput = this.appendInput(this.appendRouteField(settings, localize('modelRouterForm.route.name', "Name")), localize('modelRouterForm.route.name.placeholder', "Short name, such as: feature"), localize('modelRouterForm.route.name.aria', "Route {0} name", position), this.routeDisposables);
 		nameInput.value = route.name;
 		this.routeDisposables.add(nameInput.onDidChange(value => route.name = value));
 		this.routeNameInputs.push(nameInput);

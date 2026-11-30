@@ -6,12 +6,15 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { Event } from '../../../../../base/common/event.js';
 import { observableValue } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ChatAutoModeResolutionContentPart } from '../../../../contrib/chat/browser/widget/chatContentParts/chatAutoModeResolutionContentPart.js';
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../contrib/chat/browser/widget/chatContentParts/chatContentParts.js';
+import { ChatModelRouterDecisionContentPart } from '../../../../contrib/chat/browser/widget/chatContentParts/chatModelRouterDecisionContentPart.js';
 import { IChatAutoModeResolutionPart } from '../../../../contrib/chat/common/chatService/chatService.js';
 import { IChatResponseViewModel } from '../../../../contrib/chat/common/model/chatViewModel.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../fixtureUtils.js';
+import { registerChatFixtureServices, registerSubagentFixtureServices } from './chatFixtureUtils.js';
 
 import '../../../../contrib/chat/browser/widget/media/chat.css';
 // The routing row is styled by the Thinking chrome; import it so this fixture
@@ -64,6 +67,43 @@ function renderRoutingPart(context: ComponentFixtureContext, content: IChatAutoM
 	container.appendChild(response);
 }
 
+/** A host-side router's pill, at a width that cannot fit its whole sentence on one line. */
+function renderModelRouterDecision(context: ComponentFixtureContext): void {
+	const { container, disposableStore } = context;
+
+	const instantiationService = createEditorServices(disposableStore, {
+		colorTheme: context.theme,
+		additionalServices: reg => {
+			registerChatFixtureServices(reg);
+			registerSubagentFixtureServices(reg);
+		},
+	});
+
+	const renderContext = { ...createRenderContext(true), element: upcastPartial<IChatResponseViewModel>({ isComplete: true, sessionResource: URI.parse('agent-host-copilotcli:/session') }) };
+	const part = disposableStore.add(instantiationService.createInstance(
+		ChatModelRouterDecisionContentPart,
+		{
+			kind: 'autoModeResolution',
+			router: 'Daily Driver',
+			routeName: 'quick',
+			resolved: { id: 'claude-haiku-5.5', name: 'Claude Haiku 5.5' },
+			effort: 'low',
+			decisionChat: 'agent-host-copilotcli:/session/chat/router',
+		},
+		renderContext,
+	));
+
+	container.style.width = '300px';
+	container.style.padding = '8px';
+	container.classList.add('interactive-session');
+
+	const response = dom.$('.interactive-item-container.interactive-response');
+	const value = dom.$('.value');
+	value.appendChild(part.domNode);
+	response.appendChild(value);
+	container.appendChild(response);
+}
+
 const routing: IChatAutoModeResolutionPart = { kind: 'autoModeResolution' };
 const routed: IChatAutoModeResolutionPart = { kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' } };
 const routedWithReason: IChatAutoModeResolutionPart = {
@@ -89,5 +129,10 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 	RoutedWithReason: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: (ctx) => renderRoutingPart(ctx, routedWithReason),
+	}),
+
+	ModelRouterDecisionNarrow: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: renderModelRouterDecision,
 	}),
 });

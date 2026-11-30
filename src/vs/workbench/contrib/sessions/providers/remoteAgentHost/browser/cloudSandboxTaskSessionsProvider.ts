@@ -191,6 +191,7 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 	protected get connection() { return undefined; }
 	protected get authenticationPending() { return constObservable(false); }
 	protected registerBackendSession(): void { }
+	protected unregisterBackendSession(): void { }
 	protected resourceSchemeForProvider(): string { return CLOUD_SANDBOX_TASK_SCHEME; }
 	protected _formatSessionTypeLabel(label: string): string { return label; }
 	protected _adapterOptions() {

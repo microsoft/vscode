@@ -31,7 +31,6 @@ import { RemoteAgentService } from '../../../../remote/browser/remoteAgentServic
 import { IRemoteAgentService } from '../../../../remote/common/remoteAgentService.js';
 import { UserDataProfileService } from '../../../../userDataProfile/common/userDataProfileService.js';
 import { IUserDataProfileService } from '../../../../userDataProfile/common/userDataProfile.js';
-import { IAgentsModeWillChangeEvent } from '../../../../agentsMode/common/agentsMode.js';
 import { AGENTS_MODE_ENABLED_SETTING, agentsModeEnabledConfiguration, AgentsModeWorkspaceService } from '../../../browser/agents/agentsModeWorkspaceService.js';
 import { WorkspaceService } from '../../../browser/configurationService.js';
 import { IConfigurationCache } from '../../../common/configuration.js';
@@ -164,15 +163,6 @@ suite('AgentsModeWorkspaceService', () => {
 			inMode: 'Unable to write agentsMode.modeReadOnly because it is read-only in Agents mode.',
 			editor: 'changed',
 		});
-	}));
-
-	test('reports going back into the mode with the workspace it left as resumed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		const events: IAgentsModeWillChangeEvent[] = [];
-		disposables.add(testObject.onWillChangeAgentsMode(e => events.push(e)));
-		await testObject.setAgentsMode(true);
-		await testObject.setAgentsMode(false);
-		await testObject.setAgentsMode(true, 'empty-window');
-		assert.deepStrictEqual(events, [{ active: true, resumed: false }, { active: false, resumed: false }, { active: true, resumed: true }]);
 	}));
 
 	test('keeps the editor scope apart from the mode scope, fires only on a change, and is about all sessions again on entering the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

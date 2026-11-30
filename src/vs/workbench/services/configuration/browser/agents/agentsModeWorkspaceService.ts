@@ -217,8 +217,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	 * Enters or leaves Agents mode in place. Resolves once the switch
 	 * was applied and its change events were fired. When entering, the mode's
 	 * workspace takes `workspaceId`, by default the editor workspace's current id.
-	 * Passing `workspaceId` goes back into the mode the window just left, which
-	 * the will-change event reports as resumed.
+	 * Passing `workspaceId` goes back into the mode the window just left.
 	 */
 	setAgentsMode(enabled: boolean, workspaceId?: string): Promise<void> {
 		return this.switchQueue.queue(async () => {
@@ -231,7 +230,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id, configPath: this.services.environmentService.agentSessionsWorkspace }, this.services.uriIdentityService);
 				this.agents.value = await this.createAgentsDelegates(workspace);
 			}
-			this._onWillChangeAgentsMode.fire({ active: enabled, resumed: enabled && workspaceId !== undefined });
+			this._onWillChangeAgentsMode.fire({ active: enabled });
 			this.switchDelegates(enabled);
 			if (!enabled) {
 				this.agents.clear();

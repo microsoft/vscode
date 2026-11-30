@@ -10,6 +10,7 @@ import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -31,7 +32,7 @@ import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } 
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { SessionsCategories } from '../../common/categories.js';
-import { AutomationSessionsListMode, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
+import { AutomationSessionsListMode, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
 import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { canStartNewSessionLike, getNewSessionSources, getSessionListChats, getSessionSectionType, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
@@ -1053,36 +1054,24 @@ function createSessionsListActions(): DisposableStore {
 		}
 	}));
 
-	const filterChipsEnabled = ContextKeyExpr.and(ContextKeyExpr.equals(`config.${SESSIONS_LIST_FILTER_CHIPS_SETTING}`, true), IsPhoneLayoutContext.negate())!;
-	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '1_groupBy', title: localize('groupBySection', "Group By") }));
-	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '2_orderBy', title: localize('orderBySection', "Order By") }));
 	const groupingMenuEntries = (grouping: SessionsGrouping, order: number) => [
-		{ id: Menus.SessionsViewGrouping, group: '1_group', order, when: ContextKeyExpr.and(sessionsViewOffersGrouping(grouping), filterChipsEnabled.negate()) },
-		{ id: Menus.SessionsViewGrouping, group: '1_groupBy', order, when: ContextKeyExpr.and(sessionsViewOffersGrouping(grouping), filterChipsEnabled) },
+		{ id: Menus.SessionsViewGrouping, group: '1_group', order, when: sessionsViewOffersGrouping(grouping) },
 	];
 	for (const menu of [Menus.SidebarSessionsHeader, MenuId.ViewTitle]) {
 		const titleContext = menu === MenuId.ViewTitle ? ChatViewSessionsListTitleContext : undefined;
-		store.add(MenuRegistry.appendMenuItem(menu, {
-			submenu: Menus.SessionsViewGrouping,
-			title: localize2('grouping', "Grouping"),
-			icon: Codicon.groupByRefType,
-			group: 'navigation',
-			order: 10,
-			when: ContextKeyExpr.and(titleContext, filterChipsEnabled),
-		}));
 		store.add(MenuRegistry.appendMenuItem(menu, {
 			submenu: Menus.SessionsViewFilter,
 			title: localize2('filterSessions', "Filter Sessions"),
 			icon: Codicon.filter,
 			group: 'navigation',
 			order: 10,
-			when: ContextKeyExpr.and(titleContext, filterChipsEnabled.negate()),
+			when: titleContext,
 		}));
 		store.add(MenuRegistry.appendMenuItem(menu, {
 			command: { id: 'sessionsViewPane.find', title: localize2('find', "Find Session"), icon: Codicon.search },
 			group: 'navigation',
 			order: 20,
-			when: ContextKeyExpr.and(titleContext, filterChipsEnabled.negate()),
+			when: titleContext,
 		}));
 	}
 
@@ -1091,14 +1080,12 @@ function createSessionsListActions(): DisposableStore {
 		title: localize2('ordering', "Ordering"),
 		group: '1_presentation',
 		order: 0,
-		when: filterChipsEnabled.negate(),
 	}));
 	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
 		submenu: Menus.SessionsViewGrouping,
 		title: localize2('grouping', "Grouping"),
 		group: '1_presentation',
 		order: 1,
-		when: filterChipsEnabled.negate(),
 	}));
 
 	// Recent and All apply only to groupings that cap their sections; the visibility section below them applies to every grouping
@@ -1201,15 +1188,14 @@ function createSessionsListActions(): DisposableStore {
 		}
 		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
 			const hostService = accessor.get(IHostService);
-			if (accessor.get(IAgentsModeService).isActive) {
-				const sectionType = section && getSessionSectionType(section.id);
-				const agentsModeScope = sectionType === 'workspace' || sectionType === 'repository' ? section?.workspace?.uri ?? section?.rootFolder : undefined;
-				if (agentsModeScope?.scheme === Schemas.file) {
-					await hostService.openWindow({ agentsModeScope });
-				}
+			// In Agents mode, a workspace row opens its `.code-workspace` file or folder, which a row under the Workspaces header
+			// has in place of a root folder. The new window is an ordinary window
+			const workspace = accessor.get(IAgentsModeService).isActive && section && getSessionSectionType(section.id) === 'workspace' ? section.workspace?.uri : undefined;
+			if (workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace)) {
+				await hostService.openWindow([{ workspaceUri: workspace }], { forceNewWindow: true });
 				return;
 			}
-			const folderUri = section?.rootFolder;
+			const folderUri = workspace?.scheme === Schemas.file ? workspace : section?.rootFolder;
 			if (folderUri) {
 				await hostService.openWindow([{ folderUri }], { forceNewWindow: true });
 			}
@@ -1302,7 +1288,6 @@ function createSessionsListActions(): DisposableStore {
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Created),
 				menu: [
-					{ id: Menus.SessionsViewGrouping, group: '2_orderBy', order: 0, when: filterChipsEnabled },
 					{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 0 },
 				]
 			});
@@ -1321,7 +1306,6 @@ function createSessionsListActions(): DisposableStore {
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Updated),
 				menu: [
-					{ id: Menus.SessionsViewGrouping, group: '2_orderBy', order: 1, when: filterChipsEnabled },
 					{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 1 },
 				]
 			});
@@ -1407,17 +1391,12 @@ function createSessionsListActions(): DisposableStore {
 					id: Menus.SidebarSessionsHeader,
 					group: '1_view',
 					order: 0,
-					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), filterChipsEnabled.negate()),
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate()),
 				}, {
 					id: MenuId.ViewTitle,
 					group: '1_view',
 					order: 0,
-					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext, filterChipsEnabled.negate()),
-				}, {
-					id: Menus.SessionsViewGrouping,
-					group: '3_view',
-					order: 2,
-					when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled),
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext),
 				}]
 			});
 		}
@@ -1442,12 +1421,7 @@ function createSessionsListActions(): DisposableStore {
 					id: Menus.SidebarSessionsHeader,
 					group: '1_view',
 					order: 1,
-					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate(), filterChipsEnabled.negate()),
-				}, {
-					id: Menus.SessionsViewGrouping,
-					group: '3_view',
-					order: 0,
-					when: ContextKeyExpr.and(when, filterChipsEnabled),
+					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate()),
 				}]
 			});
 		}
@@ -1508,9 +1482,8 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('collapseAllGroups', "Collapse All Groups"),
 				category: SessionsCategories.Sessions,
 				menu: [
-					{ id: Menus.SidebarSessionsHeader, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled.negate()) },
-					{ id: MenuId.ViewTitle, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatViewSessionsListTitleContext, filterChipsEnabled.negate()) },
-					{ id: Menus.SessionsViewGrouping, group: '3_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled) },
+					{ id: Menus.SidebarSessionsHeader, group: '1_view', order: 1, when: ChatContextKeys.enabled },
+					{ id: MenuId.ViewTitle, group: '1_view', order: 1, when: ChatViewSessionsListTitleContext },
 				]
 			});
 		}

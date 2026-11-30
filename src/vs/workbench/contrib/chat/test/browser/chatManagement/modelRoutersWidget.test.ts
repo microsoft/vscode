@@ -121,7 +121,7 @@ suite('ModelRoutersWidget', () => {
 			});
 			observer.observe(container, { childList: true, subtree: true, characterData: true });
 		});
-		return { container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event) };
+		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event) };
 	}
 
 	test('lists this agent\'s routers with their routes, and finds them by a spaced or dashed query', () => {
@@ -275,6 +275,21 @@ suite('ModelRoutersWidget', () => {
 			refused: 'daily-driver.model-router.yaml has changed since it was opened here. Cancel, and edit the router again.',
 			saved: content({ description: 'Opus for features, Haiku for the rest.', when: 'Building or changing a feature.' }),
 		});
+	});
+
+	test('opens the router that a file defines in the form, and leaves a form that is showing', async () => {
+		const { widget, container, fileService } = createWidget();
+		const router = (name: string) => URI.file(`/home/.agents/model-routers/${name}.model-router.yaml`);
+		const content = (displayName: string) => `version: 1\ndisplay-name: ${displayName}\ndescription: Two models.\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - model: claude-haiku\n    when: Quick questions.\n`;
+		await fileService.writeFile(router('daily-driver'), VSBuffer.fromString(content('Daily Driver')));
+		await fileService.writeFile(router('broken'), VSBuffer.fromString(content('Broken')));
+		const openedName = () => container.querySelector<HTMLInputElement>('[aria-label="Router name"]')?.value;
+		await widget.openRouterOfFile(router('unlisted'));
+		const unlisted = openedName();
+		await widget.openRouterOfFile(router('daily-driver'));
+		const opened = openedName();
+		await widget.openRouterOfFile(router('broken'));
+		assert.deepStrictEqual({ unlisted, opened, whileAFormShows: openedName() }, { unlisted: undefined, opened: 'Daily Driver', whileAFormShows: 'Daily Driver' });
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {
