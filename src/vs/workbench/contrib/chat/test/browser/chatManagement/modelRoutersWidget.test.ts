@@ -103,7 +103,7 @@ suite('ModelRoutersWidget', () => {
 				delegate.onHide?.(false);
 			}
 		}());
-		const widget = store.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true }));
+		const widget = store.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true, openFile: async () => { } }));
 		container.appendChild(widget.element);
 		widget.layout(600, 900);
 		const rows = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].map(row => row.getAttribute('aria-label'));
