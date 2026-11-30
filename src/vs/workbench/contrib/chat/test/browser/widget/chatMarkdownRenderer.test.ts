@@ -6,7 +6,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { mainWindow } from '../../../../../../base/browser/window.js';
-import { allowedMarkdownHtmlAttributes } from '../../../../../../base/browser/markdownRenderer.js';
+import { allowedMarkdownHtmlAttributes, renderAsPlaintext } from '../../../../../../base/browser/markdownRenderer.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -29,6 +29,7 @@ import { ChatWorkspaceEditContentPart } from '../../../browser/widget/chatConten
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ChatAgentLocation } from '../../../common/constants.js';
 import { IExportableChatData, parseChatImport, Response } from '../../../common/model/chatModel.js';
+import { escapeChatMarkdownLiteralText } from '../../../common/widget/chatMarkdownLiteral.js';
 
 suite('ChatMarkdownRenderer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -588,8 +589,8 @@ suite('ChatMarkdownRenderer', () => {
 		assert.ok(!result.element.textContent?.includes('`'), `Rendered text should not contain a bare backtick, got: ${result.element.textContent}`);
 	});
 
-	test('renders LaTeX delimiters with chat extensions while keeping literal tilde and escaped text', async () => {
-		const katexExtension = await MarkedKatexSupport.loadExtension(mainWindow, { throwOnError: false });
+	test('renders LaTeX delimiters with chat extensions while keeping literal tilde and character-referenced text', async () => {
+		const katexExtension = await MarkedKatexSupport.loadExtension(mainWindow, { throwOnError: false, backslashDelimiters: true });
 		try {
 			const result = store.add(testRenderer.render(
 				new MarkdownString('Approx ~10 and \\(a ~ b\\) and \\[E = mc^2\\]'),
@@ -601,8 +602,9 @@ suite('ChatMarkdownRenderer', () => {
 					}),
 				}
 			));
-			const escaped = store.add(testRenderer.render(
-				new MarkdownString().appendText('Retry (optional) (arr[0]) [1]'),
+			const escapedSample = escapeChatMarkdownLiteralText('Press (OK) & [1] \\(a\\) *b* #c `d` &#40;\n- item');
+			const mixedLiteral = store.add(testRenderer.render(
+				new MarkdownString(`See \\(x\\) and ${escapedSample}`),
 				{
 					markedExtensions: [katexExtension],
 					sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
@@ -615,13 +617,15 @@ suite('ChatMarkdownRenderer', () => {
 			assert.deepStrictEqual({
 				latex: [...result.element.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
 				hasDel: !!result.element.querySelector('del'),
-				escapedLatex: escaped.element.querySelectorAll('.vscode-katex-container').length,
-				escapedText: escaped.element.textContent?.trim(),
+				mixedLatex: [...mixedLiteral.element.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
+				mixedText: mixedLiteral.element.textContent?.trim(),
+				plainText: renderAsPlaintext(new MarkdownString(escapedSample)),
 			}, {
 				latex: ['a ~ b', 'E = mc^2'],
 				hasDel: false,
-				escapedLatex: 0,
-				escapedText: 'Retry\u00a0(optional)\u00a0(arr[0])\u00a0[1]',
+				mixedLatex: ['x'],
+				mixedText: 'See xxx and Press (OK) & [1] \\(a\\) *b* #c `d` &#40;\n- item',
+				plainText: 'Press (OK) & [1] \\(a\\) *b* #c `d` &#40;\n- item',
 			});
 		} finally {
 			for (const element of [...mainWindow.document.head.children]) {

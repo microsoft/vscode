@@ -7,9 +7,11 @@ import { getWindow } from '../../../../../base/browser/dom.js';
 import { basicMarkupHtmlTags, defaultAllowedAttrs, safeSetInnerHtml } from '../../../../../base/browser/domSanitize.js';
 import { renderMarkdown } from '../../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
+import type * as marked from '../../../../../base/common/marked/marked.js';
 import { assertSnapshot } from '../../../../../base/test/common/snapshot.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MarkedKatexSupport } from '../../browser/markedKatexSupport.js';
+import { MarkedKatexExtension } from '../../common/markedKatexExtension.js';
 
 
 suite('Markdown Katex Support Test', () => {
@@ -25,9 +27,10 @@ suite('Markdown Katex Support Test', () => {
 		}
 	});
 
-	async function renderMarkdownWithKatex(str: string) {
-		const katex = await MarkedKatexSupport.loadExtension(getWindow(document), {});
-		const rendered = store.add(renderMarkdown(new MarkdownString(str), {
+	async function renderMarkdownWithKatex(str: string | MarkdownString, options: MarkedKatexExtension.MarkedKatexOptions = { backslashDelimiters: true }) {
+		const katex = await MarkedKatexSupport.loadExtension(getWindow(document), options);
+		const markdown = typeof str === 'string' ? new MarkdownString(str) : str;
+		const rendered = store.add(renderMarkdown(markdown, {
 			sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
 				allowedTags: basicMarkupHtmlTags,
 				allowedAttributes: defaultAllowedAttrs,
@@ -35,6 +38,22 @@ suite('Markdown Katex Support Test', () => {
 			markedExtensions: [katex],
 		}));
 		return rendered;
+	}
+
+	async function inspectLatex(str: string | MarkdownString, options: MarkedKatexExtension.MarkedKatexOptions = { backslashDelimiters: true }) {
+		const rendered = await renderMarkdownWithKatex(str, options);
+		const clone = rendered.element.cloneNode(true) as HTMLElement;
+		for (const el of clone.querySelectorAll('.vscode-katex-container')) {
+			el.replaceWith(el.querySelector('.katex-display') ? `<block:${el.getAttribute('data-latex')}>` : `<inline:${el.getAttribute('data-latex')}>`);
+		}
+		return {
+			latex: [...rendered.element.querySelectorAll('.vscode-katex-container')].map(el => ({
+				formula: el.getAttribute('data-latex'),
+				display: !!el.querySelector('.katex-display'),
+			})),
+			paragraphs: rendered.element.querySelectorAll('p').length,
+			rendered: clone.textContent?.trim(),
+		};
 	}
 
 	test('Basic inline equation', async () => {
@@ -164,197 +183,126 @@ suite('Markdown Katex Support Test', () => {
 		assert.deepStrictEqual(latex, ['x', 'y']);
 	});
 
-	test('Should handle empty delimiters and delimiter-aware escaping without merging formulas', async () => {
-		const renderLatex = async (markdown: string) => {
-			const rendered = await renderMarkdownWithKatex(markdown);
-			const clone = rendered.element.cloneNode(true) as HTMLElement;
-			for (const el of clone.querySelectorAll('.vscode-katex-container')) {
-				el.replaceWith(el.querySelector('.katex-display') ? `<block:${el.getAttribute('data-latex')}>` : `<inline:${el.getAttribute('data-latex')}>`);
-			}
-			return {
-				latex: [...rendered.element.querySelectorAll('.vscode-katex-container')].map(el => ({
-					formula: el.getAttribute('data-latex'),
-					display: !!el.querySelector('.katex-display'),
-				})),
-				rendered: clone.textContent?.trim(),
-			};
-		};
+	test('Should support LaTeX delimiters only when opted in and handle escapes, parity, trailing prose, and character references', async () => {
+		const cases: {
+			markdown: string;
+			options?: MarkedKatexExtension.MarkedKatexOptions;
+			expected: { latex: { formula: string; display: boolean }[]; paragraphs: number; rendered: string };
+		}[] = [
+				// Default mode keeps backslash delimiters literal while preserving $ / $$
+				{
+					markdown: 'Cost $x + y$ and \\(x\\) and \\[y\\]',
+					options: {},
+					expected: { latex: [{ formula: 'x + y', display: false }], paragraphs: 1, rendered: 'Cost <inline:x + y> and (x) and [y]' },
+				},
+				{
+					markdown: 'Explicitly off \\(x\\) and \\[42\\]',
+					options: { backslashDelimiters: false },
+					expected: { latex: [], paragraphs: 1, rendered: 'Explicitly off (x) and [42]' },
+				},
+				// Numeric and short authored formulas work without label-classifier guesswork
+				{
+					markdown: 'Values \\(42\\), \\[42\\], and \\[AB\\]',
+					expected: {
+						latex: [{ formula: '42', display: false }, { formula: '42', display: true }, { formula: 'AB', display: true }],
+						paragraphs: 1,
+						rendered: 'Values <inline:42>, <block:42>, and <block:AB>',
+					},
+				},
+				// Trailing prose and punctuation after valid closers
+				{
+					markdown: 'the \\(n\\)th term and arr\\[0\\]th',
+					expected: { latex: [{ formula: 'n', display: false }], paragraphs: 1, rendered: 'the <inline:n>th term and arr[0]th' },
+				},
+				{
+					markdown: '\\[\nx + y\n\\].\nNext',
+					expected: { latex: [{ formula: 'x + y', display: true }], paragraphs: 1, rendered: '<block:x + y>\n.\nNext' },
+				},
+				// Empty delimiters, adjacent display blocks, and delimiter-aware escaping
+				{
+					markdown: '\\(\\) and \\(x\\)',
+					expected: { latex: [{ formula: 'x', display: false }], paragraphs: 1, rendered: '() and <inline:x>' },
+				},
+				{
+					markdown: '\\[\\] and \\[x\\]',
+					expected: { latex: [{ formula: 'x', display: true }], paragraphs: 1, rendered: '[] and <block:x>' },
+				},
+				{
+					markdown: '\\[x\\] and \\[y\\]',
+					expected: { latex: [{ formula: 'x', display: true }, { formula: 'y', display: true }], paragraphs: 1, rendered: '<block:x> and <block:y>' },
+				},
+				{
+					markdown: '\\[x\\] and then\n\\[y\\]',
+					expected: { latex: [{ formula: 'x', display: true }, { formula: 'y', display: true }], paragraphs: 1, rendered: '<block:x> and then<block:y>' },
+				},
+				{
+					markdown: '\\(a \\\\ (b)\\)',
+					expected: { latex: [{ formula: 'a \\\\ (b)', display: false }], paragraphs: 1, rendered: '<inline:a \\\\ (b)>' },
+				},
+				{
+					markdown: '\\(x\\\\\\) and \\(y\\)',
+					expected: { latex: [{ formula: 'x\\\\', display: false }, { formula: 'y', display: false }], paragraphs: 1, rendered: '<inline:x\\\\> and <inline:y>' },
+				},
+				{
+					markdown: '\\(x\\\\) and \\(y\\)',
+					expected: { latex: [{ formula: 'y', display: false }], paragraphs: 1, rendered: '(x\\) and <inline:y>' },
+				},
+				{
+					markdown: '\\(line 1\nline 2\\) and \\(unclosed and \\(x\\)',
+					expected: { latex: [{ formula: 'x', display: false }], paragraphs: 1, rendered: '(line 1\nline 2) and (unclosed and <inline:x>' },
+				},
+				// Backslash parity
+				{
+					markdown: '\\\\[x\\]',
+					expected: { latex: [], paragraphs: 1, rendered: '\\[x]' },
+				},
+				{
+					markdown: '\\\\(x\\)',
+					expected: { latex: [], paragraphs: 1, rendered: '\\(x)' },
+				},
+				{
+					markdown: 'Line 1\n\\\\[x\\]',
+					expected: { latex: [], paragraphs: 1, rendered: 'Line 1\n\\[x]' },
+				},
+				{
+					markdown: '\\\\\\(x\\) and \\\\\\\\(y\\)',
+					expected: { latex: [{ formula: 'x', display: false }], paragraphs: 1, rendered: '\\<inline:x> and \\\\(y)' },
+				},
+				// Character references protect literal fragments next to authored math
+				{
+					markdown: 'See \\(x\\) and &#40;OK&#41; &#91;1&#93;',
+					expected: { latex: [{ formula: 'x', display: false }], paragraphs: 1, rendered: 'See <inline:x> and (OK) [1]' },
+				},
+			];
 
-		assert.deepStrictEqual(await Promise.all([
-			renderLatex('\\(\\) and \\(x\\)'),
-			renderLatex('\\[\\] and \\[x\\]'),
-			renderLatex('\\[x\\] and \\[y\\]'),
-			renderLatex('\\[x\\] and then\n\\[y\\]'),
-			renderLatex('\\(a \\\\ (b)\\)'),
-			renderLatex('\\(x\\\\\\) and \\(y\\)'),
-			renderLatex('\\(x\\\\) and \\(y\\)'),
-		]), [
-			{ latex: [{ formula: 'x', display: false }], rendered: '() and <inline:x>' },
-			{ latex: [{ formula: 'x', display: true }], rendered: '[] and <block:x>' },
-			{ latex: [{ formula: 'x', display: true }, { formula: 'y', display: true }], rendered: '<block:x> and <block:y>' },
-			{ latex: [{ formula: 'x', display: true }, { formula: 'y', display: true }], rendered: '<block:x> and then<block:y>' },
-			{ latex: [{ formula: 'a \\\\ (b)', display: false }], rendered: '<inline:a \\\\ (b)>' },
-			{ latex: [{ formula: 'x\\\\', display: false }, { formula: 'y', display: false }], rendered: '<inline:x\\\\> and <inline:y>' },
-			{ latex: [{ formula: 'y', display: false }], rendered: '(x\\) and <inline:y>' },
-		]);
-	});
-
-	test('Should respect backslash parity for inline and block LaTeX delimiters', async () => {
-		const inspect = async (markdown: string) => {
-			const rendered = await renderMarkdownWithKatex(markdown);
-			const clone = rendered.element.cloneNode(true) as HTMLElement;
-			for (const el of clone.querySelectorAll('.vscode-katex-container')) {
-				el.replaceWith(el.querySelector('.katex-display') ? `<block:${el.getAttribute('data-latex')}>` : `<inline:${el.getAttribute('data-latex')}>`);
-			}
-			return {
-				latex: [...rendered.element.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
-				paragraphs: rendered.element.querySelectorAll('p').length,
-				rendered: clone.textContent?.trim(),
-			};
-		};
-
-		assert.deepStrictEqual(await Promise.all([
-			inspect('\\\\[x\\]'),
-			inspect('\\\\(x\\)'),
-			inspect('Line 1\n\\\\[x\\]'),
-			inspect('\\\\\\(x\\)'),
-			inspect('\\\\\\\\(x\\)'),
-		]), [
-			{ latex: [], paragraphs: 1, rendered: '\\[x]' },
-			{ latex: [], paragraphs: 1, rendered: '\\(x)' },
-			{ latex: [], paragraphs: 1, rendered: 'Line 1\n\\[x]' },
-			{ latex: ['x'], paragraphs: 1, rendered: '\\<inline:x>' },
-			{ latex: [], paragraphs: 1, rendered: '\\\\(x)' },
-		]);
-	});
-
-	test('Should preserve Markdown-escaped user text while rendering model-authored math', async () => {
-		const katex = await MarkedKatexSupport.loadExtension(getWindow(document), {});
-		const render = (markdown: MarkdownString) => {
-			const rendered = store.add(renderMarkdown(markdown, {
-				sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
-					allowedTags: basicMarkupHtmlTags,
-					allowedAttributes: defaultAllowedAttrs,
-				}),
-				markedExtensions: [katex],
-			}));
-			const clone = rendered.element.cloneNode(true) as HTMLElement;
-			for (const el of clone.querySelectorAll('.vscode-katex-container')) {
-				el.replaceWith(el.querySelector('.katex-display') ? `<block:${el.getAttribute('data-latex')}>` : `<inline:${el.getAttribute('data-latex')}>`);
-			}
-			return {
-				latex: [...rendered.element.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
-				rendered: clone.textContent?.trim(),
-			};
-		};
-
-		assert.deepStrictEqual([
-			render(new MarkdownString().appendText('Retry (optional)')),
-			render(new MarkdownString().appendText('[1]')),
-			render(new MarkdownString('Retry \\(optional\\) and \\[1\\]')),
-			render(new MarkdownString().appendText('(a + b) and (see details)')),
-			render(new MarkdownString('Run f\\(x\\) and arr\\[0\\]')),
-			render(new MarkdownString('\\[\n\\begin{aligned}\na &= b \\\\[4pt]\nc &= d\n\\end{aligned}\n\\]')),
-			render(new MarkdownString('Compute \\(x\\), \\(x + y\\), and \\[E = mc^2\\]')),
-		], [
-			{ latex: [], rendered: 'Retry\u00a0(optional)' },
-			{ latex: [], rendered: '[1]' },
-			{ latex: [], rendered: 'Retry (optional) and [1]' },
-			{ latex: [], rendered: '(a\u00a0+\u00a0b)\u00a0and\u00a0(see\u00a0details)' },
-			{ latex: [], rendered: 'Run f(x) and arr[0]' },
-			{ latex: ['\\begin{aligned}\na &= b \\\\[4pt]\nc &= d\n\\end{aligned}'], rendered: '<block:\\begin{aligned}\na &= b \\\\[4pt]\nc &= d\n\\end{aligned}>' },
-			{ latex: ['x', 'x + y', 'E = mc^2'], rendered: 'Compute <inline:x>, <inline:x + y>, and <block:E = mc^2>' },
-		]);
-	});
-
-	test('Should bound inline LaTeX patterns to single lines and skip unfinished openers', async () => {
-		const renderedCrossLine = await renderMarkdownWithKatex('\\(line 1\nline 2\\)');
-		assert.deepStrictEqual({
-			crossLineLatex: renderedCrossLine.element.querySelectorAll('.vscode-katex-container').length,
-			unfinishedLatex: [...(await renderMarkdownWithKatex('\\(unclosed and \\(x\\)')).element.querySelectorAll('.vscode-katex-container')].map(e => e.getAttribute('data-latex')),
-		}, {
-			crossLineLatex: 0,
-			unfinishedLatex: ['x'],
-		});
-	});
-
-	test('Should preserve escaped UI punctuation patterns while rendering real math subscripts and differences', async () => {
-		const katex = await MarkedKatexSupport.loadExtension(getWindow(document), {});
-		const render = (markdown: MarkdownString) => {
-			const rendered = store.add(renderMarkdown(markdown, {
-				sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
-					allowedTags: basicMarkupHtmlTags,
-					allowedAttributes: defaultAllowedAttrs,
-				}),
-				markedOptions: { gfm: true, breaks: true },
-				markedExtensions: [katex],
-			}));
-			return {
-				latex: [...rendered.element.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
-				hasKatex: !!rendered.element.querySelector('.katex'),
-			};
-		};
-
-		const literalSamples = [
-			'(etc.)',
-			'(v1.2)',
-			'(1.2.3)',
-			'(foo_bar)',
-			'(exit_code_1)',
-			'(a_b.ts)',
-			'(file.ts)',
-			'(utf-8)',
-			'(phase-2)',
-			'(read-only)',
-			'(#123)',
-			'(Done!)',
-			'(arr[0])',
-			'(see [1])',
-			'[f(x)]',
-			'[see (optional)]',
-			'[1]',
-			'[1.2]',
-			'[1.2.3]',
-			'[foo_bar]',
-			'[file.ts]',
-			'[#123]',
-			'[v1-v2]',
-			'[1\u20133]',
-			'[Done!]',
-			'[optional]',
-		];
-		for (const sample of literalSamples) {
-			assert.deepStrictEqual(render(new MarkdownString().appendText(sample)), { latex: [], hasKatex: false }, `Expected literal text for appendText(${sample})`);
+		for (const testCase of cases) {
+			assert.deepStrictEqual(
+				await inspectLatex(testCase.markdown, testCase.options),
+				testCase.expected,
+				testCase.markdown,
+			);
 		}
+	});
 
-		assert.deepStrictEqual([
-			render(new MarkdownString('\\(n-1\\) and \\(a-b\\)')),
-			render(new MarkdownString('\\(total - discount\\) and \\[revenue - cost\\]')),
-			render(new MarkdownString('\\(x_1 + x_{max}\\) and \\(v_0\\)')),
-			render(new MarkdownString('\\(foo\\_bar = 1\\) and \\(\\text{base\\_rate} = 0.05\\)')),
-			render(new MarkdownString('\\(n!\\) and \\[x!\\]')),
-			render(new MarkdownString('\\(O(n \\log n)\\) and \\(3.14\\)')),
-			render(new MarkdownString('\\(\\dot{x}\\) and \\(\\text{\\.{o}}\\) and \\(\\{a, b\\}\\)')),
-			render(new MarkdownString('aaaaaaaaaa $.5 and $x$ and\nPrice is $100\nand $y$')),
-			render(new MarkdownString('\\(unclosed and \\[x\\] and \\[y = 1\\]')),
-			render(new MarkdownString('\\[x = 1\\\\] and \\[y = 2\\]')),
-		], [
-			{ latex: ['n-1', 'a-b'], hasKatex: true },
-			{ latex: ['total - discount', 'revenue - cost'], hasKatex: true },
-			{ latex: ['x_1 + x_{max}', 'v_0'], hasKatex: true },
-			{ latex: ['foo\\_bar = 1', '\\text{base\\_rate} = 0.05'], hasKatex: true },
-			{ latex: ['n!', 'x!'], hasKatex: true },
-			{ latex: ['O(n \\log n)', '3.14'], hasKatex: true },
-			{ latex: ['\\dot{x}', '\\text{\\.{o}}', '\\{a, b\\}'], hasKatex: true },
-			{ latex: ['x', 'y'], hasKatex: true },
-			{ latex: ['x', 'y = 1'], hasKatex: true },
-			{ latex: ['y = 2'], hasKatex: true },
-		]);
+	test('Should omit inline dollar start hint when input has no dollar sign', async () => {
+		const noDollarExt = await MarkedKatexSupport.loadExtension(getWindow(document), { backslashDelimiters: true, enableDollarHint: false });
+		const inlineWithoutHint = noDollarExt.extensions?.find((e): e is marked.TokenizerExtension => e.name === 'inlineKatex');
+		assert.strictEqual(inlineWithoutHint?.start, undefined);
+
+		const withDollarExt = await MarkedKatexSupport.loadExtension(getWindow(document), { backslashDelimiters: true, enableDollarHint: true });
+		const inlineWithHint = withDollarExt.extensions?.find((e): e is marked.TokenizerExtension => e.name === 'inlineKatex');
+		assert.strictEqual(typeof inlineWithHint?.start, 'function');
+
+		const backslashOnly = Array.from({ length: 32 }, (_, i) => `term \\(x_${i}\\) prose`).join(' ');
+		const result = await inspectLatex(backslashOnly, { backslashDelimiters: true, enableDollarHint: false });
+		assert.strictEqual(result.latex.length, 32);
+		assert.strictEqual(result.latex[0].formula, 'x_0');
+		assert.strictEqual(result.latex[31].formula, 'x_31');
 	});
 
 	test('Should render complex LaTeX inside GFM containers, keep code literal, and sanitize streaming/error inputs', async () => {
-		const katexStrict = await MarkedKatexSupport.loadExtension(getWindow(document), {});
-		const katexLenient = await MarkedKatexSupport.loadExtension(getWindow(document), { throwOnError: false });
+		const katexStrict = await MarkedKatexSupport.loadExtension(getWindow(document), { backslashDelimiters: true });
+		const katexLenient = await MarkedKatexSupport.loadExtension(getWindow(document), { throwOnError: false, backslashDelimiters: true });
 		const render = (markdown: string, opts?: { fillInIncompleteTokens?: boolean; lenient?: boolean }) => {
 			const rendered = store.add(renderMarkdown(new MarkdownString(markdown), {
 				sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
@@ -378,7 +326,7 @@ suite('Markdown Katex Support Test', () => {
 			'',
 			'| Escaped | Math |',
 			'|---|---|',
-			'| \\[1\\] | \\[x^2\\] |',
+			'| &#91;1&#93; | \\[x^2\\] |',
 			'',
 			'中文\\(u + v\\)中文 and `\\(code\\)`',
 			'```',
