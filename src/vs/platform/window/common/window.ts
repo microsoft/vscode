@@ -112,6 +112,13 @@ export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions {
 	 * folder. Ignored where the window can't switch into Agents mode.
 	 */
 	readonly agentsModeScope?: URI;
+
+	/**
+	 * Opens the new empty window in Agents mode, showing this session, or this
+	 * chat of it, and opening it. Ignored where the window can't switch into
+	 * Agents mode. Never set together with {@link agentsModeScope}.
+	 */
+	readonly agentsModeSession?: { readonly session: URI; readonly chat?: URI };
 }
 
 /** A multi-root workspace of an editor window. */
@@ -696,6 +703,13 @@ export interface INativeWindowConfiguration extends IWindowConfiguration, Native
 	 * starts on.
 	 */
 	agentsModeScope?: UriComponents;
+
+	/**
+	 * The session, or the chat of it, that an empty window that was opened in
+	 * Agents mode starts on. Set for the first open only: a window restored
+	 * after a restart has none.
+	 */
+	agentsModeSession?: { session: UriComponents; chat?: UriComponents };
 }
 
 /**

@@ -32,14 +32,16 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { SessionsCategories } from '../../common/categories.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
-import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
+import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, OPEN_SESSION_IN_NEW_AGENTS_MODE_WINDOW_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
 import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { getSessionListChats, getSessionSectionType, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
-import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
+import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemIsLocalContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, isSessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
+import { LOCAL_SESSIONS_ENVIRONMENT } from './sessionsListFilters.js';
 import { getChatCapabilities, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
+import { ISessionsService } from '../sessionsService.js';
 import { IPinnedCanvasService, isPinnedCanvasOwnedBy } from '../pinnedCanvases.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ChatViewSessionsListTitleContext, IsWorkspaceGroupCappedContext, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SEPARATE_GROUPS_AND_WORKSPACES_LABEL, SessionsViewSortingContext, sessionsViewOffersGrouping, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsViewFocusedContext, getActiveSessionsView, ISessionsViewLocator, openSessionsView, SessionsView, SessionsViewId } from '../views/sessionsView.js';
@@ -1142,6 +1144,45 @@ function createSessionsListActions(): DisposableStore {
 			if (folderUri) {
 				await hostService.openWindow([{ folderUri }], { forceNewWindow: true });
 			}
+		}
+	}));
+
+	// In an editor window in Agents mode, opens a new empty window in the mode, scoped to a session or one of its chats; the
+	// Agents window keeps its own Open in New Window, which opens the chat in a chat window. Only a local session, as the
+	// scope of a window in the mode picks among the local sessions
+	const agentsModeEditorWindow = ContextKeyExpr.and(ChatContextKeys.enabled, WorkbenchModeContext.isEqualTo('agents'), IsSessionsWindowContext.negate(), SessionItemIsLocalContext);
+	store.add(registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id: OPEN_SESSION_IN_NEW_AGENTS_MODE_WINDOW_COMMAND_ID,
+				title: localize2('openSessionInNewWindow', "Open in New Window"),
+				precondition: ChatContextKeys.enabled,
+				menu: [{
+					id: SessionItemContextMenuId,
+					group: 'navigation',
+					order: 1,
+					when: ContextKeyExpr.and(agentsModeEditorWindow, SessionItemIsMultiSelectionContext.negate()),
+				}, {
+					id: Menus.SessionChatItemContext,
+					group: 'navigation',
+					order: 1,
+					when: agentsModeEditorWindow,
+				}],
+			});
+		}
+		async run(accessor: ServicesAccessor, context?: ISession | readonly ISession[] | ISessionChatItem): Promise<void> {
+			const item = Array.isArray(context) ? (context.length === 1 ? context[0] : undefined) : context as ISession | ISessionChatItem | undefined;
+			const session = item && isSessionChatItem(item) ? item.session : item;
+			if (!session || session.environment !== LOCAL_SESSIONS_ENVIRONMENT || !accessor.get(IAgentsModeService).isActive) {
+				return;
+			}
+			const sessionsService = accessor.get(ISessionsService);
+			const hostService = accessor.get(IHostService);
+			const chat = item && isSessionChatItem(item) ? item.chat.resource : undefined;
+			if (!await sessionsService.canOpenSession(session)) {
+				return;
+			}
+			await hostService.openWindow({ agentsModeSession: { session: session.resource, chat } });
 		}
 	}));
 

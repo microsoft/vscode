@@ -82,8 +82,8 @@ suite('New Window command', () => {
 		const instantiation = store.add(new TestInstantiationService());
 		const calls: unknown[] = [];
 		instantiation.stub(IHostService, upcastPartial<IHostService>({ openWindow: async (options?: unknown) => { calls.push(options); } }));
-		const options: IOpenEmptyWindowOptions = { forceReuseWindow: true, agentsModeScope: URI.file('/workspace') };
+		const options: IOpenEmptyWindowOptions = { forceReuseWindow: true, agentsModeScope: URI.file('/workspace'), agentsModeSession: { session: URI.parse('copilotcli:/s1') } };
 		instantiation.invokeFunction(newWindowCommand, options);
-		assert.deepStrictEqual(calls, [{ forceReuseWindow: true, agentsModeScope: undefined }]);
+		assert.deepStrictEqual(calls, [{ forceReuseWindow: true, agentsModeScope: undefined, agentsModeSession: undefined }]);
 	});
 });

@@ -9,6 +9,17 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 
 export const IAgentsModeService = createDecorator<IAgentsModeService>('agentsModeService');
 
+/** Fires as a window is about to enter or leave Agents mode. */
+export interface IAgentsModeWillChangeEvent {
+	/** Whether the window enters the mode, rather than leaves it. */
+	readonly active: boolean;
+	/**
+	 * Whether entering goes back into the mode the window just left, because it did not enter another workspace after all:
+	 * it then restores the state it had in the mode rather than starting afresh. Always false when leaving.
+	 */
+	readonly resumed: boolean;
+}
+
 /**
  * Agents mode of an editor window: a local editor window switches in place
  * onto the Agents window's workspace and configuration, without reloading.
@@ -36,6 +47,14 @@ export interface IAgentsModeService {
 	readonly startScope: URI | undefined;
 
 	/**
+	 * The session, or the chat of it, that the window starts on in Agents mode,
+	 * when it was opened as an empty window to show it. Set for the window's
+	 * lifetime; a window restored after a restart has none. Never set together
+	 * with {@link startScope}.
+	 */
+	readonly startSession: IAgentsModeStartSession | undefined;
+
+	/**
 	 * Whether the window is in Agents mode.
 	 */
 	readonly isActive: boolean;
@@ -44,7 +63,7 @@ export interface IAgentsModeService {
 	 * Fires as the window is about to enter or leave Agents mode, whoever
 	 * switches it, before the switch changes its settings or layout.
 	 */
-	readonly onWillChange: Event<boolean>;
+	readonly onWillChange: Event<IAgentsModeWillChangeEvent>;
 
 	/**
 	 * Fires after the window entered or left Agents mode, whoever switches it, before {@link setActive} resolves. The
@@ -57,9 +76,18 @@ export interface IAgentsModeService {
 	 * Enters or leaves Agents mode in place, and remembers it so that the window
 	 * restores in the mode. Does nothing when the window doesn't support the mode.
 	 * When entering, `workspaceId` is the id the mode's workspace takes; it defaults
-	 * to the id of the window's current workspace.
+	 * to the id of the window's current workspace. Pass it only to go back into the
+	 * mode the window just left: {@link onWillChange} then reports it as resumed.
 	 */
 	setActive(active: boolean, workspaceId?: string): Promise<void>;
+}
+
+/**
+ * A session, or a chat of it, that an Agents mode window starts on.
+ */
+export interface IAgentsModeStartSession {
+	readonly session: URI;
+	readonly chat?: URI;
 }
 
 /**
@@ -73,8 +101,9 @@ export class NullAgentsModeService implements IAgentsModeService {
 	readonly isSupported = false;
 	readonly windowFolders: readonly URI[] = [];
 	readonly startScope = undefined;
+	readonly startSession = undefined;
 	readonly isActive: boolean = false;
-	readonly onWillChange: Event<boolean> = Event.None;
+	readonly onWillChange: Event<IAgentsModeWillChangeEvent> = Event.None;
 	readonly onDidChange: Event<boolean> = Event.None;
 
 	async setActive(): Promise<void> { }

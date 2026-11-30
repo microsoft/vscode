@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ISessionAgentMergeService } from '../sessionAgentMerge.js';
-import { SessionItemStatusContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionsGrouping, SessionListItem, isSessionItem } from './sessionsListCommon.js';
+import { SessionItemStatusContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemIsLocalContext, SessionsGrouping, SessionListItem, isSessionItem } from './sessionsListCommon.js';
 import { isAutomationSession } from './sessionsListHelpers.js';
 import { SessionContextKeyProvider, DEFAULT_APPROVAL_ROW_MAX_LINES, SessionsTreeDelegate, SessionItemActionRunner, ISessionItemTemplate, IApprovedSession, ISessionCIFixModel, SessionItemRenderer, logDefaultSettingExperimentTrigger, SessionsAccessibilityProvider } from './sessionsListRenderers.js';
 import * as DOM from '../../../../../base/browser/dom.js';
@@ -60,6 +60,7 @@ import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { Menus } from '../menus.js';
+import { LOCAL_SESSIONS_ENVIRONMENT } from './sessionsListFilters.js';
 
 //#region Flat List
 
@@ -329,6 +330,7 @@ export class SessionsFlatList extends Disposable {
 			[IsQuickChatSessionContext.key, session.isQuickChat?.get() ?? false],
 			[SessionItemStatusContext.key, session.status.get()],
 			[SessionItemIsAutomationContext.key, isAutomationSession(session)],
+			[SessionItemIsLocalContext.key, session.environment === LOCAL_SESSIONS_ENVIRONMENT],
 			[SessionItemIsInSessionsListContext.key, this._sessionsListModelService.isSessionListed(session)],
 			...(this.options.getAdditionalContextKeys?.(session, undefined) ?? []),
 		]);

@@ -40,7 +40,7 @@ import { MockKeybindingService } from '../../../../../platform/keybinding/test/c
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IInputOptions, IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../workbench/common/contextkeys.js';
 import { IWorkspaceContextService, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
@@ -49,7 +49,7 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { findOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
-import { IAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
+import { IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
 import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IWorkbenchWorkspaceContextService } from '../../../../../workbench/services/workspaces/common/workbenchWorkspaceContextService.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
@@ -68,11 +68,14 @@ import { SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext
 import { getInboxPullRequestMergeOperation, SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ILifecycleService } from '../../../../../workbench/services/lifecycle/common/lifecycle.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { getInboxWorkspaceFilter, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, SessionsListFilters } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { SessionsInboxScope } from '../../../../../workbench/contrib/sessions/browser/views/sessionsInboxScope.js';
 import { IPendingSessionItem, IPendingSessionSection } from '../../../../../workbench/contrib/sessions/browser/views/pendingSessions.js';
-import { SessionsWindowScopeController } from '../../../../../workbench/contrib/sessions/browser/views/sessionsWindowScopeController.js';
+import { IAgentsModeWindowSession, SessionsAgentsModeStartPick, SessionsWindowScopeController } from '../../../../../workbench/contrib/sessions/browser/views/sessionsWindowScopeController.js';
+import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { ISessionsListChange, ISessionsListUndoService } from '../../../../../workbench/contrib/sessions/browser/sessionsListUndoService.js';
 import { IsWorkspaceGroupCappedContext, ISessionsViewLocator, SessionsView, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SessionsViewSortingContext, DEFAULT_SESSIONS_GROUPINGS, bindSessionsViewGroupings, renderSessionsHeader, SessionsViewGroupingState } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { MobileSessionFilterChips } from '../../../../../workbench/contrib/sessions/browser/mobile/mobileSessionFilterChips.js';
@@ -140,7 +143,7 @@ suite('Sessions - View Menu', () => {
 				(anchor, onHide) => showFilterMenu.call(view, anchor, onHide), () => view.openFind()));
 			harnessState.instantiationService.stub(IActionWidgetService, store.add(harnessState.instantiationService.createInstance(ActionWidgetService)));
 			store.add(harnessState.instantiationService.createInstance(SessionsInboxScope, filterRow.scopeContainer, filters,
-				constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(false), constObservable([]), scopePickFixed));
+				constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(false), constObservable([]), scopePickFixed, undefined));
 			const view: SessionsView = Object.assign(Object.create(SessionsView.prototype), {
 				sessionsControl: list, configurationService, findWidgetContainer: find, findRow, filterChipsEnabled: true, menuService, scopedContextKeyService,
 				contextMenuService: harnessState.instantiationService.get(IContextMenuService),
@@ -450,14 +453,14 @@ suite('Sessions - View Menu', () => {
 		};
 	}
 
-	test('Agents-mode folder scope starts on the folder and follows both editable pills when the filter row is on', () => {
+	test('Agents-mode folder scope starts on the folder and follows both editable pills when the filter row is on', async () => {
 		const inside = buildTestSession({ id: 'inside', title: 'Inside', workspace: 'app' }).session;
 		const outside = buildTestSession({ id: 'outside', title: 'Outside', workspace: 'other', environment: 'ssh:work' }).session;
 		const folder = inside.workspace.get()!.folders[0].root;
 		const sessions = [inside, outside];
 		const harness = createListHarness(store, sessions);
 		const { instantiationService } = harness;
-		const onWillChange = store.add(new Emitter<boolean>());
+		const onWillChange = store.add(new Emitter<IAgentsModeWillChangeEvent>());
 		const onDidChange = store.add(new Emitter<boolean>());
 		let active = false;
 		let windowScope: URI | undefined = folder;
@@ -474,10 +477,16 @@ suite('Sessions - View Menu', () => {
 		const context = instantiationService.get(IContextKeyService);
 		ChatContextKeys.enabled.bindTo(context).set(true);
 		const rowShown = observableValue('rowShown', true);
-		const scope = store.add(new SessionsWindowScopeController(rowShown, workspaceContext, config, instantiationService.get(IUriIdentityService), context,
-			upcastPartial<IChatEntitlementService>({ sentimentObs: constObservable({ hidden: false }) }),
-			upcastPartial<IAgentsModeService>({ windowFolders: [folder], get isActive() { return active; }, onWillChange: onWillChange.event, onDidChange: onDidChange.event }), store.add(new InMemoryStorageService()),
-			new TestSessionWorkspacesService(), upcastPartial<ISessionsService>({})));
+		const entitlement = upcastPartial<IChatEntitlementService>({ sentimentObs: constObservable({ hidden: false }), sentiment: { hidden: false } });
+		const agentsMode = upcastPartial<IAgentsModeService>({ windowFolders: [folder], get isActive() { return active; }, onWillChange: onWillChange.event, onDidChange: onDidChange.event });
+		await (config as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_FILTER_CHIPS_SETTING, true);
+		const logService = store.add(new NullLogService());
+		const sessionsManagement = upcastPartial<ISessionsManagementService>({ onDidChangeSessions: Event.None, onDidDeleteSession: Event.None, onDidDeleteChat: Event.None });
+		store.add(new SessionsAgentsModeStartPick(agentsMode, config, context, entitlement, upcastPartial<IWorkbenchLayoutService>({ mainContainer: document.createElement('div') }),
+			instantiationService.get(IStorageService), logService, instantiationService.get(IUriIdentityService), new TestSessionWorkspacesService(), upcastPartial<ISessionsService>({}),
+			sessionsManagement, upcastPartial<ILifecycleService>({})));
+		const scope = store.add(new SessionsWindowScopeController(rowShown, workspaceContext, config, instantiationService.get(IUriIdentityService), context, entitlement, agentsMode,
+			instantiationService.get(IStorageService), new TestSessionWorkspacesService(), sessionsManagement, logService));
 		const draft: IPendingSessionItem = {
 			pendingSession: true, id: 'draft', kind: 'draft', title: 'Draft', description: 'Unsent request', folderUri: folder,
 			providerId: 'test', sessionType: 'copilot', harness: 'copilot', environmentId: 'local', applicationId: 'vscode',
@@ -493,7 +502,7 @@ suite('Sessions - View Menu', () => {
 		scope.setScopeBarFilters(list.filters);
 		instantiationService.stub(IActionWidgetService, store.add(instantiationService.createInstance(ActionWidgetService)));
 		const picker = store.add(instantiationService.createInstance(SessionsInboxScope, container, list.filters, constObservable(sessions),
-			constObservable([{ id: 'ssh:work', label: 'Workstation' }]), constObservable(new Set<string>()), constObservable(false), scope.windowWorkspaces, scope.scopePickFixed));
+			constObservable([{ id: 'ssh:work', label: 'Workstation' }]), constObservable(new Set<string>()), constObservable(false), scope.windowWorkspaces, scope.scopePickFixed, undefined));
 		const workspace = picker.element.querySelector<HTMLElement>('.workspace-picker .action-label')!;
 		const environment = picker.element.querySelector<HTMLElement>('.environment-picker .action-label')!;
 		const state = () => ({
@@ -507,7 +516,7 @@ suite('Sessions - View Menu', () => {
 			assert.ok(choice, `Expected picker choice ${label}`);
 			choice.click();
 		};
-		onWillChange.fire(true);
+		onWillChange.fire({ active: true, resumed: false });
 		active = true;
 		onDidChange.fire(true);
 		list.setItemCollapsed({ section: 'drafts' }, false);
@@ -547,7 +556,7 @@ suite('Sessions - View Menu', () => {
 		list.setItemCollapsed({ section: 'pinned' }, false);
 		const connected = observableValue('connected', true);
 		const environments = observableValue<readonly ISessionEnvironment[]>('environments', [{ id: 'ssh:work', label: 'Workstation', isConnected: connected }]);
-		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, container, list.filters, constObservable(sessions), environments, constObservable(new Set<string>()), constObservable(true), constObservable([]), constObservable(false)));
+		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, container, list.filters, constObservable(sessions), environments, constObservable(new Set<string>()), constObservable(true), constObservable([]), constObservable(false), undefined));
 		const workspace = scope.element.querySelector<HTMLElement>('.workspace-picker .action-label')!;
 		const environment = scope.element.querySelector<HTMLElement>('.environment-picker .action-label')!;
 		const icons = () => [workspace, environment].map(trigger => {
@@ -636,7 +645,7 @@ suite('Sessions - View Menu', () => {
 		];
 		const environments = getSessionFilterEnvironments(providers);
 		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, harness.createContainer(), filters,
-			constObservable([]), constObservable(environments.environments), constObservable(environments.localEnvironmentIds), constObservable(true), constObservable([]), constObservable(false)));
+			constObservable([]), constObservable(environments.environments), constObservable(environments.localEnvironmentIds), constObservable(true), constObservable([]), constObservable(false), undefined));
 		const trigger = scope.element.querySelector<HTMLElement>('.environment-picker .action-label')!;
 		const snapshot = () => {
 			trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
@@ -702,7 +711,7 @@ suite('Sessions - View Menu', () => {
 		harness.instantiationService.stub(IActionWidgetService, actionWidgetService);
 		const environmentOptions = derived(reader => getSessionFilterEnvironments(providers, reader));
 		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, harness.createContainer(), menu.filters,
-			constObservable([]), derived(reader => environmentOptions.read(reader).environments), derived(reader => environmentOptions.read(reader).localEnvironmentIds), constObservable(true), constObservable([]), constObservable(false)));
+			constObservable([]), derived(reader => environmentOptions.read(reader).environments), derived(reader => environmentOptions.read(reader).localEnvironmentIds), constObservable(true), constObservable([]), constObservable(false), undefined));
 		const trigger = scope.element.querySelector<HTMLElement>('.environment-picker .action-label')!;
 		const snapshot = () => {
 			trigger.click();
@@ -775,7 +784,7 @@ suite('Sessions - View Menu', () => {
 			}
 			const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, harness.createContainer(), filters,
 				constObservable([localSession, registrationSession]),
-				derived(reader => environmentOptions.read(reader).environments), derived(reader => environmentOptions.read(reader).localEnvironmentIds), constObservable(true), constObservable([]), constObservable(false)));
+				derived(reader => environmentOptions.read(reader).environments), derived(reader => environmentOptions.read(reader).localEnvironmentIds), constObservable(true), constObservable([]), constObservable(false), undefined));
 			const trigger = scope.element.querySelector<HTMLElement>('.environment-picker .action-label')!;
 			if (!restored) {
 				trigger.click();
@@ -821,7 +830,7 @@ suite('Sessions - View Menu', () => {
 		harness.instantiationService.stub(IActionWidgetService, actionWidgetService);
 		const filters = store.add(harness.instantiationService.createInstance(SessionsListFilters));
 		const container = harness.createContainer();
-		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, container, filters, constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(true), constObservable([]), constObservable(false)));
+		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, container, filters, constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(true), constObservable([]), constObservable(false), undefined));
 		const trigger = scope.element.querySelector<HTMLElement>('.workspace-picker .action-label')!;
 		const open = () => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
 		open();
@@ -854,7 +863,7 @@ suite('Sessions - View Menu', () => {
 		const filters = store.add(harness.instantiationService.createInstance(SessionsListFilters));
 		const container = harness.createContainer();
 		const elsewhere = container.appendChild(document.createElement('button'));
-		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, container, filters, constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(true), constObservable([]), constObservable(false)));
+		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, container, filters, constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(true), constObservable([]), constObservable(false), undefined));
 		const trigger = scope.element.querySelector<HTMLElement>('.workspace-picker .action-label')!;
 		const open = () => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
 		const hide = () => {
@@ -896,7 +905,7 @@ suite('Sessions - View Menu', () => {
 		const repo = getInboxWorkspaceFilter(buildTestSession({ id: 'repo', title: 'repo', workspace: 'repo' }).session);
 		filters.setInboxWorkspace(repo);
 		const fixed = observableValue('fixed', true);
-		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, harness.createContainer(), filters, constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(true), constObservable([]), fixed));
+		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, harness.createContainer(), filters, constObservable([]), constObservable([]), constObservable(new Set<string>()), constObservable(true), constObservable([]), fixed, undefined));
 		const triggers = ['workspace', 'environment'].map(kind => scope.element.querySelector<HTMLElement>(`.${kind}-picker .action-label`)!);
 		const state = () => ({
 			workspace: filters.inboxScope.workspace !== undefined && filters.inboxScope.workspace !== 'none' ? filters.inboxScope.workspace.label : filters.inboxScope.workspace,
@@ -926,7 +935,7 @@ suite('Sessions - View Menu', () => {
 		const inbox = observableValue('inbox', false);
 		const session = buildTestSession({ id: 'repo', title: 'Repo', workspace: 'repo' }).session;
 		const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, harness.createContainer(), filters,
-			constObservable([session]), constObservable([]), constObservable(new Set<string>()), inbox, constObservable([]), constObservable(false)));
+			constObservable([session]), constObservable([]), constObservable(new Set<string>()), inbox, constObservable([]), constObservable(false), undefined));
 		filters.setInboxWorkspace(getInboxWorkspaceFilter(session)!);
 		const trigger = scope.element.querySelector<HTMLElement>('.workspace-picker .action-label')!;
 		const label = trigger.getAttribute('aria-label');
@@ -938,6 +947,138 @@ suite('Sessions - View Menu', () => {
 			label: 'Scope Sessions to Workspace: repo',
 			offered: ['All Workspaces', 'repo'],
 			inbox: 'Filter Inbox by Workspace: repo',
+		});
+	});
+
+	test('the bar shows the window\'s session with the session icon and live title, and offers it first only in a window opened for it', () => {
+		const harness = createListHarness(store, []);
+		const actionWidgetService = store.add(harness.instantiationService.createInstance(ActionWidgetService));
+		harness.instantiationService.stub(IActionWidgetService, actionWidgetService);
+		const fixBug = buildTestSession({ id: 'fix', title: 'Fix bug', workspace: 'app', chats: [{ id: 'side', title: 'Side task' }] });
+		const run = (offer: boolean, chat: boolean, listed: boolean) => {
+			const filters = store.add(harness.instantiationService.createInstance(SessionsListFilters));
+			const resource = fixBug.session.resource;
+			const chatResource = chat ? fixBug.chats.get('side')!.chat.resource : undefined;
+			const windowSession = offer ? { windowSession: constObservable({ resource, chat: chatResource, label: 'Stored title' }), removeWindowSession: () => { } } : undefined;
+			const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, harness.createContainer(), filters,
+				constObservable(listed ? [fixBug.session] : []), constObservable([]), constObservable(new Set<string>()), constObservable(false), constObservable([]), constObservable(false), windowSession));
+			if (offer) {
+				filters.pickInboxSession({ resource: resource.toString(), chat: chatResource?.toString() });
+			} else {
+				// The runs share the storage the pick is kept in
+				filters.setInboxWorkspace(undefined);
+			}
+			const trigger = scope.element.querySelector<HTMLElement>('.workspace-picker .action-label')!;
+			const shown = () => ({ label: trigger.textContent, icon: trigger.querySelector('.codicon')?.className });
+			const picked = shown();
+			if (listed && !chat) {
+				fixBug.title.set('Fix login redirect', undefined);
+			}
+			const renamed = shown();
+			trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+			const offered = [...mainWindow.document.querySelectorAll('.action-widget .monaco-list-row .title')].map(row => row.textContent);
+			const removable = [...mainWindow.document.querySelectorAll('.action-widget .monaco-list-row')].filter(row => row.querySelector('.codicon-close-small')).map(row => row.querySelector('.title')?.textContent);
+			actionWidgetService.hide(true);
+			fixBug.title.set('Fix bug', undefined);
+			return { picked, renamed, offered, removable };
+		};
+		assert.deepStrictEqual({ session: run(true, false, true), chat: run(true, true, true), notListed: run(true, false, false), plainWindow: run(false, false, true) }, {
+			session: {
+				picked: { label: 'Fix bug', icon: 'codicon codicon-comment-discussion' },
+				renamed: { label: 'Fix login redirect', icon: 'codicon codicon-comment-discussion' },
+				offered: ['Fix login redirect', 'All Workspaces', 'app'],
+				removable: ['Fix login redirect'],
+			},
+			chat: {
+				picked: { label: 'Side task', icon: 'codicon codicon-comment-discussion' },
+				renamed: { label: 'Side task', icon: 'codicon codicon-comment-discussion' },
+				offered: ['Side task', 'All Workspaces', 'app'],
+				removable: ['Side task'],
+			},
+			// Before the session is listed, the bar shows the title it was opened with
+			notListed: {
+				picked: { label: 'Stored title', icon: 'codicon codicon-comment-discussion' },
+				renamed: { label: 'Stored title', icon: 'codicon codicon-comment-discussion' },
+				offered: ['Stored title', 'All Workspaces'],
+				removable: ['Stored title'],
+			},
+			plainWindow: {
+				picked: { label: 'All Workspaces', icon: 'codicon codicon-folder-compact' },
+				renamed: { label: 'All Workspaces', icon: 'codicon codicon-folder-compact' },
+				offered: ['All Workspaces', 'app'],
+				removable: [],
+			},
+		});
+	});
+
+	test('removing the window\'s session with its "x" drops it from the menu without picking it, and picks All Workspaces where it was picked', async () => {
+		const harness = createListHarness(store, []);
+		const actionWidgetService = store.add(harness.instantiationService.createInstance(ActionWidgetService));
+		harness.instantiationService.stub(IActionWidgetService, actionWidgetService);
+		const fixBug = buildTestSession({ id: 'fix', title: 'Fix bug', workspace: 'app' }).session;
+		const run = async (pickFolder: boolean) => {
+			const filters = store.add(harness.instantiationService.createInstance(SessionsListFilters));
+			const offered = observableValue<IAgentsModeWindowSession | undefined>('windowSession', { resource: fixBug.resource, label: 'Fix bug' });
+			const windowSession = {
+				windowSession: offered,
+				removeWindowSession: () => {
+					if (filters.isInboxScopeSession(offered.get()!)) {
+						filters.setInboxWorkspace(undefined);
+					}
+					offered.set(undefined, undefined);
+				},
+			};
+			const scope = store.add(harness.instantiationService.createInstance(SessionsInboxScope, harness.createContainer(), filters,
+				constObservable([fixBug]), constObservable([]), constObservable(new Set<string>()), constObservable(false), constObservable([]), constObservable(false), windowSession));
+			filters.pickInboxSession({ resource: fixBug.resource.toString() });
+			if (pickFolder) {
+				filters.setInboxWorkspace(getInboxWorkspaceFilter(fixBug)!);
+			}
+			const trigger = scope.element.querySelector<HTMLElement>('.workspace-picker .action-label')!;
+			const rows = () => [...mainWindow.document.querySelectorAll('.action-widget .monaco-list-row .title')].map(row => row.textContent);
+			trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+			mainWindow.document.querySelector<HTMLElement>('.action-widget .monaco-list-row .codicon-close-small')!.click();
+			await timeout(0);
+			const afterRemove = { open: actionWidgetService.isVisible, rows: rows(), label: trigger.textContent };
+			actionWidgetService.hide(true);
+			trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+			const reopened = rows();
+			actionWidgetService.hide(true);
+			return { afterRemove, reopened };
+		};
+		assert.deepStrictEqual({ picked: await run(false), folderPicked: await run(true) }, {
+			picked: { afterRemove: { open: true, rows: ['All Workspaces', 'app'], label: 'All Workspaces' }, reopened: ['All Workspaces', 'app'] },
+			folderPicked: { afterRemove: { open: true, rows: ['All Workspaces', 'app'], label: 'app' }, reopened: ['All Workspaces', 'app'] },
+		});
+	});
+
+	test('a nested session the bar picks is listed alone as a standalone chat row, and a picked session is listed without the other sessions', () => {
+		const fixBug = buildTestSession({ id: 'fix', title: 'Fix bug', workspace: 'app', chats: [{ id: 'side', title: 'Side task' }] });
+		const other = buildTestSession({ id: 'other', title: 'Other', workspace: 'app' }).session;
+		const run = (grouping: SessionsGrouping) => {
+			const harness = createListHarness(store, [fixBug.session, other]);
+			const container = harness.createContainer(400, 800);
+			const list = store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+				grouping: () => grouping, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+				scopeBar: constObservable(true), scopePickFixed: constObservable(false), scopeChips: constObservable(true),
+			}));
+			list.layout(800, 400);
+			const rows = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].flatMap(row => {
+				const chat = row.querySelector('.session-chat-title')?.textContent;
+				const session = row.querySelector('.session-title')?.textContent;
+				return chat ? [`chat: ${chat}`] : session ? [`session: ${session}`] : [];
+			});
+			list.filters.pickInboxSession({ resource: fixBug.session.resource.toString(), chat: fixBug.chats.get('side')!.chat.resource.toString() });
+			list.update();
+			const chatPicked = rows();
+			list.filters.pickInboxSession({ resource: fixBug.session.resource.toString() });
+			list.update();
+			const sessionPicked = rows().filter(row => row.startsWith('session: '));
+			return { chatPicked, sessionPicked };
+		};
+		assert.deepStrictEqual({ date: run(SessionsGrouping.Date), workspace: run(SessionsGrouping.Workspace) }, {
+			date: { chatPicked: ['chat: Side task'], sessionPicked: ['session: Fix bug'] },
+			workspace: { chatPicked: ['chat: Side task'], sessionPicked: ['session: Fix bug'] },
 		});
 	});
 

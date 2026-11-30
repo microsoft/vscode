@@ -9,23 +9,24 @@ import { constObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
-import { isIMenuItem, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IFolderToOpen, IOpenEmptyWindowOptions, IOpenWindowOptions, IWindowOpenable } from '../../../../../platform/window/common/window.js';
-import { WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
+import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
 import { IAgentsModeService, NullAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Menus } from '../../browser/menus.js';
 import { registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
-import { ISessionSection, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../browser/views/sessionsListCommon.js';
+import { ISessionSection, SessionChatItem, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemIsLocalContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../browser/views/sessionsListCommon.js';
 import { groupByRepository, groupByWorkspace } from '../../browser/views/sessionsListHelpers.js';
-import { HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID } from '../../common/sessionCommands.js';
-import { SessionIsArchivedContext } from '../../common/contextkeys.js';
+import { HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, OPEN_SESSION_IN_NEW_AGENTS_MODE_WINDOW_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID } from '../../common/sessionCommands.js';
+import { SessionIsArchivedContext, SessionItemIsMultiSelectionContext } from '../../common/contextkeys.js';
 import { IPinnedCanvas, IPinnedCanvasService } from '../../browser/pinnedCanvases.js';
 import { ISessionsListModelService } from '../../browser/sessionsListModelService.js';
+import { ISessionsService } from '../../browser/sessionsService.js';
 import { ISessionsListChange, ISessionsListUndoService } from '../../browser/sessionsListUndoService.js';
 import { buildTestSession } from '../common/testSessionBuilder.js';
 
@@ -191,6 +192,101 @@ suite('Sessions list actions', () => {
 				'empty, forceReuseWindow: undefined, scope: file:///work/agents.code-workspace',
 				'empty, forceReuseWindow: undefined, scope: file:///work/other',
 				'empty, forceReuseWindow: undefined, scope: file:///work/repo',
+			]);
+		} finally {
+			registrations.dispose();
+		}
+	});
+
+	test('in an editor window in Agents mode, Open in New Window on a local session or chat row opens a new empty window in the mode for it', async () => {
+		const registrations = new DisposableStore();
+		try {
+			registrations.add(registerSessionsListActions());
+			const offered = (menu: MenuId, keys: Record<string, unknown>) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem)
+				.some(item => item.command.id === OPEN_SESSION_IN_NEW_AGENTS_MODE_WINDOW_COMMAND_ID && !!item.when?.evaluate({
+					getValue: <T>(key: string) => ({ [ChatContextKeys.enabled.key]: true, [WorkbenchModeContext.key]: 'agents', [SessionItemIsLocalContext.key]: true, ...keys } as Record<string, unknown>)[key] as T,
+				}));
+			const rows = (keys: Record<string, unknown>) => [offered(SessionItemContextMenuId, keys), offered(Menus.SessionChatItemContext, keys)];
+
+			const opened: string[] = [];
+			const instantiationService = store.add(new TestInstantiationService());
+			let active = true;
+			instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ get isActive() { return active; } }));
+			instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({ canOpenSession: async () => true }));
+			instantiationService.stub(IHostService, upcastPartial<IHostService>({
+				openWindow: async (arg1?: IOpenEmptyWindowOptions | IWindowOpenable[]) => {
+					const options = Array.isArray(arg1) ? undefined : arg1;
+					opened.push(`scope: ${options?.agentsModeScope}, session: ${options?.agentsModeSession?.session}, chat: ${options?.agentsModeSession?.chat}`);
+				},
+			}));
+			const fixBug = buildTestSession({ id: 'fix', title: 'Fix bug', chats: [{ id: 'side', title: 'Side task' }] });
+			const remote = buildTestSession({ id: 'remote', title: 'Remote', environment: 'ssh:work' }).session;
+			const runOn = (context: unknown) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_IN_NEW_AGENTS_MODE_WINDOW_COMMAND_ID)!.handler(accessor, context));
+			await runOn(fixBug.session);
+			await runOn(new SessionChatItem(fixBug.session, fixBug.chats.get('side')!.chat));
+			await runOn([fixBug.session]);
+			await runOn([fixBug.session, remote]);
+			await runOn(remote);
+			active = false;
+			await runOn(fixBug.session);
+
+			assert.deepStrictEqual({
+				agentsMode: rows({}),
+				remote: rows({ [SessionItemIsLocalContext.key]: false }),
+				multiSelection: rows({ [SessionItemIsMultiSelectionContext.key]: true }),
+				// The Agents window keeps its own Open in New Window, which opens the chat in a chat window
+				agentsWindow: rows({ [IsSessionsWindowContext.key]: true }),
+				editorMode: rows({ [WorkbenchModeContext.key]: 'editor' }),
+				aiDisabled: rows({ [ChatContextKeys.enabled.key]: false }),
+				opened,
+			}, {
+				agentsMode: [true, true],
+				remote: [false, false],
+				multiSelection: [false, true],
+				agentsWindow: [false, false],
+				editorMode: [false, false],
+				aiDisabled: [false, false],
+				opened: [
+					'scope: undefined, session: vscode-session://session/fix, chat: undefined',
+					'scope: undefined, session: vscode-session://session/fix, chat: vscode-session://session/fix/chat/side',
+					'scope: undefined, session: vscode-session://session/fix, chat: undefined',
+				],
+			});
+		} finally {
+			registrations.dispose();
+		}
+	});
+
+	test('Open in New Window on a session row opens no window when its trust prompt is declined', async () => {
+		const registrations = new DisposableStore();
+		try {
+			registrations.add(registerSessionsListActions());
+			const events: string[] = [];
+			let trusted = false;
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: true }));
+			instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({
+				canOpenSession: async session => {
+					events.push(`prompt: ${session.resource}, ${trusted ? 'accepted' : 'declined'}`);
+					return trusted;
+				},
+			}));
+			instantiationService.stub(IHostService, upcastPartial<IHostService>({
+				openWindow: async (arg1?: IOpenEmptyWindowOptions | IWindowOpenable[]) => {
+					const options = Array.isArray(arg1) ? undefined : arg1;
+					events.push(`opened: ${options?.agentsModeSession?.session}`);
+				},
+			}));
+			const session = buildTestSession({ id: 'untrusted', title: 'Untrusted' }).session;
+			const runOn = (context: unknown) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_IN_NEW_AGENTS_MODE_WINDOW_COMMAND_ID)!.handler(accessor, context));
+			await runOn(session);
+			trusted = true;
+			await runOn(session);
+
+			assert.deepStrictEqual(events, [
+				'prompt: vscode-session://session/untrusted, declined',
+				'prompt: vscode-session://session/untrusted, accepted',
+				'opened: vscode-session://session/untrusted',
 			]);
 		} finally {
 			registrations.dispose();

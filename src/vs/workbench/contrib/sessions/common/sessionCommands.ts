@@ -24,6 +24,9 @@ export const RENAME_SESSION_COMMAND_ID = 'sessionsViewPane.renameSession';
 /** Opens the root folder (project or repository, not a worktree) of a sessions list section, in a new editor window. Registered in `sessionsListActions.ts`. */
 export const OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID = 'sessionsViewPane.openSectionFolderInNewWindow';
 
+/** In an editor window in Agents mode, opens a new empty window in the mode, scoped to a session or chat row. Registered in `sessionsListActions.ts`. */
+export const OPEN_SESSION_IN_NEW_AGENTS_MODE_WINDOW_COMMAND_ID = 'sessionsViewPane.openSessionInNewWindow';
+
 /** Renames a chat. Registered in `sessionsActions.ts`. */
 export const RENAME_CHAT_COMMAND_ID = 'sessions.chatCompositeBar.renameChat';
 

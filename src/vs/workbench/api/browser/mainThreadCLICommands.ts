@@ -36,7 +36,7 @@ CommandsRegistry.registerCommand('_remoteCLI.windowOpen', function (accessor: Se
 	const commandService = accessor.get(ICommandService);
 	if (!toOpen.length) {
 		// The remote CLI can't open a window in Agents mode
-		const emptyWindowOptions: IOpenEmptyWindowOptions | undefined = options && { ...options, agentsModeScope: undefined };
+		const emptyWindowOptions: IOpenEmptyWindowOptions | undefined = options && { ...options, agentsModeScope: undefined, agentsModeSession: undefined };
 		return commandService.executeCommand('_files.newWindow', emptyWindowOptions);
 	}
 	return commandService.executeCommand('_files.windowOpen', toOpen, options);
