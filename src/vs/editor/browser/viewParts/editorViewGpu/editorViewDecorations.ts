@@ -474,11 +474,11 @@ export class EditorViewDecorationResolver {
 	 * draw in place is left out and the rest still applies, because the DOM
 	 * view lines hold no text in this mode to draw it instead: outlines,
 	 * shadows, spacing, borders that aren't solid in one color (whose space
-	 * is kept), other fonts and sizes in a box, lines other than solid and
-	 * dotted underlines and line-throughs, pseudo-element content, and
-	 * backgrounds, padding and borders unless the renderer draws
-	 * {@link inlineBoxes}. Text the class collapses takes no space. Returns
-	 * `undefined` when nothing drawable remains.
+	 * is kept), other fonts and sizes in a box with `vertical-align: middle`,
+	 * lines other than solid and dotted underlines and line-throughs,
+	 * pseudo-element content, and backgrounds, padding and borders unless the
+	 * renderer draws {@link inlineBoxes}. Text the class collapses takes no
+	 * space. Returns `undefined` when nothing drawable remains.
 	 */
 	public resolveInlineStyle(className: string): IInlineTextStyle | undefined {
 		const cached = this._inlineCache.get(className);
@@ -520,11 +520,13 @@ export class EditorViewDecorationResolver {
 			const italic = style.fontStyle !== 'normal' && baseline.fontStyle === 'normal';
 			const bold = Number.parseInt(style.fontWeight, 10) >= 600 && Number.parseInt(baseline.fontWeight, 10) < 600;
 			const box = this._inlineBoxes ? this._readInlineBox(style, opacity) : undefined;
-			// The renderer sizes inline boxes for the editor's font, so text
-			// with a box keeps it.
-			const fontFamily = !box && !this._hasEditorFamily(style, baseline) ? style.fontFamily : undefined;
+			// The renderer sizes a box by the font of its text, but aligns
+			// `vertical-align: middle` (inlay hints in their own font) by the
+			// editor's x-height, so text in such a box keeps the editor's font.
+			const ownFont = box?.verticalAlign !== 'middle';
+			const fontFamily = ownFont && !this._hasEditorFamily(style, baseline) ? style.fontFamily : undefined;
 			const size = Number.parseFloat(style.fontSize);
-			const fontSize = !box && style.fontSize !== baseline.fontSize && size > 0 ? size : undefined;
+			const fontSize = ownFont && style.fontSize !== baseline.fontSize && size > 0 ? size : undefined;
 			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box && fontFamily === undefined && fontSize === undefined) {
 				return undefined;
 			}

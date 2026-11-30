@@ -251,8 +251,10 @@ token spans (inlay hints, ghost text with `editorGhostText.border` or
 becomes empty space. A border whose sides are solid in one color is drawn;
 other borders keep only their space, so the text after them moves as in the
 DOM. The background reaches under the border, and the box fades with the
-class's opacity. The renderer sizes boxes for the editor's font, so text in a
-box keeps the editor's font.
+class's opacity. The renderer sizes a box by the font of its text, so ghost
+text in `editor.inlineSuggest.fontFamily` keeps its font in a box. It aligns
+`vertical-align: middle` by the editor's x-height, so text in such a box
+(inlay hints in their own font or size) keeps the editor's font.
 
 Text that a class collapses with `display: none` or `font-size: 0`, such as
 `ghost-text-hidden` on the rest of the line a multi-line suggestion moves,
@@ -264,9 +266,10 @@ left out, and the parts above still apply: outlines, borders that aren't solid
 in one color, background images, other text decoration lines (dashed or wavy
 lines, overlines, and underlines at the default position, such as
 `goto-definition-link`'s and the extension API's `textDecoration`), margins,
-font size or family in a box, letter spacing, other `display` changes,
-shadows and filters, and `::before`/`::after` content of an `inlineClassName`
-(for `beforeContentClassName` and `afterContentClassName`, see below). Font
+font size or family in a middle-aligned box, letter spacing, other `display`
+changes, shadows and filters, and `::before`/`::after` content of an
+`inlineClassName` (for `beforeContentClassName` and `afterContentClassName`,
+see below). Font
 weights from 600 are drawn bold. Text with `opacity: 0` or
 `visibility: hidden` is drawn invisible and keeps its width, as in the DOM.
 The DOM view lines hold no text in this mode, so nothing falls back to them;
