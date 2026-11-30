@@ -1578,11 +1578,6 @@ export class ChatSessionsService extends Disposable implements IChatSessionsServ
 		}
 	}
 
-	public hasAnySessionOptions(sessionResource: URI): boolean {
-		const session = this._sessions.get(this._resolveResource(sessionResource));
-		return !!session && !!session.options && session.options.size > 0;
-	}
-
 	public getSessionOptions(sessionResource: URI): Map<string, string> | undefined {
 		const session = this._sessions.get(this._resolveResource(sessionResource));
 		if (!session) {
@@ -1934,8 +1929,9 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 	const chatViewHostService = accessor.get(IChatViewHostService);
 	const notificationService = accessor.get(INotificationService);
 
-	// Determine resource to open
-	const sessionResource = openOptions.sessionResource ?? getResourceForNewChatSession(openOptions);
+	const position = openOptions.position === ChatSessionPosition.Sidebar && chatViewHostService.newChatsOpenInEditor.get()
+		? ChatSessionPosition.Editor : openOptions.position;
+	const sessionResource = openOptions.sessionResource ?? getResourceForNewChatSession({ ...openOptions, position });
 	let openedSessionResource = sessionResource;
 	let sendOutcome: NewChatSessionSendOutcome = 'none';
 	if (activeClientService && chatSendOptions?.sessionToolIds?.length) {
@@ -1955,7 +1951,7 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 	let hostSessionStart: IChatViewHostSessionStart | undefined;
 	try {
 		openOptions.beforeOpen?.();
-		switch (openOptions.position) {
+		switch (position) {
 			case ChatSessionPosition.Sidebar: {
 				hostSessionStart = await chatViewHostService.startSession(sessionResource, {
 					local: openOptions.type === AgentSessionProviders.Local,
@@ -2001,7 +1997,7 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 				}
 				break;
 			}
-			default: assertNever(openOptions.position, `Unknown chat session position: ${openOptions.position}`);
+			default: assertNever(position, `Unknown chat session position: ${position}`);
 		}
 	} catch (e) {
 		activeClientService?.clearSessionTools(sessionResource);
@@ -2033,7 +2029,7 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 			if (newSessionResource && !resources.isEqual(newSessionResource, sessionResource)) {
 				activeClientService?.moveSessionTools(sessionResource, newSessionResource);
 				openedSessionResource = newSessionResource;
-				switch (openOptions.position) {
+				switch (position) {
 					case ChatSessionPosition.Sidebar: {
 						await hostSessionStart?.moved(newSessionResource);
 						break;
@@ -2048,7 +2044,7 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 						}
 						break;
 					}
-					default: assertNever(openOptions.position, `Unknown chat session position: ${openOptions.position}`);
+					default: assertNever(position, `Unknown chat session position: ${position}`);
 				}
 			}
 			if (result.kind === 'rejected') {

@@ -5,7 +5,7 @@
 
 import './media/scm.css';
 import { Event, Emitter } from '../../../../base/common/event.js';
-import { basename, dirname } from '../../../../base/common/resources.js';
+import { basename, dirname, IExtUri } from '../../../../base/common/resources.js';
 import { IDisposable, Disposable, DisposableStore, combinedDisposable, dispose, toDisposable, MutableDisposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { ViewPane, IViewPaneOptions, ViewAction } from '../../../browser/parts/views/viewPane.js';
 import { append, $, clearNode, isPointerEvent, isActiveElement, DisposableResizeObserver, getWindow } from '../../../../base/browser/dom.js';
@@ -1563,6 +1563,41 @@ class CollapseAllAction extends ViewAction<SCMViewPane> {
 
 registerAction2(CollapseAllAction);
 
+/**
+ * Runs reveals of a resource in the Source Control view one at a time. While a
+ * reveal runs, only the latest request waits to run next. A request that
+ * replaces a waiting request for the same resource keeps that request's
+ * expansion of collapsed ancestors, so that a reveal which keeps the collapse
+ * state (when the view is shown) does not drop the expansion requested by an
+ * editor change.
+ */
+export class SCMRevealQueue extends Disposable {
+
+	private readonly throttler = this._register(new Throttler());
+	private queued: { readonly uri: URI; readonly expandCollapsed: boolean } | undefined;
+
+	constructor(
+		private readonly extUri: IExtUri,
+		private readonly reveal: (uri: URI, expandCollapsed: boolean) => Promise<void>
+	) {
+		super();
+	}
+
+	queue(uri: URI, expandCollapsed: boolean): Promise<void> {
+		const keepsExpansion = this.queued?.expandCollapsed === true && this.extUri.isEqual(this.queued.uri, uri);
+		const request = { uri, expandCollapsed: expandCollapsed || keepsExpansion };
+		this.queued = request;
+
+		return this.throttler.queue(() => {
+			if (this.queued === request) {
+				this.queued = undefined;
+			}
+
+			return this.reveal(request.uri, request.expandCollapsed);
+		});
+	}
+}
+
 export class SCMViewPane extends ViewPane {
 
 	private readonly _onDidLayout: Emitter<void>;
@@ -1642,7 +1677,7 @@ export class SCMViewPane extends ViewPane {
 	private readonly visibilityDisposables = new DisposableStore();
 
 	private readonly treeOperationSequencer = new Sequencer();
-	private readonly revealResourceThrottler = new Throttler();
+	private readonly revealQueue: SCMRevealQueue;
 	private readonly updateChildrenThrottler = new Throttler();
 
 	private viewModeContextKey: IContextKey<ViewMode>;
@@ -1722,7 +1757,8 @@ export class SCMViewPane extends ViewPane {
 
 		Event.any(this.scmService.onDidAddRepository, this.scmService.onDidRemoveRepository)(() => this._onDidChangeViewWelcomeState.fire(), this, this.disposables);
 
-		this.disposables.add(this.revealResourceThrottler);
+		this.revealQueue = this.disposables.add(new SCMRevealQueue(this.uriIdentityService.extUri,
+			(uri, expandCollapsed) => this.treeOperationSequencer.queue(() => this.revealResource(uri, expandCollapsed))));
 		this.disposables.add(this.updateChildrenThrottler);
 	}
 
@@ -2011,6 +2047,16 @@ export class SCMViewPane extends ViewPane {
 	}
 
 	private onDidActiveEditorChange(): void {
+		this.revealActiveEditorResource(true);
+	}
+
+	/**
+	 * Reveals the resource of the active editor in the tree.
+	 * @param expandCollapsed Whether to expand the collapsed ancestors of the
+	 * resource. When `false`, a resource that is hidden in a collapsed group
+	 * or folder is left as is, so that the collapse state set by the user is kept.
+	 */
+	private revealActiveEditorResource(expandCollapsed: boolean): void {
 		if (!this.configurationService.getValue<boolean>('scm.autoReveal')) {
 			return;
 		}
@@ -2021,47 +2067,72 @@ export class SCMViewPane extends ViewPane {
 			return;
 		}
 
-		// The active editor can show the resource itself or, as for staged changes,
-		// the modified side of its diff, which may not be the source file
-		const matchesUri = (resource: ISCMResource) => this.uriIdentityService.extUri.isEqual(resource.sourceUri, uri)
-			|| this.uriIdentityService.extUri.isEqual(resource.multiDiffEditorModifiedUri, uri);
-
 		// Do not set focus/selection when the resource is already focused and selected
 		const representsResource = (element: TreeElement) => {
 			const resource = isSCMResource(element) ? element : isSCMStructuralDiffElement(element) ? element.resource : undefined;
-			return resource !== undefined && matchesUri(resource);
+			return resource !== undefined && this.matchesUri(resource, uri);
 		};
 		if (this.tree.getFocus().some(representsResource) && this.tree.getSelection().some(representsResource)) {
 			return;
 		}
 
-		this.revealResourceThrottler.queue(
-			() => this.treeOperationSequencer.queue(
-				async () => {
-					for (const repository of this.scmViewService.visibleRepositories) {
-						const item = this.items.get(repository);
+		this.revealQueue.queue(uri, expandCollapsed);
+	}
 
-						if (!item) {
-							continue;
-						}
+	/**
+	 * The active editor can show the resource itself or, as for staged changes,
+	 * the modified side of its diff, which may not be the source file.
+	 */
+	private matchesUri(resource: ISCMResource, uri: URI): boolean {
+		return this.uriIdentityService.extUri.isEqual(resource.sourceUri, uri)
+			|| this.uriIdentityService.extUri.isEqual(resource.multiDiffEditorModifiedUri, uri);
+	}
 
-						// go backwards from last group
-						for (let j = repository.provider.groups.length - 1; j >= 0; j--) {
-							const groupItem = repository.provider.groups[j];
-							const resource = (this.viewMode === ViewMode.Tree ? groupItem.resourceTree.getNode(uri)?.element : undefined)
-								?? groupItem.resources.find(matchesUri);
+	private async revealResource(uri: URI, expandCollapsed: boolean): Promise<void> {
+		for (const repository of this.scmViewService.visibleRepositories) {
+			const item = this.items.get(repository);
 
-							if (resource) {
-								await this.tree.expandTo(resource);
-								this.tree.reveal(resource);
+			if (!item) {
+				continue;
+			}
 
-								this.tree.setSelection([resource]);
-								this.tree.setFocus([resource]);
-								return;
-							}
-						}
+			// go backwards from last group
+			for (let j = repository.provider.groups.length - 1; j >= 0; j--) {
+				const groupItem = repository.provider.groups[j];
+				const resource = (this.viewMode === ViewMode.Tree ? groupItem.resourceTree.getNode(uri)?.element : undefined)
+					?? groupItem.resources.find(r => this.matchesUri(r, uri));
+
+				if (resource) {
+					if (!expandCollapsed && this.isHiddenByCollapsedAncestor(resource)) {
+						continue;
 					}
-				}));
+
+					await this.tree.expandTo(resource);
+					this.tree.reveal(resource);
+
+					this.tree.setSelection([resource]);
+					this.tree.setFocus([resource]);
+					return;
+				}
+			}
+		}
+	}
+
+	private isHiddenByCollapsedAncestor(element: TreeElement): boolean {
+		if (!this.tree.hasNode(element)) {
+			return true;
+		}
+
+		let parent = this.tree.getParentElement(element);
+		while (parent && !isSCMViewService(parent)) {
+			if (this.tree.isCollapsed(parent)) {
+				return true;
+			}
+
+			parent = this.tree.getParentElement(parent);
+		}
+
+		return false;
 	}
 
 	private onDidChangeVisibleRepositories({ added, removed }: ISCMViewVisibleRepositoryChangeEvent): void {
@@ -2116,7 +2187,7 @@ export class SCMViewPane extends ViewPane {
 		}
 
 		this.updateChildren();
-		this.onDidActiveEditorChange();
+		this.revealActiveEditorResource(false);
 	}
 
 	private onListContextMenu(e: ITreeContextMenuEvent<TreeElement | null>): void {
