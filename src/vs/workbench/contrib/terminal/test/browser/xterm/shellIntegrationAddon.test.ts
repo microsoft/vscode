@@ -97,6 +97,36 @@ suite('ShellIntegrationAddon', () => {
 			]);
 		});
 
+		test('should keep a verified Windows drive cwd trusted when an untrusted report spells it differently', async () => {
+			const states: { cwd: string; isTrusted: boolean }[] = [];
+			for (const sequence of [
+				'\x1b]633;P;Cwd=C:\\\\x;\x07',
+				// oh-my-posh's OSC 7 in PowerShell and Git Bash
+				'\x1b]7;file://host/C:\\x\x07',
+				'\x1b]7;file://host/C:/x\x07',
+				'\x1b]7;file:///c:/x\x07',
+				'\x1b]7;file:///D:/x\x07',
+				'\x1b]7;file:///C:/x\x07',
+				// A POSIX path is never compared as a drive path
+				'\x1b]633;P;Cwd=/C:/x;\x07',
+				'\x1b]9;9;C:\\x\x07',
+			]) {
+				await writeP(xterm, sequence);
+				const cwdDetection = capabilities.get(TerminalCapability.CwdDetection)!;
+				states.push({ cwd: cwdDetection.getCwd(), isTrusted: cwdDetection.isTrusted });
+			}
+			deepStrictEqual(states, [
+				{ cwd: 'C:\\x', isTrusted: true },
+				{ cwd: '/C:\\x', isTrusted: true },
+				{ cwd: '/C:/x', isTrusted: true },
+				{ cwd: '/c:/x', isTrusted: true },
+				{ cwd: '/D:/x', isTrusted: false },
+				{ cwd: '/C:/x', isTrusted: false },
+				{ cwd: '/C:/x', isTrusted: true },
+				{ cwd: 'C:\\x', isTrusted: false },
+			]);
+		});
+
 		test('detect ITerm sequence: `OSC 1337 ; CurrentDir=<Cwd> ST`', async () => {
 			type TestCase = [title: string, input: string, expected: string];
 			const cases: TestCase[] = [

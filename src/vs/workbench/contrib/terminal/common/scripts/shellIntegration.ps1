@@ -22,6 +22,7 @@ $Global:__VSCodeState = @{
 	IsStable = $null
 	IsA11yMode = $null
 	IsWindows10 = $false
+	OmitCwdNonce = $false
 }
 
 # Store the nonce in a regular variable and unset the environment variable. It's by design that
@@ -44,8 +45,12 @@ if ($__vscode_shell_env_reporting) {
 Remove-Variable -Name __vscode_shell_env_reporting -ErrorAction SilentlyContinue
 
 $osVersion = [System.Environment]::OSVersion.Version
-$Global:__VSCodeState.IsWindows10 = $IsWindows -and $osVersion.Major -eq 10 -and $osVersion.Minor -eq 0 -and $osVersion.Build -lt 22000
-Remove-Variable -Name osVersion -ErrorAction SilentlyContinue
+$isWindows10Build = $osVersion.Major -eq 10 -and $osVersion.Minor -eq 0 -and $osVersion.Build -lt 22000
+$Global:__VSCodeState.IsWindows10 = $IsWindows -and $isWindows10Build
+# Windows PowerShell 5.1 has no $IsWindows, so unlike the command line's nonce, the cwd's nonce is
+# also omitted there
+$Global:__VSCodeState.OmitCwdNonce = ($IsWindows -or $PSVersionTable.PSVersion -lt "6.0") -and $isWindows10Build
+Remove-Variable -Name osVersion, isWindows10Build -ErrorAction SilentlyContinue
 
 if ($env:VSCODE_ENV_REPLACE) {
 	$Split = $env:VSCODE_ENV_REPLACE.Split(":")
@@ -131,8 +136,8 @@ function Global:Prompt() {
 	# OSC 633 ; P ; Cwd=<Value> [; <Nonce>] ST
 	if ($pwd.Provider.Name -eq 'FileSystem') {
 		$Result += "$([char]0x1b)]633;P;Cwd=$(__VSCode-Escape-Value $pwd.ProviderPath)"
-		# Only send the nonce if the OS is not Windows 10, see the command line below
-		if ($Global:__VSCodeState.IsWindows10 -eq $false) {
+		# Only send the nonce if the OS is not Windows 10, where it can echo to the terminal
+		if (-not $Global:__VSCodeState.OmitCwdNonce) {
 			$Result += ";$($Global:__VSCodeState.Nonce)"
 		}
 		$Result += "`a"

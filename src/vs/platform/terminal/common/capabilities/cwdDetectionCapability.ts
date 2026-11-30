@@ -11,7 +11,7 @@ export class CwdDetectionCapability extends Disposable implements ICwdDetectionC
 	readonly type = TerminalCapability.CwdDetection;
 	private _cwd = '';
 	private _isTrusted = true;
-	private _hasVerifiedCwd = false;
+	private _verifiedCwd: string | undefined;
 	private _cwds = new Map</*cwd*/string, /*frequency*/number>();
 
 	/**
@@ -26,7 +26,7 @@ export class CwdDetectionCapability extends Disposable implements ICwdDetectionC
 	}
 
 	get hasVerifiedCwd(): boolean {
-		return this._hasVerifiedCwd;
+		return this._verifiedCwd !== undefined;
 	}
 
 	private readonly _onDidChangeCwd = this._register(new Emitter<string>());
@@ -37,12 +37,11 @@ export class CwdDetectionCapability extends Disposable implements ICwdDetectionC
 	}
 
 	updateCwd(cwd: string, isTrusted: boolean = true): void {
-		// Repeating the verified cwd without a nonce, like a prompt's own OSC 7, keeps it trusted
-		if (!isTrusted && this._hasVerifiedCwd && this._isTrusted && cwd === this._cwd) {
-			isTrusted = true;
-		}
 		if (isTrusted) {
-			this._hasVerifiedCwd = true;
+			this._verifiedCwd = cwd;
+		} else if (this._isTrusted && this._verifiedCwd !== undefined && isSameCwd(cwd, this._verifiedCwd)) {
+			// Repeating the verified cwd without a nonce, like a prompt's own OSC 7, keeps it trusted
+			isTrusted = true;
 		}
 		const didChange = this._cwd !== cwd || this._isTrusted !== isTrusted;
 		this._cwd = cwd;
@@ -54,4 +53,20 @@ export class CwdDetectionCapability extends Disposable implements ICwdDetectionC
 			this._onDidChangeCwd.fire(cwd);
 		}
 	}
+}
+
+/**
+ * Whether an untrusted cwd report names the verified cwd. OSC 7 reports a Windows drive path
+ * like `C:\x` as `/C:\x` or `/C:/x`, so those spellings match a verified drive path. POSIX
+ * shells always verify a path starting with `/`, so their reports must match exactly.
+ */
+function isSameCwd(cwd: string, verifiedCwd: string): boolean {
+	if (cwd === verifiedCwd) {
+		return true;
+	}
+	const verified = verifiedCwd.match(/^(?<drive>[a-zA-Z]):(?<path>[\\/].*)$/s)?.groups;
+	const reported = cwd.match(/^\/?(?<drive>[a-zA-Z]):(?<path>[\\/].*)$/s)?.groups;
+	return !!verified && !!reported
+		&& verified.drive.toUpperCase() === reported.drive.toUpperCase()
+		&& verified.path.replaceAll('/', '\\') === reported.path.replaceAll('/', '\\');
 }

@@ -124,10 +124,18 @@ end
 
 
 # Escape a value for use in the 'P' ("Property") or 'E' ("Command Line") sequences.
-# Backslashes are doubled and non-alphanumeric characters are hex encoded.
+# Backslashes are doubled and semi-colons and control characters are hex encoded.
 function __vsc_escape_value
-	# Escape backslashes and semi-colons
-	echo $argv | string replace --all '\\' '\\\\' | string replace --all ';' '\\x3b'
+	# Escape backslashes and semi-colons, splitting at newlines so that each part survives the
+	# command substitution
+	set -l parts (string split -- \n "$argv" | string replace --all '\\' '\\\\' | string replace --all ';' '\\x3b')
+	# Escape the remaining control characters, a BEL or ESC would otherwise end the sequence
+	if string match --quiet --regex -- '[\x01-\x1f]' $parts
+		for code in 01 02 03 04 05 06 07 08 09 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f
+			set parts (string replace --all --regex -- "\\x$code" "\\\\x$code" $parts)
+		end
+	end
+	string join -- '\\x0a' $parts
 end
 
 # Sent right after an interactive command has finished executing.
