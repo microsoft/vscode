@@ -760,6 +760,13 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 				return;
 			}
 
+			if (e.keyCode === KeyCode.Enter && e.shiftKey) {
+				// Let the textarea insert a newline, but keep the keystroke from reaching the editor.
+				e.stopPropagation();
+				return;
+			}
+
+			// Both Enter and Ctrl/Cmd+Enter (the comment widget's Submit Comment keybinding) add the feedback.
 			if (e.keyCode === KeyCode.Enter) {
 				e.preventDefault();
 				e.stopPropagation();
