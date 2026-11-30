@@ -2879,6 +2879,36 @@ suite('AgentHostSandboxNotification', () => {
 			assert.deepStrictEqual({ commands: sandboxCommands.length, terminalsCreated }, { commands: 2, terminalsCreated: 2 });
 		});
 
+		test('does not show the notification again when a pending check finishes after disposal', async () => {
+			const check = new DeferredPromise<IAgentSandboxRequirementsReport>();
+			localHost.checkSandboxRequirements = () => { checks++; return check.p; };
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			const notification = createNotification(resource, subscription, service);
+			const repair = invokeAction(service, 'Repair');
+			notification.dispose();
+			await check.complete(missingSlirp);
+			await repair;
+			assert.deepStrictEqual({ notifications: snapshotWarning(service), checks, commands: sandboxCommands }, { notifications: [], checks: 1, commands: [] });
+		});
+
+		(isWeb ? test.skip : test)('stops waiting for a restarting host and does not show the notification again after disposal', async () => {
+			// The host never answers a new handshake, so only disposal can end the wait before its two-minute timeout.
+			localHost.restartAgentHost = async () => { restarts++; };
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			const notification = createNotification(resource, subscription, service);
+			await invokeAction(service, 'Repair');
+			await invokeAction(service, 'Install');
+			const restarting = invokeAction(service, 'Restart Local Agent Host');
+			await timeout(0);
+			notification.dispose();
+			await restarting;
+			assert.deepStrictEqual({ notifications: snapshotWarning(service), restarts }, { notifications: [], restarts: 1 });
+		});
+
 		(isWeb ? test.skip : test)('installs in an integrated terminal and restarts the local host from the notification', async () => {
 			const subscription = store.add(new TestSubscription());
 			subscription.setValue([unavailableReason]);

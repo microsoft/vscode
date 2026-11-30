@@ -131,6 +131,8 @@ export class AgentHostSandboxNotification extends Disposable {
 	private readonly _checkInstallCommandId = `_chat.checkSandboxInstall.${generateUuid()}`;
 	/** Stops waiting for the install terminal, which cannot report completion without shell integration. */
 	private _installWait: CancellationTokenSource | undefined;
+	/** Cancelled on disposal, so outstanding repair waits stop and their continuations do not run. */
+	private readonly _repairLifetime = new CancellationTokenSource();
 	/** The terminal Repair runs its commands in, reused so `sudo` asks for the password once. */
 	private _repairTerminal: { readonly host: IAgentConnection; readonly instance: ITerminalInstance } | undefined;
 	private _required = false;
@@ -195,6 +197,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		this._register(CommandsRegistry.registerCommand(this._cancelRepairCommandId, () => this._clearRepairPhase()));
 		this._register(CommandsRegistry.registerCommand(this._checkInstallCommandId, () => this._installWait?.cancel()));
 		this._register(toDisposable(() => this._installWait?.dispose(true)));
+		this._register(toDisposable(() => this._repairLifetime.dispose(true)));
 		this._register(_subscription.onDidChange(state => this._update(state)));
 		this._register(this._chatWidgetService.onDidChangeFocusedSession(() => this._updateCertificate(this._subscription.value)));
 		this._register(this._chatWidgetService.onDidChangeWidgetVisibility(() => this._updateCertificate(this._subscription.value)));
@@ -754,6 +757,9 @@ export class AgentHostSandboxNotification extends Disposable {
 		this._setRepairPhase({ kind: 'checking' });
 		try {
 			const report = await host.checkSandboxRequirements(COPILOT_CLI_AGENT_PROVIDER_ID);
+			if (this._store.isDisposed) {
+				return;
+			}
 			if (report.blockedReason) {
 				this._setRepairPhase({ kind: 'failed', detail: report.blockedReason });
 				return;
@@ -807,7 +813,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		this._setRepairPhase({ kind: 'installing', packages: install?.packages ?? [], changes: fixes.map(fix => fix.label) });
 		try {
 			for (const command of commands) {
-				const installWait = this._installWait = new CancellationTokenSource();
+				const installWait = this._installWait = new CancellationTokenSource(this._repairLifetime.token);
 				let exitCode: number | undefined;
 				try {
 					// The notification explains the password prompt; a chat prompt would need an in-progress response.
@@ -826,6 +832,10 @@ export class AgentHostSandboxNotification extends Disposable {
 						this._installWait = undefined;
 					}
 					installWait.dispose();
+				}
+				// Disposal also cancels the wait above: type nothing more into the terminal.
+				if (this._store.isDisposed) {
+					return;
 				}
 				if (command.fix) {
 					ran.add(command.fix.id);
@@ -850,6 +860,9 @@ export class AgentHostSandboxNotification extends Disposable {
 			}
 			this._setRepairPhase({ kind: 'checking' });
 			const report = await host.checkSandboxRequirements!(COPILOT_CLI_AGENT_PROVIDER_ID);
+			if (this._store.isDisposed) {
+				return;
+			}
 			if (report.install && install) {
 				this._setRepairPhase({ kind: 'failed', detail: localize('agentHost.repairSandbox.stillMissing', "These packages are still missing: {0}. Check the terminal for details.", report.install.packages.join(', ')) });
 				return;
@@ -891,6 +904,9 @@ export class AgentHostSandboxNotification extends Disposable {
 		}
 		this._setRepairPhase({ kind: 'verifying' });
 		const verification = await host.verifySandboxRequirements!(COPILOT_CLI_AGENT_PROVIDER_ID);
+		if (this._store.isDisposed) {
+			return;
+		}
 		if (!verification.passed) {
 			this._setRepairPhase({
 				kind: 'failed',
@@ -926,10 +942,17 @@ export class AgentHostSandboxNotification extends Disposable {
 			// A restarted host answers a new handshake, which replaces the connection's initialize result.
 			const before = phase.host.initializeResult.get();
 			await phase.restart();
-			const cts = new CancellationTokenSource();
+			if (this._store.isDisposed) {
+				return;
+			}
+			const cts = new CancellationTokenSource(this._repairLifetime.token);
 			try {
 				const restarted = waitForState(phase.host.initializeResult, result => !!result && result !== before, undefined, cts.token).catch(() => undefined);
-				if (await raceTimeout(restarted, AGENT_HOST_RESTART_TIMEOUT_MS) === undefined) {
+				const result = await raceTimeout(restarted, AGENT_HOST_RESTART_TIMEOUT_MS);
+				if (this._store.isDisposed) {
+					return;
+				}
+				if (result === undefined) {
 					this._setRepairPhase({ kind: 'failed', detail: localize('agentHost.repairSandbox.restartTimedOut', "The agent host did not restart within two minutes.") });
 					return;
 				}
@@ -945,6 +968,10 @@ export class AgentHostSandboxNotification extends Disposable {
 	}
 
 	private _setRepairPhase(phase: RepairPhase): void {
+		// An outstanding repair step can finish after disposal, whose commands are unregistered.
+		if (this._store.isDisposed) {
+			return;
+		}
 		this._repairPhase = phase;
 		const progress = phase.kind === 'checking' || phase.kind === 'installing' || phase.kind === 'verifying' || phase.kind === 'restarting';
 		let message: string;
@@ -1109,6 +1136,9 @@ export class AgentHostSandboxNotification extends Disposable {
 
 	/** Returns the notification to what the session state reports. */
 	private _clearRepairPhase(): void {
+		if (this._store.isDisposed) {
+			return;
+		}
 		this._repairPhase = undefined;
 		this._update(this._subscription.value, true);
 	}
