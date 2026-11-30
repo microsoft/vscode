@@ -77,7 +77,7 @@ export interface IRemoteTableRow {
 }
 
 type RemoteColumn = 'name' | 'type' | 'system' | 'status' | 'sessions' | 'activity' | 'sandboxProfile' | 'actions';
-export type RemoteRowAction = 'toggleGroup' | 'toggleVisibility' | 'configure' | 'documentation' | 'connect' | 'newSession' | 'createDevContainer' | 'rename' | 'copyAddress' | 'locationPreference' | 'troubleshoot' | 'githubEnvironment' | 'showExtension' | 'updateServer' | 'delete' | 'signIn';
+export type RemoteRowAction = 'toggleGroup' | 'toggleVisibility' | 'configure' | 'documentation' | 'connect' | 'newSession' | 'createDevContainer' | 'rename' | 'copyAddress' | 'locationPreference' | 'troubleshoot' | 'githubEnvironment' | 'showExtension' | 'updateServer' | 'restartDistribution' | 'delete' | 'signIn';
 
 type RemoteCellTemplate = {
 	readonly container: HTMLElement;
@@ -85,7 +85,7 @@ type RemoteCellTemplate = {
 	readonly elementDisposables: DisposableStore;
 	row?: IRemoteTableRow;
 } & (
-		| { readonly column: 'name'; readonly content: HTMLElement; readonly chevron: HTMLElement; readonly nameRow: HTMLElement; readonly icon: HTMLElement; readonly label: HTMLElement; readonly detail: HTMLElement; readonly gitHubEnvironment: HTMLElement; readonly serverUpdate: HTMLElement; readonly count: HTMLElement; readonly countBadge: CountBadge; readonly warning: HTMLElement; readonly description: HTMLElement; readonly links: HTMLElement; readonly actionContainer: HTMLElement; actionLink?: Link; actionProgress?: HTMLElement; link?: Link }
+		| { readonly column: 'name'; readonly content: HTMLElement; readonly chevron: HTMLElement; readonly nameRow: HTMLElement; readonly icon: HTMLElement; readonly label: HTMLElement; readonly detail: HTMLElement; readonly indicators: HTMLElement; readonly gitHubEnvironment: HTMLElement; readonly serverUpdate: HTMLElement; readonly pickerHidden: HTMLElement; readonly count: HTMLElement; readonly countBadge: CountBadge; readonly warning: HTMLElement; readonly description: HTMLElement; readonly links: HTMLElement; readonly actionContainer: HTMLElement; actionLink?: Link; actionProgress?: HTMLElement; link?: Link }
 		| { readonly column: 'type' | 'system' | 'status' | 'sessions' | 'activity'; readonly label: HTMLElement }
 		| { readonly column: 'sandboxProfile'; readonly select: SelectBox; readonly picker: HTMLElement; options: readonly SandboxProfileOption[] }
 		| { readonly column: 'actions'; readonly connect: ButtonWithIcon; readonly newSession: ButtonWithIcon; readonly newSessionAction: Action; readonly toolbar: WorkbenchToolBar; primary: IRemoteRowActionState | undefined; actionLayout: string }
@@ -130,6 +130,7 @@ const selectNavigationKeys = new Set([KeyCode.UpArrow, KeyCode.DownArrow, KeyCod
 export const remoteStatusGroups = [
 	{ key: 'ready', label: localize('remotes.ready', "Connected"), icon: Codicon.circleFilled, description: localize('remotes.ready.detail', "Connected from this window and ready to start or continue sessions.") },
 	{ key: 'available', label: localize('remotes.available', "Available"), icon: Codicon.circle, description: localize('remotes.available.detail', "Select Connect to use this environment.") },
+	{ key: 'stopped', label: localize('remotes.stopped', "Stopped"), icon: Codicon.stopCircle, description: localize('remotes.stopped.detail', "Not running. Select Connect to start it.") },
 	{ key: 'offline', label: localize('remotes.offline', "Offline"), icon: Codicon.circleSlashCompact, description: localize('remotes.offline.detail', "No reachable endpoint was found at the last check. Bring the environment online, then refresh.") },
 ] as const;
 
@@ -262,18 +263,20 @@ export function getRemoteActivityTime(remote: ICustomizationRemote): number | un
 }
 
 /**
- * Groups disconnected hosts by connection eligibility; unchecked hosts remain available to try.
+ * Groups disconnected hosts by connection eligibility; unchecked hosts remain available to try,
+ * and hosts that connecting starts, such as a stopped WSL distribution, are stopped.
  */
-export function getRemoteStatusGroup(remote: ICustomizationRemote): 'ready' | 'available' | 'offline' | undefined {
+export function getRemoteStatusGroup(remote: ICustomizationRemote): typeof remoteStatusGroups[number]['key'] | undefined {
 	if (RemoteAgentHostConnectionStatus.isConnected(remote.connectionStatus)) {
 		return 'ready';
 	}
 	if (remote.requiresTunnelSignIn) {
 		return undefined;
 	}
-	return canConnectToRemote(remote)
-		|| RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus)
-		|| RemoteAgentHostConnectionStatus.isReconnecting(remote.connectionStatus) ? 'available' : 'offline';
+	if (RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) || RemoteAgentHostConnectionStatus.isReconnecting(remote.connectionStatus)) {
+		return 'available';
+	}
+	return remote.startsOnConnect ? 'stopped' : canConnectToRemote(remote) ? 'available' : 'offline';
 }
 
 export function getRemoteAvailabilityLabel(remote: ICustomizationRemote): string {
@@ -303,7 +306,7 @@ export function getConnectionProblem(remote: ICustomizationRemote): string | und
 	return remote.lastConnectionError ? localize('remotes.connectionFailedProblem', "Connection failed: {0}", remote.lastConnectionError) : undefined;
 }
 
-function getConnectionPresentation(remote: ICustomizationRemote, connecting?: boolean): { readonly label: string; readonly icon: ThemeIcon | undefined; readonly state: 'connected' | 'available' | 'offline' | 'failed' | 'pending' | 'unverified' } {
+function getConnectionPresentation(remote: ICustomizationRemote, connecting?: boolean): { readonly label: string; readonly icon: ThemeIcon | undefined; readonly state: 'connected' | 'available' | 'stopped' | 'offline' | 'failed' | 'pending' | 'unverified' } {
 	if (connecting !== undefined) {
 		return { label: connecting ? getAgentHostConnectionStatusLabel(RemoteAgentHostConnectionStatus.connecting) : localize('remotes.disconnecting', "Disconnecting"), icon: ThemeIcon.modify(Codicon.loadingCompact, 'spin'), state: 'pending' };
 	}
@@ -322,12 +325,9 @@ function getConnectionPresentation(remote: ICustomizationRemote, connecting?: bo
 	if (remote.lastConnectionError) {
 		return { label: localize('remotes.connectionFailed', "Connection failed"), icon: Codicon.warning, state: 'failed' };
 	}
-	const group = getRemoteStatusGroup(remote);
-	if (group === 'offline') {
-		return { label: remoteStatusGroups[2].label, icon: remoteStatusGroups[2].icon, state: 'offline' };
-	}
-	if (group === 'available') {
-		return { label: remoteStatusGroups[1].label, icon: remoteStatusGroups[1].icon, state: 'available' };
+	const group = remoteStatusGroups.find(group => group.key === getRemoteStatusGroup(remote));
+	if (group && group.key !== 'ready') {
+		return { label: group.label, icon: group.icon, state: group.key };
 	}
 	return { label: '', icon: undefined, state: 'unverified' };
 }
@@ -344,7 +344,7 @@ export function renderConnectionStatus(container: HTMLElement, remote: ICustomiz
 function renderStatusIndicator(container: HTMLElement, icon: ThemeIcon | undefined, state: ReturnType<typeof getConnectionPresentation>['state']): void {
 	dom.clearNode(container);
 	container.classList.add('remotes-connection-indicator');
-	for (const candidate of ['connected', 'available', 'offline', 'failed', 'pending', 'unverified']) {
+	for (const candidate of ['connected', 'available', 'stopped', 'offline', 'failed', 'pending', 'unverified']) {
 		container.classList.toggle(candidate, candidate === state);
 	}
 	container.setAttribute('aria-hidden', 'true');
@@ -419,16 +419,29 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 	const ready = !entry.busy;
 	const connected = RemoteAgentHostConnectionStatus.isConnected(remote.connectionStatus);
 	const changingConnection = RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) || RemoteAgentHostConnectionStatus.isReconnecting(remote.connectionStatus);
-	const showNewSession = connected && !remote.pickerUnavailableReason;
+	const showNewSession = connected && (!remote.pickerUnavailableReason || !!remote.devContainerFolder);
 	const showConnect = remote.requiresTunnelSignIn || !remote.connectsWithHost && canConnectToRemote(remote);
+	// Any installed WSL distribution can be restarted; a stopped one offers Start Distribution, which connects and so starts it.
+	const showDistribution = remote.kind === 'wsl' && canConnectToRemote(remote);
+	const distributionStopped = showDistribution && getRemoteStatusGroup(remote) === 'stopped';
 	const share = remote.gitHubEnvironment;
 	const showGitHubEnvironment = (remote.kind === 'ssh' || remote.kind === 'wsl' || remote.kind === 'tunnel') && (!!remote.canShareAsGitHubEnvironment || !!share);
 	const showDelete = remote.kind === 'environment' && remote.canRemove || (remote.kind === 'tunnel' || remote.kind === 'ssh' || remote.kind === 'devContainer') && !!remote.canDelete;
 	const offerShowInPicker = !!remote.pickerUnavailableReason || !!remote.hidden;
+	// A folder's Dev Container is an option of its folder rather than an entry of its own in the environment picker.
+	const showVisibility = !remote.devContainerFolder;
 	return Separator.join(
 		[
 			...(showNewSession ? [item({ id: 'remotes.newSession', kind: 'newSession', label: localize('remotes.newSession', "New Session"), enabled: ready })] : []),
 			...(showConnect ? [item(getRemoteConnectionAction(entry))] : []),
+			...(showDistribution ? [item({
+				id: 'remotes.distribution', kind: distributionStopped ? 'connect' : 'restartDistribution',
+				label: distributionStopped ? localize('remotes.startDistribution', "Start Distribution") : localize('remotes.restartDistribution', "Restart Distribution..."),
+				tooltip: distributionStopped
+					? localize('remotes.startDistributionTooltip', "Start the WSL distribution and connect to it")
+					: localize('remotes.restartDistributionTooltip', "Stop everything running in the WSL distribution, then start it and connect again"),
+				icon: Codicon.debugRestart, enabled: ready && !changingConnection,
+			})] : []),
 			...(remote.canCreateDevContainer ? [item({ id: 'remotes.createDevContainer', kind: 'createDevContainer', label: localize('remotes.createDevContainer', "Create Dev Container"), icon: Codicon.add, enabled: ready })] : []),
 		],
 		showGitHubEnvironment ? [item({
@@ -441,7 +454,7 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 			icon: share?.state === 'connecting' ? connectionProgressIcon : Codicon.github,
 			enabled: ready && share?.state !== 'connecting' && share?.state !== 'unavailable',
 		})] : [],
-		[item({
+		showVisibility ? [item({
 			id: 'remotes.visibility', kind: 'toggleVisibility',
 			label: offerShowInPicker ? localize('remotes.showInPicker', "Show in Environment Picker") : localize('remotes.hideFromPicker', "Hide from Environment Picker"),
 			tooltip: remote.pickerUnavailableReason ?? (remote.hidden
@@ -449,10 +462,10 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 				: localize('remotes.hideFromPickerDetail', "Hide this environment from the environment picker. It stays in Remote Environments.")),
 			icon: offerShowInPicker ? Codicon.eyeClosed : Codicon.eye,
 			enabled: !remote.pickerUnavailableReason,
-		})],
+		})] : [],
 		remote.copyableAddress ? [item({ id: 'remotes.copyAddress', kind: 'copyAddress', label: localize('remotes.copyAddress', "Copy Address"), icon: Codicon.copy, enabled: true })] : [],
 		[
-			item({ id: 'remotes.rename', kind: 'rename', label: localize('remotes.rename', "Rename..."), icon: Codicon.edit, enabled: ready }),
+			...(!remote.devContainerFolder ? [item({ id: 'remotes.rename', kind: 'rename', label: localize('remotes.rename', "Rename..."), icon: Codicon.edit, enabled: ready })] : []),
 			...(remote.kind === 'tunnel' || remote.kind === 'ssh' ? [item({
 				id: 'remotes.locationPreference', kind: 'locationPreference', label: localize('remotes.locationPreference', "Configure Agent Run Behavior..."),
 				tooltip: remoteAgentRunBehaviorDescription, icon: Codicon.serverProcess, enabled: ready && !changingConnection,
@@ -532,12 +545,14 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 				const icon = dom.append(nameRow, dom.$('.remotes-name-icon', { 'aria-hidden': 'true' }));
 				const label = dom.append(nameRow, dom.$('.remotes-name'));
 				const count = dom.append(nameRow, dom.$('.remotes-group-count', { 'aria-hidden': 'true' }));
+				const detail = dom.append(nameRow, dom.$('.remotes-name-detail'));
+				const indicators = dom.append(nameRow, dom.$('.remotes-name-indicators'));
 				template = {
 					...base, column: this.column, content, chevron, nameRow,
-					icon, label, count,
-					detail: dom.append(nameRow, dom.$('.remotes-name-detail')),
-					gitHubEnvironment: dom.append(nameRow, dom.$('.remotes-github-environment')),
-					serverUpdate: dom.append(nameRow, dom.$('.remotes-server-update')),
+					icon, label, count, detail, indicators,
+					gitHubEnvironment: dom.append(indicators, dom.$('.remotes-github-environment')),
+					serverUpdate: dom.append(indicators, dom.$('.remotes-server-update')),
+					pickerHidden: dom.append(indicators, dom.$('.remotes-picker-hidden')),
 					countBadge: disposables.add(new CountBadge(count, {}, {
 						...defaultCountBadgeStyles, badgeBackground: undefined, badgeForeground: undefined,
 					})),
@@ -785,6 +800,19 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 						content: serverUpdate, style: HoverStyle.Pointer,
 					}, { groupId: this.hoverGroupId }));
 				}
+				dom.clearNode(template.pickerHidden);
+				// A reason the picker can't show the remote takes precedence over the user's hidden preference.
+				const hiddenDetail = entry.type === 'remote' && entry.remote.hidden && !entry.remote.pickerUnavailableReason
+					? localize('remotes.hiddenDetail', "Hidden from the environment picker. Use More Actions to show it again.") : undefined;
+				template.pickerHidden.hidden = !hiddenDetail;
+				if (hiddenDetail) {
+					// The row's accessible label already includes this state.
+					dom.append(template.pickerHidden, renderIcon(Codicon.eyeClosed)).setAttribute('aria-hidden', 'true');
+					template.elementDisposables.add(this.hoverService.setupDelayedHover(template.pickerHidden, {
+						content: hiddenDetail, style: HoverStyle.Pointer,
+					}, { groupId: this.hoverGroupId }));
+				}
+				template.indicators.hidden = template.gitHubEnvironment.hidden && template.serverUpdate.hidden && template.pickerHidden.hidden;
 				template.count.hidden = entry.type !== 'group';
 				dom.clearNode(template.warning);
 				if (entry.type === 'group' && entry.warning) {
@@ -816,7 +844,7 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 				const pickerDetail = entry.type !== 'remote' ? undefined
 					: entry.remote.pickerUnavailableReason
 						? localize('remotes.pickerUnavailableDetail', "Not shown in the environment picker: {0}", entry.remote.pickerUnavailableReason)
-						: entry.remote.hidden ? localize('remotes.hiddenDetail', "Hidden from the environment picker. Use More Actions to show it again.") : undefined;
+						: hiddenDetail;
 				template.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(template.label, {
 					content: entry.type === 'group' && entry.description ? entry.description
 						: [
@@ -861,7 +889,7 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 				const showConnect = showConnection && !entry.remote.connectsWithHost;
 				// Remotes that connect with their host have no Connect action, but can still start sessions once connected.
 				// Those the environment picker can't select, such as GitHub Environments, can't start sessions from here.
-				const showNewSession = showConnection && RemoteAgentHostConnectionStatus.isConnected(entry.remote.connectionStatus) && !entry.remote.pickerUnavailableReason;
+				const showNewSession = showConnection && RemoteAgentHostConnectionStatus.isConnected(entry.remote.connectionStatus) && (!entry.remote.pickerUnavailableReason || !!entry.remote.devContainerFolder);
 				const pending = isConnectionPending(entry);
 				const problem = showConnection && !pending ? getConnectionProblem(entry.remote) : undefined;
 				const canConnect = showConnect && canConnectToRemote(entry.remote);
