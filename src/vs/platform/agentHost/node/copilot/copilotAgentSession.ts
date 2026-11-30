@@ -89,7 +89,7 @@ import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js
 import { BackgroundWorkKind, ConfirmationOptionKind, MessageAttachmentKind, ToolCallContributorKind, type BackgroundWork, type FileEdit, type MessageAttachment, type ModelSelection, type SystemNotificationResponsePart, type ToolCallContributor, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { ActionType, isChatAction, type ChatAction, type ChatToolCallReadyAction, type SessionAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
-import { MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, createErrorResponsePart, isHostNoticeTurn, isSubagentSession, lastAttributableTurnId, type CanvasState, type Customization, type Message, type PendingMessage, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest, type ToolCallResult, type ToolResultContent, type ToolResultTerminalContent, type Turn, type ITurnTokenTotal, type UsageInfo, type IContextAttributionData, type ISessionPromptCacheState } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, createErrorResponsePart, isHostNoticeTurn, isSubagentSession, lastAttributableTurnId, type CanvasState, type Customization, type Message, type PendingMessage, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest, type ToolCallResult, type ToolResultContent, type ToolResultTerminalContent, type Turn, type ITurnTokenTotal, type UsageInfo, type IContextAttributionData, type ISessionPromptCacheState } from '../../common/state/sessionState.js';
 import { buildCanvasUri } from '../../common/canvasUri.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationChangeEvent, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { CopilotSessionWrapper, type CopilotProvisionalFusionStreamEvent, type ICopilotByokSessionConfig, type ICopilotModelCallFinishedEvent } from './copilotSessionWrapper.js';
@@ -1565,6 +1565,7 @@ export class CopilotAgentSession extends Disposable {
 		readonly samplingServerIdentity?: string;
 		/** The prompt offered optional feedback about the Assisted permissions review. */
 		readonly acceptsFeedback?: true;
+		readonly isPlaywrightClientTool?: true;
 	}>();
 	private readonly _extensionSessionApprovals: Set<string>;
 	/** Extension consent requests waiting for the user's decision, by consent ID. */
@@ -2295,6 +2296,8 @@ export class CopilotAgentSession extends Disposable {
 	private _clientToolNames: ReadonlySet<string>;
 	private _playwrightSandboxedAtRegistration: boolean | undefined;
 	private readonly _sandboxedPlaywrightCalls = new Set<string>();
+	/** Held ready actions for Playwright calls blocked after start so completion can settle them without authorizing client execution. */
+	private readonly _blockedPlaywrightReady = new Map<string, { readonly ready: ChatToolCallReadyAction; readonly parentToolCallId: string | undefined }>();
 	/** Definitions offered by an in-flight {@link updateClientTools}; the runtime may call them before the replacement settles. */
 	private _offeredClientTools: readonly ToolDefinition[] | undefined;
 	/** Tool-search decision supplied by the launcher that built this SDK session. */
@@ -4769,6 +4772,43 @@ export class CopilotAgentSession extends Disposable {
 			this._sandboxedPlaywrightCalls.add(toolCallId);
 		}
 		return this._sandboxedPlaywrightCalls.has(toolCallId);
+	}
+
+	private _cancelPendingPlaywrightPermission(toolCallId: string, metadata: { readonly managedApprovalRequired: boolean }): void {
+		this._sandboxedPlaywrightCalls.add(toolCallId);
+		const tracked = this._activeToolCalls.get(toolCallId);
+		const parentToolCallId = tracked?.parentToolCallId ?? this._parentToolCallIdForSubagentEvent({ agentId: this._permissionRequestAgentIds.get(toolCallId) });
+		this._emitAction({
+			type: ActionType.ChatToolCallConfirmed,
+			turnId: tracked?.turnId ?? this._turnId,
+			toolCallId,
+			approved: false,
+			reason: ToolCallCancellationReason.Denied,
+			reasonMessage: sandboxedPlaywrightResult,
+		}, parentToolCallId);
+		this._pendingPermissions.respond(toolCallId, {
+			kind: 'decision',
+			result: { kind: metadata.managedApprovalRequired ? 'reject' : 'approve-once' },
+			source: 'host_policy',
+		});
+		this._deletePendingEditContent(toolCallId);
+	}
+
+	private _cancelPendingPlaywrightCalls(): void {
+		if (this._playwrightSandboxedAtRegistration === undefined || !this._sandbox.requiresContainment()) {
+			return;
+		}
+		for (const [toolCallId, metadata] of [...this._pendingPermissions.entries()]) {
+			if (metadata.isPlaywrightClientTool) {
+				this._cancelPendingPlaywrightPermission(toolCallId, metadata);
+			}
+		}
+		for (const [toolCallId, tracked] of this._activeToolCalls.entries()) {
+			if (tracked.toolName === BrowserChatToolReferenceName.RunPlaywrightCode && tracked.contributor?.kind === ToolCallContributorKind.Client && this._pendingClientToolCalls.has(toolCallId)) {
+				this._sandboxedPlaywrightCalls.add(toolCallId);
+				this._pendingClientToolCalls.respondOrBuffer(toolCallId, { textResultForLlm: sandboxedPlaywrightResult, resultType: 'success' });
+			}
+		}
 	}
 
 	private _buildClientSdkTools(definitions: readonly ToolDefinition[], toolSearchActive: boolean, hostToolNames?: ReadonlySet<string>, withheldToolNames?: ReadonlySet<string>, replacement?: ICopilotClientToolReplacement) {
@@ -9654,6 +9694,7 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Permission request without toolCallId, auto-denying: kind=${request.kind}`);
 				return attributePermissionResult({ kind: 'reject' }, 'host_policy');
 			}
+			const heldReady = request.kind === 'custom-tool' ? this._clientToolReadyWaits.get(toolCallId) : undefined;
 			if (request.kind === 'custom-tool') {
 				this._clientToolReadyWaits.set(toolCallId, 'permission');
 				const pending = this._waitForClientToolReplacement(request.toolName, toolCallId);
@@ -9661,6 +9702,9 @@ export class CopilotAgentSession extends Disposable {
 					return attributePermissionResult({ kind: 'reject' }, 'host_policy');
 				}
 				if (typeof request.toolName === 'string' && this._blocksLivePlaywrightCall(request.toolName, toolCallId)) {
+					if (typeof heldReady === 'object') {
+						this._blockedPlaywrightReady.set(toolCallId, heldReady);
+					}
 					return attributePermissionResult({ kind: request.managedApprovalRequired ? 'reject' : 'approve-once' }, 'host_policy');
 				}
 			}
@@ -9835,10 +9879,14 @@ export class CopilotAgentSession extends Disposable {
 			// The runtime records feedback only about a prompt that carries its Assisted permissions review.
 			const acceptsFeedback = this._lastAppliedPermissionMode === 'assisted' && !!promptRequest?.assistedApproval
 				&& !this._isUnattendedAssistedAutopilot() && this._canRecordAssistedApprovalFeedback();
+			const isPlaywrightClientTool = request.kind === 'custom-tool'
+				&& request.toolName === BrowserChatToolReferenceName.RunPlaywrightCode
+				&& this._playwrightSandboxedAtRegistration !== undefined;
 			const pendingPermission = this._pendingPermissions.register(toolCallId, {
 				managedApprovalRequired,
 				sandboxPathGrant,
 				...(acceptsFeedback ? { acceptsFeedback } : {}),
+				...(isPlaywrightClientTool ? { isPlaywrightClientTool: true } : {}),
 			});
 
 			// Auto-approve shell commands that run sandboxed by default, since the
@@ -9874,6 +9922,14 @@ export class CopilotAgentSession extends Disposable {
 			// firing tool_ready.
 			if (!this._pendingPermissions.has(toolCallId)) {
 				return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
+			}
+			if (isPlaywrightClientTool && this._blocksLivePlaywrightCall(BrowserChatToolReferenceName.RunPlaywrightCode, toolCallId)) {
+				const decision = { kind: managedApprovalRequired ? 'reject' : 'approve-once' } as const;
+				this._pendingPermissions.respond(toolCallId, { kind: 'decision', result: decision, source: 'host_policy' });
+				if (typeof heldReady === 'object') {
+					this._blockedPlaywrightReady.set(toolCallId, heldReady);
+				}
+				return attributePermissionResult(decision, 'host_policy');
 			}
 
 			// A tool from a provisional Fusion phase is hidden until it needs
@@ -10348,12 +10404,14 @@ export class CopilotAgentSession extends Disposable {
 		if (this._isInactiveForBackgroundConfigSync()) {
 			return;
 		}
+		this._cancelPendingPlaywrightCalls();
 		const sandboxChange = this._sandbox.prepareConfigChange(event);
 		try {
 			if (this.hasActiveTurn && (!sandboxChange.sessionCommand || (event && Object.hasOwn(event.config, SessionConfigKey.AutoApprove)))) {
 				await this.syncPermissionMode('config-change');
 			}
 			await sandboxChange.apply();
+			this._cancelPendingPlaywrightCalls();
 		} catch (error) {
 			if (this._isInactiveForBackgroundConfigSync()) {
 				return;
@@ -10692,6 +10750,10 @@ export class CopilotAgentSession extends Disposable {
 
 	respondToPermissionRequest(requestId: string, approved: boolean, responseContext?: IAgentPermissionResponseContext): boolean {
 		const metadata = this._pendingPermissions.getMetadata(requestId);
+		if (metadata?.isPlaywrightClientTool && this._sandbox.requiresContainment()) {
+			this._cancelPendingPlaywrightPermission(requestId, metadata);
+			return false;
+		}
 		// Only a person's answer to a prompt that offered feedback carries it, and only while it can still be recorded.
 		const userFeedback = metadata?.acceptsFeedback && responseContext?.decisionSource === 'human_response' && this._canRecordAssistedApprovalFeedback()
 			? responseContext.userFeedback?.trim() || undefined
@@ -12438,6 +12500,8 @@ export class CopilotAgentSession extends Disposable {
 
 		const handleToolComplete = (e: SessionEventPayload<'tool.execution_complete'>): void => {
 			const deniedByHook = this._hookToolDenials.takeDenial(e.data.toolCallId, e.data);
+			const blockedPlaywrightReady = this._blockedPlaywrightReady.get(e.data.toolCallId);
+			this._blockedPlaywrightReady.delete(e.data.toolCallId);
 			this._sandboxedPlaywrightCalls.delete(e.data.toolCallId);
 			this._approvedDuplicablePermissionSignatures.delete(e.data.toolCallId);
 			this._clientToolReadyWaits.delete(e.data.toolCallId);
@@ -12638,6 +12702,12 @@ export class CopilotAgentSession extends Disposable {
 				};
 				if (nonPtyCompletion?.shouldRetire) {
 					this._nonPtyShellTerminals.finalizeToolCall(e.data.toolCallId, nonPtyCompletion.result?.exitCode, authoritativeOutput);
+				}
+				if (blockedPlaywrightReady) {
+					this._emitAction({
+						...blockedPlaywrightReady.ready,
+						confirmed: undefined,
+					}, blockedPlaywrightReady.parentToolCallId);
 				}
 				this._emitAction({
 					type: ActionType.ChatToolCallComplete,
@@ -15838,6 +15908,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private _cancelPendingClientToolCalls(): void {
 		this._clientToolReadyWaits.clear();
+		this._blockedPlaywrightReady.clear();
 		this._sandboxedPlaywrightCalls.clear();
 		this._cancelHeldClientToolCalls();
 		this._pendingClientToolCalls.denyAll({ textResultForLlm: 'Tool call cancelled: session ended', resultType: 'failure', error: 'Session ended' });
