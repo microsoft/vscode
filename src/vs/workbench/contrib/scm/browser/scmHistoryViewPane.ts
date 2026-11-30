@@ -1799,6 +1799,11 @@ export class SCMHistoryViewPane extends ViewPane {
 				return;
 			}
 
+			if (!this.configurationService.getValue<boolean>('scm.graph.pinHistoryItemRef')) {
+				this._treeViewModel.setRepository('auto');
+				this._treeViewModel.setHistoryItemsFilter('auto');
+			}
+
 			// Initial rendering
 			await this._progressService.withProgress({ location: this.id }, async () => {
 				await this._treeOperationSequencer.queue(async () => {
@@ -1823,6 +1828,20 @@ export class SCMHistoryViewPane extends ViewPane {
 			store.add(runOnChange(this._scmViewService.graphShowOutgoingChangesConfig, async () => {
 				await this.refresh();
 			}));
+			const graphPinHistoryItemRefConfig = observableConfigValue<boolean>('scm.graph.pinHistoryItemRef', true, this.configurationService);
+			store.add(runOnChange(graphPinHistoryItemRefConfig, async pin => {
+				if (!pin) {
+					this._treeViewModel.setRepository('auto');
+					this._treeViewModel.setHistoryItemsFilter('auto');
+					await this.refresh();
+				}
+			}));
+			store.add(runOnChange(this._scmViewService.activeRepository, () => {
+				if (!this.configurationService.getValue<boolean>('scm.graph.pinHistoryItemRef')) {
+					this._treeViewModel.setRepository('auto');
+					this._treeViewModel.setHistoryItemsFilter('auto');
+				}
+			}));
 
 			// Repository change
 			let isFirstRun = true;
@@ -1838,6 +1857,9 @@ export class SCMHistoryViewPane extends ViewPane {
 					return historyProvider.historyItemRef.read(reader)?.id;
 				});
 				reader.store.add(runOnChange(historyItemRefId, async historyItemRefIdValue => {
+					if (!this.configurationService.getValue<boolean>('scm.graph.pinHistoryItemRef')) {
+						this._treeViewModel.setHistoryItemsFilter('auto');
+					}
 					await this.refresh();
 
 					// Update context key (needs to be done after the refresh call)
@@ -1894,6 +1916,9 @@ export class SCMHistoryViewPane extends ViewPane {
 				// since the graph for the first repository is rendered when the tree
 				// input is set.
 				if (!isFirstRun) {
+					if (!this.configurationService.getValue<boolean>('scm.graph.pinHistoryItemRef')) {
+						this._treeViewModel.setHistoryItemsFilter('auto');
+					}
 					this.refresh();
 				}
 				isFirstRun = false;

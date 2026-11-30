@@ -8,6 +8,9 @@ import { basename } from '../../../../../base/common/path.js';
 import { IResourceNode, ResourceTree } from '../../../../../base/common/resourceTree.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import '../../browser/scm.contribution.js';
 import { SCMHistoryTreeSorter } from '../../browser/scmHistoryViewPane.js';
 import { ISCMHistoryItemViewModel, SCMHistoryItemChangeViewModelTreeElement, SCMHistoryItemLoadMoreTreeElement, SCMHistoryItemViewModelTreeElement } from '../../common/history.js';
 import { ISCMRepository, ViewMode } from '../../common/scm.js';
@@ -87,5 +90,17 @@ suite('SCMHistoryTreeSorter', () => {
 			sorter.compare(historyItemElement, loadMore),
 			sorter.compare(loadMore, historyItemElement)
 		], [0, 0]);
+	});
+});
+
+suite('SCM History Graph Configuration', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('scm.graph.pinHistoryItemRef configuration is registered with default true', () => {
+		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		const properties = registry.getConfigurationProperties();
+		assert.ok(properties['scm.graph.pinHistoryItemRef'] !== undefined);
+		assert.strictEqual(properties['scm.graph.pinHistoryItemRef'].type, 'boolean');
+		assert.strictEqual(properties['scm.graph.pinHistoryItemRef'].default, true);
 	});
 });

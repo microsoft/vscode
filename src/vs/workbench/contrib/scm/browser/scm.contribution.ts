@@ -419,6 +419,11 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			description: localize('scm.graph.showOutgoingChanges', "Controls whether to show outgoing changes in the Source Control Graph view."),
 			default: true
+		},
+		'scm.graph.pinHistoryItemRef': {
+			type: 'boolean',
+			description: localize('scm.graph.pinHistoryItemRef', "Controls whether the selected branch filter in the Source Control Graph view remains pinned across branch checkouts and repository changes. When set to false, changing branches or repositories will automatically update the graph to follow the active branch and repository."),
+			default: true
 		}
 	}
 });
