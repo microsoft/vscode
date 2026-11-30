@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from 'util';
 import { useFakeTimers } from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -1964,6 +1965,39 @@ suite('CopilotSessionLauncher BYOK proxy lifecycle', () => {
 
 		const config = await launcher.resolveByokSessionConfig(sessionId);
 		assert.deepStrictEqual({ config, proxyStarts: proxy.starts }, { config: {}, proxyStarts: 0 });
+	});
+
+	test('a resume waits for the renderer to report the BYOK model its session ran on, and only then (#351155)', async () => {
+		const store = disposables.add(new DisposableStore());
+		const snapshots = store.add(new Emitter<IByokLmModelInfo[]>());
+		const registry = new ByokLmBridgeRegistry();
+		// A chat restored during startup: the renderer is connected, but its extensions have not registered their BYOK models yet.
+		store.add(registry.register('client-1', { chat: async (): Promise<IByokLmChatResult> => ({ output: [] }), onDidChangeModels: snapshots.event, onDidDelta: Event.None }));
+		snapshots.fire([]);
+		const launchModels = async (launcher: CopilotSessionLauncher, plan: Record<string, unknown>) => {
+			const config = await (launcher as unknown as { _resolveLaunchByokSessionConfig(plan: unknown, token: CancellationToken): Promise<{ models?: { provider: string; id: string }[] }> })._resolveLaunchByokSessionConfig({ sessionId, ...plan }, CancellationToken.None);
+			return (config.models ?? []).map(model => `${model.provider}/${model.id}`);
+		};
+		const launcher = createLauncher(store, fakeProxyService().service, registry);
+		const byokModel = { id: 'acme/Pool/claude' };
+
+		// These launch at once: only a resume has a model the runtime insists on, and only a BYOK one comes from the renderer.
+		const withoutWaiting = {
+			create: await launchModels(launcher, { kind: 'create', model: byokModel }),
+			copilotModel: await launchModels(launcher, { kind: 'resume', fallback: { model: { id: 'gpt-5' } } }),
+			onDeviceModel: await launchModels(launcher, { kind: 'resume', fallback: { model: { id: 'vscode-on-device/mai-code-1.1-flash' } } }),
+			byokDisabled: await launchModels(createLauncher(store, fakeProxyService().service, registry, false), { kind: 'resume', fallback: { model: byokModel } }),
+		};
+		const resumed = launchModels(launcher, { kind: 'resume', fallback: { model: byokModel } });
+		snapshots.fire([{ vendor: 'acme', id: 'claude', modelIdentifier: 'acme/Pool/claude' }]);
+
+		assert.deepStrictEqual({ ...withoutWaiting, resumed: await resumed }, {
+			create: [],
+			copilotModel: [],
+			onDeviceModel: [],
+			byokDisabled: [],
+			resumed: ['acme/Pool/claude'],
+		});
 	});
 
 });
