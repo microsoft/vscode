@@ -13,7 +13,9 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPredictionChange } from '../../common/agent.js';
-import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, NextActionPredictionSnapshot, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionClientSettings, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
+import type { IFileEditRecord } from '../../common/sessionDataService.js';
+import { FileEditKind } from '../../common/state/sessionState.js';
+import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, editDecisionRequestId, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, NextActionPredictionSnapshot, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionClientSettings, type ICopilotNextActionPredictionSession, type NextActionPredictionEditRequestResolver } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const ON: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
@@ -49,10 +51,10 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; includeText?: boolean; shown?: () => boolean; settings?: () => Partial<ICopilotNextActionPredictionClientSettings>; chat?: URI } = {}) {
+	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; includeText?: boolean; shown?: () => boolean; settings?: () => Partial<ICopilotNextActionPredictionClientSettings>; chat?: URI; editRequestOf?: NextActionPredictionEditRequestResolver } = {}) {
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
 		const settings = (): ICopilotNextActionPredictionClientSettings => ({ shown: options.shown?.() ?? true, includeUnsentInput: options.includeText ?? true, answerQuestions: false, applySteers: false, ...options.settings?.() });
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, settings, new NullLogService()));
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, settings, new NullLogService(), options.editRequestOf));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));
 		return { bridge, changed, published };
@@ -217,17 +219,38 @@ suite('CopilotNextActionPrediction', () => {
 		assert.strictEqual(session.inputs.length, count);
 	});
 
-	test('an edit decision before the session\'s first turn since launch goes without a request id', async () => {
+	test('an edit decision names the request that last edited each file, not the latest one, and none where that is unknown', async () => {
 		const session = new FakeSession();
-		const { bridge } = createBridge(session);
+		const slowA = new DeferredPromise<string | undefined>();
+		const requests: Record<string, Promise<string | undefined>> = { 'file:///a.ts': slowA.p, 'file:///b.ts': Promise.resolve('interaction-2'), 'file:///c.ts': Promise.resolve(undefined) };
+		const { bridge } = createBridge(session, { editRequestOf: uri => requests[uri] });
 		await bridge.start();
-		bridge.reportEditDecision(['file:///a.ts'], 'kept');
-		bridge.recordTurn('interaction-1', 'turn-1');
-		bridge.reportEditDecision(['file:///a.ts'], 'undone');
+		bridge.recordTurn('interaction-9', 'turn-9');
+		const first = bridge.reportEditDecision(['file:///a.ts', 'file:///b.ts', 'file:///c.ts'], 'modifiedByUser');
+		const second = bridge.reportEditDecision(['file:///b.ts'], 'kept');
+		await timeout(0);
+		assert.strictEqual(session.activity.length, 0, 'the decisions wait for the first one\'s request');
+		slowA.complete('interaction-1');
+		await Promise.all([first, second]);
 		assert.deepStrictEqual(session.activity.map(a => a.events), [
-			[{ kind: 'editDecision', uris: ['file:///a.ts'], decision: 'kept' }],
-			[{ kind: 'editDecision', uris: ['file:///a.ts'], decision: 'undone', requestId: 'interaction-1' }],
+			[
+				{ kind: 'editDecision', uris: ['file:///a.ts'], decision: 'modifiedByUser', requestId: 'interaction-1' },
+				{ kind: 'editDecision', uris: ['file:///b.ts'], decision: 'modifiedByUser', requestId: 'interaction-2' },
+				{ kind: 'editDecision', uris: ['file:///c.ts'], decision: 'modifiedByUser' },
+			],
+			[{ kind: 'editDecision', uris: ['file:///b.ts'], decision: 'kept', requestId: 'interaction-2' }],
 		]);
+	});
+
+	test('the request of an edit decision is the turn of the file\'s last recorded edit, found by its event id from an earlier host', async () => {
+		const record = (turnId: string, filePath: string): IFileEditRecord => ({ turnId, toolCallId: `call-${turnId}`, filePath, kind: FileEditKind.Edit, addedLines: 1, removedLines: 0 });
+		const db = {
+			getAllFileEdits: async () => [record('turn-1', '/repo/a.ts'), record('turn-old', '/repo/b.ts'), record('turn-2', '/repo/a.ts'), record('turn-lost', '/repo/d.ts')],
+			getTurnEventId: async (turnId: string) => turnId === 'turn-old' ? 'event-old' : undefined,
+		};
+		const interactions = new Map([['turn-1', 'interaction-1'], ['turn-2', 'interaction-2'], ['event-old', 'interaction-0']]);
+		const of = (path: string) => editDecisionRequestId(db, interactions, URI.file(path));
+		assert.deepStrictEqual(await Promise.all(['/repo/a.ts', '/repo/b.ts', '/repo/c.ts', '/repo/d.ts'].map(of)), ['interaction-2', 'interaction-0', undefined, undefined]);
 	});
 
 	test('a deleted chat is no longer listed as released', async () => {

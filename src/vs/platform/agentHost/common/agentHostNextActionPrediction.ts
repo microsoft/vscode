@@ -159,7 +159,10 @@ export const agentHostNextActionPredictionReportParamsValidator = vObj({ chat: v
 export const agentHostNextActionPredictionPresenceParamsValidator = vObj({ presence: vArray(agentHostNextActionPredictionPresenceValidator) });
 export const agentHostNextActionPredictionActivityParamsValidator = vObj({ events: vArray(activityEventValidator) });
 export const agentHostNextActionPredictionListParamsValidator = vObj({});
-export const agentHostNextActionPredictionEditDecisionParamsValidator = vObj({ chat: vString(), uris: vArray(vString()), decision: vEnum('kept', 'undone') });
+/** The user kept, undid or modified the agent's edits of `uris` in the chat (an `editDecision` fact, CLIENTS.md 3.12). */
+export const agentHostNextActionPredictionEditDecisionParamsValidator = vObj({ chat: vString(), uris: vArray(vString()), decision: vEnum('kept', 'undone', 'modifiedByUser') });
+
+export type AgentHostNextActionPredictionEditDecision = ValidatorType<typeof agentHostNextActionPredictionEditDecisionParamsValidator>['decision'];
 export const agentHostNextActionPredictionSessionsParamsValidator = vObj({
 	chat: vString(),
 	/** N1's `ChatSessionInfo`s, as the runtime takes them. */

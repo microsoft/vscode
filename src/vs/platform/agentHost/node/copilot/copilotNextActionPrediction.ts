@@ -13,6 +13,8 @@ import { ResourceMap } from '../../../../base/common/map.js';
 import { URI } from '../../../../base/common/uri.js';
 import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
+import type { ISessionDatabase } from '../../common/sessionDataService.js';
+import { isFileEditPath } from '../fileEditPath.js';
 import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
 // Next Action Prediction from the Copilot runtime (CLIENTS.md 6.4): the only place in the agent host that calls
@@ -207,6 +209,32 @@ export interface ICopilotNextActionPredictionClientSettings {
 	readonly applySteers: boolean;
 }
 
+/**
+ * The runtime's interaction id of the request whose edits of the file at `uri` an edit decision is about: the turn that
+ * last edited it, or undefined when the host can't tell.
+ */
+export type NextActionPredictionEditRequestResolver = (uri: string) => Promise<string | undefined>;
+
+/**
+ * The runtime's interaction id of the turn whose edits of the file at `resource` an edit decision is about: the turn of
+ * the file's last recorded edit (keeping or undoing its changes records them under the same turn). `interactionIdsByTurn`
+ * knows each turn by the host's turn id and by its `user.message`'s event id, as history names turns; a turn from an
+ * earlier host process is found by the event id its database recorded. Undefined when no edit of the file is recorded,
+ * or the host doesn't know its turn's interaction.
+ */
+export async function editDecisionRequestId(db: Pick<ISessionDatabase, 'getAllFileEdits' | 'getTurnEventId'>, interactionIdsByTurn: ReadonlyMap<string, string>, resource: URI): Promise<string | undefined> {
+	const last = (await db.getAllFileEdits()).findLast(record => isFileEditPath(record.filePath, resource));
+	if (!last) {
+		return undefined;
+	}
+	const known = interactionIdsByTurn.get(last.turnId);
+	if (known) {
+		return known;
+	}
+	const eventId = await db.getTurnEventId(last.turnId);
+	return eventId !== undefined ? interactionIdsByTurn.get(eventId) : undefined;
+}
+
 export function composerInputId(clientId: string): string {
 	return `ahp-draft:${clientId}`;
 }
@@ -244,7 +272,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private _seq = 0;
 	private _lastSuggestionId: string | undefined;
 	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
-	private _lastInteractionId: string | undefined;
+	/** Edit decisions reach the runtime in the order the user made them, though each first looks up its request. */
+	private _editDecisions: Promise<void> = Promise.resolve();
 	private _clientSettingsKey: string;
 
 	private readonly _used = new Map<string, Promise<unknown>>();
@@ -271,6 +300,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		state: NextActionPredictionEffectiveState | undefined,
 		private readonly _clientSettings: () => ICopilotNextActionPredictionClientSettings,
 		private readonly _logService: ILogService,
+		private readonly _editRequestOf: NextActionPredictionEditRequestResolver = async () => undefined,
 	) {
 		super();
 		this._state = state;
@@ -465,7 +495,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	/** The runtime's `interactionId` of a turn the host knows by `turnId`. */
 	recordTurn(interactionId: string, turnId: string): void {
-		this._lastInteractionId = interactionId;
 		this._turnByInteraction.set(interactionId, turnId);
 	}
 
@@ -634,19 +663,32 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	/**
-	 * The user kept or undid edits: attributed to the chat's latest request, whose edits a decision is about in practice.
-	 * Before the session's first turn since it launched, the host can't tell which request it was: the fact goes without
-	 * one, and the runtime places it in the transcript at its time.
+	 * The user kept, undid or modified the agent's edits of `uris`. Each fact names the request whose edits it is about,
+	 * the turn that last edited the file, as 0.6.7's transcript put an edit's events in the turn that made the edit
+	 * (CLIENTS.md 3.12). Where the host can't tell which request it was, the fact goes without one, and the runtime
+	 * places it in the transcript at its time.
 	 */
-	reportEditDecision(uris: readonly string[], decision: NextActionEditDecision): void {
-		if (!uris.length) {
-			return;
+	reportEditDecision(uris: readonly string[], decision: NextActionEditDecision): Promise<void> {
+		if (!uris.length || !this.takesClientData) {
+			return this._editDecisions;
 		}
-		const fact: Extract<NextActionActivityEvent, { kind: 'editDecision' }> = { kind: 'editDecision', uris: [...uris], decision };
-		if (this._lastInteractionId) {
-			fact.requestId = this._lastInteractionId;
-		}
-		this.reportActivity([fact]);
+		this._editDecisions = this._editDecisions.then(async () => {
+			const byRequest = new Map<string | undefined, string[]>();
+			for (const uri of uris) {
+				const requestId = await this._editRequestOf(uri).catch(error => {
+					this._logService.trace('[NAP] the request of an edit decision is unknown', error);
+					return undefined;
+				});
+				byRequest.set(requestId, [...byRequest.get(requestId) ?? [], uri]);
+			}
+			if (this._store.isDisposed) {
+				return;
+			}
+			this.reportActivity([...byRequest].map(([requestId, group]): Extract<NextActionActivityEvent, { kind: 'editDecision' }> => ({
+				kind: 'editDecision', uris: group, decision, ...(requestId ? { requestId } : {}),
+			})));
+		});
+		return this._editDecisions;
 	}
 
 	async reportSessions(request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
@@ -727,8 +769,8 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		this._inputs.delete(chat);
 	}
 
-	reportEditDecision(chat: URI, uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void {
-		this._bridges.get(chat)?.reportEditDecision(uris, decision);
+	reportEditDecision(chat: URI, uris: readonly string[], decision: NextActionEditDecision): void {
+		void this._bridges.get(chat)?.reportEditDecision(uris, decision);
 	}
 
 	async get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined> {

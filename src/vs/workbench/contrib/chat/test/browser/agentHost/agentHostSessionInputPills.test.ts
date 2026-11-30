@@ -66,6 +66,7 @@ import { BrowserEditorInput } from '../../../../browserView/common/browserEditor
 import { IBrowserViewModel, IBrowserViewWorkbenchService } from '../../../../browserView/common/browserView.js';
 import { ICanvasContext, REVEAL_CANVAS_COMMAND_ID } from '../../../../canvases/common/canvas.js';
 import { AgentHostSessionInputPills, AgentHostSessionWorkingSet, getAgentHostSessionBrowserOwnerIds, getAgentHostSessionPillMetadata, resolveAgentHostChangeset } from '../../../browser/agentSessions/agentHost/agentHostSessionInputPills.js';
+import { agentHostNextActionPredictionRegistry } from '../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { AgentHostSnapshotController } from '../../../browser/agentSessions/agentHost/agentHostSnapshotController.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { AICustomizationManagementCommands, AICustomizationManagementSection } from '../../../browser/aiCustomization/aiCustomizationManagement.js';
@@ -3495,6 +3496,25 @@ suite('AgentHostSessionInputPills', () => {
 			withoutWorkingSet: { changeset: 'vendor-diff:/opaque/session-changes', files: ['file.ts'], keep: undefined, undo: undefined },
 			errors: [],
 		});
+	});
+
+	test('reports the files the user kept or undid in the working set to Next Action Prediction, for the session it shows', async () => {
+		const decisions: string[] = [];
+		const registration = agentHostNextActionPredictionRegistry.registerEditDecisions((resource, uris, decision) => decisions.push(`${resource} ${uris.map(uri => basename(uri)).join(',')} ${decision}`));
+		try {
+			const { harness, setOperations } = createSessionWorkingSetPills();
+			setOperations([acceptChanges(ChangesetOperationStatus.Idle), discardWorkingSetChanges(ChangesetOperationStatus.Idle)]);
+			await harness.setWorkingSetEnabled(true);
+			const keep = harness.workingSetKeep();
+			const undo = harness.workingSetUndo();
+			const [diff] = harness.workingSetChanges() ?? [];
+			assert.ok(keep && undo && diff);
+			await keep.keep([diff], false);
+			await undo.undo([diff], false);
+			assert.deepStrictEqual(decisions, [`${harness.sessionResource} file.ts kept`, `${harness.sessionResource} file.ts undone`]);
+		} finally {
+			registration.dispose();
+		}
 	});
 
 	test('binds only the working set for an input that shows the session\'s pills itself, with the same Keep and Undo', async () => {

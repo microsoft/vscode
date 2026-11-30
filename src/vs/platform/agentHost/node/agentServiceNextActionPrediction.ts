@@ -7,7 +7,7 @@ import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction } from '../common/agent.js';
-import type { IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from '../common/agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionEditDecision, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from '../common/agentHostNextActionPrediction.js';
 import type { IAgentServiceNextActionPrediction } from '../common/agentService.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
@@ -84,7 +84,7 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		this._forChat(chat)?.nap.updateInput(chat, clientId, input);
 	}
 
-	reportEditDecision(chat: URI, uris: readonly string[], decision: 'kept' | 'undone' | 'modifiedByUser'): void {
+	reportEditDecision(chat: URI, uris: readonly string[], decision: AgentHostNextActionPredictionEditDecision): void {
 		this._forChat(chat)?.nap.reportEditDecision(chat, uris, decision);
 	}
 

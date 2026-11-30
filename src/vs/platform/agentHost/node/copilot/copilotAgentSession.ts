@@ -177,7 +177,7 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
-import { answeredByAssistantMessage, appliedSteerMarkdown, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, type CopilotNextActionPredictionHub, type INextActionPredictionSettings } from './copilotNextActionPrediction.js';
+import { answeredByAssistantMessage, appliedSteerMarkdown, editDecisionRequestId, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, type CopilotNextActionPredictionHub, type INextActionPredictionSettings } from './copilotNextActionPrediction.js';
 import { readNextActionSuggestionId, withAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
@@ -2215,6 +2215,8 @@ export class CopilotAgentSession extends Disposable {
 	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
 	/** Each pending input request's runtime id and question ids, by the host's id, for a bridge created while it waits. */
 	private readonly _inputRequestLinks = new Map<string, { readonly runtimeRequestId: string; readonly questionIds: readonly string[] }>();
+	/** The runtime's interaction id of each turn, by the host's turn id and by its `user.message`'s event id (as history names turns). */
+	private readonly _interactionIdsByTurn = new Map<string, string>();
 	/** Session error reports deferred while this session is an unclaimed pre-warmed session. */
 	private _heldSessionErrorReports: (() => void)[] | undefined;
 	/** BYOK providers and models registered on {@link _wrapper}; seeded at launch and grown by {@link syncByokModels}. */
@@ -8569,6 +8571,7 @@ export class CopilotAgentSession extends Disposable {
 				applySteers: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessApplySteersConfigKey) === true,
 			}),
 			this._logService,
+			uri => this._nextActionPredictionEditRequestId(uri),
 		));
 		for (const [ahpRequestId, link] of this._inputRequestLinks) {
 			bridge.linkRequest(link.runtimeRequestId, ahpRequestId, link.questionIds);
@@ -8593,6 +8596,17 @@ export class CopilotAgentSession extends Disposable {
 			turnId: this._turnId,
 			part: { kind: ResponsePartKind.Markdown, id: generateUuid(), content: appliedSteerMarkdown(text) },
 		}, undefined, true);
+	}
+
+	/** The runtime's interaction id of the turn whose edits of the file at `uri` an edit decision is about (CLIENTS.md 3.12). */
+	private _nextActionPredictionEditRequestId(uri: string): Promise<string | undefined> {
+		return this._withDatabase(db => editDecisionRequestId(db, this._interactionIdsByTurn, URI.parse(uri)));
+	}
+
+	private _recordInteractionOfTurn(turnId: string, interactionId: string | undefined): void {
+		if (interactionId && !this._interactionIdsByTurn.has(turnId)) {
+			this._interactionIdsByTurn.set(turnId, interactionId);
+		}
 	}
 
 	/** Links an input request the host minted an id for to the runtime's, for the bridge it has or a later one. */
@@ -8821,6 +8835,11 @@ export class CopilotAgentSession extends Disposable {
 			cursor, max: 1000, direction: 'backward', agentScope, includeEphemeral: false,
 		})), this._lifetimeCts.token));
 		this._seedSubagentDisplayNames(events);
+		for (const event of events) {
+			if (event.type === 'user.message' && !event.agentId) {
+				this._recordInteractionOfTurn(event.id, event.data.interactionId);
+			}
+		}
 		this._logService.trace(`[Copilot:${this.sessionId}] Read ${events.length} persisted event(s); reconstructing turns`);
 		return this._withDatabase(async db => {
 			const result = await mapSessionEvents(this._storageUri, db, events, this._chatChannelUri, this._ownerSessionUri, this._pathMapper, {
@@ -12011,6 +12030,7 @@ export class CopilotAgentSession extends Disposable {
 				}
 				if (e.data.interactionId) {
 					this._recordTurnInteraction(e.data.interactionId);
+					this._recordInteractionOfTurn(e.id, e.data.interactionId);
 				}
 				const references = steering ? steering.completionReferences ?? getCopilotCompletionReferences(steering.pendingMessage.message.attachments) : turn.completionReferences;
 				const text = steering?.pendingMessage.message.text ?? turn.completionReferenceText;
@@ -14929,6 +14949,7 @@ export class CopilotAgentSession extends Disposable {
 		if (turn) {
 			turn.interactionIds.add(interactionId);
 			this.turnInteractionCorrelation.record(turn.id, interactionId);
+			this._recordInteractionOfTurn(turn.id, interactionId);
 			this._nextActionPrediction?.recordTurn(interactionId, turn.id);
 		}
 	}

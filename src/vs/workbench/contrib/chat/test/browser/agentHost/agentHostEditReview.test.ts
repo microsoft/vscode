@@ -55,6 +55,7 @@ import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telem
 import { TestWorkerService } from '../../../../inlineChat/test/browser/testWorkerService.js';
 import { INotebookService } from '../../../../notebook/common/notebookService.js';
 import { AgentHostEditReview } from '../../../browser/agentSessions/agentHost/agentHostEditReview.js';
+import { agentHostNextActionPredictionRegistry } from '../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { AgentHostCheckpointReview } from '../../../browser/agentSessions/agentHost/agentHostCheckpointReview.js';
 import { AgentHostSnapshotController } from '../../../browser/agentSessions/agentHost/agentHostSnapshotController.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
@@ -1043,6 +1044,33 @@ suite('AgentHostEditReview', () => {
 			hunkRefused: [],
 			allRefused: [],
 			allKept: ['kept'],
+		});
+	});
+
+	test('tells Next Action Prediction when the user edits the agent\'s changes, and what they decide of them', async () => {
+		const decisions: string[] = [];
+		store.add(agentHostNextActionPredictionRegistry.registerEditDecisions((resource, uris, decision) => decisions.push(`${resource} ${uris.map(uri => uri.path).join(',')} ${decision}`)));
+		hostWrites('/a.ts', 'A\nb\nc\n');
+		hostWrites('/b.ts', 'B\n');
+		host.setWorkingSet([workingSetFile('/a.ts', 'a\nb\nc\n', 'A\nb\nc\n'), workingSetFile('/b.ts', 'b\n', 'B\n')]);
+		await settle();
+		await Promise.all([getChanges(getEntry('/a.ts')), getChanges(getEntry('/b.ts'))]);
+
+		// VS Code's own signal for local chat edits, `userModified`, comes a second after the user's first edit.
+		userTypes('/a.ts', 3, 2, ' // mine');
+		await timeout(1100);
+		const modified = decisions.splice(0);
+		host.afterOperation = () => {
+			hostWritesWithoutReload('/a.ts', 'A\nb\nc // mine\n');
+			host.setWorkingSet([workingSetFile('/b.ts', 'b\n', 'B\n')]);
+		};
+		await review.accept(URI.file('/a.ts'));
+		host.afterOperation = undefined;
+		const kept = decisions.splice(0);
+
+		assert.deepStrictEqual({ modified, kept }, {
+			modified: [`${chatSessionResource} /a.ts modifiedByUser`],
+			kept: [`${chatSessionResource} /a.ts kept`],
 		});
 	});
 

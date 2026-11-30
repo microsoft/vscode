@@ -530,7 +530,7 @@ class LiveHost {
 		test('presence, an edit decision without a request, activity and other sessions reach the runtime', async () => {
 			const since = host.agent.observer.calls.length;
 			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...AGENTS_WINDOW_PRESENCE }]);
-			// Before the chat's first turn the host can't tell which request the edits belong to.
+			// The host recorded no edit of the file, so it can't tell which request the edits belong to.
 			host.service.reportEditDecision(a.chat, [editedUri], 'kept');
 			host.service.reportActivity([{ kind: 'terminal', at: Date.now(), area: 'terminal', title: 'bash', text: 'npm run nap-live-activity-marker' }]);
 			const listed = await until('the runtime to want the listed session', async () => {
@@ -554,7 +554,7 @@ class LiveHost {
 			assert.deepStrictEqual(calls.filter(c => c.outcome !== 'ok').map(c => `${c.method}: ${c.error}`), [], 'The runtime accepts every call');
 			assert.deepStrictEqual(host.agent.observer.callsOf('updatePresence', since).map(c => c.params), [AGENTS_WINDOW_PRESENCE]);
 			const facts = host.agent.observer.callsOf('reportActivity', since).flatMap(c => c.params.events as Record<string, unknown>[]);
-			assert.deepStrictEqual(facts.filter(f => f.kind === 'editDecision'), [{ kind: 'editDecision', uris: [editedUri], decision: 'kept' }], 'An edit decision before the first turn goes without a request id');
+			assert.deepStrictEqual(facts.filter(f => f.kind === 'editDecision'), [{ kind: 'editDecision', uris: [editedUri], decision: 'kept' }], 'An edit decision of a file no turn edited goes without a request id');
 			assert.ok(facts.some(f => f.kind === 'terminal'), 'Activity reaches the runtime once');
 
 			// Where the runtime keeps them: activity in its activity store, the listed session in its index.
@@ -718,7 +718,7 @@ class LiveHost {
 			await host?.dispose();
 		});
 
-		test('the runtime answers a marked question and applies a steer; VS Code labels both and never shows the note', async () => {
+		test('the runtime answers a marked question and applies a steer; VS Code labels both, never shows the note, and attributes the user\'s edit of the agent\'s file', async () => {
 			const c = await host.createChat('c', model);
 			const created = host.agent.observer.latest(c.sdkSessionId)!;
 			assert.deepStrictEqual(created.option, { harness: { answerQuestions: true, applySteers: true } });
@@ -791,6 +791,19 @@ class LiveHost {
 			assert.ok(history.includes('Steered by your assistant'), 'History labels the steer');
 			assert.ok(!history.includes('system_reminder'), 'The note never reaches the transcript');
 			assert.ok(!JSON.stringify(actions).includes('system_reminder'), 'The note never reaches the live transcript');
+
+			// The user edits a file the agent wrote: the decision names the request whose turn wrote it.
+			const written = readdirSync(host.workspace.fsPath).filter(name => name !== 'README.md' && name !== '.git');
+			const file = URI.file(join(host.workspace.fsPath, written.includes('NOTES.md') ? 'NOTES.md' : written[0])).toString();
+			const since = host.agent.observer.calls.length;
+			host.service.reportEditDecision(c.chat, [file], 'modifiedByUser');
+			const call = await until('the edit decision', () => host.agent.observer.callsOf('reportActivity', since).find(r => r.outcome && (r.params.events as { kind: string }[]).some(f => f.kind === 'editDecision')), 30_000, () => host.agent.observer.summary());
+			const fact = (call.params.events as Record<string, unknown>[]).find(f => f.kind === 'editDecision');
+			const interactions = events.filter(e => e.type === 'user.message' && !e.agentId).map(e => (e.data as { interactionId?: string }).interactionId);
+			notes.editDecision = { written, fact, interactions };
+			assert.strictEqual(call.outcome, 'ok', call.error);
+			assert.deepStrictEqual({ uris: fact?.uris, decision: fact?.decision }, { uris: [file], decision: 'modifiedByUser' });
+			assert.ok(typeof fact?.requestId === 'string' && interactions.includes(fact.requestId), `The decision names the request that wrote ${file}: ${JSON.stringify(notes.editDecision)}`);
 		});
 	});
 });

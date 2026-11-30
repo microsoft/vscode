@@ -7,6 +7,7 @@ import { Emitter } from '../../../../../../base/common/event.js';
 import { toDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import type { URI } from '../../../../../../base/common/uri.js';
+import type { AgentHostNextActionPredictionEditDecision } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 
 /** A chat-session resource the window shows, and the agent host chat behind it. */
@@ -29,7 +30,7 @@ class AgentHostNextActionPredictionRegistry {
 	private readonly byChat = new Map<string, IAgentHostNextActionPredictionBinding>();
 	private readonly served = new ResourceMap<true>();
 	private attribution: ((resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind) => string | undefined) | undefined;
-	private editDecisions: ((resource: URI, uris: readonly URI[], decision: 'kept' | 'undone') => void) | undefined;
+	private editDecisions: ((resource: URI, uris: readonly URI[], decision: AgentHostNextActionPredictionEditDecision) => void) | undefined;
 
 	private readonly _onDidBind = new Emitter<IAgentHostNextActionPredictionBinding>();
 	readonly onDidBind = this._onDidBind.event;
@@ -81,7 +82,7 @@ class AgentHostNextActionPredictionRegistry {
 		});
 	}
 
-	registerEditDecisions(onDecision: (resource: URI, uris: readonly URI[], decision: 'kept' | 'undone') => void): IDisposable {
+	registerEditDecisions(onDecision: (resource: URI, uris: readonly URI[], decision: AgentHostNextActionPredictionEditDecision) => void): IDisposable {
 		this.editDecisions = onDecision;
 		return toDisposable(() => {
 			if (this.editDecisions === onDecision) {
@@ -90,8 +91,8 @@ class AgentHostNextActionPredictionRegistry {
 		});
 	}
 
-	/** The user kept or undid the agent's edits of `uris` in the session (an `editDecision` fact, CLIENTS.md 3.12). */
-	reportEditDecision(resource: URI, uris: readonly URI[], decision: 'kept' | 'undone'): void {
+	/** The user kept, undid or modified the agent's edits of `uris` in the session (an `editDecision` fact, CLIENTS.md 3.12). */
+	reportEditDecision(resource: URI, uris: readonly URI[], decision: AgentHostNextActionPredictionEditDecision): void {
 		this.editDecisions?.(resource, uris, decision);
 	}
 
