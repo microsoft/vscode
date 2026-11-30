@@ -510,6 +510,19 @@ suite('BaseLayoutController', () => {
 		);
 	});
 
+	test('[B2] only tracks replacements while the outgoing draft is shown', () => {
+		const controller = createController();
+		const existing = makeSession(URI.parse('session:existing'));
+		harness.activeSessionObs.set(existing, undefined);
+		for (let i = 0; i < 12; i++) {
+			const from = makeSession(URI.parse(`session:draft-${i}`), { status: SessionStatus.Untitled, isCreated: false });
+			const to = makeSession(URI.parse(`session:replacement-${i}`), { status: SessionStatus.Untitled, isCreated: false });
+			harness.onDidReplaceNewDraftSession.fire({ from, to });
+		}
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify retained state without exposing a test-only API.
+		assert.strictEqual(controller['_replacedSessionResources'].size, 0);
+	});
+
 	test('[B2] switching away discards an empty untitled editor bound to a file path instead of saving it into the working set', async () => {
 		const workspaceFolders = [{ uri: URI.file('/repo') }];
 		createController({ useModal: 'some', workspaceFolders });
