@@ -383,6 +383,44 @@ suite('git stack operations', () => {
 			}
 		});
 
+		test('git.commit concludes a merge whose index matches HEAD while tracked files have unstaged changes', async () => {
+			await commit('other\n', 'other', 'other.txt');
+			await repository.createBranch('feature', true);
+			const featureHead = await commit('feature\n', 'feature');
+			await repository.checkout('main');
+			const mainHead = await commit('main\n', 'main');
+			await repository.checkout('feature');
+			await fs.promises.writeFile(path.join(root, 'other.txt'), 'modified\n');
+			await assert.rejects(repository.merge('main'), { gitErrorCode: GitErrorCodes.Conflict });
+
+			// Resolving with "ours" leaves nothing staged, while other.txt stays modified and unstaged
+			await git.exec(root, ['checkout', '--ours', '--', 'tracked.txt']);
+			await git.exec(root, ['add', '--', 'tracked.txt']);
+			await repository.status();
+			repository.inputBox.value = 'Merge branch \'main\' into feature';
+
+			const config = workspace.getConfiguration('git');
+			try {
+				await config.update('suggestSmartCommit', false, ConfigurationTarget.Global);
+				await commands.executeCommand('git.commit', repository.rootUri);
+				await repository.status();
+
+				assert.deepStrictEqual({
+					mergeInProgress: fs.existsSync(path.join(root, '.git', 'MERGE_HEAD')),
+					parents: (await repository.getCommit('HEAD')).parents,
+					status: (await git.exec(root, ['status', '--porcelain'])).stdout,
+					other: await fs.promises.readFile(path.join(root, 'other.txt'), 'utf8')
+				}, {
+					mergeInProgress: false,
+					parents: [featureHead, mainHead],
+					status: ' M other.txt\n',
+					other: 'modified\n'
+				});
+			} finally {
+				await config.update('suggestSmartCommit', undefined, ConfigurationTarget.Global);
+			}
+		});
+
 		test('updates a branch by CAS, reads remote tips and rejects a stale push lease', async () => {
 			const base = (await repository.getCommit('HEAD')).hash;
 			const next = await commit('next\n', 'next');
