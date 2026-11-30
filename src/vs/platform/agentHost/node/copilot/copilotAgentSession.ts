@@ -1868,6 +1868,9 @@ export class CopilotAgentSession extends Disposable {
 			// Cancellation retains the pending request, as below.
 			await raceCancellation(this._launchConnectorReconcile, token);
 		}
+		if (!await this._syncConnectorEnablement(token)) {
+			return;
+		}
 		const canReconcile = () => !token.isCancellationRequested && !this.isDisposed && !this.hasActiveTurn && !this.hasActiveSubagents
 			&& this._mcpServerControlOperations === 0
 			&& this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
@@ -1942,6 +1945,66 @@ export class CopilotAgentSession extends Disposable {
 				return;
 			}
 		}
+	}
+
+	/** Whether the SDK session kept Connectors enabled after the host setting turned them off. */
+	get connectorDisablementFailed(): boolean {
+		return this._connectorEnablementUpdateFailed
+			&& this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) !== true;
+	}
+
+	/**
+	 * Brings the SDK session's Connector availability in line with the host setting without replacing the session.
+	 * Returns whether Connectors are enabled and the session agrees, so reconciliation can proceed.
+	 */
+	private async _syncConnectorEnablement(token: CancellationToken): Promise<boolean> {
+		const wrapper = this._wrapper;
+		const enabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
+		if ((this._connectorEnablement.get(wrapper) ?? wrapper.launchFeatureFlags.CONNECTORS === true) === enabled) {
+			return enabled;
+		}
+		if (token.isCancellationRequested || this.isDisposed || this.hasActiveTurn || this.hasActiveSubagents) {
+			return false;
+		}
+		try {
+			// The runtime replaces the whole flag map, so resend the launch flags with only the Connector flags changed.
+			const { MANAGED_MCP_SERVERS: _managedMcpServers, ...launchFlags } = wrapper.launchFeatureFlags;
+			const result = await raceCancellationError(wrapper.session.rpc.options.update({
+				experiments: {
+					flags: { ...launchFlags, CONNECTORS: enabled, ...(enabled ? { MANAGED_MCP_SERVERS: true } : {}) },
+				},
+			}), token);
+			if (!result.success) {
+				throw new Error('the SDK rejected the feature flag update');
+			}
+		} catch (error) {
+			if (isCancellationError(error) && token.isCancellationRequested) {
+				return false;
+			}
+			this._connectorEnablementUpdateFailed = true;
+			this._logService.warn(`[Copilot:${this.sessionId}] Failed to ${enabled ? 'enable' : 'disable'} Copilot Connectors; retaining the request for retry`, error);
+			return false;
+		}
+		if (this.isDisposed || this._wrapper !== wrapper) {
+			return false;
+		}
+		this._connectorEnablement.set(wrapper, enabled);
+		this._connectorEnablementUpdateFailed = false;
+		this._recordRuntimeMutation('customizationsChanged');
+		this._logService.info(`[Copilot:${this.sessionId}] ${enabled ? 'Enabled' : 'Disabled'} Copilot Connectors without replacing the SDK session`);
+		if (enabled) {
+			return true;
+		}
+		this._pendingConnectorRefreshes.clear();
+		this._cancelStaleCopilotConnectorAuthRequests([...this._pendingMcpAuthRequests.entries()]
+			.filter(([, pending]) => this._copilotConnectorServers.has(pending.serverName))
+			.map(([requestId]) => requestId));
+		await this._setCopilotConnectorServers({ servers: new Map(), authorizationRequired: false });
+		await raceCancellation(this._refreshMcpServersFromRpc(), token);
+		if (!this.isDisposed && this._wrapper === wrapper) {
+			this._fireMcpToolsListChanged();
+		}
+		return false;
 	}
 
 	private _pendingCopilotConnectorAuthRequestIds(connectorName: string): readonly string[] {
@@ -2274,6 +2337,9 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _pendingMcpAuthRequests = new PendingRequestRegistry<McpAuthResult | null | undefined, IPendingMcpAuthRequest>();
 	private _connectorRefreshGeneration = 0;
 	private readonly _pendingConnectorRefreshes = new Map<string | undefined, number>();
+	/** Connector enablement last applied to an SDK session after its launch; absent while its launch flags still hold. */
+	private readonly _connectorEnablement = new WeakMap<CopilotSessionWrapper, boolean>();
+	private _connectorEnablementUpdateFailed = false;
 	private _connectorRefresh: Promise<void> | undefined;
 	/** The current SDK session's launch-time Connector reconciliation while it settles; Connector-dependent work waits for it. */
 	private _launchConnectorReconcile: Promise<void> | undefined;

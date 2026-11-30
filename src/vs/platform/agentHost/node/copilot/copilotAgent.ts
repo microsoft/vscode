@@ -1451,7 +1451,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private _clientGeneration = 0;
 	/** Server names in the user's Copilot MCP configuration at its last read; `undefined` until it has been read. */
 	private _userMcpServerNames: ReadonlySet<string> | undefined;
-	private _clientStartupAuthentication: { readonly connectorsEnabled: boolean; readonly enterpriseHost: string | undefined; readonly token: string | undefined } | undefined;
+	private _clientStartupAuthentication: { readonly enterpriseHost: string | undefined; readonly token: string | undefined } | undefined;
 	private _clientStarting: Promise<CopilotClient> | undefined;
 	/**
 	 * Coalesces the whole acquire-and-self-heal sequence in `_ensureClient` so
@@ -1702,6 +1702,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			[agentModelCatalogStatusKey(this.id)]: 'pending',
 		});
 		this._lastStartupConfig = this._readClientStartupConfig();
+		this._lastConnectorsEnabled = this._areCopilotConnectorsEnabled();
 		this._updateComputerUsePermissionSetup();
 		this._sessionTelemetryRevoked = !isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService);
 		this._plugins = this._register(this._instantiationService.createInstance(PluginController, () => this._ensureClient()));
@@ -1800,6 +1801,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._restartClientIfStartupConfigChanged().catch(err =>
 				this._logService.error('[Copilot] Failed to apply root config change', err)
 			);
+			this._applyConnectorEnablementChange();
 			this._revokeSessionTelemetryIfDisabled().catch(err =>
 				this._logService.error('[Copilot] Failed to revoke session telemetry', err)
 			);
@@ -1873,6 +1875,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _lastStartupConfig: CopilotAgentStartupConfig;
+	private _lastConnectorsEnabled: boolean;
 	private _sessionTelemetryRevoked: boolean;
 
 	private _isLocalIndexEnabled(): boolean {
@@ -2151,14 +2154,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		while (true) {
 			const client = await this._ensureClient();
 			const authentication = this._clientStartupAuthentication;
-			if (!this._areCopilotConnectorsEnabled() || authentication?.connectorsEnabled
+			// Connector enablement is a per-session option, so only Enterprise still requires the client's startup token to match.
+			if (!this._areCopilotConnectorsEnabled() || authentication
 				&& authentication.enterpriseHost === this._getEnterpriseHost()
-				// GitHub.com Connectors use session credentials; Enterprise still requires the client's startup token to match.
 				&& (!authentication.enterpriseHost || authentication.token === this._githubCredentials.token)) {
 				return client;
 			}
 
-			await this._requestClientRestart('Copilot Connector startup configuration changed before session launch');
+			await this._requestClientRestart('GitHub Enterprise authentication changed before Copilot Connector session launch');
 			if (!this._client) {
 				continue;
 			}
@@ -2250,7 +2253,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getEnterpriseHost(),
 			this._isSystemProxyEnabled(),
 			this._isGitHubMcpServerEnabled(),
-			this._areCopilotConnectorsEnabled(),
 			this._managedSettingsService.permissions,
 			this._isLocalIndexEnabled(),
 			this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true,
@@ -3253,6 +3255,24 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (!this._areCopilotConnectorsEnabled()) {
 			return;
 		}
+		await this._refreshAllConnectorSessions(forceConnectorName);
+	}
+
+	/**
+	 * Connector enablement is a per-session runtime option, so a change is applied to each live session when that
+	 * session is idle instead of restarting the shared client, which would wait for every chat to go idle.
+	 */
+	private _applyConnectorEnablementChange(): void {
+		const enabled = this._areCopilotConnectorsEnabled();
+		if (enabled === this._lastConnectorsEnabled) {
+			return;
+		}
+		this._lastConnectorsEnabled = enabled;
+		this._logService.info(`[Copilot] Copilot Connectors ${enabled ? 'enabled' : 'disabled'}; updating live sessions`);
+		void this._refreshAllConnectorSessions();
+	}
+
+	private async _refreshAllConnectorSessions(forceConnectorName?: string): Promise<void> {
 		const sessions = this._allLiveSessions();
 		for (const session of [...sessions, ...this._sessionsPendingRegistration]) {
 			if (!session.isDisposed) {
@@ -3276,7 +3296,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 		})
 			.catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to schedule Connector MCP refresh`, error))
-			.finally(() => this._connectorRefreshTasks.delete(session));
+			.finally(() => this._connectorRefreshTasks.delete(session))
+			.then(() => {
+				// Fail closed: a session that keeps Connectors against the setting is replaced by a deferred restart.
+				if (session.connectorDisablementFailed && !session.isDisposed && !this._isShuttingDown) {
+					this._requestClientRestart('Copilot Connectors could not be disabled in a live session').catch(error =>
+						this._logService.error('[Copilot] Failed to restart client after a Connector update failure', error));
+				}
+			});
 		this._connectorRefreshTasks.set(session, refresh);
 		return refresh;
 	}
@@ -5462,7 +5489,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._builtinPluginDirectories = builtinPluginDirectories.map(directory => URI.file(directory));
 			this._clientGeneration++;
 			this._managedSettingsResolver.invalidate();
-			this._clientStartupAuthentication = { connectorsEnabled: startupConfig.copilotConnectors, enterpriseHost: startupConfig.enterpriseHost, token: gitHubToken };
+			this._clientStartupAuthentication = { enterpriseHost: startupConfig.enterpriseHost, token: gitHubToken };
 			this._clientStarting = undefined;
 			void this._refreshDisconnectedApprovalModes(client, this._clientGeneration);
 			// Lets sessions that have not started yet tell the runtime's GitHub MCP server from a user-configured one.

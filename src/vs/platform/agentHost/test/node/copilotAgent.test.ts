@@ -1169,6 +1169,7 @@ class MockCopilotSession {
 	mcpStopGate: Promise<void> | undefined;
 	disconnectGate: Promise<void> | undefined;
 	sendCalls = 0;
+	readonly featureFlagUpdates: Record<string, boolean | undefined>[] = [];
 	disconnectCalls = 0;
 	readonly setModelCalls: Parameters<CopilotSession['setModel']>[] = [];
 	readonly setToolsCalls: Parameters<CopilotSession['setTools']>[0][] = [];
@@ -1256,7 +1257,12 @@ class MockCopilotSession {
 			},
 		},
 		options: {
-			update: async () => ({ success: true }),
+			update: async (params?: Parameters<CopilotSession['rpc']['options']['update']>[0]) => {
+				if (params?.experiments?.flags) {
+					this.featureFlagUpdates.push(params.experiments.flags);
+				}
+				return { success: true };
+			},
 		},
 		gitHubAuth: {
 			setCredentials: async (params: { credentials: { type: 'token'; host: string; token: string } }) => {
@@ -9973,7 +9979,7 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		test('connector and index settings apply to a scoped runtime at the next idle boundary', async () => {
+		test('a Connector setting change reaches a scoped session without restarting its runtime', async () => {
 			const { agent, clients, options, launches, configurationService } = setup();
 			const session = AgentSession.uri('copilotcli', 'scoped-forced-off-config');
 			const chat = defaultChatUri(session);
@@ -9994,8 +10000,9 @@ suite('CopilotAgent', () => {
 				scopedStops: clients.filter((_client, index) => options[index].github?.token !== undefined).map(client => client.stopCallCount),
 				launches: launches.map(launch => launch.kind),
 				sessionStore: launches.at(-1)?.config.state?.enableCrossSessionStore,
-				connectors: launches.at(-1)?.config.experiments?.flags?.CONNECTORS,
-			}, { scopedStarts: 2, scopedStops: [1, 0], launches: ['create', 'resume'], sessionStore: true, connectors: true });
+				launchConnectors: launches[0].config.experiments?.flags?.CONNECTORS,
+				liveConnectors: launches[0].runtime.featureFlagUpdates.map(flags => ({ connectors: flags.CONNECTORS, managed: flags.MANAGED_MCP_SERVERS, others: Object.keys(flags).length > 2 })),
+			}, { scopedStarts: 1, scopedStops: [0], launches: ['create'], sessionStore: true, launchConnectors: false, liveConnectors: [{ connectors: true, managed: true, others: true }] });
 		});
 
 		for (const profile of ['credential', 'storage'] as const) {
@@ -18887,29 +18894,40 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		test('waits for Connector enablement at startup while another chat is busy', async () => {
+		test('applies Connector enablement to live sessions without restarting or waiting for a busy chat', async () => {
 			const client = new StopCountingClient([]);
 			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
-			const busy = busyChatStub();
+			const calls: string[] = [];
+			const live = (name: string, hasActiveTurn: boolean) => ({
+				hasActiveTurn,
+				isDisposed: false,
+				hasPendingConnectorRefresh: false,
+				markConnectorConfigurationChanged() { this.hasPendingConnectorRefresh = true; },
+				async refreshConnectors() { calls.push(name); this.hasPendingConnectorRefresh = false; },
+				dispose() { this.isDisposed = true; },
+				destroySession: async () => { },
+			});
+			const busy = live('busy', true);
+			const idle = live('idle', false);
 			try {
 				await agent.authenticate('https://api.github.com', 'connector-token');
 				await agent.listChatsToMigrate();
 				setDefaultSessionStub(agent, 'busy', busy);
+				setDefaultSessionStub(agent, 'idle', idle);
 				configurationService.updateRootConfig({ [AgentHostMcpConnectorsEnabledConfigKey]: true });
-				let acquired = false;
-				const acquire = (agent as unknown as { _ensureClientForSession(): Promise<CopilotClient> })._ensureClientForSession().then(() => { acquired = true; });
+				await (agent as unknown as { _ensureClientForSession(): Promise<CopilotClient> })._ensureClientForSession();
 				await timeout(0);
-				const duringTurn = { acquired, stopCount: client.stopCount, disposed: busy.disposed };
+				const duringTurn = { calls: [...calls], stopCount: client.stopCount, disposed: busy.isDisposed };
 
 				busy.hasActiveTurn = false;
 				reportChatTurnEnded(agent);
-				await acquire;
+				await timeout(0);
 				assert.deepStrictEqual({
 					duringTurn,
-					afterTurn: { acquired, stopCount: client.stopCount, disposed: busy.disposed },
+					afterTurn: { calls, stopCount: client.stopCount, disposed: busy.isDisposed },
 				}, {
-					duringTurn: { acquired: false, stopCount: 0, disposed: false },
-					afterTurn: { acquired: true, stopCount: 1, disposed: true },
+					duringTurn: { calls: ['idle'], stopCount: 0, disposed: false },
+					afterTurn: { calls: ['idle', 'busy'], stopCount: 0, disposed: false },
 				});
 			} finally {
 				busy.hasActiveTurn = false;
@@ -33287,7 +33305,7 @@ suite('CopilotAgent', () => {
 							? internals._resumeSession(sessionId, sessionBackedChat(sessionId))
 							: agent.chats.getMessages(chat, exactChatContext(session, chat, session));
 						await started.p;
-						configurationService.updateRootConfig({ [AgentHostMcpConnectorsEnabledConfigKey]: true });
+						configurationService.updateRootConfig({ [CopilotCliConfigKey.LocalIndexEnabled]: false });
 						await replacementClient.startCalled.p;
 						release.complete();
 						await restore;
