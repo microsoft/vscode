@@ -113,6 +113,26 @@ suite('BlockedSessions', () => {
 		assert.deepStrictEqual(blockedOccurrences(service), [`${BlockedSessionReason.FailingCI}:sha3`]);
 	});
 
+	test('Agent Merge fixing the session folder\'s CI leaves failing CI of a recorded pull request of another repository blocking', () => {
+		const gitHub = new TestGitHubService();
+		gitHub.setPullRequest('owner', 'repo', 7, openPullRequest(7, 'sha7'));
+		gitHub.setCIStatus('owner', 'repo', 7, 'sha7', GitHubCIOverallStatus.Failure);
+		gitHub.setPullRequest('owner', 'dependency', 3, openPullRequest(3, 'sha3'));
+		gitHub.setCIStatus('owner', 'dependency', 3, 'sha3', GitHubCIOverallStatus.Failure);
+		const session = new TestSession('ci', SessionStatus.Completed, {
+			pr: { owner: 'owner', repo: 'repo', number: 7 },
+			recordedPullRequests: ['https://github.com/owner/dependency/pull/3'],
+		});
+		const { service } = createService([session], gitHub);
+		const withoutAgentMerge = blockedOccurrences(service);
+		session.agentMergeState.set({ enabled: true }, undefined);
+
+		assert.deepStrictEqual({ withoutAgentMerge, withAgentMerge: blockedOccurrences(service) }, {
+			withoutAgentMerge: [`${BlockedSessionReason.FailingCI}:sha7,sha3`],
+			withAgentMerge: [`${BlockedSessionReason.FailingCI}:sha3`],
+		});
+	});
+
 	test('reports CI failures independently while preserving the input-needed blocked reason', () => {
 		const gitHub = new TestGitHubService();
 		gitHub.setPullRequest('owner', 'repo', 7, openPullRequest(7, 'sha7'));

@@ -7,7 +7,7 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, derivedOpts, IObservable, IReaderWithStore, observableFromEvent } from '../../../../base/common/observable.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { ILogService, LogLevel } from '../../../../platform/log/common/log.js';
-import { ISessionAgentMergeService } from './sessionAgentMerge.js';
+import { ISessionAgentMergeService, isPullRequestCIFixedByAgentMerge } from './sessionAgentMerge.js';
 import { ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { IGitHubService } from './github/githubService.js';
@@ -39,8 +39,8 @@ export interface IBlockedSession {
  * attention. A session is considered blocked when it:
  *
  * - needs input (`SessionStatus.NeedsInput`), or
- * - has a pull request with failing CI checks (see {@link getSessionPullRequests}) while not in progress and not
- *   handled by Agent Merge.
+ * - has a pull request with failing CI checks (see {@link getSessionPullRequests}) while not in progress, unless
+ *   Agent Merge fixes that pull request's CI (see {@link isPullRequestCIFixedByAgentMerge}).
  *
  * Archived (done) sessions are never reported as blocked.
  */
@@ -145,16 +145,11 @@ export class BlockedSessions extends Disposable {
 			}
 
 			const ciRef = reader.delayedStore.add(this._gitHubService.createPullRequestCIModelReference(pullRequest.owner, pullRequest.repo, livePR.number, livePR.headSha));
-			if (ciRef.object.overallStatus.read(reader) === GitHubCIOverallStatus.Failure) {
+			if (ciRef.object.overallStatus.read(reader) === GitHubCIOverallStatus.Failure && !isPullRequestCIFixedByAgentMerge(session, pullRequest, this._sessionAgentMergeService, reader)) {
 				failingHeadShas.push(livePR.headSha);
 			}
 		}
 		if (failingHeadShas.length === 0) {
-			return undefined;
-		}
-
-		const agentMerge = this._sessionAgentMergeService.getConfigurationObservable(session).read(reader);
-		if (agentMerge?.enabled && agentMerge.actions.fixCI) {
 			return undefined;
 		}
 		return {

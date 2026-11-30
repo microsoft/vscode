@@ -13,6 +13,8 @@ import { ISession } from '../../../../workbench/services/sessions/common/session
 import { buildFixCIPrompt, countRequiredChecks } from '../../../../workbench/contrib/sessions/browser/fixCIChecks.js';
 import { IGitHubService } from '../../../../workbench/contrib/sessions/browser/github/githubService.js';
 import { GitHubPullRequestCIModel } from '../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestCIModel.js';
+import { ISessionAgentMergeService, isPullRequestCIFixedByAgentMerge } from '../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
+import { GitHubPullRequestState } from '../../../../workbench/contrib/sessions/common/github/types.js';
 import { getSessionPullRequests } from '../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
 import { ISessionCIFixModel, ISessionCIFixState } from '../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 
@@ -45,6 +47,7 @@ export class BlockedSessionsCIFixModel extends Disposable implements ISessionCIF
 		@IGitHubService private readonly _gitHubService: IGitHubService,
 		@IChatService private readonly _chatService: IChatService,
 		@ILogService private readonly _logService: ILogService,
+		@ISessionAgentMergeService private readonly _sessionAgentMergeService: ISessionAgentMergeService,
 	) {
 		super();
 	}
@@ -67,13 +70,14 @@ export class BlockedSessionsCIFixModel extends Disposable implements ISessionCIF
 
 	/**
 	 * The CI model of the first of the session's pull requests (see {@link getSessionPullRequests}) whose required
-	 * checks fail. Once a fix has been requested for a pull request's current head commit, it is skipped until a new
-	 * commit lands (mirrors the chat input CI banner).
+	 * checks fail, among those whose failures block the session as `BlockedSessions` decides: open pull requests
+	 * that are not drafts and whose CI Agent Merge does not fix. Once a fix has been requested for a pull request's
+	 * current head commit, it is skipped until a new commit lands (mirrors the chat input CI banner).
 	 */
 	private _findFailingCIModel(session: ISession, reader: IReader | undefined, acquire: <T extends IDisposable>(reference: T) => T): GitHubPullRequestCIModel | undefined {
 		for (const pullRequest of getSessionPullRequests(session, reader)) {
 			const livePR = acquire(this._gitHubService.createPullRequestModelReference(pullRequest.owner, pullRequest.repo, pullRequest.number)).object.pullRequest.read(reader);
-			if (!livePR) {
+			if (!livePR || livePR.isDraft || livePR.state !== GitHubPullRequestState.Open || isPullRequestCIFixedByAgentMerge(session, pullRequest, this._sessionAgentMergeService, reader)) {
 				continue;
 			}
 			const ciModel = acquire(this._gitHubService.createPullRequestCIModelReference(pullRequest.owner, pullRequest.repo, pullRequest.number, livePR.headSha)).object;
