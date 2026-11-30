@@ -10,7 +10,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { Workspace, WorkspaceFolder, IWorkspace, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, IWorkspaceIdentifier, IEmptyWorkspaceIdentifier, isWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, IWorkspaceFolder, WorkbenchState, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceFolderCreationData } from '../../../../../platform/workspaces/common/workspaces.js';
-import { IWorkspaceEditingService } from '../../../workspaces/common/workspaceEditing.js';
+import { IWorkspaceEditingService, IWorkspaceFoldersEditOptions } from '../../../workspaces/common/workspaceEditing.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 
@@ -44,6 +44,13 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 
 	private readonly _onDidChangeWorkspaceFolders = this._register(new Emitter<IWorkspaceFoldersChangeEvent>());
 	readonly onDidChangeWorkspaceFolders = this._onDidChangeWorkspaceFolders.event;
+
+	private readonly _onDidDropWorkspaceFoldersChange = this._register(new Emitter<IWorkspaceFoldersChangeEvent>());
+	/**
+	 * Fired, instead of {@link onDidChangeWorkspaceFolders}, with the changes of a {@link onWillChangeWorkspaceFolders}
+	 * whose folders change was dropped because it was no longer current, so that what was prepared for it is undone.
+	 */
+	readonly onDidDropWorkspaceFoldersChange = this._onDidDropWorkspaceFoldersChange.event;
 
 	private workspace: Workspace;
 	private readonly _updateFoldersQueue = this._register(new Queue<void>());
@@ -118,11 +125,11 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 		return this.doUpdateFolders(foldersToAdd, []);
 	}
 
-	public removeFolders(foldersToRemove: URI[]): Promise<void> {
-		return this.doUpdateFolders([], foldersToRemove);
+	public removeFolders(foldersToRemove: URI[], options?: IWorkspaceFoldersEditOptions): Promise<void> {
+		return this.doUpdateFolders([], foldersToRemove, undefined, options);
 	}
 
-	public async updateFolders(index: number, deleteCount?: number, foldersToAddCandidates?: IWorkspaceFolderCreationData[]): Promise<void> {
+	public async updateFolders(index: number, deleteCount?: number, foldersToAddCandidates?: IWorkspaceFolderCreationData[], options?: IWorkspaceFoldersEditOptions): Promise<void> {
 		const folders = this.workspace.folders;
 
 		let foldersToDelete: URI[] = [];
@@ -135,14 +142,15 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 			foldersToAdd = foldersToAddCandidates.map(folderToAdd => ({ uri: removeTrailingPathSeparator(folderToAdd.uri), name: folderToAdd.name }));
 		}
 
-		return this.doUpdateFolders(foldersToAdd, foldersToDelete, index);
+		return this.doUpdateFolders(foldersToAdd, foldersToDelete, index, options);
 	}
 
 	/**
-	 * Adds and removes folders in one edit, inserting the added folders at `index`.
+	 * Adds and removes folders in one edit, inserting the added folders at `index`. See
+	 * {@link IWorkspaceFoldersEditOptions.isCurrent} for `options.isCurrent`.
 	 */
-	public applyFolderChanges(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number): Promise<void> {
-		return this.doUpdateFolders(foldersToAdd.map(folder => ({ uri: removeTrailingPathSeparator(folder.uri), name: folder.name })), foldersToRemove, index);
+	public applyFolderChanges(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number, options?: IWorkspaceFoldersEditOptions): Promise<void> {
+		return this.doUpdateFolders(foldersToAdd.map(folder => ({ uri: removeTrailingPathSeparator(folder.uri), name: folder.name })), foldersToRemove, index, options);
 	}
 
 	async setFolderLocation(_location: URI, _options?: { readonly folder?: URI }): Promise<void> { }
@@ -237,12 +245,12 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 		return true;
 	}
 
-	private doUpdateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number): Promise<void> {
-		return this._updateFoldersQueue.queue(() => this._doUpdateFolders(foldersToAdd, foldersToRemove, index));
+	private doUpdateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number, options?: IWorkspaceFoldersEditOptions): Promise<void> {
+		return this._updateFoldersQueue.queue(() => this._doUpdateFolders(foldersToAdd, foldersToRemove, index, options?.isCurrent ?? (() => true)));
 	}
 
-	private async _doUpdateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number): Promise<void> {
-		if (foldersToAdd.length === 0 && foldersToRemove.length === 0) {
+	private async _doUpdateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean): Promise<void> {
+		if (foldersToAdd.length === 0 && foldersToRemove.length === 0 || !isCurrent()) {
 			return;
 		}
 
@@ -290,6 +298,13 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 			join(promise: Promise<void>) { joinPromises.push(promise); }
 		});
 		await Promise.allSettled(joinPromises);
+
+		// The participants can take a while, such as to load the settings of the added folders, during which the change
+		// can go stale: a stale change changes no folders.
+		if (!isCurrent()) {
+			this._onDidDropWorkspaceFoldersChange.fire(changes);
+			return;
+		}
 
 		for (const folder of removed) {
 			this.primaryLocations.delete(folder.uri);

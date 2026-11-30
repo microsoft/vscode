@@ -26,7 +26,7 @@ import { IBrowserWorkbenchEnvironmentService } from '../../../environment/browse
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { IUserDataProfilesService } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IUserDataProfileService } from '../../../userDataProfile/common/userDataProfile.js';
-import { IConfigurationCache, IEditableWorkspaceContextService, IWorkbenchConfigurationService, RestrictedSettings } from '../../common/configuration.js';
+import { IConfigurationCache, IEditableWorkspaceContextService, IWorkbenchConfigurationService, IWorkspaceFoldersChangeOptions, RestrictedSettings } from '../../common/configuration.js';
 import { WorkspaceService } from '../configurationService.js';
 import { AgentsConfigurationService } from './agentsConfigurationService.js';
 import { AgentsWorkspaceContextService } from './agentsWorkspaceContextService.js';
@@ -395,9 +395,9 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	isCurrentWorkspace(workspaceIdOrFolder: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | URI): boolean { return this.active.isCurrentWorkspace(workspaceIdOrFolder); }
 	hasWorkspaceData(): boolean { return this.active.hasWorkspaceData(); }
 
-	addFolders(foldersToAdd: IWorkspaceFolderCreationData[], index?: number): Promise<void> { return this.active.addFolders(foldersToAdd, index); }
-	removeFolders(foldersToRemove: URI[]): Promise<void> { return this.active.removeFolders(foldersToRemove); }
-	updateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number): Promise<void> { return this.active.updateFolders(foldersToAdd, foldersToRemove, index); }
+	addFolders(foldersToAdd: IWorkspaceFolderCreationData[], index?: number, options?: IWorkspaceFoldersChangeOptions): Promise<void> { return this.active.addFolders(foldersToAdd, index, options); }
+	removeFolders(foldersToRemove: URI[], options?: IWorkspaceFoldersChangeOptions): Promise<void> { return this.active.removeFolders(foldersToRemove, options); }
+	updateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number, options?: IWorkspaceFoldersChangeOptions): Promise<void> { return this.active.updateFolders(foldersToAdd, foldersToRemove, index, options); }
 	setFolderLocation(location: URI, options?: { readonly trusted?: boolean; readonly isCurrent?: () => boolean; readonly onApplied?: () => void; readonly folder?: URI }): Promise<boolean> { return this.active.setFolderLocation(location, options); }
 	getFolderPrimaryLocation(folder: URI): URI | undefined { return this.active.getFolderPrimaryLocation?.(folder); }
 	setFolderPrimaryLocation(folder: URI, primary: URI | undefined): void { this.active.setFolderPrimaryLocation?.(folder, primary); }
@@ -493,9 +493,9 @@ class ActiveAgentsWorkspace implements ActiveWorkspace {
 	isCurrentWorkspace(workspaceIdOrFolder: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | URI) { return this.workspace.isCurrentWorkspace(workspaceIdOrFolder); }
 	hasWorkspaceData() { return this.workspace.hasWorkspaceData(); }
 
-	addFolders(foldersToAdd: IWorkspaceFolderCreationData[], index?: number) { return this.workspace.applyFolderChanges(foldersToAdd, [], index); }
-	removeFolders(foldersToRemove: URI[]) { return this.workspace.removeFolders(foldersToRemove); }
-	updateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number) { return this.workspace.applyFolderChanges(foldersToAdd, foldersToRemove, index); }
+	addFolders(foldersToAdd: IWorkspaceFolderCreationData[], index?: number, options?: IWorkspaceFoldersChangeOptions) { return this.workspace.applyFolderChanges(foldersToAdd, [], index, options); }
+	removeFolders(foldersToRemove: URI[], options?: IWorkspaceFoldersChangeOptions) { return this.workspace.removeFolders(foldersToRemove, options); }
+	updateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number, options?: IWorkspaceFoldersChangeOptions) { return this.workspace.applyFolderChanges(foldersToAdd, foldersToRemove, index, options); }
 	async setFolderLocation(location: URI, options?: { readonly onApplied?: () => void; readonly folder?: URI }): Promise<boolean> {
 		const moved = await this.workspace.moveFolder(location, options);
 		if (moved) {

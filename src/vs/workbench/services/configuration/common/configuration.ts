@@ -98,14 +98,26 @@ export interface IWorkbenchConfigurationService extends IConfigurationService {
 	isSettingAppliedForAllProfiles(setting: string): boolean;
 }
 
+/** Options of a folders change of an {@link IEditableWorkspaceContextService}. */
+export interface IWorkspaceFoldersChangeOptions {
+	readonly isCurrent?: () => boolean;
+}
+
 /**
  * The workspace context service of a window, with the folder edits the
  * workspace editing service applies to it.
  */
 export interface IEditableWorkspaceContextService extends IWorkbenchWorkspaceContextService {
-	addFolders(foldersToAdd: IWorkspaceFolderCreationData[], index?: number): Promise<void>;
-	removeFolders(foldersToRemove: URI[]): Promise<void>;
-	updateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number): Promise<void>;
+	/**
+	 * `options.isCurrent` is checked once everything that joins the change ({@link onWillChangeWorkspaceFolders}) is
+	 * done, right before the folders change: when it returns `false`, no folders change. Only a workspace that changes
+	 * its folders in place checks it (in Agents mode).
+	 */
+	addFolders(foldersToAdd: IWorkspaceFolderCreationData[], index?: number, options?: IWorkspaceFoldersChangeOptions): Promise<void>;
+	/** See {@link addFolders} for `options`. */
+	removeFolders(foldersToRemove: URI[], options?: IWorkspaceFoldersChangeOptions): Promise<void>;
+	/** See {@link addFolders} for `options`. */
+	updateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number, options?: IWorkspaceFoldersChangeOptions): Promise<void>;
 	/**
 	 * Moves a folder to another of its locations. `folder` names the folder to move, the first one by default.
 	 */

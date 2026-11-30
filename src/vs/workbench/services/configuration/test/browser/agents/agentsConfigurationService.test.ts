@@ -519,6 +519,40 @@ suite('AgentsConfigurationService', () => {
 		assert.strictEqual(testObject.getValue('sessionsConfigurationService.testSetting', { resource: folder }), 'defaultValue');
 	}));
 
+	test('a folders change that goes stale while its folder settings load publishes none of them, and the folder can be added later', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folder = joinPath(ROOT, 'staleFolder');
+		const folderSettings = joinPath(folder, '.vscode', 'settings.json');
+		await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "folderValue" }'));
+		const fired: string[][] = [];
+		disposables.add(testObject.onDidChangeConfiguration(e => fired.push([...e.affectedKeys])));
+		const folderEvents: string[][] = [];
+		disposables.add(workspaceService.onDidChangeWorkspaceFolders(e => folderEvents.push(e.added.map(f => f.uri.path))));
+
+		let current = true;
+		const settingsLoaded = new DeferredPromise<void>();
+		const listener = workspaceService.onWillChangeWorkspaceFolders(e => e.join(settingsLoaded.p));
+		const staleAdd = workspaceService.updateFolders(0, 0, [{ uri: folder }], { isCurrent: () => current });
+		await timeout(0);
+		current = false;
+		await settingsLoaded.complete();
+		await staleAdd;
+		listener.dispose();
+		const afterStale = { mounted: !!workspaceService.getWorkspaceFolder(folder), value: testObject.getValue('sessionsConfigurationService.testSetting', { resource: folder }), fired: [...fired], folderEvents: [...folderEvents] };
+
+		// A watcher left behind for the dropped folder would fire for this write
+		await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "changedValue" }'));
+		await timeout(10);
+		const afterWrite = [...fired];
+		await workspaceService.addFolders([{ uri: folder }]);
+
+		assert.deepStrictEqual({ afterStale, afterWrite, added: testObject.getValue('sessionsConfigurationService.testSetting', { resource: folder }), fired }, {
+			afterStale: { mounted: false, value: 'defaultValue', fired: [], folderEvents: [] },
+			afterWrite: [],
+			added: 'changedValue',
+			fired: [['sessionsConfigurationService.testSetting']],
+		});
+	}));
+
 	test('moving a folder keeps its name, reads the settings of its new location and remembers where it was mounted', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const folder = joinPath(ROOT, 'repo');
 		const worktree = joinPath(ROOT, 'repo.worktrees', 'first');

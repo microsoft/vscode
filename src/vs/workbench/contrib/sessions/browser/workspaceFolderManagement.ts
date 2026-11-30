@@ -26,12 +26,17 @@ import { IWorkspaceEditingService } from '../../../services/workspaces/common/wo
 import { IWorkspaceFolderLabelService } from '../../../services/workspaces/common/workspaceFolderLabelService.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 
-/** The folders to mount: a session's workspace, or the folder picked in the Sessions filter. */
+/** The folders to mount: a session's workspace, the folder picked in the Sessions filter, or the last ones shown. */
 type MountTarget =
 	| { readonly kind: 'session'; readonly workspace: ISessionWorkspace | undefined }
 	| { readonly kind: 'scope'; readonly scope: URI }
-	/** The folders the window showed when it had nothing else to show, which it keeps. */
-	| { readonly kind: 'shown'; readonly folders: readonly IWorkspaceFolderCreationData[] };
+	| { readonly kind: 'lastShown' };
+
+/** Folders to show, and whether they may only be shown while the user trusts them. */
+interface IFoldersToShow {
+	readonly folders: readonly IWorkspaceFolderCreationData[];
+	readonly requiresTrust: boolean;
+}
 
 export class WorkspaceFolderManagementContribution extends Disposable implements IWorkbenchContribution {
 
@@ -60,6 +65,18 @@ class SessionWorkspaceFolderMount extends Disposable {
 	/** Whether this mount is replacing or removing the window's folders because the focused session changed. */
 	private switchingFolders = false;
 
+	/** The folders this mount is showing, until the change commits. */
+	private showing: IFoldersToShow | undefined;
+
+	/**
+	 * The last folders the window showed, kept apart from the empty workspace a quick chat or an untrusted session
+	 * shows for a while, so that they come back when nothing else is to be shown.
+	 */
+	private lastShown: IFoldersToShow | undefined;
+
+	/** Counts the changes of the trusted folders, so that a change still in flight can tell trust changed meanwhile. */
+	private trustVersion = 0;
+
 	private readonly workbenchScope: IObservable<URI | undefined>;
 	private readonly trustedFoldersChanged: IObservable<void>;
 
@@ -79,8 +96,10 @@ class SessionWorkspaceFolderMount extends Disposable {
 		super();
 		this.workbenchScope = observableFromEvent(this, workspaceContextService.onDidChangeWorkbenchScope, () => workspaceContextService.getWorkbenchScope());
 		this.trustedFoldersChanged = observableSignalFromEvent(this, workspaceTrustManagementService.onDidChangeTrustedFolders);
+		this._register(workspaceTrustManagementService.onDidChangeTrustedFolders(() => this.trustVersion++));
 		// The Agents window always shows a session, so only an editor window in Agents mode falls back when it shows no chat
 		const fallBackWhenNoChat = !environmentService.isSessionsWindow;
+		this.rememberShownFolders();
 		this._register(this.workspaceContextService.onDidChangeWorkspaceFolders(event => {
 			// Only a switch to another session's folders clears the history: entering or leaving Agents mode also changes the
 			// window's folders
@@ -88,12 +107,22 @@ class SessionWorkspaceFolderMount extends Disposable {
 				// Leaving the mode brings back the history from before it (see AgentsModeEditorHistoryContribution)
 				historyService.clearRecentlyOpened({ keepSaved: true });
 			}
+			if (isActive()) {
+				this.rememberShownFolders();
+			}
 		}));
 		this._register(autorun(reader => {
 			const activeChat = focusedSessionHostService.focusedHost.read(reader).chat.read(reader);
-			const target: MountTarget = activeChat || !fallBackWhenNoChat
-				? { kind: 'session', workspace: activeChat?.workspace.read(reader) }
-				: this.readFallbackTarget(reader) ?? { kind: 'shown', folders: this.readShownFolders() };
+			let target: MountTarget;
+			if (activeChat || !fallBackWhenNoChat) {
+				target = { kind: 'session', workspace: activeChat?.workspace.read(reader) };
+			} else {
+				// The last shown folders, or an untrusted filter folder, show once the user trusts them
+				target = this.readFallbackTarget(reader) ?? { kind: 'lastShown' };
+				if (target.kind !== 'session') {
+					this.trustedFoldersChanged.read(reader);
+				}
+			}
 			const token = cancelOnDispose(reader.store);
 			this.queue.queue(() => this.updateWorkspaceFolders(target, () => !token.isCancellationRequested && isActive())).catch(onUnexpectedError);
 		}));
@@ -101,7 +130,7 @@ class SessionWorkspaceFolderMount extends Disposable {
 
 	/**
 	 * What an editor window in Agents mode shows when no chat is shown, so that its workspace is as rarely empty as
-	 * possible: the untitled new session, else the folder picked in the Sessions filter, else the workspace it shows.
+	 * possible: the untitled new session, else the folder picked in the Sessions filter, else the last folders shown.
 	 */
 	private readFallbackTarget(reader: IReader): MountTarget | undefined {
 		const draftWorkspace = this.sessionsManagementService.newSession.read(reader)?.workspace.read(reader);
@@ -109,69 +138,101 @@ class SessionWorkspaceFolderMount extends Disposable {
 			return { kind: 'session', workspace: draftWorkspace };
 		}
 		const scope = this.workbenchScope.read(reader);
-		if (!scope) {
-			return undefined;
-		}
-		// An untrusted filter folder mounts once the user trusts it
-		this.trustedFoldersChanged.read(reader);
-		return { kind: 'scope', scope };
+		return scope ? { kind: 'scope', scope } : undefined;
 	}
 
-	/**
-	 * The folders the window shows now. Restoring them when nothing else is to be shown undoes a mount that was still
-	 * in flight, such as of a filter folder cleared meanwhile, which would otherwise stay.
-	 */
-	private readShownFolders(): IWorkspaceFolderCreationData[] {
-		return this.workspaceContextService.getWorkspace().folders.map(folder => ({ uri: folder.uri, name: folder.name }));
+	/** Remembers the window's folders, unless it shows none. */
+	private rememberShownFolders(): void {
+		const folders = this.workspaceContextService.getWorkspace().folders;
+		if (folders.length > 0) {
+			this.lastShown = {
+				folders: folders.map(folder => ({ uri: folder.uri, name: folder.name })),
+				// Folders this mount didn't show, such as the user's own, are only shown again while trusted
+				requiresTrust: this.showing?.requiresTrust ?? true,
+			};
+		}
 	}
 
 	private async updateWorkspaceFolders(target: MountTarget, isCurrent: () => boolean): Promise<void> {
-		if (!isCurrent()) {
-			return;
+		// The folders change waits on its participants, during which the target can go stale or the user can change
+		// trust: the change is then dropped, and the folders resolved again if only trust changed.
+		let trustVersion: number;
+		do {
+			if (!isCurrent()) {
+				return;
+			}
+			trustVersion = this.trustVersion;
+			const toShow = await this.resolveFolders(target);
+			if (!toShow || !isCurrent()) {
+				return;
+			}
+			await this.showFolders(toShow, () => isCurrent() && trustVersion === this.trustVersion);
+		} while (trustVersion !== this.trustVersion);
+	}
+
+	/** The folders to show for `target`, or `undefined` to keep those the window shows. */
+	private async resolveFolders(target: MountTarget): Promise<IFoldersToShow | undefined> {
+		if (target.kind === 'lastShown') {
+			const lastShown = this.lastShown;
+			if (!lastShown) {
+				return undefined;
+			}
+			const folders = await this.getReadableFolders(lastShown.folders);
+			if (folders.length === 0 || (lastShown.requiresTrust && !await this.areTrusted(folders))) {
+				return undefined;
+			}
+			return { folders, requiresTrust: lastShown.requiresTrust };
 		}
-		if (target.kind === 'shown') {
-			await this.showFolders(target.folders);
-			return;
+
+		if (target.kind === 'scope') {
+			const folders = await this.getReadableFolders([this.getScopeFolderData(target.scope)]);
+			// A filter folder this window can't read, or that the user doesn't trust, shows the last folders shown, as no
+			// filter folder does. Trust is never granted on the user's behalf, nor is its prompt shown.
+			if (folders.length === 0 || !await this.areTrusted(folders)) {
+				return this.resolveFolders({ kind: 'lastShown' });
+			}
+			return { folders, requiresTrust: true };
 		}
-		const workspace = target.kind === 'session' ? target.workspace : undefined;
+
+		const workspace = target.workspace;
 		// Auto-trust an isolated worktree VS Code created off a trusted repo, so a
 		// worktree session mounts without tripping the untrusted-folder backstop.
 		await ensureSessionWorktreesTrusted(workspace, this.workspaceTrustManagementService);
-		const sessionFolders = target.kind === 'scope' ? [this.getScopeFolderData(target.scope)] : this.getWorkspaceFolderData(workspace);
 		// A folder this window can't read, such as the web address of a session's repository, is no folder to mount.
-		const readable = await Promise.all(sessionFolders.map(folder => this.fileService.canHandleResource(folder.uri)));
-		const activeSessionFolders = sessionFolders.filter((_, index) => readable[index]);
+		const folders = await this.getReadableFolders(this.getWorkspaceFolderData(workspace));
+		const requiresTrust = !!workspace?.requiresWorkspaceTrust;
 
 		// Never mount untrusted folders: mounting one would flip the whole Agents
 		// Window into Restricted Mode. Sessions opened from the list are already
 		// gated on trust (see `ISessionsService.canOpenSession`); this backstop
 		// keeps paths that bypass that gate (e.g. startup restore) safe too.
-		const mountable = await Promise.all(activeSessionFolders.map(folder => target.kind === 'scope'
-			? this.isTrusted(folder.uri)
-			: this.isFolderMountable(workspace, folder.uri)));
-		if (!isCurrent()) {
-			return;
+		if (requiresTrust && !await this.areTrusted(folders)) {
+			return { folders: [], requiresTrust };
 		}
-
-		if (target.kind === 'scope' && (activeSessionFolders.length === 0 || mountable.some(isMountable => !isMountable))) {
-			// A filter folder this window can't read, or that the user doesn't trust, keeps the workspace it shows, as no
-			// filter folder does. Trust is never granted on the user's behalf, nor is its prompt shown.
-			return;
-		}
-		await this.showFolders(mountable.some(isMountable => !isMountable) ? [] : activeSessionFolders);
+		return { folders, requiresTrust };
 	}
 
-	private async showFolders(folders: readonly IWorkspaceFolderCreationData[]): Promise<void> {
+	private async getReadableFolders(folders: readonly IWorkspaceFolderCreationData[]): Promise<IWorkspaceFolderCreationData[]> {
+		const readable = await Promise.all(folders.map(folder => this.fileService.canHandleResource(folder.uri)));
+		return folders.filter((_, index) => readable[index]);
+	}
+
+	/**
+	 * Shows `toShow.folders` in the window. `isCurrent` is checked once the change's participants are done, right before
+	 * the folders change: a change that is no longer current changes no folders.
+	 */
+	private async showFolders(toShow: IFoldersToShow, isCurrent: () => boolean): Promise<void> {
+		const folders = toShow.folders;
 		const currentFolders = this.workspaceContextService.getWorkspace().folders;
 		if (folders.length === 0) {
 			if (currentFolders.length > 0) {
-				await this.switchFolders(() => this.workspaceEditingService.removeFolders(currentFolders.map(folder => folder.uri), { donotNotifyError: true, force: true }));
+				await this.switchFolders(toShow, () => this.workspaceEditingService.removeFolders(currentFolders.map(folder => folder.uri), { donotNotifyError: true, force: true, isCurrent }));
 			}
 			return;
 		}
 
 		if (currentFolders.length === 0) {
-			await this.workspaceEditingService.addFolders([...folders], true);
+			await this.withShowing(toShow, () => this.workspaceEditingService.updateFolders(0, 0, [...folders], { donotNotifyError: true, isCurrent }));
 			return;
 		}
 
@@ -183,15 +244,24 @@ class SessionWorkspaceFolderMount extends Disposable {
 			return;
 		}
 
-		await this.switchFolders(() => this.workspaceEditingService.updateFolders(0, currentFolders.length, [...folders], { donotNotifyError: true, force: true }));
+		await this.switchFolders(toShow, () => this.workspaceEditingService.updateFolders(0, currentFolders.length, [...folders], { donotNotifyError: true, force: true, isCurrent }));
 	}
 
-	private async switchFolders(update: () => Promise<void>): Promise<void> {
+	private async switchFolders(toShow: IFoldersToShow, update: () => Promise<void>): Promise<void> {
 		this.switchingFolders = true;
+		try {
+			await this.withShowing(toShow, update);
+		} finally {
+			this.switchingFolders = false;
+		}
+	}
+
+	private async withShowing(toShow: IFoldersToShow, update: () => Promise<void>): Promise<void> {
+		this.showing = toShow;
 		try {
 			await update();
 		} finally {
-			this.switchingFolders = false;
+			this.showing = undefined;
 		}
 	}
 
@@ -216,20 +286,8 @@ class SessionWorkspaceFolderMount extends Disposable {
 		return { uri: scope, name: this.workspaceFolderLabelService.getWorkspaceFolderLabel(new WorkspaceFolder({ uri: scope, name, index: 0 })) ?? name };
 	}
 
-	/**
-	 * Whether `uri` may be mounted as the workspace folder. A session that
-	 * requires workspace trust may only mount a trusted folder; anything else is
-	 * left unmounted so the window never enters Restricted Mode behind the user's
-	 * back. Sessions that don't require trust (e.g. virtual/cloud) always mount.
-	 */
-	private async isFolderMountable(workspace: ISessionWorkspace | undefined, uri: URI): Promise<boolean> {
-		if (!workspace?.requiresWorkspaceTrust) {
-			return true;
-		}
-		return this.isTrusted(uri);
-	}
-
-	private async isTrusted(uri: URI): Promise<boolean> {
-		return (await this.workspaceTrustManagementService.getUriTrustInfo(uri)).trusted;
+	private async areTrusted(folders: readonly IWorkspaceFolderCreationData[]): Promise<boolean> {
+		const trustInfos = await Promise.all(folders.map(folder => this.workspaceTrustManagementService.getUriTrustInfo(folder.uri)));
+		return trustInfos.every(trustInfo => trustInfo.trusted);
 	}
 }

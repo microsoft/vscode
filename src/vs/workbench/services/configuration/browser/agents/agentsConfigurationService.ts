@@ -29,7 +29,8 @@ import { INotificationService, Severity } from '../../../../../platform/notifica
 import { IPolicyService, NullPolicyService } from '../../../../../platform/policy/common/policy.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, IWorkspaceFolder, WorkbenchState, Workspace } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceFoldersChangeEvent, IWorkspaceFolder, WorkbenchState, Workspace } from '../../../../../platform/workspace/common/workspace.js';
+import { AgentsWorkspaceContextService } from './agentsWorkspaceContextService.js';
 import { ApplicationConfiguration, DefaultConfiguration, FolderConfiguration, UserConfiguration, WorkspaceConfiguration } from '../configuration.js';
 import { APPLICATION_SCOPES, APPLY_ALL_PROFILES_SETTING, PROFILE_SCOPES, FOLDER_CONFIG_FOLDER_NAME, FOLDER_SETTINGS_PATH, IConfigurationCache, IWorkbenchConfigurationService, RestrictedSettings } from '../../common/configuration.js';
 import { Configuration } from '../../common/configurationModels.js';
@@ -116,7 +117,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 
 	constructor(
 		userDataProfileService: IUserDataProfileService,
-		private readonly workspaceService: IWorkspaceContextService,
+		private readonly workspaceService: AgentsWorkspaceContextService,
 		private readonly uriIdentityService: IUriIdentityService,
 		private readonly fileService: IFileService,
 		policyService: IPolicyService,
@@ -161,6 +162,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		this._register(this.workspaceConfiguration.onDidUpdateConfiguration(() => this.onWorkspaceConfigurationChanged()));
 		this._register(this.workspaceService.onWillChangeWorkspaceFolders(e => e.join(this.loadAddedFolderConfigurations(e.changes))));
 		this._register(this.workspaceService.onDidChangeWorkspaceFolders(e => this.onWorkspaceFoldersChanged(e)));
+		this._register(this.workspaceService.onDidDropWorkspaceFoldersChange(e => this.onWorkspaceFoldersChangeDropped(e)));
 	}
 
 	async initialize(): Promise<void> {
@@ -546,6 +548,18 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		}
 		if (keys.length || overrides.length) {
 			this.triggerConfigurationChange({ keys, overrides }, previousData, ConfigurationTarget.WORKSPACE_FOLDER, pending?.previousWorkspace);
+		}
+	}
+
+	/**
+	 * Forgets the settings loaded for the folders of a change that was dropped, so they are neither visible nor
+	 * watched; nothing was fired for them.
+	 */
+	private onWorkspaceFoldersChangeDropped(e: IWorkspaceFoldersChangeEvent): void {
+		this.pendingFolderChanges.delete(e);
+		for (const folder of e.added) {
+			this._configuration.compareAndDeleteFolderConfiguration(folder.uri);
+			this.cachedFolderConfigs.deleteAndDispose(folder.uri);
 		}
 	}
 

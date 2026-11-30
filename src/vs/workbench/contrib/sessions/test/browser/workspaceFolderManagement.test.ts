@@ -35,10 +35,11 @@ import { IChatSessionsService } from '../../../chat/common/chatSessionsService.j
 import { IChatWidgetHistoryService } from '../../../chat/common/widget/chatWidgetHistoryService.js';
 import { SessionsManagementService } from '../../browser/sessionsManagementService.js';
 import { ISessionsProvidersService } from '../../browser/sessionsProvidersService.js';
-import { IWorkspaceEditingService } from '../../../../services/workspaces/common/workspaceEditing.js';
+import { IWorkspaceEditingService, IWorkspaceFoldersEditOptions } from '../../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
 import { FocusedSessionHostService } from '../../browser/sessionHostService.js';
 import { WorkspaceFolderManagementContribution } from '../../browser/workspaceFolderManagement.js';
+import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat } from './sessionHostTestUtils.js';
 
 const stubChat = {
@@ -159,16 +160,22 @@ class TestWorkspaceEditing extends mock<IWorkspaceEditingService>() {
 		this.replaceFolders([...folders]);
 	}
 
-	override async removeFolders(folders: URI[]): Promise<void> {
+	override async removeFolders(folders: URI[], options?: IWorkspaceFoldersEditOptions): Promise<void> {
 		this.removeFoldersCalls.push([...folders]);
 		await this.waitForRelease();
-		this.replaceFolders([]);
+		if (options?.isCurrent?.() !== false) {
+			this.replaceFolders([]);
+		}
 	}
 
-	override async updateFolders(_index: number, _deleteCount: number, folders: IWorkspaceFolderCreationData[] | undefined): Promise<void> {
-		this.updateFoldersCalls.push(folders ? [...folders] : []);
+	override async updateFolders(_index: number, deleteCount: number, folders: IWorkspaceFolderCreationData[] | undefined, options?: IWorkspaceFoldersEditOptions): Promise<void> {
+		// Like the editing service, an update that deletes nothing adds the folders
+		(deleteCount === 0 ? this.addFoldersCalls : this.updateFoldersCalls).push(folders ? [...folders] : []);
 		await this.waitForRelease();
-		this.replaceFolders([...(folders ?? [])]);
+		// Like the Agents workspace, a change no longer current once its participants are done changes no folders
+		if (options?.isCurrent?.() !== false) {
+			this.replaceFolders(deleteCount === 0 ? [...this.folders, ...(folders ?? [])] : [...(folders ?? [])]);
+		}
 	}
 
 	private replaceFolders(folders: IWorkspaceFolderCreationData[]): void {
@@ -192,6 +199,12 @@ class TestWorkspaceTrust extends mock<IWorkspaceTrustManagementService>() {
 	/** The user trusts `uri`, e.g. from the trust editor. */
 	trust(uri: URI): void {
 		this.trusted.add(uri.toString());
+		this.trustedFoldersChanged.fire();
+	}
+
+	/** The user no longer trusts `uri`. */
+	distrust(uri: URI): void {
+		this.trusted.delete(uri.toString());
 		this.trustedFoldersChanged.fire();
 	}
 
@@ -219,6 +232,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		createFocusedSessionHostService?: () => IFocusedSessionHostService;
 		canHandleResource?: IFileService['canHandleResource'];
 		sessionsManagementService?: (workspaceTrust: TestWorkspaceTrust) => ISessionsManagementService;
+		/** The real Agents workspace, whose folder edits wait on their participants, as the window's workspace. */
+		agentsWorkspace?: AgentsWorkspaceContextService;
 	} = {}) {
 		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const newSession = observableValue<ISession | undefined>('newSession', undefined);
@@ -226,6 +241,10 @@ suite('WorkspaceFolderManagementContribution', () => {
 		let scope: URI | undefined;
 		// Mirrors the Sessions filter: picking a folder sets the window's workbench scope
 		const setScope = (uri: URI | undefined) => {
+			if (options.agentsWorkspace) {
+				options.agentsWorkspace.setWorkbenchScope(uri);
+				return;
+			}
 			scope = uri;
 			scopeChanged.fire(uri);
 		};
@@ -274,8 +293,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IFocusedSessionHostService, options.createFocusedSessionHostService?.() ?? focusedSessionHostServiceOf(activeSession));
 		instantiationService.stub(IUriIdentityService, uriIdentityService);
-		instantiationService.stub(IWorkspaceContextService, workspaceContextService);
-		instantiationService.stub(IWorkspaceEditingService, workspaceEditing);
+		instantiationService.stub(IWorkspaceContextService, options.agentsWorkspace ?? workspaceContextService);
+		instantiationService.stub(IWorkspaceEditingService, options.agentsWorkspace ?? workspaceEditing);
 		instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrust);
 		instantiationService.stub(IWorkspaceFolderLabelService, folderLabel);
 		instantiationService.stub(IHistoryService, historyService);
@@ -887,6 +906,131 @@ suite('WorkspaceFolderManagementContribution', () => {
 		await settle();
 
 		assert.deepStrictEqual(mountedPaths(workspaceEditing), ['/chat']);
+	});
+
+	test('shows the last shown workspace again when a quick chat that emptied the window is left', async () => {
+		const { activeSession, workspaceEditing } = createContribution();
+		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/a'), false)), undefined);
+		await settle();
+		activeSession.set(makeActiveSession('quick', undefined), undefined);
+		await settle();
+		const quickChat = mountedPaths(workspaceEditing);
+
+		activeSession.set(undefined, undefined);
+		await settle();
+
+		assert.deepStrictEqual({ quickChat, quickChatLeft: mountedPaths(workspaceEditing) }, { quickChat: [], quickChatLeft: ['/a'] });
+	});
+
+	test('shows the last shown workspace again when an untrusted untitled new session is discarded and the Sessions filter has no eligible folder', async () => {
+		const { activeSession, newSession, setScope, workspaceEditing } = createContribution();
+		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/a'), false)), undefined);
+		await settle();
+		activeSession.set(undefined, undefined);
+		newSession.set(makeDraft(makeWorkspace(localFolder('/untrusted-draft'), true)), undefined);
+		await settle();
+		const untrustedDraft = mountedPaths(workspaceEditing);
+
+		setScope(URI.file('/untrusted-filter'));
+		newSession.set(undefined, undefined);
+		await settle();
+
+		assert.deepStrictEqual({ untrustedDraft, draftDiscarded: mountedPaths(workspaceEditing) }, { untrustedDraft: [], draftDiscarded: ['/a'] });
+	});
+
+	suite('at the Agents workspace, whose folder changes wait on their participants', () => {
+
+		function createWithAgentsWorkspace() {
+			const agentsWorkspace = disposables.add(new AgentsWorkspaceContextService({ id: 'agents-mode' }, upcastPartial<IUriIdentityService>({ extUri })));
+			const contribution = createContribution({ agentsWorkspace });
+			const folderChanges: { added: string[]; removed: string[] }[] = [];
+			disposables.add(agentsWorkspace.onDidChangeWorkspaceFolders(e => folderChanges.push({ added: e.added.map(folder => folder.uri.path), removed: e.removed.map(folder => folder.uri.path) })));
+			/** Holds the next folders change in its participants, as loading the added folders' settings does. */
+			const holdNextChange = () => {
+				const hold = { started: new DeferredPromise<void>(), release: new DeferredPromise<void>() };
+				const listener = agentsWorkspace.onWillChangeWorkspaceFolders(e => {
+					listener.dispose();
+					hold.started.complete();
+					e.join(hold.release.p);
+				});
+				return hold;
+			};
+			const mounted = () => agentsWorkspace.getWorkspace().folders.map(folder => folder.uri.path);
+			return { ...contribution, agentsWorkspace, folderChanges, holdNextChange, mounted };
+		}
+
+		async function showChatThenLeaveIt(activeSession: ReturnType<typeof createContribution>['activeSession']): Promise<void> {
+			activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/chat'), false)), undefined);
+			await settle();
+			activeSession.set(undefined, undefined);
+			await settle();
+		}
+
+		test('drops the Sessions filter folder still being mounted when the filter is cleared', async () => {
+			const { activeSession, setScope, folderChanges, holdNextChange, mounted } = createWithAgentsWorkspace();
+			await showChatThenLeaveIt(activeSession);
+
+			const hold = holdNextChange();
+			setScope(URI.file('/filter'));
+			await hold.started.p;
+			setScope(undefined);
+			await hold.release.complete();
+			await settle();
+
+			assert.deepStrictEqual({ folderChanges, mounted: mounted() }, { folderChanges: [{ added: ['/chat'], removed: [] }], mounted: ['/chat'] });
+		});
+
+		test('drops the Sessions filter folder still being mounted when the filter changes to a folder that can\'t be shown', async () => {
+			const { activeSession, setScope, folderChanges, holdNextChange, mounted } = createWithAgentsWorkspace();
+			await showChatThenLeaveIt(activeSession);
+
+			const untrustedHold = holdNextChange();
+			setScope(URI.file('/filter'));
+			await untrustedHold.started.p;
+			setScope(URI.file('/untrusted-filter'));
+			await untrustedHold.release.complete();
+			await settle();
+			const afterUntrusted = mounted();
+			const unreadableHold = holdNextChange();
+			setScope(URI.file('/other-filter'));
+			await unreadableHold.started.p;
+			setScope(URI.parse('https://example.com/repo'));
+			await unreadableHold.release.complete();
+			await settle();
+
+			assert.deepStrictEqual({ folderChanges, afterUntrusted, afterUnreadable: mounted() }, {
+				folderChanges: [{ added: ['/chat'], removed: [] }],
+				afterUntrusted: ['/chat'],
+				afterUnreadable: ['/chat'],
+			});
+		});
+
+		test('drops a folder still being mounted when the user stops trusting it', async () => {
+			const { activeSession, newSession, setScope, workspaceTrust, folderChanges, holdNextChange, mounted } = createWithAgentsWorkspace();
+			await showChatThenLeaveIt(activeSession);
+
+			const filterHold = holdNextChange();
+			setScope(URI.file('/filter'));
+			await filterHold.started.p;
+			workspaceTrust.distrust(URI.file('/filter'));
+			await filterHold.release.complete();
+			await settle();
+			const afterFilter = mounted();
+			workspaceTrust.trust(URI.file('/draft'));
+			const draftHold = holdNextChange();
+			newSession.set(makeDraft(makeWorkspace(localFolder('/draft'), true)), undefined);
+			await draftHold.started.p;
+			workspaceTrust.distrust(URI.file('/draft'));
+			await draftHold.release.complete();
+			await settle();
+
+			// The untrusted draft leaves the window empty, as when it was never trusted
+			assert.deepStrictEqual({ folderChanges, afterFilter, afterDraft: mounted() }, {
+				folderChanges: [{ added: ['/chat'], removed: [] }, { added: [], removed: ['/chat'] }],
+				afterFilter: ['/chat'],
+				afterDraft: [],
+			});
+		});
 	});
 
 	/**
