@@ -1900,6 +1900,16 @@ export class SCMViewPane extends ViewPane {
 	}
 
 	private onDidActiveEditorChange(): void {
+		this.revealActiveEditorResource(true);
+	}
+
+	/**
+	 * Reveals the resource of the active editor in the tree.
+	 * @param expandCollapsed Whether to expand the collapsed ancestors of the
+	 * resource. When `false`, a resource that is hidden in a collapsed group
+	 * or folder is left as is, so that the collapse state set by the user is kept.
+	 */
+	private revealActiveEditorResource(expandCollapsed: boolean): void {
 		if (!this.configurationService.getValue<boolean>('scm.autoReveal')) {
 			return;
 		}
@@ -1937,6 +1947,10 @@ export class SCMViewPane extends ViewPane {
 								: groupItem.resources.find(r => this.uriIdentityService.extUri.isEqual(r.sourceUri, uri));
 
 							if (resource) {
+								if (!expandCollapsed && this.isHiddenByCollapsedAncestor(resource)) {
+									continue;
+								}
+
 								await this.tree.expandTo(resource);
 								this.tree.reveal(resource);
 
@@ -1947,6 +1961,23 @@ export class SCMViewPane extends ViewPane {
 						}
 					}
 				}));
+	}
+
+	private isHiddenByCollapsedAncestor(element: TreeElement): boolean {
+		if (!this.tree.hasNode(element)) {
+			return true;
+		}
+
+		let parent = this.tree.getParentElement(element);
+		while (parent && !isSCMViewService(parent)) {
+			if (this.tree.isCollapsed(parent)) {
+				return true;
+			}
+
+			parent = this.tree.getParentElement(parent);
+		}
+
+		return false;
 	}
 
 	private onDidChangeVisibleRepositories({ added, removed }: ISCMViewVisibleRepositoryChangeEvent): void {
@@ -2000,7 +2031,7 @@ export class SCMViewPane extends ViewPane {
 		}
 
 		this.updateChildren();
-		this.onDidActiveEditorChange();
+		this.revealActiveEditorResource(false);
 	}
 
 	private onListContextMenu(e: ITreeContextMenuEvent<TreeElement | null>): void {
