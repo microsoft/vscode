@@ -177,7 +177,7 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
-import { answeredByAssistantMessage, appliedSteerMarkdown, editDecisionRequestId, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, type CopilotNextActionPredictionHub, type INextActionPredictionSettings } from './copilotNextActionPrediction.js';
+import { answeredByAssistantMessage, appliedSteerMessage, editDecisionRequestId, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, type CopilotNextActionPredictionHub, type INextActionPredictionSettings } from './copilotNextActionPrediction.js';
 import { readNextActionSuggestionId, withAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
@@ -3138,7 +3138,8 @@ export class CopilotAgentSession extends Disposable {
 			turnId: newTurnId,
 			startedAt: new Date().toISOString(),
 			message: steering.pendingMessage.message,
-			queuedMessageId: steering.pendingMessage.id,
+			// A steer Next Action Prediction applied was never one of the chat's pending messages.
+			...(steering.pendingMessage.id ? { queuedMessageId: steering.pendingMessage.id } : {}),
 		});
 		// Mirror `resetTurnState` so per-turn counters/mappings (usage total,
 		// streaming part ids) don't bleed from the preempted turn into the new
@@ -8583,19 +8584,29 @@ export class CopilotAgentSession extends Disposable {
 		return bridge;
 	}
 
-	/** A steer Next Action Prediction applied shows in the running turn as the assistant's, in its own part (CLIENTS.md 4.4). */
-	private _emitAppliedSteer(text: string): void {
-		const state = this._getResponsePartState(undefined);
-		if (!state || !this._currentTurn.value) {
+	/**
+	 * A steer Next Action Prediction applied starts its own turn, as the user's steering does: the running turn completes,
+	 * and the agent's work after the steer belongs to the steer's turn, whose message clients label as the assistant's
+	 * (CLIENTS.md 4.4). History restores it the same way, from the steer's `user.message`.
+	 */
+	private _beginAppliedSteerTurn(e: SessionEventPayload<'user.message'>): void {
+		this._beginSteeringTurn({ pendingMessage: { id: '', message: appliedSteerMessage(e.data.content) }, sender: undefined }, e);
+		const turn = this._currentTurn.value;
+		if (!turn) {
 			return;
 		}
-		// The agent's next words start a new part after it.
-		state.markdownPartIds.delete('');
-		this._emitAction({
-			type: ActionType.ChatResponsePart,
-			turnId: this._turnId,
-			part: { kind: ResponsePartKind.Markdown, id: generateUuid(), content: appliedSteerMarkdown(text) },
-		}, undefined, true);
+		this.turnInteractionCorrelation.resolveSteering(turn.id, e.data.interactionId, e.data.delivery);
+		if (e.data.turnId) {
+			this._recordHostSdkTurn(e.data.turnId, this._turnId);
+		}
+		if (e.data.interactionId) {
+			this._recordTurnInteraction(e.data.interactionId);
+			this._recordInteractionOfTurn(e.id, e.data.interactionId);
+		}
+		// Fork and truncation address the turn by its `user.message`, as for any turn a message starts.
+		void this._withDatabase(db => db.setTurnEventId(turn.id, e.id)).catch(error =>
+			this._logService.error(`[Copilot:${this.sessionId}] Failed to persist the applied steer's turn event id`, error));
+		turn.completeEventId(e.id);
 	}
 
 	/** The runtime's interaction id of the turn whose edits of the file at `uri` an edit decision is about (CLIENTS.md 3.12). */
@@ -11976,7 +11987,7 @@ export class CopilotAgentSession extends Disposable {
 			this._grepSearchNudge.recordUserMessage(e);
 			if (isSyntheticUserMessage(e)) {
 				if (isNextActionPredictionSteer(e)) {
-					this._emitAppliedSteer(e.data.content);
+					this._beginAppliedSteerTurn(e);
 				}
 				return;
 			}

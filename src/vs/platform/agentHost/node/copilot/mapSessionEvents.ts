@@ -27,7 +27,7 @@ import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '
 import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPhaseToolCallId, isCopilotFusionEvent, getFusionPhasePresentation, isProvisionalFusionConversationEvent } from './copilotFusionProgress.js';
 import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
-import { answeredByAssistantMessage, appliedSteerMarkdown, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
+import { answeredByAssistantMessage, appliedSteerMessage, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
 import { withAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
 import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
@@ -901,9 +901,15 @@ export async function mapSessionEvents(
 			}
 			case 'user.message': {
 				if (isSyntheticUserMessage(e)) {
-					// A steer Next Action Prediction applied shows in its turn as the assistant's (CLIENTS.md 4.4).
-					if (isNextActionPredictionSteer(e) && parentBuilder) {
-						parentBuilder.responseParts.push({ kind: ResponsePartKind.Markdown, id: e.id ?? generateUuid(), content: appliedSteerMarkdown(e.data.content ?? '') });
+					// A steer Next Action Prediction applied starts its own turn, as the user's steering does, labeled
+					// as the assistant's (CLIENTS.md 4.4). Its turn id round-trips to the SDK boundary like any other.
+					if (isNextActionPredictionSteer(e) && e.id) {
+						flushParent();
+						fusionReplay.beginTurn(e.id);
+						parentBuilder = newTurnBuilder(e.id, '', { startedAt: currentEventTimestamp });
+						parentBuilder.message = { ...appliedSteerMessage(e.data.content ?? ''), ...(currentModel ? { model: currentModel } : {}), ...(currentAgent ? { agent: currentAgent } : {}) };
+						fusionReplay.drain(parentBuilder.responseParts);
+						rootRequestActive = true;
 					}
 					continue;
 				}

@@ -32,13 +32,13 @@ import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.j
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIncludeUnsentInputConfigKey } from '../../common/agentHostSchema.js';
-import { isAnsweredByNextActionPrediction, readNextActionSuggestionId, withNextActionSuggestionId, withoutAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { isAnsweredByNextActionPrediction, isNextActionPredictionSteerMessage, readNextActionSuggestionId, withNextActionSuggestionId, withoutAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { normalizeCAPIBilling } from '../../common/meta/vscode/agentModelPricing.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildDefaultChatUri, ChatInputAnswerState, ChatInputResponseKind, ResponsePartKind, ToolCallStatus } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, ChatInputAnswerState, ChatInputResponseKind, MessageKind, ResponsePartKind, ToolCallStatus } from '../../common/state/sessionState.js';
 import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import type { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
@@ -765,14 +765,15 @@ class LiveHost {
 			const steers = events.filter(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction');
 			const napEvents = () => readJsonl(join(host.napHome, 'telemetry')).map(r => [String(r.name).split('/')[1], ...['generation_trigger', 'outcome', 'reason', 'configured_by'].map(k => (r.properties as Record<string, string>)[k] ?? '')].join(' '));
 			assert.ok(steers.length > 0, `NAP applied a steer. NAP's events: ${napEvents().join('; ')}`);
-			const parts = actions.flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.Markdown ? [a.part.content] : []);
-			assert.ok(parts.some(p => p.startsWith('**Steered by your assistant:**')), 'The running turn shows the steer as the assistant\'s');
+			// It starts its own turn, as the user's steering does, with NAP's text alone, from the assistant rather than the user.
+			const steerTurns = actions.flatMap(a => a.type === ActionType.ChatTurnStarted && isNextActionPredictionSteerMessage(a.message._meta) ? [a.message] : []);
+			assert.deepStrictEqual(steerTurns.map(m => ({ text: m.text, origin: m.origin.kind })), steers.map(e => ({ text: (e.data as { content: string }).content, origin: MessageKind.Agent })), 'Each applied steer starts a turn labeled the assistant\'s');
 
 			notes.harness = {
 				question: requested.map(e => e.data),
 				answer: completed.map(e => e.data),
 				steers: steers.map(e => ({ content: (e.data as { content?: string }).content, nextActionSuggestionId: (e.data as { nextActionSuggestionId?: string }).nextActionSuggestionId, noteForTheModelOnly: !!(e.data as { transformedContent?: string }).transformedContent?.includes('<system_reminder>') })),
-				toolLabels, steerParts: parts.filter(p => p.startsWith('**Steered by your assistant:**')),
+				toolLabels, steerTurns: steerTurns.map(m => m.text),
 			};
 			const turns = await host.agent.chats.getMessages(c.chat, c.context);
 			const history = JSON.stringify(turns);
@@ -788,7 +789,7 @@ class LiveHost {
 				labeled: true,
 				questionParts: false,
 			}, `History: ${JSON.stringify(answeredCalls).slice(0, 2000)}`);
-			assert.ok(history.includes('Steered by your assistant'), 'History labels the steer');
+			assert.deepStrictEqual(turns.filter(t => isNextActionPredictionSteerMessage(t.message._meta)).map(t => ({ text: t.message.text, origin: t.message.origin.kind })), steerTurns.map(m => ({ text: m.text, origin: m.origin.kind })), 'History restores each steer as its own turn, labeled the assistant\'s');
 			assert.ok(!history.includes('system_reminder'), 'The note never reaches the transcript');
 			assert.ok(!JSON.stringify(actions).includes('system_reminder'), 'The note never reaches the live transcript');
 

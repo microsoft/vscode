@@ -19761,18 +19761,28 @@ Use the attached image as context.
 			assert.strictEqual(turnStarted, undefined, 'synthetic user messages should not promote steering to a turn');
 		});
 
-		test('a steer Next Action Prediction applied shows in the running turn as the assistant\'s, without its note for the model', async () => {
+		test('a steer Next Action Prediction applied starts its own turn, as steering does, labeled the assistant\'s and without its note for the model', async () => {
 			const { session, mockSession, signals } = await createAgentSession(disposables);
 			session.resetTurnState('turn-original');
 
 			mockSession.fire('user.message', {
 				content: 'Run the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>',
 				source: 'next-action-prediction',
+				interactionId: 'interaction-steer',
 			} as SessionEventPayload<'user.message'>['data']);
+			mockSession.fire('assistant.message_delta', { deltaContent: 'Running them' } as SessionEventPayload<'assistant.message_delta'>['data']);
 
 			const actions = getActions(signals);
-			assert.strictEqual(actions.find(a => a.type === ActionType.ChatTurnStarted), undefined);
-			assert.deepStrictEqual(actions.flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.Markdown ? [a.part.content] : []), ['**Steered by your assistant:** Run the unit tests']);
+			const started = actions.filter(a => a.type === ActionType.ChatTurnStarted);
+			assert.deepStrictEqual({
+				completedOriginal: actions.some(a => a.type === ActionType.ChatTurnComplete && a.turnId === 'turn-original'),
+				started: started.map(a => ({ message: a.message, queued: hasKey(a, { queuedMessageId: true }) })),
+				markdown: actions.flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.Markdown ? [{ turn: a.turnId === started[0]?.turnId ? 'steer' : a.turnId, content: a.part.content }] : []),
+			}, {
+				completedOriginal: true,
+				started: [{ message: { text: 'Run the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } }, queued: false }],
+				markdown: [{ turn: 'steer', content: 'Running them' }],
+			});
 		});
 
 		test('does not flip turns for subagent user messages', async () => {

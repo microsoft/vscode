@@ -153,6 +153,8 @@ export interface IChatRequestViewModel {
 	readonly artifactRequest?: IChatRequestModel['artifactRequest'];
 	readonly systemInitiatedLabel?: string;
 	readonly origin?: IChatRequestModel['origin'];
+	/** The agent host's metadata of the message that started the request. */
+	readonly agentHostMetadata?: IChatRequestModel['agentHostMetadata'];
 }
 
 export interface IChatResponseRenderData {
@@ -733,6 +735,10 @@ class ChatRequestViewModel implements IChatRequestViewModel {
 
 	get systemInitiatedLabel() {
 		return this._model.systemInitiatedLabel;
+	}
+
+	get agentHostMetadata() {
+		return this._model.agentHostMetadata;
 	}
 
 	constructor(

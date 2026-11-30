@@ -64,3 +64,24 @@ export function withoutAnsweredByNextActionPrediction<T extends object>(request:
 export function isAnsweredByNextActionPrediction(request: object | undefined): boolean {
 	return (request as { _meta?: Record<string, unknown> } | undefined)?._meta?.[NextActionPredictionAnsweredByMetaKey] === 'next_action_prediction';
 }
+
+/**
+ * On an AHP `Message`'s `_meta`: the SDK `source` of the `user.message` it projects, as the AHP convention names it. A
+ * steer the Copilot runtime's Next Action Prediction applied in autopilot carries {@link NextActionPredictionMessageSource}:
+ * clients show it as the user's assistant's message, labeled "Steered by your assistant", never as the user's own
+ * (CLIENTS.md 4.4).
+ */
+export const NextActionPredictionSourceMetaKey = 'copilot.source';
+
+/** The `source` of a steer the runtime's harness applied itself, in autopilot. */
+export const NextActionPredictionMessageSource = 'next-action-prediction';
+
+/** `meta` marking its message as a steer Next Action Prediction applied; other entries are kept. */
+export function withNextActionPredictionSteer(meta: Readonly<Record<string, unknown>> | undefined): Record<string, unknown> {
+	return { ...meta, [NextActionPredictionSourceMetaKey]: NextActionPredictionMessageSource };
+}
+
+/** Whether a message's `_meta` marks it as a steer Next Action Prediction applied. */
+export function isNextActionPredictionSteerMessage(meta: Readonly<Record<string, unknown>> | undefined): boolean {
+	return meta?.[NextActionPredictionSourceMetaKey] === NextActionPredictionMessageSource;
+}

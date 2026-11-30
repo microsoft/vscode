@@ -5,7 +5,6 @@
 
 import type { CopilotSession, NextActionActivityEvent, NextActionEditDecision, NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionPredictionUpdatePresenceRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import { raceTimeout } from '../../../../base/common/async.js';
-import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.js';
 import { localize } from '../../../../nls.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
@@ -13,7 +12,9 @@ import { ResourceMap } from '../../../../base/common/map.js';
 import { URI } from '../../../../base/common/uri.js';
 import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
+import { NextActionPredictionMessageSource, withNextActionPredictionSteer } from '../../common/meta/agentNextActionPredictionMeta.js';
 import type { ISessionDatabase } from '../../common/sessionDataService.js';
+import { MessageKind, type Message } from '../../common/state/sessionState.js';
 import { isFileEditPath } from '../fileEditPath.js';
 import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
@@ -34,9 +35,6 @@ export interface ICopilotNextActionPredictionSession {
 	};
 }
 
-/** The `source` of a steer the runtime's harness applied itself, in autopilot (CLIENTS.md 4.4). */
-export const NextActionPredictionMessageSource = 'next-action-prediction';
-
 /** A root `user.message` that is a steer Next Action Prediction applied: never the user's own message. */
 export function isNextActionPredictionSteer(event: { readonly type: string; readonly agentId?: string; readonly data?: unknown }): boolean {
 	const source = event.type === 'user.message' ? (event.data as { readonly source?: unknown } | undefined)?.source : undefined;
@@ -48,9 +46,13 @@ export function withoutModelNote(text: string): string {
 	return text.replace(/\s*<system_reminder>[\s\S]*?<\/system_reminder>\s*$/, '');
 }
 
-/** An applied steer as the turn shows it: labeled the assistant's, with its text alone. */
-export function appliedSteerMarkdown(text: string): string {
-	return localize('nextActionPrediction.appliedSteer', "**Steered by your assistant:** {0}", escapeMarkdownSyntaxTokens(withoutModelNote(text)));
+/**
+ * An applied steer as the message of its own turn, as the user's steering starts one (CLIENTS.md 4.4): its text alone,
+ * never the note for the model (4.5), from the user's assistant rather than the user, so it has none of the user's
+ * authority, and marked so clients label it "Steered by your assistant".
+ */
+export function appliedSteerMessage(text: string): Message {
+	return { text: withoutModelNote(text), origin: { kind: MessageKind.Agent }, _meta: withNextActionPredictionSteer(undefined) };
 }
 
 /** Whether an `ask_user` result's tool telemetry says Next Action Prediction answered it (`answered_by`). */

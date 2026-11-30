@@ -2737,7 +2737,7 @@ suite('mapSessionEvents — history replay', () => {
 		]);
 	});
 
-	test('a steer Next Action Prediction applied shows in its turn as the assistant\'s, and an answer it gave reads as its own', async () => {
+	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s, and an answer it gave reads as its own', async () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
 			{ type: 'tool.execution_start', data: { toolCallId: 'ask', toolName: 'ask_user', arguments: { question: 'Which runner?' } } },
@@ -2748,15 +2748,16 @@ suite('mapSessionEvents — history replay', () => {
 
 		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
 
-		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event']);
+		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event', 'steer-event']);
 		const parts = turns[0].responseParts;
 		const ask = parts.find(p => p.kind === ResponsePartKind.ToolCall);
 		assert.ok(ask?.kind === ResponsePartKind.ToolCall && ask.toolCall.status === ToolCallStatus.Completed);
 		assert.deepStrictEqual({ label: ask.toolCall.pastTenseMessage, marked: isAnsweredByNextActionPrediction(ask.toolCall) }, { label: 'Answered by your assistant: mocha', marked: true });
-		assert.deepStrictEqual(partKinds(parts.filter(p => p.kind === ResponsePartKind.Markdown)), [
-			{ kind: ResponsePartKind.Markdown, content: '**Steered by your assistant:** Run \\*only\\* the unit tests' },
-			{ kind: ResponsePartKind.Markdown, content: 'Done.' },
-		]);
+		assert.deepStrictEqual(partKinds(parts.filter(p => p.kind === ResponsePartKind.Markdown)), []);
+		assert.deepStrictEqual({ message: turns[1].message, parts: partKinds(turns[1].responseParts) }, {
+			message: { text: 'Run *only* the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } },
+			parts: [{ kind: ResponsePartKind.Markdown, content: 'Done.' }],
+		});
 	});
 
 	test('a structured question Next Action Prediction answered is one call in history, which shows the answer in its place', async () => {
