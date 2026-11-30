@@ -403,8 +403,10 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	 * Scans each workspace folder, looking for git repositories. By
 	 * default it scans one level deep but that can be changed using
 	 * the git.repositoryScanMaxDepth setting.
+	 *
+	 * @param workspaceFolders The folders to scan, the workspace folders by default. Tests scan other folders.
 	 */
-	private async scanWorkspaceFolders(): Promise<void> {
+	async scanWorkspaceFolders(workspaceFolders: readonly WorkspaceFolder[] = workspace.workspaceFolders ?? []): Promise<void> {
 		try {
 			const config = workspace.getConfiguration('git');
 			const autoRepositoryDetection = config.get<boolean | 'subFolders' | 'openEditors'>('autoRepositoryDetection');
@@ -413,7 +415,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				return;
 			}
 
-			await Promise.all((workspace.workspaceFolders || []).map(async folder => {
+			await Promise.all(workspaceFolders.map(async folder => {
 				const root = folder.uri.fsPath;
 				this.logger.trace(`[Model][scanWorkspaceFolders] Workspace folder: ${root}`);
 
