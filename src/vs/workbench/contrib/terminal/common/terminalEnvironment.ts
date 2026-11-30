@@ -312,8 +312,8 @@ export async function getInheritedCwd(cwd: string, parent: IShellLaunchConfig, o
 		return cwd;
 	}
 
-	// Profiles use argv. Don't guess the distro from a pre-escaped Windows command line.
-	if (typeof parent.args === 'string') {
+	// Neither a restored terminal's default profile nor a pre-escaped command line reliably identifies the distro.
+	if (parent.attachPersistentProcess || typeof parent.args === 'string') {
 		return cwd;
 	}
 	const args = parent.args ?? [];

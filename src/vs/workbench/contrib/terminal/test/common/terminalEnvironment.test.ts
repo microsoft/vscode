@@ -8,7 +8,7 @@ import { IStringDictionary } from '../../../../../base/common/collections.js';
 import { isWindows, OperatingSystem } from '../../../../../base/common/platform.js';
 import { URI as Uri } from '../../../../../base/common/uri.js';
 import { addTerminalEnvironmentKeys, createTerminalEnvironment, getUriLabelForShell, getCwd, getInheritedCwd, getLangEnvVariable, getWorkspaceForTerminal, mergeEnvironments, preparePathForShell, shouldSetLangEnvVariable } from '../../common/terminalEnvironment.js';
-import { GeneralShellType, PosixShellType, WindowsShellType } from '../../../../../platform/terminal/common/terminal.js';
+import { GeneralShellType, PosixShellType, TitleEventSource, WindowsShellType } from '../../../../../platform/terminal/common/terminal.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestContextService, TestHistoryService } from '../../../../test/common/workbenchTestServices.js';
 import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
@@ -55,6 +55,11 @@ suite('Workbench - TerminalEnvironment', () => {
 				getInheritedCwd(cwd, { executable }, OperatingSystem.Linux, backend),
 				getInheritedCwd(cwd, { executable, args: ['--system'] }, OperatingSystem.Windows, backend),
 			]), ['C:\\work', cwd, cwd, cwd]);
+		});
+
+		test('does not use the current default WSL profile to convert a restored terminal cwd', async () => {
+			const attachPersistentProcess = { id: 1, pid: 42, title: 'Debian', titleSource: TitleEventSource.Process, cwd, shellIntegrationNonce: '' };
+			strictEqual(await getInheritedCwd(cwd, { attachPersistentProcess, executable, args: ['-d', 'Ubuntu'] }, OperatingSystem.Windows, backend), cwd);
 		});
 	});
 
