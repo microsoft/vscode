@@ -364,6 +364,12 @@ interface ISessionsListControlOptions {
 	 * environment. The filters themselves keep a fixed pick on reset.
 	 */
 	readonly scopePickFixed?: IObservable<boolean>;
+	/**
+	 * Whether Inbox shows its scope bar where the window offers one, so that the bar's pick narrows Inbox; it does unless
+	 * this is false. Without it, the pick narrows Inbox only as it narrows every grouping ({@link scopeBar},
+	 * {@link scopePickFixed}, {@link scopeChips}), and the filters keep it for when the bar shows again.
+	 */
+	readonly inboxScopeBar?: IObservable<boolean>;
 	onSessionOpen(resource: URI, preserveFocus: boolean, sideBySide: boolean): void | Promise<void>;
 
 	/**
@@ -872,7 +878,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const sessionRenderer = new SessionItemRenderer(
 			{
 				grouping: this.options.grouping,
-				isWorkspaceScoped: () => this.filters.hasInboxWorkspaceScope,
+				isWorkspaceScoped: () => this.appliesScopeBarPick() && this.filters.hasInboxWorkspaceScope,
 				isPinned: s => this.isSessionPinned(s),
 				isRenderedInCustomGroup: s => this.isRenderedInCustomGroup(s),
 				getGroupConnectorPosition: s => this._renderSnapshot.comparisonParticipantConnectorPositions.get(s.sessionId),
@@ -1164,6 +1170,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.options.scopePickFixed) {
 			this._register(runOnChange(this.options.scopePickFixed, () => this.update()));
 		}
+		if (this.options.inboxScopeBar) {
+			this._register(runOnChange(this.options.inboxScopeBar, () => this.update()));
+		}
 
 		const indentGuides = new SessionsListIndentGuides<SessionListItem>(element => this.getRowIndent(element), () => this.tree);
 		this.tree = treeDisposables.add(treeInstantiationService.createInstance(
@@ -1188,7 +1197,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					widgetAriaLabel: localize('sessionsPrimaryList', "Sessions"),
 					getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 					grouping: this.options.grouping,
-					isWorkspaceScoped: () => this.filters.hasInboxWorkspaceScope,
+					isWorkspaceScoped: () => this.appliesScopeBarPick() && this.filters.hasInboxWorkspaceScope,
 					getChatHarnessLabel: (session, chat, reader) => getDistinctChatHarnessLabel(session, chat, this._sessionsProvidersService, reader),
 					isPinned: session => this.isSessionPinned(session),
 					isRenderedInCustomGroup: session => this.isRenderedInCustomGroup(session),
@@ -1888,8 +1897,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const scopeBar = this.options.scopeBar?.get() === true;
 		const scopeChips = this.options.scopeChips?.get() === true;
 		const scopePickFixed = this.options.scopePickFixed?.get() === true;
-		const appliesScopeFilters = this.appliesScopeFilters();
-		const scopedByBar = inbox || appliesScopeFilters;
+		const inboxScopeBar = this.options.inboxScopeBar?.get() !== false;
+		const scopedByBar = this.appliesScopeBarPick();
 		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
 		// The user's workspaces list without sessions unless a scope narrows the list, not merely as its scope filters show
 		const narrowed = this.isListNarrowedByScope();
@@ -1937,6 +1946,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			scopeBar,
 			scopeChips,
 			scopePickFixed,
+			inboxScopeBar,
 			listsQuickChats: this.options.listsQuickChats?.get() ?? true,
 			quickChatsInTimeGrouping: !!this.options.quickChatsInTimeGrouping,
 			offersWorktreeFilter: this.options.offersWorktreeFilter?.get() !== false,
@@ -2654,7 +2664,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private revealOnboardingTarget(session: ISession, archiveAction: boolean): IDisposable & { readonly targetId: string } {
-		if ((this.isInboxLayout() || this.appliesScopeFilters()) && !this.filters.matchesInboxScope(session, undefined, this.workspacesService)) {
+		if (this.appliesScopeBarPick() && !this.filters.matchesInboxScope(session, undefined, this.workspacesService)) {
 			// A fixed pick can't be reset: the pick is fixed only while the workspaces filter is off, so the user is pointed to it
 			if (this.options.scopePickFixed?.get()) {
 				throw new Error(localize('sessionsList.outsideFixedScope', "This session is outside the folders of this window. To reveal it, turn on the '{0}' setting and pick its workspace.", SESSIONS_LIST_WORKSPACES_FILTER_SETTING));
@@ -5077,6 +5087,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private appliesScopeFilters(reader?: IReader): boolean {
 		return !!(this.options.scopePickFixed?.read(reader) || this.options.scopeBar?.read(reader) || this.options.scopeChips?.read(reader));
+	}
+
+	/** Whether the scope bar's pick narrows the list: in Inbox while it shows its bar, and in every grouping while its scope filters apply. */
+	appliesScopeBarPick(reader?: IReader): boolean {
+		return (this.isInboxLayout() && this.options.inboxScopeBar?.read(reader) !== false) || this.appliesScopeFilters(reader);
 	}
 
 	/**

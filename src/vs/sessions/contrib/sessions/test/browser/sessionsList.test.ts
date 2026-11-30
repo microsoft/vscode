@@ -8406,6 +8406,48 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('Inbox without its scope bar keeps the pick without narrowing by it, and is narrowed by it again once the bar shows', () => {
+			const workspaceResource = URI.file('/projects/app');
+			const ready = createTestSession('ready', { workspaceResource }).session;
+			const otherReady = createTestSession('other-ready').session;
+			const harness = createListHarness(disposables, [ready, otherReady]);
+			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+			const inboxScopeBar = observableValue('inboxScopeBar', false);
+			const scopePickFixed = observableValue('scopePickFixed', false);
+			const scopeChips = observableValue('scopeChips', false);
+			const container = harness.createContainer();
+			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+				grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, inboxScopeBar, scopePickFixed, scopeChips,
+			}));
+			list.layout(800, 320);
+			const state = () => ({
+				rows: list.getTreeSnapshot().flatMap(node => node.type !== 'section' ? [] : node.children.flatMap(child => child.type === 'session' ? [child.session.sessionId] : [])).sort(),
+				emptyScope: !!container.textContent?.includes('No Inbox activity matches this scope.'),
+			});
+			list.filters.setInboxWorkspace(getInboxWorkspaceFilter(ready));
+			const hidden = { ...state(), revealsOutside: list.reveal(otherReady.resource) };
+			inboxScopeBar.set(true, undefined);
+			const shown = state();
+			assert.throws(() => list.revealArchiveAction(otherReady), /outside the current Inbox scope/);
+			list.filters.setInboxEnvironment({ id: 'empty-host', label: 'Empty host' });
+			const shownOnEmptyHost = state();
+			inboxScopeBar.set(false, undefined);
+			const hiddenAgain = state();
+			scopePickFixed.set(true, undefined);
+			const fixed = state();
+			scopePickFixed.set(false, undefined);
+			scopeChips.set(true, undefined);
+			assert.deepStrictEqual({ hidden, shown, shownOnEmptyHost, hiddenAgain, fixed, chips: state(), kept: list.filters.hasInboxScope }, {
+				hidden: { rows: ['other-ready', 'ready'], emptyScope: false, revealsOutside: true },
+				shown: { rows: ['ready'], emptyScope: false },
+				shownOnEmptyHost: { rows: [], emptyScope: true },
+				hiddenAgain: { rows: ['other-ready', 'ready'], emptyScope: false },
+				fixed: { rows: [], emptyScope: true },
+				chips: { rows: [], emptyScope: true },
+				kept: true,
+			});
+		});
+
 		test('revealing a session outside a fixed pick does not ask to reset the scope, which the user can\'t do', () => {
 			const workspaceResource = URI.file('/projects/app');
 			const inside = createTestSession('inside', { workspaceResource }).session;
@@ -8434,15 +8476,16 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
-		test('Inbox workspace scope hides redundant row badges and accessible locations until reset', () => {
+		test('Inbox workspace scope hides redundant row badges and accessible locations until reset or while Inbox hides its scope bar', () => {
 			const workspaceLabel = 'inbox-scope-workspace';
 			const session = createTestSession('ready', { workspaceLabel }).session;
 			const harness = createListHarness(disposables, [session]);
 			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
 			const container = harness.createContainer();
 			let grouping = SessionsGrouping.Inbox;
+			const inboxScopeBar = observableValue('inboxScopeBar', true);
 			const list = disposables.add(harness.instantiationService.createInstance(SessionsList, container, {
-				grouping: () => grouping, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+				grouping: () => grouping, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, inboxScopeBar,
 			}));
 			list.layout(800, 320);
 			const snapshot = () => ({
@@ -8460,13 +8503,17 @@ suite('Sessions - SessionsList', () => {
 			grouping = SessionsGrouping.Inbox;
 			list.update();
 			const scopedAgain = snapshot();
+			inboxScopeBar.set(false, undefined);
+			const barHidden = snapshot();
+			inboxScopeBar.set(true, undefined);
 			list.filters.setInboxWorkspace(undefined);
-			assert.deepStrictEqual({ all, environment, scoped, date, scopedAgain, reset: snapshot() }, {
+			assert.deepStrictEqual({ all, environment, scoped, date, scopedAgain, barHidden, reset: snapshot() }, {
 				all: { badge: workspaceLabel, ariaHasWorkspace: true },
 				environment: { badge: workspaceLabel, ariaHasWorkspace: true },
 				scoped: { badge: undefined, ariaHasWorkspace: false },
 				date: { badge: workspaceLabel, ariaHasWorkspace: true },
 				scopedAgain: { badge: undefined, ariaHasWorkspace: false },
+				barHidden: { badge: workspaceLabel, ariaHasWorkspace: true },
 				reset: { badge: workspaceLabel, ariaHasWorkspace: true },
 			});
 		});

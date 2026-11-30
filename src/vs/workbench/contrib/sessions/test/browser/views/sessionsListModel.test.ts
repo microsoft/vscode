@@ -115,6 +115,7 @@ suite('Sessions - SessionsListModel', () => {
 			scopeBar: false,
 			scopeChips: false,
 			scopePickFixed: false,
+			inboxScopeBar: true,
 			listsQuickChats: true,
 			quickChatsInTimeGrouping: false,
 			offersWorktreeFilter: true,
@@ -624,6 +625,38 @@ suite('Sessions - SessionsListModel', () => {
 				{ section: 'workspace:FreshEmpty', children: [{ placeholder: 'workspace:FreshEmpty' }] },
 			],
 			moreFolders: [],
+		});
+	});
+
+	test('ignores hidden Inbox scope bar pick when inboxScopeBar is false', () => {
+		const ready = createSession('r1', { status: SessionStatus.NeedsInput, updatedAt: NOW - 500 });
+		const attention = new Map<string, IInboxSessionAttention>([
+			['r1', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false }],
+		]);
+
+		const hiddenBarPopulated = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Inbox,
+			sessions: [ready],
+			inboxAttention: attention,
+			inboxScopeBar: false,
+			hasInboxScope: true,
+			matchesInboxScope: () => false,
+		}));
+
+		const hiddenBarEmpty = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Inbox,
+			sessions: [],
+			inboxScopeBar: false,
+			hasInboxScope: true,
+		}));
+		const emptyPlaceholder = [...(hiddenBarEmpty.children[0]?.children ?? [])][0]?.element;
+
+		assert.deepStrictEqual({
+			populatedTree: describeNodes(hiddenBarPopulated.children),
+			emptyLabel: emptyPlaceholder && isSessionPlaceholder(emptyPlaceholder) ? emptyPlaceholder.label : undefined,
+		}, {
+			populatedTree: [{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'r1' }] }],
+			emptyLabel: 'Your inbox is clear',
 		});
 	});
 });

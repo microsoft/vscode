@@ -9,7 +9,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING } from './views/sessionsListCommon.js';
 import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../platform/chat/common/sessionArchiveActions.js';
-import { AutomationSessionsListMode, ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING, USE_WORKTREE_SETTING } from '../common/sessionConfig.js';
+import { AutomationSessionsListMode, ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING, USE_WORKTREE_SETTING } from '../common/sessionConfig.js';
 import { IStringDictionary } from '../../../../base/common/collections.js';
 import product from '../../../../platform/product/common/product.js';
 import { NEW_SESSION_WELCOME_GRAPHIC_SETTING, NEW_SESSION_WELCOME_GRAPHICS, SESSIONS_LIST_WORKSPACES_FILTER_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../common/chatConstants.js';
@@ -20,6 +20,12 @@ export const sessionsListConfigurationProperties = {
 		type: 'boolean',
 		tags: ['experimental'],
 		description: localize('sessions.list.workspacesFilter.enabled', "Shows the workspace and environment filters in every Sessions list grouping, in the Agents window and in editor windows without a folder. Windows with folders keep their own scope. Picking a workspace filters the list and scopes the window to it; All Workspaces shows the sessions of all workspaces and scopes the window to all of them. Each window remembers its own selection, which Inbox shares. A window with a folder or workspace in Agents mode is always scoped to that workspace: with this setting on, the filter starts on that workspace and you can pick another one; with it off, the filter is hidden and the window stays on that workspace until it leaves Agents mode."),
+		default: false,
+	},
+	[SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING]: {
+		type: 'boolean',
+		tags: ['experimental'],
+		markdownDescription: localize('sessions.list.inboxWorkspacesFilter.enabled', "Shows the workspace and environment filters above the Sessions list in Inbox Mode, in the Agents window and in editor windows without a folder. While they are hidden, they do not narrow Inbox, and the selection made in them is kept for when they show again. {0} and {1} show them in every grouping, including Inbox.", '`#sessions.list.workspacesFilter.enabled#`', '`#sessions.list.filterChips.enabled#`'),
 		default: false,
 	},
 	[SESSIONS_LIST_FILTER_CHIPS_SETTING]: {

@@ -235,6 +235,7 @@ export interface ISessionsListModelInput {
 	readonly scopeBar: boolean;
 	readonly scopeChips: boolean;
 	readonly scopePickFixed: boolean;
+	readonly inboxScopeBar: boolean;
 	readonly listsQuickChats: boolean;
 	readonly quickChatsInTimeGrouping: boolean;
 	readonly offersWorktreeFilter: boolean;
@@ -344,6 +345,7 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 		scopeBar,
 		scopeChips,
 		scopePickFixed,
+		inboxScopeBar,
 		listsQuickChats,
 		offersWorktreeFilter,
 		excludeArchived,
@@ -364,7 +366,7 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 
 	const inbox = grouping === SessionsGrouping.Inbox;
 	const appliesScopeFilters = scopePickFixed || scopeBar || scopeChips;
-	const scopedByBar = inbox || appliesScopeFilters;
+	const scopedByBar = (inbox && inboxScopeBar) || appliesScopeFilters;
 	const ignoreEnvironmentExclusions = inbox || (scopeBar && !scopePickFixed);
 	const isEligible = (session: ISession) => isSessionInScope(session) && (listsQuickChats || !isQuickChatSession(session));
 	let filtered = sessions.filter(isEligible);
@@ -428,6 +430,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		scopeBar,
 		scopeChips,
 		scopePickFixed,
+		inboxScopeBar,
 		excludeArchived,
 		archivedSessionsAvailable,
 		archivedSectionLabel,
@@ -480,7 +483,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 
 	const inbox = grouping === SessionsGrouping.Inbox;
 	const appliesScopeFilters = scopePickFixed || scopeBar || scopeChips;
-	const scopedByBar = inbox || appliesScopeFilters;
+	const scopedByBar = (inbox && inboxScopeBar) || appliesScopeFilters;
 	const hasQuickChatsSection = scopeBar || !scoped;
 	const quickChatsInTimeGrouping = input.quickChatsInTimeGrouping && hasQuickChatsSection;
 	const renderValidUntil = computeRenderValidUntil(sessions, now);
@@ -1185,7 +1188,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 							element: {
 								placeholder: true as const,
 								sectionId: id,
-								label: hasInboxScope ? localize('inboxScopeEmpty', "No Inbox activity matches this scope.") : localize('inboxEmpty', "Your inbox is clear"),
+								label: scopedByBar && hasInboxScope ? localize('inboxScopeEmpty', "No Inbox activity matches this scope.") : localize('inboxEmpty', "Your inbox is clear"),
 							},
 						}],
 					};
