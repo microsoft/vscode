@@ -14,6 +14,7 @@ import type { IAgentHostResourceUriMapper } from '../../../../../../platform/age
 import { ActionType, type IIsArchivedChangedAction, type IIsReadChangedAction, type INotification, type SessionAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { readSessionMatchesByProjectRoot, readSessionMultiRootMetadata, readSessionWorkspaceless, SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkspaceContextService, type IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { IObservable, runOnChange } from '../../../../../../base/common/observable.js';
@@ -130,6 +131,7 @@ export class AgentHostSessionListStore extends Disposable {
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 
@@ -602,7 +604,8 @@ export class AgentHostSessionListStore extends Disposable {
 		const workingDirectories = this._containmentCandidates(entry.summary);
 		const workspace = this._workspaceContextService.getWorkspace();
 		const folders = workspace.folders;
-		const configuration = workspace.configuration;
+		// In Agents mode without folders the window lists sessions like an empty window, though its workspace carries the Agents window's workspace file
+		const configuration = this._agentsModeService.isActive && folders.length === 0 ? undefined : workspace.configuration;
 		const multiRoot = readSessionMultiRootMetadata(entry.summary._meta);
 		if (multiRoot) {
 			// A multi-root window matches strictly by workspace-file identity so two

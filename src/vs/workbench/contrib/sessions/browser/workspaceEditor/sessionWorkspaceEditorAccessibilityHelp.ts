@@ -56,7 +56,7 @@ export class SessionGroupEditorAccessibilityHelp implements IAccessibleViewImple
 	getProvider(_accessor: ServicesAccessor) {
 		const previouslyFocused = getActiveElement();
 		const content = [
-			localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Name, Icon and Color. Changes are saved as you make them."),
+			localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Name, Icon and Color. Changes to an existing group are saved as you make them. A new group is created when you activate Create, after the fields."),
 			localize('groupEditorHelp.icon', "Activate the Icon button with Enter or Space to open the icon picker and choose an icon. Its Reset button restores the default icon."),
 			localize('groupEditorHelp.color', "Color is a group of options. Use the arrow keys, Home and End to choose a color. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
 			localize('groupEditorHelp.close', "Use {0} to close the editor. Focus returns to where it was.", '<keybinding:workbench.action.closeModalEditor>'),

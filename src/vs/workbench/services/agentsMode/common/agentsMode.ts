@@ -102,7 +102,7 @@ export class NullAgentsModeService implements IAgentsModeService {
 	readonly windowFolders: readonly URI[] = [];
 	readonly startScope = undefined;
 	readonly startSession = undefined;
-	readonly isActive = false;
+	readonly isActive: boolean = false;
 	readonly onWillChange: Event<IAgentsModeWillChangeEvent> = Event.None;
 	readonly onDidChange: Event<boolean> = Event.None;
 
