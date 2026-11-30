@@ -1799,6 +1799,11 @@ export class SCMHistoryViewPane extends ViewPane {
 				return;
 			}
 
+			if (!this.configurationService.getValue<boolean>('scm.graph.pinHistoryItemRef')) {
+				this._treeViewModel.setRepository('auto');
+				this._treeViewModel.setHistoryItemsFilter('auto');
+			}
+
 			// Initial rendering
 			await this._progressService.withProgress({ location: this.id }, async () => {
 				await this._treeOperationSequencer.queue(async () => {
@@ -1834,6 +1839,7 @@ export class SCMHistoryViewPane extends ViewPane {
 			store.add(runOnChange(this._scmViewService.activeRepository, () => {
 				if (!this.configurationService.getValue<boolean>('scm.graph.pinHistoryItemRef')) {
 					this._treeViewModel.setRepository('auto');
+					this._treeViewModel.setHistoryItemsFilter('auto');
 				}
 			}));
 
