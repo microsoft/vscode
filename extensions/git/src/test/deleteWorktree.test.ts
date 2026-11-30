@@ -120,7 +120,7 @@ suite('git.repositories.deleteWorktree', () => {
 		}, {
 			errors: [],
 			worktreeExists: false,
-			repositoryOpen: root,
+			repositoryOpen: Uri.file(root).fsPath,
 			head: 'main'
 		});
 	});
