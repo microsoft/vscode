@@ -2,9 +2,9 @@
 #
 # Validates a Copilot SDK update (see microsoft/vscode-engineering#4296): builds
 # the product on every desktop platform and architecture, runs the Agent Host
-# E2E tests on Windows x64, Linux x64 and macOS arm64, and packages Linux x64
-# and arm64 unsigned, which checks the deb and rpm package dependencies. It
-# never signs or publishes anything.
+# E2E tests on Windows x64, Linux x64 and macOS arm64, and checks the Linux x64
+# and arm64 deb and rpm package dependencies. It never signs or publishes
+# anything.
 #
 # It reuses the job templates of the product build (product-build.yml), but its
 # expanded YAML must not reference any of the privileged service connections:
@@ -235,7 +235,7 @@ extends:
               VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
               VSCODE_RUN_TESTS: true
               VSCODE_PRIVILEGED_CONNECTIONS: false
-              VSCODE_PACKAGE_UNSIGNED: true
+              VSCODE_CHECK_PACKAGE_DEPENDENCIES: true
           - template: build/azure-pipelines/linux/product-build-linux-test.yml@self
             parameters:
               NPM_ARCH: x64
@@ -262,7 +262,7 @@ extends:
               VSCODE_ARCH: arm64
               VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
               VSCODE_PRIVILEGED_CONNECTIONS: false
-              VSCODE_PACKAGE_UNSIGNED: true
+              VSCODE_CHECK_PACKAGE_DEPENDENCIES: true
 
       - stage: LinuxARMHF
         displayName: Linux ARMHF

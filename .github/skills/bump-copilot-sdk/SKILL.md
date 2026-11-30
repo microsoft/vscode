@@ -5,7 +5,7 @@ description: Upgrade the bundled `@microsoft/copilot-sdk` and the Copilot runtim
 
 # Bump the Copilot SDK
 
-VS Code bundles `@microsoft/copilot-sdk`, which ships a Copilot runtime (its version is the SDK's `copilotCliVersion`). The Agent Host runs that runtime out of process. A bump is done when a draft PR exists and both its GitHub CI and an SDK Validation build (Azure pipeline definition `720`) have passed on its final commit.
+VS Code bundles `@microsoft/copilot-sdk`, which ships a Copilot runtime (its version is the SDK's `copilotCliVersion`). The Agent Host runs that runtime out of process. A bump is done when a draft PR exists and its GitHub CI and an SDK Validation build (Azure pipeline definition `720`) have both passed on its final commit. If the user asks to skip pipeline 720, the bump is done when GitHub CI passes; say in the PR and the final report that 720 didn't run.
 
 You need `gh` access to `github/copilot-agent-runtime` (private) for the release check, and Azure DevOps access for pipeline 720 (see the `azure-pipelines` skill).
 
@@ -107,18 +107,18 @@ Snapshots and fixtures are generated; never hand-edit them. Don't loosen asserti
 ## 5. Draft PR and CI
 
 1. Commit, push a branch to `microsoft/vscode`, and open a draft PR using the repository's PR template.
-2. Queue pipeline 720 and watch it with a background shell, rather than polling with `sleep`:
+2. Unless the user asked to skip it, queue pipeline 720 and watch it with a background shell, rather than polling with `sleep`:
    ```bash
    node .github/skills/azure-pipelines/azure-pipeline.ts queue --definition 720 --branch <branch>
    node .github/skills/azure-pipelines/azure-pipeline.ts status --definition 720 --build-id <id> --watch 120
    ```
 3. Watch the GitHub workflow runs with `gh run watch <run-id> --exit-status`, also in the background.
 
-Pipeline 720 builds VS Code for every desktop platform and architecture, runs the Agent Host E2E tests on Windows x64, Linux x64, and macOS arm64, and builds unsigned Linux x64 and arm64 deb and rpm packages, which checks their dependencies. It doesn't sign or publish anything, and it doesn't build Alpine or web.
+GitHub CI runs the Agent Host tests from sources. Pipeline 720 builds the shipped product for every desktop platform and architecture, which catches SDK platform packages that are missing from the VS Code feed or not packaged correctly. It also runs the Agent Host E2E tests against the packaged app on Windows x64 and Linux x64 (and on a CI build on macOS arm64), and checks the Linux x64 and arm64 deb and rpm package dependencies. It doesn't sign or publish anything, and it doesn't build Alpine or web. It takes about 45 minutes, plus any wait for build machines, while GitHub CI takes about 15.
 
 One passing 720 build on the final commit is enough. After pushing a fix, queue a new build and cancel the obsolete one. When a job fails, read its log: retry infrastructure failures once, and fix real failures.
 
-If a Linux **Package** job fails with "The dependencies list has changed", the SDK's native binaries require a shared library or library version that isn't in `build/linux/{debian,rpm}/dep-lists.ts`. Find which binary added it and whether the supported Linux distributions provide it, and ask the user before updating the lists.
+If a Linux **Package Dependencies** job fails with "The dependencies list has changed", the SDK's native binaries require a shared library or library version that isn't in `build/linux/{debian,rpm}/dep-lists.ts`. Find which binary added it and whether the supported Linux distributions provide it, and ask the user before updating the lists.
 
 ## 6. PR description and final report
 
@@ -129,4 +129,4 @@ The PR is public: don't include internal links, such as Azure DevOps builds or p
 - Upstream changes that matter to VS Code.
 - Anything unresolved that needs a reviewer's decision.
 
-The final response to the user gives the PR link and its draft state, the versions, the GitHub CI and pipeline 720 results, each change and why it was needed, and any open risks. If something outside your control blocks completion, such as an unfinished upstream release, missing access, or an upstream regression, report the task as incomplete and name the blocker.
+The final response to the user gives the PR link and its draft state, the versions, the GitHub CI and pipeline 720 results (or that 720 was skipped at the user's request), each change and why it was needed, and any open risks. If something outside your control blocks completion, such as an unfinished upstream release, missing access, or an upstream regression, report the task as incomplete and name the blocker.
