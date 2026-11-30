@@ -7,7 +7,7 @@ import { IGitHubService } from '../../../../../workbench/contrib/sessions/browse
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import assert from 'assert';
 import sinon from 'sinon';
-import { $, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
 import { DeferredPromise, retry, timeout } from '../../../../../base/common/async.js';
 import { IDelayedHoverOptions, isManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
@@ -8601,6 +8601,82 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('Inbox accessibility expansion acts on the targeted header', () => {
+			const ready = createTestSession('ready').session;
+			const done = createTestSession('done').session;
+			const harness = createListHarness(disposables, [ready, done]);
+			const model = disposables.add(harness.instantiationService.createInstance(SessionsListModelService));
+			harness.instantiationService.stub(ISessionsListModelService, model);
+			model.setInboxState([done], 'done');
+			const create = () => {
+				const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+					grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+				}));
+				list.layout(600, 320);
+				return list;
+			};
+			let list = create();
+			list.setSelectedItems([{ session: ready.resource }]);
+			list.setFocusedItem({ section: SessionInboxSection.ReadyForYou });
+			list.focus();
+			const state = () => ({
+				inbox: list.getItemRow({ section: SessionInboxSection.ReadyForYou })?.getAttribute('aria-expanded'),
+				done: list.getItemRow({ section: SessionInboxSection.Acknowledged })?.getAttribute('aria-expanded'),
+				inboxFocused: list.getItemRow({ section: SessionInboxSection.ReadyForYou })?.classList.contains('focused'),
+			});
+			const send = (target: HTMLElement, key: string, modifiers: KeyboardEventInit = {}) => {
+				const keyCode = key === 'ArrowLeft' ? 37 : 39;
+				const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, keyCode, ...modifiers });
+				target.dispatchEvent(event);
+				return event.defaultPrevented;
+			};
+			const initial = state();
+			const selectedBefore = list.getItemRow({ session: ready.resource })?.getAttribute('aria-selected');
+			const row = () => list.getItemRow({ section: SessionInboxSection.Acknowledged })!;
+			let bubbled = 0;
+			const tree = list.element.querySelector<HTMLElement>('.monaco-list')!;
+			disposables.add(addDisposableListener(tree, 'keydown', event => {
+				if (event.target === row()) {
+					bubbled++;
+				}
+			}));
+			const expanded = send(row(), 'ArrowRight');
+			const afterExpand = state();
+			send(row(), 'ArrowRight');
+			const afterRepeatedExpand = state();
+			const handledBubbled = bubbled;
+			const nested = send(row().querySelector<HTMLElement>('.session-section-label')!, 'ArrowLeft');
+			const modified = send(row(), 'ArrowLeft', { altKey: true });
+			const afterIgnored = state();
+			const collapsed = send(row(), 'ArrowLeft');
+			const afterCollapse = state();
+			send(row(), 'ArrowLeft');
+			const afterRepeatedCollapse = state();
+			const selectedAfter = list.getItemRow({ session: ready.resource })?.getAttribute('aria-selected');
+			list.dispose();
+			list = create();
+
+			assert.deepStrictEqual({
+				initial, expanded, afterExpand, afterRepeatedExpand, handledBubbled, nested, modified, afterIgnored,
+				collapsed, afterCollapse, afterRepeatedCollapse, selectedBefore, selectedAfter, restored: state(),
+			}, {
+				initial: { inbox: 'true', done: 'false', inboxFocused: true },
+				expanded: true,
+				afterExpand: { inbox: 'true', done: 'true', inboxFocused: true },
+				afterRepeatedExpand: { inbox: 'true', done: 'true', inboxFocused: true },
+				handledBubbled: 0,
+				nested: false,
+				modified: false,
+				afterIgnored: { inbox: 'true', done: 'true', inboxFocused: true },
+				collapsed: true,
+				afterCollapse: { inbox: 'true', done: 'false', inboxFocused: true },
+				afterRepeatedCollapse: { inbox: 'true', done: 'false', inboxFocused: true },
+				selectedBefore: 'true',
+				selectedAfter: 'true',
+				restored: { inbox: 'true', done: 'false', inboxFocused: false },
+			});
+		});
+
 		test('inbox starts primary rows expanded and preserves secondary categories and triage across grouping changes and reloads', () => {
 			const pinned = createTestSession('pinned').session;
 			const ready = createTestSession('ready').session;
@@ -8803,6 +8879,34 @@ suite('Sessions - SessionsList', () => {
 				});
 			});
 		}
+
+		test('Inbox keeps the completed open chat selected when another session finishes', async () => {
+			const long = createTestSession('long', { status: SessionStatus.InProgress });
+			const quick = createTestSession('quick', { status: SessionStatus.InProgress });
+			const harness = createListHarness(disposables, [long.session, quick.session]);
+			stubSessionHosts(harness.instantiationService, disposables, {
+				session: constObservable({ session: quick.session, chat: quick.session.mainChat.get() }),
+			});
+			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+			const opened: string[] = [];
+			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+				grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated,
+				onSessionOpen: resource => { opened.push(resource.toString()); },
+			}));
+			list.layout(600, 320);
+			list.reveal(quick.session.resource);
+			quick.status.set(SessionStatus.Completed, undefined);
+			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			const afterQuick = list.getSelectedItems();
+			long.status.set(SessionStatus.Completed, undefined);
+			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+
+			assert.deepStrictEqual({ afterQuick, afterLong: list.getSelectedItems(), opened }, {
+				afterQuick: [{ session: quick.session.resource }],
+				afterLong: [{ session: quick.session.resource }],
+				opened: [],
+			});
+		});
 
 		test('empty inbox categories disappear and reappear as sessions arrive', () => {
 			const harness = createListHarness(disposables, []);
