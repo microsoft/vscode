@@ -37,8 +37,9 @@ export class LineNumbersOverlay extends DynamicViewOverlay {
 	constructor(
 		context: ViewContext,
 		/**
-		 * Render only lines carrying a `lineNumberClassName` decoration. Another
-		 * renderer (`EditorViewGpu`) draws the undecorated labels beneath.
+		 * Render only lines carrying a `lineNumberClassName` decoration, and in
+		 * relative mode the cursor line's left-aligned number. Another renderer
+		 * (`EditorViewGpu`) draws the other labels beneath.
 		 */
 		private readonly _decoratedLinesOnly = false,
 	) {
@@ -151,6 +152,11 @@ export class LineNumbersOverlay extends DynamicViewOverlay {
 		return String(modelLineNumber);
 	}
 
+	/** Whether relative mode labels `modelLineNumber` as the cursor line, with its absolute number left-aligned. */
+	private _isRelativeCurrentLine(modelLineNumber: number): boolean {
+		return this._renderLineNumbers === RenderLineNumbersType.Relative && modelLineNumber === this._lastCursorModelPosition.lineNumber;
+	}
+
 	public prepareRender(ctx: RenderingContext): void {
 		if (this._renderLineNumbers === RenderLineNumbersType.Off) {
 			this._renderResult = null;
@@ -189,7 +195,7 @@ export class LineNumbersOverlay extends DynamicViewOverlay {
 				output[lineIndex] = '';
 				continue;
 			}
-			if (this._decoratedLinesOnly && !extraClassNames) {
+			if (this._decoratedLinesOnly && !extraClassNames && !this._isRelativeCurrentLine(modelLineNumber)) {
 				output[lineIndex] = '';
 				continue;
 			}
