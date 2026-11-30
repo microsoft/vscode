@@ -40,6 +40,7 @@ suite('WorkbenchHostService', () => {
 			onDidFocusMainOrAuxiliaryWindow: Event.None,
 			onDidBlurMainOrAuxiliaryWindow: Event.None,
 			onDidChangeWindowFullScreen: Event.None,
+			clearToasts: async () => { },
 		});
 		const environmentService = upcastPartial<INativeWorkbenchEnvironmentService>({
 			window: { id: mainWindow.vscodeWindowId, colorScheme: { dark: false, highContrast: false }, perfMarks: [], hiddenWindow },
