@@ -11,7 +11,10 @@ import { ActionType } from '../../../common/state/sessionActions.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, isAhpChatChannel, type ChatInputAnswer } from '../../../common/state/sessionState.js';
 import { IAgentHostProviderService } from '../../agentHostProviderService.js';
 
-/** The words a client typed into an answer box: a text answer, or the free-form words beside its options. */
+/**
+ * The words a client typed into an answer box, as 0.6.7 read an answer's text (nap-seams `agentHostTranscriptSource.ts`
+ * `answersOf`): a text or number answer, or the free-form words beside its options. A pick is a selection, not text.
+ */
 export function answerText(answer: ChatInputAnswer | undefined): string {
 	if (!answer) {
 		return '';
@@ -23,6 +26,8 @@ export function answerText(answer: ChatInputAnswer | undefined): string {
 	switch (value.kind) {
 		case ChatInputAnswerValueKind.Text:
 			return value.value;
+		case ChatInputAnswerValueKind.Number:
+			return String(value.value);
 		case ChatInputAnswerValueKind.Selected:
 		case ChatInputAnswerValueKind.SelectedMany:
 			return value.freeformValues?.join('\n') ?? '';

@@ -635,6 +635,23 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
 	}
 
+	/**
+	 * The request was answered or ended, which closes its answer boxes: what was typed in them is no longer unsent input
+	 * (`length: 0`), and the input that counts is the composer again, as 0.6.7 read the chat input once an answer box
+	 * closed (nap-seams `chatSessionObserverService.ts` `watchAnswerBox`).
+	 */
+	settleRequest(runtimeRequestId: string | undefined): void {
+		if (!runtimeRequestId) {
+			return;
+		}
+		for (const tracked of [...this._inputs.values()]) {
+			const target = tracked.request.target;
+			if (target !== 'composer' && target.requestId === runtimeRequestId) {
+				this._sendInput(tracked.clientId, target, '', false, 0);
+			}
+		}
+	}
+
 	/** Drops a disconnected client's inputs (`length: 0`) and presence. */
 	clientDisconnected(clientId: string): void {
 		for (const tracked of [...this._inputs.values()]) {

@@ -14,7 +14,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IFileEditRecord } from '../../common/sessionDataService.js';
-import { FileEditKind } from '../../common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, FileEditKind } from '../../common/state/sessionState.js';
+import { answerText } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
 import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, editDecisionRequestId, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, NextActionPredictionSnapshot, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionClientSettings, type ICopilotNextActionPredictionSession, type NextActionPredictionEditRequestResolver } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
@@ -251,6 +252,36 @@ suite('CopilotNextActionPrediction', () => {
 		const interactions = new Map([['turn-1', 'interaction-1'], ['turn-2', 'interaction-2'], ['event-old', 'interaction-0']]);
 		const of = (path: string) => editDecisionRequestId(db, interactions, URI.file(path));
 		assert.deepStrictEqual(await Promise.all(['/repo/a.ts', '/repo/b.ts', '/repo/c.ts', '/repo/d.ts'].map(of)), ['interaction-2', 'interaction-0', undefined, undefined]);
+	});
+
+	test('a settled request\'s answer boxes are no longer unsent input; the composer stays', async () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		await bridge.start();
+		bridge.linkRequest('rt-1', 'ahp-1', ['color']);
+		bridge.linkRequest('rt-2', 'ahp-2', ['size']);
+		bridge.updateInput('w', { kind: 'composer', text: 'later' });
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blue, the darker one' });
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-2', questionId: 'size', text: 'large' });
+		const count = session.inputs.length;
+		bridge.settleRequest('rt-1');
+		bridge.settleRequest('rt-unknown');
+		assert.deepStrictEqual(session.inputs.slice(count).map(i => ({ target: i.target, length: i.length, text: i.text, focused: i.focused })), [
+			{ target: { requestId: 'rt-1', questionId: 'color' }, length: 0, text: undefined, focused: false },
+		]);
+	});
+
+	test('an answer box\'s unsent text is what 0.6.7 read as an answer\'s text: words and numbers, never a pick', () => {
+		const draft = (value: Parameters<typeof answerText>[0]) => answerText(value);
+		assert.deepStrictEqual([
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'blue' } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Number, value: 42 } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Selected, value: 'red' } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Selected, value: 'red', freeformValues: ['but darker'] } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.SelectedMany, value: ['a', 'b'] } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Boolean, value: true } }),
+			draft(undefined),
+		], ['blue', '42', '', 'but darker', '', '', '']);
 	});
 
 	test('a deleted chat is no longer listed as released', async () => {

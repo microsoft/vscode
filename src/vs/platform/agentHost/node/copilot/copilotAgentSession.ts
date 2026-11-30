@@ -8629,6 +8629,12 @@ export class CopilotAgentSession extends Disposable {
 		this._nextActionPrediction?.linkRequest(runtimeRequestId, ahpRequestId, questionIds);
 	}
 
+	/** An input request was answered or ended: its link goes, and so does the text typed in its answer boxes. */
+	private _settleInputRequest(ahpRequestId: string, runtimeRequestId: string | undefined): void {
+		this._inputRequestLinks.delete(ahpRequestId);
+		this._nextActionPrediction?.settleRequest(runtimeRequestId);
+	}
+
 	/**
 	 * On a change of the mirrored settings, writes each one the user changed, with its value, to the live SDK session,
 	 * then re-reads its state. Changes apply in order; one that fails stays unapplied, so the next change retries it.
@@ -11336,7 +11342,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingInput;
-			this._inputRequestLinks.delete(requestId);
+			this._settleInputRequest(requestId, request.requestId);
 			if (request.requestId) {
 				this._markedInputRequests.delete(request.requestId);
 			}
@@ -11441,7 +11447,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingElicitation;
-			this._inputRequestLinks.delete(requestId);
+			this._settleInputRequest(requestId, context.requestId);
 			if (context.requestId) {
 				this._markedInputRequests.delete(context.requestId);
 			}
@@ -14608,7 +14614,7 @@ export class CopilotAgentSession extends Disposable {
 
 		try {
 			const decision = await pendingPlanReview;
-			this._inputRequestLinks.delete(requestId);
+			this._settleInputRequest(requestId, data.requestId);
 			await this._nextActionPrediction?.beforeAnswer(data.requestId);
 			return decision;
 		} catch (err) {
