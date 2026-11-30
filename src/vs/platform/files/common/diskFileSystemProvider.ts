@@ -114,11 +114,10 @@ export abstract class AbstractDiskFileSystemProvider extends Disposable implemen
 
 			// Adjust for polling
 			const usePolling = this.options?.watcher?.recursive?.usePolling;
-			if (usePolling === true) {
+			if (usePolling === true || usePolling === 'wsl-windows-drives' || (Array.isArray(usePolling) && usePolling.includes(request.path))) {
 				request.pollingInterval = this.options?.watcher?.recursive?.pollingInterval ?? 5000;
-			} else if (Array.isArray(usePolling)) {
-				if (usePolling.includes(request.path)) {
-					request.pollingInterval = this.options?.watcher?.recursive?.pollingInterval ?? 5000;
+				if (usePolling === 'wsl-windows-drives') {
+					request.pollingOnWslWindowsDrivesOnly = true;
 				}
 			}
 		}

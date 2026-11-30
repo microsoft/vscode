@@ -12,7 +12,7 @@ import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platfor
 import { Promises, RimRafMode } from '../../../../base/node/pfs.js';
 import { getRandomTestPath } from '../../../../base/test/node/testUtils.js';
 import { FileChangeFilter, FileChangeType, IFileChange } from '../../common/files.js';
-import { ParcelWatcher } from '../../node/watcher/parcel/parcelWatcher.js';
+import { isWslWindowsDrive, ParcelWatcher } from '../../node/watcher/parcel/parcelWatcher.js';
 import { IRecursiveWatchRequest } from '../../common/watcher.js';
 import { getDriveLetter } from '../../../../base/common/extpath.js';
 import { ltrim } from '../../../../base/common/strings.js';
@@ -64,6 +64,21 @@ export class TestParcelWatcher extends ParcelWatcher {
 		}
 	}
 }
+
+suite('File Watcher (parcel) WSL drive detection', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('matches the backing device, not the mount path or every 9p share', () => {
+		const mounts = [
+			'97 1 8:16 / / rw - ext4 /dev/sdb rw',
+			'145 97 0:36 / /usr/lib/wsl/drivers ro - 9p drivers ro,aname=drivers;fmask=222',
+			'146 97 0:330 / /custom\\040root/c rw - 9p C:\\134 rw,aname=drvfs;path=C:\\134,cache=5',
+			'147 97 0:75 / /windows/d rw - drvfs D:\\134 rw',
+			'148 146 0:76 / /custom\\040root/c/native rw - tmpfs tmpfs rw'
+		].join('\n');
+		assert.deepStrictEqual([0x810, 36, 0x10004a, 75, 76, 77].map(dev => isWslWindowsDrive(dev, mounts)), [false, false, true, true, false, false]);
+	});
+});
 
 suite('File Watcher (parcel) request deduplication', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

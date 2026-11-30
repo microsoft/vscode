@@ -23,6 +23,19 @@ import { FileChangeType, IFileChange } from '../../../common/files.js';
 import { coalesceEvents, IRecursiveWatchRequest, parseWatcherPatterns, IRecursiveWatcherWithSubscribe, isFiltered, IWatcherErrorEvent } from '../../../common/watcher.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 
+export function isWslWindowsDrive(device: number, mountInfo: string): boolean {
+	// Linux encodes a 12-bit major and a 20-bit minor in st_dev, with the low 8 minor bits first.
+	const majorMinor = `${(device >>> 8) & 0xfff}:${((device >>> 12) & 0xfff00) | (device & 0xff)}`;
+	return mountInfo.split('\n').some(line => {
+		const [mount, fileSystem] = line.split(' - ');
+		if (!fileSystem || mount.split(' ', 3)[2] !== majorMinor) {
+			return false;
+		}
+		const [type, , options] = fileSystem.split(' ');
+		return type === 'drvfs' || (type === '9p' && /(?:^|,)aname=drvfs(?:[;,]|$)/.test(options));
+	});
+}
+
 export class ParcelWatcherInstance extends Disposable {
 
 	private readonly _onDidStop = this._register(new Emitter<{ joinRestart?: Promise<void> }>());
@@ -218,7 +231,7 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 		const watchersToStop = new Set(Array.from(this.watchers));
 		for (const request of requests) {
 			const watcher = this._watchers.get(this.requestToWatcherKey(request));
-			if (watcher && patternsEquals(watcher.request.excludes, request.excludes) && patternsEquals(watcher.request.includes, request.includes) && watcher.request.pollingInterval === request.pollingInterval) {
+			if (watcher && patternsEquals(watcher.request.excludes, request.excludes) && patternsEquals(watcher.request.includes, request.includes) && watcher.request.pollingInterval === request.pollingInterval && watcher.request.pollingOnWslWindowsDrivesOnly === request.pollingOnWslWindowsDrivesOnly) {
 				watchersToStop.delete(watcher); // keep watcher
 			} else {
 				requestsToStart.push(request); // start watching
@@ -241,11 +254,24 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 
 		// Start watching as instructed
 		for (const request of requestsToStart) {
-			if (request.pollingInterval) {
-				await this.startPolling(request, request.pollingInterval);
-			} else {
-				await this.startWatching(request);
-			}
+			await this.startWatcher(request);
+		}
+	}
+
+	private async startWatcher(request: IRecursiveWatchRequest, restarts = 0): Promise<void> {
+		if (request.pollingInterval && (!request.pollingOnWslWindowsDrivesOnly || (isLinux && await this.shouldPollWslDrive(request.path)))) {
+			return this.startPolling(request, request.pollingInterval, restarts);
+		}
+		return this.startWatching(request, restarts);
+	}
+
+	private async shouldPollWslDrive(path: string): Promise<boolean> {
+		try {
+			const [stat, mounts] = await Promise.all([promises.stat(path), promises.readFile('/proc/self/mountinfo', 'utf8')]);
+			return isWslWindowsDrive(stat.dev, mounts);
+		} catch (error) {
+			this.warn(`Could not identify the WSL mount for '${path}'; using native file events: ${toErrorMessage(error)}`);
+			return false;
 		}
 	}
 
@@ -634,11 +660,7 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 				await this.stopWatching(watcher, restartPromise.p);
 
 				// Start watcher again counting the restarts
-				if (watcher.request.pollingInterval) {
-					await this.startPolling(watcher.request, watcher.request.pollingInterval, watcher.restarts + 1);
-				} else {
-					await this.startWatching(watcher.request, watcher.restarts + 1);
-				}
+				await this.startWatcher(watcher.request, watcher.restarts + 1);
 			} finally {
 				restartPromise.complete();
 			}
@@ -717,12 +739,15 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 			for (const request of requestsForCorrelation.values()) {
 
 				// Check for overlapping request paths (but preserve symbolic links)
-				if (requestTrie.findSubstr(request.path)) {
+				const parent = requestTrie.findSubstr(request.path);
+				if (parent) {
 					if (requestTrie.has(request.path)) {
 						this.trace(`ignoring a request for watching who's path is already watched: ${this.requestToString(request)}`);
 					} else {
 						try {
-							if (!(await promises.lstat(request.path)).isSymbolicLink()) {
+							const stat = await promises.lstat(request.path);
+							const crossesMount = request.pollingOnWslWindowsDrivesOnly && stat.dev !== (await promises.stat(parent.path)).dev;
+							if (!stat.isSymbolicLink() && !crossesMount) {
 								this.trace(`ignoring a request for watching who's parent is already watched: ${this.requestToString(request)}`);
 
 								continue;
