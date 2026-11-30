@@ -377,6 +377,13 @@ export class CopilotSessionSandbox extends Disposable {
 		return this._computeConfig() !== undefined;
 	}
 
+	/** Host tools outside the SDK sandbox must honor both pending enablement and the last confirmed state. */
+	requiresContainment(): boolean {
+		const target = this._target();
+		return this._configurationService.getChatSandboxEnabled(target) === true
+			|| getSessionSandboxConfig(this._configurationService, target, this._options.platform).enabled === AgentSandboxEnabledValue.On;
+	}
+
 	private _target(): IAgentChatConfigurationTarget {
 		return { session: this._options.ownerSession.toString(), chat: this._options.chat.toString() };
 	}
