@@ -127,6 +127,7 @@ import { IInboxSessionAttention, ISessionAttentionService, InboxNotificationPrio
 import { getPinnedCanvasListingSession, IPinnedCanvas, IPinnedCanvasService, isPinnedCanvasOwnedBy, PINNED_CANVAS_PAGE_ID, PinnedCanvasConnectedContext, PinnedCanvasSessionCanToggleListingContext, PinnedCanvasSessionInSessionsListContext } from '../pinnedCanvases.js';
 import { getSessionsTelemetryEnvironmentId, logSessionsInteraction } from '../../common/sessionsTelemetry.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxDescription, getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
+import { getSessionPullRequests } from '../../common/github/sessionGitHubReferences.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
 
 const $ = DOM.$;
@@ -5524,7 +5525,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			[SessionSupportsRenameContext.key, element.capabilities.get().supportsRename ?? false],
 			[SessionSupportsDeleteContext.key, element.capabilities.get().supportsDelete ?? false],
 			[IsQuickChatSessionContext.key, element.isQuickChat?.get() ?? false],
-			[SessionHasPullRequestContext.key, !!element.workspace.get()?.folders[0]?.gitRepository?.gitHubInfo.get()?.pullRequest],
+			[SessionHasPullRequestContext.key, getSessionPullRequests(element, undefined).length > 0],
 		];
 
 		const disposables = new DisposableStore();

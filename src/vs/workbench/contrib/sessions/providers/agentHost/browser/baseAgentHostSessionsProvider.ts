@@ -15,7 +15,7 @@ import { IMarkdownString, MarkdownString, markdownStringEqual } from '../../../.
 import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference, MutableDisposable, ReferenceCollection, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { CounterSet, mapsStrictEqualIgnoreOrder, ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { deepClone, equals } from '../../../../../../base/common/objects.js';
-import { constObservable, derived, derivedOpts, IObservable, IReader, ISettableObservable, ITransaction, mapObservableArrayCached, observableFromEvent, observableSignal, observableSignalFromEvent, observableValueOpts, recomputeInitiallyAndOnChange, runOnChange, subtransaction, transaction, waitForState, autorun, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, derived, derivedOpts, IObservable, IReader, IReaderWithStore, ISettableObservable, ITransaction, mapObservableArrayCached, observableFromEvent, observableSignal, observableSignalFromEvent, observableValueOpts, recomputeInitiallyAndOnChange, runOnChange, subtransaction, transaction, waitForState, autorun, observableValue } from '../../../../../../base/common/observable.js';
 import { basename, dirname, extUriIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
 import { themeColorFromId, ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -131,6 +131,7 @@ import { IGitHubService } from '../../../browser/github/githubService.js';
 import { computePullRequestRefPresentation } from '../../../browser/github/pullRequestIconStatus.js';
 import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCache.js';
 import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/github/types.js';
+import { getSessionRecordedPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 import { mapProtocolStatus } from './agentHostDiffs.js';
 import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
 import { getSessionWorkingDirectories, readSessionWorkspaceConfig, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
@@ -1100,7 +1101,7 @@ interface IChatOutputObs {
 	/** Builds a workspace of a chat's own folders for a session without a workspace (a quick chat). */
 	readonly buildOwnWorkspace: (workingDirectories: readonly URI[], gitState: ISessionGitState | undefined) => ISessionWorkspace | undefined;
 	/** Resolves the icon of the pull requests attributed to the chat with the given workspace. */
-	readonly getPullRequestIcon: (reader: IReader, workspace: ISessionWorkspace | undefined) => ThemeIcon | undefined;
+	readonly getPullRequestIcon: (reader: IReaderWithStore, workspace: ISessionWorkspace | undefined) => ThemeIcon | undefined;
 }
 
 /** Shares one retained session-state subscription across all observed peer-chat details. */
@@ -3249,9 +3250,11 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	 * recorded it. Otherwise, the session folder's belong to the main chat,
 	 * whose first folder the session folder is, and any other folder's belong
 	 * to the chats working in it. Prefers pull requests the session produced
-	 * over ones it only references or inherited from its checkout.
+	 * over ones it only references or inherited from its checkout. A GitHub
+	 * pull request recorded as an artifact counts whatever its repository,
+	 * although each folder's GitHub info keeps only those of its own.
 	 */
-	private _getChatPullRequestIcon(reader: IReader, chat: URI, workspace: ISessionWorkspace | undefined): ThemeIcon | undefined {
+	private _getChatPullRequestIcon(reader: IReaderWithStore, chat: URI, workspace: ISessionWorkspace | undefined): ThemeIcon | undefined {
 		const owners = this._pullRequestOwners.read(reader);
 		const resolveFolderGitHubInfo = this._getFolderGitHubInfoResolver(reader);
 		const chatFolderGitHubInfos = new Set(workspace?.folders.map(folder => folder.gitRepository?.gitHubInfo));
@@ -3263,6 +3266,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		]);
 		const owned: IGitHubPullRequestRef[] = [];
 		const all: IGitHubPullRequestRef[] = [];
+		const seenLinks = new Set<string>();
 		for (const gitHubInfo of gitHubInfos) {
 			if (!gitHubInfo) {
 				continue;
@@ -3273,8 +3277,21 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 				return recordedBy ? recordedBy.includes(chat.toString()) : isFolderOfChat;
 			};
 			const info = gitHubInfo.read(reader);
+			const pullRequests = getGitHubPullRequestRefs(info);
+			for (const pullRequest of pullRequests) {
+				seenLinks.add(linkKey(pullRequest.uri.toString()));
+			}
 			owned.push(...getSessionOwnedGitHubPullRequestRefs(info).filter(isAttributed));
-			all.push(...getGitHubPullRequestRefs(info).filter(isAttributed));
+			all.push(...pullRequests.filter(isAttributed));
+		}
+		for (const pullRequest of getSessionRecordedPullRequests(this, reader)) {
+			const key = linkKey(pullRequest.uri.toString());
+			if (seenLinks.has(key) || !owners.get(key)?.includes(chat.toString())) {
+				continue;
+			}
+			const presented = { ...pullRequest, ...computePullRequestRefPresentation(reader, this._gitHubService, this._pullRequestIconCache, pullRequest) };
+			owned.push(presented);
+			all.push(presented);
 		}
 		// Only a folder's primary pull request has a fallback icon while the others' live state loads.
 		return getHighestPriorityPullRequestIcon(owned.map(pullRequest => pullRequest.icon))
