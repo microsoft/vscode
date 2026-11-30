@@ -29,7 +29,6 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { getConfiguredCustomMcpGalleryUrl, IQueryOptions, isProductMcpGalleryEnabled, mcpAccessConfig, McpAccessValue, normalizeMcpGalleryUrl } from '../../../../../platform/mcp/common/mcpManagement.js';
 import { IMcpGalleryManifest, IMcpGalleryManifestService } from '../../../../../platform/mcp/common/mcpGalleryManifest.js';
 import { IMcpWorkbenchService, IWorkbenchMcpServer, McpCollectionDefinition, McpCollectionProvenance, McpConnectionState, McpServerDefinition, McpServerInstallState, IMcpService, IMcpServer, McpServerTransportType } from '../../../../contrib/mcp/common/mcpTypes.js';
-import { ExternalDiscoverySource } from '../../../mcp/common/mcpConfiguration.js';
 import { IMcpRegistry } from '../../../mcp/common/mcpRegistryTypes.js';
 import { MCP_PLUGIN_COLLECTION_ID_PREFIX } from '../../../mcp/common/discovery/pluginMcpDiscovery.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
@@ -1557,11 +1556,6 @@ function getProviderMcpInstallation(entry: IMcpInstalledEntry, inventory: ICusto
 		return undefined;
 	}
 	const host = getActiveSessionServer(entry);
-	const nativeServer = entry.type === 'builtin-item' ? entry.localServer : undefined;
-	const collection = nativeServer?.readDefinitions().get().collection;
-	const nativeCopilotName = collection?.discoverySource === ExternalDiscoverySource.Copilot && collection.remoteAuthority === null
-		? nativeServer?.definition.label
-		: undefined;
 	const localSource = !host || entry.type === 'session-server-item' || entry.type === 'provider-item'
 		? undefined
 		: getMcpEntrySourceUri({ ...entry, activeSessionServer: undefined });
@@ -1572,7 +1566,7 @@ function getProviderMcpInstallation(entry: IMcpInstalledEntry, inventory: ICusto
 		const target = installation.state.target;
 		return installation.installationId && installation.state.kind === 'installed' && target.kind === 'mcp' && (
 			entry.type === 'provider-item' ? installation.installationId === entry.id :
-				(hostMatchesRow && target.id === host.id && (target.name === undefined || target.name === host.name)) || (nativeCopilotName !== undefined && target.name === nativeCopilotName)
+				hostMatchesRow && target.id === host.id && (target.name === undefined || target.name === host.name)
 		);
 	});
 	return matches.length === 1 ? matches[0] : undefined;
@@ -3623,7 +3617,7 @@ export class McpListWidget extends Disposable {
 		}
 		const installationId = getProviderMcpInstallation(entry, this.marketplaceInstallService.installations.get())?.installationId;
 		if (installationId) {
-			const uninstall = disposables.add(this.createProviderUninstallAction(entry, sessionResource, installationId));
+			const uninstall = disposables.add(this.createProviderUninstallAction(getMcpEntryLabel(entry), sessionResource, installationId));
 			const uninstallIndex = actions.findIndex(action => action.id === MCP_UNINSTALL_ACTION_ID);
 			if (uninstallIndex !== -1) {
 				actions.splice(uninstallIndex, 1, uninstall);
@@ -3634,17 +3628,9 @@ export class McpListWidget extends Disposable {
 		return actions;
 	}
 
-	private createProviderUninstallAction(entry: IMcpInstalledEntry, sessionResource: URI, installationId: string): Action {
+	private createProviderUninstallAction(label: string, sessionResource: URI, installationId: string): Action {
 		return new Action(MCP_UNINSTALL_ACTION_ID, localize('uninstallMcpServer', "Uninstall"), undefined, true, async () => {
-			const label = getMcpEntryLabel(entry);
 			try {
-				const currentEntry = isEqual(sessionResource, this.customizationHarnessService.activeSessionResource.get())
-					? resolveMcpEntry(entry, this.agentHostCustomizationService, sessionResource)
-					: undefined;
-				if (!currentEntry || getProviderMcpInstallation(currentEntry, this.marketplaceInstallService.installations.get())?.installationId !== installationId) {
-					this.notificationService.error(localize('uninstallMcpServerChanged', "The MCP server changed. Open its menu and try again."));
-					return;
-				}
 				await this.marketplaceInstallService.uninstallProviderInstallation(sessionResource, installationId);
 			} catch (error) {
 				if (!isCancellationError(error)) {

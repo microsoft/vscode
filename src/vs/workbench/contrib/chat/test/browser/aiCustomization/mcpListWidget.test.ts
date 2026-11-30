@@ -459,13 +459,15 @@ suite('mcpListWidget', () => {
 		});
 	});
 
-	test('uninstalls only provider-owned MCP configurations and treats cancellation as expected', async () => {
+	test('matches MCP uninstall to the owning host and configuration, not the server name', async () => {
 		const sessionResource = URI.parse('agent-host-copilot:/session');
 		const source = URI.file('/Users/test/.copilot/mcp-config.json');
 		const configured = createAgentHostServer({ id: 'configured', name: 'config-key', sourceUri: source });
+		const remoteSource = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+test', path: source.path });
+		const remote = createAgentHostServer({ ...configured, id: 'remote', sourceUri: remoteSource });
 		const plugin = createAgentHostServer({ ...configured, id: 'plugin', name: 'plugin', isPluginProvided: true });
 		const unknown = createAgentHostServer({ ...configured, id: 'unknown', name: 'unknown' });
-		const local = createMcpDetailTestServer(undefined, source);
+		const local = createMcpDetailTestServer(source);
 		const { collection, server } = local.readDefinitions().get();
 		assert.ok(collection && server);
 		const native: IMcpInstalledEntry = {
@@ -489,17 +491,18 @@ suite('mcpListWidget', () => {
 			capabilities: [],
 			representativeQueries: [],
 		};
-		const installations = observableValue('installations', createCustomizationMarketplaceInstallationSnapshot([configured, plugin, unknown].map(server => ({
+		const snapshot = (...servers: AgentHostMcpServer[]) => createCustomizationMarketplaceInstallationSnapshot(servers.map(server => ({
 			resource,
 			installationId: server === unknown ? undefined : server.id,
 			state: { kind: 'installed', target: { kind: 'mcp', id: server.id, name: server.name } },
-		}))));
+		})));
+		const installations = observableValue('installations', snapshot(configured));
 		const uninstalls: [URI, string][] = [];
 		const errors: string[] = [];
 		let menuActions: readonly IAction[] = [];
 		const widget = Object.assign(Object.create(McpListWidget.prototype), {
 			customizationHarnessService: { activeSessionResource: constObservable(sessionResource) },
-			agentHostCustomizationService: { getMcpServers: () => [configured, unknown, plugin] },
+			agentHostCustomizationService: { getMcpServers: () => [configured, remote, unknown, plugin] },
 			marketplaceInstallService: {
 				installations,
 				uninstallProviderInstallation: async (session: URI, id: string) => {
@@ -518,22 +521,30 @@ suite('mcpListWidget', () => {
 			return menuActions.find(action => action.id === 'extensions.uninstall');
 		};
 
-		const uninstall = getUninstall(native);
+		const uninstall = getUninstall({ ...native, activeSessionServer: configured });
 		assert.ok(uninstall);
 		await uninstall.run();
-		const known = getUninstall({ type: 'session-server-item', server: configured })?.label;
+		installations.set(snapshot(remote, plugin, unknown), undefined);
+		const localWithRemoteMatch = getUninstall({ ...native, activeSessionServer: remote });
+		const localWithoutHostMatch = getUninstall(native);
+		const remoteEntry = getUninstall({ type: 'session-server-item', server: remote });
+		assert.ok(remoteEntry);
+		await remoteEntry.run();
+		const [providerEntry] = createProviderMcpEntries(snapshot(remote).installations, [], '');
+		const providerUninstall = getUninstall(providerEntry);
+		assert.ok(providerUninstall);
+		await providerUninstall.run();
 		const unowned = getUninstall({ type: 'session-server-item', server: unknown })?.label;
 		const pluginProvided = getUninstall({ type: 'session-server-item', server: plugin })?.label;
-		installations.set(emptyCustomizationMarketplaceInstallationSnapshot, undefined);
-		await uninstall.run();
 		assert.deepStrictEqual({
-			known, unowned, pluginProvided, uninstalls, errors,
+			localWithRemoteMatch, localWithoutHostMatch, unowned, pluginProvided, uninstalls, errors,
 		}, {
-			known: 'Uninstall',
+			localWithRemoteMatch: undefined,
+			localWithoutHostMatch: undefined,
 			unowned: undefined,
 			pluginProvided: undefined,
-			uninstalls: [[sessionResource, configured.id]],
-			errors: ['The MCP server changed. Open its menu and try again.'],
+			uninstalls: [[sessionResource, configured.id], [sessionResource, remote.id], [sessionResource, remote.id]],
+			errors: [],
 		});
 	});
 
