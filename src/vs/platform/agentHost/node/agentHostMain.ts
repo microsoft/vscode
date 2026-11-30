@@ -75,7 +75,7 @@ import ErrorTelemetry from '../../telemetry/node/errorTelemetry.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentHostLaunchKind, AgentHostLaunchKindEnvVar, readAgentHostLaunchKind } from '../common/agentHostTelemetry.js';
 import { markNodeCompileCacheReady } from '../../../base/node/nodeCompileCache.js';
-import { AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
+import { AgentHostRestartRequestedExitCode, AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
 import { AgentHostExitHeartbeat } from './agentHostExitHeartbeat.js';
 
 // Entry point for the agent host utility process.
@@ -611,6 +611,11 @@ async function startAgentHost(): Promise<void> {
 		count => connectionCountEmitter.fire(count),
 		handler => protocolHandlers.push(handler),
 		githubEnvironment,
+		() => {
+			logService.info('[AgentHost] Restarting at a client\'s request');
+			void management.shutdown().catch(error => logService.error('[AgentHost] Shutdown before restart failed', error))
+				.finally(() => process.exit(AgentHostRestartRequestedExitCode));
+		},
 	);
 	configuredWebSocketServer.settleWith(configuredWebSocketServerStart);
 	// Startup is complete once the last ingress has settled — successfully or
@@ -708,6 +713,7 @@ async function startWebSocketServer(
 	onConnectionCountChanged: (count: number) => void,
 	onProtocolHandlerCreated: (handler: ProtocolServerHandler) => void,
 	githubEnvironment: IProtocolServerGitHubEnvironment | undefined,
+	requestRestart: () => void,
 ): Promise<void> {
 	const port = process.env['VSCODE_AGENT_HOST_PORT'];
 	const socketPath = process.env['VSCODE_AGENT_HOST_SOCKET_PATH'];
@@ -754,6 +760,7 @@ async function startWebSocketServer(
 			completionTriggerCharacters,
 			terminalCommandPrefix: BANG_COMMAND_PREFIX,
 			otlpLogEmitter,
+			requestRestart,
 			...(githubEnvironment ? { githubEnvironment } : {}),
 		},
 		clientFileSystemProvider,
