@@ -51,7 +51,7 @@ export function selectSystemWideKeybindings(items: readonly ResolvedKeybindingIt
 			continue;
 		}
 
-		const accelerator = resolved.getElectronAccelerator();
+		const accelerator = resolved.getElectronGlobalShortcutAccelerator();
 		if (!accelerator) {
 			unsupported.push({
 				commandId: item.command,
@@ -107,7 +107,7 @@ export function selectSystemWideKeybindings(items: readonly ResolvedKeybindingIt
 		if (!command) {
 			continue;
 		}
-		const accelerator = item.resolvedKeybinding?.getElectronAccelerator();
+		const accelerator = item.resolvedKeybinding?.getElectronGlobalShortcutAccelerator();
 		const key = item.resolvedKeybinding?.getDispatchChords()[0];
 		if (!accelerator || !key || seen.has(accelerator) || userChordStarts.has(key) || userCommands.get(key)?.some(userCommand => userCommand !== command)) {
 			continue;

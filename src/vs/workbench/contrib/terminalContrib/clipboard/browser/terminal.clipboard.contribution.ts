@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Terminal as RawXtermTerminal } from '@xterm/xterm';
-import { Disposable, toDisposable, type IDisposable } from '../../../../../base/common/lifecycle.js';
+import { addDisposableListener, EventType, getWindow, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { Disposable, DisposableStore, MutableDisposable, toDisposable, type IDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -40,6 +41,7 @@ export class TerminalClipboardContribution extends Disposable implements ITermin
 	private _xterm: IXtermTerminal & { raw: RawXtermTerminal } | undefined;
 
 	private _overrideCopySelection: boolean | undefined = undefined;
+	private readonly _middleClickRelease = this._register(new MutableDisposable<DisposableStore>());
 
 	private readonly _onWillPaste = this._register(new Emitter<string>());
 	readonly onWillPaste = this._onWillPaste.event;
@@ -71,6 +73,24 @@ export class TerminalClipboardContribution extends Disposable implements ITermin
 				}
 			}
 		}));
+	}
+
+	private _suppressMiddleClickPaste(event: MouseEvent): void {
+		const targetWindow = getWindow(event);
+		const listeners = this._middleClickRelease.value = new DisposableStore();
+		listeners.add(addDisposableListener(targetWindow, EventType.MOUSE_UP, release => {
+			if (release.button === 1) {
+				release.preventDefault();
+				this._middleClickRelease.clear();
+			}
+		}, true));
+		// A release outside the window must not suppress a later, unrelated selection paste.
+		listeners.add(addDisposableListener(targetWindow, EventType.MOUSE_DOWN, press => {
+			if (press.button === 1) {
+				this._middleClickRelease.clear();
+			}
+		}, true));
+		listeners.add(addDisposableListener(targetWindow, EventType.BLUR, () => this._middleClickRelease.clear()));
 	}
 
 	async copySelection(asHtml?: boolean, command?: ITerminalCommand): Promise<void> {
@@ -126,7 +146,17 @@ export class TerminalClipboardContribution extends Disposable implements ITermin
 	async handleMouseEvent(event: MouseEvent): Promise<{ handled: boolean } | void> {
 		switch (event.button) {
 			case 1: { // Middle click
-				if (this._terminalConfigurationService.config.middleClickBehavior === 'paste') {
+				const pasteClipboard = this._terminalConfigurationService.config.middleClickBehavior === 'paste';
+				if (isLinux) {
+					const raw = this._xterm?.raw;
+					const reportMouse = raw && raw.modes.mouseTrackingMode !== 'none' && isHTMLElement(event.target) && raw.element?.contains(event.target)
+						&& (raw.options.mouseEventsRequireAlt ? event.altKey : !event.shiftKey);
+					if (pasteClipboard || reportMouse) {
+						// xterm routes on press; Chromium pastes PRIMARY on release, possibly with different modifiers.
+						this._suppressMiddleClickPaste(event);
+					}
+				}
+				if (pasteClipboard) {
 					this.paste();
 					return { handled: true };
 				}

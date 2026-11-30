@@ -7,6 +7,8 @@ export const enum AgentSystemNotificationKind {
 	/** A content-free milestone in a HydraFusion workflow. */
 	FusionProgress = 'fusionProgress',
 	WorktreeCreationFailure = 'worktreeCreationFailure',
+	/** The session's worktree was checked out with Git LFS pointer files, because `git-lfs` could not be run. */
+	WorktreeGitLfsUnavailable = 'worktreeGitLfsUnavailable',
 	/** The session successfully changed to a requested workspace. */
 	WorkspaceTransition = 'workspaceTransition',
 	/** An automatic approval review did not finish before its deadline. */
@@ -33,6 +35,8 @@ export const enum AgentSystemNotificationKind {
 	ManagedPluginPreparationFailure = 'managedPluginPreparationFailure',
 	/** A note from the model router about what it did for this turn. */
 	ModelRouterSuggestion = 'modelRouterSuggestion',
+	/** Part of what a model router sent its decision model: a summary line, and details that open under it. */
+	ModelRouterDecisionDetail = 'modelRouterDecisionDetail',
 	/** Something a user-configured hook did, or that happened to it; see {@link IAgentSystemNotificationHookMeta}. */
 	Hook = 'hook',
 }
@@ -82,6 +86,7 @@ const VSCODE_FUSION_MODEL_META_KEY = 'vscode.chat.fusionModel';
 const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.FusionProgress,
 	AgentSystemNotificationKind.WorktreeCreationFailure,
+	AgentSystemNotificationKind.WorktreeGitLfsUnavailable,
 	AgentSystemNotificationKind.WorkspaceTransition,
 	AgentSystemNotificationKind.AutomaticApprovalReviewTimedOut,
 	AgentSystemNotificationKind.AutomaticApprovalReviewAborted,
@@ -95,6 +100,7 @@ const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.ByokToolLimitExceeded,
 	AgentSystemNotificationKind.ManagedPluginPreparationFailure,
 	AgentSystemNotificationKind.ModelRouterSuggestion,
+	AgentSystemNotificationKind.ModelRouterDecisionDetail,
 	AgentSystemNotificationKind.Hook,
 ]);
 
