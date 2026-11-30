@@ -452,6 +452,17 @@ suite('SessionsListFilters', () => {
 		});
 	});
 
+	test('a session pick shows no drafts or scheduled items, which are not that session', () => {
+		const filters = createFilters();
+		const pending = (id: string, folderUri: URI | undefined, isQuickChat?: boolean): IPendingSessionItem => ({
+			pendingSession: true, id, kind: 'draft', title: id, description: '', folderUri, environmentId: 'local', isQuickChat, actions: [], open: async () => { },
+		});
+		const items = [pending('inFolder', URI.file('/home/user/projects/app')), pending('quickChat', undefined, true)];
+		filters.pickInboxSession({ resource: 'vscode-session://session/a' });
+		const matched = (applyScope: boolean) => items.filter(item => matchesPendingSession(item, filters, { applyScope, ignoreEnvironmentExclusions: false })).map(item => item.id);
+		assert.deepStrictEqual({ scoped: matched(true), unscoped: matched(false) }, { scoped: [], unscoped: ['inFolder', 'quickChat'] });
+	});
+
 	test('workspace options deduplicate case-insensitive resource identities only within the same environment', () => {
 		const local = buildTestSession({ id: 'local', workspace: 'repo', title: 'Local' }).session;
 		const workspace = local.workspace.get()!;

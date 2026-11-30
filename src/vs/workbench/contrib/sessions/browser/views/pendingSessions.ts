@@ -71,7 +71,11 @@ export function matchesPendingSession(item: IPendingSessionItem, filters: Sessio
 		return false;
 	}
 	if (applyScope) {
-		const { environment, workspace } = filters.inboxScope;
+		const { environment, workspace, session } = filters.inboxScope;
+		// A session pick shows that session alone, which no unsent or scheduled item is
+		if (session) {
+			return false;
+		}
 		if (environment && item.environmentId !== environment.id) {
 			return false;
 		}
