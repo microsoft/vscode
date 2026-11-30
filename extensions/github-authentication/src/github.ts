@@ -263,9 +263,11 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 				if (e.key !== linksKey) {
 					return this.checkForUpdates();
 				}
-				// The account links moved, possibly in another window. A row the user has just agreed
-				// to makes a restore we gave up on worth another try, and a row they have just signed
-				// out of leaves the session minted from it with nothing behind it, so it goes.
+				// The account links moved, possibly in another window. What this window held of them is
+				// forgotten first, so that what follows reads them as they now are. A row the user has
+				// just agreed to makes a restore we gave up on worth another try, and a row they have
+				// just signed out of leaves the session minted from it with nothing behind it, so it goes.
+				this._accountLinks.forgetStoredRows();
 				this._restoresTried.clear();
 				await this.evictUnreachable();
 			}),

@@ -145,18 +145,48 @@ suite('AccountLinks', () => {
 
 	test('a sign out that could not read the table still holds', async () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		// Another window, which has read nothing yet, so its sign out has to read the table.
+		const other = new AccountLinks(secrets, STORAGE_KEY, logger);
 		const read = sinon.stub(secrets, 'get').rejects(new Error('the keychain is locked'));
 
 		// Not knowing what is stored is no reason to keep an account the user has just signed out of.
-		await links.unlinkGitHubAccount('mona_contoso');
+		await other.unlinkGitHubAccount('mona_contoso');
 		read.restore();
 
 		assert.deepStrictEqual({
-			linked: await links.linkedAccounts(),
+			linked: await other.linkedAccounts(),
 			stillStored: await storedAccounts()
 		}, {
 			linked: [],
 			stillStored: ['mona_contoso']
+		});
+	});
+
+	test('rows this window wrote are known without reading them back', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		const reads = sinon.spy(secrets, 'get');
+
+		const linked = await links.linkedAccounts();
+
+		assert.deepStrictEqual({ linked: linked.map(link => link.gitHubAccountLabel), reads: reads.callCount }, {
+			linked: ['mona_contoso'],
+			reads: 0
+		});
+	});
+
+	test('a read that failed is tried again rather than taken for no rows', async () => {
+		await new AccountLinks(secrets, STORAGE_KEY, logger).link('mona@contoso.com', account('1', 'mona_contoso'));
+		const read = sinon.stub(secrets, 'get');
+		read.onFirstCall().rejects(new Error('the keychain is locked'));
+		read.callThrough();
+
+		const whileLocked = await links.linkedAccounts();
+		const afterwards = await links.linkedAccounts();
+		read.restore();
+
+		assert.deepStrictEqual({ whileLocked, afterwards: afterwards.map(link => link.gitHubAccountLabel) }, {
+			whileLocked: [],
+			afterwards: ['mona_contoso']
 		});
 	});
 

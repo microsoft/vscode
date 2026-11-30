@@ -686,18 +686,42 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		test('an account agreed to in one window signs in silently in another', async () => {
 			const editor = openWindow();
 			const agents = openWindow();
+			// The Agents window looks before anything is agreed to, so what it read then has no rows,
+			// and only learning that the account links changed lets it see the new one.
+			const beforeAgreeing = await agents.engine.getSessions([...SCOPES]);
 
 			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+			await settle();
 			const sessions = await agents.engine.getSessions([...SCOPES]);
 
 			assert.deepStrictEqual({
+				beforeAgreeing,
 				accounts: sessions.map(session => session.account.label),
 				renewals: agents.renewals.map(renewal => ({ gitHubAccountId: renewal.gitHubAccountId, microsoftAccount: renewal.microsoftAccount.label })),
 				announced: agents.announced
 			}, {
+				beforeAgreeing: [],
 				accounts: [GITHUB_ACCOUNT_LABEL],
 				renewals: [{ gitHubAccountId: GITHUB_ACCOUNT.id, microsoftAccount: MICROSOFT_ACCOUNT.label }],
 				announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+			});
+		});
+
+		test('requests read the account links once until they change', async () => {
+			const agents = openWindow();
+			const reads = sinon.spy(secrets, 'get');
+
+			// A signed-out window is asked for sessions hundreds of times as it starts, many of them
+			// before the first answer.
+			const together = await Promise.all([1, 2, 3].map(() => agents.engine.getSessions([...SCOPES])));
+			const afterwards = [await agents.engine.getSessions([...SCOPES]), await agents.engine.getSessions([...SCOPES])];
+
+			assert.deepStrictEqual({
+				sessions: [...together, ...afterwards],
+				linkReads: reads.getCalls().filter(call => call.args[0] === `${SERVICE_ID}.microsoftAccountLinks`).length
+			}, {
+				sessions: [[], [], [], [], []],
+				linkReads: 1
 			});
 		});
 

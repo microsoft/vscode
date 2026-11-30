@@ -71,6 +71,13 @@ export class AccountLinks {
 	 */
 	private readonly _unlinkedButStillStored = new Set<string>();
 
+	/**
+	 * The read of the rows as storage has them, held until storage changes. A window is asked for
+	 * sessions hundreds of times as it starts, and every request consults this table, so they share
+	 * one read rather than each reading the secret again. A read that failed is not held.
+	 */
+	private _stored: Promise<readonly IAccountLink[] | undefined> | undefined;
+
 	constructor(
 		private readonly secrets: vscode.SecretStorage,
 		private readonly storageKey: string,
@@ -78,24 +85,45 @@ export class AccountLinks {
 	) { }
 
 	/**
-	 * The stored rows this window has not signed out of, or `undefined` when storage could not be
-	 * read. A table that cannot be parsed reads as empty, so the next agreement replaces it.
+	 * Forgets the rows held from storage, because storage has just told of a change to them, so the
+	 * next request reads them again. Call it before anything that acts on the change reads the rows.
+	 */
+	forgetStoredRows(): void {
+		this._stored = undefined;
+	}
+
+	/**
+	 * The rows held from storage that this window has not signed out of, or `undefined` when storage
+	 * could not be read. A table that cannot be parsed reads as empty, so the next agreement replaces
+	 * it.
 	 */
 	private async read(): Promise<readonly IAccountLink[] | undefined> {
-		let stored: string | undefined;
-		try {
-			stored = await this.secrets.get(this.storageKey);
-		} catch (e) {
-			this.logger.error(`Could not read the Microsoft account links: ${e}`);
+		this._stored ??= (async () => {
+			let stored: string | undefined;
+			try {
+				stored = await this.secrets.get(this.storageKey);
+			} catch (e) {
+				this.logger.error(`Could not read the Microsoft account links: ${e}`);
+				return undefined;
+			}
+			let parsed: unknown = [];
+			try {
+				parsed = stored ? JSON.parse(stored) : [];
+			} catch (e) {
+				this.logger.error(`Could not parse the Microsoft account links: ${e}`);
+			}
+			return Array.isArray(parsed) ? parsed as IAccountLink[] : [];
+		})();
+		const held = this._stored;
+		const links = await held;
+		if (!links) {
+			// A read that failed is not taken for no rows: the next request reads again, unless the
+			// rows were forgotten or written meanwhile.
+			if (this._stored === held) {
+				this._stored = undefined;
+			}
 			return undefined;
 		}
-		let parsed: unknown = [];
-		try {
-			parsed = stored ? JSON.parse(stored) : [];
-		} catch (e) {
-			this.logger.error(`Could not parse the Microsoft account links: ${e}`);
-		}
-		const links = Array.isArray(parsed) ? parsed as IAccountLink[] : [];
 		return this._unlinkedButStillStored.size
 			? links.filter(link => !this._unlinkedButStillStored.has(link.gitHubAccountLabel))
 			: links;
@@ -154,14 +182,19 @@ export class AccountLinks {
 
 	/** Whether the links reached storage, so a caller can tell a lost hint from a lost deletion. */
 	private async write(links: readonly IAccountLink[]): Promise<boolean> {
+		const held = this._stored;
 		try {
 			await this.secrets.store(this.storageKey, JSON.stringify(links));
-			return true;
 		} catch (e) {
 			// A lost hint costs the user an account picker, so it is never worth failing a sign in
 			// or a sign out over.
 			this.logger.error(`Could not update the Microsoft account links: ${e}`);
 			return false;
 		}
+		// Unless storage told of another change meanwhile, what was just written is what it holds.
+		if (this._stored === held) {
+			this._stored = Promise.resolve(links);
+		}
+		return true;
 	}
 }
