@@ -122,6 +122,11 @@ export interface IEditableWorkspaceContextService extends IWorkbenchWorkspaceCon
 	 * that moves its folders in place does (only in Agents mode). Has no effect on a mounted folder.
 	 */
 	setFolderPrimaryLocation?(folder: URI, primary: URI | undefined): void;
+	/**
+	 * Names the workspace after what its folders follow, such as the workspace file of a session; `undefined` gives it
+	 * its own name back. Only a workspace whose folders follow a session can be named (only in Agents mode).
+	 */
+	setWorkspaceName?(name: string | undefined): void;
 }
 
 export const TASKS_DEFAULT = '{\n\t\"version\": \"2.0.0\",\n\t\"tasks\": []\n}';

@@ -12,11 +12,20 @@ import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { localize } from '../../../../../nls.js';
+import { IAgentHostEnablementService } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { ActiveAuxiliaryContext } from '../../../../common/contextkeys.js';
@@ -24,19 +33,21 @@ import { IViewDescriptorService } from '../../../../common/views.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { ChatViewId, IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
-import { localChatSessionType } from '../../../chat/common/chatSessionsService.js';
-import { getChatSessionType, isUntitledChatSession } from '../../../chat/common/model/chatUri.js';
+import { IChatSessionsService, isAgentHostTarget, isRemoteAgentHostTarget, localChatSessionType } from '../../../chat/common/chatSessionsService.js';
+import { ILanguageModelsService } from '../../../chat/common/languageModels.js';
+import { getChatSessionType, getNewChatSessionResource, isUntitledChatSession } from '../../../chat/common/model/chatUri.js';
 import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
-import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
+import { IEditorWindowShownChat, IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
 import { IChatViewHostService, IChatViewHostShownSession } from '../../../chat/browser/chatViewHost.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
-import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../chat/common/constants.js';
+import { ChatConfiguration, ChatViewSessionsOpenChatIn, getDefaultNewChatSessionTypeAndReasonFromServices } from '../../../chat/common/constants.js';
 import { ILocalChatAvailabilityService } from '../../../chat/common/localChatAvailability.js';
 import { IEditorWindowSessionsRuntime } from '../editorWindow/editorWindowSessionsRuntime.js';
 import { AgentsViewAvailable } from '../agentsView/agentsChatPartContext.js';
 import { IEditorWindowChatPartService } from '../agentsView/agentsChatPartContribution.js';
 import { IEditorWindowPresentedChat, IEditorWindowPresenterOpenOptions, IEditorWindowSessionsPresenter, IEditorWindowSessionsPresenterService } from '../editorWindow/editorWindowSessionsPresenter.js';
 import { shouldRevealSessionEditor } from '../../../chat/browser/agentSessions/agentSessionsOpener.js';
+import { IAgentHostNewSessionFolderService } from '../../../chat/browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
 import { INewSessionTarget } from '../parts/chatView.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { EditorsOrder } from '../../../../common/editor.js';
@@ -44,6 +55,9 @@ import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEd
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ShownChatReadMarker } from '../shownChatReadMarker.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { registerChatViewShowChatInActions } from './chatViewShowChatInActions.js';
+
+registerChatViewShowChatInActions();
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'chat',
@@ -54,7 +68,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			enumDescriptions: [
 				localize('chat.viewSessions.openChatIn.chatPanel', "Open the chat of a session in the Chat view."),
 				localize('chat.viewSessions.openChatIn.chatArea', "Open the chat of a session in the chat area beside the Chat view, which then shows only its sessions. Applies while {0} is `sideBySide`.", '`#chat.viewSessions.orientation#`'),
-				localize('chat.viewSessions.openChatIn.editorArea', "Open the chat of a session as an editor in the editor area, also from a session link. A chat that is already open is revealed instead of opened again."),
+				localize('chat.viewSessions.openChatIn.editorArea', "Open the chat of a session as an editor in the editor area, also from a session link. A chat that is already open is revealed instead of opened again. In VS Code Insiders, new chats also open as editors, and the Chat view shows only its sessions."),
 			],
 			default: ChatViewSessionsOpenChatIn.ChatPanel,
 			tags: ['experimental'],
@@ -89,9 +103,23 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 
 	constructor(
 		readonly activeChat: IObservable<IEditorWindowPresentedChat | undefined>,
-		private readonly _chatWidgetService: IChatWidgetService,
-		private readonly _chatViewHostService: IChatViewHostService,
-		private readonly _editorService: IEditorService,
+		private readonly _openComposerInEditor: boolean,
+		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
+		@IChatViewHostService private readonly _chatViewHostService: IChatViewHostService,
+		@IEditorService private readonly _editorService: IEditorService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IChatSessionsService private readonly _chatSessionsService: IChatSessionsService,
+		@IStorageService private readonly _storageService: IStorageService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
+		@ILocalChatAvailabilityService private readonly _localChatAvailabilityService: ILocalChatAvailabilityService,
+		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
+		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
+		@IAgentHostNewSessionFolderService private readonly _draftFolders: IAgentHostNewSessionFolderService,
+		@ILanguageModelsService private readonly _languageModelsService: ILanguageModelsService,
+		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@ILabelService private readonly _labelService: ILabelService,
+		@INotificationService private readonly _notificationService: INotificationService,
 	) { }
 
 	async openChat(session: ISession, chatResource: URI | undefined, options?: IEditorWindowPresenterOpenOptions): Promise<void> {
@@ -100,6 +128,53 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 	}
 
 	async openComposer(target: INewSessionTarget | undefined, options?: IEditorWindowPresenterOpenOptions): Promise<void> {
+		if (this._openComposerInEditor) {
+			const folder = target?.folderUri;
+			if (target?.requireDevContainer) {
+				this._notificationService.error(folder
+					? localize('editorArea.devContainerFolder', "Cannot start a Dev Container chat for {0} in Editor Area. Chat editors do not support Dev Containers. Switch Show Chat In to Chat Area to start it there.", this._labelService.getUriLabel(folder))
+					: localize('editorArea.devContainer', "Cannot start a Dev Container chat in Editor Area. Chat editors do not support Dev Containers. Switch Show Chat In to Chat Area to start it there."));
+				return;
+			}
+			const workspace = this._workspaceContextService.getWorkspace();
+			const folderInWorkspace = folder && workspace.folders.some(candidate => this._uriIdentityService.extUri.isEqual(candidate.uri, folder));
+			if (folder && !folderInWorkspace && !options?.implicitFolder) {
+				this._notificationService.error(localize('editorArea.folderOutsideWorkspace', "Cannot start a chat in {0} in Editor Area because it is not a workspace folder in this window. Switch Show Chat In to Chat Area to use another folder.", this._labelService.getUriLabel(folder)));
+				return;
+			}
+			const offered = target?.providerId && this._sessionsManagementService.getAllProviderSessionTypes()
+				.find(({ providerId, sessionType }) => providerId === target.providerId && (!target.sessionTypeId || sessionType.id === target.sessionTypeId));
+			const explicitOverride = offered ? offered.sessionType.chatSessionType ?? offered.sessionType.id : target?.sessionTypeId;
+			const resolved = getDefaultNewChatSessionTypeAndReasonFromServices(
+				this._configurationService, this._chatSessionsService, this._storageService, workspace,
+				this._agentHostEnablementService.enabled.get(), { explicitOverride, localChatHidden: this._localChatAvailabilityService.hidden.get() },
+				this._agentHostEnablementService.managedSandboxEnforced.get(), requiresCopilotAgentHost(this._managedSettingsService, this._configurationService),
+			);
+			const editorSupportsFolder = isAgentHostTarget(resolved.sessionType) && !isRemoteAgentHostTarget(resolved.sessionType);
+			if (folder && !editorSupportsFolder && !options?.implicitFolder) {
+				const provider = offered ? offered.sessionType.label : this._chatSessionsService.getChatSessionContribution(resolved.sessionType)?.displayName ?? resolved.sessionType;
+				this._notificationService.error(localize('editorArea.providerFolder', "Cannot start a chat in {0} in Editor Area because the {1} chat editor does not accept a folder. Switch Show Chat In to Chat Area to choose a folder and a supported provider.", this._labelService.getUriLabel(folder), provider));
+				return;
+			}
+			const resource = getNewChatSessionResource(resolved.sessionType);
+			if (folder && folderInWorkspace && editorSupportsFolder) {
+				this._draftFolders.setFolder(resource, folder, { updateDefault: false });
+			}
+			const widget = await this._chatWidgetService.openSession(resource, options?.sideBySide ? SIDE_GROUP : ACTIVE_GROUP, {
+				pinned: true, preserveFocus: options?.preserveFocus, sessionTypeSelectionReason: resolved.selectionReason,
+				explicitSessionType: resolved.selectionReason === 'explicitOverride' ? resolved.sessionType : undefined,
+			});
+			if (widget && target?.modeId) {
+				widget.input.setChatMode(target.modeId, false);
+			}
+			if (widget && target?.modelId) {
+				const metadata = this._languageModelsService.lookupLanguageModel(target.modelId);
+				if (metadata && (!metadata.targetChatSessionType || metadata.targetChatSessionType === resolved.sessionType)) {
+					widget.input.setCurrentLanguageModel({ identifier: target.modelId, metadata }, true, false);
+				}
+			}
+			return;
+		}
 		const aimed = target && { folder: target.folderUri, providerId: target.providerId, sessionType: target.sessionTypeId, modelId: target.modelId, modeId: target.modeId, requireDevContainer: target.requireDevContainer };
 		await this._chatViewHostService.newChat(aimed, { ownChat: true, preserveFocus: options?.preserveFocus });
 	}
@@ -144,6 +219,8 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
 		@IEditorWindowSessionsPresenterService presenterService: IEditorWindowSessionsPresenterService,
 		@IAgentsModeService agentsModeService: IAgentsModeService,
+		@IProductService productService: IProductService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
 
@@ -164,6 +241,17 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		// As configured: its setting, with the sessions side by side (not the width-based layout)
 		const configured = derived(this, reader => openChatIn.read(reader) === ChatViewSessionsOpenChatIn.ChatArea && sideBySide.read(reader));
 		const enabled = derived(this, reader => configured.read(reader) && chatAvailable.read(reader));
+		const editorArea = derived(this, reader => openChatIn.read(reader) === ChatViewSessionsOpenChatIn.EditorArea && chatAvailable.read(reader) && !this._chatPartService.enabled.read(reader));
+		const openComposerInEditor = productService.quality !== 'stable';
+		const newChatsOpenInEditor = ChatContextKeys.chatViewNewChatsOpenInEditor.bindTo(this._contextKeyService);
+		this._register(toDisposable(() => newChatsOpenInEditor.reset()));
+		this._register(autorun(reader => {
+			const opensInEditor = openComposerInEditor && editorArea.read(reader);
+			newChatsOpenInEditor.set(opensInEditor);
+			if (opensInEditor) {
+				reader.store.add(this._chatViewHostService.register({ chatsOpenElsewhere: true, newChatsOpenInEditor: true }));
+			}
+		}));
 		// The chat of the active chat editor, with its session
 		const activeEditor = observableFromEvent(this, this._editorService.onDidActiveEditorChange, () => this._editorService.activeEditor);
 		const sessionsChanged = observableSignalFromEvent(this, this._sessionsManagementService.onDidChangeSession);
@@ -175,8 +263,8 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		});
 		this._register(autorun(reader => {
 			// Not over the presenter of the chat part, which the Agents viewlet enables: its chats open there
-			if (openChatIn.read(reader) === ChatViewSessionsOpenChatIn.EditorArea && chatAvailable.read(reader) && !this._chatPartService.enabled.read(reader)) {
-				reader.store.add(presenterService.registerPresenter(new EditorAreaSessionsPresenter(editorChat, this._chatWidgetService, this._chatViewHostService, this._editorService)));
+			if (editorArea.read(reader)) {
+				reader.store.add(presenterService.registerPresenter(instantiationService.createInstance(EditorAreaSessionsPresenter, editorChat, openComposerInEditor)));
 				// The window shows the chat of the active chat editor, in place of the chat of the Chat view while there is one
 				const shown = derived(this, reader => {
 					const chat = editorChat.read(reader);
@@ -188,13 +276,13 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 					return shownSession && this._sessionsManagementService.getSessionForChatResource(shownSession.resource);
 				});
 				reader.store.add(this._shownChatService.bind(shown, { override: true, priority: 1 }));
-				// The chat that the first request of the Chat view's new chat commits moves to an editor that stays open, also of a new chat
-				// revealed before its request, such as by Run Prompt in New Chat
-				reader.store.add(runOnChange(this._chatViewHostService.shownSession, shownSession => {
-					if (shownSession?.reason === 'commit' && !isUntitledChatSession(shownSession.resource) && this._chatViewHostService.chatViewHosts.read(undefined)) {
-						this._chatWidgetService.openSession(shownSession.resource, ACTIVE_GROUP, { pinned: true }).catch(onUnexpectedError);
-					}
-				}));
+				if (!openComposerInEditor) {
+					reader.store.add(runOnChange(this._chatViewHostService.shownSession, shownSession => {
+						if (shownSession?.reason === 'commit' && !isUntitledChatSession(shownSession.resource) && this._chatViewHostService.chatViewHosts.read(undefined)) {
+							this._chatWidgetService.openSession(shownSession.resource, ACTIVE_GROUP, { pinned: true }).catch(onUnexpectedError);
+						}
+					}));
+				}
 				// A chat that shows in an editor is read, as one that shows in the Chat view is
 				const readMarker = new ShownChatReadMarker(this._sessionsManagementService, extUri);
 				reader.store.add(autorun(reader => {
@@ -214,30 +302,35 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 				reader.store.add(sessionsRuntime.enable({ viewIds: [ChatViewId] }));
 			}
 		}));
-		// The chats show in the chat part or in editors, so the Chat view shows only its sessions, except while it hosts a chat that the
-		// chat part leaves to it, such as a local chat: the seam owns that rule.
-		const sessionsOnly = derived(this, reader => {
+		const chatsOpenElsewhere = derived(this, reader => {
 			const setting = openChatIn.read(reader);
-			return (setting === ChatViewSessionsOpenChatIn.ChatArea || setting === ChatViewSessionsOpenChatIn.EditorArea) && sideBySide.read(reader) && chatAvailable.read(reader);
+			return (setting === ChatViewSessionsOpenChatIn.ChatArea || (!openComposerInEditor && setting === ChatViewSessionsOpenChatIn.EditorArea)) && sideBySide.read(reader) && chatAvailable.read(reader);
 		});
 		this._register(autorun(reader => {
-			if (sessionsOnly.read(reader)) {
-				reader.store.add(this._chatViewHostService.register({ chatsOpenElsewhere: true }));
-				// No local chats, which the chat part and editors of sessions do not show: as with the sessions list of the Chat view, whose chats are those of sessions
+			if (chatsOpenElsewhere.read(reader) || (openComposerInEditor && editorArea.read(reader))) {
 				reader.store.add(this._localChatAvailabilityService.hide());
 			}
 		}));
-
-		// What the Chat view showed until chats opened in the chat part: as they do, the chat part's host shows what opens
-		let chatViewShown: URI | undefined;
 		this._register(autorun(reader => {
-			if (!enabled.read(reader)) {
+			if (chatsOpenElsewhere.read(reader)) {
+				reader.store.add(this._chatViewHostService.register({ chatsOpenElsewhere: true }));
+			}
+		}));
+
+		// Capture each source while it still owns the chat; the editor presenter can replace the shown-chat binding as the chat part turns off.
+		let chatViewShown: URI | undefined;
+		let chatPartShown: IEditorWindowShownChat | undefined;
+		this._register(autorun(reader => {
+			if (enabled.read(reader)) {
+				chatPartShown = this._shownChatService.shown.read(reader);
+			} else {
 				chatViewShown = this._chatViewHostService.shownSession.read(reader)?.resource;
 			}
 		}));
 		// As it is configured on or off while the window runs, the chat shown moves to the other host: not as the window starts,
 		// which restores each, nor as chat itself comes or goes
 		const handover = this._register(new MutableDisposable());
+		const editorHandover = this._register(new MutableDisposable());
 		// Whether chats moved to the chat part in Agents mode, such as by the mode's default of the setting. The mode's settings
 		// change before it reports the change, so this reads whether the window is in the mode, not its change event
 		let chatPartForAgentsMode = agentsModeService.isActive;
@@ -258,7 +351,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 				chatOpenedOutsideAgentsMode = true;
 			}
 		}));
-		const moveChat = (toChatPart: boolean) => {
+		const moveChat = async (toChatPart: boolean, taken: ChatHandover) => {
 			const leavingAgentsMode = !toChatPart && chatPartForAgentsMode && !agentsModeService.isActive;
 			const returningToAgentsMode = toChatPart && chatStayedForAgentsMode && agentsModeService.isActive;
 			const chatOpenedSinceLeaving = chatOpenedOutsideAgentsMode;
@@ -277,31 +370,47 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			}
 			// Returning to Agents mode, the chat part shows again the chat that stayed in it, not the Chat view's: unless it no longer
 			// has one, or the user brought up the Chat view's chat since the window left the mode
-			let taken: ChatHandover;
-			if (returningToAgentsMode && !chatOpenedSinceLeaving && this._chatPartService.hasChat()) {
-				taken = { kind: 'stayed' };
-			} else if (toChatPart) {
-				taken = this._takeFromChatView(chatViewShown);
-			} else {
-				taken = this._takeFromChatPart();
-			}
+			const chat: ChatHandover = returningToAgentsMode && !chatOpenedSinceLeaving && this._chatPartService.hasChat() ? { kind: 'stayed' } : taken;
 			// A later move supersedes this one
 			const cts = new CancellationTokenSource();
 			handover.value = toDisposable(() => cts.dispose(true));
-			this._handOver(taken, toChatPart, cts.token).catch(error => {
-				if (!isCancellationError(error)) {
-					onUnexpectedError(error);
-				}
-			});
+			await this._handOver(chat, toChatPart, cts.token);
 		};
 		// One state of both, so that a change of the mode is handled after the change of the setting it comes with, however late
 		// the setting turned on: the window can also enter or leave the mode with the setting as the user configured it, which then
 		// does not change, so the chats stay where they are, and what the window did in or for the mode no longer applies
-		const state = derivedOpts<{ configured: boolean; agentsMode: boolean }>({ owner: this, equalsFn: structuralEquals }, reader => ({ configured: configured.read(reader), agentsMode: agentsMode.read(reader) }));
+		const state = derivedOpts<{ configured: boolean; agentsMode: boolean; editorArea: boolean }>({ owner: this, equalsFn: structuralEquals }, reader => ({
+			configured: configured.read(reader),
+			agentsMode: agentsMode.read(reader),
+			editorArea: productService.quality !== 'stable' && openChatIn.read(reader) === ChatViewSessionsOpenChatIn.EditorArea,
+		}));
 		this._register(runOnChange(state, (value, previous) => {
-			if (value.configured !== previous.configured) {
-				moveChat(value.configured);
+			const fromChatPart = previous.configured && !value.configured;
+			const toEditorArea = value.editorArea && !previous.editorArea && !agentsModeService.isActive && (fromChatPart || !this._chatPartService.enabled.get());
+			const taken = fromChatPart ? this._takeFromChatPart(toEditorArea ? chatPartShown : this._shownChatService.shown.get())
+				: value.configured && !previous.configured ? this._takeFromChatView(chatViewShown) : undefined;
+			const chatPartMove = taken && moveChat(value.configured, taken);
+			if (previous.editorArea && (!value.editorArea || value.agentsMode)) {
+				editorHandover.clear();
 			}
+			const editorResource = toEditorArea && chatAvailable.get() ? (fromChatPart ? (taken?.kind === 'session' ? taken.resource : undefined) : chatViewShown) : undefined;
+			const move = async () => {
+				if (!editorResource) {
+					await chatPartMove;
+					return;
+				}
+				const cts = new CancellationTokenSource();
+				editorHandover.value = toDisposable(() => cts.dispose(true));
+				await chatPartMove;
+				if (!cts.token.isCancellationRequested && chatAvailable.get()) {
+					await this._moveToEditorArea(editorResource, cts.token);
+				}
+			};
+			move().catch(error => {
+				if (!isCancellationError(error)) {
+					onUnexpectedError(error);
+				}
+			});
 			if (value.agentsMode !== previous.agentsMode) {
 				chatPartForAgentsMode = value.agentsMode && value.configured;
 				if (value.agentsMode) {
@@ -311,6 +420,22 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			}
 		}));
 		this._hideMaximizeWhileSessionsOnly();
+	}
+
+	private async _moveToEditorArea(resource: URI, token: CancellationToken): Promise<void> {
+		if (isUntitledChatSession(resource) || getChatSessionType(resource) === localChatSessionType) {
+			return;
+		}
+		await waitForState(this._chatViewHostService.replaced, replaced => !replaced, undefined, token);
+		if (token.isCancellationRequested || this._chatPartService.enabled.get() || !this._chatViewHostService.chatViewHosts.get()
+			|| !isEqual(this._chatViewHostService.shownSession.get()?.resource, resource)) {
+			return;
+		}
+		await this._chatWidgetService.openSession(resource, ACTIVE_GROUP, {
+			pinned: true,
+			// When moving from the view, let the widget service detach it first and then reveal an existing editor.
+			revealIfOpened: shouldRevealSessionEditor(this._chatWidgetService, resource) || undefined,
+		}, token);
 	}
 
 	/**
@@ -328,8 +453,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 	}
 
 	/** What the chat part shows, to show in the Chat view: its session, or the input of its new session. */
-	private _takeFromChatPart(): ChatHandover {
-		const shown = this._shownChatService.shown.get();
+	private _takeFromChatPart(shown: IEditorWindowShownChat | undefined): ChatHandover {
 		if (!shown) {
 			return { kind: 'none' };
 		}
