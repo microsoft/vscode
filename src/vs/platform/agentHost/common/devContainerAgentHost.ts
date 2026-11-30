@@ -144,13 +144,45 @@ export interface IDevContainerAgentHostUserStateReport {
 	readonly errorMessage?: string;
 }
 
-/** What a connection attempt was doing when it failed; `timeout` when waiting for the Agent Host timed out. */
-export type DevContainerConnectStage = 'readConfig' | 'prepare' | 'mount' | 'up' | 'link' | 'userCommands' | 'agentHostStart' | 'connect' | 'timeout';
+/**
+ * What a connection attempt was doing when it failed; `timeout` when waiting for the Agent Host timed out. Only the
+ * client reports `host`, when connecting to the SSH, Tunnel or WSL host of a remote container failed.
+ */
+export type DevContainerConnectStage = 'readConfig' | 'prepare' | 'mount' | 'up' | 'link' | 'userCommands' | 'agentHostStart' | 'connect' | 'timeout' | 'host';
+
+const devContainerConnectFailureCauses = [
+	// Recognized in the Dev Container CLI's error result or the container engine's output, see `getDevContainerUpErrorCause`.
+	'duplicateMount', 'volume', 'mount', 'daemon', 'config', 'lifecycle', 'feature',
+	// The container was stopped or deleted, or a connection that must not start it found it not running.
+	'stopped', 'removed', 'notRunning',
+	// Docker or WSLc could not be found, a process could not be spawned, or another system call failed.
+	'engineUnavailable', 'spawn', 'system',
+	// A command in the container failed, or the shell running them exited.
+	'containerCommand', 'shellExited',
+	// The container's platform has no VS Code CLI, or installing it failed.
+	'unsupportedPlatform', 'cliInstall',
+	// The Agent Host's start command failed, or waiting for the Agent Host or its relay timed out.
+	'agentHostExit', 'timeout',
+	// The relay to the Agent Host closed or failed before connecting.
+	'relayClosed', 'relayError',
+	// The SSH, Tunnel or WSL host of a remote container could not be connected.
+	'hostConnection',
+	'other',
+] as const;
+
+/** Why a connection attempt failed, a fixed identifier rather than the error message, for telemetry. */
+export type DevContainerConnectFailureCause = typeof devContainerConnectFailureCauses[number];
+
+export function isDevContainerConnectFailureCause(value: unknown): value is DevContainerConnectFailureCause {
+	return devContainerConnectFailureCauses.includes(value as DevContainerConnectFailureCause);
+}
 
 /** A connection attempt failed, for telemetry. Not reported for cancelled attempts. */
 export interface IDevContainerAgentHostConnectFailure {
 	readonly connectionId: string;
 	readonly stage: DevContainerConnectStage;
+	/** Optional for older hosts. */
+	readonly cause?: DevContainerConnectFailureCause;
 }
 
 export const IDevContainerAgentHostMainService = createDecorator<IDevContainerAgentHostMainService>('devContainerAgentHostMainService');

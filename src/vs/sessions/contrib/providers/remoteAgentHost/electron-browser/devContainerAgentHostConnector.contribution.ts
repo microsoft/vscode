@@ -26,7 +26,7 @@ import { AhpJsonlLogger } from '../../../../../platform/agentHost/common/ahpJson
 import { AgentHostClientProxy } from '../../../../../platform/agentHost/browser/agentHostClientProxy.js';
 import { AgentHostClientForwarding } from '../../../../../platform/agentHost/browser/agentHostClientForwarding.js';
 import { AGENT_HOST_CLIENT_FORWARDING_CHANNEL, IAgentHostClientForwardingMainService } from '../../../../../platform/agentHost/common/agentHostClientForwardingMainService.js';
-import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { findDevContainerSample } from '../../../../../platform/agentHost/common/devContainerSamples.js';
 import { devContainerEnvironmentImage, findDevContainerEnvironment, isLocalDevContainerEnvironment } from '../../../../../platform/agentHost/common/devContainerEnvironments.js';
 import { areDevContainerEnvironmentsEnabled, areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerEngineOptions } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
@@ -185,6 +185,7 @@ type DevContainerConnectEvent = {
 	remote: boolean;
 	engine: DevContainerEngine;
 	failureStage: DevContainerConnectStage | 'other' | undefined;
+	failureCause: DevContainerConnectFailureCause | undefined;
 	durationMs: number;
 };
 
@@ -200,7 +201,8 @@ type DevContainerConnectClassification = {
 	sample: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container is for a Dev Container sample.' };
 	remote: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container runs on a remote Docker host through SSH, Tunnel or WSL.' };
 	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine that runs the Dev Container: docker or wslc (WSL containers).' };
-	failureStage: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of the stage a failed attempt that was not cancelled failed in: readConfig, prepare, mount, up, link, userCommands, agentHostStart, connect, timeout or other.' };
+	failureStage: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of the stage a failed attempt that was not cancelled failed in: readConfig, prepare, mount, up, link, userCommands, agentHostStart, connect, timeout, host (connecting to the SSH, Tunnel or WSL host) or other.' };
+	failureCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of why a failed attempt that was not cancelled failed, not the error message: duplicateMount, volume, mount, daemon, config, lifecycle or feature (recognized in the Dev Container CLI or container engine output), stopped, removed or notRunning (container state), engineUnavailable, spawn or system (host system errors), containerCommand or shellExited (commands in the container), unsupportedPlatform, cliInstall, agentHostExit, timeout, relayClosed, relayError, hostConnection (the SSH, Tunnel or WSL host) or other.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Duration of the attempt in milliseconds.' };
 };
 
@@ -381,7 +383,15 @@ export class RemoteDevContainerService extends Disposable implements IDevContain
 		};
 		this._connections.set(config.connectionId, entry);
 		try {
-			const service = await this._resolveService(entry.tokenSource.token);
+			let service: IDevContainerAgentHostMainService;
+			try {
+				service = await this._resolveService(entry.tokenSource.token);
+			} catch (error) {
+				if (!isCancellationError(error) && !entry.tokenSource.token.isCancellationRequested) {
+					this._connectFailure.fire({ connectionId: config.connectionId, stage: 'host', cause: 'hostConnection' });
+				}
+				throw error;
+			}
 			if (entry.tokenSource.token.isCancellationRequested) {
 				throw new CancellationError();
 			}
@@ -722,7 +732,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		const outputWriter = connectionStore.add(new DevContainerOutputWriter(mainService, connectionId, workspaceUri, this._getOutputLabel(workspaceUri), heading, this._outputService));
 		// Whether each connection keeps user state on a volume.
 		const connectionIds = new Map<string, boolean>();
-		const failureStages = new Map<string, DevContainerConnectStage>();
+		const failures = new Map<string, IDevContainerAgentHostConnectFailure>();
 		const cancellationListener = token.onCancellationRequested(() => {
 			void mainService.disconnect(connectionId).catch(error => {
 				this._logService.warn('[DevContainerAgentHostConnector] Failed to cancel connection', error);
@@ -746,7 +756,8 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				remote: !!sourceEntry,
 				engine,
 				// Hosts without the failure event, e.g., older remote hosts, and failures before the attempt starts report other.
-				failureStage: success || cancelled ? undefined : failureStages.get(config.connectionId) ?? 'other',
+				failureStage: success || cancelled ? undefined : failures.get(config.connectionId)?.stage ?? 'other',
+				failureCause: success || cancelled ? undefined : failures.get(config.connectionId)?.cause ?? 'other',
 				durationMs: stopWatch.elapsed(),
 			});
 			try {
@@ -758,7 +769,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				report(false, isCancellationError(error) || (!reconnect && token.isCancellationRequested));
 				throw error;
 			} finally {
-				failureStages.delete(config.connectionId);
+				failures.delete(config.connectionId);
 			}
 		};
 		try {
@@ -772,7 +783,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 			if (mainService.onDidFailConnect) {
 				connectionStore.add(mainService.onDidFailConnect(event => {
 					if (connectionIds.has(event.connectionId)) {
-						failureStages.set(event.connectionId, event.stage);
+						failures.set(event.connectionId, event);
 					}
 				}));
 			}

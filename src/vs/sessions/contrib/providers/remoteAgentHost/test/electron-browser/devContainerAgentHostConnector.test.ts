@@ -127,7 +127,7 @@ suite('Dev Container Agent Host Connector', () => {
 			const reconnected = store.add(target.transportFactory());
 			assert.ok(isClientTransport(reconnected));
 			await reconnected.connect();
-			const connected = { success: true, cancelled: false, sandboxed: sandboxEnabled, sample: true, remote: false, engine: 'docker', failureStage: undefined };
+			const connected = { success: true, cancelled: false, sandboxed: sandboxEnabled, sample: true, remote: false, engine: 'docker', failureStage: undefined, failureCause: undefined };
 			assert.deepStrictEqual({
 				configs: configs.map(config => ({ resume: config.resume, sandboxEnabled: config.sandboxEnabled, persistUserState: config.persistUserState })),
 				events,
@@ -653,8 +653,8 @@ suite('Dev Container Agent Host Connector', () => {
 					userState.fire({ connectionId: config.connectionId, stage: 'mount', outcome: 'added', target: 'workspaces' });
 					userState.fire({ connectionId: config.connectionId, stage: 'up', outcome: 'failed', reason: 'exitCode', exitCode: 1, errorCause: 'duplicateMount', lifecycleInUp: false });
 					userState.fire({ connectionId: config.connectionId, stage: 'link', outcome: 'failed', reason: 'script', step: 'folders', exitCode: 1, target: 'workspaces', movedFolders: 1, skippedFolders: 2, skipReasons: 'mounted,symlink', scriptUser: 'root', capChown: true, capDacReadSearch: false, stateOwner: 'user', capDropChown: false, runtime: 'runc', errorMessage: 'Cannot link user state (exit 1):' });
-					connectFailure.fire({ connectionId: 'other', stage: 'up' });
-					connectFailure.fire({ connectionId: config.connectionId, stage: 'link' });
+					connectFailure.fire({ connectionId: 'other', stage: 'up', cause: 'daemon' });
+					connectFailure.fire({ connectionId: config.connectionId, stage: 'link', cause: 'containerCommand' });
 					throw new Error('Lifecycle failed');
 				}
 				override async disconnect(): Promise<void> { }
@@ -704,7 +704,7 @@ suite('Dev Container Agent Host Connector', () => {
 					{ eventName: 'vscodeAgents.devContainer/stateVolume', data: { ...unset, stage: 'mount', outcome: 'added', target: 'workspaces' } },
 					{ eventName: 'vscodeAgents.devContainer/stateVolume', data: { ...unset, stage: 'up', outcome: 'failed', reason: 'exitCode', exitCode: 1, errorCause: 'duplicateMount', lifecycleInUp: false } },
 					{ eventName: 'vscodeAgents.devContainer/stateVolume', data: { ...unset, stage: 'link', outcome: 'failed', reason: 'script', step: 'folders', exitCode: 1, target: 'workspaces', movedFolders: 1, skippedFolders: 2, skipReasons: 'mounted,symlink', scriptUser: 'root', capChown: true, capDacReadSearch: false, stateOwner: 'user', capDropChown: false, runtime: 'runc', errorMessage: 'Cannot link user state (exit 1):' } },
-					{ eventName: 'vscodeAgents.devContainer/connect', data: { success: false, cancelled: false, reconnect: false, stateVolume: true, credentialForwarding: true, sandboxed: false, sample: false, remote: false, engine: 'docker', failureStage: 'link' } },
+					{ eventName: 'vscodeAgents.devContainer/connect', data: { success: false, cancelled: false, reconnect: false, stateVolume: true, credentialForwarding: true, sandboxed: false, sample: false, remote: false, engine: 'docker', failureStage: 'link', failureCause: 'containerCommand' } },
 				],
 			});
 		});
@@ -814,6 +814,20 @@ suite('Dev Container Agent Host Connector', () => {
 			override async connect(): Promise<never> { throw new Error('Must not start a cancelled container'); }
 		}());
 		await rejected;
+	});
+
+	test('reports failures to reach the remote host, unless the connection was cancelled', async () => {
+		let attempts = 0;
+		const service = store.add(new RemoteDevContainerService(token => ++attempts === 1
+			? Promise.reject(new Error('Could not connect to the SSH host'))
+			: new Promise<never>((_, reject) => store.add(token.onCancellationRequested(() => reject(new Error('Connection closed'))))), store.add(new NullLogService())));
+		const failures: IDevContainerAgentHostConnectFailure[] = [];
+		store.add(service.onDidFailConnect(failure => failures.push(failure)));
+		await assert.rejects(service.connect({ connectionId: 'unreachable', workspaceFolder: '/project', name: 'Project' }), /Could not connect to the SSH host/);
+		const cancelled = assert.rejects(service.connect({ connectionId: 'cancelled', workspaceFolder: '/project', name: 'Project' }), /Connection closed/);
+		await service.disconnect('cancelled');
+		await cancelled;
+		assert.deepStrictEqual(failures, [{ connectionId: 'unreachable', stage: 'host', cause: 'hostConnection' }]);
 	});
 
 	test('a stale failed connection does not disconnect its same-ID replacement', async () => {
