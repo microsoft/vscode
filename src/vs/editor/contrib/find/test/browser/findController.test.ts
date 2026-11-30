@@ -84,42 +84,46 @@ suite('FindController', () => {
 	const serviceCollection = new ServiceCollection();
 	serviceCollection.set(IStorageService, new InMemoryStorageService());
 
-	test('closing Find preserves the scroll to the next match', async () => {
-		const container = document.body.appendChild(document.createElement('div'));
-		disposables.add(toDisposable(() => container.remove()));
-		const services = createCodeEditorServices(disposables, new ServiceCollection([IStorageService, disposables.add(new InMemoryStorageService())]));
-		const editor = disposables.add(services.createInstance(CodeEditorWidget, container,
-			{ smoothScrolling: true, find: { addExtraSpaceOnTop: true } },
-			{ contributions: [{ id: TestFindController.ID, ctor: TestFindController, instantiation: EditorContributionInstantiation.Eager }] },
-		));
-		editor.setModel(disposables.add(createTextModel(`match\n${'line\n'.repeat(100)}match`)));
-		editor.layout({ width: 480, height: 200 });
-		const controller = CommonFindController.get(editor)!;
-		const state = controller.getState();
-		disposables.add(new FindWidget(editor, {
-			replace: () => { },
-			replaceAll: () => { },
-			getGlobalBufferTerm: async () => '',
-		}, state, {
-			showContextView: () => { },
-			hideContextView: () => { },
-			layout: () => { },
-		}, services.get(IKeybindingService), services.get(IContextKeyService), services.get(IHoverService),
-		undefined, undefined, services.get(IConfigurationService), services.get(IAccessibilityService)));
+	for (const replace of [false, true]) {
+		test(`closing Find ${replace ? 'with Replace expanded ' : ''}preserves the scroll to the next match`, async () => {
+			const container = document.body.appendChild(document.createElement('div'));
+			disposables.add(toDisposable(() => container.remove()));
+			const services = createCodeEditorServices(disposables, new ServiceCollection([IStorageService, disposables.add(new InMemoryStorageService())]));
+			const editor = disposables.add(services.createInstance(CodeEditorWidget, container,
+				{ smoothScrolling: true, find: { addExtraSpaceOnTop: true } },
+				{ contributions: [{ id: TestFindController.ID, ctor: TestFindController, instantiation: EditorContributionInstantiation.Eager }] },
+			));
+			editor.setModel(disposables.add(createTextModel(`match\n${'line\n'.repeat(100)}match\n${'line\n'.repeat(20)}`)));
+			editor.layout({ width: 480, height: replace ? 100 : 200 });
+			const controller = CommonFindController.get(editor)!;
+			const state = controller.getState();
+			disposables.add(new FindWidget(editor, {
+				replace: () => { },
+				replaceAll: () => { },
+				getGlobalBufferTerm: async () => '',
+			}, state, {
+				showContextView: () => { },
+				hideContextView: () => { },
+				layout: () => { },
+			}, services.get(IKeybindingService), services.get(IContextKeyService), services.get(IHoverService),
+			undefined, undefined, services.get(IConfigurationService), services.get(IAccessibilityService)));
 
-		editor.setSelection(new Selection(1, 1, 1, 6));
-		await executeAction(services, editor, StartFindAction);
-		await executeAction(services, editor, NextMatchFindAction);
-		assert.strictEqual(editor.getSelection()?.startLineNumber, 102);
-		assert.ok(editor.hasPendingScrollAnimation());
+			editor.setSelection(new Selection(1, 1, 1, 6));
+			await executeAction(services, editor, replace ? StartFindReplaceAction : StartFindAction);
+			assert.strictEqual(state.isReplaceRevealed, replace);
+			await executeAction(services, editor, NextMatchFindAction);
+			assert.strictEqual(editor.getSelection()?.startLineNumber, 102);
+			assert.ok(editor.hasPendingScrollAnimation());
 
-		controller.closeFindWidget();
-		assert.strictEqual(state.isRevealed, false);
-		while (editor.hasPendingScrollAnimation()) {
-			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-		}
-		assert.ok(editor.getVisibleRanges().some(range => range.containsPosition(new Position(102, 1))));
-	});
+			controller.closeFindWidget();
+			assert.strictEqual(state.isRevealed, false);
+			assert.ok(editor.hasPendingScrollAnimation());
+			while (editor.hasPendingScrollAnimation()) {
+				await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			}
+			assert.ok(editor.getVisibleRanges().some(range => range.containsPosition(new Position(102, 1))));
+		});
+	}
 
 	if (platform.isMacintosh) {
 		// eslint-disable-next-line local/code-no-any-casts
