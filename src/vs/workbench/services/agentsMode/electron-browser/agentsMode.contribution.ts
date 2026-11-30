@@ -8,12 +8,14 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IChatEntitlementService } from '../../chat/common/chatEntitlementService.js';
+import { IWorkspaceEditingService } from '../../workspaces/common/workspaceEditing.js';
 import { AGENT_FIRST_ENABLED_SETTING } from '../../configuration/browser/agents/agentsModeWorkspaceService.js';
 import { IAgentsModeService } from '../common/agentsMode.js';
 
 /**
  * Keeps the window in Agents mode exactly while {@link AGENT_FIRST_ENABLED_SETTING} is on and AI features are not hidden:
- * it enters or leaves the mode live as either changes. The window's main enters the mode already as the window starts so.
+ * it enters or leaves the mode live as either changes, and decides whether the window enters it again after it entered another
+ * workspace, which leaves the mode. The window's main enters the mode already as the window starts so.
  */
 export class AgentsModeSettingContribution extends Disposable implements IWorkbenchContribution {
 
@@ -23,6 +25,7 @@ export class AgentsModeSettingContribution extends Disposable implements IWorkbe
 		@IAgentsModeService agentsModeService: IAgentsModeService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
+		@IWorkspaceEditingService workspaceEditingService: IWorkspaceEditingService,
 	) {
 		super();
 		if (!agentsModeService.isSupported) {
@@ -32,21 +35,24 @@ export class AgentsModeSettingContribution extends Disposable implements IWorkbe
 		// The setting is experiment controlled with mode `startup`: an experiment value arrives as a change of the default
 		// value, which applies only as the window starts. So the value is read once and then follows only the user's changes.
 		let settingEnabled = configurationService.getValue(AGENT_FIRST_ENABLED_SETTING) === true;
-		const update = () => {
+		const update = async () => {
 			const enabled = settingEnabled && !chatEntitlementService.sentiment.hidden;
 			if (enabled !== agentsModeService.isActive) {
-				agentsModeService.setActive(enabled).catch(onUnexpectedError);
+				await agentsModeService.setActive(enabled);
 			}
 		};
 		this._register(configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(AGENT_FIRST_ENABLED_SETTING) && e.source !== ConfigurationTarget.DEFAULT) {
 				settingEnabled = configurationService.getValue(AGENT_FIRST_ENABLED_SETTING) === true;
-				update();
+				update().catch(onUnexpectedError);
 			}
 		}));
-		this._register(chatEntitlementService.onDidChangeSentiment(() => update()));
+		this._register(chatEntitlementService.onDidChangeSentiment(() => update().catch(onUnexpectedError)));
+		// Entering another workspace, such as with Save Workspace As, leaves the mode: decide again with the setting and AI
+		// features as they are once the window entered it, which may have changed during the switch
+		this._register(workspaceEditingService.onDidEnterWorkspace(e => e.join(update().catch(onUnexpectedError))));
 		// The setting or AI features may have changed while the window started
-		update();
+		update().catch(onUnexpectedError);
 	}
 }
 

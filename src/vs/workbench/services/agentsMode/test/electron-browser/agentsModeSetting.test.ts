@@ -5,12 +5,14 @@
 
 import assert from 'assert';
 import { Emitter } from '../../../../../base/common/event.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ConfigurationTarget, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IChatEntitlementService, IChatSentiment } from '../../../chat/common/chatEntitlementService.js';
 import { AGENT_FIRST_ENABLED_SETTING } from '../../../configuration/browser/agents/agentsModeWorkspaceService.js';
+import { IDidEnterWorkspaceEvent, IWorkspaceEditingService } from '../../../workspaces/common/workspaceEditing.js';
 import { IAgentsModeService } from '../../common/agentsMode.js';
 import { AgentsModeSettingContribution } from '../../electron-browser/agentsMode.contribution.js';
 
@@ -43,6 +45,22 @@ suite('AgentsModeSettingContribution', () => {
 		return { service, setHidden: (hidden: boolean) => { service.sentiment = { hidden }; onDidChangeSentiment.fire(); } };
 	}
 
+	/** Enters another workspace as the workspace editing service does: it leaves the mode, then lets participants join. */
+	function createWorkspaceEditingService() {
+		const onDidEnterWorkspace = disposables.add(new Emitter<IDidEnterWorkspaceEvent>());
+		const service = new class extends mock<IWorkspaceEditingService>() {
+			override readonly onDidEnterWorkspace = onDidEnterWorkspace.event;
+		};
+		const enterWorkspace = async (agentsMode: IAgentsModeService, duringSwitch: () => Promise<void> | void) => {
+			await agentsMode.setActive(false);
+			await duringSwitch();
+			const joins: Promise<void>[] = [];
+			onDidEnterWorkspace.fire({ oldWorkspace: { id: 'old' }, newWorkspace: { id: 'new', configPath: URI.file('/new.code-workspace') }, join: promise => joins.push(promise) });
+			await Promise.all(joins);
+		};
+		return { service, enterWorkspace };
+	}
+
 	async function setSetting(configuration: TestConfigurationService, value: boolean, source = ConfigurationTarget.USER): Promise<void> {
 		await configuration.setUserConfiguration(AGENT_FIRST_ENABLED_SETTING, value);
 		configuration.onDidChangeConfigurationEmitter.fire({ source, affectedKeys: new Set([AGENT_FIRST_ENABLED_SETTING]), affectsConfiguration: (key: string): boolean => key === AGENT_FIRST_ENABLED_SETTING } as Partial<IConfigurationChangeEvent> as IConfigurationChangeEvent);
@@ -53,7 +71,7 @@ suite('AgentsModeSettingContribution', () => {
 		disposables.add(configuration.onDidChangeConfigurationEmitter);
 		const agentsMode = createAgentsModeService(true, false);
 
-		disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, createChatEntitlementService().service));
+		disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, createChatEntitlementService().service, createWorkspaceEditingService().service));
 		const states = [agentsMode.service.isActive];
 		for (const value of [false, false, true]) {
 			await setSetting(configuration, value);
@@ -68,7 +86,7 @@ suite('AgentsModeSettingContribution', () => {
 		disposables.add(configuration.onDidChangeConfigurationEmitter);
 		const agentsMode = createAgentsModeService(false, false);
 
-		disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, createChatEntitlementService().service));
+		disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, createChatEntitlementService().service, createWorkspaceEditingService().service));
 		await setSetting(configuration, false);
 		await setSetting(configuration, true);
 
@@ -82,7 +100,7 @@ suite('AgentsModeSettingContribution', () => {
 		const chatEntitlement = createChatEntitlementService();
 		chatEntitlement.setHidden(true);
 
-		disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, chatEntitlement.service));
+		disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, chatEntitlement.service, createWorkspaceEditingService().service));
 		const states = [agentsMode.service.isActive];
 		chatEntitlement.setHidden(false);
 		states.push(agentsMode.service.isActive);
@@ -99,11 +117,30 @@ suite('AgentsModeSettingContribution', () => {
 		disposables.add(configuration.onDidChangeConfigurationEmitter);
 		const agentsMode = createAgentsModeService(true, false);
 
-		disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, createChatEntitlementService().service));
+		disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, createChatEntitlementService().service, createWorkspaceEditingService().service));
 		await setSetting(configuration, true, ConfigurationTarget.DEFAULT);
 		const afterExperiment = agentsMode.service.isActive;
 		await setSetting(configuration, true);
 
 		assert.deepStrictEqual({ afterExperiment, calls: agentsMode.calls }, { afterExperiment: false, calls: [true] });
+	});
+
+	test('after entering another workspace, enters the mode again only while the setting is on and AI features are not hidden as the switch ends', async () => {
+		const run = async (duringSwitch: (configuration: TestConfigurationService, setHidden: (hidden: boolean) => void) => Promise<void> | void) => {
+			const configuration = new TestConfigurationService({ [AGENT_FIRST_ENABLED_SETTING]: true });
+			disposables.add(configuration.onDidChangeConfigurationEmitter);
+			const agentsMode = createAgentsModeService(true, false);
+			const chatEntitlement = createChatEntitlementService();
+			const workspaceEditing = createWorkspaceEditingService();
+			disposables.add(new AgentsModeSettingContribution(agentsMode.service, configuration, chatEntitlement.service, workspaceEditing.service));
+			await workspaceEditing.enterWorkspace(agentsMode.service, () => duringSwitch(configuration, chatEntitlement.setHidden));
+			return agentsMode.service.isActive;
+		};
+
+		assert.deepStrictEqual({
+			unchanged: await run(() => { }),
+			settingTurnedOff: await run(configuration => setSetting(configuration, false)),
+			aiHidden: await run((_configuration, setHidden) => setHidden(true)),
+		}, { unchanged: true, settingTurnedOff: false, aiHidden: false });
 	});
 });
