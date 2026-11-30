@@ -58,7 +58,9 @@ export type IByokEndpointModel = {
 	/**
 	 * Other selection ids of the same model, such as the id it had while VS Code
 	 * served it through the agent host's BYOK bridge. An agent selects this model
-	 * in their place, so saved chats keep their model.
+	 * in their place, so saved chats keep their model. The first names the model
+	 * in the window that registered it: the bridge's id is its language model
+	 * identifier there.
 	 */
 	readonly aliases?: readonly string[];
 };

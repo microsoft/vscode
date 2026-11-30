@@ -5288,6 +5288,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// A draining source's models are withdrawn from the catalog; only turns already running on them continue.
 		return this._modelSourceModels.filter(candidate => !candidate.draining).map(({ id, modelSourceId, model }): IAgentModelInfo => {
 			const thinkingLevel = this._createThinkingLevelConfigSchemaProperty(model.reasoningEfforts, model.defaultReasoningEffort, model.id);
+			// The alias is the model's bridge selection id, which is its window language model identifier
+			// (`getByokLmAgentModelId`). Clients match the model to the user's BYOK model by it, as they do its bridged copy.
+			const byokMeta = createAgentModelByokMeta(model.aliases?.[0]);
 			return {
 				provider: this.id,
 				id,
@@ -5298,6 +5301,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				supportsVision: model.vision ?? false,
 				...(thinkingLevel ? { configSchema: { type: 'object', properties: { [ThinkingLevelConfigKey]: thinkingLevel } } satisfies ConfigSchema } : {}),
 				modelSourceId,
+				...(byokMeta && { _meta: byokMeta }),
 			};
 		});
 	}

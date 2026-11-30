@@ -4142,6 +4142,7 @@ suite('CopilotAgent', () => {
 			{ id: 'vscode.byok/copilotcli/customendpoint/Other', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, credential: 'key-2', definition: { requiresCredential: true, models: [{ id: 'other', endpoint }] } },
 		]);
 		const sourceModel = agent.models.get().find(model => model.modelSourceId === 'vscode.byok/copilotcli/customendpoint/Example')!;
+		const byokMeta = agent.models.get().filter(model => model.modelSourceId !== undefined).map(model => model._meta);
 		await provisionSession(agent, { session, workingDirectories: [URI.file(workingDirectory)] });
 		await agent.chats.prepareTurn!(chat, 'turn-1', [URI.file(workingDirectory)], context);
 
@@ -4158,11 +4159,14 @@ suite('CopilotAgent', () => {
 		await agent.whenModelSourceIdle('vscode.byok/copilotcli/customendpoint/Example', CancellationToken.None);
 
 		assert.deepStrictEqual({
+			byokMeta,
 			setModelCalls: runtimes.map(runtime => runtime.setModelCalls.map(([model]) => model)),
 			registered,
 			listedWhileDraining,
 			reselect,
 		}, {
+			// Clients match a model to the user's BYOK model, as they do its bridged copy.
+			byokMeta: [{ byokModelIdentifier: 'customendpoint/Example/gpt-x' }, undefined],
 			setModelCalls: [[sourceModel.id]],
 			registered: [[sourceModel.id]],
 			listedWhileDraining: false,
