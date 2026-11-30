@@ -909,7 +909,7 @@ suite('Files - TextFileEditorModel external changes', () => {
 	// which is real I/O, not a microtask. Load it before the tests run on fake timers, which would otherwise
 	// advance virtual time while it loads. Remove once npm packages can be imported statically:
 	// https://github.com/microsoft/vscode/issues/349469
-	suiteSetup(() => linesDiffComputers.getAdvanced());
+	suiteSetup(() => linesDiffComputers.preloadPackage());
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const resource = URI.file('/reconciliation.txt');
 	const baseline = 'first\nmiddle\nlast\n';

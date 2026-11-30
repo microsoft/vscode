@@ -24,7 +24,7 @@ import { ILinesDiffComputer, ILinesDiffComputerOptions } from '../diff/linesDiff
 import { DetailedLineRangeMapping } from '../diff/rangeMapping.js';
 import { linesDiffComputers } from '../diff/linesDiffComputers.js';
 import { IDocumentDiffProviderOptions } from '../diff/documentDiffProvider.js';
-import { ILinesDiffWithFallback, resolveLinesDiffComputerWithFallback } from '../diff/linesDiffWithFallback.js';
+import { ILinesDiffWithFallback, ResolvableDiffBackend, resolveLinesDiffComputerWithFallback } from '../diff/linesDiffWithFallback.js';
 import { BugIndicatingError } from '../../../base/common/errors.js';
 import { computeDefaultDocumentColors } from '../languages/defaultDocumentColorsComputer.js';
 import { FindSectionHeaderOptions, SectionHeader, findSectionHeaders } from './findSectionHeaders.js';
@@ -138,12 +138,12 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 	}
 
 	/** Overridden in tests. */
-	protected _resolveLinesDiffComputer(algorithm: DiffAlgorithmName): ILinesDiffComputer | Promise<ILinesDiffComputer> {
-		return resolveLinesDiffComputer(algorithm);
+	protected _resolveLinesDiffComputer(backend: ResolvableDiffBackend): ILinesDiffComputer | Promise<ILinesDiffComputer> {
+		return resolveLinesDiffComputer(backend);
 	}
 
 	private static toDiffComputationResult(originalTextModel: ICommonModel | ITextModel, modifiedTextModel: ICommonModel | ITextModel, computed: ILinesDiffWithFallback): IDiffComputationResult {
-		const { result, validity, fallback } = computed;
+		const { result, validity, fallback, backend } = computed;
 
 		const identical = (result.changes.length > 0 ? false : this._modelsAreIdentical(originalTextModel, modifiedTextModel));
 
@@ -165,6 +165,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 			quitEarly: result.hitTimeout,
 			validity,
 			fallback,
+			backend,
 			changes: getLineChanges(result.changes),
 			moves: result.moves.map(m => ([
 				m.lineRangeMapping.original.startLineNumber,
@@ -562,12 +563,11 @@ if (typeof importScripts === 'function') {
 	globalThis.monaco = createMonacoBaseAPI();
 }
 
-function resolveLinesDiffComputer(algorithm: DiffAlgorithmName): ILinesDiffComputer | Promise<ILinesDiffComputer> {
-	switch (algorithm) {
+function resolveLinesDiffComputer(backend: ResolvableDiffBackend): ILinesDiffComputer | Promise<ILinesDiffComputer> {
+	switch (backend) {
 		case 'legacy': return linesDiffComputers.getLegacy();
-		case 'advanced': return linesDiffComputers.getAdvanced();
-		case 'advanced-external': return linesDiffComputers.getAdvancedExternal();
-		case 'advanced-wasm': return linesDiffComputers.getAdvancedWasm();
+		case 'ts': return linesDiffComputers.getPackageTs();
+		case 'wasm': return linesDiffComputers.getPackageWasm();
 	}
 }
 
@@ -579,7 +579,7 @@ export async function computeStringDiff(original: string, modified: string, opti
 }
 
 /** @internal */
-export async function computeStringDiffWithMetadata(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName, resolve: (algorithm: DiffAlgorithmName) => ILinesDiffComputer | Promise<ILinesDiffComputer> = resolveLinesDiffComputer): Promise<IStringEditFromDiff> {
+export async function computeStringDiffWithMetadata(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName, resolve: (backend: ResolvableDiffBackend) => ILinesDiffComputer | Promise<ILinesDiffComputer> = resolveLinesDiffComputer): Promise<IStringEditFromDiff> {
 	ensureDependenciesAreSet();
 
 	const originalText = new StringText(original);

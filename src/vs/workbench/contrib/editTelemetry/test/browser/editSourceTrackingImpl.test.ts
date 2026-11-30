@@ -41,7 +41,7 @@ suite('Edit Source Tracking Windows', () => {
 	// which is real I/O, not a microtask. Load it before the tests run on fake timers, which would otherwise
 	// advance virtual time while it loads. Remove once npm packages can be imported statically:
 	// https://github.com/microsoft/vscode/issues/349469
-	suiteSetup(() => linesDiffComputers.getAdvanced());
+	suiteSetup(() => linesDiffComputers.preloadPackage());
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('flushes and recreates the long-term tracker on hash and branch changes', () => runWithFakedTimers({}, async () => {
