@@ -77,6 +77,7 @@ A descriptor may define:
 - an optional MCP migration provider;
 - an optional provider-owned marketplace management service;
 - an optional provider-owned plugin source installer that leaves native installation and configuration to the harness;
+- an optional customization management provider, initially for MCP inventory and uninstall;
 - required agent availability;
 - external items, enablement, and plugin actions.
 
@@ -183,6 +184,8 @@ In the Agents Window, the customization harness and project root track the chat 
 The management-editor command may select a section, target a session type, reveal a URI-addressable customization, and open migration mode for a targeted migration category. Operations that migrate files bind destination resolution and confirmation to their initiating session and stop if the active session changes.
 
 Provider-backed items retain provider identity through the shared contract. Shared widgets must not import or branch on provider implementations.
+
+The customization management provider binds to an exact target. Consumers keep that binding with its row actions and dispose it on target change or teardown. MCP inventory distinguishes loading, unavailable, and a ready list (which can be empty). Uninstall revalidates the binding and the opaque, binding-scoped entry ID before apply, including after review. Missing entries or invalidated bindings return stale; unsupported operations return a reason; cancellations before apply and backend failures reject. None of these cases redirects the operation to another owner. This contract does not yet replace the existing renderer routing.
 
 A provider may also report section notices: problems with a section as a whole, such as hook files the runtime could not load. The list shows them above its search box rather than as items, and they are not part of the extension API.
 

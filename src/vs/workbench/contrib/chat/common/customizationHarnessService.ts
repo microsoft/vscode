@@ -29,6 +29,7 @@ import type { ICustomizationMarketplaceInstallProvider } from './customizationMa
 import type { ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import type { IMcpServerConfiguration } from '../../../../platform/mcp/common/mcpPlatformTypes.js';
 import type { AgentModelCatalogStatus } from '../../../../platform/agentHost/common/agentModelCatalogStatus.js';
+import type { ICustomizationManagementProvider } from './customizationManagement/customizationManagementProvider.js';
 
 
 export const ICustomizationHarnessService = createDecorator<ICustomizationHarnessService>('customizationHarnessService');
@@ -268,6 +269,7 @@ export interface IHarnessDescriptor {
 	readonly marketplaceSearchProvider?: ICustomizationMarketplaceSearchProvider;
 	/** Supplies authoritative marketplace inventory and mutations for this harness. */
 	readonly marketplaceManagementProvider?: ICustomizationMarketplaceManagementProvider;
+	readonly customizationManagementProvider?: ICustomizationManagementProvider;
 }
 
 /** Organization control over a single customization. */
