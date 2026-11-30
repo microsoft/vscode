@@ -3,6 +3,23 @@ name: bump-copilot-sdk
 description: Upgrade the bundled `@microsoft/copilot-sdk` and the Copilot runtime it ships. Use when asked to bump, update, or upgrade the Copilot SDK or Copilot runtime version. Covers the upstream release check, pins and lockfiles, adapting to SDK changes, refreshing Agent Host test baselines, and validating with PR CI and the SDK Validation pipeline.
 ---
 
+<!--
+Maintaining this skill:
+
+Keep this file a short outline of what an agent needs on every SDK bump: the steps, the commands, and the few non-obvious facts that would otherwise cost a run time or produce a wrong result. Aim to keep it under about 10KB.
+
+Update it when the bump process itself changes, for example a new required step, a renamed command or pipeline, or a check that moved. Remove anything that stops being true.
+
+Don't add:
+- History: how a past bump went, problems already fixed, migrations that are done, or why something used to work differently.
+- One-off details: a specific version, failure, flake, or workaround that won't matter on the next bump.
+- Things documented elsewhere. Link to the owning skill or doc instead, such as agent-host-e2e-tests, azure-pipelines, the E2E README, or copilot-instructions.md.
+- Things an agent can figure out quickly from the code, the command output, or `--help`.
+- Extra checks or caveats "just in case". Each one makes every run slower.
+
+When a bump goes wrong, fix the root cause (the code, the pipeline, or the doc that owns the topic) rather than adding a warning here, unless every future bump needs to know about it.
+-->
+
 # Bump the Copilot SDK
 
 VS Code bundles `@microsoft/copilot-sdk`, which ships a Copilot runtime (its version is the SDK's `copilotCliVersion`). The Agent Host runs that runtime out of process. A bump is done when a draft PR exists and its GitHub CI and an SDK Validation build (Azure pipeline definition `720`) have both passed on its final commit. If the user asks to skip pipeline 720, the bump is done when GitHub CI passes; say in the PR and the final report that 720 didn't run.
