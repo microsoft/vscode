@@ -96,7 +96,7 @@ import { allowCopilotSdkExecution, restoreDeferredCopilotSdkExecution } from './
 import { getCopilotSdkToolResourceUri } from './copilotSdkMeta.js';
 import { isAutoModel } from './modelIdentifiers.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
-import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, nextActionPredictionOptions, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
+import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
 import { findOwnedMcpInstallationId } from './customizations/copilotCustomizationInstallations.js';
 import type { ICopilotCreatedWorktree, ICopilotProjectExtensionTrustReconciliation } from './copilotProjectExtensionLaunchPolicy.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, NON_DEFERRED_CLIENT_TOOL_NAMES, RUNTIME_TOOL_SEARCH_TOOL_NAME, searchToolsWithoutClient } from './toolSearchDeferral.js';
@@ -177,7 +177,7 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
-import { answeredByAssistantMessage, appliedSteerMessage, editDecisionRequestId, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, type CopilotNextActionPredictionHub, type INextActionPredictionSettings } from './copilotNextActionPrediction.js';
+import { answeredByAssistantMessage, appliedSteerMessage, editDecisionRequestId, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
 import { readNextActionSuggestionId, withAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
@@ -2211,7 +2211,7 @@ export class CopilotAgentSession extends Disposable {
 	/** The SDK session's Next Action Prediction, while its runtime serves it (CLIENTS.md 6.3). */
 	private _nextActionPrediction: CopilotNextActionPredictionBridge | undefined;
 	/** The settings this host last applied to the live SDK session, so only the user's changes are written. */
-	private _nextActionPredictionApplied: INextActionPredictionSettings | undefined;
+	private _nextActionPredictionApplied: NextActionPredictionOptions | undefined;
 	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
 	/** Each pending input request's runtime id and question ids, by the host's id, for a bridge created while it waits. */
 	private readonly _inputRequestLinks = new Map<string, { readonly runtimeRequestId: string; readonly questionIds: readonly string[] }>();
@@ -8535,7 +8535,7 @@ export class CopilotAgentSession extends Disposable {
 	// ---- Next Action Prediction ---------------------------------------------
 
 	private _nextActionPredictionOptionsNow(): NextActionPredictionOptions | undefined {
-		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key) === true);
+		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key), key => this._configurationService.getRootValue(platformRootSchema, key) === true);
 	}
 
 	/** Keeps the launched SDK session's effective state and starts its bridge when the runtime serves it (CLIENTS.md 6.3). */
@@ -8543,8 +8543,8 @@ export class CopilotAgentSession extends Disposable {
 		this._nextActionPrediction = undefined;
 		this._markedInputRequests.clear();
 		this._inputRequestLinks.clear();
-		// What this launch asked for (true fields only, CLIENTS.md 3.1); a setting changed while it launched is applied below.
-		this._nextActionPredictionApplied = nextActionPredictionSettingsOf(wrapper.launchNextActionPrediction);
+		// What this launch asked for (what the user set, CLIENTS.md 3.1); a setting changed while it launched is applied below.
+		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction ?? {};
 		if (!this._nextActionPredictionHub) {
 			return;
 		}
@@ -8566,7 +8566,7 @@ export class CopilotAgentSession extends Disposable {
 			wrapper.onNextActionPredictionChanged,
 			state,
 			() => ({
-				shown: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionEnabledConfigKey) === true,
+				shown: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionEnabledConfigKey)?.value === true,
 				includeUnsentInput: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionIncludeUnsentInputConfigKey) !== false,
 				answerQuestions: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey) === true,
 				applySteers: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessApplySteersConfigKey) === true,
@@ -8650,7 +8650,7 @@ export class CopilotAgentSession extends Disposable {
 		if (!this._nextActionPredictionHub || !wrapper || !applied || this._store.isDisposed) {
 			return;
 		}
-		const now = nextActionPredictionSettingsOf(this._nextActionPredictionOptionsNow());
+		const now = this._nextActionPredictionOptionsNow() ?? {};
 		const update = nextActionPredictionOptionsUpdate(applied, now);
 		if (!update) {
 			return;

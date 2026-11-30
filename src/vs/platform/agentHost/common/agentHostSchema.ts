@@ -575,13 +575,35 @@ export const AgentHostAutoReplyAnswer = 'The user is not available to answer you
  * runtime for Next Action Prediction with them (`execution.nextActionPrediction`): the suggestions a client shows, and
  * in autopilot the harness answering the agent's questions and applying its steers. The unsent input's text reaches
  * the runtime only while {@link AgentHostNextActionPredictionIncludeUnsentInputConfigKey} is on.
+ *
+ * The keys of the session's options hold only what the user set ({@link IAgentHostConfiguredValue}), so a session's
+ * options carry no client default and the runtime keeps its own defaults, flags and arms (CLIENTS.md 3.1).
  */
 export const AgentHostNextActionPredictionEnabledConfigKey = 'nextActionPredictionEnabled';
+export const AgentHostNextActionPredictionReplyConfigKey = 'nextActionPredictionReply';
+export const AgentHostNextActionPredictionSteerConfigKey = 'nextActionPredictionSteer';
+export const AgentHostNextActionPredictionModelConfigKey = 'nextActionPredictionModel';
+export const AgentHostNextActionPredictionSummarizerModelConfigKey = 'nextActionPredictionSummarizerModel';
+export const AgentHostNextActionPredictionReasoningEffortConfigKey = 'nextActionPredictionReasoningEffort';
+export const AgentHostNextActionPredictionIntentionConfigKey = 'nextActionPredictionIntention';
+export const AgentHostNextActionPredictionWorkIqConfigKey = 'nextActionPredictionWorkIq';
+export const AgentHostNextActionPredictionCheckEveryRequestsConfigKey = 'nextActionPredictionCheckEveryRequests';
+export const AgentHostNextActionPredictionCheckEveryMinutesConfigKey = 'nextActionPredictionCheckEveryMinutes';
 export const AgentHostNextActionPredictionIncludeUnsentInputConfigKey = 'nextActionPredictionIncludeUnsentInput';
 export const AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey = 'nextActionPredictionHarnessAnswerQuestions';
 export const AgentHostNextActionPredictionHarnessApplySteersConfigKey = 'nextActionPredictionHarnessApplySteers';
 
 export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
+
+/** A setting mirrored with `configuredOnly`: `{ value }` when the user set it, `{}` when they didn't. */
+export interface IAgentHostConfiguredValue<T> {
+	readonly value?: T;
+}
+
+/** The root config property of a setting mirrored with `configuredOnly`, whose `value` follows `value`. */
+function configuredValueProperty<T>(title: string, description: string, value: Omit<SessionConfigPropertySchema, 'title'>): ISchemaProperty<IAgentHostConfiguredValue<T>> {
+	return schemaProperty<IAgentHostConfiguredValue<T>>({ type: 'object', title, description, properties: { value: { ...value, title } } });
+}
 
 /**
  * Root config key forwarded from the renderer's `chat.useHooks` setting. When
@@ -1024,12 +1046,46 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.autoReplyEnabled.description', "Whether VS Code's auto-reply setting is enabled. When `true`, `ask_user` questions are auto-answered instead of blocking on the user, mirroring autopilot mode."),
 		default: false,
 	}),
-	[AgentHostNextActionPredictionEnabledConfigKey]: schemaProperty<boolean>({
-		type: 'boolean',
-		title: localize('agentHost.config.nextActionPredictionEnabled.title', "Next Action Prediction"),
-		description: localize('agentHost.config.nextActionPredictionEnabled.description', "Whether VS Code's `chat.nextActionPrediction.enabled` setting is on. When `true`, Copilot sessions ask the runtime for suggestions of the user's next message and for steers while they run."),
-		default: false,
-	}),
+	[AgentHostNextActionPredictionEnabledConfigKey]: configuredValueProperty<boolean>(
+		localize('agentHost.config.nextActionPredictionEnabled.title', "Next Action Prediction"),
+		localize('agentHost.config.nextActionPredictionEnabled.description', "VS Code's `chat.nextActionPrediction.enabled` setting, when the user set it. When `true`, Copilot sessions ask the runtime for suggestions of the user's next message and for steers while they run."),
+		{ type: 'boolean' }),
+	[AgentHostNextActionPredictionReplyConfigKey]: configuredValueProperty<boolean>(
+		localize('agentHost.config.nextActionPredictionReply.title', "Next Action Prediction: Suggest Replies"),
+		localize('agentHost.config.nextActionPredictionReply.description', "VS Code's `chat.nextActionPrediction.reply.enabled` setting, when the user set it: the `actions.reply` option."),
+		{ type: 'boolean' }),
+	[AgentHostNextActionPredictionSteerConfigKey]: configuredValueProperty<boolean>(
+		localize('agentHost.config.nextActionPredictionSteer.title', "Next Action Prediction: Suggest Steers"),
+		localize('agentHost.config.nextActionPredictionSteer.description', "VS Code's `chat.nextActionPrediction.steer.enabled` setting, when the user set it: the `actions.steer` option."),
+		{ type: 'boolean' }),
+	[AgentHostNextActionPredictionModelConfigKey]: configuredValueProperty<string>(
+		localize('agentHost.config.nextActionPredictionModel.title', "Next Action Prediction: Model"),
+		localize('agentHost.config.nextActionPredictionModel.description', "VS Code's `chat.nextActionPrediction.models.decision` setting, when the user set it: the `model` option."),
+		{ type: 'string' }),
+	[AgentHostNextActionPredictionSummarizerModelConfigKey]: configuredValueProperty<string>(
+		localize('agentHost.config.nextActionPredictionSummarizerModel.title', "Next Action Prediction: Summarizer Model"),
+		localize('agentHost.config.nextActionPredictionSummarizerModel.description', "VS Code's `chat.nextActionPrediction.models.summarizer` setting, when the user set it: the `summarizerModel` option."),
+		{ type: 'string' }),
+	[AgentHostNextActionPredictionReasoningEffortConfigKey]: configuredValueProperty<'none' | 'low' | 'medium' | 'high'>(
+		localize('agentHost.config.nextActionPredictionReasoningEffort.title', "Next Action Prediction: Reasoning Effort"),
+		localize('agentHost.config.nextActionPredictionReasoningEffort.description', "VS Code's `chat.nextActionPrediction.reasoningEffort` setting, when the user set it: the `reasoningEffort` option."),
+		{ type: 'string', enum: ['none', 'low', 'medium', 'high'] }),
+	[AgentHostNextActionPredictionIntentionConfigKey]: configuredValueProperty<string>(
+		localize('agentHost.config.nextActionPredictionIntention.title', "Next Action Prediction: Intention"),
+		localize('agentHost.config.nextActionPredictionIntention.description', "VS Code's `chat.nextActionPrediction.intention` setting, when the user set it: the `intention` option."),
+		{ type: 'string' }),
+	[AgentHostNextActionPredictionWorkIqConfigKey]: configuredValueProperty<boolean>(
+		localize('agentHost.config.nextActionPredictionWorkIq.title', "Next Action Prediction: Work IQ"),
+		localize('agentHost.config.nextActionPredictionWorkIq.description', "VS Code's `chat.nextActionPrediction.workiq.enabled` setting, when the user set it: the `workIq` option."),
+		{ type: 'boolean' }),
+	[AgentHostNextActionPredictionCheckEveryRequestsConfigKey]: configuredValueProperty<number>(
+		localize('agentHost.config.nextActionPredictionCheckEveryRequests.title', "Next Action Prediction: Check Every Requests"),
+		localize('agentHost.config.nextActionPredictionCheckEveryRequests.description', "VS Code's `chat.nextActionPrediction.check.everyRequests` setting, when the user set it: the `checkEvery.requests` option."),
+		{ type: 'number' }),
+	[AgentHostNextActionPredictionCheckEveryMinutesConfigKey]: configuredValueProperty<number>(
+		localize('agentHost.config.nextActionPredictionCheckEveryMinutes.title', "Next Action Prediction: Check Every Minutes"),
+		localize('agentHost.config.nextActionPredictionCheckEveryMinutes.description', "VS Code's `chat.nextActionPrediction.check.everyMinutes` setting, when the user set it: the `checkEvery.minutes` option."),
+		{ type: 'number' }),
 	[AgentHostNextActionPredictionIncludeUnsentInputConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.nextActionPredictionIncludeUnsentInput.title', "Next Action Prediction: Unsent Input"),

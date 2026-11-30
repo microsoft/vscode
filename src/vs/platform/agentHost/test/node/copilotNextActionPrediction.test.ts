@@ -15,8 +15,9 @@ import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IFileEditRecord } from '../../common/sessionDataService.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, FileEditKind } from '../../common/state/sessionState.js';
+import { AgentHostNextActionPredictionCheckEveryRequestsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIntentionConfigKey, AgentHostNextActionPredictionModelConfigKey, AgentHostNextActionPredictionReplyConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { answerText } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
-import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, editDecisionRequestId, nextActionPredictionOptionsUpdate, nextActionPredictionSettingsOf, NextActionPredictionSnapshot, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionClientSettings, type ICopilotNextActionPredictionSession, type NextActionPredictionEditRequestResolver } from '../../node/copilot/copilotNextActionPrediction.js';
+import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, editDecisionRequestId, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionHarnessConfigKey, type NextActionPredictionOptionConfigKey, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionClientSettings, type ICopilotNextActionPredictionSession, type NextActionPredictionEditRequestResolver } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const ON: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
@@ -85,15 +86,33 @@ suite('CopilotNextActionPrediction', () => {
 		});
 	});
 
-	test('a settings change writes each changed setting with its value, false included, and nothing else', () => {
-		const on = { enabled: true, answerQuestions: false, applySteers: true };
+	test('create and resume ask only for what the user set, with no default of the client\'s', () => {
+		const ask = (values: Partial<Record<NextActionPredictionOptionConfigKey, unknown>>, harness: readonly NextActionPredictionHarnessConfigKey[] = []) =>
+			nextActionPredictionOptions(key => values[key] !== undefined ? { value: values[key] } : {}, key => harness.includes(key));
+
+		assert.strictEqual(ask({}), undefined);
+		assert.deepStrictEqual(ask({
+			[AgentHostNextActionPredictionEnabledConfigKey]: false,
+			[AgentHostNextActionPredictionReplyConfigKey]: false,
+			[AgentHostNextActionPredictionModelConfigKey]: 'gpt-6.1-terra',
+			[AgentHostNextActionPredictionCheckEveryRequestsConfigKey]: 30,
+			[AgentHostNextActionPredictionWorkIqConfigKey]: true,
+		}), { enabled: false, actions: { reply: false }, model: 'gpt-6.1-terra', checkEvery: { requests: 30 }, workIq: true });
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionIntentionConfigKey]: 'Ship it' }, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]), { intention: 'Ship it', harness: { applySteers: true } });
+	});
+
+	test('a settings change writes each changed option with its value, false included, and nothing else', () => {
 		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(on, { ...on, applySteers: false }), { harness: { applySteers: false } });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, answerQuestions: true, applySteers: false }, { enabled: false, answerQuestions: true, applySteers: false }), { enabled: false });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(nextActionPredictionSettingsOf(undefined), { enabled: true, answerQuestions: true, applySteers: false }), { enabled: true, harness: { answerQuestions: true } });
-		assert.strictEqual(nextActionPredictionOptionsUpdate(on, on), undefined);
-		// What create and resume asked for, true fields only: an absent one reads as off.
-		assert.deepStrictEqual(nextActionPredictionSettingsOf({ enabled: true, harness: { applySteers: true } }), on);
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: false }), { enabled: false });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, actions: { reply: false } }, { enabled: true, actions: { reply: false, steer: false } }), { actions: { steer: false } });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({}, { model: 'gpt-6.1-terra', checkEvery: { minutes: 3 } }), { model: 'gpt-6.1-terra', checkEvery: { minutes: 3 } });
+		// A removed setting goes back to the option's documented default; one without a default can't be cleared.
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true, checkEvery: { requests: 30 } }, { enabled: true }), { workIq: false, checkEvery: { requests: 20 } });
+		assert.strictEqual(nextActionPredictionOptionsUpdate({ model: 'gpt-6.1-terra', intention: 'Ship it' }, {}), undefined);
+		// A harness is asked for only while VS Code opts in: an absent one reads as off.
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ harness: { applySteers: true } }, {}), { harness: { applySteers: false } });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, harness: { answerQuestions: true } }), { enabled: true, harness: { answerQuestions: true } });
+		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true, model: 'gpt-6.1-sol' }, { enabled: true, model: 'gpt-6.1-sol' }), undefined);
 	});
 
 	test('a served session that is inactive still publishes its state once, and again when it changes', async () => {

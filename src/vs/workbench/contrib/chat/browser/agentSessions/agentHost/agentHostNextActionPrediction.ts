@@ -19,6 +19,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
+import { inspectValue } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IUserActivityCaptureService, type IUserActivityEvent } from '../../../../../services/userActivity/common/userActivityCapture.js';
 import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService, type IChatWidget } from '../../chat.js';
@@ -525,7 +526,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private _takesClientData(entry: ChatEntry): boolean {
 		const on = (id: string) => this._configurationService.getValue<boolean>(id) === true;
 		return this._supports(entry.connection) && sendsNextActionPredictionClientData(entry.state, {
-			enabled: on(NextActionPredictionEnabledSettingId),
+			// The user's own opt-in, as the agent host reads it: neither a default nor an experiment opts the user in.
+			enabled: inspectValue<boolean>(this._configurationService, NextActionPredictionEnabledSettingId)?.[0] === true,
 			answerQuestions: on(NextActionPredictionHarnessAnswerQuestionsSettingId),
 			applySteers: on(NextActionPredictionHarnessApplySteersSettingId),
 		});

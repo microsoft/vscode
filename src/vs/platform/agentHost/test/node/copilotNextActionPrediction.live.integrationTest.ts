@@ -508,7 +508,7 @@ class LiveHost {
 
 		suiteSetup(async () => {
 			({ host, model } = await createHost('client', {
-				[AgentHostNextActionPredictionEnabledConfigKey]: true,
+				[AgentHostNextActionPredictionEnabledConfigKey]: { value: true },
 				[AgentHostNextActionPredictionIncludeUnsentInputConfigKey]: true,
 			}));
 		});
@@ -651,17 +651,17 @@ class LiveHost {
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: '' });
 		});
 
-		test('resume never writes false, and with VS Code\'s setting off it shows and sends nothing, even once another client turns NAP on', async () => {
+		test('resume asks for nothing the user didn\'t set, and with VS Code\'s setting unset it shows and sends nothing, even once another client turns NAP on', async () => {
 			await host.agent.chats.releaseChat(a.chat, a.context);
-			// Off while no SDK session runs the chat: VS Code has nothing to write.
-			host.agent.configuration!.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: false });
+			// The user removes the setting while no SDK session runs the chat: VS Code has nothing to write.
+			host.agent.configuration!.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: {} });
 			const since = host.agent.observer.calls.length;
 			const opened = host.agent.observer.opened.length;
 			const publishedBefore = host.publishedFor(a.chat).length;
 			await host.send(a.chat, a.context, 'Now say goodbye in one short sentence. Do not use any tools.');
 			const resumed = host.agent.observer.opened.slice(opened).find(o => o.kind === 'resume');
 			assert.ok(resumed, 'The chat resumed its SDK session');
-			assert.deepStrictEqual({ sent: resumed.sentOption, option: resumed.option }, { sent: false, option: undefined }, 'The resume leaves the session\'s policy alone: it never writes `enabled: false`');
+			assert.deepStrictEqual({ sent: resumed.sentOption, option: resumed.option }, { sent: false, option: undefined }, 'The resume leaves the session\'s policy alone: it asks for nothing the user didn\'t set');
 			notes.stateAfterResumeWithoutOption = resumed.session.nextActionPrediction ?? null;
 
 			// Another client of the session turns NAP on: the session's policy keeps it active and user-facing.
@@ -695,7 +695,7 @@ class LiveHost {
 			const sent = host.agent.observer.calls.slice(since).filter(c => c.method === 'options.update'
 				? (c.params.execution as { nextActionPrediction?: unknown } | undefined)?.nextActionPrediction !== undefined
 				: c.method !== 'nextActionPrediction.get');
-			assert.deepStrictEqual(sent.map(c => ({ method: c.method, params: c.params })), [], 'VS Code sends nothing, and writes no NAP options, while its setting is off');
+			assert.deepStrictEqual(sent.map(c => ({ method: c.method, params: c.params })), [], 'VS Code sends nothing, and writes no NAP options, while the user hasn\'t opted in');
 			const clientActions = new Set(['shown', 'hidden', 'accepted', 'partiallyAccepted', 'dismissed', 'editing', 'cleared', 'used', 'notification']);
 			assert.deepStrictEqual(telemetry(host.napHome, 'prediction_interaction', rawReply.id).filter(p => clientActions.has(p.action)), []);
 			assert.ok(!activityRecords(host.napHome).some(r => JSON.stringify(r).includes('nap-live-hidden-marker')));

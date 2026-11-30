@@ -15,6 +15,7 @@ import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } fro
 import { NextActionPredictionMessageSource, withNextActionPredictionSteer } from '../../common/meta/agentNextActionPredictionMeta.js';
 import type { ISessionDatabase } from '../../common/sessionDataService.js';
 import { MessageKind, type Message } from '../../common/state/sessionState.js';
+import { AgentHostNextActionPredictionCheckEveryMinutesConfigKey, AgentHostNextActionPredictionCheckEveryRequestsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIntentionConfigKey, AgentHostNextActionPredictionModelConfigKey, AgentHostNextActionPredictionReasoningEffortConfigKey, AgentHostNextActionPredictionReplyConfigKey, AgentHostNextActionPredictionSteerConfigKey, AgentHostNextActionPredictionSummarizerModelConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
 import { isFileEditPath } from '../fileEditPath.js';
 import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
@@ -75,33 +76,107 @@ export function answeredByAssistantMessage(resultContent?: string): string {
 /** How long an answer waits for the `used` report that links it to its suggestion (CLIENTS.md 3.9). */
 export const USED_REPORT_TIMEOUT_MS = 1000;
 
-/** The mirrored settings that make up a session's Next Action Prediction options. */
-export interface INextActionPredictionSettings {
-	readonly enabled: boolean;
-	readonly answerQuestions: boolean;
-	readonly applySteers: boolean;
+/** A root config key the user's settings write a Next Action Prediction option through. */
+export type NextActionPredictionOptionConfigKey =
+	| typeof AgentHostNextActionPredictionEnabledConfigKey
+	| typeof AgentHostNextActionPredictionReplyConfigKey
+	| typeof AgentHostNextActionPredictionSteerConfigKey
+	| typeof AgentHostNextActionPredictionModelConfigKey
+	| typeof AgentHostNextActionPredictionSummarizerModelConfigKey
+	| typeof AgentHostNextActionPredictionReasoningEffortConfigKey
+	| typeof AgentHostNextActionPredictionIntentionConfigKey
+	| typeof AgentHostNextActionPredictionWorkIqConfigKey
+	| typeof AgentHostNextActionPredictionCheckEveryRequestsConfigKey
+	| typeof AgentHostNextActionPredictionCheckEveryMinutesConfigKey;
+
+/** A root config key of VS Code's opt-in to a harness: on when it is `true`. */
+export type NextActionPredictionHarnessConfigKey = typeof AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey | typeof AgentHostNextActionPredictionHarnessApplySteersConfigKey;
+
+/**
+ * Each of the user's settings that writes a Next Action Prediction option: its root config key and the option's path.
+ * `reset` is the option's documented default, which an update writes when the user removes the setting, since an
+ * options update can't clear a field; an option without one keeps its value until the session is created or resumed.
+ */
+const nextActionPredictionOptionSettings: readonly { readonly key: NextActionPredictionOptionConfigKey; readonly path: readonly string[]; readonly reset?: boolean | number }[] = [
+	{ key: AgentHostNextActionPredictionEnabledConfigKey, path: ['enabled'], reset: false },
+	{ key: AgentHostNextActionPredictionReplyConfigKey, path: ['actions', 'reply'], reset: true },
+	{ key: AgentHostNextActionPredictionSteerConfigKey, path: ['actions', 'steer'], reset: true },
+	{ key: AgentHostNextActionPredictionModelConfigKey, path: ['model'] },
+	{ key: AgentHostNextActionPredictionSummarizerModelConfigKey, path: ['summarizerModel'] },
+	{ key: AgentHostNextActionPredictionReasoningEffortConfigKey, path: ['reasoningEffort'] },
+	{ key: AgentHostNextActionPredictionIntentionConfigKey, path: ['intention'] },
+	{ key: AgentHostNextActionPredictionWorkIqConfigKey, path: ['workIq'], reset: false },
+	{ key: AgentHostNextActionPredictionCheckEveryRequestsConfigKey, path: ['checkEvery', 'requests'], reset: 20 },
+	{ key: AgentHostNextActionPredictionCheckEveryMinutesConfigKey, path: ['checkEvery', 'minutes'], reset: 5 },
+];
+
+function optionAt(options: object | undefined, path: readonly string[]): unknown {
+	let value: unknown = options;
+	for (const part of path) {
+		value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+	}
+	return value;
 }
 
-/** The settings an options object asks for: create and resume send only true fields, so an absent one reads as off. */
-export function nextActionPredictionSettingsOf(options: NextActionPredictionOptions | undefined): INextActionPredictionSettings {
-	return { enabled: !!options?.enabled, answerQuestions: !!options?.harness?.answerQuestions, applySteers: !!options?.harness?.applySteers };
+function setOptionAt(options: Record<string, unknown>, path: readonly string[], value: unknown): void {
+	let parent = options;
+	for (const part of path.slice(0, -1)) {
+		parent = (parent[part] ??= {}) as Record<string, unknown>;
+	}
+	parent[path[path.length - 1]] = value;
 }
 
 /**
- * The `options.update` patch for a change of the user's settings: each setting that changed since the host last
- * applied them, with its value, false included, since the runtime merges the patch (an absent field keeps its value).
- * Settings that didn't change aren't written: another client of the session may have set them (CLIENTS.md 3.1).
+ * What a Copilot session asks of Next Action Prediction on create and resume: only what the user set, no client
+ * default, so the runtime applies its own defaults, flags and arms (CLIENTS.md 3.1). Nothing when the user set nothing,
+ * so the runtime reads the session as not asking (`not_requested`). `configured` reads a root key mirrored with
+ * `configuredOnly`; `harnessOn` whether VS Code opted in to a harness.
  */
-export function nextActionPredictionOptionsUpdate(applied: INextActionPredictionSettings, now: INextActionPredictionSettings): NextActionPredictionOptions | undefined {
-	const harness = {
-		...(applied.answerQuestions !== now.answerQuestions ? { answerQuestions: now.answerQuestions } : {}),
-		...(applied.applySteers !== now.applySteers ? { applySteers: now.applySteers } : {}),
-	};
-	const update: NextActionPredictionOptions = {
-		...(applied.enabled !== now.enabled ? { enabled: now.enabled } : {}),
-		...(Object.keys(harness).length ? { harness } : {}),
-	};
-	return Object.keys(update).length ? update : undefined;
+export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined, harnessOn: (key: NextActionPredictionHarnessConfigKey) => boolean): NextActionPredictionOptions | undefined {
+	const options: Record<string, unknown> = {};
+	for (const { key, path } of nextActionPredictionOptionSettings) {
+		const value = configured(key)?.value;
+		if (value !== undefined) {
+			setOptionAt(options, path, value);
+		}
+	}
+	const answerQuestions = harnessOn(AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey);
+	const applySteers = harnessOn(AgentHostNextActionPredictionHarnessApplySteersConfigKey);
+	if (answerQuestions || applySteers) {
+		options.harness = { ...(answerQuestions ? { answerQuestions: true } : {}), ...(applySteers ? { applySteers: true } : {}) };
+	}
+	return Object.keys(options).length ? options as NextActionPredictionOptions : undefined;
+}
+
+/**
+ * The `options.update` patch for a change of the user's settings: each option whose setting changed since the host
+ * last applied them, with its value, false included, since the runtime merges the patch (an absent field keeps its
+ * value). A removed setting writes the option's documented default where it has one. Options that didn't change
+ * aren't written: another client of the session may have set them (CLIENTS.md 3.1).
+ */
+export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionOptions | undefined, now: NextActionPredictionOptions | undefined): NextActionPredictionOptions | undefined {
+	const update: Record<string, unknown> = {};
+	for (const { path, reset } of nextActionPredictionOptionSettings) {
+		const before = optionAt(applied, path);
+		const after = optionAt(now, path);
+		if (before === after) {
+			continue;
+		}
+		if (after !== undefined) {
+			setOptionAt(update, path, after);
+		} else if (reset !== undefined) {
+			setOptionAt(update, path, reset);
+		}
+	}
+	// Create and resume send a harness only while VS Code opts in to it: an absent one reads as off.
+	for (const path of [['harness', 'answerQuestions'], ['harness', 'applySteers']]) {
+		const before = optionAt(applied, path) === true;
+		const after = optionAt(now, path) === true;
+		if (before !== after) {
+			setOptionAt(update, path, after);
+		}
+	}
+	return Object.keys(update).length ? update as NextActionPredictionOptions : undefined;
 }
 
 /** Orders every publish of this host process, so a window takes a republish of the same `(epoch, revision)`. */
