@@ -165,8 +165,9 @@ const devContainerConnectFailureCauses = [
 	'agentHostExit', 'timeout',
 	// The relay to the Agent Host closed or failed before connecting.
 	'relayClosed', 'relayError',
-	// The SSH, Tunnel or WSL host of a remote container could not be connected.
-	'hostConnection',
+	// The SSH, Tunnel or WSL host of a remote container could not be connected, was not running, rejected authentication,
+	// or is too old for Dev Containers.
+	'hostConnection', 'hostNotRunning', 'hostAuthentication', 'hostUnsupported',
 	'other',
 ] as const;
 

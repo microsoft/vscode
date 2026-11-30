@@ -24,7 +24,7 @@ import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../pla
 import { devContainerSamples, devContainerSampleUri, IDevContainerSampleSource } from '../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { isClientTransport } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
+import { AgentHostTransportFailureReason, isClientTransport, NonReconnectableTransportError } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../../platform/configuration/common/configurationRegistry.js';
 import { IEnvironmentService } from '../../../../../../platform/environment/common/environment.js';
@@ -828,6 +828,73 @@ suite('Dev Container Agent Host Connector', () => {
 		await service.disconnect('cancelled');
 		await cancelled;
 		assert.deepStrictEqual(failures, [{ connectionId: 'unreachable', stage: 'host', cause: 'hostConnection' }]);
+	});
+
+	test('reports why the first attempt failed to reach the host of a remote container, unless it was cancelled', async () => {
+		const entry: IRemoteAgentHostEntry = { name: 'SSH Host', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:server', hostName: 'server' } };
+		const workspaceUri = URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(getEntryAddress(entry)), path: '/remote/project' });
+		const events: unknown[] = [];
+		let connection: IAgentConnection | undefined;
+		let waitForConnection: () => Promise<never> = () => Promise.reject(new Error('Could not connect to the SSH host'));
+		const connector = store.add(new DevContainerAgentHostConnector(
+			new class extends mock<ISharedProcessService>() {
+				override getChannel(): IChannel {
+					return new class extends mock<IChannel>() {
+						override async call<T>(): Promise<T> { throw new Error('Must not run Docker locally'); }
+					}();
+				}
+			}(),
+			store.add(new TestInstantiationService()),
+			store.add(new NullLogService()),
+			new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true }),
+			new class extends mock<IEnvironmentService>() { }(),
+			new class extends mock<IOutputService>() {
+				override getChannel() {
+					return new class extends mock<IOutputChannel>() { override append() { } }();
+				}
+				override async showChannel(): Promise<void> { }
+			}(),
+			new class extends mock<IFileService>() { }(),
+			new class extends mock<IRemoteAgentHostService>() {
+				override readonly configuredEntries = [entry];
+				override getConnection() { return connection; }
+				override reconnect(): void { }
+				override waitForConnection() { return waitForConnection(); }
+			}(),
+			new class extends mock<ISessionsProvidersService>() { override getProviders() { return []; } }(),
+			new class extends mock<IRequestService>() { }(),
+			new class extends mock<ITelemetryService>() {
+				override publicLog2(eventName: string, data?: ITelemetryData): void {
+					const { success, cancelled, reconnect, remote, failureStage, failureCause } = data as Record<string, unknown>;
+					events.push({ eventName, success, cancelled, reconnect, remote, failureStage, failureCause });
+				}
+			}(),
+			quickInputService,
+		));
+
+		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', CancellationToken.None), /Could not connect to the SSH host/);
+		waitForConnection = () => Promise.reject(new NonReconnectableTransportError('Permission denied', AgentHostTransportFailureReason.SSHAuthenticationFailed));
+		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', CancellationToken.None), /Permission denied/);
+		connection = new class extends mock<IAgentConnection>() {
+			override get initializeResult() {
+				return constObservable({ _meta: {} } as ReturnType<IAgentConnection['initializeResult']['get']>);
+			}
+		}();
+		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', CancellationToken.None), /does not support Dev Container sessions/);
+		connection = undefined;
+		const tokenSource = store.add(new CancellationTokenSource());
+		waitForConnection = () => {
+			tokenSource.cancel();
+			return Promise.reject(new Error('Connection closed'));
+		};
+		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', tokenSource.token), /Connection closed/);
+		const failed = { eventName: 'vscodeAgents.devContainer/connect', success: false, cancelled: false, reconnect: false, remote: true, failureStage: 'host' };
+		assert.deepStrictEqual(events, [
+			{ ...failed, failureCause: 'hostConnection' },
+			{ ...failed, failureCause: 'hostAuthentication' },
+			{ ...failed, failureCause: 'hostUnsupported' },
+			{ ...failed, cancelled: true, failureStage: undefined, failureCause: undefined },
+		]);
 	});
 
 	test('a stale failed connection does not disconnect its same-ID replacement', async () => {
