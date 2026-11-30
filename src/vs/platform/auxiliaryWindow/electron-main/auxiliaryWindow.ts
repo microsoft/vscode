@@ -63,7 +63,10 @@ export class AuxiliaryWindow extends BaseWindow implements IAuxiliaryWindow {
 
 		this.doTryClaimWindow(effectiveOptions);
 
-		if (effectiveOptions && !this.stateApplied) {
+		// Only apply the state once we have claimed the window. Before that
+		// (e.g. when called from the constructor) there is no window to
+		// maximize or show, and a window that starts hidden would stay hidden.
+		if (this._win && effectiveOptions && !this.stateApplied) {
 			this.stateApplied = true;
 
 			this.applyState({
