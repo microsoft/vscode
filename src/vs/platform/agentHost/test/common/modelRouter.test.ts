@@ -257,6 +257,39 @@ suite('modelRouter', () => {
 			});
 		});
 
+		test('keeps a comment on the line of a changed value, whether the value is written on one line, as a block or as a list', () => {
+			const file = [
+				'version: 1',
+				'description: Two routes.',
+				'routes:',
+				'  - model: haiku',
+				'    when: Lookups.  # keep plain',
+				'    examples:  # keep list',
+				'      - one',
+				'  - model: opus',
+				'    when: |  # keep block',
+				'      Building',
+				'      features.',
+				'',
+			].join('\n');
+			const { name, ...read } = parseModelRouter(file, 'daily.model-router.yaml').router!;
+			const [quick, feature] = read.routes;
+			const edit = (quickWhen: string, featureWhen: string) => editModelRouter(file, `${name}.model-router.yaml`, { ...read, routes: [{ ...quick, when: quickWhen, examples: ['two'], from: 0 }, { ...feature, when: featureWhen, from: 1 }] });
+			assert.deepStrictEqual({
+				toBlock: edit('Lookups and\nsmall edits.', 'Building\nand fixing.'),
+				toPlain: edit('Quick.', 'Building.'),
+			}, {
+				toBlock: file
+					.replace('    when: Lookups.  # keep plain', '    when: |  # keep plain\n      Lookups and\n      small edits.')
+					.replace('      - one', '      - two')
+					.replace('      features.', '      and fixing.'),
+				toPlain: file
+					.replace('Lookups.  # keep plain', 'Quick.  # keep plain')
+					.replace('      - one', '      - two')
+					.replace('    when: |  # keep block\n      Building\n      features.', '    when: Building.  # keep block'),
+			});
+		});
+
 		test('reads a file saved with a byte order mark', () => {
 			assert.deepStrictEqual(parseModelRouter(`\uFEFF${valid}`, 'daily-driver.model-router.yaml'), parseModelRouter(valid, 'daily-driver.model-router.yaml'));
 		});

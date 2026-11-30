@@ -403,11 +403,21 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 		const index = map.properties.findIndex(property => property.key.value === key);
 		const property = map.properties[index];
 		if (property && value !== undefined) {
-			const end = valueEnd(property.value);
+			let end = valueEnd(property.value);
 			if (end < property.key.endOffset) {
 				return false;
 			}
-			edits.push({ start: property.key.endOffset, end, text: yamlProperty(['', value]) });
+			// A comment on the key's line stays on it, after a value on one line or after the header of a block or list.
+			let comment = '';
+			if (text.slice(property.key.endOffset, end).includes('\n')) {
+				comment = /^\s*:(?:\s*[|>][-+0-9]*)?(?<comment>\s+#[^\r\n]*)\r?\n/.exec(text.slice(property.key.endOffset))?.groups?.comment ?? '';
+			} else {
+				comment = /^(?<comment>[ \t]+#[^\r\n]*)/.exec(text.slice(end))?.groups?.comment ?? '';
+				end += comment.length;
+			}
+			const written = yamlProperty(['', value]);
+			const firstLineEnd = written.indexOf('\n');
+			edits.push({ start: property.key.endOffset, end, text: firstLineEnd === -1 ? `${written}${comment}` : `${written.slice(0, firstLineEnd)}${comment}${written.slice(firstLineEnd)}` });
 		} else if (property) {
 			if (isIndent(indentOf(property.key.startOffset))) {
 				edits.push({ start: lineStart(property.key.startOffset), end: nextLine(valueEnd(property.value)), text: '' });
