@@ -1353,6 +1353,86 @@ suite('WorkspaceContextService - Folder', () => {
 			{ folder: restored.folders[0].uri.toString(), uri: restored.uri, events: target.callCount, isCurrent: testObject.isCurrentWorkspace(folder) },
 			{ folder: folder.toString(), uri: folder, events: 3, isCurrent: true });
 	});
+
+	function registerSwitchSettings(): { workspaceKey: string; folderKey: string; agentsKey: string } {
+		const keys = { workspaceKey: 'configurationService.switch.workspaceSetting', folderKey: 'configurationService.switch.folderSetting', agentsKey: 'configurationService.switch.agentsSetting' };
+		const node: IConfigurationNode = {
+			id: '_test_switch',
+			type: 'object',
+			properties: {
+				[keys.workspaceKey]: { type: 'string', default: 'default' },
+				[keys.folderKey]: { type: 'string', default: 'default', scope: ConfigurationScope.RESOURCE },
+				[keys.agentsKey]: { type: 'string', default: 'editor', agentsMode: { default: 'agents' } },
+			}
+		};
+		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		registry.registerConfiguration(node);
+		disposables.add(toDisposable(() => registry.deregisterConfigurations([node])));
+		return keys;
+	}
+
+	async function createSwitchWorkspace(name: string, folders: string[], settings: Record<string, string>): Promise<IWorkspaceIdentifier> {
+		for (const folderName of folders) {
+			await folderFileService.createFolder(joinPath(ROOT, folderName));
+		}
+		const configPath = joinPath(ROOT, `${name}.code-workspace`);
+		await folderFileService.writeFile(configPath, VSBuffer.fromString(JSON.stringify({ folders: folders.map(path => ({ path })), settings })));
+		return getWorkspaceIdentifier(configPath);
+	}
+
+	test('switchWorkspace() shows other workspaces in place and keeps the window id', async () => {
+		const { workspaceKey } = registerSwitchSettings();
+		const workspaceA = await createSwitchWorkspace('a', ['SwitchA', 'SwitchB'], { [workspaceKey]: 'a' });
+		const workspaceB = await createSwitchWorkspace('b', ['SwitchB'], { [workspaceKey]: 'b' });
+		const windowId = testObject.getWorkspace().id;
+		const states: WorkbenchState[] = [];
+		disposables.add(testObject.onDidChangeWorkbenchState(state => states.push(state)));
+		const snapshot = () => {
+			const workspace = testObject.getWorkspace();
+			return { keepsId: workspace.id === windowId, state: testObject.getWorkbenchState(), name: workspace.name, folders: workspace.folders.map(folder => folder.name), value: testObject.getValue(workspaceKey) };
+		};
+
+		await testObject.switchWorkspace(workspaceA, { mode: WorkbenchMode.Editor });
+		const inA = { ...snapshot(), isCurrent: testObject.isCurrentWorkspace(workspaceA) };
+		await testObject.switchWorkspace(workspaceB, { mode: WorkbenchMode.Editor });
+		const inB = { ...snapshot(), isCurrent: testObject.isCurrentWorkspace(workspaceB) };
+		await testObject.switchWorkspace({ id: 'other' }, { mode: WorkbenchMode.Editor, name: 'Session' });
+		const empty = snapshot();
+		await testObject.switchWorkspace(convertToWorkspacePayload(folder), { mode: WorkbenchMode.Editor });
+		const back = { ...snapshot(), isCurrent: testObject.isCurrentWorkspace(folder) };
+
+		assert.deepStrictEqual({ inA, inB, empty, back, states }, {
+			inA: { keepsId: true, state: WorkbenchState.WORKSPACE, name: undefined, folders: ['SwitchA', 'SwitchB'], value: 'a', isCurrent: true },
+			inB: { keepsId: true, state: WorkbenchState.WORKSPACE, name: undefined, folders: ['SwitchB'], value: 'b', isCurrent: true },
+			empty: { keepsId: true, state: WorkbenchState.EMPTY, name: 'Session', folders: [], value: 'default' },
+			back: { keepsId: true, state: WorkbenchState.FOLDER, name: undefined, folders: [folderName], value: 'default', isCurrent: true },
+			states: [WorkbenchState.WORKSPACE, WorkbenchState.EMPTY, WorkbenchState.FOLDER],
+		});
+	});
+
+	test('switchWorkspace() applies Agents mode defaults and reports changed settings, also those set only for folders it removes', async () => {
+		const { folderKey, agentsKey } = registerSwitchSettings();
+		const workspace = await createSwitchWorkspace('a', ['SwitchA', 'SwitchB'], {});
+		const removedFolder = joinPath(ROOT, 'SwitchB');
+		await folderFileService.writeFile(joinPath(removedFolder, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [folderKey]: 'folder' })));
+		await testObject.switchWorkspace(workspace, { mode: WorkbenchMode.Editor });
+		const modes: WorkbenchMode[] = [];
+		disposables.add(testObject.onDidChangeWorkbenchMode(mode => modes.push(mode)));
+		const changes: { agents: boolean; removedFolder: boolean }[] = [];
+		disposables.add(testObject.onDidChangeConfiguration(e => changes.push({ agents: e.affectsConfiguration(agentsKey), removedFolder: e.affectsConfiguration(folderKey, { resource: removedFolder }) })));
+
+		await testObject.switchWorkspace({ id: 'other' }, { mode: WorkbenchMode.Agents });
+		const inAgents = { mode: testObject.getWorkbenchMode(), value: testObject.getValue(agentsKey) };
+		await testObject.switchWorkspace(convertToWorkspacePayload(folder), { mode: WorkbenchMode.Editor });
+		const inEditor = { mode: testObject.getWorkbenchMode(), value: testObject.getValue(agentsKey) };
+
+		assert.deepStrictEqual({ inAgents, inEditor, modes, changes }, {
+			inAgents: { mode: WorkbenchMode.Agents, value: 'agents' },
+			inEditor: { mode: WorkbenchMode.Editor, value: 'editor' },
+			modes: [WorkbenchMode.Agents, WorkbenchMode.Editor],
+			changes: [{ agents: true, removedFolder: true }, { agents: true, removedFolder: false }],
+		});
+	});
 });
 
 suite('WorkspaceContextService - Workspace', () => {

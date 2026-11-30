@@ -65,6 +65,26 @@ class Workspace extends BaseWorkspace {
 	initialized: boolean = false;
 }
 
+interface IUpdateWorkspaceOptions {
+	/** Keeps the session (memory) settings. */
+	readonly preserveMemory?: boolean;
+	readonly isFolderLocationChange?: boolean;
+	/** Given when the window switches in place to another workspace, see {@link WorkspaceService.switchWorkspace}. */
+	readonly switched?: { readonly mode: WorkbenchMode };
+}
+
+/** Options of {@link WorkspaceService.switchWorkspace}. */
+export interface ISwitchWorkspaceOptions {
+	/** The mode the window shows the workspace in. Agents mode applies each setting's `agentsMode.default`. */
+	readonly mode: WorkbenchMode;
+	/** The name of the workspace, such as of a workspace without a workspace file of its own to name it. */
+	readonly name?: string;
+	/** The trust of the workspace, applied before its settings are loaded, so restricted settings are never applied while it is untrusted. */
+	readonly trusted?: boolean;
+	/** Checked when the queued switch starts: a switch that is no longer current is skipped. */
+	readonly isCurrent?: () => boolean;
+}
+
 export class WorkspaceService extends Disposable implements IWorkbenchConfigurationService, IWorkbenchWorkspaceContextService {
 
 	public _serviceBrand: undefined;
@@ -102,7 +122,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	public readonly onDidChangeWorkbenchState: Event<WorkbenchState> = this._onDidChangeWorkbenchState.event;
 	private readonly _onDidChangeWorkbenchScope: Emitter<URI | undefined> = this._register(new Emitter<URI | undefined>());
 	public readonly onDidChangeWorkbenchScope: Event<URI | undefined> = this._onDidChangeWorkbenchScope.event;
-	public readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = Event.None;
+	private readonly _onDidChangeWorkbenchMode: Emitter<WorkbenchMode> = this._register(new Emitter<WorkbenchMode>());
+	public readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = this._onDidChangeWorkbenchMode.event;
+
+	private workbenchMode: WorkbenchMode = WorkbenchMode.Editor;
 
 	private isWorkspaceTrusted: boolean = true;
 
@@ -210,7 +233,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	}
 
 	public getWorkbenchMode(): WorkbenchMode {
-		return WorkbenchMode.Editor;
+		return this.workbenchMode;
 	}
 
 	public getWorkbenchState(): WorkbenchState {
@@ -297,7 +320,35 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			this.isWorkspaceTrusted = trusted;
 		}
 		// Keep session (memory) settings: the workspace is the same, only its folder location changed
-		await this.updateWorkspaceAndInitializeConfiguration(workspace, true, true, true);
+		await this.updateWorkspaceAndInitializeConfiguration(workspace, true, { preserveMemory: true, isFolderLocationChange: true });
+	}
+
+	/**
+	 * Shows `target` in the window in place of its current workspace, in the given mode. The window keeps its
+	 * workspace id, and with it its storage and backups: only the folders, the workspace file, the workspace
+	 * settings and the mode change, with their change events. The user settings are not read again and the
+	 * session (memory) settings are kept. Switches queue with folder changes; resolves to whether the switch
+	 * was not skipped.
+	 *
+	 * The workspace file of `target`, if any, must be one that is read rather than cached
+	 * (see {@link IConfigurationCache.needsCaching}): the cache is per workspace id, which stays the window's.
+	 */
+	public switchWorkspace(target: IAnyWorkspaceIdentifier, options: ISwitchWorkspaceOptions): Promise<boolean> {
+		let applied = false;
+		return this.workspaceEditingQueue.queue(async () => {
+			if (options.isCurrent && !options.isCurrent()) {
+				return;
+			}
+			if (isWorkspaceIdentifier(target) && this.configurationCache.needsCaching(target.configPath)) {
+				throw new Error(`Cannot switch to a workspace whose file is cached: ${target.configPath.toString()}`);
+			}
+			if (options.trusted !== undefined) {
+				this.isWorkspaceTrusted = options.trusted;
+			}
+			const workspace = await this.createWorkspace({ ...target, id: this.workspace.id }, undefined, options.name);
+			await this.updateWorkspaceAndInitializeConfiguration(workspace, true, { preserveMemory: true, switched: { mode: options.mode } });
+			applied = true;
+		}).then(() => applied);
 	}
 
 	public isInsideWorkspace(resource: URI): boolean {
@@ -317,7 +368,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				return URI.isUri(folderUri) && !!this.workspace.uri && this.uriIdentityService.extUri.isEqual(folderUri, this.workspace.uri);
 			}
 			case WorkbenchState.WORKSPACE:
-				return isWorkspaceIdentifier(workspaceIdOrFolder) && this.workspace.id === workspaceIdOrFolder.id;
+				// A workspace switched in place keeps the window's id, so it is also its workspace file
+				return isWorkspaceIdentifier(workspaceIdOrFolder) && (this.workspace.id === workspaceIdOrFolder.id || this.uriIdentityService.extUri.isEqual(this.workspace.configuration ?? undefined, workspaceIdOrFolder.configPath));
 		}
 		return false;
 	}
@@ -603,40 +655,40 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		return Array.isArray(allProfilesSettings) && allProfilesSettings.includes(key);
 	}
 
-	private async createWorkspace(arg: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<Workspace> {
+	private async createWorkspace(arg: IAnyWorkspaceIdentifier, folderLocation?: URI, name?: string): Promise<Workspace> {
 		if (isWorkspaceIdentifier(arg)) {
-			return this.createMultiFolderWorkspace(arg);
+			return this.createMultiFolderWorkspace(arg, name);
 		}
 
 		if (isSingleFolderWorkspaceIdentifier(arg)) {
-			return this.createSingleFolderWorkspace(arg, folderLocation);
+			return this.createSingleFolderWorkspace(arg, folderLocation, name);
 		}
 
-		return this.createEmptyWorkspace(arg);
+		return this.createEmptyWorkspace(arg, name);
 	}
 
-	private async createMultiFolderWorkspace(workspaceIdentifier: IWorkspaceIdentifier): Promise<Workspace> {
+	private async createMultiFolderWorkspace(workspaceIdentifier: IWorkspaceIdentifier, name?: string): Promise<Workspace> {
 		await this.workspaceConfiguration.initialize({ id: workspaceIdentifier.id, configPath: workspaceIdentifier.configPath }, this.isWorkspaceTrusted);
 		const workspaceConfigPath = workspaceIdentifier.configPath;
 		const workspaceFolders = toWorkspaceFolders(this.workspaceConfiguration.getFolders(), workspaceConfigPath, this.uriIdentityService.extUri);
 		const workspaceId = workspaceIdentifier.id;
-		const workspace = new Workspace(workspaceId, workspaceFolders, this.workspaceConfiguration.isTransient(), workspaceConfigPath, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), undefined);
+		const workspace = new Workspace(workspaceId, workspaceFolders, this.workspaceConfiguration.isTransient(), workspaceConfigPath, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), name);
 		workspace.initialized = this.workspaceConfiguration.initialized;
 		return workspace;
 	}
 
-	private createSingleFolderWorkspace(singleFolderWorkspaceIdentifier: ISingleFolderWorkspaceIdentifier, folderLocation?: URI): Workspace {
+	private createSingleFolderWorkspace(singleFolderWorkspaceIdentifier: ISingleFolderWorkspaceIdentifier, folderLocation?: URI, name?: string): Workspace {
 		const primaryFolder = toWorkspaceFolder(singleFolderWorkspaceIdentifier.uri);
 		const folder = folderLocation && !this.uriIdentityService.extUri.isEqual(folderLocation, primaryFolder.uri)
 			? new WorkspaceFolder({ uri: folderLocation, name: primaryFolder.name, index: 0 }, { uri: folderLocation.toString() })
 			: primaryFolder;
-		const workspace = new Workspace(singleFolderWorkspaceIdentifier.id, [folder], false, null, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), undefined, singleFolderWorkspaceIdentifier.uri);
+		const workspace = new Workspace(singleFolderWorkspaceIdentifier.id, [folder], false, null, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), name, singleFolderWorkspaceIdentifier.uri);
 		workspace.initialized = true;
 		return workspace;
 	}
 
-	private createEmptyWorkspace(emptyWorkspaceIdentifier: IEmptyWorkspaceIdentifier): Promise<Workspace> {
-		const workspace = new Workspace(emptyWorkspaceIdentifier.id, [], false, null, uri => this.uriIdentityService.extUri.ignorePathCasing(uri));
+	private createEmptyWorkspace(emptyWorkspaceIdentifier: IEmptyWorkspaceIdentifier, name?: string): Promise<Workspace> {
+		const workspace = new Workspace(emptyWorkspaceIdentifier.id, [], false, null, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), name);
 		workspace.initialized = true;
 		return Promise.resolve(workspace);
 	}
@@ -648,24 +700,39 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		}
 	}
 
-	private async updateWorkspaceAndInitializeConfiguration(workspace: Workspace, trigger: boolean, preserveMemory: boolean = false, isFolderLocationChange: boolean = false): Promise<void> {
+	private async updateWorkspaceAndInitializeConfiguration(workspace: Workspace, trigger: boolean, options?: IUpdateWorkspaceOptions): Promise<void> {
 		const hasWorkspaceBefore = !!this.workspace;
 		let previousState: WorkbenchState | undefined;
 		let previousWorkspacePath: string | undefined;
+		let previousName: string | undefined;
 		let previousFolders: WorkspaceFolder[] = [];
 		let previousScope: URI | undefined;
+		let previousWorkspace: Workspace | undefined;
+		const previousMode = this.workbenchMode;
 
 		if (hasWorkspaceBefore) {
 			previousState = this.getWorkbenchState();
 			previousScope = this.getWorkbenchScope();
 			previousWorkspacePath = this.workspace.configuration ? this.workspace.configuration.fsPath : undefined;
+			previousName = this.workspace.name;
 			previousFolders = this.workspace.folders;
+			if (options?.switched) {
+				// The workspace is updated in place, so its settings change is computed against a copy of it
+				previousWorkspace = new Workspace(this.workspace.id, previousFolders, this.workspace.transient, this.workspace.configuration, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), previousName, this.workspace.uri);
+			}
 			this.workspace.update(workspace);
 		} else {
 			this.workspace = workspace;
 		}
 
-		await this.initializeConfiguration(trigger, preserveMemory);
+		if (options?.switched) {
+			this.workbenchMode = options.switched.mode;
+			this.defaultConfiguration.setAgentsMode(this.workbenchMode === WorkbenchMode.Agents);
+			// The window's user settings stay as they are: only what comes with the workspace changes
+			await this.loadConfiguration(this._configuration.applicationConfiguration, this._configuration.localUserConfiguration, this._configuration.remoteUserConfiguration, trigger, options.preserveMemory, previousWorkspace);
+		} else {
+			await this.initializeConfiguration(trigger, options?.preserveMemory);
+		}
 
 		// Trigger changes after configuration initialization so that configuration is up to date.
 		if (hasWorkspaceBefore) {
@@ -674,8 +741,12 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				this._onDidChangeWorkbenchState.fire(newState);
 			}
 
+			if (previousMode !== this.workbenchMode) {
+				this._onDidChangeWorkbenchMode.fire(this.workbenchMode);
+			}
+
 			const newWorkspacePath = this.workspace.configuration ? this.workspace.configuration.fsPath : undefined;
-			if (previousWorkspacePath && newWorkspacePath !== previousWorkspacePath || newState !== previousState) {
+			if (previousWorkspacePath && newWorkspacePath !== previousWorkspacePath || newState !== previousState || (options?.switched && (newWorkspacePath !== previousWorkspacePath || this.workspace.name !== previousName))) {
 				this._onDidChangeWorkspaceName.fire();
 			}
 
@@ -684,9 +755,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				this._onDidChangeWorkbenchScope.fire(newScope);
 			}
 
-			const folderChanges: IWorkspaceFoldersChangeEvent = { ...this.compareFolders(previousFolders, this.workspace.folders), ...(isFolderLocationChange ? { isFolderLocationChange: true } : {}) };
+			const folderChanges: IWorkspaceFoldersChangeEvent = { ...this.compareFolders(previousFolders, this.workspace.folders), ...(options?.isFolderLocationChange ? { isFolderLocationChange: true } : {}) };
 			if (folderChanges && (folderChanges.added.length || folderChanges.removed.length || folderChanges.changed.length)) {
-				await this.handleWillChangeWorkspaceFolders(folderChanges, false, isFolderLocationChange);
+				await this.handleWillChangeWorkspaceFolders(folderChanges, false, options?.isFolderLocationChange);
 				this._onDidChangeWorkspaceFolders.fire(folderChanges);
 			}
 		}
@@ -795,7 +866,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		return this.onWorkspaceFolderConfigurationChanged(folder);
 	}
 
-	private async loadConfiguration(applicationConfigurationModel: ConfigurationModel, userConfigurationModel: ConfigurationModel, remoteUserConfigurationModel: ConfigurationModel, trigger: boolean, preserveMemory: boolean = false): Promise<void> {
+	private async loadConfiguration(applicationConfigurationModel: ConfigurationModel, userConfigurationModel: ConfigurationModel, remoteUserConfigurationModel: ConfigurationModel, trigger: boolean, preserveMemory: boolean = false, previousWorkspace?: Workspace): Promise<void> {
 		// reset caches
 		this.cachedFolderConfigs.clearAndDisposeAll();
 
@@ -814,8 +885,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		this.initialized = true;
 
 		if (trigger) {
-			const change = this._configuration.compare(currentConfiguration);
-			this.triggerConfigurationChange(change, { data: currentConfiguration.toData(), workspace: this.workspace }, ConfigurationTarget.WORKSPACE);
+			const change = this._configuration.compare(currentConfiguration, previousWorkspace);
+			this.triggerConfigurationChange(change, { data: currentConfiguration.toData(), workspace: previousWorkspace ?? this.workspace }, ConfigurationTarget.WORKSPACE);
 		}
 
 		this.updateRestrictedSettings();

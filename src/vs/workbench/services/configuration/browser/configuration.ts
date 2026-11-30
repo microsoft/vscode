@@ -14,8 +14,8 @@ import { WorkspaceConfigurationModelParser, StandaloneConfigurationModelParser }
 import { TASKS_CONFIGURATION_KEY, FOLDER_SETTINGS_NAME, LAUNCH_CONFIGURATION_KEY, IConfigurationCache, ConfigurationKey, REMOTE_MACHINE_SCOPES, FOLDER_SCOPES, WORKSPACE_SCOPES, APPLY_ALL_PROFILES_SETTING, APPLICATION_SCOPES, MCP_CONFIGURATION_KEY } from '../common/configuration.js';
 import { IStoredWorkspaceFolder } from '../../../../platform/workspaces/common/workspaces.js';
 import { WorkbenchState, IWorkspaceFolder, IWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
-import { ConfigurationScope, Extensions, IConfigurationRegistry, OVERRIDE_PROPERTY_REGEX } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { equals } from '../../../../base/common/objects.js';
+import { ConfigurationScope, Extensions, IConfigurationRegistry, IRegisteredConfigurationPropertySchema, OVERRIDE_PROPERTY_REGEX } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { deepClone, equals } from '../../../../base/common/objects.js';
 import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 import { hash } from '../../../../base/common/hash.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -67,6 +67,28 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	hasCachedConfigurationDefaultsOverrides(): boolean {
 		return !isEmptyObject(this.cachedConfigurationDefaultsOverrides);
+	}
+
+	private applyAgentsModeDefaults = false;
+
+	/**
+	 * Applies each setting's `agentsMode.default`, rather than its `default`, while the window is in Agents mode.
+	 * Experiment values still take precedence. Returns whether the mode changed; the defaults are then recomputed.
+	 */
+	setAgentsMode(agentsMode: boolean): boolean {
+		if (this.applyAgentsModeDefaults === agentsMode) {
+			return false;
+		}
+		this.applyAgentsModeDefaults = agentsMode;
+		super.reload();
+		return true;
+	}
+
+	protected override getDefaultValue(key: string, propertySchema: IRegisteredConfigurationPropertySchema): unknown {
+		if (this.applyAgentsModeDefaults && propertySchema.agentsMode?.default !== undefined && propertySchema.defaultValueSource !== 'experiments') {
+			return deepClone(propertySchema.agentsMode.default);
+		}
+		return super.getDefaultValue(key, propertySchema);
 	}
 
 	private initiaizeCachedConfigurationDefaultsOverridesPromise: Promise<void> | undefined;
@@ -800,7 +822,8 @@ class FileServiceBasedWorkspaceConfiguration extends Disposable {
 	}
 
 	async load(workspaceIdentifier: IWorkspaceIdentifier, configurationParseOptions: ConfigurationParseOptions): Promise<void> {
-		if (!this._workspaceIdentifier || this._workspaceIdentifier.id !== workspaceIdentifier.id) {
+		// A workspace switched in place keeps the window's id with another workspace file
+		if (!this._workspaceIdentifier || this._workspaceIdentifier.id !== workspaceIdentifier.id || this._workspaceIdentifier.configPath.toString() !== workspaceIdentifier.configPath.toString()) {
 			this._workspaceIdentifier = workspaceIdentifier;
 			this.workspaceConfigurationModelParser = new WorkspaceConfigurationModelParser(this._workspaceIdentifier.id, this.logService);
 			dispose(this.workspaceConfigWatcher);
