@@ -26,6 +26,7 @@ import { HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, OPEN_SESSION_IN_NEW_AGENTS_MO
 import { SessionIsArchivedContext, SessionItemIsMultiSelectionContext } from '../../common/contextkeys.js';
 import { IPinnedCanvas, IPinnedCanvasService } from '../../browser/pinnedCanvases.js';
 import { ISessionsListModelService } from '../../browser/sessionsListModelService.js';
+import { ISessionsService } from '../../browser/sessionsService.js';
 import { ISessionsListChange, ISessionsListUndoService } from '../../browser/sessionsListUndoService.js';
 import { buildTestSession } from '../common/testSessionBuilder.js';
 
@@ -211,6 +212,7 @@ suite('Sessions list actions', () => {
 			const instantiationService = store.add(new TestInstantiationService());
 			let active = true;
 			instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ get isActive() { return active; } }));
+			instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({ canOpenSession: async () => true }));
 			instantiationService.stub(IHostService, upcastPartial<IHostService>({
 				openWindow: async (arg1?: IOpenEmptyWindowOptions | IWindowOpenable[]) => {
 					const options = Array.isArray(arg1) ? undefined : arg1;
@@ -250,6 +252,42 @@ suite('Sessions list actions', () => {
 					'scope: undefined, session: vscode-session://session/fix, chat: undefined',
 				],
 			});
+		} finally {
+			registrations.dispose();
+		}
+	});
+
+	test('Open in New Window on a session row opens no window when its trust prompt is declined', async () => {
+		const registrations = new DisposableStore();
+		try {
+			registrations.add(registerSessionsListActions());
+			const events: string[] = [];
+			let trusted = false;
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: true }));
+			instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({
+				canOpenSession: async session => {
+					events.push(`prompt: ${session.resource}, ${trusted ? 'accepted' : 'declined'}`);
+					return trusted;
+				},
+			}));
+			instantiationService.stub(IHostService, upcastPartial<IHostService>({
+				openWindow: async (arg1?: IOpenEmptyWindowOptions | IWindowOpenable[]) => {
+					const options = Array.isArray(arg1) ? undefined : arg1;
+					events.push(`opened: ${options?.agentsModeSession?.session}`);
+				},
+			}));
+			const session = buildTestSession({ id: 'untrusted', title: 'Untrusted' }).session;
+			const runOn = (context: unknown) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_IN_NEW_AGENTS_MODE_WINDOW_COMMAND_ID)!.handler(accessor, context));
+			await runOn(session);
+			trusted = true;
+			await runOn(session);
+
+			assert.deepStrictEqual(events, [
+				'prompt: vscode-session://session/untrusted, declined',
+				'prompt: vscode-session://session/untrusted, accepted',
+				'opened: vscode-session://session/untrusted',
+			]);
 		} finally {
 			registrations.dispose();
 		}

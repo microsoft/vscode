@@ -41,6 +41,7 @@ import { getChatCapabilities, IChat, ISession, SessionStatus } from '../../../..
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
+import { ISessionsService } from '../sessionsService.js';
 import { IPinnedCanvasService, isPinnedCanvasOwnedBy } from '../pinnedCanvases.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ChatViewSessionsListTitleContext, IsWorkspaceGroupCappedContext, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SEPARATE_GROUPS_AND_WORKSPACES_LABEL, SessionsViewSortingContext, sessionsViewOffersGrouping, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsViewFocusedContext, getActiveSessionsView, ISessionsViewLocator, openSessionsView, SessionsView, SessionsViewId } from '../views/sessionsView.js';
@@ -1175,8 +1176,13 @@ function createSessionsListActions(): DisposableStore {
 			if (!session || session.environment !== LOCAL_SESSIONS_ENVIRONMENT || !accessor.get(IAgentsModeService).isActive) {
 				return;
 			}
+			const sessionsService = accessor.get(ISessionsService);
+			const hostService = accessor.get(IHostService);
 			const chat = item && isSessionChatItem(item) ? item.chat.resource : undefined;
-			await accessor.get(IHostService).openWindow({ agentsModeSession: { session: session.resource, chat } });
+			if (!await sessionsService.canOpenSession(session)) {
+				return;
+			}
+			await hostService.openWindow({ agentsModeSession: { session: session.resource, chat } });
 		}
 	}));
 
