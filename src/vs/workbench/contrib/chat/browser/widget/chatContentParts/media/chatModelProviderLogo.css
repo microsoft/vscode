@@ -60,9 +60,9 @@
 	margin-right: calc(var(--vscode-spacing-size240) - var(--chat-persistent-icon-left, calc(var(--vscode-codiconFontSize-compact) * 0.2)) - var(--vscode-codiconFontSize-compact));
 }
 
-/* The row already spaces its items once it shows its checkmark, which then takes the icon column. */
+/* A row that shows its checkmark gives it the icon column. The logo is left out there, so the row's text stays in the tool rows' text column. */
 .interactive-session .chat-used-context.show-checkmarks .chat-used-context-label .monaco-button > .chat-model-provider-logo {
-	margin-inline: 0;
+	display: none;
 }
 
 /* Inside a sentence, the logo leads the model's name, and the two stay on one line. */

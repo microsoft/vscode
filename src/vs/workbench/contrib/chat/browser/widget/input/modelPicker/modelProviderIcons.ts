@@ -78,11 +78,12 @@ export function getModelProviderIcon(model: ILanguageModelChatMetadataAndIdentif
  * such as a subagent's model. Undefined when the provider has no logo of its own.
  */
 export function getModelProviderLogo(modelName: string, modelId: string | undefined, metadata: ILanguageModelChatMetadata | undefined): ThemeIcon | undefined {
-	// As in `getModelProviderIcon`, the Copilot fallback reads the model's own name only,
-	// because the identifier of every first-party model names the `copilot` vendor.
+	// An agent host registers its models under a vendor of its own, which also starts their identifiers.
+	// That vendor can hold the name of a remote host, which says nothing about a model's provider.
+	// As in `getModelProviderIcon`, the Copilot fallback reads the model's own name only.
 	const icon = modelId && metadata
-		? getModelProviderIcon({ identifier: modelId, metadata })
-		: getProviderIconForIdentity(modelId ? `${modelId} ${modelName}` : modelName, modelName);
+		? getModelProviderIcon({ identifier: modelId, metadata: metadata.targetChatSessionType ? { ...metadata, vendor: '' } : metadata })
+		: getProviderIconForIdentity(modelId ? `${modelId.substring(modelId.indexOf(':') + 1)} ${modelName}` : modelName, modelName);
 	return icon.id === genericModelProviderIcon.id ? undefined : icon;
 }
 

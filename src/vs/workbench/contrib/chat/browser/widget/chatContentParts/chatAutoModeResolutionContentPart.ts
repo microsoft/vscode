@@ -104,8 +104,6 @@ export class ChatAutoModeResolutionContentPart extends ChatThinkingStyleContentP
 			return false;
 		}
 		return other.resolved?.id === this.content.resolved?.id
-			// The logo follows the name as well as the id.
-			&& other.resolved?.name === this.content.resolved?.name
 			&& other.resolved?.reason === this.content.resolved?.reason
 			&& other.preference === this.content.preference
 			&& other.effort === this.content.effort

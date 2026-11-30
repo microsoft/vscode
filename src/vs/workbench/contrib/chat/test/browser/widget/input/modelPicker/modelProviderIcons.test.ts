@@ -71,6 +71,8 @@ suite('ModelProviderIcons', () => {
 	test('resolves the provider logo of a model reported by name', () => {
 		const registered = createModel('claude-fable-5.2', 'Fable 5.2', 'agent-host-copilotcli');
 		const byok = createModel('claude-sonnet-5', 'Claude Sonnet 5', 'anthropic', { isBYOK: true });
+		// A remote host whose name holds a provider's name. An agent host registers a model with its id as the family.
+		const onNamedHost = createModel('gpt-5.4', 'GPT-5.4', 'remote-claude-dev-copilotcli', { family: 'gpt-5.4', targetChatSessionType: 'remote-claude-dev-copilotcli' });
 
 		assert.deepStrictEqual([
 			getModelProviderLogo('Fable 5.2', registered.identifier, registered.metadata)?.id,
@@ -79,6 +81,8 @@ suite('ModelProviderIcons', () => {
 			getModelProviderLogo('MAI-DS-R1', undefined, undefined)?.id,
 			getModelProviderLogo('DeepSeek V4 Pro', 'agent-host-copilotcli:deepseek-v4-pro', undefined)?.id,
 			getModelProviderLogo('Copilot Fusion', 'agent-host-copilotcli:fusion', undefined)?.id,
+			getModelProviderLogo('GPT-5.4', onNamedHost.identifier, onNamedHost.metadata)?.id,
+			getModelProviderLogo('GPT-5.4', 'remote-claude-dev-copilotcli:gpt-5.4', undefined)?.id,
 		], [
 			'chat-model-provider-claude',
 			undefined,
@@ -86,6 +90,8 @@ suite('ModelProviderIcons', () => {
 			'chat-model-provider-microsoft',
 			undefined,
 			'chat-model-provider-copilot',
+			'chat-model-provider-openai',
+			'chat-model-provider-openai',
 		]);
 	});
 

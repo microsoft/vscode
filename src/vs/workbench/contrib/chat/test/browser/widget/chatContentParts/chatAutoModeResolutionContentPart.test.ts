@@ -143,6 +143,10 @@ suite('ChatAutoModeResolutionContentPart', () => {
 		const logo = row.querySelector('.chat-model-provider-logo');
 		const offset = (element: Element | null | undefined) => element && Math.round((element.getBoundingClientRect().left - row.getBoundingClientRect().left) * 10) / 10;
 
-		assert.deepStrictEqual({ logo: offset(logo), logoWidth: logo?.getBoundingClientRect().width, text: offset(logo?.nextElementSibling) }, { logo: 2.4, logoWidth: 12, text: 24 });
+		const columns = { logo: offset(logo), logoWidth: logo?.getBoundingClientRect().width, text: offset(logo?.nextElementSibling) };
+		// The row's checkmark takes the icon column when checkmarks are shown, so the logo is left out.
+		row.classList.add('show-checkmarks');
+
+		assert.deepStrictEqual({ columns, logoShownWithCheckmark: !!logo?.getClientRects().length }, { columns: { logo: 2.4, logoWidth: 12, text: 24 }, logoShownWithCheckmark: false });
 	});
 });
