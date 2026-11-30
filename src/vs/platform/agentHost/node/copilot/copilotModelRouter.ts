@@ -107,8 +107,6 @@ export const modelRouterSwitchPolicy = {
 	minPickProbability: 0.6,
 	/** How far the new model must lead the current one, so a near tie does not move the chat. */
 	minLead: 0.25,
-	/** Turns to stay put after a switch, so one chat cannot flap between models. */
-	cooldownTurns: 2,
 } as const;
 
 /** How far a follow-up's score must move from the current effort, so a borderline score does not change it. */
@@ -145,16 +143,15 @@ export function decideModelRouterEffort({ current, score, supported }: IModelRou
 }
 
 /** Whether a follow-up moves the chat, or the rule that kept it where it is. */
-export type ModelRouterSwitchDecision = 'switch' | 'samePick' | 'lowScore' | 'smallLead' | 'cooldown';
+export type ModelRouterSwitchDecision = 'switch' | 'samePick' | 'lowScore' | 'smallLead';
 
 export interface IModelRouterSwitchInput {
 	readonly currentModel: string;
 	readonly pick: IModelRouterPick;
-	readonly turnsSinceSwitch: number | undefined;
 }
 
 /** Decides whether a follow-up moves the chat: it does when its message clearly fits another route. */
-export function decideModelRouterSwitch({ currentModel, pick, turnsSinceSwitch }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
+export function decideModelRouterSwitch({ currentModel, pick }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
 	const policy = modelRouterSwitchPolicy;
 	if (!pick.model || pick.model === currentModel) {
 		return 'samePick';
@@ -165,9 +162,6 @@ export function decideModelRouterSwitch({ currentModel, pick, turnsSinceSwitch }
 	}
 	if (pickProbability - (pick.probabilities[currentModel] ?? 0) < policy.minLead) {
 		return 'smallLead';
-	}
-	if (turnsSinceSwitch !== undefined && turnsSinceSwitch < policy.cooldownTurns) {
-		return 'cooldown';
 	}
 	return 'switch';
 }
@@ -328,7 +322,7 @@ export class CopilotModelRouter {
 			this._logService.warn(`[ModelRouter] ${request.chat}: follow-up pick failed; staying on ${current.model.id}`, error);
 			return { ...stay, ...decisionsOf(context, current, stay.routed, { request: pickRequest, error }) };
 		}
-		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick, turnsSinceSwitch: turnsSinceLastSwitch(previousTurns) });
+		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick });
 		this._logService.info(`[ModelRouter] ${request.chat}: follow-up ${outcome}; current=${current.model.id} pick=${pick.model}${describeDecision(pick)}`);
 		const effort = router.effort === 'auto' && !current.effort
 			? decideModelRouterEffort({ current: currentEffort, score: pick.effortScore, supported: current.supportedEfforts })
@@ -348,8 +342,6 @@ function describeStay(outcome: ModelRouterSwitchDecision, route: string): string
 			return localize('modelRouter.decision.lowScore', "The chat stayed on {0}: a route must score {1} or more to move it.", route, modelRouterSwitchPolicy.minPickProbability);
 		case 'smallLead':
 			return localize('modelRouter.decision.smallLead', "The chat stayed on {0}: a route must lead the chat's route by {1} or more to move it.", route, modelRouterSwitchPolicy.minLead);
-		case 'cooldown':
-			return localize('modelRouter.decision.cooldown', "The chat stayed on {0}: it moved in its last {1} turns, and stays put that long after a move.", route, modelRouterSwitchPolicy.cooldownTurns);
 		default:
 			return undefined;
 	}
@@ -530,10 +522,4 @@ function isOnLongContext(turns: readonly Turn[]): boolean {
 		}
 	}
 	return false;
-}
-
-/** How many turns a chat has stayed on its model since a turn last changed it, or `undefined` when none did. */
-function turnsSinceLastSwitch(turns: readonly Turn[]): number | undefined {
-	const last = turns.findLastIndex(turn => readUsageInfoMeta(turn.usage).modelRouted?.switchedFrom);
-	return last < 0 ? undefined : turns.length - 1 - last;
 }
