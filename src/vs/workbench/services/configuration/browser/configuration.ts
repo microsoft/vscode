@@ -14,8 +14,8 @@ import { WorkspaceConfigurationModelParser, StandaloneConfigurationModelParser }
 import { TASKS_CONFIGURATION_KEY, FOLDER_SETTINGS_NAME, LAUNCH_CONFIGURATION_KEY, IConfigurationCache, ConfigurationKey, REMOTE_MACHINE_SCOPES, FOLDER_SCOPES, WORKSPACE_SCOPES, APPLY_ALL_PROFILES_SETTING, APPLICATION_SCOPES, MCP_CONFIGURATION_KEY } from '../common/configuration.js';
 import { IStoredWorkspaceFolder } from '../../../../platform/workspaces/common/workspaces.js';
 import { WorkbenchState, IWorkspaceFolder, IWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
-import { ConfigurationScope, Extensions, IConfigurationRegistry, OVERRIDE_PROPERTY_REGEX } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { equals } from '../../../../base/common/objects.js';
+import { ConfigurationScope, Extensions, IConfigurationRegistry, IRegisteredConfigurationPropertySchema, OVERRIDE_PROPERTY_REGEX } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { deepClone, equals } from '../../../../base/common/objects.js';
 import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 import { hash } from '../../../../base/common/hash.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -35,6 +35,7 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	private readonly configurationRegistry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 	private cachedConfigurationDefaultsOverrides: IStringDictionary<unknown> = {};
+	private applyAgentsModeDefaults = false;
 	private readonly cacheKey: ConfigurationKey;
 
 	constructor(
@@ -67,6 +68,27 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	hasCachedConfigurationDefaultsOverrides(): boolean {
 		return !isEmptyObject(this.cachedConfigurationDefaultsOverrides);
+	}
+
+	/**
+	 * Applies each setting's `agentsMode.default`, rather than its `default`, while the window is in Agents mode,
+	 * as the Agents window does. Experiment values and cached default overrides still take precedence.
+	 * Returns whether the mode changed; the defaults are then recomputed.
+	 */
+	setAgentsMode(agentsMode: boolean): boolean {
+		if (this.applyAgentsModeDefaults === agentsMode) {
+			return false;
+		}
+		this.applyAgentsModeDefaults = agentsMode;
+		super.reload();
+		return true;
+	}
+
+	protected override getDefaultValue(key: string, propertySchema: IRegisteredConfigurationPropertySchema): unknown {
+		if (this.applyAgentsModeDefaults && propertySchema.agentsMode?.default !== undefined && propertySchema.defaultValueSource !== 'experiments') {
+			return deepClone(propertySchema.agentsMode.default);
+		}
+		return super.getDefaultValue(key, propertySchema);
 	}
 
 	private initiaizeCachedConfigurationDefaultsOverridesPromise: Promise<void> | undefined;
@@ -800,20 +822,26 @@ class FileServiceBasedWorkspaceConfiguration extends Disposable {
 	}
 
 	async load(workspaceIdentifier: IWorkspaceIdentifier, configurationParseOptions: ConfigurationParseOptions): Promise<void> {
-		if (!this._workspaceIdentifier || this._workspaceIdentifier.id !== workspaceIdentifier.id) {
+		// A window can show another workspace file under its own workspace id
+		if (!this._workspaceIdentifier || this._workspaceIdentifier.id !== workspaceIdentifier.id || this._workspaceIdentifier.configPath.toString() !== workspaceIdentifier.configPath.toString()) {
 			this._workspaceIdentifier = workspaceIdentifier;
 			this.workspaceConfigurationModelParser = new WorkspaceConfigurationModelParser(this._workspaceIdentifier.id, this.logService);
 			dispose(this.workspaceConfigWatcher);
 			this.workspaceConfigWatcher = this._register(this.watchWorkspaceConfigurationFile());
 		}
+		const parser = this.workspaceConfigurationModelParser;
+		const identifier = this._workspaceIdentifier;
 		let contents = '';
 		try {
-			contents = await this.resolveContent(this._workspaceIdentifier);
+			contents = await this.resolveContent(identifier);
 		} catch (error) {
-			const exists = await this.fileService.exists(this._workspaceIdentifier.configPath);
+			const exists = await this.fileService.exists(identifier.configPath);
 			if (exists) {
 				this.logService.error(error);
 			}
+		}
+		if (parser !== this.workspaceConfigurationModelParser) {
+			return; // a load of another workspace file started meanwhile: this read is stale
 		}
 		this.workspaceConfigurationModelParser.parse(contents, configurationParseOptions);
 		this.consolidate();
