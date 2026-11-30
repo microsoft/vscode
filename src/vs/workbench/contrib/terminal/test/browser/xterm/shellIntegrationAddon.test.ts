@@ -73,6 +73,30 @@ suite('ShellIntegrationAddon', () => {
 			mock.verify();
 		});
 
+		test('should keep a verified cwd trusted only while untrusted reports repeat it', async () => {
+			const states: { cwd: string; isTrusted: boolean; hasVerifiedCwd: boolean | undefined }[] = [];
+			for (const sequence of [
+				'\x1b]7;file:///foo\x07',
+				'\x1b]633;P;Cwd=/foo;\x07',
+				'\x1b]7;file:///foo\x07',
+				'\x1b]633;P;Cwd=/bar\x07',
+				'\x1b]7;file:///bar\x07',
+				'\x1b]633;P;Cwd=/bar;\x07',
+			]) {
+				await writeP(xterm, sequence);
+				const cwdDetection = capabilities.get(TerminalCapability.CwdDetection)!;
+				states.push({ cwd: cwdDetection.getCwd(), isTrusted: cwdDetection.isTrusted, hasVerifiedCwd: cwdDetection.hasVerifiedCwd });
+			}
+			deepStrictEqual(states, [
+				{ cwd: '/foo', isTrusted: false, hasVerifiedCwd: false },
+				{ cwd: '/foo', isTrusted: true, hasVerifiedCwd: true },
+				{ cwd: '/foo', isTrusted: true, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: false, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: false, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: true, hasVerifiedCwd: true },
+			]);
+		});
+
 		test('detect ITerm sequence: `OSC 1337 ; CurrentDir=<Cwd> ST`', async () => {
 			type TestCase = [title: string, input: string, expected: string];
 			const cases: TestCase[] = [

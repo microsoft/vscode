@@ -11,6 +11,7 @@ export class CwdDetectionCapability extends Disposable implements ICwdDetectionC
 	readonly type = TerminalCapability.CwdDetection;
 	private _cwd = '';
 	private _isTrusted = true;
+	private _hasVerifiedCwd = false;
 	private _cwds = new Map</*cwd*/string, /*frequency*/number>();
 
 	/**
@@ -24,6 +25,10 @@ export class CwdDetectionCapability extends Disposable implements ICwdDetectionC
 		return this._isTrusted;
 	}
 
+	get hasVerifiedCwd(): boolean {
+		return this._hasVerifiedCwd;
+	}
+
 	private readonly _onDidChangeCwd = this._register(new Emitter<string>());
 	readonly onDidChangeCwd = this._onDidChangeCwd.event;
 
@@ -32,6 +37,13 @@ export class CwdDetectionCapability extends Disposable implements ICwdDetectionC
 	}
 
 	updateCwd(cwd: string, isTrusted: boolean = true): void {
+		// Repeating the verified cwd without a nonce, like a prompt's own OSC 7, keeps it trusted
+		if (!isTrusted && this._hasVerifiedCwd && this._isTrusted && cwd === this._cwd) {
+			isTrusted = true;
+		}
+		if (isTrusted) {
+			this._hasVerifiedCwd = true;
+		}
 		const didChange = this._cwd !== cwd || this._isTrusted !== isTrusted;
 		this._cwd = cwd;
 		this._isTrusted = isTrusted;

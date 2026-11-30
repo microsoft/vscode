@@ -2508,10 +2508,11 @@ suite('RunInTerminalTool', () => {
 
 			// The terminal reports the workspace folder as its cwd. A trusted report is used, an
 			// untrusted one must not fall back to the workspace folder, and a terminal without cwd
-			// detection keeps the existing workspace folder fallback.
-			const cases: { name: string; cwdDetection: { isTrusted: boolean } | undefined }[] = [
-				{ name: 'trusted', cwdDetection: { isTrusted: true } },
-				{ name: 'untrusted', cwdDetection: { isTrusted: false } },
+			// detection or whose shell never signs its cwd reports keeps the existing behavior.
+			const cases: { name: string; cwdDetection: { isTrusted: boolean; hasVerifiedCwd: boolean } | undefined }[] = [
+				{ name: 'trusted', cwdDetection: { isTrusted: true, hasVerifiedCwd: true } },
+				{ name: 'untrusted', cwdDetection: { isTrusted: false, hasVerifiedCwd: true } },
+				{ name: 'shell never signs', cwdDetection: { isTrusted: false, hasVerifiedCwd: false } },
 				{ name: 'no cwd detection', cwdDetection: undefined },
 			];
 			const results: { name: string; confirmationRequired: boolean; cwd: string | undefined }[] = [];
@@ -2548,6 +2549,7 @@ suite('RunInTerminalTool', () => {
 			deepStrictEqual(results, [
 				{ name: 'trusted', confirmationRequired: false, cwd: workspaceFolder.path },
 				{ name: 'untrusted', confirmationRequired: true, cwd: undefined },
+				{ name: 'shell never signs', confirmationRequired: false, cwd: workspaceFolder.path },
 				{ name: 'no cwd detection', confirmationRequired: false, cwd: workspaceFolder.path },
 			]);
 		});

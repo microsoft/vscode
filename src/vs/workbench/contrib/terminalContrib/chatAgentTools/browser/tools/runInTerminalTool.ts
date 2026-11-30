@@ -963,7 +963,9 @@ export class RunInTerminalTool extends Disposable implements IToolImpl {
 			this._osBackend,
 			this._profileFetcher.getCopilotShell(),
 			(async () => {
-				if (instance?.capabilities.get(TerminalCapability.CwdDetection)?.isTrusted === false) {
+				// Only shells that sign their cwd reports can tell a spoofed cwd from a real one
+				const cwdDetection = instance?.capabilities.get(TerminalCapability.CwdDetection);
+				if (cwdDetection?.hasVerifiedCwd && !cwdDetection.isTrusted) {
 					return undefined;
 				}
 				let cwd = await instance?.getCwdResource();
