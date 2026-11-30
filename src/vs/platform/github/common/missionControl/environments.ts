@@ -264,8 +264,8 @@ export interface IEnvironmentsClient {
 	/**
 	 * GET /agents/environments/{environment_id}/ports: read the current forwarded ports without caching.
 	 *
-	 * TODO: This is an interim source. Port changes should come from the Mission Control live feed
-	 * (`CloudSandboxSessionFeed`), which does not publish them yet. Until it does, read on demand, never on a timer.
+	 * TODO: The Mission Control live feed (`CloudSandboxSessionFeed`) doesn't advertise port changes yet. Read
+	 * when a session opens and on demand, never on a timer. Once the feed advertises port changes, read again when it does.
 	 */
 	listPorts(environmentId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<readonly ForwardedPort[]>;
 
