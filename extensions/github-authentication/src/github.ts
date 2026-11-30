@@ -341,12 +341,10 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		const answer = [...finalSessions, ...restored.filter(matchesServer)];
 
 		// Another window may have removed a link while renewals and restores were awaited, so the
-		// rows are read once more; nothing is awaited between their answer and the return.
-		const current = await this._accountLinks.linkedAccounts();
-		this.evictUnlinked(current);
-		const answered = current
-			? answer.filter(session => persisted.includes(session) || this._transientSessions.has(session.id))
-			: answer;
+		// rows are read once more; nothing is awaited between their answer and the return. Only what
+		// is still held is answered, whether or not the rows could be read.
+		this.evictUnlinked(await this._accountLinks.linkedAccounts());
+		const answered = answer.filter(session => persisted.includes(session) || this._transientSessions.has(session.id));
 		this._logger.info(`Got ${answered.length} sessions for ${describedScopes}...`);
 		return answered;
 	}

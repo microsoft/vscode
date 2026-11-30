@@ -636,7 +636,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 	});
 
-	test('account links that cannot be read once a request has done its work filter nothing out of the answer, even a session dropped meanwhile', async () => {
+	test('a session dropped while a request does its work is not answered, even when the account links cannot be read at the end', async () => {
 		const signedIn = [MICROSOFT_ACCOUNT, HUBOT_MICROSOFT_ACCOUNT];
 		const harness: IHarness = createHarness({
 			microsoftAccounts: () => [...signedIn],
@@ -662,8 +662,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			announced: harness.announced,
 			held: harness.heldSessions()
 		}, {
-			// Rows that cannot be read say nothing about what is still held, so the answer is not filtered.
-			sessions: ['gho_usable'],
+			// What is still held does not depend on the rows, so the dropped session is not answered.
+			sessions: [],
 			announced: [`removed ${GITHUB_ACCOUNT_LABEL}`],
 			held: []
 		});
