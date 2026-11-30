@@ -1401,6 +1401,8 @@ export class SessionsView extends ViewPane {
 			this.isFindWidgetOpen = open;
 			findWidgetContainer.style.display = open ? '' : 'none';
 			this.updateHeaderLayout();
+			// The header row's height changes with Find, e.g. it shows only while Find is open when the header is in the view title
+			this.layoutSidebarSplitView();
 		}));
 		// Close find widget on Escape
 		this._register(DOM.addDisposableListener(findWidgetContainer, 'keydown', (e: KeyboardEvent) => {

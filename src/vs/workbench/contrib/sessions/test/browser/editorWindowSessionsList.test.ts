@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -271,5 +271,23 @@ suite('EditorWindowSessionsList', () => {
 			findOpen: { row: '', label: 'none', actions: 'none' },
 			findClosed: { row: 'none', label: '', actions: '' },
 		});
+	});
+
+	test('opening and closing Find lays out the list again after updating the header, whose row shows only while Find is open when the header is in the view title', () => {
+		const bindFind = Reflect.get(SessionsView.prototype, 'bindFind') as (this: object, sessionsControl: object, findWidgetContainer: HTMLElement) => void;
+		const onDidChangeFindOpenState = store.add(new Emitter<boolean>());
+		const calls: string[] = [];
+		const host = {
+			headerInTitle: true,
+			isFindWidgetOpen: false,
+			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
+			updateHeaderLayout() { calls.push(`header:${this.isFindWidgetOpen ? 'open' : 'closed'}`); },
+			layoutSidebarSplitView() { calls.push('layout'); },
+		};
+		bindFind.call(host, { onDidChangeFindOpenState: onDidChangeFindOpenState.event, closeFind: () => { } }, mainWindow.document.createElement('div'));
+		onDidChangeFindOpenState.fire(true);
+		onDidChangeFindOpenState.fire(false);
+
+		assert.deepStrictEqual(calls, ['header:open', 'layout', 'header:closed', 'layout']);
 	});
 });
