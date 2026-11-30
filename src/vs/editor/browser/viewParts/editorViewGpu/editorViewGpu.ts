@@ -558,6 +558,23 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		};
 	}
 
+	/**
+	 * Send the configuration now rather than when the next frame presents:
+	 * `ViewLines`, the cursors and the edit context measure through the
+	 * renderer before {@link render}, and keep what they measured, so after a
+	 * font change they would stay where the previous font put them.
+	 */
+	private _sendConfig(): void {
+		if (!this._editorView || this._disposed) {
+			return;
+		}
+		try {
+			this._editorView.setConfig(this._buildConfig());
+		} catch (err) {
+			onUnexpectedError(err);
+		}
+	}
+
 	private _buildConfig(): EditorViewConfig {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
@@ -1839,7 +1856,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	// `render()` → `_present()`, so ensure the model mirror is current before
 	// measuring. `_syncModel` reads the final view-model state and is idempotent
 	// (a subsequent `_present` in the same frame takes an empty plan), so calling
-	// it here does not double-apply edits.
+	// it here does not double-apply edits. The configuration is sent when it
+	// changes (`_sendConfig`), so these needn't send it.
 
 	/**
 	 * Max full-line width (CSS px) across the inclusive 1-based line range, from
@@ -1920,8 +1938,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 
 	public override onConfigurationChanged(e: viewEvents.ViewConfigurationChangedEvent): boolean {
-		// Font/layout/tab changes don't alter the model's text or tokens; the
-		// fresh config is pushed on every present, so just request a repaint.
+		// Font and layout changes don't alter the model's text or tokens.
 		// (Wrapping-column changes surface separately via `onLineMappingChanged`.)
 		// The caret style/blink options may have changed, so re-arm blinking.
 		this._updateBlinking();
@@ -1941,6 +1958,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._sync.scheduleFullReload();
 			this._decorationsDirty = true;
 		}
+		this._sendConfig();
 		return true;
 	}
 	public override onCursorStateChanged(e: viewEvents.ViewCursorStateChangedEvent): boolean {
@@ -1986,6 +2004,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// The whole model was replaced (e.g. a different document).
 		this._sync.scheduleFullReload();
 		this._decorationsDirty = true;
+		// A tab size change arrives as a flush.
+		this._sendConfig();
 		return true;
 	}
 	public override onDecorationsChanged(e: viewEvents.ViewDecorationsChangedEvent): boolean {
