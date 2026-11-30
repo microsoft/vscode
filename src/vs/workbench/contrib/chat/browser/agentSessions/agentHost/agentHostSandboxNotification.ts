@@ -203,7 +203,7 @@ export class AgentHostSandboxNotification extends Disposable {
 			this._register(_subscription.onDidError(error => this._update(error)));
 		}
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxEnabled) || event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled)) {
+			if (event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxEnabled) || event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled) || event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled)) {
 				this._update(this._subscription.value);
 			}
 		}));
@@ -703,11 +703,14 @@ export class AgentHostSandboxNotification extends Disposable {
 	}
 
 	/**
-	 * Repair is offered for any agent host that serves the sandbox requirement methods.
-	 * The host's runtime decides what is missing on its own machine, so this does not
+	 * Repair is offered, when enabled, for any agent host that serves the sandbox requirement
+	 * methods. The host's runtime decides what is missing on its own machine, so this does not
 	 * check the operating system.
 	 */
 	private _isRepairAvailable(): boolean {
+		if (this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) !== true) {
+			return false;
+		}
 		const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
 		return !!connection?.checkSandboxRequirements && !!connection.verifySandboxRequirements
 			&& connection.sandboxRequirementsSupported?.get() === true;

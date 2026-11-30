@@ -2570,8 +2570,9 @@ suite('AgentHostSandboxNotification', () => {
 		let restarts: number;
 		let remoteSupported: ISettableObservable<boolean>;
 
-		setup(() => {
+		setup(async () => {
 			assert.ok(resolution);
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, true);
 			checks = 0;
 			reports = [missingSlirp, installed];
 			verification = { passed: true, restartRequired: true, checks: [{ id: 'bwrap', passed: true }] };
@@ -2607,6 +2608,15 @@ suite('AgentHostSandboxNotification', () => {
 				['Repair', 'Troubleshooting Guide', 'Disable Sandboxing'],
 				['Troubleshooting Guide', 'Disable Sandboxing'],
 			]);
+		});
+
+		test('is not offered while the repair setting is off, even when the agent host supports it', async () => {
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, false);
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			assert.deepStrictEqual({ warning: snapshotWarning(service), checks }, { warning: [mayNotWork], checks: 0 });
 		});
 
 		async function invokeAction(service: NotificationService, label: string): Promise<void> {
