@@ -11,15 +11,19 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { fromAgentHostUri, toAgentHostContentUri, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IMultiDiffSourceResolver, IMultiDiffSourceResolverService } from '../../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
-import { IChat, ISession, ISessionFileChange } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionChangeset, ISessionFileChange, ISessionWorkspace, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../services/sessions/common/session.js';
 import { ChangesMultiDiffSourceResolver, getChangesEditorChanges, observeChangesEditorChat } from '../../browser/changesMultiDiffSourceResolver.js';
-import { ChangesViewMode } from '../../../sessions/common/changes.js';
+import { ChangesViewMode, SESSIONS_CHANGES_TEST_FILE_PATTERNS_SETTING, toggleSessionChangesTestFilesSeparated } from '../../../sessions/common/changes.js';
+import type { IChangesRepository, IChangesRepositoryGroup } from '../../../sessions/common/changesRepositories.js';
 import { ISessionChangesService } from '../../../../services/sessions/common/sessionChangesService.js';
 import { ISessionsService } from '../../../sessions/browser/sessionsService.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../../sessions/common/sessionsManagement.js';
 import { IChangesSessionObservables, IChangesViewService } from '../../../sessions/common/changesViewService.js';
-import { ITestSessionWithChat, sessionHostServiceOf, testGridPanes } from '../../../sessions/test/browser/sessionHostTestUtils.js';
+import { ITestSessionWithChat, ITestShownChat, sessionHostServiceOf, testGridPanes } from '../../../sessions/test/browser/sessionHostTestUtils.js';
 
 function noSessions(): ISessionsService {
 	return new class extends mock<ISessionsService>() {
@@ -40,6 +44,18 @@ function noManagement(): ISessionsManagementService {
 
 suite('ChangesMultiDiffSourceResolver', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createResolver(
+		changesViewService: IChangesViewService,
+		resolverService: IMultiDiffSourceResolverService,
+		sessionChangesService: ISessionChangesService,
+		sessionHostService: ReturnType<typeof sessionHostServiceOf>,
+		sessionsManagementService: ISessionsManagementService,
+		configurationService = new TestConfigurationService(),
+		storageService = disposables.add(new InMemoryStorageService()),
+	): ChangesMultiDiffSourceResolver {
+		return new ChangesMultiDiffSourceResolver(changesViewService, resolverService, sessionChangesService, sessionHostService, sessionsManagementService, configurationService, storageService);
+	}
 
 	test('publishes file changes while the active session remains loading', async () => {
 		const sessionResource = URI.parse('agent-host:test-session');
@@ -68,7 +84,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 				return resource.toString() === sourceResource.toString() ? sessionResource : undefined;
 			}
 		}();
-		disposables.add(new ChangesMultiDiffSourceResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, noSessions()), noManagement()));
+		disposables.add(createResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, noSessions()), noManagement()));
 		const source = await resolver!.resolveDiffSource(sourceResource);
 		const observedChanges: string[][] = [];
 		const recordChanges = () => observedChanges.push(source.resources.value.map(item => item.modifiedUri!.path));
@@ -116,7 +132,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		}();
 		// The resolver and its listeners go before the hosts they observe.
 		const resolverStore = disposables.add(new DisposableStore());
-		resolverStore.add(new ChangesMultiDiffSourceResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, sessionsService), noManagement()));
+		resolverStore.add(createResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, sessionsService), noManagement()));
 		const source = await resolver!.resolveDiffSource(sourceResource);
 		const observed: string[][] = [];
 		const record = () => observed.push(source.resources.value.map(item => item.modifiedUri!.path));
@@ -130,14 +146,32 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		assert.strictEqual(chainsCreated, 1);
 	});
 
-	test('preserves the previous diff while another session is active', async () => {
+	test('preserves the previous diff and its working directories while another session is active', async () => {
 		const sessionResource = URI.parse('agent-host:test-session');
 		const otherSessionResource = URI.parse('agent-host:other-session');
 		const sourceResource = URI.parse('changes-multi-diff-source:test-session');
-		const branchChange = createChange('/workspace/branch.ts');
-		const otherChange = createChange('/workspace/other.ts');
+		const workspaceOf = (workingDirectory: URI) => upcastPartial<ISessionWorkspace>({ folders: [{ root: workingDirectory, workingDirectory, name: 'repo', description: undefined }] });
+		const sessionA: ITestShownChat = {
+			session: upcastPartial<ISession>({ sessionId: 'test-session', resource: sessionResource, workspace: constObservable(workspaceOf(URI.file('/repo-a'))) }),
+			chat: undefined,
+		};
+		const sessionB: ITestShownChat = {
+			session: upcastPartial<ISession>({ sessionId: 'other-session', resource: otherSessionResource, workspace: constObservable(workspaceOf(URI.file('/repo-b'))) }),
+			chat: undefined,
+		};
+		const activeShown = observableValue<ITestShownChat | undefined>('activeShown', sessionA);
+		const sessionsService = new class extends mock<ISessionsService>() {
+			readonly activeSession = activeShown;
+			readonly mainWindowActiveSession = activeShown;
+			readonly windowSessions = constObservable<readonly ITestShownChat[]>([]);
+			readonly gridShown = constObservable<readonly (ITestShownChat | undefined)[]>([]);
+			override readonly slotPanes = testGridPanes(this.gridShown);
+		}();
 		const activeSessionResource = observableValue<URI | undefined>('activeSessionResource', sessionResource);
-		const activeChanges = observableValue<readonly ISessionFileChange[]>('activeChanges', [branchChange]);
+		const activeChanges = observableValue<readonly ISessionFileChange[]>('activeChanges', [
+			createChange('/repo-a/a/file.ts'),
+			createChange('/repo-a/z/file.ts'),
+		]);
 
 		const changesViewService = new class extends mock<IChangesViewService>() {
 			override readonly activeSessionResourceObs = activeSessionResource;
@@ -157,18 +191,26 @@ suite('ChangesMultiDiffSourceResolver', () => {
 				return resource.toString() === sourceResource.toString() ? sessionResource : undefined;
 			}
 		}();
-		disposables.add(new ChangesMultiDiffSourceResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, noSessions()), noManagement()));
+		const configurationService = new TestConfigurationService({
+			[SESSIONS_CHANGES_TEST_FILE_PATTERNS_SETTING]: { 'a/**': true },
+		});
+		const storageService = disposables.add(new InMemoryStorageService());
+		toggleSessionChangesTestFilesSeparated(storageService);
+		disposables.add(createResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, sessionsService), noManagement(), configurationService, storageService));
 		const source = await resolver!.resolveDiffSource(sourceResource);
 		const observedChanges: string[][] = [];
 		const recordChanges = () => observedChanges.push(source.resources.value.map(item => item.modifiedUri!.path));
 
 		recordChanges();
 		disposables.add(source.resources.onDidChange(recordChanges));
-		activeSessionResource.set(otherSessionResource, undefined);
-		activeChanges.set([otherChange], undefined);
+		transaction(tx => {
+			activeShown.set(sessionB, tx);
+			activeSessionResource.set(otherSessionResource, tx);
+			activeChanges.set([createChange('/repo-b/other.ts')], tx);
+		});
 
 		assert.deepStrictEqual(observedChanges, [
-			['/workspace/branch.ts'],
+			['/repo-a/z/file.ts', '/repo-a/a/file.ts'],
 		]);
 	});
 
@@ -224,7 +266,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 				return resource.toString() === sources.get('x')!.toString() ? chatX.resource : resource.toString() === sources.get('y')!.toString() ? chatY.resource : undefined;
 			}
 		}();
-		const resolver = disposables.add(new ChangesMultiDiffSourceResolver(changesViewService, new class extends mock<IMultiDiffSourceResolverService>() {
+		const resolver = disposables.add(createResolver(changesViewService, new class extends mock<IMultiDiffSourceResolverService>() {
 			override registerResolver() { return Disposable.None; }
 		}(), sessionChangesService, sessionHostServiceOf(disposables, sessionsService), management));
 		return { resolver, sources, chatX, chatY, changesOf, wrapper, mainWindowActiveSession, activeSession, windowSessions, visibleSessions };
@@ -288,7 +330,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 	test('orders the diffs like the Changes view when its view mode changes', async () => {
 		const sessionResource = URI.parse('agent-host:test-session');
 		const viewMode = observableValue<ChangesViewMode>('viewMode', ChangesViewMode.List);
-		const resolver = disposables.add(new ChangesMultiDiffSourceResolver(
+		const resolver = disposables.add(createResolver(
 			new class extends mock<IChangesViewService>() {
 				override readonly activeSessionResourceObs = observableValue<URI | undefined>(this, sessionResource);
 				override readonly activeSessionChangesObs = observableValue<readonly ISessionFileChange[]>(this, [
@@ -324,6 +366,204 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		]);
 	});
 
+	test('orders separated test files after other files using user and workspace folder glob patterns', async () => {
+		const sessionResource = URI.parse('agent-host:test-session');
+		const changes = observableValue<readonly ISessionFileChange[]>('changes', [
+			createChange('/workspace/src/app.test.ts'),
+			createChange('/workspace/src/app.ts'),
+			createChange('/workspace/test/helper.ts'),
+		]);
+		const configurationService = new TestConfigurationService({
+			[SESSIONS_CHANGES_TEST_FILE_PATTERNS_SETTING]: { '**/test/**': true, '**/*.test.ts': true },
+		});
+		const storageService = disposables.add(new InMemoryStorageService());
+		const resolver = disposables.add(createResolver(
+			new class extends mock<IChangesViewService>() {
+				override readonly activeSessionResourceObs = constObservable<URI | undefined>(sessionResource);
+				override readonly activeSessionChangesObs = changes;
+				override readonly viewModeObs = constObservable(ChangesViewMode.List);
+			}(),
+			new class extends mock<IMultiDiffSourceResolverService>() {
+				override registerResolver() { return Disposable.None; }
+			}(),
+			new class extends mock<ISessionChangesService>() {
+				override getChatResource(): URI | undefined { return undefined; }
+				override getSessionResource() { return sessionResource; }
+			}(),
+			sessionHostServiceOf(disposables, noSessions()),
+			noManagement(),
+			configurationService,
+			storageService,
+		));
+		const source = await resolver.resolveDiffSource(URI.parse('changes-multi-diff-source:test-session'));
+		const observed: string[][] = [];
+		const record = () => observed.push(source.resources.value.map(item => item.modifiedUri!.path));
+
+		record();
+		disposables.add(source.resources.onDidChange(record));
+		toggleSessionChangesTestFilesSeparated(storageService);
+		await configurationService.setUserConfiguration(SESSIONS_CHANGES_TEST_FILE_PATTERNS_SETTING, { '**/test/**': false, '**/*.test.ts': true }, URI.file('/workspace'));
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+			affectsConfiguration: key => key === SESSIONS_CHANGES_TEST_FILE_PATTERNS_SETTING,
+		}));
+
+		assert.deepStrictEqual(observed, [
+			['/workspace/src/app.test.ts', '/workspace/src/app.ts', '/workspace/test/helper.ts'],
+			['/workspace/src/app.ts', '/workspace/src/app.test.ts', '/workspace/test/helper.ts'],
+			['/workspace/src/app.ts', '/workspace/test/helper.ts', '/workspace/src/app.test.ts'],
+		]);
+	});
+
+	test('matches separated test files relative to the active chat worktree when it differs from the session workspace', async () => {
+		const sessionResource = URI.parse('agent-host:worktree-session');
+		const sessionFolder = URI.file('/workspace');
+		const worktreeFolder = URI.file('/test/worktree');
+		const workspaceOf = (workingDirectory: URI) => upcastPartial<ISessionWorkspace>({ folders: [{ root: workingDirectory, workingDirectory, name: 'repo', description: undefined }] });
+		const chat = upcastPartial<IChat>({ resource: URI.parse('agent-host:worktree-chat'), workspace: constObservable(workspaceOf(worktreeFolder)) });
+		const session = upcastPartial<ISession>({ sessionId: 'worktree-session', resource: sessionResource, workspace: constObservable(workspaceOf(sessionFolder)), chats: constObservable([chat]) });
+		const active: ITestShownChat = { session, chat };
+		const sessionsService = new class extends mock<ISessionsService>() {
+			readonly activeSession = constObservable<ITestShownChat | undefined>(active);
+			readonly mainWindowActiveSession = constObservable<ITestShownChat | undefined>(active);
+			readonly windowSessions = constObservable<readonly ITestShownChat[]>([active]);
+			readonly gridShown = constObservable<readonly (ITestShownChat | undefined)[]>([]);
+			override readonly slotPanes = testGridPanes(this.gridShown);
+		}();
+		const storageService = disposables.add(new InMemoryStorageService());
+		toggleSessionChangesTestFilesSeparated(storageService);
+		const resolver = disposables.add(createResolver(
+			new class extends mock<IChangesViewService>() {
+				override readonly activeSessionResourceObs = constObservable<URI | undefined>(sessionResource);
+				override readonly activeSessionChangesetObs = constObservable<ISessionChangeset | undefined>(upcastPartial<ISessionChangeset>({ id: UNCOMMITTED_CHANGES_CHANGESET_ID }));
+				override readonly activeSessionChangesObs = constObservable<readonly ISessionFileChange[]>([
+					createChange('/test/worktree/src/app.test.ts'),
+					createChange('/test/worktree/src/zebra.ts'),
+				]);
+				override readonly viewModeObs = constObservable(ChangesViewMode.List);
+			}(),
+			new class extends mock<IMultiDiffSourceResolverService>() {
+				override registerResolver() { return Disposable.None; }
+			}(),
+			new class extends mock<ISessionChangesService>() {
+				override getChatResource(): URI | undefined { return undefined; }
+				override getSessionResource() { return sessionResource; }
+			}(),
+			sessionHostServiceOf(disposables, sessionsService),
+			noManagement(),
+			new TestConfigurationService(),
+			storageService,
+		));
+		const source = await resolver.resolveDiffSource(URI.parse('changes-multi-diff-source:worktree-session'));
+
+		assert.deepStrictEqual(source.resources.value.map(item => item.modifiedUri!.path), [
+			'/test/worktree/src/zebra.ts',
+			'/test/worktree/src/app.test.ts',
+		]);
+	});
+
+	test('groups separated test diffs per repository and puts Other Changes last in list and tree modes', async () => {
+		const sessionResource = URI.parse('agent-host:multi-repo');
+		const repoA = upcastPartial<IChangesRepository>({ root: URI.file('/workspace/repo-a'), folder: URI.file('/workspace/repo-a'), name: 'repo-a' });
+		const repoB = upcastPartial<IChangesRepository>({ root: URI.file('/workspace/repo-b'), folder: URI.file('/workspace/repo-b'), name: 'repo-b' });
+		const repositories = [repoA, repoB];
+		const pickedRepository = observableValue<IChangesRepository | undefined>('pickedRepository', undefined);
+		const viewMode = observableValue<ChangesViewMode>('viewMode', ChangesViewMode.List);
+		const allChanges = [
+			createChange('/workspace/repo-a/a.test.ts'),
+			createChange('/workspace/repo-a/b.ts'),
+			createChange('/workspace/repo-a/src/nested.ts'),
+			createChange('/workspace/repo-b/b.test.ts'),
+			createChange('/workspace/repo-b/m.ts'),
+			createChange('/outside/other.test.ts'),
+			createChange('/outside/a.ts'),
+			createChange('/outside/sub/b.ts'),
+		];
+		const activeChanges = derived(reader => {
+			const picked = pickedRepository.read(reader);
+			return picked ? allChanges.filter(c => c.modifiedUri!.path.startsWith(`${picked.root.path}/`)) : allChanges;
+		});
+		const storageService = disposables.add(new InMemoryStorageService());
+		toggleSessionChangesTestFilesSeparated(storageService);
+		const resolver = disposables.add(createResolver(
+			new class extends mock<IChangesViewService>() {
+				override readonly activeSessionResourceObs = constObservable<URI | undefined>(sessionResource);
+				override readonly activeSessionChangesObs = activeChanges;
+				override readonly activeSessionRepositoriesObs = constObservable<readonly IChangesRepository[]>(repositories);
+				override readonly activeSessionRepositoryObs = pickedRepository;
+				override readonly viewModeObs = viewMode;
+				override groupByRepository<T>(items: readonly T[], getResource: (item: T) => URI, repos: readonly IChangesRepository[]): IChangesRepositoryGroup<T>[] {
+					const byRepo = new Map<IChangesRepository | undefined, T[]>();
+					for (const item of items) {
+						const path = getResource(item).path;
+						const repo = repos.find(r => path.startsWith(`${r.root.path}/`));
+						const bucket = byRepo.get(repo) ?? [];
+						bucket.push(item);
+						byRepo.set(repo, bucket);
+					}
+					const groups: IChangesRepositoryGroup<T>[] = [];
+					for (const repo of repos) {
+						const repoItems = byRepo.get(repo);
+						if (repoItems?.length) {
+							groups.push({ repository: repo, items: repoItems, failure: undefined });
+						}
+					}
+					const outside = byRepo.get(undefined);
+					if (outside?.length) {
+						groups.push({ repository: undefined, items: outside, failure: undefined });
+					}
+					return groups;
+				}
+			}(),
+			new class extends mock<IMultiDiffSourceResolverService>() {
+				override registerResolver() { return Disposable.None; }
+			}(),
+			new class extends mock<ISessionChangesService>() {
+				override getChatResource(): URI | undefined { return undefined; }
+				override getSessionResource() { return sessionResource; }
+			}(),
+			sessionHostServiceOf(disposables, noSessions()),
+			noManagement(),
+			new TestConfigurationService(),
+			storageService,
+		));
+		const source = await resolver.resolveDiffSource(URI.parse('changes-multi-diff-source:multi-repo'));
+		const paths = () => source.resources.value.map(item => item.modifiedUri!.path);
+
+		const listAll = paths();
+		viewMode.set(ChangesViewMode.Tree, undefined);
+		const treeAll = paths();
+		pickedRepository.set(repoB, undefined);
+		const pickedB = paths();
+
+		assert.deepStrictEqual({ listAll, treeAll, pickedB }, {
+			listAll: [
+				'/workspace/repo-a/b.ts',
+				'/workspace/repo-a/src/nested.ts',
+				'/workspace/repo-a/a.test.ts',
+				'/workspace/repo-b/m.ts',
+				'/workspace/repo-b/b.test.ts',
+				'/outside/a.ts',
+				'/outside/sub/b.ts',
+				'/outside/other.test.ts',
+			],
+			treeAll: [
+				'/workspace/repo-a/src/nested.ts',
+				'/workspace/repo-a/b.ts',
+				'/workspace/repo-a/a.test.ts',
+				'/workspace/repo-b/m.ts',
+				'/workspace/repo-b/b.test.ts',
+				// Other Changes always sorts flat like ChangesViewPane.buildRepositoryChildren (a.ts before sub/b.ts).
+				'/outside/a.ts',
+				'/outside/sub/b.ts',
+				'/outside/other.test.ts',
+			],
+			pickedB: [
+				'/workspace/repo-b/m.ts',
+				'/workspace/repo-b/b.test.ts',
+			],
+		});
+	});
+
 	for (const { name, initial, updated } of [
 		{ name: 'path', initial: { path: '/repo/docs/index.html' }, updated: { path: '/repo/src/index.html' } },
 		{ name: 'scheme', initial: { scheme: 'other-file' }, updated: { scheme: 'another-file' } },
@@ -347,7 +587,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 				makeChange(file),
 				makeChange(initialFile),
 			]);
-			const resolver = disposables.add(new ChangesMultiDiffSourceResolver(
+			const resolver = disposables.add(createResolver(
 				new class extends mock<IChangesViewService>() {
 					override readonly activeSessionResourceObs = observableValue<URI | undefined>(this, sessionResource);
 					override readonly activeSessionChangesObs = changes;

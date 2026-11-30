@@ -357,6 +357,45 @@ suite('BaseLayoutController', () => {
 		assert.deepStrictEqual(harness.openPaneCompositeCalls, [{ id: 'view.a', location: ViewContainerLocation.Panel }]);
 	});
 
+	test('[B6] restores the session panel state after a custom view closes', () => {
+		createWorkbenchPanelController();
+		harness.partVisibility.set(Parts.PANEL_PART, true);
+		const session = makeSession(URI.parse('session:1'));
+		harness.activeSessionObs.set(session, undefined);
+		harness.activePaneCompositeId = 'view.a';
+		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.a'), viewContainerLocation: ViewContainerLocation.Panel });
+
+		harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, true);
+		harness.onDidChangePartVisibility.fire({ partId: Parts.CUSTOM_VIEW_GRID_PART, visible: true });
+		harness.activePaneCompositeId = 'view.b';
+		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.b'), viewContainerLocation: ViewContainerLocation.Panel });
+		harness.openPaneCompositeCalls = [];
+		harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, false);
+		harness.onDidChangePartVisibility.fire({ partId: Parts.CUSTOM_VIEW_GRID_PART, visible: false });
+
+		assert.deepStrictEqual(harness.openPaneCompositeCalls, [{ id: 'view.a', location: ViewContainerLocation.Panel }]);
+	});
+
+	test('[B1/B6] hidden session changes do not overwrite the custom view panel state', () => {
+		createController();
+		const first = makeSession(URI.parse('session:1'));
+		const second = makeSession(URI.parse('session:2'));
+		harness.activeSessionObs.set(first, undefined);
+		harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, true);
+		harness.partVisibility.set(Parts.PANEL_PART, true);
+		harness.activePaneCompositeId = 'view.custom';
+		harness.openPaneCompositeCalls = [];
+		harness.activeSessionObs.set(second, undefined);
+
+		assert.deepStrictEqual({
+			panelVisible: harness.partVisibility.get(Parts.PANEL_PART),
+			opened: harness.openPaneCompositeCalls,
+		}, {
+			panelVisible: true,
+			opened: [],
+		});
+	});
+
 	test('[B6] persists the session\'s panel view', () => {
 		createWorkbenchPanelController();
 		harness.partVisibility.set(Parts.PANEL_PART, true);
@@ -469,6 +508,19 @@ suite('BaseLayoutController', () => {
 			0,
 			'replacing an active draft with a new draft must not apply an empty working set'
 		);
+	});
+
+	test('[B2] only tracks replacements while the outgoing draft is shown', () => {
+		const controller = createController();
+		const existing = makeSession(URI.parse('session:existing'));
+		harness.activeSessionObs.set(existing, undefined);
+		for (let i = 0; i < 12; i++) {
+			const from = makeSession(URI.parse(`session:draft-${i}`), { status: SessionStatus.Untitled, isCreated: false });
+			const to = makeSession(URI.parse(`session:replacement-${i}`), { status: SessionStatus.Untitled, isCreated: false });
+			harness.onDidReplaceNewDraftSession.fire({ from, to });
+		}
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify retained state without exposing a test-only API.
+		assert.strictEqual(controller['_replacedSessionResources'].size, 0);
 	});
 
 	test('[B2] switching away discards an empty untitled editor bound to a file path instead of saving it into the working set', async () => {
