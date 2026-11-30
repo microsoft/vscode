@@ -20,7 +20,7 @@ import { TestEnvironmentService, workbenchInstantiationService } from '../../../
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IWorkspace, IWorkspaceContextService, toWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
@@ -35,6 +35,10 @@ import { IExplorerService } from '../../browser/files.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { testIWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { LabelService } from '../../../../services/label/common/labelService.js';
+import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 
 class TestExplorerView extends ExplorerView {
 	lastTreeInput: Promise<void> | undefined;
@@ -55,14 +59,27 @@ class TestExplorerView extends ExplorerView {
 class SwitchingContextService extends TestContextService {
 	state: WorkbenchState | undefined;
 	switchedWorkspace: IWorkspace | undefined;
+	mode = WorkbenchMode.Editor;
 
-	constructor(readonly stateChange: Emitter<WorkbenchState>) {
+	constructor(readonly stateChange: Emitter<WorkbenchState>, readonly foldersChange: Emitter<IWorkspaceFoldersChangeEvent>) {
 		super();
 	}
 
 	override get onDidChangeWorkbenchState(): Event<WorkbenchState> {
 		return this.stateChange.event;
 	}
+
+	override get onDidChangeWorkspaceFolders(): Event<IWorkspaceFoldersChangeEvent> {
+		return this.foldersChange.event;
+	}
+
+	readonly nameChange = new Emitter<void>();
+	override get onDidChangeWorkspaceName(): Event<void> {
+		return this.nameChange.event;
+	}
+
+	readonly modeChange = new Emitter<WorkbenchMode>();
+	override readonly onDidChangeWorkbenchMode = this.modeChange.event;
 
 	override getWorkbenchState(): WorkbenchState {
 		return this.state ?? super.getWorkbenchState();
@@ -72,9 +89,14 @@ class SwitchingContextService extends TestContextService {
 		return this.switchedWorkspace ?? super.getWorkspace();
 	}
 
-	switchState(state: WorkbenchState, workspace?: IWorkspace): void {
+	override getWorkbenchMode(): WorkbenchMode {
+		return this.mode;
+	}
+
+	switchState(state: WorkbenchState, workspace?: IWorkspace, mode = WorkbenchMode.Editor): void {
 		this.state = state;
 		this.switchedWorkspace = workspace;
+		this.mode = mode;
 		this.stateChange.fire(state);
 	}
 }
@@ -155,6 +177,8 @@ suite('Files - ExplorerView', () => {
 		let controllers: Map<ExplorerItem, ICompressedNavigationController[]>;
 		let refreshGate: DeferredPromise<void> | undefined;
 		let contextService: SwitchingContextService;
+		let uriIdentityService: IUriIdentityService;
+		let agentsModeActive: boolean;
 
 		setup(async () => {
 			const createItem = (path: string, isDirectory = false) => new ExplorerItem(URI.file(path), fileService, configService, NullFilesConfigurationService, undefined, isDirectory);
@@ -172,6 +196,7 @@ suite('Files - ExplorerView', () => {
 			opened = [];
 			controllers = new Map();
 			refreshGate = undefined;
+			agentsModeActive = false;
 
 			const instantiationService = workbenchInstantiationService({
 				configurationService: () => new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } }),
@@ -205,8 +230,15 @@ suite('Files - ExplorerView', () => {
 				getEditors: () => [],
 			});
 			instantiationService.stub(IOpenerService, {});
-			contextService = new SwitchingContextService(ds.add(new Emitter<WorkbenchState>()));
+			contextService = new SwitchingContextService(ds.add(new Emitter<WorkbenchState>()), ds.add(new Emitter<IWorkspaceFoldersChangeEvent>()));
 			instantiationService.stub(IWorkspaceContextService, contextService);
+			uriIdentityService = instantiationService.get(IUriIdentityService);
+			instantiationService.stub(IAgentsModeService, new class extends mock<IAgentsModeService>() {
+				override readonly onWillChange = Event.None;
+				override readonly onDidChange = Event.None;
+				override get isActive() { return agentsModeActive; }
+			}());
+			instantiationService.stub(ILabelService, ds.add(instantiationService.createInstance(LabelService)));
 
 			view = ds.add(instantiationService.createInstance(TestExplorerView, {
 				id: 'testExplorerContextMenu',
@@ -286,6 +318,22 @@ suite('Files - ExplorerView', () => {
 			assert.deepStrictEqual({ folderWindow, inMode, afterLeaving: inputs() }, { folderWindow: '/workspace', inMode: ['/workspace'], afterLeaving: '/workspace' });
 		});
 
+		test('shows the root after leaving Agents mode for a saved workspace with the same single folder, when neither the workbench state nor the folders change', async () => {
+			view.setVisible(true);
+			contextService.state = WorkbenchState.WORKSPACE;
+			agentsModeActive = true;
+			await view.setTreeInput();
+			const inputs = () => {
+				const input = tree.getInput();
+				return Array.isArray(input) ? input.map(item => item.resource.path) : input?.resource.path;
+			};
+			const inMode = inputs();
+			agentsModeActive = false;
+			contextService.modeChange.fire(WorkbenchMode.Editor);
+			await view.lastTreeInput;
+			assert.deepStrictEqual({ inMode, afterLeaving: inputs() }, { inMode: '/workspace', afterLeaving: ['/workspace'] });
+		});
+
 		test('shows the folder name in the header after leaving the mode with the same folder, also when only the workbench state changes', () => {
 			const header = dom.append(document.body, $('.explorer-header-test'));
 			ds.add(toDisposable(() => header.remove()));
@@ -299,6 +347,69 @@ suite('Files - ExplorerView', () => {
 			const inMode = title();
 			contextService.switchState(WorkbenchState.FOLDER, folderWorkspace);
 			assert.deepStrictEqual({ folderWindow, inMode, afterLeaving: title() }, { folderWindow: 'workspace', inMode: 'agents (Workspace)', afterLeaving: 'workspace' });
+		});
+
+		test('in Agents mode, names the header by the single folder\'s mounted name, also after it changes as sessions load', async () => {
+			const header = dom.append(document.body, $('.explorer-header-test'));
+			ds.add(toDisposable(() => header.remove()));
+			const headerLabels = () => ({ name: view.name, title: header.querySelector('.title')?.textContent, ariaLabel: header.querySelector('.title')?.getAttribute('aria-label') });
+			// The folders are mounted in the Agents workspace with their session folders' names: a worktree with its
+			// repository's name, a plain folder with its directory's name
+			const mount = async (uri: URI, name: string) => {
+				const agentsWorkspace = ds.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, uriIdentityService));
+				ds.add(agentsWorkspace.onDidChangeWorkspaceFolders(e => contextService.foldersChange.fire(e)));
+				await agentsWorkspace.addFolders([{ uri, name }]);
+				contextService.switchState(WorkbenchState.WORKSPACE, agentsWorkspace.getWorkspace(), WorkbenchMode.Agents);
+				return agentsWorkspace;
+			};
+			const worktree = URI.file('/work/agent-host-protocol.worktrees/isolate-the-workspace');
+			agentsModeActive = true;
+			const agentsWorkspace = await mount(worktree, 'isolate-the-workspace');
+			view.renderHeaderForTesting(header);
+			const beforeSessionsLoad = headerLabels();
+			// Like the sessions folder management when the folder's session loads: the folder is mounted again with a new name
+			await agentsWorkspace.updateFolders(0, 1, [{ uri: worktree, name: 'agent-host-protocol' }]);
+			const afterSessionsLoad = headerLabels();
+			// The project of /work/vscode2 is called vscode
+			await mount(URI.file('/work/vscode2'), 'vscode2');
+			const plainFolder = headerLabels();
+			agentsModeActive = false;
+			contextService.switchState(WorkbenchState.WORKSPACE, new Workspace('agents', [toWorkspaceFolder(worktree)], URI.file('/agents/agents.code-workspace')));
+
+			assert.deepStrictEqual({ beforeSessionsLoad, afterSessionsLoad, plainFolder, outsideMode: headerLabels() }, {
+				beforeSessionsLoad: { name: 'isolate-the-workspace', title: 'isolate-the-workspace', ariaLabel: 'Explorer Section: isolate-the-workspace' },
+				afterSessionsLoad: { name: 'agent-host-protocol', title: 'agent-host-protocol', ariaLabel: 'Explorer Section: agent-host-protocol' },
+				plainFolder: { name: 'vscode2', title: 'vscode2', ariaLabel: 'Explorer Section: vscode2' },
+				outsideMode: { name: 'agents (Workspace)', title: 'agents (Workspace)', ariaLabel: 'Explorer Section: agents (Workspace)' },
+			});
+		});
+
+		test('names the header with 2 or more folders by the workspace file their session was created in, in the Agents window and in an editor window in Agents mode', async () => {
+			const header = dom.append(document.body, $('.explorer-header-test'));
+			ds.add(toDisposable(() => header.remove()));
+			view.renderHeaderForTesting(header);
+			const headerLabels = () => ({ name: view.name, title: header.querySelector('.title')?.textContent, ariaLabel: header.querySelector('.title')?.getAttribute('aria-label') });
+			const labelsIn = async (agentsWindow: boolean) => {
+				const agentsWorkspace = ds.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, uriIdentityService));
+				ds.add(agentsWorkspace.onDidChangeWorkspaceName(() => contextService.nameChange.fire()));
+				await agentsWorkspace.addFolders([{ uri: URI.file('/work/vscode'), name: 'vscode' }, { uri: URI.file('/work/agent-host-protocol'), name: 'agent-host-protocol' }]);
+				// The Agents window's workspace is always the Agents workspace: the editor window's Agents mode is off there
+				agentsModeActive = !agentsWindow;
+				contextService.switchState(WorkbenchState.WORKSPACE, agentsWorkspace.getWorkspace(), WorkbenchMode.Agents);
+				const unnamed = headerLabels();
+				// Like the sessions folder management when it mounts a session created in a workspace file
+				agentsWorkspace.setWorkspaceName('VS Code Agent Host');
+				const named = headerLabels();
+				agentsWorkspace.setWorkspaceName(undefined);
+				return { unnamed, named, unnamedAgain: headerLabels() };
+			};
+
+			const expected = {
+				unnamed: { name: 'Agents Window', title: 'Agents Window', ariaLabel: 'Explorer Section: Agents Window' },
+				named: { name: 'VS Code Agent Host', title: 'VS Code Agent Host', ariaLabel: 'Explorer Section: VS Code Agent Host' },
+				unnamedAgain: { name: 'Agents Window', title: 'Agents Window', ariaLabel: 'Explorer Section: Agents Window' },
+			};
+			assert.deepStrictEqual({ agentsWindow: await labelsIn(true), editorWindowInAgentsMode: await labelsIn(false) }, { agentsWindow: expected, editorWindowInAgentsMode: expected });
 		});
 
 		test('waits for a newly queued tree refresh before selecting a folder', async () => {

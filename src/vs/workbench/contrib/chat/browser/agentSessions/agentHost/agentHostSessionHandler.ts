@@ -83,7 +83,7 @@ import { BackgroundWorkKind, ConfirmationOptionKind, CustomizationType, JsonPrim
 import { compareProtocolVersions } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, ChatTurnStartedAction, isChatAction, type ChatInputCompletedAction, type ClientChatAction, type ClientSessionAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { AuthenticateTargetKind, AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
-import { ChangesetStatus, ChatOriginKind, getSessionChatResource, getErrorResponsePart, getInlineToolInput, getTurnError, isChatReadOnly, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, SessionStatus, StateComponents, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, TurnState, mergeSessionWithDefaultChat, readSessionScratchFolders, readSessionWorkspaceless, type ChatState, type ISessionFileDiff, type ISessionWithDefaultChat, type ICompletedToolCall, type InputRequestResponsePart, type MarkdownResponsePart, type Message, type MessageAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type ModelSelection, type PendingMessage, type ReasoningResponsePart, type RootState, type ChatInputAnswer, type ChatInputQuestion, type ChatSummary, type SessionState, type StringOrMarkdown, type ToolCallPendingConfirmationState, type ToolCallResponsePart, type ToolCallRunningState, type ToolCallState, type ToolInput, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ChangesetStatus, ChatOriginKind, getSessionChatResource, getErrorResponsePart, getInlineToolInput, getTurnError, isChatReadOnly, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, SessionStatus, StateComponents, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, TurnState, mergeSessionWithDefaultChat, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionWorkspaceless, type ChatState, type ISessionFileDiff, type ISessionWithDefaultChat, type ICompletedToolCall, type InputRequestResponsePart, type MarkdownResponsePart, type Message, type MessageAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type ModelSelection, type PendingMessage, type ReasoningResponsePart, type RootState, type ChatInputAnswer, type ChatInputQuestion, type ChatSummary, type SessionState, type StringOrMarkdown, type ToolCallPendingConfirmationState, type ToolCallResponsePart, type ToolCallRunningState, type ToolCallState, type ToolInput, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -100,7 +100,7 @@ import { IWorkbenchAssignmentService } from '../../../../../services/assignment/
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { isVirtualResource } from '../../../../../../platform/workspace/common/virtualWorkspace.js';
-import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { isSavedWorkspace, IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalChatService, type IChatTerminalOutputSource, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
@@ -2318,7 +2318,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				if (this._isInvocationAbandoned(cancellationToken)) {
 					return {};
 				}
-				if (trustFolders !== undefined && !await this._ensureFoldersTrusted(trustFolders, () => trustInteractionRequired = true)) {
+				if (trustFolders !== undefined && !await this._ensureFoldersTrusted(trustFolders.folders, trustFolders.workspaceFile, () => trustInteractionRequired = true)) {
 					return {};
 				}
 			}
@@ -8332,7 +8332,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * Resolves persisted workspace-trust roots, excluding a quick chat's internal scratch directory but not any added folders.
 	 * New sessions and unresolved persisted roots fall back to the requested/workspace folders.
 	 */
-	private async _resolveSessionTrustFolders(sessionResource: URI, token: CancellationToken): Promise<readonly URI[] | undefined> {
+	private async _resolveSessionTrustFolders(sessionResource: URI, token: CancellationToken): Promise<{ readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined> {
 		if (!this._isNewSessionResource(sessionResource)) {
 			// Read the authoritative session state once — prefer already-hydrated
 			// handler-level state, otherwise the eager/connection-level state — so
@@ -8347,10 +8347,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 			if (state && (readSessionWorkspaceless(state._meta) || state.workingDirectories !== undefined)) {
 				// Persisted folders are host URIs; map them to client space so a remote host's folders aren't gated as local ones.
-				return resolveAgentHostSessionTrustFolders(state, this._workspaceTrustManagementService, resource => this._config.connection.resourceUris.fromAgentHost(resource));
+				return this._withSavedWorkspaceFile(await resolveAgentHostSessionTrustFolders(state, this._workspaceTrustManagementService, resource => this._config.connection.resourceUris.fromAgentHost(resource)), state._meta);
 			}
 		}
-		return this._resolveRequestedWorkingDirectories(sessionResource) ?? [];
+		return this._withSavedWorkspaceFile(this._resolveRequestedWorkingDirectories(sessionResource) ?? [], this._resolveSessionCreation(sessionResource)?.metadata);
+	}
+
+	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in. */
+	private _withSavedWorkspaceFile(folders: readonly URI[] | undefined, meta: Record<string, unknown> | undefined): { readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined {
+		if (!folders) {
+			return undefined;
+		}
+		const recorded = readSessionMultiRootMetadata(meta)?.workspaceFile;
+		// Recorded in the host's URI space, as the folders are
+		const workspaceFile = recorded ? this._config.connection.resourceUris.fromAgentHost(URI.parse(recorded)) : undefined;
+		return { folders, workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this._environmentService) ? workspaceFile : undefined };
 	}
 
 	/**
@@ -8359,10 +8370,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * is checked for all folders in parallel and only untrusted folders are prompted
 	 * for, one at a time.
 	 */
-	private async _ensureFoldersTrusted(folders: readonly URI[], onInteractionRequired: () => void): Promise<boolean> {
+	private async _ensureFoldersTrusted(folders: readonly URI[], workspaceFile: URI | undefined, onInteractionRequired: () => void): Promise<boolean> {
 		const message = localize('agentHost.workspaceTrust', "AI features are currently only supported in trusted workspaces.");
 		const localFolders = folders.filter(folder => folder.scheme === Schemas.file);
-		if (localFolders.length === 0) {
+		const localWorkspaceFile = workspaceFile?.scheme === Schemas.file ? workspaceFile : undefined;
+		if (localFolders.length === 0 && !localWorkspaceFile) {
 			if (!this._workspaceTrustManagementService.isWorkspaceTrusted()) {
 				onInteractionRequired();
 			}
@@ -8371,25 +8383,30 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		// Check every folder's trust in parallel so an already-trusted session (the
 		// common case) returns immediately without prompting or sequential awaits.
-		const trustInfos = await Promise.all(localFolders.map(folder => this._workspaceTrustManagementService.getUriTrustInfo(folder)));
+		const trustInfos = await Promise.all([...localFolders, ...localWorkspaceFile ? [localWorkspaceFile] : []].map(uri => this._workspaceTrustManagementService.getUriTrustInfo(uri)));
 		const untrustedFolders = localFolders.filter((_, index) => !trustInfos[index].trusted);
-		if (untrustedFolders.length === 0) {
+		const isWorkspaceFileUntrusted = !!localWorkspaceFile && !trustInfos[localFolders.length].trusted;
+		if (untrustedFolders.length === 0 && !isWorkspaceFileUntrusted) {
 			return true;
 		}
 
-		// Prompt for each untrusted folder one at a time (trust dialogs are modal).
 		// A folder in the open workspace is gated via whole-workspace trust (matching
-		// extension-host chat); others via per-resource trust.
-		for (const folder of untrustedFolders) {
-			if (!this._workspaceContextService.getWorkspaceFolder(folder) || !this._workspaceTrustManagementService.isWorkspaceTrusted()) {
+		// extension-host chat); the others are asked for together, in one request.
+		const workspaceFolders = untrustedFolders.filter(folder => this._workspaceContextService.getWorkspaceFolder(folder));
+		const otherFolders = untrustedFolders.filter(folder => !this._workspaceContextService.getWorkspaceFolder(folder));
+		if (workspaceFolders.length) {
+			if (!this._workspaceTrustManagementService.isWorkspaceTrusted()) {
 				onInteractionRequired();
 			}
-			const trusted = this._workspaceContextService.getWorkspaceFolder(folder)
-				? await this._workspaceTrustRequestService.requestWorkspaceTrust({ message })
-				: await this._workspaceTrustRequestService.requestResourcesTrust({ uri: folder, message });
-			if (!trusted) {
+			if (!await this._workspaceTrustRequestService.requestWorkspaceTrust({ message })) {
 				return false;
 			}
+		}
+		// The saved workspace file is trusted with them, as an editor window trusts a workspace
+		const uri = otherFolders[0] ?? (isWorkspaceFileUntrusted ? localWorkspaceFile : undefined);
+		if (uri) {
+			onInteractionRequired();
+			return !!await this._workspaceTrustRequestService.requestResourcesTrust({ uri, uris: otherFolders, workspaceFile: localWorkspaceFile, message });
 		}
 		return true;
 	}

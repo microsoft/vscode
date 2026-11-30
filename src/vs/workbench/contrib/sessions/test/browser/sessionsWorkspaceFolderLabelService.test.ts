@@ -151,4 +151,46 @@ suite('Sessions - Workspace Folder Label Service', () => {
 
 		assert.deepStrictEqual({ editor: labelIn(WorkbenchMode.Editor), agents: labelIn(WorkbenchMode.Agents) }, { editor: undefined, agents: 'vscode-tools' });
 	});
+	test('labels a folder in its root by its directory and a worktree by its repository', () => {
+		const folders: Record<string, { root: URI; workingDirectory: URI }> = {
+			plain: { root: URI.file('/work/vscode2'), workingDirectory: URI.file('/work/vscode2') },
+			worktree: { root: URI.file('/work/vscode'), workingDirectory: URI.file('/work/vscode.worktrees/fix-the-bug') },
+			// The host reports a session in a subfolder of its repository like a worktree
+			subfolder: { root: URI.file('/work/vscode'), workingDirectory: URI.file('/work/vscode/packages/foo') },
+			trailingSlash: { root: URI.file('/work/vscode2/'), workingDirectory: URI.file('/work/vscode2') },
+			fileSystemRoot: { root: URI.file('/'), workingDirectory: URI.file('/') },
+			driveRoot: { root: URI.parse('file:///c%3A/'), workingDirectory: URI.parse('file:///c%3A/') },
+		};
+		const sessions = Object.values(folders).map(folder => new class extends mock<ISession>() {
+			override readonly workspace = observableValue(this, {
+				uri: folder.root,
+				label: 'vscode',
+				icon: { id: 'folder' },
+				folders: [{ ...folder, name: 'vscode', description: undefined, gitRepository: { uri: folder.root, workTreeUri: folder.workingDirectory, branchName: 'fix-the-bug', baseBranchName: undefined, gitHubInfo: observableValue(this, undefined) } }],
+				requiresWorkspaceTrust: false,
+				isVirtualWorkspace: false,
+			});
+		});
+		const service = new SessionsWorkspaceFolderLabelService(
+			focusedSessionHostServiceOf(observableValue<TestShown | undefined>('activeSession', undefined)),
+			new class extends mock<ISessionsManagementService>() { override getSessions(): ISession[] { return sessions; } },
+			new class extends mock<IUriIdentityService>() { override readonly extUri = extUri; },
+			new class extends mock<ILabelService>() { override getUriBasenameLabel(resource: URI): string { return basename(resource); } },
+			windowOf(WorkbenchMode.Agents));
+
+		const labels: Record<string, [string | undefined, string | undefined]> = {};
+		for (const [name, folder] of Object.entries(folders)) {
+			const workspaceFolder = new WorkspaceFolder({ uri: folder.workingDirectory, name: 'mounted', index: 0 });
+			labels[name] = [service.getWorkspaceFolderLabel(workspaceFolder), service.getWorkspaceFolderLabel(workspaceFolder, true)];
+		}
+
+		assert.deepStrictEqual(labels, {
+			plain: ['vscode2', 'vscode2'],
+			worktree: ['vscode', 'vscode (fix-the-bug)'],
+			subfolder: ['foo', 'foo'],
+			trailingSlash: ['vscode2', 'vscode2'],
+			fileSystemRoot: ['/', '/'],
+			driveRoot: ['c:', 'c:'],
+		});
+	});
 });

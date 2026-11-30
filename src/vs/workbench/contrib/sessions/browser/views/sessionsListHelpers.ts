@@ -11,7 +11,7 @@ import { localize } from '../../../../../nls.js';
 import { isSideChat } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ChatSessionArchiveActionWording, getChatSessionArchivedSectionLabel } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { ChatInteractivity, ChatOriginKind, getGitHubRepositoryOfUrl, getSessionFolderGitHubRepository, getSessionPresentationWorkspace, getUntitledSessionTitle, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionEnvironment, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { ChatInteractivity, ChatOriginKind, getGitHubRepositoryOfUrl, getSessionFolderGitHubRepository, getSessionPresentationWorkspace, getUntitledSessionTitle, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionEnvironment, ISessionWorkspace, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { AgentSessionApprovalModel, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { inheritableSessionTarget, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { getSessionComparisonChat, getSessionComparisonHarnessDisplayLabel, getSessionComparisonParticipantsInDisplayOrder, ISessionComparison, SessionComparisonParticipantRole } from '../../common/sessionComparison.js';
@@ -594,7 +594,13 @@ function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number
  * was created in, else its workspace's label, which a provider can keep as its default folder's.
  */
 export function sessionWorkspaceLabel(session: ISession): string {
-	const workspace = session.workspace.get();
+	return sessionWorkspaceGroupLabel(session.workspace.get());
+}
+
+/**
+ * The workspace group label of a session's workspace (see {@link sessionWorkspaceLabel}).
+ */
+export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined): string {
 	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
 }
 
