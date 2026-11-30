@@ -1535,6 +1535,20 @@ suite('WorkspaceContextService - Folder', () => {
 			{ configuration: workspaceB.configPath.toString(), folders: ['ShowB'], value: 'b' });
 	});
 
+	test('initialize() under the window\'s own id keeps the session settings, another id clears them', async () => {
+		const { workspaceKey } = registerShowSettings();
+		const workspace = await createShowWorkspace('a', ['ShowA'], {});
+		testObject.acquireInstantiationService(disposables.add(new TestInstantiationService()));
+		await testObject.updateValue(workspaceKey, 'session', ConfigurationTarget.MEMORY);
+
+		await show(workspace);
+		const shown = testObject.getValue(workspaceKey);
+		await testObject.initialize(getWorkspaceIdentifier(workspace.configPath));
+		const entered = testObject.getValue(workspaceKey);
+
+		assert.deepStrictEqual({ shown, entered }, { shown: 'session', entered: 'default' });
+	});
+
 	test('initialize() refuses a cached workspace file under the id of another workspace', async () => {
 		const cached = getWorkspaceIdentifier(URI.from({ scheme: CACHED_SCHEME, path: '/a.code-workspace' }));
 

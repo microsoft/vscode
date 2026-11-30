@@ -557,9 +557,11 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		mark('code/willInitWorkspaceService');
 
 		const trigger = this.initialized;
+		// A window that shows another workspace under its own workspace id keeps its session (memory) settings
+		const preserveMemory = this.workspace?.id === arg.id;
 		this.initialized = false;
 		const workspace = await this.createWorkspace(arg, folderLocation);
-		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
+		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
 		this.checkAndMarkWorkspaceComplete(false);
 
 		mark('code/didInitWorkspaceService');
