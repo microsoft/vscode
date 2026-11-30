@@ -321,6 +321,17 @@ editor a renderer, the window's later editors create devices of their own,
 which can fall back to WebGL2. Packages without `EditorViewGroup` (npm 0.0.1)
 give every editor its own device.
 
+## Decorations that follow focus
+
+Some decorations are styled for a focused editor only: the DOM view overlays
+carry the `focused` class while the editor has focus, and
+`.monaco-editor .focused .selectionHighlight` gives selection highlights their
+full background and their border. The decoration probe carries the same class
+while the editor has focus, the resolver keeps what it resolved for each state,
+and the adapter sends the decorations again when focus changes. Which
+decorations the renderer draws can change with focus, so the DOM
+`DecorationsOverlay` checks again too.
+
 ## Decoration probes in auxiliary windows
 
 Decoration probe elements are created in the main-window DOM realm even when

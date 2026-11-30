@@ -256,6 +256,36 @@ suite('EditorViewDecorationResolver', () => {
 		assert.strictEqual(cssResolver.resolve(decoration('missing-rule'), 3), undefined, 'unknown CSS');
 	});
 
+	test('resolves rules scoped to a focused editor in the focus state it is given', () => {
+		// As `.monaco-editor .focused .selectionHighlight` and its unfocused theme rule do.
+		const cssResolver = resolver(`
+			.monaco-editor .focus-scoped { background-color: rgba(0, 255, 0, 0.5); }
+			.monaco-editor .focused .focus-scoped { background-color: rgb(0, 255, 0); box-sizing: border-box; border: 1px solid rgb(0, 0, 255); }
+			.monaco-editor .focused .focus-only { box-sizing: border-box; border: 1px dotted rgb(0, 0, 255); }
+			.monaco-editor .unscoped { background-color: rgb(1, 2, 3); }
+		`);
+		const resolve = (className: string) => cssResolver.resolve(decoration(className), 1)?.map(item => [item.styleId, item.kind]);
+		const unfocused = { scoped: resolve('focus-scoped'), only: resolve('focus-only') };
+		cssResolver.setFocused(true);
+		const focused = { unscoped: resolve('unscoped'), scoped: resolve('focus-scoped'), only: resolve('focus-only') };
+		assert.deepStrictEqual({ unfocused, focused }, {
+			unfocused: { scoped: [[1, { kind: 'background', color: 0x00ff0080 }]], only: undefined },
+			focused: {
+				unscoped: [[2, { kind: 'background', color: 0x010203ff }]],
+				// A class keeps its style id, and so its paint order.
+				scoped: [[1, { kind: 'background', color: 0x00ff00ff }], [1, { kind: 'border', color: 0x0000ffff, style: 'solid', width: 1 }]],
+				only: [[3, { kind: 'border', color: 0x0000ffff, style: 'dotted', width: 1 }]],
+			},
+		});
+
+		// Each state keeps what it resolved.
+		styleElement.textContent = '';
+		cssResolver.setFocused(false);
+		assert.deepStrictEqual([resolve('focus-scoped'), cssResolver.ownsContentDecoration(decoration('focus-only'))], [unfocused.scoped, false]);
+		cssResolver.setFocused(true);
+		assert.deepStrictEqual([resolve('focus-scoped'), cssResolver.ownsContentDecoration(decoration('focus-only'))], [focused.scoped, true]);
+	});
+
 	test('resolves the text paint inline decorations apply to token spans', () => {
 		const inlineResolver = resolver(`
 			.monaco-editor .mtk1 { color: rgb(200, 200, 200); }
