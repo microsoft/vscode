@@ -371,16 +371,19 @@ suite('EditorWindowSessionsService', () => {
 		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ activeEditor: undefined }));
 		const service = disposables.add(instantiationService.createInstance(EditorWindowSessionsService));
 		const registration = presenterService.registerPresenter(upcastPartial<IEditorWindowSessionsPresenter>({
-			openComposer: async target => { calls.push(target ? `folder=${target.folderUri?.path ?? 'none'} provider=${target.providerId} model=${target.modelId} devContainer=${target.requireDevContainer}` : 'no target'); },
+			openComposer: async target => { calls.push(target ? `folder=${target.folderUri?.path ?? 'none'} provider=${target.providerId} model=${target.modelId} devContainer=${target.requireDevContainer}${target.workspaceConfig ? ` workspace=${target.workspaceConfig.uri.path}` : ''}` : 'no target'); },
 		}));
 
 		await service.openNewSession({ modelId: 'model', requireDevContainer: true, providerId: 'provider' });
+		await service.openNewSession({ folderUri: URI.file('/app'), workspaceConfig: { uri: URI.file('/agents.code-workspace'), name: 'Agents', folders: [URI.file('/app')] } });
 		service.openQuickChat({ providerId: 'provider', modelId: 'model' });
 		await timeout(0);
 		registration.dispose();
 
 		assert.deepStrictEqual(calls, [
 			'folder=/window provider=provider model=model devContainer=true',
+			// The workspace file of the new session reaches the composer with its folder
+			'folder=/app provider=undefined model=undefined devContainer=undefined workspace=/agents.code-workspace',
 			'folder=none provider=provider model=model devContainer=undefined',
 		]);
 	});

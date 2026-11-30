@@ -68,6 +68,7 @@ import { SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext
 import { getInboxPullRequestMergeOperation, SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { getInboxWorkspaceFilter, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, SessionsListFilters } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { SessionsInboxScope } from '../../../../../workbench/contrib/sessions/browser/views/sessionsInboxScope.js';
 import { IPendingSessionItem, IPendingSessionSection } from '../../../../../workbench/contrib/sessions/browser/views/pendingSessions.js';
@@ -478,8 +479,9 @@ suite('Sessions - View Menu', () => {
 		const agentsMode = upcastPartial<IAgentsModeService>({ windowFolders: [folder], get isActive() { return active; }, onWillChange: onWillChange.event, onDidChange: onDidChange.event });
 		await (config as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_FILTER_CHIPS_SETTING, true);
 		store.add(new SessionsAgentsModeStartPick(agentsMode, config, context, entitlement, upcastPartial<IWorkbenchLayoutService>({ mainContainer: document.createElement('div') }),
-			instantiationService.get(IStorageService), store.add(new NullLogService()), instantiationService.get(IUriIdentityService)));
-		const scope = store.add(new SessionsWindowScopeController(rowShown, workspaceContext, config, instantiationService.get(IUriIdentityService), context, entitlement, agentsMode));
+			instantiationService.get(IStorageService), store.add(new NullLogService()), instantiationService.get(IUriIdentityService), new TestSessionWorkspacesService()));
+		const scope = store.add(new SessionsWindowScopeController(rowShown, workspaceContext, config, instantiationService.get(IUriIdentityService), context, entitlement, agentsMode, store.add(new InMemoryStorageService()),
+			new TestSessionWorkspacesService(), upcastPartial<ISessionsService>({})));
 		const draft: IPendingSessionItem = {
 			pendingSession: true, id: 'draft', kind: 'draft', title: 'Draft', description: 'Unsent request', folderUri: folder,
 			providerId: 'test', sessionType: 'copilot', harness: 'copilot', environmentId: 'local', applicationId: 'vscode',
