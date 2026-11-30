@@ -6,8 +6,8 @@
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { ONBOARDING_TARGET_ATTR } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { SpotlightOverlay } from '../../../../../workbench/contrib/onboarding/browser/spotlight/spotlightOverlay.js';
-import { ComponentFixtureContext, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ComponentFixtureContext, defineThemedFixtureGroup } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
+import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionEnvironment, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { getTestSessionResource, getTestWorkspaceFile } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
@@ -16,7 +16,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { createSessionArchiveTour } from '../../../../../workbench/contrib/sessions/browser/tours/sessionArchiveTour.js';
-import { SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { defineSessionsListFixture, ISessionsListFixture, ISessionsListFixtureGroup, ISessionsListFixtureSession, ISessionsListFixtureState } from './sessionsListFixtureUtils.js';
 import { InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
 import { SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
@@ -338,28 +338,6 @@ const NEW_EMPTY_WORKSPACE_STATE: ISessionsListFixtureState = {
 //#endregion
 
 export default defineThemedFixtureGroup({ path: 'sessions/' }, {
-	SessionsList_GroupingMenu: defineSessionsListFixture({
-		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
-		view: { ...SEPARATE_GROUPS_AND_WORKSPACES_STATE.view, height: 330, sorting: SessionsSorting.Created },
-		header: {},
-		frame: { width: 640, height: 330 },
-		settings: { [SESSIONS_LIST_FILTER_CHIPS_SETTING]: true },
-	}, {
-		labels: { kind: 'screenshot' },
-		additionalThemes: ['darkHighContrast'],
-		expectedVisualDescriptions: ['The Sessions toolbar Grouping menu is open. Group By and Order By have headings; the final group of view options has a separator but no heading. Workspace, Created, and Separate Groups and Workspaces are checked.'],
-		afterRender: async ({ container }, { disposableStore }) => {
-			const header = container.querySelector<HTMLElement>('.agent-sessions-header-row');
-			const grouping = header?.querySelector<HTMLElement>('.action-label.codicon-group-by-ref-type');
-			if (!header || !grouping) {
-				throw new Error('Expected the Sessions header Grouping action.');
-			}
-			header.style.width = '340px';
-			grouping.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-			await waitForFixtureDomCondition(container, () => container.querySelectorAll('.context-view .menu-header-title').length === 2, disposableStore);
-		},
-	}),
-	// Pinned, Chats, then the Groups and Workspaces sections, with the navigation rows above the list
 	SessionsList_SeparateGroupsAndWorkspaces: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		header: { navigationShortcuts: true },

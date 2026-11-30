@@ -13,11 +13,6 @@ export const IAgentsModeService = createDecorator<IAgentsModeService>('agentsMod
 export interface IAgentsModeWillChangeEvent {
 	/** Whether the window enters the mode, rather than leaves it. */
 	readonly active: boolean;
-	/**
-	 * Whether entering goes back into the mode the window just left, because it did not enter another workspace after all:
-	 * it then restores the state it had in the mode rather than starting afresh. Always false when leaving.
-	 */
-	readonly resumed: boolean;
 }
 
 /**
@@ -69,7 +64,7 @@ export interface IAgentsModeService {
 	 * restores in the mode. Does nothing when the window doesn't support the mode.
 	 * When entering, `workspaceId` is the id the mode's workspace takes; it defaults
 	 * to the id of the window's current workspace. Pass it only to go back into the
-	 * mode the window just left: {@link onWillChange} then reports it as resumed.
+	 * mode the window just left.
 	 */
 	setActive(active: boolean, workspaceId?: string): Promise<void>;
 }
