@@ -10,17 +10,28 @@ export class TestSecretStorage implements vscode.SecretStorage, vscode.Disposabl
 	private readonly changes = new vscode.EventEmitter<vscode.SecretStorageChangeEvent>();
 	readonly onDidChange = this.changes.event;
 
+	/** Set to make every write fail, the way a locked or unavailable keychain does. */
+	storeError: Error | undefined;
+
 	async keys(): Promise<string[]> { return [...this.values.keys()]; }
 	async get(key: string): Promise<string | undefined> { return this.values.get(key); }
 
 	async store(key: string, value: string): Promise<void> {
+		if (this.storeError) {
+			throw this.storeError;
+		}
+		// Like the product's storage, writing the value already held changes nothing and says nothing.
+		if (this.values.get(key) === value) {
+			return;
+		}
 		this.values.set(key, value);
 		this.changes.fire({ key });
 	}
 
 	async delete(key: string): Promise<void> {
-		this.values.delete(key);
-		this.changes.fire({ key });
+		if (this.values.delete(key)) {
+			this.changes.fire({ key });
+		}
 	}
 
 	dispose(): void { this.changes.dispose(); }

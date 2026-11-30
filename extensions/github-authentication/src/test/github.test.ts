@@ -4,15 +4,18 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import { AccountLinks } from '../common/accountLinks';
 import { IGitHubUserInfo } from '../common/gitHubAccount';
 import { Log } from '../common/logger';
 import { EntraTokenExchangeError, EntraTokenExchangeFailure, IEntraExchangedToken, IEntraLoginOptions, IEntraRenewal, IEntraRenewedToken } from '../entraTokenExchange';
 import { GitHubSignInProvider } from '../flows';
-import { AuthProviderType, GitHubSessionEngine } from '../github';
+import { AuthProviderType, GitHubSessionEngine, UriEventHandler } from '../github';
 import { IGitHubServer } from '../githubServer';
+import { createTestExtensionContext } from './testExtensionContext';
 import { TestMemento } from './testMemento';
+import { TestSecretStorage } from './testSecretStorage';
 
 interface TestGitHubAuthenticationProvider {
 	readonly _keychain: {
@@ -183,7 +186,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		const logins: Array<{ scopes: readonly string[]; options: IEntraLoginOptions | undefined }> = [];
 		const renewals: IEntraRenewal[] = [];
 		const announced: string[] = [];
-		const accountLinks = new AccountLinks(new TestMemento(), STORAGE_KEY, logger);
+		const accountLinks = new AccountLinks(new TestSecretStorage(), STORAGE_KEY, logger);
 		const transientSessions = new Map<string, ITransientSession>(
 			(overrides.transient ?? []).map(([session, remaining]) => [session.id, { session, expiresAt: Date.now() + remaining }]));
 		let microsoftReads = 0;
@@ -256,7 +259,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		const [restored] = await harness.provider.getSessions([...SCOPES], {});
 		const [queried] = await harness.provider.getSessions([...SCOPES], { account: restored.account });
 		const [cached] = await harness.provider.getCachedSessions();
-		const links = harness.accountLinks.linkedAccounts();
+		const links = await harness.accountLinks.linkedAccounts();
 		await harness.provider.removeSession(restored.id);
 		assert.deepStrictEqual({
 			accountId: restored.account.id,
@@ -266,7 +269,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			cachedLabel: cached.account.label,
 			restores: harness.renewals.length,
 			linkedNames: links.map(link => link.gitHubAccountLabel),
-			remainingLinks: harness.accountLinks.linkedAccounts()
+			remainingLinks: await harness.accountLinks.linkedAccounts()
 		}, {
 			accountId: GITHUB_ACCOUNT.id,
 			label: GITHUB_ACCOUNT_LABEL,
@@ -361,7 +364,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			account: session.account,
 			nativeAccount: native.account,
 			announced: harness.announced,
-			links: harness.accountLinks.linkedAccounts(),
+			links: await harness.accountLinks.linkedAccounts(),
 			remaining: await harness.provider.getSessions(SCOPES)
 		}, {
 			authorizationServer,
@@ -384,7 +387,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			sessions: await harness.provider.getSessions(SCOPES),
 			announced: harness.announced,
 			held: harness.heldSessions(),
-			links: harness.accountLinks.linkedAccounts().length
+			links: (await harness.accountLinks.linkedAccounts()).length
 		}, {
 			sessions: [],
 			announced: [`removed ${GITHUB_ACCOUNT_LABEL}`],
@@ -442,7 +445,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			// A read happens constantly and from several callers at once, so a failure that cannot be
 			// acted on must not put two round trips on the wire every time.
 			await harness.provider.getSessions(SCOPES);
-			return { rows: harness.accountLinks.linkedAccounts().length, attempts: harness.renewals.length };
+			return { rows: (await harness.accountLinks.linkedAccounts()).length, attempts: harness.renewals.length };
 		};
 
 		assert.deepStrictEqual({
@@ -469,7 +472,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			// The one failure that positively names a different account. The row describes an identity
 			// the user never agreed to, so keeping it would leave every later restore reaching for the
 			// wrong person.
-			rows: harness.accountLinks.linkedAccounts()
+			rows: await harness.accountLinks.linkedAccounts()
 		}, {
 			sessions: 0,
 			rows: []
@@ -500,6 +503,41 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			sessions: 0,
 			announced: [],
 			held: []
+		});
+	});
+
+	test('throws away a token minted from an account link that was removed while it was in flight', async () => {
+		// The sign out can happen in any window, so the only thing this one can rely on is the row
+		// itself having gone by the time the token arrives.
+		const restoring: IHarness = await withLink(createHarness({
+			renew: async (call, renewal) => {
+				if (call === 0) {
+					await restoring.accountLinks.unlinkGitHubAccount(GITHUB_ACCOUNT.accountName);
+				}
+				return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
+			}
+		}));
+		const restored = await restoring.provider.getSessions(SCOPES);
+		const restoredAnnounced = [...restoring.announced];
+		// Not a restore that failed, so agreeing to the account again is enough to mint it.
+		await withLink(restoring);
+		const afterAgreeingAgain = await restoring.provider.getSessions(SCOPES);
+
+		const renewing: IHarness = await withLink(createHarness({
+			transient: [[sessionFor(GITHUB_ACCOUNT.accountName, 'expired', 'gho_stale'), -1]],
+			renew: async (_call, renewal) => {
+				await renewing.accountLinks.unlinkGitHubAccount(GITHUB_ACCOUNT.accountName);
+				return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
+			}
+		}));
+		const renewed = await renewing.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			restore: { sessions: restored.length, announced: restoredAnnounced, afterAgreeingAgain: afterAgreeingAgain.map(session => session.account.label) },
+			renewal: { sessions: renewed.length, announced: renewing.announced, held: renewing.heldSessions() }
+		}, {
+			restore: { sessions: 0, announced: [], afterAgreeingAgain: [GITHUB_ACCOUNT_LABEL] },
+			renewal: { sessions: 0, announced: [`removed ${GITHUB_ACCOUNT_LABEL}`], held: [] }
 		});
 	});
 
@@ -553,6 +591,202 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			held: [`${GITHUB_ACCOUNT_LABEL} live`],
 			announced: [],
 			renewals: 1
+		});
+	});
+
+	/**
+	 * Two windows of one application, such as the editor and the Agents window: each its own engine,
+	 * built through the real constructor, over global state of its own (the Agents window runs in a
+	 * profile of its own) and the secret storage every window shares. Only the network and the
+	 * Microsoft account list are replaced.
+	 */
+	suite('across windows', () => {
+
+		const SERVICE_ID = 'test.auth';
+
+		interface IWindow {
+			readonly engine: GitHubSessionEngine;
+			readonly accountLinks: AccountLinks;
+			/** What this window's Microsoft account list reads. */
+			microsoftAccounts: vscode.AuthenticationSessionAccountInformation[];
+			readonly renewals: IEntraRenewal[];
+			/** What this window told VS Code changed, as `verb account` for each session. */
+			readonly announced: string[];
+		}
+
+		let disposables: vscode.Disposable[];
+		let secrets: TestSecretStorage;
+
+		setup(() => {
+			disposables = [];
+			secrets = new TestSecretStorage();
+			const logLevels = new vscode.EventEmitter<vscode.LogLevel>();
+			disposables.push(secrets, logLevels);
+			// Each engine disposes its log, and a log channel is shared by name, so a real one would
+			// close the channel every later suite logs to.
+			sinon.stub(vscode.window, 'createOutputChannel').returns({
+				name: 'Test',
+				logLevel: vscode.LogLevel.Info,
+				onDidChangeLogLevel: logLevels.event,
+				trace: sinon.stub(), debug: sinon.stub(), info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(),
+				append: sinon.stub(), appendLine: sinon.stub(), replace: sinon.stub(), clear: sinon.stub(),
+				show: () => { }, hide: sinon.stub(), dispose: sinon.stub()
+			});
+		});
+
+		teardown(() => {
+			disposables.splice(0).reverse().forEach(disposable => disposable.dispose());
+			sinon.restore();
+		});
+
+		function openWindow(globalState = new TestMemento()): IWindow {
+			const uriHandler = new UriEventHandler();
+			const engine = new GitHubSessionEngine(
+				createTestExtensionContext(disposables, secrets, globalState),
+				uriHandler,
+				type === AuthProviderType.githubEnterprise ? baseUri : undefined,
+				SERVICE_ID);
+			disposables.push(uriHandler, engine);
+			const window: IWindow = {
+				engine,
+				accountLinks: (engine as unknown as Pick<IProviderState, '_accountLinks'>)._accountLinks,
+				microsoftAccounts: [MICROSOFT_ACCOUNT],
+				renewals: [],
+				announced: []
+			};
+			Object.assign(engine, {
+				_microsoft: { getAccounts: async () => window.microsoftAccounts },
+				_githubServer: {
+					getFallbackBaseUri: () => baseUri,
+					loginWithMicrosoft: async () => { throw new Error('No interactive sign in is expected.'); },
+					renewWithMicrosoft: async (renewal: IEntraRenewal) => {
+						window.renewals.push(renewal);
+						return { token: `gho_${window.renewals.length}`, expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES, authorizationServer: vscode.Uri.parse(authorizationServer) };
+					},
+					sendAdditionalTelemetryInfo: async () => { }
+				} satisfies IProviderState['_githubServer']
+			});
+			disposables.push(engine.onDidChangeSessions(e => {
+				for (const [verb, sessions] of [['added', e.added], ['removed', e.removed], ['changed', e.changed]] as const) {
+					window.announced.push(...(sessions ?? []).map(session => `${verb} ${session.account.label}`));
+				}
+			}));
+			return window;
+		}
+
+		/** Lets a window finish reacting to a change another window made to the shared storage. */
+		function settle(): Promise<void> {
+			return new Promise(resolve => setTimeout(resolve, 0));
+		}
+
+		async function heldAccounts(window: IWindow): Promise<string[]> {
+			return (await window.engine.getCachedSessions()).map(session => session.account.label);
+		}
+
+		test('an account agreed to in one window signs in silently in another', async () => {
+			const editor = openWindow();
+			const agents = openWindow();
+
+			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+			const sessions = await agents.engine.getSessions([...SCOPES]);
+
+			assert.deepStrictEqual({
+				accounts: sessions.map(session => session.account.label),
+				renewals: agents.renewals.map(renewal => ({ gitHubAccountId: renewal.gitHubAccountId, microsoftAccount: renewal.microsoftAccount.label })),
+				announced: agents.announced
+			}, {
+				accounts: [GITHUB_ACCOUNT_LABEL],
+				renewals: [{ gitHubAccountId: GITHUB_ACCOUNT.id, microsoftAccount: MICROSOFT_ACCOUNT.label }],
+				announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+			});
+		});
+
+		test('signing out of the GitHub account in one window ends it in the other straight away', async () => {
+			const editor = openWindow();
+			const agents = openWindow();
+			// Agreed to in both windows, so that each one holds the row wherever it is kept and the
+			// only thing under test is whether the sign out reaches the other window.
+			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+			await agents.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+			await agents.engine.getSessions([...SCOPES]);
+
+			await editor.accountLinks.unlinkGitHubAccount(GITHUB_ACCOUNT.accountName);
+			await settle();
+
+			assert.deepStrictEqual({
+				announced: agents.announced,
+				held: await heldAccounts(agents)
+			}, {
+				// The row is what lets a window mint the account again with nothing shown, so a window
+				// that kept the session would be keeping an account the user has just signed out of.
+				announced: [`added ${GITHUB_ACCOUNT_LABEL}`, `removed ${GITHUB_ACCOUNT_LABEL}`],
+				held: []
+			});
+		});
+
+		test('tells a change to the account links from a change to the stored sessions', async () => {
+			const agents = openWindow();
+			await agents.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+			await agents.engine.getSessions([...SCOPES]);
+			const reads = sinon.spy(secrets, 'get');
+			const sessionReads = () => reads.getCalls().filter(call => call.args[0] === SERVICE_ID).length;
+
+			// Another window signing in to an ordinary session.
+			await secrets.store(SERVICE_ID, '[]');
+			await settle();
+			const sessionsChange = { sessionReads: sessionReads(), held: await heldAccounts(agents) };
+			reads.resetHistory();
+			await agents.accountLinks.unlinkGitHubAccount(GITHUB_ACCOUNT.accountName);
+			await settle();
+			const linksChange = { sessionReads: sessionReads(), held: await heldAccounts(agents) };
+
+			assert.deepStrictEqual({ sessionsChange, linksChange }, {
+				// A session stored elsewhere says nothing about the account links, so what this window
+				// minted from them stays.
+				sessionsChange: { sessionReads: 1, held: [GITHUB_ACCOUNT_LABEL] },
+				// And the account links say nothing about the stored sessions, which are not read again.
+				linksChange: { sessionReads: 0, held: [] }
+			});
+		});
+
+		test('a restore given up on is tried again once the account links change', async () => {
+			const editor = openWindow();
+			const agents = openWindow();
+			// The row names a Microsoft account that is not signed in in the Agents window, so its
+			// restore there is given up on.
+			await agents.accountLinks.link('other@contoso.com', { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+			const withOtherAccount = await agents.engine.getSessions([...SCOPES]);
+
+			// The editor agrees to the same GitHub account through a Microsoft account that is signed
+			// in in both windows. No Microsoft session event is raised, so only the account links
+			// changing can make the Agents window try again.
+			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+			await settle();
+			const afterAgreeingAgain = await agents.engine.getSessions([...SCOPES]);
+
+			assert.deepStrictEqual({
+				withOtherAccount: withOtherAccount.map(session => session.account.label),
+				afterAgreeingAgain: afterAgreeingAgain.map(session => session.account.label),
+				renewals: agents.renewals.map(renewal => renewal.microsoftAccount.label)
+			}, {
+				withOtherAccount: [],
+				afterAgreeingAgain: [GITHUB_ACCOUNT_LABEL],
+				renewals: [MICROSOFT_ACCOUNT.label]
+			});
+		});
+
+		test('ignores account links an earlier version left in global state', async () => {
+			const globalState = new TestMemento();
+			// Legacy data, written straight to global state on purpose: that is where an earlier
+			// version kept the account links, and nothing moves them across.
+			await globalState.update(`${SERVICE_ID}.microsoftAccountLinks`, [
+				{ microsoftAccountLabel: MICROSOFT_ACCOUNT.label, gitHubAccountLabel: GITHUB_ACCOUNT.accountName, gitHubAccountId: GITHUB_ACCOUNT.id }
+			]);
+			const agents = openWindow(globalState);
+
+			const sessions = await agents.engine.getSessions([...SCOPES]);
+
+			assert.deepStrictEqual({ sessions, renewals: agents.renewals }, { sessions: [], renewals: [] });
 		});
 	});
 }

@@ -48,11 +48,14 @@ export interface IAccountLink {
  *
  * Nothing here is ever written from an observation that the Microsoft account list does not mention
  * an account. That list is a per-window cache which legitimately reads empty for a moment while it
- * repopulates, and this table is global state that every window shares, so acting on a blink of it
- * in one window would sign the user out of all of them for good.
+ * repopulates, and this table is shared by every window of the application, so acting on a blink of
+ * it in one window would sign the user out of all of them for good.
  *
- * The table holds two account labels and a user id, and no secrets, so it lives in global state
- * rather than in the Keychain.
+ * The table holds no secret. It lives in the extension's secret storage because that is the
+ * extension's only storage shared by every window of the application: global state is kept per
+ * profile, and the Agents window runs in a profile of its own. Where the operating system offers no
+ * encryption, secret storage is held in memory by each window, so there the table is neither shared
+ * nor kept across a restart.
  */
 export class AccountLinks {
 
@@ -69,29 +72,46 @@ export class AccountLinks {
 	private readonly _unlinkedButStillStored = new Set<string>();
 
 	constructor(
-		private readonly memento: vscode.Memento,
+		private readonly secrets: vscode.SecretStorage,
 		private readonly storageKey: string,
 		private readonly logger: Log
 	) { }
 
-	private get links(): readonly IAccountLink[] {
-		const stored = this.memento.get<IAccountLink[]>(this.storageKey, []);
+	/**
+	 * The stored rows this window has not signed out of, or `undefined` when storage could not be
+	 * read. A table that cannot be parsed reads as empty, so the next agreement replaces it.
+	 */
+	private async read(): Promise<readonly IAccountLink[] | undefined> {
+		let stored: string | undefined;
+		try {
+			stored = await this.secrets.get(this.storageKey);
+		} catch (e) {
+			this.logger.error(`Could not read the Microsoft account links: ${e}`);
+			return undefined;
+		}
+		let parsed: unknown = [];
+		try {
+			parsed = stored ? JSON.parse(stored) : [];
+		} catch (e) {
+			this.logger.error(`Could not parse the Microsoft account links: ${e}`);
+		}
+		const links = Array.isArray(parsed) ? parsed as IAccountLink[] : [];
 		return this._unlinkedButStillStored.size
-			? stored.filter(link => !this._unlinkedButStillStored.has(link.gitHubAccountLabel))
-			: stored;
+			? links.filter(link => !this._unlinkedButStillStored.has(link.gitHubAccountLabel))
+			: links;
 	}
 
 	/** Every mapping the user has agreed to, in the order they were agreed to. */
-	linkedAccounts(): readonly IAccountLink[] {
-		return this.links;
+	async linkedAccounts(): Promise<readonly IAccountLink[]> {
+		return await this.read() ?? [];
 	}
 
 	/**
 	 * The Microsoft account a GitHub account was last reached through. Looked up by label because
 	 * that is all a caller asking to sign in to a particular account gives us.
 	 */
-	microsoftAccountFor(gitHubAccountLabel: string): string | undefined {
-		return this.links.find(link => link.gitHubAccountLabel === gitHubAccountLabel)?.microsoftAccountLabel;
+	async microsoftAccountFor(gitHubAccountLabel: string): Promise<string | undefined> {
+		return (await this.linkedAccounts()).find(link => link.gitHubAccountLabel === gitHubAccountLabel)?.microsoftAccountLabel;
 	}
 
 	/**
@@ -100,7 +120,7 @@ export class AccountLinks {
 	 * row behind rather than overwriting it; the Microsoft half of the row is what clears that up.
 	 */
 	async link(microsoftAccountLabel: string, gitHubAccount: vscode.AuthenticationSessionAccountInformation): Promise<void> {
-		const kept = this.links.filter(link =>
+		const kept = (await this.linkedAccounts()).filter(link =>
 			link.gitHubAccountLabel !== gitHubAccount.label && link.microsoftAccountLabel !== microsoftAccountLabel);
 		// The user has just agreed to this account again, which is the one thing that undoes an
 		// earlier sign out of it.
@@ -114,8 +134,14 @@ export class AccountLinks {
 
 	/** Forgets the row for a GitHub account the user has signed out of. */
 	async unlinkGitHubAccount(gitHubAccountLabel: string): Promise<void> {
-		const kept = this.links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel);
-		if (kept.length === this.links.length) {
+		const links = await this.read();
+		if (!links) {
+			// Not knowing what is stored is no reason to keep an account the user has just signed out of.
+			this._unlinkedButStillStored.add(gitHubAccountLabel);
+			return;
+		}
+		const kept = links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel);
+		if (kept.length === links.length) {
 			return;
 		}
 		// Recorded before the write, and only cleared by it, so that the deletion holds whether or
@@ -129,7 +155,7 @@ export class AccountLinks {
 	/** Whether the links reached storage, so a caller can tell a lost hint from a lost deletion. */
 	private async write(links: readonly IAccountLink[]): Promise<boolean> {
 		try {
-			await this.memento.update(this.storageKey, links);
+			await this.secrets.store(this.storageKey, JSON.stringify(links));
 			return true;
 		} catch (e) {
 			// A lost hint costs the user an account picker, so it is never worth failing a sign in
