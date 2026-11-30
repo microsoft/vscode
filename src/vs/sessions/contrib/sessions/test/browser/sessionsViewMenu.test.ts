@@ -68,6 +68,7 @@ import { SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext
 import { getInboxPullRequestMergeOperation, SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { getInboxWorkspaceFilter, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, SessionsListFilters } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { SessionsInboxScope } from '../../../../../workbench/contrib/sessions/browser/views/sessionsInboxScope.js';
 import { IPendingSessionItem, IPendingSessionSection } from '../../../../../workbench/contrib/sessions/browser/views/pendingSessions.js';
@@ -475,7 +476,8 @@ suite('Sessions - View Menu', () => {
 		const rowShown = observableValue('rowShown', true);
 		const scope = store.add(new SessionsWindowScopeController(rowShown, workspaceContext, config, instantiationService.get(IUriIdentityService), context,
 			upcastPartial<IChatEntitlementService>({ sentimentObs: constObservable({ hidden: false }) }),
-			upcastPartial<IAgentsModeService>({ windowFolders: [folder], get isActive() { return active; }, onWillChange: onWillChange.event, onDidChange: onDidChange.event })));
+			upcastPartial<IAgentsModeService>({ windowFolders: [folder], get isActive() { return active; }, onWillChange: onWillChange.event, onDidChange: onDidChange.event }), store.add(new InMemoryStorageService()),
+			new TestSessionWorkspacesService(), upcastPartial<ISessionsService>({})));
 		const draft: IPendingSessionItem = {
 			pendingSession: true, id: 'draft', kind: 'draft', title: 'Draft', description: 'Unsent request', folderUri: folder,
 			providerId: 'test', sessionType: 'copilot', harness: 'copilot', environmentId: 'local', applicationId: 'vscode',

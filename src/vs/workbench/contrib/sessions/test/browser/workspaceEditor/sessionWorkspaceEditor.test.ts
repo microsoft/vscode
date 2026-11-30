@@ -30,6 +30,7 @@ import { ContextKeyService } from '../../../../../../platform/contextkey/browser
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
+import { WorkbenchModeContext } from '../../../../../common/contextkeys.js';
 import { Menus } from '../../../browser/menus.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable } from '../../../../../../platform/window/common/window.js';
@@ -489,8 +490,9 @@ suite('SessionWorkspaceEditor', () => {
 	});
 
 	test('a workspace row offers Open in Editor Window only for a workspace on this computer, and Edit and Remove only for one the workspaces service knows', () => {
-		const items = (kind: string, local: boolean) => {
+		const items = (kind: string, local: boolean, mode = 'editor') => {
 			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			contextKeyService.createKey(WorkbenchModeContext.key, mode);
 			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
 			contextKeyService.createKey(SessionWorkspacesEnabledContext.key, true);
 			contextKeyService.createKey(SessionWorkspaceEditorAvailableContext.key, true);
@@ -502,13 +504,16 @@ suite('SessionWorkspaceEditor', () => {
 				.map(item => item.command.id);
 		};
 
-		assert.deepStrictEqual({ local: items('known', true), remote: items('known', false), folder: items('folder', true), remoteFolder: items('folder', false), unknown: items('', false) }, {
+		assert.deepStrictEqual({ local: items('known', true), remote: items('known', false), folder: items('folder', true), remoteFolder: items('folder', false), unknown: items('', false), agentsMode: items('known', true, 'agents'), agentsModeFolder: items('folder', true, 'agents') }, {
 			local: ['sessionsView.openWorkspaceInEditorWindow', 'sessionsView.editWorkspace', 'sessionsView.removeWorkspace'],
 			remote: ['sessionsView.editWorkspace', 'sessionsView.removeWorkspace'],
 			folder: ['sessionsView.openWorkspaceInEditorWindow'],
 			remoteFolder: [],
 			// The row of sessions without a folder lists no workspace
 			unknown: [],
+			// An editor window in Agents mode offers Open in New Window instead, as it already is an editor window
+			agentsMode: ['sessionsView.editWorkspace', 'sessionsView.removeWorkspace'],
+			agentsModeFolder: [],
 		});
 	});
 

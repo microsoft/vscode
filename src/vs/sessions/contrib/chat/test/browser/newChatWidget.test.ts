@@ -7675,12 +7675,18 @@ suite('NewChatWidget', () => {
 			test('a draft starts from the requested target, not from the main composer\'s last workspace', () => {
 				assert.deepStrictEqual({
 					folder: seedHarness({ folderUri: URI.file('/inherited'), providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' }),
+					workspaceFile: seedHarness({ folderUri: URI.file('/app'), workspaceConfig: { uri: URI.file('/agents.code-workspace'), name: 'Agents', folders: [URI.file('/app')] }, providerId: 'p', sessionTypeId: 't' }),
 					noWorkspace: seedHarness({ providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' }),
 					notHosted: seedHarness(undefined),
 				}, {
 					folder: [
 						{ select: '/inherited', options: { fireEvent: false, providerId: 'p', persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft } },
 						{ create: '/inherited', pick: { providerId: 'p', sessionTypeId: 't' } },
+					],
+					// A workspace file's default folder is selected as that workspace
+					workspaceFile: [
+						{ select: '/app', options: { fireEvent: false, providerId: 'p', persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft, sessionWorkspaceUri: URI.file('/agents.code-workspace') } },
+						{ create: '/app', pick: { providerId: 'p', sessionTypeId: 't' } },
 					],
 					noWorkspace: [{ noWorkspace: { providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' } }],
 					notHosted: [{ create: '/last', pick: undefined }],

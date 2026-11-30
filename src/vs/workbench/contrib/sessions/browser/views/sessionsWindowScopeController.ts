@@ -3,20 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReader, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { basename, extname } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { observableConfigValue, observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { hasWorkspaceFileExtension, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchWorkspaceContextService } from '../../../../services/workspaces/common/workbenchWorkspaceContextService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { SESSIONS_LIST_WORKSPACES_FILTER_SETTING } from '../../common/chatConstants.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionsService } from '../sessionsService.js';
 import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilters.js';
 
 /**
@@ -24,9 +29,12 @@ import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilter
  * it while the bar shows and while a window with folders of its own is in Agents mode: All Workspaces scopes it to no
  * workspace. A window has one Sessions view, which creates this. On dispose, or once the pick no longer scopes the window,
  * it scopes the window back, unless something else changed the scope since. When the window enters Agents mode, it starts
- * the pick on the window's own folder.
+ * the pick on the window's own folder. An empty window opened in Agents mode for a folder or a `.code-workspace` file treats
+ * it as its own: once, it starts the pick on it and a new session in it.
  */
 export class SessionsWindowScopeController extends Disposable {
+
+	private static readonly AGENTS_MODE_START_SCOPE_PICKED_STORAGE_KEY = 'sessions.agentsModeStartScopePicked';
 
 	/**
 	 * Whether this window is one that shows the bar: the Agents window and empty editor windows. Folder and multi-root editor
@@ -62,17 +70,26 @@ export class SessionsWindowScopeController extends Disposable {
 	private readonly scopeBarFilters = observableValue<SessionsListFilters | undefined>(this, undefined);
 	private readonly scopeBarPickChanged = observableSignal(this);
 	private readonly scopeBarFiltersListener = this._register(new MutableDisposable());
+	/** The `.code-workspace` file an empty window was opened for, as read from the file while the workspaces service does not know it. */
+	private readonly resolvedStartWorkspace = observableValue<IRecentSessionWorkspace | undefined>(this, undefined);
 
 	constructor(
 		filterRowShown: IObservable<boolean>,
 		@IWorkbenchWorkspaceContextService workspaceContextService: IWorkbenchWorkspaceContextService,
 		@IConfigurationService configurationService: IConfigurationService,
-		@IUriIdentityService uriIdentityService: IUriIdentityService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
 		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
+		@IStorageService private readonly storageService: IStorageService,
+		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
+		@ISessionsService private readonly sessionsService: ISessionsService,
 	) {
 		super();
+		const startWorkspaceFile = this.getAgentsModeStartWorkspaceFile();
+		if (startWorkspaceFile && !sessionWorkspacesService.getWorkspace(startWorkspaceFile)) {
+			sessionWorkspacesService.resolveWorkspaceFile(startWorkspaceFile).then(workspace => this.resolvedStartWorkspace.set(workspace, undefined), onUnexpectedError);
+		}
 		const enabled = observableConfigValue<boolean>(SESSIONS_LIST_WORKSPACES_FILTER_SETTING, false, configurationService);
 		const chatEnabled = observableContextKey<boolean>(ChatContextKeys.enabled.key, contextKeyService);
 		// One signal for every switch of the window, so its state is read live and consistently: switching delegates fires
@@ -85,7 +102,7 @@ export class SessionsWindowScopeController extends Disposable {
 		const aiAvailable = derived(this, reader => !!chatEnabled.read(reader) && !chatEntitlementService.sentimentObs.read(reader).hidden);
 		const inFolderAgentsMode = derived(this, reader => {
 			windowChanged.read(reader);
-			return agentsModeService.isActive && agentsModeService.windowFolders.length > 0;
+			return agentsModeService.isActive && (agentsModeService.windowFolders.length > 0 || !!agentsModeService.startScope);
 		});
 		this.barShown = derived(this, reader => aiAvailable.read(reader) && (
 			(enabled.read(reader) && this.isScopeBarWindow.read(reader)) ||
@@ -93,7 +110,17 @@ export class SessionsWindowScopeController extends Disposable {
 		));
 		this.scopesWindow = derived(this, reader => this.barShown.read(reader) || (inFolderAgentsMode.read(reader) && aiAvailable.read(reader)));
 		this.scopePickFixed = derived(this, reader => this.scopesWindow.read(reader) && !this.barShown.read(reader));
-		this.windowWorkspaces = derived(this, reader => this.scopesWindow.read(reader) ? agentsModeService.windowFolders.map(folder => SessionsListFilters.toLocalInboxWorkspace(folder)) : []);
+		this.windowWorkspaces = derived(this, reader => {
+			if (!this.scopesWindow.read(reader)) {
+				return [];
+			}
+			const { windowFolders } = agentsModeService;
+			if (windowFolders.length > 0) {
+				return windowFolders.map(folder => SessionsListFilters.toLocalInboxWorkspace(folder));
+			}
+			const start = this.getAgentsModeStartWorkspace(reader);
+			return start ? [start] : [];
+		});
 
 		// Agents mode starts the bar on the window's own folder, or an empty window on all sessions. The pick is seeded as the
 		// window is about to enter the mode: switching fires the events the scope below follows, so seeding after it would scope
@@ -128,7 +155,7 @@ export class SessionsWindowScopeController extends Disposable {
 			const fixed = this.scopePickFixed.read(reader);
 			if (fixed) {
 				filters.setInboxScopeFixed(true);
-				filters.pickInboxWorkspace(this.getAgentsModeStartWorkspace());
+				filters.pickInboxWorkspace(this.getAgentsModeStartWorkspace(reader));
 			} else {
 				// The bar shows in the mode, as the setting turned on: it starts on the window's own folder, as when the
 				// window enters the mode with the setting on, rather than on the pick from before the mode. Kept while
@@ -160,7 +187,10 @@ export class SessionsWindowScopeController extends Disposable {
 			// Each mode has its own scope, so the pick applies again to the mode the window switched to
 			windowChanged.read(reader);
 			const workspace = filters.inboxScope.workspace;
-			lastScope = workspace && workspace !== 'none' ? URI.parse(workspace.resource) : undefined;
+			// A workspace file scopes the window to its default folder: the window's scope is a folder
+			lastScope = workspace && workspace !== 'none'
+				? workspace.workspaceRow ? this.readWorkspace(URI.parse(workspace.resource), reader)?.folders.at(0) : URI.parse(workspace.resource)
+				: undefined;
 			const mode = workspaceContextService.getWorkbenchMode();
 			// Skips only a write this controller already made in this mode: a pick equal to the mode's default scope is still set explicitly
 			const unchanged = owned && written?.mode === mode && uriIdentityService.extUri.isEqual(written.scope, lastScope)
@@ -174,19 +204,78 @@ export class SessionsWindowScopeController extends Disposable {
 		this._register(toDisposable(reset));
 	}
 
+	/** The `.code-workspace` file an empty window was opened in Agents mode for, if it was opened for one. */
+	private getAgentsModeStartWorkspaceFile(): URI | undefined {
+		const { windowFolders, startScope } = this.agentsModeService;
+		return windowFolders.length === 0 && startScope && hasWorkspaceFileExtension(startScope) ? startScope : undefined;
+	}
+
+	/** The workspace of a `.code-workspace` file as the workspaces service knows it, else as read from the file the window was opened for. */
+	private readWorkspace(workspaceFile: URI, reader: IReader | undefined): IRecentSessionWorkspace | undefined {
+		this.sessionWorkspacesService.workspaces.read(reader);
+		const resolved = this.resolvedStartWorkspace.read(reader);
+		return this.sessionWorkspacesService.getWorkspace(workspaceFile)
+			?? (resolved && this.uriIdentityService.extUri.isEqual(resolved.uri, workspaceFile) ? resolved : undefined);
+	}
+
 	/**
-	 * Where the bar starts when the window enters Agents mode: the first folder of the window's own workspace, also of a
-	 * multi-root workspace, or All Workspaces in an empty window.
+	 * Where the bar starts when the window enters Agents mode: the window's first folder, also of a multi-root workspace,
+	 * else the folder or `.code-workspace` file an empty window was opened in the mode for, or All Workspaces.
 	 */
-	private getAgentsModeStartWorkspace(): IInboxWorkspaceFilter | undefined {
+	private getAgentsModeStartWorkspace(reader?: IReader): IInboxWorkspaceFilter | undefined {
+		const { windowFolders, startScope } = this.agentsModeService;
 		// TEMPORARY: a multi-root workspace starts on its first folder, as the Agents window has no multi-root workspaces
 		// to pick yet. Revisit once it has them; starting on All Workspaces for more than one folder is the alternative.
-		const folder = this.agentsModeService.windowFolders.at(0);
-		return folder && SessionsListFilters.toLocalInboxWorkspace(folder);
+		const folder = windowFolders.at(0) ?? startScope;
+		if (!folder) {
+			return undefined;
+		}
+		const workspaceFile = this.getAgentsModeStartWorkspaceFile();
+		if (workspaceFile) {
+			const name = this.readWorkspace(workspaceFile, reader)?.name ?? basename(workspaceFile).slice(0, -extname(workspaceFile).length);
+			return SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, name);
+		}
+		return SessionsListFilters.toLocalInboxWorkspace(folder);
+	}
+
+	/**
+	 * Starts a new session in the folder an empty window was opened in Agents mode for, or in the default folder of its
+	 * `.code-workspace` file with that workspace selected. A workspace file the workspaces service does not know is opened
+	 * in it first, as the new session's workspace picker only selects a workspace it knows. The bar's pick of such a file was
+	 * seeded under the file's name before it was read, so while it is still picked, it is labelled by the workspace's name.
+	 */
+	private async openAgentsModeStartSession(startScope: URI, filters: SessionsListFilters): Promise<void> {
+		const workspaceFile = this.getAgentsModeStartWorkspaceFile();
+		if (!workspaceFile) {
+			await this.sessionsService.openNewSession({ folderUri: startScope, cancelRestore: true });
+			return;
+		}
+		const workspace = this.sessionWorkspacesService.getWorkspace(workspaceFile) ?? await this.sessionWorkspacesService.openWorkspace(workspaceFile);
+		const picked = filters.inboxScope.workspace;
+		if (picked && picked !== 'none' && picked.workspaceRow && picked.label !== workspace.name && this.uriIdentityService.extUri.isEqual(URI.parse(picked.resource), workspaceFile)) {
+			filters.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, workspace.name));
+		}
+		const folderUri = workspace.folders.at(0);
+		if (folderUri) {
+			await this.sessionsService.openNewSession({ folderUri, workspaceConfig: { uri: workspace.uri, name: workspace.name, folders: workspace.folders }, cancelRestore: true });
+		}
 	}
 
 	/** Sets the filters of the view's bar, whose workspace pick scopes the window while {@link scopesWindow}. */
 	setScopeBarFilters(filters: SessionsListFilters): void {
+		// An empty window opened in Agents mode for a folder or workspace file entered the mode before any view existed, so the
+		// pick was not seeded as the window entered it: start it there, unless the window already has a pick of its own, and
+		// start a new session there. Once per window, recorded in the window's storage: All Workspaces stores no pick, so a
+		// view opened later would start it again
+		const startScope = this.agentsModeService.startScope;
+		if (this.agentsModeService.isActive && startScope
+			&& !this.storageService.getBoolean(SessionsWindowScopeController.AGENTS_MODE_START_SCOPE_PICKED_STORAGE_KEY, StorageScope.WORKSPACE, false)) {
+			this.storageService.store(SessionsWindowScopeController.AGENTS_MODE_START_SCOPE_PICKED_STORAGE_KEY, true, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			if (!filters.hasInboxScope) {
+				filters.pickInboxWorkspace(this.getAgentsModeStartWorkspace());
+			}
+			this.openAgentsModeStartSession(startScope, filters).catch(onUnexpectedError);
+		}
 		this.scopeBarFiltersListener.value = filters.onDidChange(() => this.scopeBarPickChanged.trigger(undefined));
 		this.scopeBarFilters.set(filters, undefined);
 	}

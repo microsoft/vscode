@@ -28,6 +28,7 @@ import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/com
 import { IWindowOpenable } from '../../../../../platform/window/common/window.js';
 import { IExtUri } from '../../../../../base/common/resources.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
+import { WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../views/sessionsListCommon.js';
@@ -286,7 +287,8 @@ registerAction2(class OpenWorkspaceRowInEditorWindowAction extends SessionWorksp
 			category: CHAT_CATEGORY,
 			// An editor window opens a workspace on this computer
 			precondition: ContextKeyExpr.and(SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext),
-			menu: [{ id: Menus.SessionSectionContext, group: 'navigation', order: 10, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext) }],
+			// An editor window in Agents mode offers Open in New Window instead, as it already is an editor window
+			menu: [{ id: Menus.SessionSectionContext, group: 'navigation', order: 10, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext, WorkbenchModeContext.notEqualsTo('agents')) }],
 		});
 	}
 

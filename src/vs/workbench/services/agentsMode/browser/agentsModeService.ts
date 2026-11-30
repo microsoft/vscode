@@ -22,7 +22,10 @@ export class AgentsModeService implements IAgentsModeService {
 	readonly onWillChange: Event<boolean>;
 	readonly onDidChange: Event<boolean>;
 
-	constructor(private readonly workspaceService: AgentsModeWorkspaceService) {
+	constructor(
+		private readonly workspaceService: AgentsModeWorkspaceService,
+		readonly startScope: URI | undefined,
+	) {
 		this.onWillChange = workspaceService.onWillChangeAgentsMode;
 		this.onDidChange = workspaceService.onDidChangeAgentsMode;
 	}

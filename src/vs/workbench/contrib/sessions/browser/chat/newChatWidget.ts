@@ -1842,7 +1842,8 @@ export class NewChatWidget extends Disposable {
 				this._reconcileWorkspaceEnvironment({ providerId: target.providerId, preferDevContainer: true });
 			}
 			// Not persisted: the main composer's last workspace stays its own.
-			this._workspacePicker.setSelectedWorkspace(target.folderUri, { fireEvent: false, providerId: target.providerId, ...(target.requireDevContainer ? { preferDevContainer: true } : {}), persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft });
+			// A workspace file is selected as the workspace, so the draft is created in it
+			this._workspacePicker.setSelectedWorkspace(target.folderUri, { fireEvent: false, providerId: target.providerId, ...(target.requireDevContainer ? { preferDevContainer: true } : {}), persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft, ...(target.workspaceConfig ? { sessionWorkspaceUri: target.workspaceConfig.uri } : {}) });
 			const placement: IPendingWorktreePlacement | undefined = target.placement === 'worktree' && isWorktreeSupportEnabled(this.configurationService) ? { folderUri: target.folderUri, sessionId: undefined, previousSessionId: this._session.get()?.sessionId, isPreference: target.placementIsPreference } : undefined;
 			this._pendingWorktreePlacement.set(placement, undefined);
 			const creation = this._createNewSession(target.folderUri, pick);
