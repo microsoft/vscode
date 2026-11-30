@@ -131,7 +131,7 @@ import { readSessionInitiator, SESSION_INITIATOR_METADATA_KEY, withSessionInitia
 import { buildGitBlobUri } from '../../node/gitDiffContent.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../common/agentHostWorkingDirectories.js';
 import { withSessionRepositories } from '../../common/meta/agentSessionRepositoriesMeta.js';
-import { AGENT_MERGE_CHANGESET_ID, buildBranchChangesetUri, buildSessionChangesetUri, buildTurnChangesetUri, buildUncommittedChangesetUri, buildFolderChangesetOwnerUri } from '../../common/changesetUri.js';
+import { AGENT_MERGE_CHANGESET_ID, buildBranchChangesetUri, buildCompareTurnsChangesetUri, buildSessionChangesetUri, buildTurnChangesetUri, buildUncommittedChangesetUri, buildFolderChangesetOwnerUri } from '../../common/changesetUri.js';
 import { type ICopilotApiService, type ICopilotApiServiceRequestOptions, type ICopilotUtilityChatCompletionRequest } from '../../node/shared/copilotApiService.js';
 import { getWorktreesRoot, type IWorktreeMetadata, SessionWorkingDirectoryMissingError, WorktreeIsolation, WORKTREE_META_PATH, WORKTREE_META_REPOSITORY_ROOT } from '../../node/shared/worktreeIsolation.js';
 import { OLDER_BUILD_WORKTREE_WITHHELD_KEY } from '../../node/agentHostSessionStateMirror.js';
@@ -1677,6 +1677,45 @@ suite('AgentService (node dispatcher)', () => {
 			await scopedService.subscribe(peer, 'observer', undefined, observer);
 			assert.deepStrictEqual(reads.filter(read => read.chat === peer.toString()).map(read => read.token), ['observer']);
 			assert.throws(() => authentication.getAuthToken({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, session: peer.toString() }), { code: AhpErrorCodes.AuthRequired });
+		});
+
+		test('a cold compare-turns subscription resolves its restored peer chat with the observing credential', async () => {
+			const reads: (string | undefined)[] = [];
+			const turn = (id: string): Turn => ({ id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined });
+			class ScopedAgent extends MockAgent {
+				readonly supportsScopedCredentials = true;
+				override async createChat(_session: URI, chat: URI): Promise<IAgentCreateChatResult> {
+					return { providerData: `backing:${chat.path}` };
+				}
+				override async materializeChat(): Promise<void> { }
+				override readonly chats: IAgentChats = withChatOverrides(getChatSurface(this), base => ({
+					getMessages: async (chat, context) => {
+						if (!chat.toString().includes('compare-peer')) {
+							return base.getMessages(chat, context);
+						}
+						reads.push(resolveAgentChatContext(context, chat).credentials?.getCredential({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource })?.token);
+						return [turn('turn-a'), turn('turn-b')];
+					},
+				}));
+			}
+			const data = createPerSessionDataService();
+			const scopedService = disposables.add(createTestAgentService(
+				new NullLogService(), fileService, data.service, { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+			));
+			registerTestAgentProvider(scopedService, disposables.add(new ScopedAgent('copilot')));
+			const original = source();
+			await scopedService.authenticate({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, token: 'original' }, original);
+			const session = await scopedService.createSession({ legacyChatUris: false, provider: 'copilot', credentials: original });
+			const peer = URI.parse(buildChatUri(session, 'compare-peer'));
+			await scopedService.createChat(session, peer, undefined, original);
+			getStateManager(scopedService).removeSession(session.toString());
+			getTestAgentServiceComposition(scopedService).authenticationService.releaseSessionCredentials(session.toString());
+			original.dispose();
+			const observer = source();
+			await scopedService.authenticate({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, token: 'observer' }, observer);
+			const compare = buildCompareTurnsChangesetUri(peer.toString(), 'turn-a', 'turn-b');
+			await scopedService.subscribe(URI.parse(compare), 'observer', undefined, observer);
+			assert.deepStrictEqual({ reads, status: getStateManager(scopedService).getChangesetState(compare)?.status }, { reads: ['observer'], status: ChangesetStatus.Ready });
 		});
 
 		test('native scoped admission persists isolation independently of any repair turn', async () => {
@@ -11433,13 +11472,14 @@ suite('AgentService (node dispatcher)', () => {
 		const trustedRootConfig = { [AgentHostWorkspaceTrustConfigKey]: { enabled: false, trustedUris: [] } };
 		const trigger = `config.${AgentHostPrewarmSessionsSettingId}`;
 
-		function createPrewarmService(telemetry: TestExperimentTriggerTelemetryService, gitService = createNoopGitService(), options?: { readonly multiRoot?: boolean; readonly beforeCreateChat?: () => Promise<void> }) {
+		function createPrewarmService(telemetry: TestExperimentTriggerTelemetryService, gitService = createNoopGitService(), options?: { readonly multiRoot?: boolean; readonly beforeCreateChat?: () => Promise<void>; readonly withoutModels?: boolean; readonly scopedCredentials?: boolean }) {
 			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, nullSessionDataService, { _serviceBrand: undefined } as IProductService, gitService, undefined, telemetry));
 			const warmed: string[] = [];
 			const warmSelections: (IAgentWarmChatSelection | undefined)[] = [];
 			const onDidWarm = disposables.add(new Emitter<void>());
 			const beforeCreateChat = options?.beforeCreateChat;
 			class WarmableAgent extends MockAgent {
+				readonly supportsScopedCredentials = options?.scopedCredentials;
 				override getDescriptor() {
 					const base = super.getDescriptor();
 					return options?.multiRoot ? { ...base, capabilities: { ...base.capabilities, multipleWorkingDirectories: { immutablePrimary: true } } } : base;
@@ -11459,9 +11499,76 @@ suite('AgentService (node dispatcher)', () => {
 			}
 			const agent = new WarmableAgent('copilotcli');
 			disposables.add(toDisposable(() => agent.dispose()));
+			// A provider with no model is one nothing can send with, such as Copilot while signed out without a BYOK model.
+			agent.setModels(options?.withoutModels ? [] : [{ provider: 'copilotcli', id: 'model-a', name: 'Model A', supportsVision: false }]);
 			registerTestAgentProvider(svc, agent);
 			return { svc, agent, warmed, warmSelections, onDidWarm: onDidWarm.event };
 		}
+
+		test('waits for a model before warming, stops waiting for a disposed draft, and stops keeping a draft warm once no model is left', async () => {
+			const telemetry = new TestExperimentTriggerTelemetryService();
+			const { svc, agent, warmed, onDidWarm } = createPrewarmService(telemetry, undefined, { withoutModels: true });
+			getConfigurationService(svc).updateRootConfig({ ...trustedRootConfig, [AgentHostPrewarmSessionsConfigKey]: true, [CopilotCliVSCodeAssignmentContextKey]: 'assignment-context' });
+			const disposed = await svc.createSession({ legacyChatUris: true, provider: 'copilotcli', workingDirectories: [workingDirectory], activeClient });
+			const session = await svc.createSession({ legacyChatUris: true, provider: 'copilotcli', workingDirectories: [workingDirectory], activeClient });
+			await svc.disposeSession(disposed);
+			await timeout(10);
+			const withoutModels = { warmed: warmed.length, triggers: [...telemetry.triggers] };
+
+			// Signing in, or adding a BYOK model, lists a model.
+			const warm = Event.toPromise(onDidWarm);
+			agent.setModels([{ provider: 'copilotcli', id: 'byok/model', name: 'BYOK Model', supportsVision: false }]);
+			await warm;
+			const withModel = { warmed: [...warmed], triggers: [...telemetry.triggers] };
+
+			// Signing out again leaves nothing to send with, so composing does not launch again.
+			agent.setModels([]);
+			const chat = getStateManager(svc).getDefaultChat(session.toString())!;
+			svc.dispatchAction(chat, { type: ActionType.ChatDraftChanged, draft: { text: 'fix it', origin: { kind: MessageKind.User } } }, 'client-1', 2);
+			await timeout(10);
+
+			assert.deepStrictEqual({ withoutModels, withModel, afterModelsRemoved: warmed.length }, {
+				withoutModels: { warmed: 0, triggers: [] },
+				withModel: { warmed: [chat], triggers: [trigger] },
+				afterModelsRemoved: 1,
+			});
+		});
+
+		test('checks for a model again after waiting for the active client, and warms only once a model returns', async () => {
+			const telemetry = new TestExperimentTriggerTelemetryService();
+			const { svc, agent, warmed, onDidWarm } = createPrewarmService(telemetry);
+			getConfigurationService(svc).updateRootConfig({ ...trustedRootConfig, [AgentHostPrewarmSessionsConfigKey]: true, [CopilotCliVSCodeAssignmentContextKey]: 'assignment-context' });
+			const session = await svc.createSession({ legacyChatUris: true, provider: 'copilotcli', workingDirectories: [workingDirectory] });
+			await timeout(0);
+			// The draft passed the model gate and waits for its active client when the last model goes away, as on signing out.
+			agent.setModels([]);
+			svc.dispatchAction(session.toString(), { type: ActionType.SessionActiveClientSet, activeClient }, 'client-1', 1);
+			await timeout(10);
+			const withoutModels = { warmed: warmed.length, triggers: [...telemetry.triggers] };
+
+			const warm = Event.toPromise(onDidWarm);
+			agent.setModels([{ provider: 'copilotcli', id: 'model-a', name: 'Model A', supportsVision: false }]);
+			await warm;
+
+			assert.deepStrictEqual({ withoutModels, warmed, triggers: telemetry.triggers }, {
+				withoutModels: { warmed: 0, triggers: [] },
+				warmed: [getStateManager(svc).getDefaultChat(session.toString())],
+				triggers: [trigger],
+			});
+		});
+
+		test('warms a draft whose client sends with its own credentials, whose models the provider does not list', async () => {
+			const telemetry = new TestExperimentTriggerTelemetryService();
+			const { svc, warmed, onDidWarm } = createPrewarmService(telemetry, undefined, { withoutModels: true, scopedCredentials: true });
+			getConfigurationService(svc).updateRootConfig({ ...trustedRootConfig, [AgentHostPrewarmSessionsConfigKey]: true, [CopilotCliVSCodeAssignmentContextKey]: 'assignment-context' });
+			const scope = disposables.add(new AgentHostAuthenticationScope(async params => params, () => { }, { apiOrigin: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, userId: '1' }));
+			await svc.authenticate({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, token: 'remote' }, scope);
+			const warm = Event.toPromise(onDidWarm);
+			const session = await svc.createSession({ legacyChatUris: true, provider: 'copilotcli', workingDirectories: [workingDirectory], activeClient, credentials: scope });
+			await warm;
+
+			assert.deepStrictEqual({ warmed, triggers: telemetry.triggers }, { warmed: [getStateManager(svc).getDefaultChat(session.toString())], triggers: [trigger] });
+		});
 
 		test('a composer change keeps a warming draft warm with its model and agent while the gates hold', async () => {
 			const telemetry = new TestExperimentTriggerTelemetryService();

@@ -7,9 +7,10 @@ installed by the distro.
 
 Bracket-pair guides and view zones require a renderer exposing
 `setBracketGuides` and `setVerticalLayout`; these APIs are not in the initial
-npm `0.0.1` release. Pin `0.0.3` or later in the distro: it has them and every
-other API this integration uses, such as the `fontWeight` configuration that
-0.0.3 added.
+npm `0.0.1` release. Pin `0.0.4` or later in the distro: it has them and every
+other API this integration uses, such as the end-of-line labels, inline boxes
+and per-line gutter label colors that 0.0.4 added. Older releases ignore those
+optional fields and keep their earlier drawing.
 
 ## Distro setup
 
@@ -17,7 +18,7 @@ In `microsoft/vscode-distro` (checked out as `.build/distro` during product
 builds), add the pinned runtime dependency to `npm/package.json`:
 
 ```json
-"@vscode/editor-view": "0.0.3"
+"@vscode/editor-view": "0.0.4"
 ```
 
 Then refresh that folder's `pnpm-lock.yaml` by running `pnpm install` in `npm/`.
@@ -67,8 +68,8 @@ removing it. To use a published release:
 
 ```sh
 mkdir -p node_modules/@vscode/editor-view
-npm pack @vscode/editor-view@0.0.3 --pack-destination /tmp
-tar -xzf /tmp/vscode-editor-view-0.0.3.tgz -C node_modules/@vscode/editor-view --strip-components=1
+npm pack @vscode/editor-view@0.0.4 --pack-destination /tmp
+tar -xzf /tmp/vscode-editor-view-0.0.4.tgz -C node_modules/@vscode/editor-view --strip-components=1
 ```
 
 To use a local renderer build, run `npm run build` in the package, then link it:
@@ -218,19 +219,44 @@ probe span inside the editor root (`.view-line > span > span.mtk1 …`) asks the
 browser for each class combination's computed style. Color applies only when
 its rule wins over token colors, as in the DOM. Opacity (and
 `visibility: hidden`), italic and bold become token overrides, applied by
-splitting tokens at decoration edges. No renderer API is needed.
+splitting tokens at decoration edges. Solid underlines at
+`text-underline-position: under` and line-throughs (deprecated symbols,
+detected links) replace the token's own `.mtku`/`.mtks` lines, as decoration
+rules outrank those on the DOM span. Their `text-decoration-color` becomes
+the token's `decorationColor` unless it is `currentcolor`, so a deprecated
+call is struck through in the editor foreground, not its text color.
 
 Decorations whose CSS the GPU cannot draw in place of DOM text are left out, so
-their text keeps its token paint: backgrounds, borders, outlines, text
-decorations, padding or margins, font size or family, letter spacing, other
-font weights, `display` changes, shadows and filters, and `::before`/`::after`
-content (including `beforeContentClassName`/`afterContentClassName`).
-Width-only injected text is left out too. These need a DOM fallback for the
-affected spans (planned).
+their text keeps its token paint: backgrounds, borders, outlines, other text
+decoration lines (wavy, dotted or dashed lines, overlines, and underlines at
+the default position, such as `goto-definition-link`'s), padding or margins,
+font size or family, letter spacing, other font weights, `display` changes,
+shadows and filters, and `::before`/`::after` content of an `inlineClassName`
+(for `beforeContentClassName`/`afterContentClassName`, see below). Width-only
+injected text is left out too. The DOM view lines hold no text in this mode, so
+nothing falls back to them; these need a DOM fallback for the affected spans
+(planned).
 
 High-contrast themes color selected text with `editor.selectionForeground`, as
 `ViewLine` does with `inline-selected-text` spans. It is applied last, over
 inline decorations.
+
+### Before and after content
+
+`beforeContentClassName` and `afterContentClassName` decorations draw text
+from CSS `content`: the `⋯` after a folded line (`inline-folded`), and the
+extension API's `before`/`after` `contentText`, such as the merge-conflict
+"(Current Change)" labels. When it sits at a line's end, the renderer draws it
+as the line's `endLabels`, in the DOM's order, after the text and not as
+columns. A second probe, `.view-lines > .view-line > span > span.className` in
+the editor's font, reads the pseudo-element's computed style: its `content`
+strings, color and opacity, bold, italic, and left and right margins (`em`
+margins resolve in the editor's font, so labels resolve again when it changes).
+White space collapses as in the view line. Content that paints a box, uses
+another font or size, a text decoration, an image or a generated value, and
+content before a line's end (which would push the text after it), is not drawn.
+As in the DOM, the line's width (`getLineWidth`) includes the labels, so
+clicking a folded line's `⋯` unfolds it.
 
 ## Minimap
 

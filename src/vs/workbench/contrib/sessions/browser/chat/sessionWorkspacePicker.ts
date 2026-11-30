@@ -544,8 +544,8 @@ export class WorkspacePicker extends Disposable {
 		if (!uri || !this._workspacesEnabled.get()) {
 			return false;
 		}
-		// A workspace that is no longer listed, as a file of fewer than two folders is not, or whose file can no longer be
-		// read, keeping its last known folders, is no workspace to create a session in
+		// A workspace that is no longer listed, such as a recently opened workspace file reduced to one folder, or whose
+		// file can no longer be read, keeping its last known folders, is no workspace to create a session in
 		const workspace = this.selectedSessionWorkspace;
 		return !this.sessionWorkspacesService.getWorkspace(uri) || !workspace || !!workspace.missing;
 	}
@@ -560,6 +560,16 @@ export class WorkspacePicker extends Disposable {
 
 	/** The selections that followed the selected workspace's file, which {@link selectionId} leaves out. */
 	private _workspaceFollowingSelections = 0;
+
+	/**
+	 * Changes with every change of the selection, from any source: the user's picks, another's, restores, clears, its
+	 * session's folders and its workspace's file. Unlike {@link selectionId}, it tells whether anything changed at all.
+	 */
+	get selectionRevision(): number {
+		return this._selectionRevision;
+	}
+
+	private _selectionRevision = 0;
 
 	/** Removes a folder the user added to the session of the selected folder. */
 	removeSessionFolder(folder: URI): void {
@@ -734,6 +744,8 @@ export class WorkspacePicker extends Disposable {
 		@IProductService productService: IProductService,
 	) {
 		super();
+		// First, so that the revision has moved for every other listener of a change
+		this._register(Event.any<unknown>(this._onDidChangeSelection.event, this._onDidSelectWorkspace.event)(() => this._selectionRevision++));
 		// Read from the configuration, not the workspaces service, so that the service is only created while workspaces are on
 		this._workspacesEnabled = observableSessionWorkspacesEnabled(this.configurationService, productService);
 		let initialized = false;

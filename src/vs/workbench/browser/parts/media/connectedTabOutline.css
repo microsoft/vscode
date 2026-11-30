@@ -15,6 +15,19 @@
 	stroke-width: var(--vscode-strokeThickness);
 }
 
+.modern-ui-connected-editor-tabs .tab-connected-edge {
+	position: absolute;
+	box-sizing: border-box;
+	border: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
+	border-bottom: 0;
+	border-radius: inherit;
+	pointer-events: none;
+}
+
+.modern-ui-connected-editor-tabs :is(.tab-connected-edge, .tab-connected-overflow-right-edge) {
+	clip-path: inset(var(--connected-tab-outline-clip-top, 0px) 0 var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius)));
+}
+
 .connected-tab-outline-enabled:not(.connected-tab-upper-bar) > .connected-tab-outline {
 	display: block;
 }

@@ -15,6 +15,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -35,6 +36,8 @@ import { ChatPetAchievementsWidget } from '../../browser/chatPetAchievementsWidg
 import { ChatPetAppearanceTarget, ChatPetService, ChatPetVariant, IChatPetService } from '../../browser/chatPetService.js';
 import { CHAT_PET_CHANGE_COLOR_COMMAND_ID, getChatPetBodyColor } from '../../browser/chatPetColors.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import '../../../modernUI/browser/media/tabs.css';
+import '../../../modernUI/browser/media/connectedEditorTabs.css';
 
 suite('Chat Pet Achievements Editor', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -345,6 +348,7 @@ suite('Chat Pet Achievements Editor', () => {
 		service.toggle();
 		const theme = new TestThemeService();
 		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IChatPetService, service);
 		instantiationService.stub(IThemeService, theme);
 		instantiationService.stub(ILogService, new NullLogService());
@@ -444,6 +448,61 @@ suite('Chat Pet Achievements Editor', () => {
 		assert.strictEqual(closeCount, 2, 'The open customization editor closes when AI features are hidden');
 	});
 
+	test('connected customization tabs retain their full keyboard focus boundary', async function () {
+		if (!mainWindow.document.hasFocus()) {
+			this.skip();
+		}
+		const parent = mainWindow.document.createElement('div');
+		parent.className = 'monaco-workbench modern-ui-tabs modern-ui-connected-editor-tabs';
+		parent.style.cssText = '--vscode-strokeThickness: 1px; --vscode-focusBorder: #00ff00; --vscode-editorGroupHeader-tabsBorder: #445566; --modern-ui-editor-tab-custom-active-border-top: #6789ab; --modern-ui-editor-tab-custom-unfocused-active-border-top: #789abc';
+		mainWindow.document.body.appendChild(parent);
+		store.add(toDisposable(() => parent.remove()));
+		const storage = store.add(new TestStorageService());
+		const service = store.add(new ChatPetService(storage, new NullTelemetryServiceShape(), new NullLogService(), createEnvironment()));
+		service.toggle();
+		const theme = new TestThemeService();
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, new TestConfigurationService());
+		instantiationService.stub(IChatPetService, service);
+		instantiationService.stub(IThemeService, theme);
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { }());
+		const editor = store.add(new ChatPetAchievementsEditor(
+			new class extends mock<IEditorGroup>() { override windowId = mainWindow.vscodeWindowId; }(),
+			new NullTelemetryServiceShape(),
+			theme,
+			storage,
+			instantiationService,
+			store.add(new ContextKeyService(new TestConfigurationService())),
+			service,
+			new TestChatEntitlementService(),
+		));
+		editor.create(parent);
+		editor.layout(new Dimension(800, 600));
+		await editor.setInput(store.add(ChatPetAchievementsEditorInput.getOrCreate()), { tab: 'color' }, {}, CancellationToken.None);
+		const colorTab = parent.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!;
+		const page = parent.querySelector<HTMLElement>('.chat-pet-achievements-editor')!;
+		const edge = colorTab.querySelector<HTMLElement>('.tab-connected-edge')!;
+		colorTab.focus({ focusVisible: true });
+		const readFocus = () => {
+			const style = mainWindow.getComputedStyle(edge);
+			return { keyboardFocus: colorTab.matches(':focus-visible'), borders: [style.borderTopColor, style.borderLeftColor, style.borderRightColor] };
+		};
+		const activeFocus = readFocus();
+		page.classList.remove('modern-ui-editor-tab-group-active');
+		const inactiveFocus = readFocus();
+		page.focus();
+		const inactiveBlur = mainWindow.getComputedStyle(edge).borderTopColor;
+		page.classList.add('modern-ui-editor-tab-group-active');
+		const activeBlur = mainWindow.getComputedStyle(edge).borderTopColor;
+		assert.deepStrictEqual({ activeFocus, inactiveFocus, inactiveBlur, activeBlur }, {
+			activeFocus: { keyboardFocus: true, borders: ['rgb(0, 255, 0)', 'rgb(0, 255, 0)', 'rgb(0, 255, 0)'] },
+			inactiveFocus: { keyboardFocus: true, borders: ['rgb(0, 255, 0)', 'rgb(0, 255, 0)', 'rgb(0, 255, 0)'] },
+			inactiveBlur: 'rgb(120, 154, 188)',
+			activeBlur: 'rgb(103, 137, 171)',
+		});
+	});
+
 	test('changes hats in the windows chosen in Apply to and labels hats worn in only one window', () => {
 		const parent = mainWindow.document.createElement('div');
 		mainWindow.document.body.appendChild(parent);
@@ -497,6 +556,7 @@ suite('Chat Pet Achievements Editor', () => {
 		service.toggle();
 		const theme = new TestThemeService();
 		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IChatPetService, service);
 		instantiationService.stub(IThemeService, theme);
 		instantiationService.stub(ILogService, new NullLogService());

@@ -373,11 +373,6 @@
 	box-shadow: none;
 }
 
-.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab.active:not(.connected-tab-upper-row) > .tab-fill,
-.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .modern-ui-editor-tab.active > .modern-ui-editor-tab-fill {
-	bottom: 0;
-}
-
 /* Upper pills only paint explicit top accents; HC owns their closed outline. */
 .modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab.active.connected-tab-upper-row.tab-border-top:where(:not(.dirty-border-top)) > .tab-fill {
 	border-top-color: var(--modern-ui-editor-tab-custom-active-border-top, transparent);
@@ -446,18 +441,34 @@
 .modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab.active > .tab-connected-edge,
 .modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .modern-ui-editor-tab.active > .tab-connected-edge {
 	display: block;
-	position: absolute;
 	top: var(--modern-ui-connected-tab-fill-block-inset);
 	inset-inline: 0;
-	bottom: 0;
+	bottom: calc(-1 * var(--vscode-strokeThickness));
 	z-index: 1;
-	border: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
-	border-bottom: 0;
 	border-radius: var(--modern-ui-connected-tab-cap-radius) var(--modern-ui-connected-tab-cap-radius) 0 0;
-	box-sizing: border-box;
-	clip-path: inset(var(--connected-tab-outline-clip-top, 0px) 0 var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius)));
 	overflow: hidden;
-	pointer-events: none;
+}
+
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group.modern-ui-editor-tab-group-active .modern-ui-editor-tab.active {
+	--modern-ui-editor-tab-current-border-bottom: var(--modern-ui-editor-tab-active-border);
+}
+
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group:not(.modern-ui-editor-tab-group-active) .modern-ui-editor-tab.active {
+	--modern-ui-editor-tab-current-border-bottom: var(--modern-ui-editor-tab-unfocused-active-border);
+}
+
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group.modern-ui-editor-tab-group-active .modern-ui-editor-tab.active > .modern-ui-editor-tab-fill,
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group:not(.modern-ui-editor-tab-group-active) .modern-ui-editor-tab.active > .modern-ui-editor-tab-fill {
+	--modern-ui-editor-tab-current-border-bottom: inherit;
+	box-shadow: inset 0 calc(-1 * var(--vscode-strokeThickness)) var(--modern-ui-editor-tab-current-border-bottom);
+}
+
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group.modern-ui-editor-tab-group-active .modern-ui-editor-tab.active:not(:focus-visible) > .tab-connected-edge {
+	border-top-color: var(--modern-ui-editor-tab-custom-active-border-top, var(--modern-ui-connected-tab-border));
+}
+
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group:not(.modern-ui-editor-tab-group-active) .modern-ui-editor-tab.active:not(:focus-visible) > .tab-connected-edge {
+	border-top-color: var(--modern-ui-editor-tab-custom-unfocused-active-border-top, var(--modern-ui-connected-tab-border));
 }
 
 .modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs > .tabs-and-actions-container > .monaco-scrollable-element > .tab-connected-overflow-edge.connected-tab-left-clipped,
@@ -715,7 +726,6 @@
 	border-right: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
 	border-top-right-radius: var(--modern-ui-connected-tab-cap-radius);
 	box-sizing: border-box;
-	clip-path: inset(var(--connected-tab-outline-clip-top, 0px) 0 var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius)));
 	pointer-events: none;
 }
 

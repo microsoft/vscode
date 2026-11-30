@@ -502,6 +502,15 @@
 	justify-content: center;
 }
 
+.modern-ui-tabs.monaco-workbench:not(.modern-ui-connected-editor-tabs) .session-chat-tabs-bar .chat-composite-bar-tabs-row {
+	--modern-ui-editor-tab-action-active-background: var(--chat-modern-tab-action-active-background, var(--vscode-modernEditorTab-activeActionBackground));
+	--modern-ui-editor-tab-action-hover-background: var(--chat-modern-tab-action-hover-background, var(--vscode-modernEditorTab-hoverActionBackground));
+	--modern-ui-editor-tab-action-active-hover-background: var(--chat-modern-tab-action-active-hover-background, var(--vscode-modernEditorTab-activeHoverActionBackground));
+	--modern-ui-editor-tab-action-unfocused-active-background: var(--chat-modern-tab-action-unfocused-active-background, var(--vscode-modernEditorTab-activeActionBackground));
+	--modern-ui-editor-tab-action-unfocused-hover-background: var(--chat-modern-tab-action-unfocused-hover-background, var(--vscode-modernEditorTab-hoverActionBackground));
+	--modern-ui-editor-tab-action-unfocused-active-hover-background: var(--chat-modern-tab-action-unfocused-active-hover-background, var(--vscode-modernEditorTab-activeHoverActionBackground));
+}
+
 .monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab:hover > .chat-composite-bar-tab-actions::before,
 .monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab > .chat-composite-bar-tab-actions:focus-within::before {
 	content: '';
@@ -719,14 +728,10 @@
 	position: relative;
 	height: calc(var(--modern-ui-connected-tab-row-height) + var(--vscode-strokeThickness));
 	border-bottom: 0;
-	--modern-ui-editor-tab-active-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-unfocused-active-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-active-hover-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-unfocused-active-hover-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-action-active-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-action-unfocused-active-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-action-active-hover-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-action-unfocused-active-hover-background: var(--modern-ui-connected-tab-surface);
+	--modern-ui-editor-tab-active-background: var(--modern-ui-connected-tab-active-background);
+	--modern-ui-editor-tab-unfocused-active-background: var(--modern-ui-connected-tab-active-background);
+	--modern-ui-editor-tab-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
+	--modern-ui-editor-tab-unfocused-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
 }
 
 .modern-ui-connected-editor-tabs.monaco-workbench .session-chat-tabs-bar .chat-composite-bar-tabs-row::after {
@@ -770,9 +775,28 @@
 	display: none;
 }
 
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab > .chat-composite-bar-tab-actions {
+	background-color: transparent;
+}
+
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab:not(.active) > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-action-hover-background);
+}
+
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group:not(.modern-ui-editor-tab-group-active) .session-chat-tabs-bar .chat-composite-bar-tab:not(.active) > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-action-unfocused-hover-background);
+}
+
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab.active > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-custom-action-active-background, transparent);
+}
+
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab.active:hover > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-custom-action-active-hover-background, transparent);
+}
+
 .modern-ui-connected-editor-tabs.monaco-workbench .session-chat-tabs-bar .chat-composite-bar-tab.active > .chat-composite-bar-tab-actions {
 	pointer-events: auto;
-	background-color: var(--modern-ui-connected-tab-surface);
 }
 
 .modern-ui-connected-editor-tabs.monaco-workbench .session-chat-tabs-bar .chat-composite-bar-tab.active > .chat-composite-bar-tab-actions .action-label {
