@@ -489,4 +489,33 @@ suite('EditorViewDecorationResolver', () => {
 			[4, (14 * 1.2).toFixed(1)],
 		);
 	});
+
+	test('resolves font family and size changes when the renderer draws token fonts', () => {
+		// TextMate `fontSize` rules scale `--editor-font-size`, which the editor sets.
+		editorRoot.style.setProperty('--editor-font-size', '10px');
+		const inlineResolver = resolver(`
+			.monaco-editor .heading { font-size: calc(var(--editor-font-size) * 2); color: rgb(255, 204, 0); }
+			.monaco-editor .serif { font-family: Georgia, serif; }
+			.monaco-editor .boxed { font-size: 20px; background-color: rgb(40, 40, 40); }
+		`);
+		inlineResolver.setFontInfo(createBareFontInfoFromRawSettings({ fontFamily: 'monospace', fontSize: 10, lineHeight: 20 }, 1, true));
+		inlineResolver.inlineBoxes = true;
+		const style = (className: string) => {
+			const resolved = inlineResolver.resolveInlineStyle(className);
+			return resolved && { ...resolved, id: undefined };
+		};
+		assert.deepStrictEqual(style('heading'), { id: undefined, foreground: 0xffcc00ff }, 'renderer without token fonts');
+
+		inlineResolver.tokenFonts = true;
+		assert.deepStrictEqual({
+			heading: style('heading'),
+			serif: style('serif'),
+			boxed: style('boxed'),
+		}, {
+			heading: { id: undefined, foreground: 0xffcc00ff, fontSize: 20 },
+			serif: { id: undefined, fontFamily: 'Georgia, serif' },
+			// Boxes are sized for the editor's font, so their text keeps it.
+			boxed: { id: undefined, box: { background: 0x282828ff, paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0, radii: [0, 0, 0, 0] } },
+		});
+	});
 });
