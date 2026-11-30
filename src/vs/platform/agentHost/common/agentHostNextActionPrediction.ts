@@ -60,7 +60,7 @@ export interface IAgentHostNextActionPredictionOptIn {
 
 /**
  * Whether a client sends its own data for a session: the user's moves, the other sessions it lists and their
- * transcripts, edit decisions. A client's data belongs to that client (RUNTIME.md §10.3): only its own opt-in sends it,
+ * transcripts, edit decisions. A client's data belongs to that client (RUNTIME.md 10.3): only its own opt-in sends it,
  * never the runtime's state alone, which a session resumed with another client's policy can have on. The opt-in is the
  * client's `enabled`, or its own setting for a harness that acts on the session.
  */

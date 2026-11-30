@@ -15,7 +15,7 @@ import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
 import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
-// Next Action Prediction from the Copilot runtime (CLIENTS.md §6.4): the only place in the agent host that calls
+// Next Action Prediction from the Copilot runtime (CLIENTS.md 6.4): the only place in the agent host that calls
 // `session.rpc.nextActionPrediction.*`. One bridge per SDK session keeps the session's snapshot, maps the runtime's
 // request and turn ids to the host's, and forwards what the host's clients report; the hub routes the clients' calls
 // to the bridges by chat.
@@ -32,7 +32,7 @@ export interface ICopilotNextActionPredictionSession {
 	};
 }
 
-/** The `source` of a steer the runtime's harness applied itself, in autopilot (CLIENTS.md §4.4). */
+/** The `source` of a steer the runtime's harness applied itself, in autopilot (CLIENTS.md 4.4). */
 export const NextActionPredictionMessageSource = 'next-action-prediction';
 
 /** A root `user.message` that is a steer Next Action Prediction applied: never the user's own message. */
@@ -41,7 +41,7 @@ export function isNextActionPredictionSteer(event: { readonly type: string; read
 	return !event.agentId && typeof source === 'string' && source.toLowerCase() === NextActionPredictionMessageSource;
 }
 
-/** The text without the model-only note the runtime appends for the agent (CLIENTS.md §4.5): never shown. */
+/** The text without the model-only note the runtime appends for the agent (CLIENTS.md 4.5): never shown. */
 export function withoutModelNote(text: string): string {
 	return text.replace(/\s*<system_reminder>[\s\S]*?<\/system_reminder>\s*$/, '');
 }
@@ -68,7 +68,7 @@ export function answeredByAssistantMessage(resultContent?: string): string {
 		: localize('nextActionPrediction.answeredByAssistant', "Answered by your assistant");
 }
 
-/** How long an answer waits for the `used` report that links it to its suggestion (CLIENTS.md §3.9). */
+/** How long an answer waits for the `used` report that links it to its suggestion (CLIENTS.md 3.9). */
 export const USED_REPORT_TIMEOUT_MS = 1000;
 
 /** The mirrored settings that make up a session's Next Action Prediction options. */
@@ -86,7 +86,7 @@ export function nextActionPredictionSettingsOf(options: NextActionPredictionOpti
 /**
  * The `options.update` patch for a change of the user's settings: each setting that changed since the host last
  * applied them, with its value, false included, since the runtime merges the patch (an absent field keeps its value).
- * Settings that didn't change aren't written: another client of the session may have set them (CLIENTS.md §3.1).
+ * Settings that didn't change aren't written: another client of the session may have set them (CLIENTS.md 3.1).
  */
 export function nextActionPredictionOptionsUpdate(applied: INextActionPredictionSettings, now: INextActionPredictionSettings): NextActionPredictionOptions | undefined {
 	const harness = {
@@ -104,7 +104,7 @@ export function nextActionPredictionOptionsUpdate(applied: INextActionPrediction
 let publishSeq = 0;
 
 /**
- * One session's open suggestions, as the host last accepted them (CLIENTS.md §3.2): a snapshot replaces the current one
+ * One session's open suggestions, as the host last accepted them (CLIENTS.md 3.2): a snapshot replaces the current one
  * only when its `(epoch, revision)` is greater, compared as a pair, so a late `get` never resurrects a withdrawn
  * suggestion and a resume's higher epoch wins over any revision of the old one.
  */
@@ -140,7 +140,7 @@ interface IPresenceEntry {
 }
 
 /**
- * Every client's presence for one chat as the one report the runtime takes per connection (CLIENTS.md §3.17): focused
+ * Every client's presence for one chat as the one report the runtime takes per connection (CLIENTS.md 3.17): focused
  * when any window is, visible when any shows it, and the input focus, window kind and label of the window that stands
  * for the rest: a focused window showing the chat, else the window that most recently had focus with it, else any.
  */
@@ -164,7 +164,7 @@ export function aggregateNextActionPresence(entries: readonly IPresenceEntry[]):
 }
 
 /**
- * The client whose window notifies of a new steer and lists the other sessions (CLIENTS.md §3.17): of the windows
+ * The client whose window notifies of a new steer and lists the other sessions (CLIENTS.md 3.17): of the windows
  * that show the chat, the one that last had focus with it on screen, else the most recently focused of them, else the
  * one that reported last.
  */
@@ -198,7 +198,7 @@ export function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEnt
 
 /** What VS Code's own settings say of a session it shows: whether it shows suggestions at all, and sends typed text. */
 export interface ICopilotNextActionPredictionClientSettings {
-	/** `chat.nextActionPrediction.enabled`: off, VS Code renders nothing and reports nothing as a viewer (RUNTIME.md §10.3). */
+	/** `chat.nextActionPrediction.enabled`: off, VS Code renders nothing and reports nothing as a viewer (RUNTIME.md 10.3). */
 	readonly shown: boolean;
 	/** `chat.nextActionPrediction.includeUnsentInput`. */
 	readonly includeUnsentInput: boolean;
@@ -275,7 +275,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		super();
 		this._state = state;
 		this._clientSettingsKey = JSON.stringify(_clientSettings());
-		// Subscribe first, then `get` (CLIENTS.md §3.1): the newer of the two wins.
+		// Subscribe first, then `get` (CLIENTS.md 3.1): the newer of the two wins.
 		this._register(onChanged(data => {
 			if (this._snapshot.accept(data)) {
 				this._lastSuggestionId = data.suggestionId;
@@ -318,7 +318,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		};
 	}
 
-	/** Typed text reaches the runtime only while VS Code shows suggestions and the user allows it (§3.13). */
+	/** Typed text reaches the runtime only while VS Code shows suggestions and the user allows it (section 3.13). */
 	private get _sendsText(): boolean {
 		const settings = this._clientSettings();
 		return settings.shown && settings.includeUnsentInput;
@@ -340,7 +340,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		await this._refresh();
 	}
 
-	/** Applies a change of the user's settings to the live session, then re-reads its state (CLIENTS.md §3.1). Resolves whether it applied. */
+	/** Applies a change of the user's settings to the live session, then re-reads its state (CLIENTS.md 3.1). Resolves whether it applied. */
 	async updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<boolean> {
 		if (this._unsupported) {
 			return false;
@@ -378,7 +378,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			this._state = result.state;
 		}
 		const changed = this._snapshot.accept(result);
-		// Published at least once, so the windows learn the session is served even while nothing is on offer (CLIENTS.md §6.10).
+		// Published at least once, so the windows learn the session is served even while nothing is on offer (CLIENTS.md 6.10).
 		if (changed || stateChanged || !this._publishedOnce) {
 			this._publish(undefined);
 		}
@@ -470,7 +470,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	report(r: IAgentHostNextActionPredictionReport): void {
-		// A session the user doesn't see suggestions for gets no user-facing reports (CLIENTS.md §3.8).
+		// A session the user doesn't see suggestions for gets no user-facing reports (CLIENTS.md 3.8).
 		if (!this.userFacing) {
 			return;
 		}
@@ -527,7 +527,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			return;
 		}
 		this._sendPresence(false);
-		// The composer's focus is part of its input (CLIENTS.md §3.10): re-sent at once on a change.
+		// The composer's focus is part of its input (CLIENTS.md 3.10): re-sent at once on a change.
 		const focused = (p: IAgentHostNextActionPredictionPresence | undefined) => !!p?.clientFocused && !!p.inputFocused;
 		if (focused(previous?.presence) !== focused(presence)) {
 			const tracked = this._inputs.get(composerInputId(clientId));
@@ -616,7 +616,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	/**
 	 * After the state or VS Code's settings changed: presence and inputs as they now may be sent. An input whose text
-	 * may no longer be sent goes again without it (CLIENTS.md §3.13).
+	 * may no longer be sent goes again without it (CLIENTS.md 3.13).
 	 */
 	private _resendPresenceAndInputs(): void {
 		this._sendPresence(true);
@@ -779,7 +779,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		if (!events.length) {
 			return;
 		}
-		// Once per runtime: the runtime records the moves once and fans them out to its sessions (CLIENTS.md §3.12).
+		// Once per runtime: the runtime records the moves once and fans them out to its sessions (CLIENTS.md 3.12).
 		const reached = new Set<object>();
 		for (const bridge of this._bridges.values()) {
 			if (bridge.takesClientData && !reached.has(bridge.runtime)) {

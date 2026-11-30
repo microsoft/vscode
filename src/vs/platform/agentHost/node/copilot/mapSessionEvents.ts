@@ -901,7 +901,7 @@ export async function mapSessionEvents(
 			}
 			case 'user.message': {
 				if (isSyntheticUserMessage(e)) {
-					// A steer Next Action Prediction applied shows in its turn as the assistant's (CLIENTS.md §4.4).
+					// A steer Next Action Prediction applied shows in its turn as the assistant's (CLIENTS.md 4.4).
 					if (isNextActionPredictionSteer(e) && parentBuilder) {
 						parentBuilder.responseParts.push({ kind: ResponsePartKind.Markdown, id: e.id ?? generateUuid(), content: appliedSteerMarkdown(e.data.content ?? '') });
 					}
@@ -1458,7 +1458,7 @@ function makeToolCallPart(
 		};
 	}
 	const toolOutput = d.error?.message ?? d.result?.content;
-	// An answer Next Action Prediction gave reads as the assistant's, without the note for the model (CLIENTS.md §4.3, §4.5).
+	// An answer Next Action Prediction gave reads as the assistant's, without the note for the model (CLIENTS.md 4.3, 4.5).
 	const answeredByAssistant = info.toolName === CopilotToolName.AskUser && isAnsweredByNextActionPredictionTelemetry(d.toolTelemetry);
 	const resultText = getSdkToolResultText(d.result);
 	const displayOutput = d.error?.message ?? (answeredByAssistant && resultText !== undefined ? withoutModelNote(resultText) : resultText);

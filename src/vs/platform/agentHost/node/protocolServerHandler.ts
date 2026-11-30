@@ -1110,7 +1110,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			&& transport.relayClientId === undefined && !transport.relayPassive;
 	}
 
-	/** Next Action Prediction is VS Code's own carrier (CLIENTS.md §6.5 B): direct clients only, until AHP carries it. */
+	/** Next Action Prediction is VS Code's own carrier (CLIENTS.md 6.5 B): direct clients only, until AHP carries it. */
 	private _servesNextActionPrediction(transport: IProtocolTransport): boolean {
 		return !!this._agentService.nextActionPrediction && !this._config.relayRoots && !this._config.relayRootMeta
 			&& transport.relayClientId === undefined && !transport.relayPassive;
@@ -3947,7 +3947,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return this._agentService.stopBackgroundWork(chat, id).then(stopped => ({ stopped }));
 	}
 
-	/** Handles a `vscode/nextActionPrediction/*` method (CLIENTS.md §6.5 B); undefined when the host doesn't serve it. */
+	/** Handles a `vscode/nextActionPrediction/*` method (CLIENTS.md 6.5 B); undefined when the host doesn't serve it. */
 	private _handleNextActionPredictionRequest(client: IConnectedClient, method: string, params: unknown): Promise<unknown> | undefined {
 		const nap = this._agentService.nextActionPrediction;
 		if (!nap || !this._servesNextActionPrediction(client.transport)) {

@@ -5752,7 +5752,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/**
 	 * Publishes the text typed in a question's answer boxes as the request's answer drafts (`chat/inputAnswerChanged`),
-	 * which Next Action Prediction reads as unsent input (CLIENTS.md §3.10): only this request's boxes, while it is open
+	 * which Next Action Prediction reads as unsent input (CLIENTS.md 3.10): only this request's boxes, while it is open
 	 * and the runtime serves the session.
 	 */
 	private _syncAnswerBoxDrafts(part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): void {
@@ -7808,7 +7808,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 		store.add(autorun(reader => {
 			const state = inputModel.state.read(reader);
-			// Next Action Prediction reads the unsent input at the runtime's 0.4 s debounce (CLIENTS.md §3.10).
+			// Next Action Prediction reads the unsent input at the runtime's 0.4 s debounce (CLIENTS.md 3.10).
 			const delay = agentHostNextActionPredictionRegistry.isServed(sessionResource) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
 			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));

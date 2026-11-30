@@ -25,7 +25,7 @@ import { IChatWidgetService, type IChatWidget } from '../../chat.js';
 import { NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionIncludeUnsentInputSettingId, NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
 import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
-// The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md §6.6, §6.7): the agent host relays
+// The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md 6.6, 6.7): the agent host relays
 // the runtime's snapshot of each chat it serves, and this feeder renders it through the same services the nap-focus
 // extension feeds through proposed APIs (ghost text, question and plan-review suggestions, the steer row, the session
 // mark and the notification), then reports what the user did with it back to the runtime.
@@ -34,7 +34,7 @@ import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredicti
 export const NAP_OWNER = 'runtime.nextActionPrediction';
 
 const DAY = 86_400_000;
-/** Each `reportSessions` call stays under this many bytes (CLIENTS.md §3.19). */
+/** Each `reportSessions` call stays under this many bytes (CLIENTS.md 3.19). */
 export const REPORT_SESSIONS_MAX_BYTES = 4 * 1024 * 1024;
 const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
 const PRESENCE_DEBOUNCE_MS = 50;
@@ -92,7 +92,7 @@ function steerSummary(s: Pick<IAgentHostNextActionSuggestion, 'reason' | 'text'>
 	return localize('nap.steer.summary', "NAP drafted a steer: {0}", s.reason || s.text.slice(0, 80));
 }
 
-// ---- nap-seams outcomes → reports (CLIENTS.md §6.6) -------------------------------------------
+// ---- nap-seams outcomes → reports (CLIENTS.md 6.6) -------------------------------------------
 
 /** N2, the reply: what the runtime hears of a state change of the input suggestion. */
 export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state' | 'acceptedChars' | 'selectedOptions' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
@@ -129,7 +129,7 @@ export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 
 		: undefined;
 }
 
-/** The label the runtime quotes for where a session is shown: exactly 0.6.7's (CLIENTS.md §3.11). */
+/** The label the runtime quotes for where a session is shown: exactly 0.6.7's (CLIENTS.md 3.11). */
 export function shownInFor(active: Pick<IActiveChatSession, 'host' | 'windowKind'>): string | undefined {
 	if (active.windowKind === 'agents') {
 		return undefined;
@@ -150,7 +150,7 @@ export function presenceFor(chat: string, active: IActiveChatSession | undefined
 }
 
 /**
- * The take-and-still-starts-with rule (CLIENTS.md §3.9): a message is the reply's when it still starts with the first
+ * The take-and-still-starts-with rule (CLIENTS.md 3.9): a message is the reply's when it still starts with the first
  * `max(1, min(acceptedChars, 20))` characters of what the input held right after Tab took it, both normalized.
  */
 export function replyIdForSend(sent: string, taken: { readonly id: string; readonly inputAfterTake: string; readonly acceptedChars: number } | undefined): string | undefined {
@@ -161,7 +161,7 @@ export function replyIdForSend(sent: string, taken: { readonly id: string; reado
 	return norm(sent).startsWith(head) ? taken.id : undefined;
 }
 
-// ---- sessions the runtime doesn't run (CLIENTS.md §3.19) --------------------------------------
+// ---- sessions the runtime doesn't run (CLIENTS.md 3.19) --------------------------------------
 
 /** Whether the runtime runs the session itself, so it never reads it from a client's list. */
 export function isRuntimeSession(info: Pick<IChatSessionObservedInfo, 'provider' | 'harness'>): boolean {
@@ -253,7 +253,7 @@ export function fitTranscript(resource: string, lastActivityAt: number, from: nu
 }
 
 /**
- * One `reportSessions` run (CLIENTS.md §3.19): the list, then the transcripts the runtime asks for, read one at a time
+ * One `reportSessions` run (CLIENTS.md 3.19): the list, then the transcripts the runtime asks for, read one at a time
  * and sent in calls under the size cap, until it asks for nothing new. Each (resource, from) is tried once per run:
  * asking for it again means the runtime dropped what was sent (a log now shorter than what it holds, say), and sending
  * the same again would never end.
@@ -324,7 +324,7 @@ export function toActivityEvent(e: IUserActivityEvent, window?: string): IAgentH
 
 // ---- the feeder ---------------------------------------------------------------------------------
 
-/** Keeps the newer of two snapshots (CLIENTS.md §3.2), and the state the host last sent. */
+/** Keeps the newer of two snapshots (CLIENTS.md 3.2), and the state the host last sent. */
 class ChatEntry {
 	epoch = -1;
 	revision = -1;
@@ -361,7 +361,7 @@ class ChatEntry {
 			this.seq = Math.max(this.seq, seq);
 			return changed;
 		}
-		// §3.2 against the runtime's pair; the host's counter only orders its republishes of the same pair.
+		// section 3.2 against the runtime's pair; the host's counter only orders its republishes of the same pair.
 		const newer = snapshot.epoch > this.epoch || (snapshot.epoch === this.epoch && (snapshot.revision > this.revision || (snapshot.revision === this.revision && seq > this.seq)));
 		if (newer) {
 			this.epoch = snapshot.epoch;
@@ -389,7 +389,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	private readonly _entries = new Map<string, ChatEntry>();
 	private readonly _connections = this._register(new DisposableMap<IAgentConnection>());
-	/** Reported once per suggestion id for the window's lifetime, so a resume's re-offer isn't counted twice (CLIENTS.md §3.2). */
+	/** Reported once per suggestion id for the window's lifetime, so a resume's re-offer isn't counted twice (CLIENTS.md 3.2). */
 	private readonly _reported = new Set<string>();
 	private readonly _notified = new Set<string>();
 	/** Characters Tab took of each reply, for the attribution rule. */
@@ -523,7 +523,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	/**
 	 * Whether this window sends its own data for the chat (the user's moves, other sessions, edit decisions): only under
-	 * VS Code's own opt-in, never merely because the session's stored policy has the runtime active (RUNTIME.md §10.3).
+	 * VS Code's own opt-in, never merely because the session's stored policy has the runtime active (RUNTIME.md 10.3).
 	 */
 	private _takesClientData(entry: ChatEntry): boolean {
 		const on = (id: string) => this._configurationService.getValue<boolean>(id) === true;
@@ -541,7 +541,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const store = new DisposableStore();
 		store.add(connection.nextActionPrediction.onDidChange(snapshot => this._onSnapshot(connection, snapshot)));
 		// A new connection (an initialize, or a reconnect): the host dropped this window's presence and drafts, so send
-		// them again, the drafts with new versions, and re-read (CLIENTS.md §3.14).
+		// them again, the drafts with new versions, and re-read (CLIENTS.md 3.14).
 		const reconnected = () => {
 			this._generations.set(connection, (this._generations.get(connection) ?? 0) + 1);
 			this._lastPresence.delete(connection);
@@ -597,7 +597,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	/**
 	 * Reads every chat the host serves, rather than waiting for its push on connect, which can come before this
-	 * window listens: a session served but inactive must read as served (CLIENTS.md §6.10). Chats it no longer serves
+	 * window listens: a session served but inactive must read as served (CLIENTS.md 6.10). Chats it no longer serves
 	 * are forgotten.
 	 */
 	private async _list(connection: IAgentConnection): Promise<void> {
@@ -662,7 +662,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const tookClientData = this._takesClientData(entry);
 		const changed = entry.accept(snapshot);
 		const resource = this._resourceFor(entry);
-		// Served whether or not it is active (a policy, flag or arm may keep it off): the extension stands down (CLIENTS.md §6.10).
+		// Served whether or not it is active (a policy, flag or arm may keep it off): the extension stands down (CLIENTS.md 6.10).
 		if (resource) {
 			agentHostNextActionPredictionRegistry.setServed(resource, !!entry.state?.owned);
 		}
@@ -677,7 +677,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	/** Whether this window speaks for the chat where several show it: it notifies and lists the other sessions (CLIENTS.md §3.17). */
+	/** Whether this window speaks for the chat where several show it: it notifies and lists the other sessions (CLIENTS.md 3.17). */
 	private _speaksFor(entry: ChatEntry): boolean {
 		return !entry.notifier || entry.notifier === entry.connection.clientId;
 	}
@@ -730,7 +730,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		this._updateMark(resource);
 
-		// N6, the notification: only for a change about this very steer, from one window (CLIENTS.md §3.7, §3.17).
+		// N6, the notification: only for a change about this very steer, from one window (CLIENTS.md 3.7, 3.17).
 		if (steer && aboutId === steer.id && this._speaksFor(entry) && !this._notified.has(steer.id)) {
 			this._notified.add(steer.id);
 			void this._notify(entry, resource, steer);
@@ -780,7 +780,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const report = reportForSuggestionState(e);
 		if (report) {
-			// The page acted on, by the form field it answers: a structured question's only (§2.5.1).
+			// The page acted on, by the form field it answers: a structured question's only (section 2.5.1).
 			const answers = entry.suggestions.find(s => s.id === e.id)?.answers;
 			const field = e.questionIndex !== undefined && answers?.request === 'elicitation' ? answers.questionIds?.[e.questionIndex] : undefined;
 			this._report(entry, { ...report, ...(field ? { field } : {}) }, e.state === 'accepted' || e.state === 'partiallyAccepted');
@@ -804,7 +804,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	/**
-	 * The suggestion a message the window is sending came from (CLIENTS.md §3.9). A send the chat service accepted
+	 * The suggestion a message the window is sending came from (CLIENTS.md 3.9). A send the chat service accepted
 	 * before the message was built carries its submission; a queued or steering message is built first, from the
 	 * services' state of the moment: the steer being edited, else the reply Tab took into the input.
 	 */
@@ -831,7 +831,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return draft?.owner === NAP_OWNER ? draft.id : undefined;
 	}
 
-	// ---- an edited steer's input emptied: `cleared` (CLIENTS.md §6.6 N3) ----
+	// ---- an edited steer's input emptied: `cleared` (CLIENTS.md 6.6 N3) ----
 
 	private _bindWidget(w: IChatWidget): void {
 		if (this._widgetListeners.has(w)) {
@@ -857,15 +857,15 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}));
 	}
 
-	// ---- presence (CLIENTS.md §3.11, §6.7) ----
+	// ---- presence (CLIENTS.md 3.11, 6.7) ----
 
 	private _sendPresence(force: boolean): void {
 		const byConnection = new Map<IAgentConnection, IAgentHostNextActionPredictionPresence[]>();
 		const focused = this._hostService.hasFocus;
 		for (const entry of this._entries.values()) {
 			const resource = agentHostNextActionPredictionRegistry.forChat(entry.chat)?.resource;
-			// A harness session that applies steers needs the window's input and its focus too: the guardrail (CLIENTS.md §4.8).
-			// One this window sends its data for needs it so that one window speaks for it (§3.17); the host passes the
+			// A harness session that applies steers needs the window's input and its focus too: the guardrail (CLIENTS.md 4.8).
+			// One this window sends its data for needs it so that one window speaks for it (section 3.17); the host passes the
 			// runtime only a viewer's presence.
 			if (!(entry.state?.userFacing || entry.state?.harness.applySteers || this._takesClientData(entry)) || !resource || !this._supports(entry.connection)) {
 				continue;
@@ -896,7 +896,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return widget?.inputEditor.getModel()?.getValue() || undefined;
 	}
 
-	// ---- activity (CLIENTS.md §3.12) ----
+	// ---- activity (CLIENTS.md 3.12) ----
 
 	private _syncActivityCapture(): void {
 		if (![...this._entries.values()].some(e => this._takesClientData(e))) {
@@ -943,7 +943,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	// ---- other sessions (CLIENTS.md §3.19) ----
+	// ---- other sessions (CLIENTS.md 3.19) ----
 
 	private async _reportSessionsForAll(): Promise<void> {
 		for (const entry of this._entries.values()) {

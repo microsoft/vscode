@@ -55,7 +55,7 @@ class AgentHostNextActionPredictionRegistry {
 		return this.byChat.get(chat);
 	}
 
-	/** Whether the runtime serves Next Action Prediction for the session, active or not (CLIENTS.md §6.10). */
+	/** Whether the runtime serves Next Action Prediction for the session, active or not (CLIENTS.md 6.10). */
 	isServed(resource: URI): boolean {
 		return this.served.has(resource);
 	}
@@ -90,12 +90,12 @@ class AgentHostNextActionPredictionRegistry {
 		});
 	}
 
-	/** The user kept or undid the agent's edits of `uris` in the session (an `editDecision` fact, CLIENTS.md §3.12). */
+	/** The user kept or undid the agent's edits of `uris` in the session (an `editDecision` fact, CLIENTS.md 3.12). */
 	reportEditDecision(resource: URI, uris: readonly URI[], decision: 'kept' | 'undone'): void {
 		this.editDecisions?.(resource, uris, decision);
 	}
 
-	/** The suggestion a message the window sends to the session came from, by the take-and-still-starts-with rule (CLIENTS.md §3.9). */
+	/** The suggestion a message the window sends to the session came from, by the take-and-still-starts-with rule (CLIENTS.md 3.9). */
 	attributionFor(resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind): string | undefined {
 		return this.attribution?.(resource, text, kind);
 	}

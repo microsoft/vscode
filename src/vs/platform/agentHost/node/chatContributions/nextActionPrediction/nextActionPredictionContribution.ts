@@ -33,7 +33,7 @@ export function answerText(answer: ChatInputAnswer | undefined): string {
 
 /**
  * Routes a client's Next Action Prediction signals that travel as AHP actions to the chat's provider (CLIENTS.md
- * §6.7): its composer draft (`chat/draftChanged`) and answer-box drafts (`chat/inputAnswerChanged`) as unsent input,
+ * section 6.7): its composer draft (`chat/draftChanged`) and answer-box drafts (`chat/inputAnswerChanged`) as unsent input,
  * keyed by the client, and its archive or unarchive of the chat (`chat/isArchivedChanged`) as a session fact.
  */
 export class NextActionPredictionContribution extends Disposable implements IAgentHostChatContribution {

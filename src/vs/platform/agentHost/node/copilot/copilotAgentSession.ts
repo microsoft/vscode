@@ -2208,7 +2208,7 @@ export class CopilotAgentSession extends Disposable {
 	private _retiring = false;
 	private readonly _wrapperDisposables = this._register(new DisposableStore());
 	private readonly _nextActionPredictionHub: CopilotNextActionPredictionHub | undefined;
-	/** The SDK session's Next Action Prediction, while its runtime serves it (CLIENTS.md §6.3). */
+	/** The SDK session's Next Action Prediction, while its runtime serves it (CLIENTS.md 6.3). */
 	private _nextActionPrediction: CopilotNextActionPredictionBridge | undefined;
 	/** The settings this host last applied to the live SDK session, so only the user's changes are written. */
 	private _nextActionPredictionApplied: INextActionPredictionSettings | undefined;
@@ -8535,17 +8535,17 @@ export class CopilotAgentSession extends Disposable {
 		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key) === true);
 	}
 
-	/** Keeps the launched SDK session's effective state and starts its bridge when the runtime serves it (CLIENTS.md §6.3). */
+	/** Keeps the launched SDK session's effective state and starts its bridge when the runtime serves it (CLIENTS.md 6.3). */
 	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
 		this._nextActionPrediction = undefined;
 		this._markedInputRequests.clear();
 		this._inputRequestLinks.clear();
-		// What this launch asked for (true fields only, CLIENTS.md §3.1); a setting changed while it launched is applied below.
+		// What this launch asked for (true fields only, CLIENTS.md 3.1); a setting changed while it launched is applied below.
 		this._nextActionPredictionApplied = nextActionPredictionSettingsOf(wrapper.launchNextActionPrediction);
 		if (!this._nextActionPredictionHub) {
 			return;
 		}
-		// The runtime answers a marked question itself (CLIENTS.md §4.2): close the question with its answer.
+		// The runtime answers a marked question itself (CLIENTS.md 4.2): close the question with its answer.
 		this._wrapperDisposables.add(wrapper.onUserInputCompleted(e => this._onRuntimeAnsweredInput(e.requestId, e.answer)));
 		this._wrapperDisposables.add(wrapper.onElicitationCompleted(e => this._onRuntimeAnsweredElicitation(e.requestId, e.action, e.content)));
 		const state = wrapper.session.nextActionPrediction;
@@ -8580,7 +8580,7 @@ export class CopilotAgentSession extends Disposable {
 		return bridge;
 	}
 
-	/** A steer Next Action Prediction applied shows in the running turn as the assistant's, in its own part (CLIENTS.md §4.4). */
+	/** A steer Next Action Prediction applied shows in the running turn as the assistant's, in its own part (CLIENTS.md 4.4). */
 	private _emitAppliedSteer(text: string): void {
 		const state = this._getResponsePartState(undefined);
 		if (!state || !this._currentTurn.value) {
@@ -8633,7 +8633,7 @@ export class CopilotAgentSession extends Disposable {
 	/** The questions the runtime said it will answer, by runtime request id: the host's request and its question ids. */
 	private readonly _markedInputRequests = new Map<string, { readonly ahpId: string; readonly questionIds: readonly string[]; readonly request: ChatInputRequest }>();
 
-	/** Closes a question the runtime answered, labeled as the assistant's answer (CLIENTS.md §4.3). */
+	/** Closes a question the runtime answered, labeled as the assistant's answer (CLIENTS.md 4.3). */
 	private _completeRuntimeAnswered(marked: { readonly ahpId: string; readonly request: ChatInputRequest }, response: ChatInputResponseKind, answers: Record<string, ChatInputAnswer> | undefined): void {
 		this._emitAction({ type: ActionType.ChatInputRequested, request: withAnsweredByNextActionPrediction(marked.request) });
 		this._emitAction({ type: ActionType.ChatInputCompleted, requestId: marked.ahpId, response, ...(answers ? { answers } : {}) });
@@ -11259,7 +11259,7 @@ export class CopilotAgentSession extends Disposable {
 		};
 
 		const isAutopilot = this._isAutopilotMode();
-		// A question the runtime will answer itself takes the ask path, so a user who is there may answer first (CLIENTS.md §4.2).
+		// A question the runtime will answer itself takes the ask path, so a user who is there may answer first (CLIENTS.md 4.2).
 		if ((isAutopilot || this._isAutoReplyEnabled()) && !request.pendingAutoAnswer) {
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
