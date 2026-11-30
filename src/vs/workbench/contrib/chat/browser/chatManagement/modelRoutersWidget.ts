@@ -18,9 +18,10 @@ import { Action, Separator } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, disposeIfDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../base/common/types.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ModelRouterSkillName } from '../../../../../platform/agentHost/common/modelRouterConfig.js';
 import { ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
@@ -548,6 +549,17 @@ export class ModelRoutersWidget extends Disposable {
 		if (await this.host.beforeNavigate()) {
 			// The routers are this window's own Copilot agent's, whichever agent the session that is showing has.
 			await startCopilotChatWithPrompt(`/${ModelRouterSkillName} ${request}`, !!this.environmentService.isSessionsWindow, this.commandService, this.chatWidgetService, COPILOT_CLI_AGENT_PROVIDER_ID);
+		}
+	}
+
+	/**
+	 * Opens the router that `file` defines, as Enter on its row does. A form that is showing stays, as it can hold what
+	 * the user typed, and so do the routers when none of them is that file's.
+	 */
+	async openRouterOfFile(file: URI): Promise<void> {
+		const item = this.form.value ? undefined : this.viewModel.routers.find(router => isEqual(router.file, file));
+		if (item) {
+			await this.openRouter(item);
 		}
 	}
 
