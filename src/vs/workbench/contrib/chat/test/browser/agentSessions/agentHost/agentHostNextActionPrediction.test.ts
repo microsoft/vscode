@@ -24,6 +24,7 @@ import type { IHostService } from '../../../../../../services/host/browser/host.
 import type { IUserActivityCaptureService, IUserActivityEvent } from '../../../../../../services/userActivity/common/userActivityCapture.js';
 import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, replyIdForSend, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
+import { checkNextActionPredictionNow } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
 import { NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId } from '../../../../browser/sessionObserver/sessionObserver.contribution.js';
@@ -121,6 +122,22 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(replyIdForSend('Yes, I changed my mind', { ...taken, acceptedChars: 3 }), 'r');
 			assert.strictEqual(replyIdForSend('anything', undefined), undefined);
 		});
+	});
+
+	test('"Check This Session Now" asks the runtime to suggest for the session shown, and only one it serves', () => {
+		const resource = URI.parse('agent-host-copilot:/check-now');
+		const asked: { chat: string; request: object }[] = [];
+		const connection = upcastPartial<IAgentConnection>({ nextActionPrediction: upcastPartial<NonNullable<IAgentConnection['nextActionPrediction']>>({ suggest: async (chat, request) => { asked.push({ chat: chat.toString(), request }); return undefined; } }) });
+		agentHostNextActionPredictionRegistry.bind(resource, 'ahp-chat:/check-now', connection);
+
+		assert.deepStrictEqual([checkNextActionPredictionNow(undefined), checkNextActionPredictionNow(resource), checkNextActionPredictionNow(URI.parse('agent-host-claude:/other'))], ['noSession', 'notServed', 'notServed']);
+		agentHostNextActionPredictionRegistry.setServed(resource, true);
+		try {
+			assert.strictEqual(checkNextActionPredictionNow(resource), 'requested');
+		} finally {
+			agentHostNextActionPredictionRegistry.setServed(resource, false);
+		}
+		assert.deepStrictEqual(asked, [{ chat: 'ahp-chat:/check-now', request: {} }]);
 	});
 
 	suite('sessions the runtime doesn\'t run', () => {
