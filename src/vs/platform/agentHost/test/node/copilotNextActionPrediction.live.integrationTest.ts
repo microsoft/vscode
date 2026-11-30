@@ -549,6 +549,8 @@ class LiveHost {
 			});
 			assert.deepStrictEqual(after.wanted, [], 'The runtime keeps the transcript it was sent');
 
+			// The host looks up the request of an edit decision before it reports it.
+			await until('the edit decision', () => host.agent.observer.callsOf('reportActivity', since).some(c => (c.params.events as { kind: string }[]).some(f => f.kind === 'editDecision')), 30_000, () => host.agent.observer.summary());
 			await until('the calls to settle', () => host.agent.observer.calls.slice(since).every(c => c.outcome), 30_000);
 			const calls = host.agent.observer.calls.slice(since).filter(c => c.sessionId === a.sdkSessionId);
 			assert.deepStrictEqual(calls.filter(c => c.outcome !== 'ok').map(c => `${c.method}: ${c.error}`), [], 'The runtime accepts every call');
@@ -790,8 +792,10 @@ class LiveHost {
 				questionParts: false,
 			}, `History: ${JSON.stringify(answeredCalls).slice(0, 2000)}`);
 			assert.deepStrictEqual(turns.filter(t => isNextActionPredictionSteerMessage(t.message._meta)).map(t => ({ text: t.message.text, origin: t.message.origin.kind })), steerTurns.map(m => ({ text: m.text, origin: m.origin.kind })), 'History restores each steer as its own turn, labeled the assistant\'s');
-			assert.ok(!history.includes('system_reminder'), 'The note never reaches the transcript');
-			assert.ok(!JSON.stringify(actions).includes('system_reminder'), 'The note never reaches the live transcript');
+			// The note itself (its closing tag), never the agent's own words about the note it read, as in its reasoning.
+			const shown = JSON.stringify(turns.map(t => ({ message: t.message.text, parts: t.responseParts.filter(p => p.kind !== ResponsePartKind.Reasoning) })));
+			assert.ok(!shown.includes('</system_reminder>'), 'The note never reaches the transcript');
+			assert.ok(!JSON.stringify(actions.filter(a => a.type !== ActionType.ChatReasoning && !(a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.Reasoning))).includes('</system_reminder>'), 'The note never reaches the live transcript');
 
 			// The user edits a file the agent wrote: the decision names the request whose turn wrote it.
 			const written = readdirSync(host.workspace.fsPath).filter(name => name !== 'README.md' && name !== '.git');
