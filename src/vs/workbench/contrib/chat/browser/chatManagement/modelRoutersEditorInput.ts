@@ -5,13 +5,19 @@
 
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
+import { IEditorOptions, IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 
 const modelRoutersEditorIcon = registerIcon('model-routers-editor-label-icon', Codicon.typeHierarchySub, localize('modelRoutersEditorLabelIcon', 'Icon of the Model Routers editor label.'));
+
+export interface IModelRoutersEditorOptions extends IEditorOptions {
+	/** The file of a router to open to be changed, rather than listing the routers. */
+	readonly modelRouterFile?: URI;
+}
 
 /**
  * The editor that lists model routers. It opens beside the Language Models editor, and only a window
