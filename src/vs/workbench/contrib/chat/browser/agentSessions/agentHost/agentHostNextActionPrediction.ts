@@ -26,9 +26,9 @@ import { NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswer
 import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
 // The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md 6.6, 6.7): the agent host relays
-// the runtime's snapshot of each chat it serves, and this feeder renders it through the same services the nap-focus
-// extension feeds through proposed APIs (ghost text, question and plan-review suggestions, the steer row, the session
-// mark and the notification), then reports what the user did with it back to the runtime.
+// the runtime's snapshot of each chat it serves, and this feeder renders it through the chat's suggestion services
+// (ghost text, question and plan-review suggestions, the steer row, the session mark and the notification), then
+// reports what the user did with it back to the runtime.
 
 /** The owner of the runtime's suggestions and drafts in the nap-seams services. */
 export const NAP_OWNER = 'runtime.nextActionPrediction';

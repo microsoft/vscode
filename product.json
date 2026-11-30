@@ -85,22 +85,6 @@
 				},
 				"publisherDisplayName": "Microsoft"
 			}
-		},
-		{
-			"name": "nap.nap-focus",
-			"version": "0.6.7",
-			"sha256": "fb486e1eed8d63f370bbceb8b1c13611a9de9944d348aae10c79b48cd3b2a01f",
-			"vsix": "build/builtin/nap-focus-0.6.7.vsix",
-			"metadata": {
-				"id": "de6577f2-e7d0-5a0d-a169-309bedbfc364",
-				"publisherId": {
-					"publisherId": "b64b4cb1-5c4e-5e50-9d2d-a5101e02a4e7",
-					"publisherName": "nap",
-					"displayName": "Next Action Prediction",
-					"flags": ""
-				},
-				"publisherDisplayName": "Next Action Prediction"
-			}
 		}
 	],
 	"defaultChatAgent": {
@@ -174,12 +158,10 @@
 	},
 	"trustedExtensionAuthAccess": {
 		"github": [
-			"GitHub.copilot-chat",
-			"nap.nap-focus"
+			"GitHub.copilot-chat"
 		],
 		"github-enterprise": [
-			"GitHub.copilot-chat",
-			"nap.nap-focus"
+			"GitHub.copilot-chat"
 		],
 		"microsoft": [
 			"vscode.github-authentication"

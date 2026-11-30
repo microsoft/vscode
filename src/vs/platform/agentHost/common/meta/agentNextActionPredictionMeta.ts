@@ -6,7 +6,7 @@
 /**
  * Present in the initialize result when the host serves Next Action Prediction from the Copilot runtime over VS Code's
  * extension protocol: the `vscode/nextActionPrediction/changed` notification and the `vscode/nextActionPrediction/*`
- * methods. A host without it serves no runtime suggestions, so the nap-focus extension keeps serving its sessions.
+ * methods. A host without it serves no runtime suggestions.
  */
 export const AgentHostNextActionPredictionCapabilityMetaKey = 'vscode.nextActionPrediction';
 

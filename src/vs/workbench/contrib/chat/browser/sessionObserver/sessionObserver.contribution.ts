@@ -29,9 +29,9 @@ import { ChatSessionObserverService } from './chatSessionObserverService.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIncludeUnsentInputConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
 /**
- * The feature flag for Next Action Prediction (NAP), the built-in extension `nap.nap-focus` that drafts the next message
- * to an agent session and steers sessions while they run. Off by default, so the build can carry NAP while it is
- * dogfooded, and experiments can turn it on at startup. NAP reads it and stays dormant while it is off.
+ * The feature flag for Next Action Prediction (NAP), which the Copilot runtime serves to agent sessions: it drafts the
+ * next message to a session and steers sessions while they run. Off by default, so the build can carry NAP while it is
+ * dogfooded, and experiments can turn it on at startup.
  */
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
 /** Whether the text the user typed but hasn't sent reaches NAP, so it can complete it. */

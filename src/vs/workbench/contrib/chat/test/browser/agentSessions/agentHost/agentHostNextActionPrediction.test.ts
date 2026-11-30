@@ -312,7 +312,7 @@ suite('AgentHostNextActionPrediction', () => {
 			fire({ id: 'r1', state: 'partiallyAccepted', acceptedChars: 4 });
 			fire({ id: 'r1', state: 'rejected' });
 			fire({ id: 'r1', state: 'superseded' });
-			fire({ id: 'other', state: 'shown', owner: 'nap.nap-focus' });
+			fire({ id: 'other', state: 'shown', owner: 'another.owner' });
 			assert.deepStrictEqual(reports, [
 				{ suggestionId: 'r1', action: 'shown' },
 				{ suggestionId: 'r1', action: 'hidden', hiddenReason: 'userTypingDisagreed' },
