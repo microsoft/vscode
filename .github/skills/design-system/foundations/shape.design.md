@@ -69,7 +69,7 @@ These observations establish the relationships, not replacement radius defaults 
 <a id="shape-stroke"></a>
 ## Strokes sit on the curve
 
-CSS border-box edges, visible fill edges, and SVG stroke centerlines are different references. A circular centerline radius `r` with stroke thickness `s` has offsets `r - s/2` and `r + s/2`; concavity reverses which faces the surface. A CSS outer border radius `R` therefore corresponds to centerline radius `R - s/2`. Handle exhausted radii explicitly.
+CSS border-box edges, visible fill edges, and SVG stroke centerlines are different references. A circular centerline radius `r` with stroke thickness `s` has offsets `r - s/2` and `r + s/2`; concavity reverses which faces the surface. A radius token names the edge `border-radius` would draw, so convex caps and concave shoulders both use centerline radius `max(0, R - s/2)`: the cap's token is its silhouette face, the shoulder's is the face against the fill.
 
 Paint the exterior of the combined surface, not the superposition of its constituent outlines. Internal shared edges are not part of that exterior.
 
