@@ -979,7 +979,7 @@ suite('SCM structural diff model', () => {
 			textDiffTimedOut = false;
 			resolver.modifiedError = new Error('Cannot resolve modified model');
 			await expand();
-			const requested = (outcome: string, incomplete: 0 | 1 = 0) => ({ eventName: 'scmStructuralDiffRequested', outcome, languageId: 'plaintext', durationMs: 'number', incomplete });
+			const requested = (outcome: string, incomplete: 0 | 1 = 0) => ({ eventName: 'scmStructuralDiffRequested', outcome, languageId: 'plaintext', durationMs: 'number', incomplete, location: 'scm' });
 			assert.deepStrictEqual({ events: telemetryEvents.map(event => ({ ...event, durationMs: typeof event.durationMs })), reported }, {
 				events: [requested('success'), requested('success', 1), requested('noResult'), requested('providerFailed'), requested('providerFailed'), requested('timedOut'), requested('error')],
 				reported: ['Provider failed'],
@@ -1019,7 +1019,26 @@ suite('SCM structural diff model', () => {
 		await provider.pending.complete(provider.result);
 		provider.pending = undefined;
 		await model.getChildren(resource);
-		// The provider ran for each of the seven requests, so the reloads completed without being reported.
-		assert.deepStrictEqual({ outcomes: telemetryEvents.map(event => event.outcome), calls: provider.calls }, { outcomes: ['success', 'success'], calls: 7 });
+		// A view that releases a file along with others, for example because switching between list and tree shows it collapsed, ends its expansion too.
+		model.releaseWhere(candidate => candidate === resource);
+		await model.getChildren(resource);
+		// The provider ran for each of the eight requests, so the reloads completed without being reported.
+		assert.deepStrictEqual({ outcomes: telemetryEvents.map(event => event.outcome), calls: provider.calls }, { outcomes: ['success', 'success', 'success'], calls: 8 });
+	});
+
+	test('ends the expansion of a resource that its view reuses when the view releases it, even after hiding the view cleared its results', async () => {
+		await model.getChildren(resource);
+		// Hiding the view clears all results, so the model only knows of the resource because its view passes it.
+		model.setVisible(false);
+		model.setVisible(true);
+		// The view shows the resource expanded again, which reloads it without reporting it.
+		model.releaseWhere(() => false, [resource]);
+		await model.getChildren(resource);
+		model.setVisible(false);
+		model.setVisible(true);
+		// The view shows the resource again, but collapsed, so expanding it is reported.
+		model.releaseWhere(candidate => candidate === resource, [resource]);
+		await model.getChildren(resource);
+		assert.deepStrictEqual({ outcomes: telemetryEvents.map(event => event.outcome), calls: provider.calls }, { outcomes: ['success', 'success'], calls: 3 });
 	});
 });

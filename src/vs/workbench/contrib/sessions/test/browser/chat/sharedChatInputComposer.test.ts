@@ -41,7 +41,7 @@ import { IChatViewHostService } from '../../../../chat/browser/chatViewHost.js';
 import { ChatWidgetService } from '../../../../chat/browser/widget/chatWidgetService.js';
 import { ChatInputPart } from '../../../../chat/browser/widget/input/chatInputPart.js';
 import { IChatService } from '../../../../chat/common/chatService/chatService.js';
-import { ComposerInputSnapshot, IComposerInputSnapshot, IComposerSendAttempt, readNewChatDraftState } from '../../../common/newChatDraftState.js';
+import { ComposerInputSnapshot, IComposerInputSnapshot, IComposerSendAttempt, readNewChatDraftState, writeNewChatDraftState } from '../../../common/newChatDraftState.js';
 import { IChat } from '../../../../../services/sessions/common/session.js';
 import { ITestSessionWithChat } from '../sessionHostTestUtils.js';
 import { ChatSubmitRequestOutcome, IChatSubmitRequestResult } from '../../../../chat/browser/chatSubmitRequestHandlerService.js';
@@ -52,7 +52,7 @@ suite('SharedChatInputComposer', () => {
 	const context = toPasteVariableEntry('Context', 'Pasted context', { id: 'context' });
 
 	/** A composer over a fake chat widget, recording what the host is asked to send and the commands it runs. */
-	function createComposer(options: { submitOverride?: INewChatComposerInputOptions['submitOverride']; shouldPersistInput?: () => boolean; sendResult?: boolean | Error; disposeDuringSend?: boolean; canSendRequest?: boolean | IObservable<boolean>; text?: string; attachments?: IChatRequestVariableEntry[]; references?: IDynamicVariable[]; confirmSend?: DeferredPromise<boolean>; focused?: boolean; preserveInputFocusOnSend?: boolean; storageService?: IStorageService; onSend?: () => void; inputSnapshot?: IComposerInputSnapshot; getSavedDraftId?: () => string | undefined; onSendRequest?: () => void; scheduleRequest?: INewChatComposerInputOptions['scheduleRequest']; tryHandle?: (input: string) => Promise<boolean | IChatSubmitRequestResult>; session?: IObservable<{ resource: URI; providerId: string; sessionId: string } | undefined> } = {}) {
+	function createComposer(options: { submitOverride?: INewChatComposerInputOptions['submitOverride']; shouldPersistInput?: () => boolean; sendResult?: boolean | Error; disposeDuringSend?: boolean; canSendRequest?: boolean | IObservable<boolean>; text?: string; attachments?: IChatRequestVariableEntry[]; references?: IDynamicVariable[]; confirmSend?: DeferredPromise<boolean>; focused?: boolean; preserveInputFocusOnSend?: boolean; storageService?: IStorageService; onSend?: () => void; inputSnapshot?: IComposerInputSnapshot; restoreUnsentInput?: INewChatComposerInputOptions['restoreUnsentInput']; getSavedDraftId?: () => string | undefined; onSendRequest?: () => void; scheduleRequest?: INewChatComposerInputOptions['scheduleRequest']; tryHandle?: (input: string) => Promise<boolean | IChatSubmitRequestResult>; session?: IObservable<{ resource: URI; providerId: string; sessionId: string } | undefined> } = {}) {
 		let text = options.text ?? 'Build it';
 		let attachments: IChatRequestVariableEntry[] = options.attachments ?? [context];
 		let references = options.references ?? [];
@@ -106,6 +106,7 @@ suite('SharedChatInputComposer', () => {
 			input: {
 				executeToolbarElement,
 				attachmentModel,
+				onDidChangeContext: Event.None,
 				currentModeKind: ChatModeKind.Agent,
 				selectedToolsModel: { entriesMap: { get: () => new Map() } },
 				setInputEnabled: (enabled: boolean, preserveFocus = false) => { inputEnabled = enabled; inputTransitions.push({ enabled, preserveFocus }); },
@@ -137,6 +138,7 @@ suite('SharedChatInputComposer', () => {
 				confirmSend: options.confirmSend && (() => options.confirmSend!.p),
 				preserveInputFocusOnSend: options.preserveInputFocusOnSend,
 				inputSnapshot: options.inputSnapshot,
+				restoreUnsentInput: options.restoreUnsentInput,
 				getSavedDraftId: options.getSavedDraftId,
 				sendRequest: async (request: INewChatInputSendRequest) => {
 					attemptIds.push(request.attemptId);
@@ -454,6 +456,66 @@ suite('SharedChatInputComposer', () => {
 		}
 	}
 
+	for (const { scenario, taken, savedInput, sendResult, saved } of [
+		{ scenario: 'the composer that shows takes it', taken: true, savedInput: undefined, sendResult: false, saved: { inputText: '', attachments: [], references: undefined } },
+		{ scenario: 'the saved draft gets it', taken: false, savedInput: undefined, sendResult: new Error('send failed'), saved: { inputText: 'Fix #a.ts', attachments: ['context'], references: ['file'] } },
+		{ scenario: 'a saved draft with input keeps it', taken: false, savedInput: 'Typed meanwhile', sendResult: false, saved: { inputText: 'Typed meanwhile', attachments: [], references: undefined } },
+	]) {
+		test(`a send that does not go out after its composer is gone gives its input back: ${scenario}`, async () => {
+			const storageService = store.add(new InMemoryStorageService());
+			const reference: IDynamicVariable = { id: 'file', range: new Range(1, 5, 1, 10), data: 'a.ts' };
+			const given: IChatDraft[] = [];
+			const { composer } = createComposer({
+				storageService, text: 'Fix #a.ts', references: [reference], sendResult, disposeDuringSend: true,
+				// Another composer saves its input after this one saved its input cleared for the send.
+				onSendRequest: () => {
+					if (savedInput) {
+						writeNewChatDraftState(storageService, { inputText: savedInput, attachments: [] });
+					}
+				},
+				restoreUnsentInput: input => { given.push(input); return taken; },
+			});
+			await composer.submit(false);
+			const draft = readNewChatDraftState(storageService);
+
+			assert.deepStrictEqual({
+				given: given.map(input => ({ ...input, attachments: input.attachments.map(entry => entry.id) })),
+				saved: draft && { inputText: draft.inputText, attachments: draft.attachments.map(entry => entry.id), references: draft.references?.map(entry => entry.id) },
+			}, {
+				given: [{ inputText: 'Fix #a.ts', attachments: ['context'], references: [reference] }],
+				saved,
+			});
+		});
+	}
+
+	test('gives back no input of a send whose composer is still there, that went out, or whose host keeps its input in a snapshot', async () => {
+		const given: string[] = [];
+		const restoreUnsentInput = (input: IChatDraft) => { given.push(input.inputText); return true; };
+		await createComposer({ sendResult: false, restoreUnsentInput }).composer.submit(false);
+		await createComposer({ sendResult: true, disposeDuringSend: true, restoreUnsentInput }).composer.submit(false);
+		await createComposer({ sendResult: false, disposeDuringSend: true, restoreUnsentInput, inputSnapshot: new ComposerInputSnapshot() }).composer.submit(false);
+		assert.deepStrictEqual(given, []);
+	});
+
+	test('shows the input of a send whose composer is gone only while its own input is empty and it does not send', () => {
+		const reference: IDynamicVariable = { id: 'file', range: new Range(1, 5, 1, 10), data: 'a.ts' };
+		const input: IChatDraft = { inputText: 'Fix #a.ts', attachments: [context], references: [reference] };
+		const empty = createComposer({ text: '', attachments: [] });
+		const typed = createComposer({ text: 'Typed', attachments: [] });
+		const sending = createComposer({ text: '', attachments: [] });
+		Reflect.get(sending.composer, '_sending').set(true, undefined);
+
+		assert.deepStrictEqual({
+			empty: { restored: empty.composer.restoreUnsentInput(input), input: empty.state().input, references: empty.state().restoredReferences },
+			typed: { restored: typed.composer.restoreUnsentInput(input), input: typed.state().input },
+			sending: { restored: sending.composer.restoreUnsentInput(input), input: sending.state().input },
+		}, {
+			empty: { restored: true, input: { text: 'Fix #a.ts', attachments: ['context'], enabled: true }, references: [reference] },
+			typed: { restored: false, input: { text: 'Typed', attachments: [], enabled: true } },
+			sending: { restored: false, input: { text: '', attachments: [], enabled: true } },
+		});
+	});
+
 	for (const confirmed of [true, false]) {
 		test(`keeps the input read-only while the host confirms a send, whose edits would be lost (${confirmed ? 'confirmed' : 'refused'})`, async () => {
 			const confirmation = new DeferredPromise<boolean>();
@@ -581,7 +643,7 @@ suite('SharedChatInputComposer', () => {
 	suite('with an input snapshot of its host, as its input changes', () => {
 
 		/** A chat widget whose input, attachments, inline references and pills change and say so, as the real one's do. */
-		function createEventfulWidget(text: string, attachments: IChatRequestVariableEntry[], references: IDynamicVariable[]) {
+		function createEventfulWidget(text: string, attachments: IChatRequestVariableEntry[], references: IDynamicVariable[], hasModel = true) {
 			const content = store.add(new Emitter<void>());
 			const attachmentsChanged = store.add(new Emitter<void>());
 			const referencesChanged = store.add(new Emitter<void>());
@@ -591,7 +653,7 @@ suite('SharedChatInputComposer', () => {
 				getInput: () => state.text,
 				setInput: (value: string) => { state.text = value; content.fire(); },
 				inputEditor: { onDidChangeModelContent: content.event, getModel: () => undefined, getValue: () => state.text },
-				viewModel: { sessionResource: URI.parse('draft:/chat') },
+				viewModel: hasModel ? { sessionResource: URI.parse('draft:/chat') } : undefined,
 				supportsFileReferences: true,
 				attachmentModel: {
 					get attachments() { return state.attachments; },
@@ -682,6 +744,54 @@ suite('SharedChatInputComposer', () => {
 			}, {
 				input: { text: 'keep me', attachments: ['context'], references: ['a'] },
 				snapshot: { text: 'keep me', attachments: ['context'], references: ['a'] },
+			});
+		});
+
+		test('keeps restored file references in the snapshot while the chat model loads and binds', async () => {
+			const uri = URI.file('/workspace/a.ts');
+			const fileReference: IDynamicVariable = { id: uri.toString(), range: new Range(1, 5, 1, 10), data: uri, isFile: true };
+			const draft: IChatDraft = { inputText: 'Fix #a.ts', attachments: [], references: [fileReference] };
+			const storage = store.add(new InMemoryStorageService());
+			writeNewChatDraftState(storage, draft);
+			const snapshot = new ComposerInputSnapshot({ input: readNewChatDraftState(storage)! });
+			const { widget, state, pillsChanged } = createEventfulWidget('', [], [], false);
+			const loading = new DeferredPromise<{ object: object; dispose(): void }>();
+			Object.assign(widget, {
+				setModel: () => {
+					widget.viewModel = { sessionResource: URI.parse('draft:/chat') };
+					state.text = '';
+					state.references = [];
+				},
+			});
+			const composer: SharedChatInputComposer = Object.assign(createSnapshotComposer(widget, snapshot), {
+				_store: store.add(new DisposableStore()),
+				_modelRef: store.add(new MutableDisposable()),
+				_modelBinding: 0,
+				chatService: { acquireOrLoadSession: () => loading.p },
+			});
+
+			Reflect.get(SharedChatInputComposer.prototype, '_restoreInput').call(composer, widget);
+			const beforeBinding = snapshot.get().input;
+			const binding = Reflect.get(SharedChatInputComposer.prototype, '_bindModel').call(composer, URI.parse('draft:/chat')) as Promise<void>;
+			state.text = 'Fix \uFFFC';
+			state.references = [];
+			widget.getInput = () => state.text.replace('\uFFFC', '#a.ts');
+			widget.input.inlineAttachments.project = references => ({ references: state.text.includes('\uFFFC') ? [fileReference] : references });
+			pillsChanged.fire();
+			const whileCollapsed = snapshot.get().input;
+			await loading.complete({ object: {}, dispose: () => { } });
+			await binding;
+			writeNewChatDraftState(storage, snapshot.get().input);
+			const reopened = readNewChatDraftState(storage);
+
+			const summarize = (input: IChatDraft | undefined) => ({
+				text: input?.inputText,
+				attachments: input?.attachments.map(entry => entry.id),
+				references: input?.references?.map(entry => ({ id: entry.id, range: { ...entry.range }, data: entry.data, isFile: entry.isFile })),
+			});
+			const expected = summarize(draft);
+			assert.deepStrictEqual({ beforeBinding: summarize(beforeBinding), whileCollapsed: summarize(whileCollapsed), bound: summarize(composer.getDraft()), reopened: summarize(reopened) }, {
+				beforeBinding: expected, whileCollapsed: expected, bound: expected, reopened: expected,
 			});
 		});
 
@@ -1163,10 +1273,12 @@ suite('SharedChatInputComposer', () => {
 		assert.deepStrictEqual(busy.filter(value => value !== ''), []);
 	}));
 
-	test('renders without an overflow widgets element of its own, so suggest shows in the window its chat widget is attached to later, such as the Agents Launcher\'s', () => {
+	function renderComposer(voiceTarget?: boolean) {
 		const renderStore = store.add(new DisposableStore());
 		const windowContainer = dom.$('.monaco-workbench');
 		let widgetOptions: IChatWidgetViewOptions | undefined;
+		let selectedComposer: SharedChatInputComposer | undefined;
+		const transitions: string[] = [];
 		const widget = {
 			render: () => { },
 			setVisible: () => { },
@@ -1176,13 +1288,20 @@ suite('SharedChatInputComposer', () => {
 			inputEditor: { onDidChangeModelContent: Event.None },
 			attachmentModel: { onDidChange: Event.None },
 			scopedContextKeyService: new MockContextKeyService(),
-			input: { gettingStartedTipContainerElement: dom.$('div'), registerChatPetHorizontalPlatformProvider: () => Disposable.None },
+			input: { gettingStartedTipContainerElement: dom.$('div'), registerChatPetHorizontalPlatformProvider: () => Disposable.None, onDidChangeContext: Event.None },
 			inputPart: {},
 			dispose: () => { },
 		};
 		const composer: SharedChatInputComposer = Object.assign(Object.create(SharedChatInputComposer.prototype), {
 			_store: renderStore,
-			options: { session: constObservable(undefined) },
+			options: { session: constObservable(undefined), voiceTarget },
+			newChatVoiceTargetService: {
+				beginVoiceTransition: () => {
+					transitions.push('begin');
+					return toDisposable(() => transitions.push('end'));
+				},
+				setActive: (target: SharedChatInputComposer) => { selectedComposer = target; },
+			},
 			contextKeyService: new MockContextKeyService(),
 			layoutService: { getContainer: () => windowContainer },
 			sessionsProvidersService: { onDidChangeProviders: Event.None },
@@ -1206,10 +1325,14 @@ suite('SharedChatInputComposer', () => {
 			_renderAttachmentOffset: () => { },
 		});
 
+		composer.render(dom.$('div'), dom.$('div'));
+		return { composer, widgetOptions, windowContainer, transitions, get selectedComposer() { return selectedComposer; } };
+	}
+
+	test('renders without an overflow widgets element of its own, so suggest shows in the window its chat widget is attached to later, such as the Agents Launcher\'s', () => {
 		// Rendered detached, as its view renders before a window, such as the Agents Launcher's, attaches it. An element the
 		// composer put into a window's container now would stay in the main window; the chat widget's own one follows it.
-		composer.render(dom.$('div'), dom.$('div'));
-
+		const { widgetOptions, windowContainer } = renderComposer();
 		assert.deepStrictEqual({
 			overflowWidgetsElement: widgetOptions?.editorOverflowWidgetsDomNode,
 			windowContainerChildren: windowContainer.childElementCount,
@@ -1218,4 +1341,20 @@ suite('SharedChatInputComposer', () => {
 			windowContainerChildren: 0,
 		});
 	});
+
+	for (const enabled of [true, false]) {
+		test(`a voice invocation ${enabled ? 'selects its own draft composer' : 'refuses a host excluded from voice'}`, () => {
+			const rendered = renderComposer(enabled);
+			const target = rendered.widgetOptions!.resolveVoiceTarget!();
+			assert.deepStrictEqual({
+				target: target?.toString(),
+				selected: rendered.selectedComposer === rendered.composer,
+				transitions: rendered.transitions,
+			}, {
+				target: enabled ? 'sessions-voice://new-chat/composer' : undefined,
+				selected: enabled,
+				transitions: enabled ? ['begin', 'end'] : [],
+			});
+		});
+	}
 });

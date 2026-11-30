@@ -338,6 +338,54 @@ export interface IAgentMaterializeChatEvent {
 export type AgentProvider = string;
 export type AgentSandboxCertificateOperation = 'install' | 'rotate' | 'remove';
 
+/** One host dependency of the command sandbox, as the runtime's `sandbox.checkRequirements` reports it. */
+export interface IAgentSandboxRequirement {
+	/** Stable identifier, such as `bubblewrap`, `slirp4netns` or `namespaces`. Later runtimes can add identifiers. */
+	readonly id: string;
+	readonly label: string;
+	readonly kind: string;
+	/** `ok`, `missing`, `outdated`, `blocked` or `unknown`. */
+	readonly status: string;
+	/** `install` when the report's install command fixes it, `manual` when the user must change the host, otherwise `none`. */
+	readonly fix: string;
+	readonly expected?: string;
+	readonly actual?: string;
+	readonly package?: string;
+	/** What is wrong and, for a manual fix, what to change. */
+	readonly detail?: string;
+	/** Command that makes the manual change `detail` describes, when the runtime knows one and this user can become root on the kernel it changes. */
+	readonly fixCommand?: IAgentSandboxFixCommand;
+}
+
+/** A host change, such as loading a kernel module or setting a sysctl, that fixes a manual sandbox requirement. */
+export interface IAgentSandboxFixCommand {
+	/** Program and arguments, built by the runtime from its own table. Starts with `sudo` unless the runtime runs as root. */
+	readonly argv: readonly string[];
+	/** The change weakens a security setting for every program on the machine, so it needs consent of its own. */
+	readonly lowersSecurity: boolean;
+}
+
+/** Every host dependency of the command sandbox and the fixed command that installs the missing ones. */
+export interface IAgentSandboxRequirementsReport {
+	readonly requirements: readonly IAgentSandboxRequirement[];
+	readonly install?: {
+		readonly packageManager: string;
+		readonly packages: readonly string[];
+		/** Program and arguments, built by the runtime from its own package table. Starts with `sudo` unless the runtime runs as root. */
+		readonly argv: readonly string[];
+	};
+	/** Why the sandbox cannot run on this host whatever is installed. */
+	readonly blockedReason?: string;
+}
+
+/** Result of running the sandbox for real to check that its host dependencies work. */
+export interface IAgentSandboxRequirementsVerification {
+	readonly passed: boolean;
+	/** Every check passed, but the runtime probed the host before the fix and must restart to use the sandbox. */
+	readonly restartRequired: boolean;
+	readonly checks: readonly { readonly id: string; readonly passed: boolean; readonly detail?: string }[];
+}
+
 export interface IAgentPluginUninstallRequest {
 	readonly name: string;
 	readonly marketplace: string;
@@ -466,12 +514,13 @@ export type AgentCanvasOpenFailure = 'dismissed' | 'reloaded' | 'mismatchedDecla
 /**
  * The outcome of opening a canvas. `consentRequired` leaves the open pending until it is answered;
  * `consentDenied` means the extension was not allowed to load, and `retryable` whether asking again can help.
+ * `keptForSession` means the runtime keeps the decline for the rest of the session, so only a new session asks again.
  * `failed` is an open the runtime declined for a known {@link AgentCanvasOpenFailure reason}; other failures throw.
  */
 export type AgentCanvasOpenResult =
 	| { readonly kind: 'opened' }
 	| { readonly kind: 'consentRequired'; readonly consent: IAgentExtensionConsentRequest }
-	| { readonly kind: 'consentDenied'; readonly consent: IAgentExtensionConsentRequest; readonly retryable: boolean }
+	| { readonly kind: 'consentDenied'; readonly consent: IAgentExtensionConsentRequest; readonly retryable: boolean; readonly keptForSession?: boolean }
 	| { readonly kind: 'failed'; readonly failure: AgentCanvasOpenFailure };
 
 /** Closes one canvas that a live provider chat presents, notifying its canvas provider. */
@@ -837,6 +886,8 @@ export interface AuthenticateParams {
 	readonly target?: AuthenticateTarget;
 	/** Unverified client-local account selection, stable across token renewals. */
 	readonly accountId?: string;
+	/** The OpenID Connect ID Token issued with `token`. Its claims are unverified, and it is never a bearer credential. */
+	readonly idToken?: string;
 	/** Optional client metadata. Hosts must remain usable when it is absent. */
 	readonly _meta?: Record<string, unknown>;
 }
@@ -1814,7 +1865,7 @@ export interface IAgentToolPendingConfirmationSignal {
 	 * The runtime currently sets it for managed Shell, Read, Edit, and Domain selector asks.
 	 */
 	readonly managedApprovalRequired?: boolean;
-	/** Host-only requirement for an explicit user decision instead of host auto-approval. */
+	/** Host-only requirement for an explicit user decision instead of host auto-approval; only an allow rule the user saved may stand in for it. */
 	readonly requiresUserConfirmation?: true;
 	/**
 	 * Host-only flag indicating that the runtime requested sandbox escalation.
@@ -2130,6 +2181,29 @@ export interface IAgentTurnModelResolution {
 	readonly routed?: IModelRoutedInfo;
 	/** Short notices shown in the turn. */
 	readonly notices: readonly string[];
+	/** The decisions asked of a model to resolve this turn, which the host shows so a pick can be checked. */
+	readonly decisions?: readonly IAgentTurnModelDecision[];
+}
+
+/** A decision an agent asked a model for to resolve a turn's model, as a chat shows it. */
+export interface IAgentTurnModelDecision {
+	/** Who decided, by an id that stays the same across turns, such as a model router's name. A chat's decisions by one decider are shown together. */
+	readonly decider: string;
+	/** The decider's display name. */
+	readonly label: string;
+	/** What was done with the answer, such as "Picked quick". */
+	readonly outcome: string;
+	/** A finished turn: its message is what was sent, and its response is what came back. */
+	readonly turn: Turn;
+	/** The model did not answer. */
+	readonly failed?: boolean;
+}
+
+/** How {@link IAgent.setChatWorkingDirectory} changes a chat's folders. */
+export interface IAgentChatWorkingDirectoryOptions {
+	readonly replaceSessionWorkspace?: boolean;
+	/** The chat's other folders, which it keeps after its new working directory. */
+	readonly additionalDirectories?: readonly URI[];
 }
 
 export interface IAgent {
@@ -2326,6 +2400,10 @@ export interface IAgent {
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
 	/** Manages the host's sandbox CA from saved runtime settings without creating a chat. */
 	manageHostSandboxCertificate?(operation: AgentSandboxCertificateOperation): Promise<void>;
+	/** Lists the host dependencies the command sandbox needs. `network` adds those of a policy that reaches the network. Changes nothing. */
+	checkSandboxRequirements?(): Promise<IAgentSandboxRequirementsReport>;
+	/** Runs the sandbox for real to check its dependencies, and reports whether the runtime must restart to use it. */
+	verifySandboxRequirements?(): Promise<IAgentSandboxRequirementsVerification>;
 	/** Installs the live chat runtime's sandbox certificate after explicit client consent, preserving the advertised chat string. */
 	installSandboxCertificate?(chat: string, scopeId: string): Promise<void>;
 	/** Replaces the live runtime's sandbox CA after explicit client consent. */
@@ -2343,8 +2421,12 @@ export interface IAgent {
 	 */
 	setWorkingDirectory(chat: URI, context: URI | IAgentChatContext, workingDirectory: URI): Promise<void>;
 
-	/** Changes the addressed chat's backing. Shared roots may change only under the host's single-chat catalog lock. */
-	setChatWorkingDirectory?(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: { readonly replaceSessionWorkspace: boolean }): Promise<void>;
+	/**
+	 * Changes the addressed chat's backing. Shared roots may change only under the host's single-chat catalog lock.
+	 * With `additionalDirectories`, the chat keeps those other folders, after `workingDirectory`; otherwise it works
+	 * in `workingDirectory` only. Never with `replaceSessionWorkspace`.
+	 */
+	setChatWorkingDirectory?(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: IAgentChatWorkingDirectoryOptions): Promise<void>;
 
 	/** Return bounded diagnostics for an in-flight turn when supported. */
 	getTurnDiagnosticSnapshot?(chat: URI, turnId: string): IAgentTurnDiagnosticSnapshot | undefined;

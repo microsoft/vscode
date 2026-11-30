@@ -363,6 +363,20 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.deepStrictEqual({ pressed, released: pick.keyMods.alt }, { pressed: true, released: false });
 	});
 
+	test('a quick pick with hidden input names the focused list from its title unless explicitly labelled', () => {
+		const picker = store.add(controller.createQuickPick());
+		picker.title = 'When to Send';
+		picker.placeholder = 'Filter times';
+		picker.hideInput = true;
+		picker.items = [{ label: 'In 5 Minutes' }];
+		picker.show();
+
+		const list = mainWindow.document.activeElement;
+		const titleLabel = list?.getAttribute('aria-label');
+		picker.ariaLabel = 'Delivery options';
+		assert.deepStrictEqual([list?.getAttribute('role'), titleLabel, list?.getAttribute('aria-label')], ['listbox', 'When to Send', 'Delivery options']);
+	});
+
 	test('removes its widget from the container when disposed', () => {
 		const pick = store.add(controller.createQuickPick());
 		pick.show();
@@ -1346,7 +1360,8 @@ suite('QuickInput item hover layout', () => {
 				return {
 					getLabel() { return ''; },
 					getAriaLabel() { return ''; },
-					getElectronAccelerator() { return null; },
+					getElectronGlobalShortcutAccelerator() { return null; },
+					getElectronMenuAccelerator() { return null; },
 					getUserSettingsLabel() { return null; },
 					isWYSIWYG() { return false; },
 					hasMultipleChords() { return false; },

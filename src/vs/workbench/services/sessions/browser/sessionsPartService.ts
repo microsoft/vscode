@@ -22,7 +22,8 @@ export interface ISessionGridSlot {
 	readonly placement?: ISessionGridPlacement;
 }
 
-export type SessionGridRequest = { readonly type: 'arrange' } | { readonly type: 'restore'; readonly grid: ISerializedGrid };
+/** A one-time change of the grid's geometry, delivered with its panes; a `reordered` swap's panes already give them swapped. */
+export type SessionGridRequest = { readonly type: 'arrange' | 'even' } | { readonly type: 'swap'; readonly first: string; readonly second: string; readonly reordered: boolean } | { readonly type: 'restore'; readonly grid: ISerializedGrid };
 
 /**
  * A session view hosted by the Sessions part, as seen by services and actions.
@@ -62,6 +63,11 @@ export interface ISessionView {
 	closeChatGroup(chatResource: URI): Promise<boolean>;
 
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult;
+	/**
+	 * Identifies the workspace selection of the new chat the view shows, changing with each selection from any source, or
+	 * `undefined` without a new chat. See {@link ISelectWorkspaceOptions.expectedSelectionId}.
+	 */
+	getWorkspaceSelectionId(): number | undefined;
 	applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult>;
 	selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult;
 	/** Starts in the environment of a provider's sessions, as choosing it in the Environment picker does. */
