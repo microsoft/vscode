@@ -424,17 +424,6 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return { environment: keepsEnvironment ? environment : undefined, workspace };
 	}
 
-	/**
-	 * Picks `workspace` in the window's stored pick, as {@link pickInboxWorkspace} picks it, for a window owner without a view.
-	 * The filters of every view of the window take it, also of one created later, unless their pick is fixed.
-	 */
-	static pickStoredInboxWorkspace(storageService: IStorageService, logService: ILogService, extUri: IExtUri, workspace: IInboxWorkspaceFilter | undefined): void {
-		const scope = SessionsListFilters.pickInInboxScope(SessionsListFilters.readStoredInboxScope(storageService, logService), workspace, extUri);
-		if (scope) {
-			SessionsListFilters.storeInboxScope(storageService, scope.workspace !== undefined || scope.environment !== undefined ? JSON.stringify(scope) : undefined);
-		}
-	}
-
 	private readInboxScope(logService: ILogService): IInboxScope {
 		return SessionsListFilters.readStoredInboxScope(this.storageService, logService);
 	}
@@ -661,18 +650,12 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	/**
 	 * Fixes the picked inbox scope while the user can't change it, so that resetting it, undoing a reset, or reading the
 	 * filters again, such as of another profile, keeps it.
-	 * @param keepPick when unfixing, keeps the fixed pick and stores it as the user's, rather than reading the stored pick again
 	 */
-	setInboxScopeFixed(fixed: boolean, keepPick?: boolean): void {
+	setInboxScopeFixed(fixed: boolean): void {
 		if (this.inboxScopeFixed === fixed) {
 			return;
 		}
 		this.inboxScopeFixed = fixed;
-
-		if (!fixed && keepPick) {
-			this.storeInboxScope(this.hasInboxScope ? JSON.stringify(this._inboxScope) : undefined);
-			return;
-		}
 
 		// While fixed, the list ignored what was stored: pick up the stored scope again
 		if (!fixed) {

@@ -46,14 +46,14 @@ suite('AgentsModeEditorHistoryContribution', () => {
 	test('saves the history when the window enters Agents mode and restores it when it leaves, however it switches, and leaves it alone when a switch fails', () => {
 		const { willChange, didChange, record } = createContribution(false);
 		assert.deepStrictEqual({
-			enter: record(() => { willChange.fire({ active: true, resumed: false }); didChange.fire(true); }),
-			leave: record(() => { willChange.fire({ active: false, resumed: false }); didChange.fire(false); }),
+			enter: record(() => { willChange.fire({ active: true }); didChange.fire(true); }),
+			leave: record(() => { willChange.fire({ active: false }); didChange.fire(false); }),
 			// Entering fails after the window was about to enter: the history was not cleared, and the next entry keeps what it saved
-			failedEntry: record(() => willChange.fire({ active: true, resumed: false })),
-			enterAgain: record(() => { willChange.fire({ active: true, resumed: false }); didChange.fire(true); }),
+			failedEntry: record(() => willChange.fire({ active: true })),
+			enterAgain: record(() => { willChange.fire({ active: true }); didChange.fire(true); }),
 			// Leaving fails before the window left: the history stays saved until it leaves, or starts outside the mode
-			failedLeave: record(() => willChange.fire({ active: false, resumed: false })),
-			leaveAgain: record(() => { willChange.fire({ active: false, resumed: false }); didChange.fire(false); }),
+			failedLeave: record(() => willChange.fire({ active: false })),
+			leaveAgain: record(() => { willChange.fire({ active: false }); didChange.fire(false); }),
 		}, {
 			enter: ['save'],
 			leave: ['restore'],

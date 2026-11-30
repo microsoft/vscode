@@ -13,7 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService, NullLoggerService } from '../../../log/common/log.js';
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
 import { IAgentHostConnection, IAgentHostShutdownRequest, IAgentHostStarter, IAgentHostStartRequest } from '../../common/agent.js';
-import type { IAgentHostProcessExitDiagnostics, IAgentHostProcessExitEvent } from '../../common/agentHostProcessExit.js';
+import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitDiagnostics, type IAgentHostProcessExitEvent } from '../../common/agentHostProcessExit.js';
 import { AgentHostOTelPolicyState, buildAgentHostOTelEnv, IAgentHostOTelSettings } from '../../common/agentService.js';
 import { AgentHostProcessManager } from '../../node/agentHostService.js';
 
@@ -413,6 +413,17 @@ suite('AgentHostProcessManager', () => {
 				{ eventName: 'agentHost.processError', data: { hostLaunchKind: 'vscode_main_process', kind: 'unexpectedExit', code: 17, restartCount: 5, willRestart: false, isError: true } },
 			],
 		});
+	});
+
+	test('restarts a host that exits at a client\'s request without reporting a crash or using the restart budget', async () => {
+		const { starter, telemetryService } = await createManager();
+
+		for (let i = 0; i < 7; i++) {
+			starter.fireProcessExit(AgentHostRestartRequestedExitCode);
+			await starter.waitForStartCount(i + 2);
+		}
+
+		assert.deepStrictEqual({ startCount: starter.startCount, errorEvents: telemetryService.errorEvents }, { startCount: 8, errorEvents: [] });
 	});
 
 	test('retries a failed start on the next connection request', async () => {
