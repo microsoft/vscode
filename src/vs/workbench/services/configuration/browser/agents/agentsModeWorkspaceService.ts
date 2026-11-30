@@ -30,7 +30,7 @@ import { IUserDataProfileService } from '../../../userDataProfile/common/userDat
 import { IConfigurationCache, IEditableWorkspaceContextService, IWorkbenchConfigurationService, RestrictedSettings } from '../../common/configuration.js';
 import { WorkspaceService } from '../configurationService.js';
 import { AgentsConfigurationService } from './agentsConfigurationService.js';
-import { AgentsWorkspaceContextService } from './agentsWorkspaceContextService.js';
+import { AgentsWorkspaceContextService, IMountName } from './agentsWorkspaceContextService.js';
 import { IAgentsModeWillChangeEvent } from '../../../agentsMode/common/agentsMode.js';
 
 /**
@@ -424,6 +424,17 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	setWorkbenchScope(scope: URI | undefined): void { this.active.setWorkbenchScope(scope); }
 	resetWorkbenchScope(): void { this.active.resetWorkbenchScope(); }
 
+	/**
+	 * Shows folders in the window while in Agents mode, rather than at the user's request: participants of the change
+	 * that act on the user's behalf, such as the prompt to trust added folders, don't take part, and a change that is
+	 * no longer `isCurrent` once its participants are done changes no folders. A `name` names the workspace in the same
+	 * change as its folders. Does nothing outside Agents mode.
+	 */
+	mountWindowFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean, name?: IMountName): Promise<void> {
+		const workspace = this._isAgentsMode ? this.agentsWorkspace.value : undefined;
+		return workspace ? workspace.mountFolders(foldersToAdd, foldersToRemove, index, () => isCurrent() && this.agentsWorkspace.value === workspace, name) : Promise.resolve();
+	}
+
 	// #endregion
 
 	// #region IWorkbenchConfigurationService
@@ -488,10 +499,15 @@ class ActiveAgentsWorkspace implements ActiveWorkspace {
 
 	declare readonly _serviceBrand: undefined;
 
+	// The window's own folder mounts are not the user's: the window's participants, such as its prompt to trust added folders, don't take part
+	readonly onWillChangeWorkspaceFolders: Event<IWorkspaceFoldersWillChangeEvent>;
+
 	constructor(
 		private readonly workspace: AgentsWorkspaceContextService,
 		private readonly configuration: AgentsConfigurationService,
-	) { }
+	) {
+		this.onWillChangeWorkspaceFolders = Event.filter(workspace.onWillChangeWorkspaceFolders, e => !workspace.isMountChange(e));
+	}
 
 	get onDidChangeConfiguration() { return this.configuration.onDidChangeConfiguration; }
 	get onDidChangeRestrictedSettings() { return this.configuration.onDidChangeRestrictedSettings; }
@@ -499,7 +515,6 @@ class ActiveAgentsWorkspace implements ActiveWorkspace {
 	get onDidChangeWorkbenchScope() { return this.workspace.onDidChangeWorkbenchScope; }
 	get onDidChangeWorkbenchMode() { return this.workspace.onDidChangeWorkbenchMode; }
 	get onDidChangeWorkspaceName() { return this.workspace.onDidChangeWorkspaceName; }
-	get onWillChangeWorkspaceFolders() { return this.workspace.onWillChangeWorkspaceFolders; }
 	get onDidChangeWorkspaceFolders() { return this.workspace.onDidChangeWorkspaceFolders; }
 	get restrictedSettings() { return this.configuration.restrictedSettings; }
 
