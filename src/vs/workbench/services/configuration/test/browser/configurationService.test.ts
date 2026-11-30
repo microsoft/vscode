@@ -1495,14 +1495,14 @@ suite('WorkspaceContextService - Folder', () => {
 		const workspace = await createSwitchWorkspace('a', ['SwitchA'], { [workspaceKey]: 'a' });
 		await testObject.switchWorkspace(workspace, { mode: WorkbenchMode.Editor });
 
-		// The workspace file gains a folder, whose validation is held while the window switches to an empty workspace
+		// The workspace file gains a folder, whose validation is held while the window is asked to switch to an empty workspace
 		await folderFileService.writeFile(workspace.configPath, VSBuffer.fromString(JSON.stringify({ folders: [{ path: 'SwitchA' }, { uri: heldFolder.toString() }], settings: { [workspaceKey]: 'b' } })));
 		const validating = held.holdStat();
 		const reload = testObject.reloadConfiguration(ConfigurationTarget.WORKSPACE);
 		await validating;
-		await testObject.switchWorkspace({ id: 'other' }, { mode: WorkbenchMode.Editor });
+		const switching = testObject.switchWorkspace({ id: 'other' }, { mode: WorkbenchMode.Editor });
 		held.release();
-		await reload;
+		await Promise.all([reload, switching]);
 
 		const actual = testObject.getWorkspace();
 		assert.deepStrictEqual(

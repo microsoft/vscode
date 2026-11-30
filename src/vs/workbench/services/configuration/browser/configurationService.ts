@@ -131,8 +131,6 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	public readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = this._onDidChangeWorkbenchMode.event;
 
 	private workbenchMode: WorkbenchMode = WorkbenchMode.Editor;
-	/** Changes with each update of the workspace, so that asynchronous work for a previous one applies nothing. */
-	private workspaceGeneration = 0;
 
 	private isWorkspaceTrusted: boolean = true;
 
@@ -184,7 +182,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 
 		this.workspaceConfiguration = this._register(new WorkspaceConfiguration(configurationCache, fileService, uriIdentityService, logService));
 		this._register(this.workspaceConfiguration.onDidUpdateConfiguration(fromCache => {
-			this.onWorkspaceConfigurationChanged(fromCache).then(() => {
+			this.queueWorkspaceConfigurationChanged(fromCache).then(() => {
 				this.workspace.initialized = this.workspaceConfiguration.initialized;
 				this.checkAndMarkWorkspaceComplete(fromCache);
 			});
@@ -456,7 +454,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		}
 
 		await this.instantiationService.invokeFunction(accessor => this.workspaceConfiguration.setFolders(folders, accessor.get(IJSONEditingService)));
-		return this.onWorkspaceConfigurationChanged(false);
+		return this.onWorkspaceConfigurationChanged(false); // already in the workspace editing queue, as part of updating the folders
 	}
 
 	private contains(resources: URI[], toCheck: URI): boolean {
@@ -717,7 +715,6 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		let previousScope: URI | undefined;
 		let previousWorkspace: Workspace | undefined;
 		const previousMode = this.workbenchMode;
-		this.workspaceGeneration++;
 
 		if (hasWorkspaceBefore) {
 			previousState = this.getWorkbenchState();
@@ -867,7 +864,13 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			return this.onWorkspaceFolderConfigurationChanged(this.workspace.folders[0]);
 		}
 		if (workbenchState === WorkbenchState.WORKSPACE) {
-			return this.workspaceConfiguration.reload().then(() => this.onWorkspaceConfigurationChanged(false));
+			return this.workspaceEditingQueue.queue(async () => {
+				// The window may have switched to another workspace while this waited
+				if (this.getWorkbenchState() === WorkbenchState.WORKSPACE) {
+					await this.workspaceConfiguration.reload();
+					await this.onWorkspaceConfigurationChanged(false);
+				}
+			});
 		}
 	}
 
@@ -1019,9 +1022,18 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		this.triggerConfigurationChange(change, previous, ConfigurationTarget.USER);
 	}
 
+	/**
+	 * Handles a change of the workspace file in turn with the workspace edits and switches, so that none of them interleave
+	 * and a change handles the workspace file of the workspace current by then. Must not be awaited by an edit or switch,
+	 * nor by a participant of one, such as of {@link onWillChangeWorkspaceFolders}: they run in the same queue.
+	 */
+	private queueWorkspaceConfigurationChanged(fromCache: boolean): Promise<void> {
+		return this.workspaceEditingQueue.queue(() => this.onWorkspaceConfigurationChanged(fromCache));
+	}
+
+	/** Runs as part of a workspace edit or switch, or queued with them; see {@link queueWorkspaceConfigurationChanged}. */
 	private async onWorkspaceConfigurationChanged(fromCache: boolean): Promise<void> {
 		if (this.workspace && this.workspace.configuration) {
-			const generation = this.workspaceGeneration;
 			let newFolders = toWorkspaceFolders(this.workspaceConfiguration.getFolders(), this.workspace.configuration, this.uriIdentityService.extUri);
 
 			// Validate only if workspace is initialized
@@ -1031,9 +1043,6 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				/* If changed validate new folders */
 				if (added.length || removed.length || changed.length) {
 					newFolders = await this.toValidWorkspaceFolders(newFolders);
-					if (generation !== this.workspaceGeneration) {
-						return; // the workspace was updated, such as switched to another one, while validating: the result is stale
-					}
 				}
 				/* Otherwise use existing */
 				else {
