@@ -47,8 +47,13 @@ export async function resolveLinesDiffComputerWithFallback(
 		const verifyDiff = (diff: LinesDiff) => verify ? verifyLinesDiff(diff, originalLines, modifiedLines, options.ignoreTrimWhitespace) : undefined;
 		const computeBuiltin = (fallback: DiffFallbackReason): ILinesDiffWithFallback => {
 			// The fallback only gets the time that the package left (0 means no limit).
-			const maxComputationTimeMs = options.maxComputationTimeMs === 0 ? 0 : Math.max(1, options.maxComputationTimeMs - stopWatch.elapsed());
-			const result = linesDiffComputers.getDefault().computeDiff(originalLines, modifiedLines, { ...options, maxComputationTimeMs });
+			const remainingMs = options.maxComputationTimeMs - stopWatch.elapsed();
+			const maxComputationTimeMs = options.maxComputationTimeMs === 0 ? 0 : Math.max(1, remainingMs);
+			let result = linesDiffComputers.getDefault().computeDiff(originalLines, modifiedLines, { ...options, maxComputationTimeMs });
+			if (options.maxComputationTimeMs !== 0 && remainingMs <= 0 && !result.hitTimeout) {
+				// The package used up the time already, even if the fallback finished immediately.
+				result = new LinesDiff(result.changes, result.moves, true);
+			}
 			return { result, validity: verifyDiff(result), fallback };
 		};
 

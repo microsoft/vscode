@@ -129,10 +129,20 @@ suite('EditorWebWorker', () => {
 					return invalidDiff;
 				});
 				const computeDiff = await resolveLinesDiffComputerWithFallback('advanced-external', () => slowInvalidComputer);
-				computeDiff(original, modified, { ...options, maxComputationTimeMs: 1000 }, true);
-				computeDiff(original, modified, options, true);
+				const results = [
+					computeDiff(original, modified, { ...options, maxComputationTimeMs: 1000 }, true),
+					computeDiff(original, modified, options, true),
+					computeDiff(original, modified, { ...options, maxComputationTimeMs: 10 }, true),
+				];
 				const budgets = stub.getCalls().map(c => c.args[2].maxComputationTimeMs);
-				assert.deepStrictEqual(budgets.map(b => b === 0 ? 'no limit' : 0 < b && b < 1000 ? 'remaining time' : b), ['remaining time', 'no limit']);
+				assert.deepStrictEqual({
+					budgets: budgets.map(b => b === 0 ? 'no limit' : 0 < b && b < 1000 ? 'remaining time' : b),
+					hitTimeout: results.map(r => r.result.hitTimeout),
+				}, {
+					budgets: ['remaining time', 'no limit', 'remaining time'],
+					// The package used up the 10 ms already.
+					hitTimeout: [false, false, true],
+				});
 			} finally {
 				stub.restore();
 			}

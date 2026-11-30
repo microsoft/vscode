@@ -12,7 +12,7 @@ import { Range } from '../../core/range.js';
 import { ArrayText } from '../../core/text/abstractText.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions, LinesDiff, MovedText } from '../linesDiffComputer.js';
 import { DetailedLineRangeMapping, LineRangeMapping, lineRangeMappingFromRangeMappings, RangeMapping } from '../rangeMapping.js';
-import { DateTimeout, DiffAlgorithmResult, InfiniteTimeout, ITimeout, SequenceDiff } from './algorithms/diffAlgorithm.js';
+import { DateTimeout, InfiniteTimeout, ITimeout, SequenceDiff } from './algorithms/diffAlgorithm.js';
 import { DynamicProgrammingDiffing } from './algorithms/dynamicProgrammingDiffing.js';
 import { MyersDiffAlgorithm } from './algorithms/myersDiffAlgorithm.js';
 import { computeMovedLines } from './computeMovedLines.js';
@@ -159,7 +159,9 @@ export class DefaultLinesDiffComputer implements ILinesDiffComputer {
 
 		let moves: MovedText[] = [];
 		if (options.computeMoves) {
-			moves = this.computeMoves(changes, originalLines, modifiedLines, originalLinesHashes, modifiedLinesHashes, timeout, considerWhitespaceChanges, options);
+			const result = this.computeMoves(changes, originalLines, modifiedLines, originalLinesHashes, modifiedLinesHashes, timeout, considerWhitespaceChanges, options);
+			moves = result.moves;
+			hitTimeout ||= result.hitTimeout;
 		}
 
 		// Make sure all ranges are valid
@@ -205,7 +207,7 @@ export class DefaultLinesDiffComputer implements ILinesDiffComputer {
 		timeout: ITimeout,
 		considerWhitespaceChanges: boolean,
 		options: ILinesDiffComputerOptions,
-	): MovedText[] {
+	): { moves: MovedText[]; hitTimeout: boolean } {
 		const moves = computeMovedLines(
 			changes,
 			originalLines,
@@ -214,32 +216,36 @@ export class DefaultLinesDiffComputer implements ILinesDiffComputer {
 			hashedModifiedLines,
 			timeout,
 		);
+		let hitTimeout = false;
 		const movesWithDiffs = moves.map(m => {
 			const moveChanges = this.refineDiff(originalLines, modifiedLines, new SequenceDiff(
 				m.original.toOffsetRange(),
 				m.modified.toOffsetRange(),
 			), timeout, considerWhitespaceChanges, options);
+			hitTimeout ||= moveChanges.hitTimeout;
 			const mappings = lineRangeMappingFromRangeMappings(moveChanges.mappings, new ArrayText(originalLines), new ArrayText(modifiedLines), true);
 			return new MovedText(m, mappings);
 		});
-		return movesWithDiffs;
+		return { moves: movesWithDiffs, hitTimeout };
 	}
 
 	private refineDiff(originalLines: string[], modifiedLines: string[], diff: SequenceDiff, timeout: ITimeout, considerWhitespaceChanges: boolean, options: ILinesDiffComputerOptions, rawChanges?: RangeMapping[]): { mappings: RangeMapping[]; hitTimeout: boolean } {
 		const lineRangeMapping = toLineRangeMapping(diff);
 		const rangeMapping = lineRangeMapping.toRangeMapping2(originalLines, modifiedLines);
 
+		// Once out of time, every remaining region is replaced as a whole, without creating its slices.
+		if (!timeout.isValid()) {
+			rawChanges?.push(rangeMapping);
+			return { mappings: [rangeMapping], hitTimeout: true };
+		}
+
 		const slice1 = new LinesSliceCharSequence(originalLines, rangeMapping.originalRange, considerWhitespaceChanges);
 		const slice2 = new LinesSliceCharSequence(modifiedLines, rangeMapping.modifiedRange, considerWhitespaceChanges);
 
 		const useDynamicProgramming = slice1.length + slice2.length < 500;
-		// Once out of time, every remaining region is replaced as a whole. This is what the
-		// algorithms return when they run out of time, without allocating their tables.
-		const diffResult = !timeout.isValid()
-			? DiffAlgorithmResult.trivialTimedOut(slice1, slice2)
-			: useDynamicProgramming
-				? this.dynamicProgrammingDiffing.compute(slice1, slice2, timeout)
-				: this.myersDiffingAlgorithm.compute(slice1, slice2, timeout);
+		const diffResult = useDynamicProgramming
+			? this.dynamicProgrammingDiffing.compute(slice1, slice2, timeout)
+			: this.myersDiffingAlgorithm.compute(slice1, slice2, timeout);
 
 		let hitTimeout = diffResult.hitTimeout;
 		if (rawChanges) {
