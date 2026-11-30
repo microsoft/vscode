@@ -10,6 +10,7 @@ import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { deepClone } from '../../../../../../base/common/objects.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, IConfigurationNode, IConfigurationPropertySchema } from '../../../../../../platform/configuration/common/configurationRegistry.js';
+import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -36,6 +37,7 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/timeTrave
 import { AgentsConfigurationService } from '../../../browser/agents/agentsConfigurationService.js';
 import { AgentsWorkspaceContextService } from '../../../browser/agents/agentsWorkspaceContextService.js';
 import { getWorkspaceIdentifier } from '../../../../../../platform/workspaces/common/workspaceIdentifier.js';
+import { IWorkspaceFoldersChangeEvent } from '../../../../../../platform/workspace/common/workspace.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { isNative } from '../../../../../../base/common/platform.js';
 import { IUserDataProfileService } from '../../../../userDataProfile/common/userDataProfile.js';
@@ -564,6 +566,26 @@ suite('AgentsConfigurationService', () => {
 		});
 	}));
 
+	test('a mount of the folders that already show, written another way, changes no folders and names the workspace only when it does not name it with its folders', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folder = joinPath(ROOT, 'namedFolder');
+		await fileService.createFolder(folder);
+		await workspaceService.mountFolders([{ uri: folder }], [], undefined, () => true, { value: 'Named' });
+		const folderEvents: string[][] = [];
+		disposables.add(workspaceService.onDidChangeWorkspaceFolders(e => folderEvents.push([...e.added, ...e.removed].map(f => f.uri.path))));
+		const sameFolder = folder.with({ path: `${folder.path}/` });
+
+		await workspaceService.mountFolders([{ uri: sameFolder }], [folder], 0, () => true, { value: undefined, onlyWithFolders: true });
+		const afterFallback = workspaceService.getWorkspace().name;
+		await workspaceService.mountFolders([{ uri: sameFolder }], [folder], 0, () => true, { value: 'Renamed' });
+
+		assert.deepStrictEqual({ afterFallback, afterSession: workspaceService.getWorkspace().name, folders: workspaceService.getWorkspace().folders.map(f => f.uri.path), folderEvents }, {
+			afterFallback: 'Named',
+			afterSession: 'Renamed',
+			folders: [folder.path],
+			folderEvents: [],
+		});
+	}));
+
 	suite('in Agents mode of an editor window', () => {
 
 		setup(async () => {
@@ -740,6 +762,33 @@ suite('AgentsConfigurationService', () => {
 			events: [
 				{ added: [worktree.path], removed: [folder.path], isFolderLocationChange: true },
 				{ added: [folder.path], removed: [worktree.path], isFolderLocationChange: true },
+			],
+		});
+	}));
+
+	test('re-mounting a folder with another name renames it and fires the folder change events', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folder = joinPath(ROOT, 'repo.worktrees', 'isolate-the-workspace');
+		await fileService.writeFile(joinPath(folder, '.vscode', 'settings.json'), VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "folderValue" }'));
+		await workspaceService.addFolders([{ uri: folder, name: 'isolate-the-workspace' }]);
+		const events: { will: boolean; added: string[]; removed: string[]; changed: string[]; name: string }[] = [];
+		const toEvent = (will: boolean, e: IWorkspaceFoldersChangeEvent) => ({ will, added: e.added.map(f => f.uri.path), removed: e.removed.map(f => f.uri.path), changed: e.changed.map(f => f.uri.path), name: workspaceService.getWorkspace().folders[0].name });
+		disposables.add(workspaceService.onWillChangeWorkspaceFolders(e => events.push(toEvent(true, e.changes))));
+		disposables.add(workspaceService.onDidChangeWorkspaceFolders(e => events.push(toEvent(false, e))));
+
+		await workspaceService.updateFolders(0, 1, [{ uri: folder, name: 'agent-host-protocol' }]);
+		await workspaceService.updateFolders(0, 1, [{ uri: folder, name: 'agent-host-protocol' }]);
+
+		assert.deepStrictEqual({
+			folders: workspaceService.getWorkspace().folders.map(f => [f.uri.path, f.name]),
+			value: testObject.getValue('sessionsConfigurationService.testSetting', { resource: folder }),
+			events,
+		}, {
+			folders: [[folder.path, 'agent-host-protocol']],
+			value: 'folderValue',
+			// The same name again changes nothing
+			events: [
+				{ will: true, added: [], removed: [], changed: [folder.path], name: 'isolate-the-workspace' },
+				{ will: false, added: [], removed: [], changed: [folder.path], name: 'agent-host-protocol' },
 			],
 		});
 	}));
@@ -1252,6 +1301,29 @@ suite('AgentsConfigurationService', () => {
 		const defaultValue = testObject.getValue('sessionsConfigurationService.agentsModeDefault');
 		await testObject.updateValue('sessionsConfigurationService.agentsModeDefault', 'userValue');
 		assert.deepStrictEqual({ defaultValue, written: testObject.getValue('sessionsConfigurationService.agentsModeDefault') }, { defaultValue: 'agentsDefault', written: 'userValue' });
+	}));
+
+	test('in Agents mode the workspace file is neither read nor written as Workspace settings', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const workspaceFileContent = JSON.stringify({ folders: [], settings: { 'sessionsConfigurationService.testSetting': 'workspaceValue' } });
+		await fileService.writeFile(workspaceConfigResource, VSBuffer.fromString(workspaceFileContent));
+		const agentsModeService = disposables.add(new AgentsConfigurationService(userDataProfileService, workspaceService, uriIdentityService, fileService, new NullPolicyService(), logService, nullConfigurationCache, TestEnvironmentService, { agentsMode: true }));
+		agentsModeService.acquireInstantiationService(createInstantiationService(agentsModeService));
+		await agentsModeService.initialize();
+
+		const workspaceWrite = await agentsModeService.updateValue('sessionsConfigurationService.testSetting', 'newValue', ConfigurationTarget.WORKSPACE).then(() => 'written', (error: ConfigurationEditingError) => error.code);
+		await agentsModeService.updateValue(ChatAIDisabledSettingId, true);
+
+		assert.deepStrictEqual({
+			workspaceValue: agentsModeService.inspect('sessionsConfigurationService.testSetting').workspaceValue,
+			workspaceWrite,
+			aiDisabled: agentsModeService.inspect(ChatAIDisabledSettingId).userValue,
+			workspaceFile: (await fileService.readFile(workspaceConfigResource)).value.toString(),
+		}, {
+			workspaceValue: undefined,
+			workspaceWrite: ConfigurationEditingErrorCode.ERROR_NO_WORKSPACE_OPENED,
+			aiDisabled: true,
+			workspaceFile: workspaceFileContent,
+		});
 	}));
 
 	test('agentsWindow.default is reflected in inspect', () => {

@@ -26,6 +26,7 @@ import { ISessionWorkspace } from '../../../services/sessions/common/session.js'
 import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../services/workspaces/common/workspaceFolderLabelService.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
+import { sessionWorkspaceGroupLabel } from './views/sessionsListHelpers.js';
 
 /** The folders to mount: a session's workspace, the folder picked in the Sessions filter, or the last ones shown. */
 type MountTarget =
@@ -33,8 +34,20 @@ type MountTarget =
 	| { readonly kind: 'scope'; readonly scope: URI }
 	| { readonly kind: 'lastShown' };
 
-/** Folders to show, and whether they may only be shown while the user trusts them. */
+/**
+ * Folders to show, the name of the workspace showing them, and whether they may only be shown while the user trusts
+ * them. The folders of a session name the workspace; a fallback, the filter folder or the last folders shown, has no
+ * name: it clears the name when it shows other folders and leaves it when it shows the same.
+ */
 interface IFoldersToShow {
+	readonly folders: readonly IWorkspaceFolderCreationData[];
+	readonly name: string | undefined;
+	readonly isFallback: boolean;
+	readonly requiresTrust: boolean;
+}
+
+/** The last folders the window showed, and whether they may only be shown again while the user trusts them. */
+interface IShownFolders {
 	readonly folders: readonly IWorkspaceFolderCreationData[];
 	readonly requiresTrust: boolean;
 }
@@ -73,7 +86,7 @@ class SessionWorkspaceFolderMount extends Disposable {
 	 * The last folders the window showed, kept apart from the empty workspace a quick chat or an untrusted session
 	 * shows for a while, so that they come back when nothing else is to be shown.
 	 */
-	private lastShown: IFoldersToShow | undefined;
+	private lastShown: IShownFolders | undefined;
 
 	/** Counts the changes of the trusted folders, so that a change still in flight can tell trust changed meanwhile. */
 	private trustVersion = 0;
@@ -186,7 +199,7 @@ class SessionWorkspaceFolderMount extends Disposable {
 			if (folders.length === 0 || (lastShown.requiresTrust && !await this.areTrusted(folders))) {
 				return undefined;
 			}
-			return { folders, requiresTrust: lastShown.requiresTrust };
+			return { folders, name: undefined, isFallback: true, requiresTrust: lastShown.requiresTrust };
 		}
 
 		if (target.kind === 'scope') {
@@ -196,7 +209,7 @@ class SessionWorkspaceFolderMount extends Disposable {
 			if (folders.length === 0 || !await this.areTrusted(folders)) {
 				return this.resolveFolders({ kind: 'lastShown' });
 			}
-			return { folders, requiresTrust: true };
+			return { folders, name: undefined, isFallback: true, requiresTrust: true };
 		}
 
 		const workspace = target.workspace;
@@ -212,9 +225,12 @@ class SessionWorkspaceFolderMount extends Disposable {
 		// gated on trust (see `ISessionsService.canOpenSession`); this backstop
 		// keeps paths that bypass that gate (e.g. startup restore) safe too.
 		if (requiresTrust && !await this.areTrusted(folders)) {
-			return { folders: [], requiresTrust };
+			return { folders: [], name: undefined, isFallback: false, requiresTrust };
 		}
-		return { folders, requiresTrust };
+		// The workspace is named as the sessions list groups the session: by the workspace file it was created in, and with
+		// two or more folders and no workspace file, by its workspace's label. One folder names the window itself.
+		const name = folders.length === 0 ? undefined : folders.length > 1 ? sessionWorkspaceGroupLabel(workspace) : workspace?.workspaceConfig?.name;
+		return { folders, name, isFallback: false, requiresTrust };
 	}
 
 	private async getReadableFolders(folders: readonly IWorkspaceFolderCreationData[]): Promise<IWorkspaceFolderCreationData[]> {
@@ -223,23 +239,19 @@ class SessionWorkspaceFolderMount extends Disposable {
 	}
 
 	/**
-	 * Shows `toShow.folders` in the window. `isCurrent` is checked once the change's participants are done, right before
-	 * the folders change: a change that is no longer current changes no folders.
+	 * Shows `toShow.folders` in the window and names the workspace in the same step: a session's folders name it, and
+	 * a fallback clears the name when it shows other folders. In an editor window in Agents mode, the Agents workspace
+	 * decides whether the folders change, and `isCurrent` is checked right before it changes them or the name: a change
+	 * that is no longer current changes neither.
 	 */
 	private async showFolders(toShow: IFoldersToShow, isCurrent: () => boolean): Promise<void> {
 		const folders = toShow.folders;
 		const currentFolders = this.workspaceContextService.getWorkspace().folders;
-		if (folders.length === 0) {
-			if (currentFolders.length > 0) {
-				await this.switchFolders(toShow, () => this.mountFolders([], currentFolders.map(folder => folder.uri), isCurrent)
-					?? this.workspaceEditingService.removeFolders(currentFolders.map(folder => folder.uri), { donotNotifyError: true, force: true }));
-			}
-			return;
-		}
-
-		if (currentFolders.length === 0) {
-			await this.withShowing(toShow, () => this.mountFolders(folders, [], isCurrent)
-				?? this.workspaceEditingService.addFolders([...folders], true));
+		const removed = currentFolders.map(folder => folder.uri);
+		const mount = this.getWindowMount();
+		if (mount) {
+			const update = () => mount.mountWindowFolders([...folders], removed, 0, isCurrent, { value: toShow.name, onlyWithFolders: toShow.isFallback });
+			await (currentFolders.length === 0 ? this.withShowing(toShow, update) : this.switchFolders(toShow, update));
 			return;
 		}
 
@@ -247,23 +259,27 @@ class SessionWorkspaceFolderMount extends Disposable {
 			&& currentFolders.every((folder, index) =>
 				this.uriIdentityService.extUri.isEqual(folder.uri, folders[index].uri)
 				&& folder.name === folders[index].name);
-		if (foldersMatch) {
-			return;
+		if (!foldersMatch) {
+			if (folders.length === 0) {
+				await this.switchFolders(toShow, () => this.workspaceEditingService.removeFolders(removed, { donotNotifyError: true, force: true }));
+			} else if (currentFolders.length === 0) {
+				await this.withShowing(toShow, () => this.workspaceEditingService.addFolders([...folders], true));
+			} else {
+				await this.switchFolders(toShow, () => this.workspaceEditingService.updateFolders(0, currentFolders.length, [...folders], { donotNotifyError: true, force: true }));
+			}
 		}
-
-		await this.switchFolders(toShow, () => this.mountFolders(folders, currentFolders.map(folder => folder.uri), isCurrent)
-			?? this.workspaceEditingService.updateFolders(0, currentFolders.length, [...folders], { donotNotifyError: true, force: true }));
+		if (!toShow.isFallback || !foldersMatch) {
+			this.workspaceEditingService.setWorkspaceName?.(toShow.name);
+		}
 	}
 
 	/**
-	 * Mounts the folders of an editor window in Agents mode, whose change is dropped when no longer `isCurrent` and never
-	 * prompts to trust the folders; `undefined` elsewhere, such as in the Agents window, whose folders change as the user's.
+	 * The Agents-mode workspace of an editor window, which mounts its folders and names it in one change that is dropped
+	 * when no longer current and never prompts to trust the folders; `undefined` elsewhere, such as in the Agents window,
+	 * whose folders change as the user's.
 	 */
-	private mountFolders(foldersToAdd: readonly IWorkspaceFolderCreationData[], foldersToRemove: URI[], isCurrent: () => boolean): Promise<void> | undefined {
-		if (!this.fallBackWhenNoChat || !(this.workspaceContextService instanceof AgentsModeWorkspaceService)) {
-			return undefined;
-		}
-		return this.workspaceContextService.mountWindowFolders([...foldersToAdd], foldersToRemove, 0, isCurrent);
+	private getWindowMount(): AgentsModeWorkspaceService | undefined {
+		return this.fallBackWhenNoChat && this.workspaceContextService instanceof AgentsModeWorkspaceService ? this.workspaceContextService : undefined;
 	}
 
 	private async switchFolders(toShow: IFoldersToShow, update: () => Promise<void>): Promise<void> {

@@ -49,7 +49,7 @@ import { IGitHubInfo, isActiveSessionStatus, ISessionWorkspace, ISessionWorkspac
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { cloneRepository } from '../cloneRepository.js';
 import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
-import { ISessionsRecentWorkspacesService, isWorktreeWorkspaceUri } from '../sessionsRecentWorkspacesService.js';
+import { IRecentWorkspace, ISessionsRecentWorkspacesService, isWorktreeWorkspaceUri } from '../sessionsRecentWorkspacesService.js';
 import { IAgentHostSessionsProvider, isAgentHostEnvironmentAvailable, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
@@ -261,6 +261,8 @@ interface IRestoredWorkspaceSelection {
 	readonly resolved: IResolvedFolderWorkspace;
 	readonly source: NewSessionWorkspacePreselectionSource;
 	readonly origin: WorkspaceSelectionOrigin;
+	/** The workspace the checked folder was picked for. */
+	readonly sessionWorkspaceUri?: URI;
 }
 
 interface IWorkspacePickerTriggerElements {
@@ -337,6 +339,18 @@ export class WorkspacePicker extends Disposable {
 	/** Watches the workspace file of the selected workspace, so that its edits are followed however far back in the history it is. */
 	private readonly _selectedWorkspaceFileWatch = this._register(new MutableDisposable());
 	private _watchedSelectedWorkspaceUri: URI | undefined;
+	/**
+	 * The folders the restored workspace resolved to when its selection was last announced, until another selection. The
+	 * workspace may resolve later or differently: VS Code's recent workspace files load after startup, and the files of
+	 * the Agents' own workspaces are read again after their stored folders.
+	 */
+	private _restoredSessionWorkspaceFolders: string | undefined;
+	/**
+	 * The workspace restored with the selected folder while it is not known, such as one of VS Code's recent workspace
+	 * files before they load, one no longer listed, or one whose file is missing. It is selected while it is known: a
+	 * workspace that is not known is never selected, as a session cannot be created in it. Another selection forgets it.
+	 */
+	private _pendingRestoredSessionWorkspaceUri: URI | undefined;
 	/** The folders the user added to the session of the selection, besides its folder and its workspace's folders. */
 	private _addedSessionFolders: readonly URI[] = [];
 	/** Whether No Workspace is selected, with {@link IWorkspacePickerOptions.ownNoWorkspaceSelection} or {@link _noWorkspaceUnpersisted}. */
@@ -727,6 +741,7 @@ export class WorkspacePicker extends Disposable {
 		let workspaceFolders = new ResourceMap<readonly URI[]>(uri => this.uriIdentityService.extUri.getComparisonKey(uri));
 		this._register(autorun(reader => {
 			const workspaces = this._workspacesEnabled.read(reader) ? this.sessionWorkspacesService.workspaces.read(reader) : [];
+			const historyLoadState = this.recentWorkspacesService.historyLoadState.read(reader);
 			const previousFolders = this._selectedSessionWorkspaceUri && workspaceFolders.get(this._selectedSessionWorkspaceUri);
 			workspaceFolders = new ResourceMap<readonly URI[]>(workspaces.map((workspace): [URI, readonly URI[]] => [workspace.uri, workspace.folders]), uri => this.uriIdentityService.extUri.getComparisonKey(uri));
 			// The selected workspace's folders as last read are kept while it is not listed, such as while its file is read
@@ -735,16 +750,27 @@ export class WorkspacePicker extends Disposable {
 				workspaceFolders.set(this._selectedSessionWorkspaceUri, previousFolders);
 			}
 			if (initialized) {
-				this._updateTriggerLabel();
+				this._resolvePendingRestoredSessionWorkspace();
 				const workspaceUri = this._selectedSessionWorkspaceUri;
 				const folders = workspaceUri && workspaceFolders.get(workspaceUri);
-				if (previousFolders && workspaceUri && folders && this._selectedFolderUri && !this._isSameFolderList(previousFolders, folders)) {
+				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && !this._isSameFolderList(previousFolders, folders);
+				// The selection following its workspace's folders below tells their change once
+				if (!followsWorkspaceFolders) {
+					this._reannounceRestoredSessionWorkspace(historyLoadState !== 'loading');
+				}
+				this._updateTriggerLabel();
+				if (followsWorkspaceFolders && workspaceUri && folders) {
 					if (folders.length && !this.uriIdentityService.extUri.isEqual(folders[0], this._selectedFolderUri)) {
 						// The workspace starts with another folder now: it stays selected, in that folder, where a composer can work in it.
 						// Its file changed, not the user's pick.
 						const source = this._preselectionSource === NewSessionWorkspacePreselectionSource.User ? NewSessionWorkspacePreselectionSource.ProvidedWorkspace : this._preselectionSource;
 						const selectionGeneration = this._selectionGeneration;
+						// A restored selection that follows its workspace keeps following it
+						const restoredSessionWorkspaceFolders = this._restoredSessionWorkspaceFolders;
 						this._selectFolder(folders[0], false, this._selectedResolved?.providerId, false, source, this._selectionOrigin, workspaceUri, this._addedSessionFolders);
+						if (this.uriIdentityService.extUri.isEqual(this._selectedSessionWorkspaceUri, workspaceUri)) {
+							this._restoredSessionWorkspaceFolders = restoredSessionWorkspaceFolders;
+						}
 						if (this.uriIdentityService.extUri.isEqual(this._selectedFolderUri, folders[0])) {
 							// The same selection, which followed its workspace. Its generation still changes, for what checked its former folder.
 							this._workspaceFollowingSelections += this._selectionGeneration - selectionGeneration;
@@ -753,6 +779,9 @@ export class WorkspacePicker extends Disposable {
 						this._onDidChangeSelection.fire();
 					}
 					this._onDidChangeSelectedWorkspaceFolders.fire(workspaceUri);
+					if (this._restoredSessionWorkspaceFolders !== undefined) {
+						this._restoredSessionWorkspaceFolders = this._getSelectedSessionWorkspaceFolders();
+					}
 				}
 			}
 			initialized = true;
@@ -795,7 +824,7 @@ export class WorkspacePicker extends Disposable {
 
 		// Restore selected workspace from storage
 		const restored = this._restoreSelectedWorkspace();
-		this._applySelection(restored?.resolved, restored?.source, restored?.origin);
+		this._applySelection(restored?.resolved, restored?.source, restored?.origin, restored?.sessionWorkspaceUri);
 		if (this._selectedResolved) {
 			this._watchForConnectionFailure(this._selectedResolved);
 		} else {
@@ -1582,6 +1611,11 @@ export class WorkspacePicker extends Disposable {
 		const addedSessionFolders = keepsSession
 			? this._addedSessionFolders
 			: this._getAddedSessionFolders(folderUri, sessionWorkspaceUri, options?.sessionFolders);
+		// The draft of a restored selection syncing its folder, and the workspace it was created in, keeps the selection
+		// following its workspace: its folders may have been known only as they were stored
+		const keepsRestoredWorkspace = keepsSession && (!options?.sessionWorkspaceUri || this.uriIdentityService.extUri.isEqual(options.sessionWorkspaceUri, this._selectedSessionWorkspaceUri));
+		const restoredSessionWorkspaceFolders = keepsRestoredWorkspace ? this._restoredSessionWorkspaceFolders : undefined;
+		const pendingRestoredSessionWorkspaceUri = keepsRestoredWorkspace && !options?.sessionWorkspaceUri ? this._pendingRestoredSessionWorkspaceUri : undefined;
 		this._selectFolder(
 			folderUri,
 			options?.fireEvent ?? true,
@@ -1593,6 +1627,8 @@ export class WorkspacePicker extends Disposable {
 			// Before the selection's events, so that its pills never go away meanwhile
 			addedSessionFolders,
 		);
+		this._restoredSessionWorkspaceFolders = restoredSessionWorkspaceFolders;
+		this._pendingRestoredSessionWorkspaceUri = pendingRestoredSessionWorkspaceUri;
 	}
 
 	/** The folders of a session besides its folder and its workspace's folders. */
@@ -1638,6 +1674,8 @@ export class WorkspacePicker extends Disposable {
 		this._connectionStatusWatch.clear();
 		this._selectedFolderUri = undefined;
 		this._selectedResolved = undefined;
+		this._restoredSessionWorkspaceFolders = undefined;
+		this._pendingRestoredSessionWorkspaceUri = undefined;
 		this._noWorkspaceSelected = false;
 		this._noWorkspaceUnpersisted = false;
 		this._preselectionSource = NewSessionWorkspacePreselectionSource.None;
@@ -1732,6 +1770,8 @@ export class WorkspacePicker extends Disposable {
 		this._selectedFolderUri = folderUri;
 		this._selectedSessionWorkspaceUri = sessionWorkspaceUri;
 		this._watchSelectedWorkspaceFile();
+		this._restoredSessionWorkspaceFolders = undefined;
+		this._pendingRestoredSessionWorkspaceUri = undefined;
 		this._addedSessionFolders = addedSessionFolders;
 		this._selectedResolved = resolved;
 		this._noWorkspaceSelected = false;
@@ -1740,7 +1780,7 @@ export class WorkspacePicker extends Disposable {
 		this._preselectionSource = source;
 		this._selectionOrigin = origin;
 		if (persist && this._shouldPersistSelection()) {
-			this.recentWorkspacesService.addRecentWorkspace(folderUri, resolved?.providerId, true);
+			this.recentWorkspacesService.addRecentWorkspace(folderUri, resolved?.providerId, true, sessionWorkspaceUri);
 		}
 		this._updateTriggerLabel();
 		this._onDidChangeSelection.fire();
@@ -1766,12 +1806,21 @@ export class WorkspacePicker extends Disposable {
 	 * Apply a restored selection without firing events or persisting. Used
 	 * during construction and after provider list changes.
 	 */
-	private _applySelection(resolved: IResolvedFolderWorkspace | undefined, source = NewSessionWorkspacePreselectionSource.None, origin = WorkspaceSelectionOrigin.None): void {
-		this._selectedSessionWorkspaceUri = undefined;
+	private _applySelection(resolved: IResolvedFolderWorkspace | undefined, source = NewSessionWorkspacePreselectionSource.None, origin = WorkspaceSelectionOrigin.None, sessionWorkspaceUri?: URI): void {
+		this._selectedSessionWorkspaceUri = resolved ? sessionWorkspaceUri : undefined;
 		this._watchSelectedWorkspaceFile();
 		this._addedSessionFolders = [];
 		this._selectedResolved = resolved;
 		this._selectedFolderUri = resolved?.workspace.folders[0]?.root;
+		// A restored workspace is selected only as it is known, with this folder first, and its file not missing
+		const restoredWorkspace = this.selectedSessionWorkspace;
+		const known = !!restoredWorkspace && !restoredWorkspace.missing;
+		this._pendingRestoredSessionWorkspaceUri = this._selectedSessionWorkspaceUri && !known ? this._selectedSessionWorkspaceUri : undefined;
+		if (this._selectedSessionWorkspaceUri && !known) {
+			this._selectedSessionWorkspaceUri = undefined;
+			this._watchSelectedWorkspaceFile();
+		}
+		this._restoredSessionWorkspaceFolders = this._selectedSessionWorkspaceUri && this._getSelectedSessionWorkspaceFolders();
 		if (resolved) {
 			this._noWorkspaceSelected = false;
 			this._noWorkspaceUnpersisted = false;
@@ -1779,6 +1828,61 @@ export class WorkspacePicker extends Disposable {
 		this._watchSelectedGitHubInfo();
 		this._preselectionSource = resolved ? source : NewSessionWorkspacePreselectionSource.None;
 		this._selectionOrigin = resolved ? origin : WorkspaceSelectionOrigin.None;
+	}
+
+	/**
+	 * Announces the restored selection again when its workspace resolves to other folders than when it was restored, so
+	 * that the draft is in the workspace as it is. A workspace whose file is missing leaves its folder selected alone.
+	 */
+	private _reannounceRestoredSessionWorkspace(historyLoaded: boolean): void {
+		const previous = this._restoredSessionWorkspaceFolders;
+		const workspaceUri = this._selectedSessionWorkspaceUri;
+		if (previous === undefined || !workspaceUri) {
+			return;
+		}
+		// One of VS Code's recent workspace files that can no longer be read is no longer listed, rather than missing: it is
+		// gone once VS Code's history loaded without it, and only not listed for now while it loads
+		const listed = this._workspacesEnabled.get() && !!this.sessionWorkspacesService.getWorkspace(workspaceUri);
+		if (!listed && !historyLoaded) {
+			return;
+		}
+		const folders = this._getSelectedSessionWorkspaceFolders();
+		if (listed && folders === previous) {
+			return;
+		}
+		if (!listed || this.selectedSessionWorkspace?.missing) {
+			// Its folder alone, until the workspace is known again
+			this._pendingRestoredSessionWorkspaceUri = workspaceUri;
+			this._selectedSessionWorkspaceUri = undefined;
+			this._restoredSessionWorkspaceFolders = undefined;
+			this._watchSelectedWorkspaceFile();
+		} else {
+			this._restoredSessionWorkspaceFolders = folders;
+		}
+		// As its workspace's folders change: the draft is replaced keeping its choices
+		this._onDidChangeSelection.fire();
+		this._onDidChangeSelectedWorkspaceFolders.fire(workspaceUri);
+	}
+
+	/** Selects the workspace restored with the selected folder once it is known, with that folder first and its file not missing. */
+	private _resolvePendingRestoredSessionWorkspace(): void {
+		const uri = this._pendingRestoredSessionWorkspaceUri;
+		const workspace = uri && this._selectedFolderUri && this._workspacesEnabled.get() ? this.sessionWorkspacesService.getWorkspace(uri) : undefined;
+		if (!uri || !workspace || workspace.missing || !this.uriIdentityService.extUri.isEqual(workspace.folders[0], this._selectedFolderUri)) {
+			return;
+		}
+		this._pendingRestoredSessionWorkspaceUri = undefined;
+		this._selectedSessionWorkspaceUri = uri;
+		this._watchSelectedWorkspaceFile();
+		this._restoredSessionWorkspaceFolders = this._getSelectedSessionWorkspaceFolders();
+		// As its workspace's folders change: the draft is replaced keeping its choices
+		this._onDidChangeSelection.fire();
+		this._onDidChangeSelectedWorkspaceFolders.fire(uri);
+	}
+
+	private _getSelectedSessionWorkspaceFolders(): string {
+		const workspace = this.selectedSessionWorkspace;
+		return workspace?.missing ? 'missing' : workspace?.folders.map(folder => this.uriIdentityService.extUri.getComparisonKey(folder)).join('\n') ?? '';
 	}
 
 	private _watchSelectedGitHubInfo(): void {
@@ -3033,6 +3137,7 @@ export class WorkspacePicker extends Disposable {
 				resolved: checked,
 				source: NewSessionWorkspacePreselectionSource.CheckedWorkspace,
 				origin: WorkspaceSelectionOrigin.CheckedWorkspace,
+				sessionWorkspaceUri: checked.sessionWorkspaceUri,
 			};
 		}
 
@@ -3103,7 +3208,7 @@ export class WorkspacePicker extends Disposable {
 			this._preselectionSource = restored.source;
 			return false;
 		}
-		this._applySelection(restored.resolved, restored.source, restored.origin);
+		this._applySelection(restored.resolved, restored.source, restored.origin, restored.sessionWorkspaceUri);
 		this._updateTriggerLabel();
 		this._onDidChangeSelection.fire();
 		this._onDidSelectWorkspace.fire(this._selectedFolderUri);
@@ -3354,7 +3459,7 @@ export class WorkspacePicker extends Disposable {
 	 * trigger label reflects the connection state separately
 	 * (spinner / grayed).
 	 */
-	private _restoreCheckedWorkspace(): IResolvedFolderWorkspace | undefined {
+	private _restoreCheckedWorkspace(): IRecentWorkspace | undefined {
 		try {
 			return this.recentWorkspacesService.getRecentWorkspaces(false).find(recent => {
 				const folderUri = recent.workspace.folders[0]?.root;
