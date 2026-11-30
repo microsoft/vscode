@@ -45,7 +45,7 @@ import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_I
 import { getSessionConversationStatusAriaLabel } from '../sessionConversationGroups.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
-import { clearConnectedTabClipping, ConnectedTabOutline, createConnectedTabFill, createConnectedTabOverflow, updateConnectedTabClipping } from '../../../../browser/parts/connectedTabs.js';
+import { clearConnectedTabClipping, updateConnectedTabClipping } from '../../../../browser/parts/editor/connectedTabClipping.js';
 import { CONNECTED_EDITOR_TABS_SELECTOR } from '../../../../browser/parts/editor/editor.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { getChatSessionArchiveActionPresentation, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
@@ -193,7 +193,6 @@ export class ChatCompositeBar extends Disposable {
 		// Tabs row — only shown when the group has multiple chats or is split out.
 		this._tabsRow = $('.chat-composite-bar-tabs-row.modern-ui-editor-tab-strip');
 		this._container.appendChild(this._tabsRow);
-		this._register(this._instantiationService.createInstance(ConnectedTabOutline, this._tabsRow));
 
 		this._tabsContainer = $('.chat-composite-bar-tabs.modern-ui-editor-tab-list');
 		this._tabsContainer.setAttribute('role', 'tablist');
@@ -206,7 +205,11 @@ export class ChatCompositeBar extends Disposable {
 			useShadows: false,
 		}));
 		this._tabsRow.appendChild(this._tabsScrollbar.getDomNode());
-		this._connectedTabOverflowEdge = createConnectedTabOverflow(this._tabsScrollbar.getDomNode());
+		this._connectedTabOverflowEdge = $('.tab-connected-overflow-edge', { 'aria-hidden': true });
+		const connectedTabOverflowRight = $('.tab-connected-overflow-right');
+		connectedTabOverflowRight.appendChild($('.tab-connected-overflow-right-edge'));
+		this._connectedTabOverflowEdge.appendChild(connectedTabOverflowRight);
+		this._tabsScrollbar.getDomNode().appendChild(this._connectedTabOverflowEdge);
 
 		this._sessionActionsContainer = $('.session-chat-tabs-actions');
 		this._tabsRow.appendChild(this._sessionActionsContainer);
@@ -398,7 +401,9 @@ export class ChatCompositeBar extends Disposable {
 		tab.dataset.chatResource = chat.resource.toString();
 		tab.dataset.isMainChat = String(isMainChat);
 
-		const tabFill = createConnectedTabFill(tab, '.chat-composite-bar-tab-fill.modern-ui-editor-tab-fill');
+		const tabFill = $('.chat-composite-bar-tab-fill.modern-ui-editor-tab-fill', { 'aria-hidden': true });
+		tab.appendChild(tabFill);
+		tab.appendChild($('.tab-connected-edge', { 'aria-hidden': true }));
 
 		const labelEl = $('.chat-composite-bar-tab-label.modern-ui-editor-tab-label');
 		const labelWidget = this._tabDisposables.add(new IconLabel(labelEl));

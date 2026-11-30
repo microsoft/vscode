@@ -15,7 +15,6 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -348,7 +347,6 @@ suite('Chat Pet Achievements Editor', () => {
 		service.toggle();
 		const theme = new TestThemeService();
 		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IChatPetService, service);
 		instantiationService.stub(IThemeService, theme);
 		instantiationService.stub(ILogService, new NullLogService());
@@ -462,7 +460,6 @@ suite('Chat Pet Achievements Editor', () => {
 		service.toggle();
 		const theme = new TestThemeService();
 		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IChatPetService, service);
 		instantiationService.stub(IThemeService, theme);
 		instantiationService.stub(ILogService, new NullLogService());
@@ -556,7 +553,6 @@ suite('Chat Pet Achievements Editor', () => {
 		service.toggle();
 		const theme = new TestThemeService();
 		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IChatPetService, service);
 		instantiationService.stub(IThemeService, theme);
 		instantiationService.stub(ILogService, new NullLogService());

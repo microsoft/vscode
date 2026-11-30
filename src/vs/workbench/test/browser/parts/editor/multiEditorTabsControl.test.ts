@@ -238,10 +238,6 @@ suite('MultiEditorTabsControl', () => {
 		return mainWindow.getComputedStyle(tab.querySelector<HTMLElement>(connectedCap ? '.tab-connected-edge' : '.tab-fill')!);
 	}
 
-	function getTabShoulderStroke(tab: HTMLElement): string {
-		return mainWindow.getComputedStyle(tab.closest('.tabs-and-actions-container')!.querySelector('.connected-tab-outline path')!).stroke;
-	}
-
 	function getTabTopAccent(tab: HTMLElement) {
 		const fill = tab.querySelector<HTMLElement>('.tab-fill')!;
 		const indicator = tab.querySelector<HTMLElement>('.tab-border-top-container')!;
@@ -2756,7 +2752,7 @@ suite('MultiEditorTabsControl', () => {
 		}, {
 			fill: 'rgb(22, 78, 99)',
 			fillBorder: 'rgba(0, 0, 0, 0)',
-			outline: ['rgb(34, 211, 238)', '0px', 'inset(1px 0px 7px)'],
+			outline: ['rgb(34, 211, 238)', '0px', 'inset(0px 0px 7px)'],
 			shoulders: ['rgb(22, 78, 99) 3.5px 3.5px 0px 3.5px', 'rgb(22, 78, 99) -3.5px 3.5px 0px 3.5px'],
 			masks: ['none', 'none'],
 		});
@@ -2858,7 +2854,7 @@ suite('MultiEditorTabsControl', () => {
 						capColor: getTabStrokeStyle(tab).borderRightColor,
 						topAccent: getTabStrokeStyle(tab).borderTopColor,
 						capBottom: getTabStrokeStyle(tab).borderBottomWidth,
-						shoulderColor: getTabShoulderStroke(tab),
+						shoulderColor: mainWindow.getComputedStyle(fill, '::after').borderBottomColor,
 						selection: !wrapTabs ? {
 							topAccent: selectedStyle.borderTopColor,
 							topPaint: selectedStyle.backgroundImage,
@@ -3453,7 +3449,7 @@ suite('MultiEditorTabsControl', () => {
 				clippingGap: strip.getBoundingClientRect().bottom - clippingBottom,
 				bottomRadius: fillStyle.borderBottomRightRadius,
 				shoulder: mainWindow.getComputedStyle(fill, '::after').content,
-				shoulderStroke: getTabShoulderStroke(tab),
+				shoulderStroke: [shoulderStyle.borderLeftColor, shoulderStyle.borderBottomColor],
 				shoulderBaselineOffset: fill.getBoundingClientRect().bottom - parseFloat(fillStyle.borderBottomWidth) - parseFloat(shoulderStyle.bottom) - (separatorTop + parseFloat(stripStyle.height)),
 				tabContentHeights: fills.map((rect, index) => rect.height - (index === 1 ? 3 : 0)),
 				hitboxHeights: tabs.map(rect => rect.height),
@@ -3465,8 +3461,8 @@ suite('MultiEditorTabsControl', () => {
 			});
 		}
 		assert.deepStrictEqual(measurements, [
-			{ tabHeight: 'default', stripHeight: 59, wrapping: true, upperRow: false, gap: 0, clippingGap: 0, bottomRadius: '0px', shoulder: '""', shoulderStroke: 'rgb(34, 211, 238)', shoulderBaselineOffset: 0, tabContentHeights: [24, 24], hitboxHeights: [28, 28], bottomJoin: 3, rowGap: 4, overflow: ['visible', 'visible'], separatorOffset: 0, connectionOverlap: 0 },
-			{ tabHeight: 'compact', stripHeight: 51, wrapping: true, upperRow: false, gap: 0, clippingGap: 0, bottomRadius: '0px', shoulder: '""', shoulderStroke: 'rgb(34, 211, 238)', shoulderBaselineOffset: 0, tabContentHeights: [20, 20], hitboxHeights: [24, 24], bottomJoin: 3, rowGap: 4, overflow: ['visible', 'visible'], separatorOffset: 0, connectionOverlap: 0 },
+			{ tabHeight: 'default', stripHeight: 59, wrapping: true, upperRow: false, gap: 0, clippingGap: 0, bottomRadius: '0px', shoulder: '""', shoulderStroke: ['rgb(34, 211, 238)', 'rgb(34, 211, 238)'], shoulderBaselineOffset: 0, tabContentHeights: [24, 24], hitboxHeights: [28, 28], bottomJoin: 3, rowGap: 4, overflow: ['visible', 'visible'], separatorOffset: 0, connectionOverlap: 0 },
+			{ tabHeight: 'compact', stripHeight: 51, wrapping: true, upperRow: false, gap: 0, clippingGap: 0, bottomRadius: '0px', shoulder: '""', shoulderStroke: ['rgb(34, 211, 238)', 'rgb(34, 211, 238)'], shoulderBaselineOffset: 0, tabContentHeights: [20, 20], hitboxHeights: [24, 24], bottomJoin: 3, rowGap: 4, overflow: ['visible', 'visible'], separatorOffset: 0, connectionOverlap: 0 },
 		]);
 	});
 
@@ -4712,7 +4708,7 @@ suite('MultiEditorTabsControl', () => {
 					capReachesBottom: parseFloat(cap.bottom) === 0,
 					strokesAlign: capRight - parseFloat(cap.borderRightWidth) === shoulderLeft,
 					baselineAligns: outline.getBoundingClientRect().bottom === tabs.getBoundingClientRect().bottom,
-					separateStroke: cap.borderRightColor === 'rgba(0, 0, 0, 0)' && capStroke.borderRightColor === 'rgb(243, 133, 24)' && capStroke.clipPath === getTabStrokeStyle(container.querySelector<HTMLElement>('.tab.active')!).clipPath,
+					separateStroke: cap.borderRightColor === 'rgba(0, 0, 0, 0)' && capStroke.borderRightColor === 'rgb(243, 133, 24)' && capStroke.clipPath === `inset(0px 0px ${shoulder.height})`,
 				});
 			}
 		}

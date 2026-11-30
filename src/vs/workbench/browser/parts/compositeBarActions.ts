@@ -31,7 +31,6 @@ import { ViewContainerLocation } from '../../common/views.js';
 import { IPaneCompositePartService } from '../../services/panecomposite/browser/panecomposite.js';
 import { createConfigureKeybindingAction } from '../../../platform/actions/common/menuService.js';
 import { HoverStyle } from '../../../base/browser/ui/hover/hover.js';
-import { createConnectedTabFill } from './connectedTabs.js';
 
 export interface ICompositeBar {
 
@@ -280,7 +279,8 @@ export class CompositeBarActionViewItem extends BaseActionViewItem {
 		this.badgeContent = append(this.badge, $('.badge-content'));
 
 		// pane composite bar active border + background
-		createConnectedTabFill(container, '.active-item-indicator', 'fill');
+		const indicator = append(container, $('.active-item-indicator'));
+		append(indicator, $('.tab-connected-edge')).setAttribute('aria-hidden', 'true');
 		append(container, $('span.tab-divider')).setAttribute('aria-hidden', 'true');
 
 		hide(this.badge);

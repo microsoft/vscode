@@ -21,7 +21,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
 import { EditorCommandsContextActionRunner, EditorTabsControl } from './editorTabsControl.js';
 import { EditorAddTabControl } from './editorAddTabControl.js';
-import { clearConnectedTabClipping, ConnectedTabOutline, createConnectedTabFill, createConnectedTabOverflow, IConnectedTabBounds, updateConnectedTabClipping } from '../connectedTabs.js';
+import { clearConnectedTabClipping, IConnectedTabBounds, updateConnectedTabClipping } from './connectedTabClipping.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IDisposable, dispose, DisposableStore, combinedDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
@@ -267,7 +267,6 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		// Tabs and Actions Container (are on a single row with flex side-by-side)
 		this.tabsAndActionsContainer = $(`.tabs-and-actions-container.${PART_GRID_TOP_STRIP_CLASS}`);
 		this.titleContainer.appendChild(this.tabsAndActionsContainer);
-		this._register(this.instantiationService.createInstance(ConnectedTabOutline, this.tabsAndActionsContainer));
 
 		this.stickyTabsBackground = $('.sticky-tabs-background', { 'aria-hidden': true });
 
@@ -286,7 +285,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		this.tabsScrollbar = this.createTabsScrollbar(this.tabsContainer);
 		this.tabsAndActionsContainer.appendChild(this.tabsScrollbar.getDomNode());
 		this.tabsScrollbar.getDomNode().appendChild(this.stickyTabsBackground);
-		this.connectedTabOverflowEdge = createConnectedTabOverflow(this.tabsScrollbar.getDomNode());
+		this.connectedTabOverflowEdge = $('.tab-connected-overflow-edge', { 'aria-hidden': true });
+		const connectedTabOverflowRight = $('.tab-connected-overflow-right');
+		connectedTabOverflowRight.appendChild($('.tab-connected-overflow-right-edge'));
+		this.connectedTabOverflowEdge.appendChild(connectedTabOverflowRight);
+		this.tabsScrollbar.getDomNode().appendChild(this.connectedTabOverflowEdge);
 
 		// Tabs Container listeners
 		this.registerTabsContainerListeners(this.tabsContainer, this.tabsScrollbar);
@@ -1021,7 +1024,12 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		// Gesture Support
 		const gestureDisposable = Gesture.addTarget(tabContainer);
 
-		createConnectedTabFill(tabContainer);
+		// Modern UI fill and shoulder masks. Real elements leave the tab's
+		// pseudo-elements available for drop-target indicators.
+		const tabFillContainer = $('.tab-fill', { 'aria-hidden': true });
+		tabContainer.appendChild(tabFillContainer);
+		const tabConnectedEdgeContainer = $('.tab-connected-edge', { 'aria-hidden': true });
+		tabContainer.appendChild(tabConnectedEdgeContainer);
 		const tabDivider = $('.tab-divider', { 'aria-hidden': true });
 		tabContainer.appendChild(tabDivider);
 

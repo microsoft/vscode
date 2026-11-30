@@ -95,10 +95,8 @@ function createPanelTab(root: HTMLElement): {
 	actionLabel: HTMLElement;
 	badge: HTMLElement;
 	indicator: HTMLElement;
-	edge: HTMLElement;
 	secondActionItem: HTMLElement;
 	secondIndicator: HTMLElement;
-	secondEdge: HTMLElement;
 	titleActions: HTMLElement;
 	titleActionItem: HTMLElement;
 } {
@@ -149,10 +147,6 @@ function createPanelTab(root: HTMLElement): {
 	indicator.className = 'active-item-indicator';
 	actionItem.appendChild(indicator);
 
-	const edge = mainWindow.document.createElement('div');
-	edge.className = 'tab-connected-edge';
-	indicator.appendChild(edge);
-
 	const secondActionItem = mainWindow.document.createElement('div');
 	secondActionItem.className = 'action-item';
 	actionsContainer.appendChild(secondActionItem);
@@ -164,10 +158,6 @@ function createPanelTab(root: HTMLElement): {
 	const secondIndicator = mainWindow.document.createElement('div');
 	secondIndicator.className = 'active-item-indicator';
 	secondActionItem.appendChild(secondIndicator);
-
-	const secondEdge = mainWindow.document.createElement('div');
-	secondEdge.className = 'tab-connected-edge';
-	secondIndicator.appendChild(secondEdge);
 
 	const titleActions = mainWindow.document.createElement('div');
 	titleActions.className = 'title-actions';
@@ -190,7 +180,7 @@ function createPanelTab(root: HTMLElement): {
 	titleActionItem.style.height = '22px';
 	titleActionsContainer.appendChild(titleActionItem);
 
-	return { panel, title, actionItem, actionLabel, badge, indicator, edge, secondActionItem, secondIndicator, secondEdge, titleActions, titleActionItem };
+	return { panel, title, actionItem, actionLabel, badge, indicator, secondActionItem, secondIndicator, titleActions, titleActionItem };
 }
 
 suite('Sessions - Panel Part', () => {
@@ -396,7 +386,7 @@ suite('Sessions - Panel Part', () => {
 		].join(';');
 		mainWindow.document.body.appendChild(root);
 		disposables.add({ dispose: () => root.remove() });
-		const { panel, title, actionItem, actionLabel, badge, indicator, edge, secondActionItem, secondIndicator, titleActions, titleActionItem } = createPanelTab(root);
+		const { panel, title, actionItem, actionLabel, badge, indicator, secondActionItem, secondIndicator, titleActions, titleActionItem } = createPanelTab(root);
 		const targetWindow = mainWindow;
 		const getTitleActionLayout = () => {
 			const titleRect = title.getBoundingClientRect();
@@ -435,10 +425,8 @@ suite('Sessions - Panel Part', () => {
 			top: targetWindow.getComputedStyle(indicator).top,
 			bottom: targetWindow.getComputedStyle(indicator).bottom,
 			borderTopColor: targetWindow.getComputedStyle(indicator).borderTopColor,
+			borderBottomWidth: targetWindow.getComputedStyle(indicator).borderBottomWidth,
 			radius: targetWindow.getComputedStyle(indicator).borderRadius,
-			edgeTopColor: targetWindow.getComputedStyle(edge).borderTopColor,
-			edgeBottomWidth: targetWindow.getComputedStyle(edge).borderBottomWidth,
-			edgeRadius: targetWindow.getComputedStyle(edge).borderRadius,
 			leftShoulder: targetWindow.getComputedStyle(indicator, '::before').content,
 			rightShoulder: targetWindow.getComputedStyle(indicator, '::after').content,
 			firstTabOmitsLeftShoulder: actionItem === actionItem.parentElement?.firstElementChild,
@@ -450,6 +438,10 @@ suite('Sessions - Panel Part', () => {
 			leftShoulder: targetWindow.getComputedStyle(secondIndicator, '::before').content,
 			leftShoulderBorderBottomColor: targetWindow.getComputedStyle(secondIndicator, '::before').borderBottomColor,
 			leftShoulderBorderBottomWidth: targetWindow.getComputedStyle(secondIndicator, '::before').borderBottomWidth,
+			leftShoulderBottom: targetWindow.getComputedStyle(secondIndicator, '::before').bottom,
+			leftShoulderBackground: targetWindow.getComputedStyle(secondIndicator, '::before').backgroundColor,
+			rightShoulderBottom: targetWindow.getComputedStyle(secondIndicator, '::after').bottom,
+			rightShoulderBackground: targetWindow.getComputedStyle(secondIndicator, '::after').backgroundColor,
 		};
 		secondActionItem.classList.remove('checked');
 		actionItem.classList.add('checked');
@@ -509,12 +501,10 @@ suite('Sessions - Panel Part', () => {
 				badgeZIndex: '2',
 				badgeText: '1',
 				top: '-1px',
-				bottom: '0px',
-				borderTopColor: 'rgba(0, 0, 0, 0)',
+				bottom: '-1px',
+				borderTopColor: 'rgb(52, 86, 120)',
+				borderBottomWidth: '0px',
 				radius: '0px 7px 0px 0px',
-				edgeTopColor: 'rgb(52, 86, 120)',
-				edgeBottomWidth: '0px',
-				edgeRadius: '0px 7px 0px 0px',
 				leftShoulder: 'none',
 				rightShoulder: '""',
 				firstTabOmitsLeftShoulder: true,
@@ -523,6 +513,10 @@ suite('Sessions - Panel Part', () => {
 				leftShoulder: '""',
 				leftShoulderBorderBottomColor: 'rgb(52, 86, 120)',
 				leftShoulderBorderBottomWidth: '1px',
+				leftShoulderBottom: '1px',
+				leftShoulderBackground: 'rgb(68, 85, 102)',
+				rightShoulderBottom: '1px',
+				rightShoulderBackground: 'rgb(68, 85, 102)',
 			},
 			compact: {
 				titleHeight: 28,
@@ -574,7 +568,7 @@ suite('Sessions - Panel Part', () => {
 		].join(';');
 		mainWindow.document.body.appendChild(root);
 		disposables.add({ dispose: () => root.remove() });
-		const { title, indicator, edge, secondIndicator } = createPanelTab(root);
+		const { title, indicator, secondIndicator } = createPanelTab(root);
 		const inactiveLabel = secondIndicator.parentElement!.querySelector<HTMLElement>('.action-label')!;
 		inactiveLabel.style.color = '#ffffff';
 		const divider = mainWindow.document.createElement('div');
@@ -585,7 +579,7 @@ suite('Sessions - Panel Part', () => {
 			active: mainWindow.getComputedStyle(indicator).backgroundColor,
 			inactive: mainWindow.getComputedStyle(secondIndicator).backgroundColor,
 			inactiveForeground: mainWindow.getComputedStyle(inactiveLabel).color,
-			top: mainWindow.getComputedStyle(root.classList.contains('modern-ui-connected-editor-tabs') ? edge : indicator).borderTopColor,
+			top: mainWindow.getComputedStyle(indicator).borderTopColor,
 			activeBorder: mainWindow.getComputedStyle(indicator).boxShadow,
 			shoulder: mainWindow.getComputedStyle(indicator, '::after').boxShadow,
 			divider: mainWindow.getComputedStyle(divider).display,
@@ -595,7 +589,7 @@ suite('Sessions - Panel Part', () => {
 		const connected = read();
 		root.classList.add('hc-black');
 		const highContrast = {
-			top: mainWindow.getComputedStyle(edge).borderTopColor,
+			top: mainWindow.getComputedStyle(indicator).borderTopColor,
 			activeBorder: mainWindow.getComputedStyle(indicator).boxShadow,
 			divider: mainWindow.getComputedStyle(divider).display,
 		};
@@ -606,9 +600,9 @@ suite('Sessions - Panel Part', () => {
 		root.style.removeProperty('--modern-ui-editor-tab-custom-border');
 		const restored = read();
 		root.style.setProperty('--vscode-tab-border', '#aabbcc');
-		const themeTabBorder = mainWindow.getComputedStyle(edge).borderTopColor;
+		const themeTabBorder = mainWindow.getComputedStyle(indicator).borderTopColor;
 		root.style.setProperty('--vscode-editorGroupHeader-tabsBorder', '#ddeeff');
-		const themeHeaderBorder = mainWindow.getComputedStyle(edge).borderTopColor;
+		const themeHeaderBorder = mainWindow.getComputedStyle(indicator).borderTopColor;
 
 		assert.deepStrictEqual({ pill, connected, highContrast, restored, themeTabBorder, themeHeaderBorder }, {
 			pill: {
@@ -683,45 +677,41 @@ suite('Sessions - Panel Part', () => {
 		root.style.cssText = '--vscode-strokeThickness: 1px; --vscode-cornerRadius-medium: 6px';
 		mainWindow.document.body.appendChild(root);
 		disposables.add({ dispose: () => root.remove() });
-		const { actionItem, indicator, edge, secondActionItem, secondIndicator, secondEdge } = createPanelTab(root);
+		const { actionItem, indicator, secondActionItem, secondIndicator } = createPanelTab(root);
 
 		for (const compact of [false, true]) {
 			root.classList.toggle('modern-ui-compact', compact);
 			for (const direction of ['ltr', 'rtl']) {
 				root.dir = direction;
-				const getLeadingEdge = (fill: HTMLElement, stroke: HTMLElement) => {
-					const fillStyle = mainWindow.getComputedStyle(fill);
-					const strokeStyle = mainWindow.getComputedStyle(stroke);
+				const getLeadingEdge = (element: HTMLElement) => {
+					const style = mainWindow.getComputedStyle(element);
 					return {
-						fillColor: fillStyle.borderInlineStartColor,
-						fillRadius: fillStyle.borderStartStartRadius,
-						strokeColor: strokeStyle.borderInlineStartColor,
-						strokeWidth: strokeStyle.borderInlineStartWidth,
-						strokeInsetInlineStart: strokeStyle.insetInlineStart,
+						color: style.borderInlineStartColor,
+						width: style.borderInlineStartWidth,
+						radius: style.borderStartStartRadius,
+						backgroundClip: style.backgroundClip,
 					};
 				};
 
 				actionItem.classList.add('checked');
 				secondActionItem.classList.remove('checked');
-				const firstTab = getLeadingEdge(indicator, edge);
+				const firstTab = getLeadingEdge(indicator);
 				actionItem.classList.remove('checked');
 				secondActionItem.classList.add('checked');
-				const secondTab = getLeadingEdge(secondIndicator, secondEdge);
+				const secondTab = getLeadingEdge(secondIndicator);
 
 				assert.deepStrictEqual({ firstTab, secondTab }, {
 					firstTab: {
-						fillColor: 'rgba(0, 0, 0, 0)',
-						fillRadius: '0px',
-						strokeColor: 'rgb(52, 86, 120)',
-						strokeWidth: '0px',
-						strokeInsetInlineStart: '0px',
+						color: 'rgba(0, 0, 0, 0)',
+						width: '1px',
+						radius: '0px',
+						backgroundClip: 'border-box',
 					},
 					secondTab: {
-						fillColor: 'rgba(0, 0, 0, 0)',
-						fillRadius: '7px',
-						strokeColor: 'rgb(52, 86, 120)',
-						strokeWidth: '1px',
-						strokeInsetInlineStart: '-1px',
+						color: 'rgb(52, 86, 120)',
+						width: '1px',
+						radius: '7px',
+						backgroundClip: 'border-box',
 					},
 				}, `${direction}, compact: ${compact}`);
 			}

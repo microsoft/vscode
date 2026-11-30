@@ -41,7 +41,6 @@ import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../platform/actions/browser/toolbar.js';
 import { DeferredPromise } from '../../../base/common/async.js';
-import { ConnectedTabOutline } from './connectedTabs.js';
 
 export enum CompositeBarPosition {
 	TOP,
@@ -340,7 +339,6 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		if (!titleArea) {
 			return undefined;
 		}
-		this._register(this.instantiationService.createInstance(ConnectedTabOutline, titleArea));
 
 		this._register(addDisposableListener(titleArea, EventType.CONTEXT_MENU, e => {
 			this.onTitleAreaContextMenu(new StandardMouseEvent(getWindow(titleArea), e));
@@ -510,7 +508,6 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 			throw new Error('Header or Footer composite bar already exists');
 		}
 		this.headerFooterCompositeBarContainer = area;
-		this.headerFooterCompositeBarDispoables.add(this.instantiationService.createInstance(ConnectedTabOutline, area));
 
 		this.headerFooterCompositeBarDispoables.add(addDisposableListener(area, EventType.CONTEXT_MENU, e => {
 			this.onCompositeBarAreaContextMenu(new StandardMouseEvent(getWindow(area), e));

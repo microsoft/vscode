@@ -17,7 +17,6 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
-import { ConnectedTabOutline, createConnectedTabFill } from '../../../browser/parts/connectedTabs.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
@@ -82,7 +81,6 @@ export class ChatPetAchievementsEditor extends EditorPane {
 			role: 'tablist',
 			'aria-label': localize('chatPet.customization.tabs', "Blobby customization"),
 		}));
-		this.editorDisposables.add(this.instantiationService.createInstance(ConnectedTabOutline, this.tabBar));
 		const tabIds: readonly ChatPetCustomizationTab[] = ['achievements', 'color'];
 		const prefix = generateUuid();
 		for (const [index, tab] of tabIds.entries()) {
@@ -90,7 +88,8 @@ export class ChatPetAchievementsEditor extends EditorPane {
 				role: 'tab',
 				id: `${prefix}-${tab}`,
 			}));
-			createConnectedTabFill(tabElement, '.chat-pet-customization-tab-fill.modern-ui-editor-tab-fill');
+			DOM.append(tabElement, DOM.$('.chat-pet-customization-tab-fill.modern-ui-editor-tab-fill', { 'aria-hidden': 'true' }));
+			DOM.append(tabElement, DOM.$('.tab-connected-edge', { 'aria-hidden': 'true' }));
 			DOM.append(tabElement, DOM.$('.chat-pet-customization-tab-label.modern-ui-editor-tab-label')).textContent = tab === 'achievements'
 				? localize('chatPet.customization.achievements', "Achievements")
 				: localize('chatPet.customization.color', "Color");
