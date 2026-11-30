@@ -951,7 +951,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const sessionRenderer = new SessionItemRenderer(
 			{
 				grouping: this.options.grouping,
-				isWorkspaceScoped: () => this.filters.hasInboxWorkspaceScope,
+				isWorkspaceScoped: () => this.appliesScopeBarPick() && this.filters.hasInboxWorkspaceScope,
 				isPinned: s => this.isSessionPinned(s),
 				isRenderedInCustomGroup: s => this.isRenderedInCustomGroup(s),
 				getGroupConnectorPosition: s => this.renderedComparisonParticipantConnectorPositions.get(s.sessionId),
@@ -1270,7 +1270,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					widgetAriaLabel: localize('sessionsPrimaryList', "Sessions"),
 					getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 					grouping: this.options.grouping,
-					isWorkspaceScoped: () => this.filters.hasInboxWorkspaceScope,
+					isWorkspaceScoped: () => this.appliesScopeBarPick() && this.filters.hasInboxWorkspaceScope,
 					getChatHarnessLabel: (session, chat, reader) => getDistinctChatHarnessLabel(session, chat, this._sessionsProvidersService, reader),
 					isPinned: session => this.isSessionPinned(session),
 					isRenderedInCustomGroup: session => this.isRenderedInCustomGroup(session),

@@ -8437,15 +8437,16 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
-		test('Inbox workspace scope hides redundant row badges and accessible locations until reset', () => {
+		test('Inbox workspace scope hides redundant row badges and accessible locations until reset or while Inbox hides its scope bar', () => {
 			const workspaceLabel = 'inbox-scope-workspace';
 			const session = createTestSession('ready', { workspaceLabel }).session;
 			const harness = createListHarness(disposables, [session]);
 			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
 			const container = harness.createContainer();
 			let grouping = SessionsGrouping.Inbox;
+			const inboxScopeBar = observableValue('inboxScopeBar', true);
 			const list = disposables.add(harness.instantiationService.createInstance(SessionsList, container, {
-				grouping: () => grouping, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+				grouping: () => grouping, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, inboxScopeBar,
 			}));
 			list.layout(800, 320);
 			const snapshot = () => ({
@@ -8463,13 +8464,17 @@ suite('Sessions - SessionsList', () => {
 			grouping = SessionsGrouping.Inbox;
 			list.update();
 			const scopedAgain = snapshot();
+			inboxScopeBar.set(false, undefined);
+			const barHidden = snapshot();
+			inboxScopeBar.set(true, undefined);
 			list.filters.setInboxWorkspace(undefined);
-			assert.deepStrictEqual({ all, environment, scoped, date, scopedAgain, reset: snapshot() }, {
+			assert.deepStrictEqual({ all, environment, scoped, date, scopedAgain, barHidden, reset: snapshot() }, {
 				all: { badge: workspaceLabel, ariaHasWorkspace: true },
 				environment: { badge: workspaceLabel, ariaHasWorkspace: true },
 				scoped: { badge: undefined, ariaHasWorkspace: false },
 				date: { badge: workspaceLabel, ariaHasWorkspace: true },
 				scopedAgain: { badge: undefined, ariaHasWorkspace: false },
+				barHidden: { badge: workspaceLabel, ariaHasWorkspace: true },
 				reset: { badge: workspaceLabel, ariaHasWorkspace: true },
 			});
 		});

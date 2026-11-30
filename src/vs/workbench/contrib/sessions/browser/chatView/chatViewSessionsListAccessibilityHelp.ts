@@ -16,7 +16,7 @@ import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_I
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { ChatViewId } from '../../../chat/browser/chat.js';
 import { RENAME_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
-import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
+import { SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
 import { SESSIONS_LIST_WORKSPACES_FILTER_SETTING } from '../../common/chatConstants.js';
 import { SessionsListNotificationFocused } from '../views/sessionsListNotification.js';
 import { ISessionsViewLocator, SessionsView, SessionsViewFocusedContext, SessionsViewId } from '../views/sessionsView.js';
@@ -51,7 +51,7 @@ export class ChatViewSessionsListAccessibilityHelp implements IAccessibleViewImp
 
 	private getHelpContent(): string {
 		const inboxEnabled = !!this._configurationService.getValue<boolean>(SESSIONS_LIST_INBOX_ENABLED_SETTING);
-		const inboxScopeShown = !!this._configurationService.getValue<boolean>(SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING) || !!this._configurationService.getValue<boolean>(SESSIONS_LIST_WORKSPACES_FILTER_SETTING);
+		const inboxScopeShown = [SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_FILTER_CHIPS_SETTING].some(setting => !!this._configurationService.getValue<boolean>(setting));
 		return [
 			localize('chatViewSessionsList.overview', "You are in the sessions list of the Chat view. It lists your agent sessions in sections and groups."),
 			localize('chatViewSessionsList.navigation', "Use the Up Arrow and Down Arrow keys to move through the list. Use the Right Arrow and Left Arrow keys to expand and collapse a section, a group, or a session with several chats."),
