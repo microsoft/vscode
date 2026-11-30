@@ -133,7 +133,11 @@ export function parseContentStrings(content: string): string | undefined {
  */
 export class EditorViewDecorationResolver {
 
-	private readonly _cache = new Map<string, IResolvedDecorationPaint | null>();
+	/** Resolved paint by class name, without and with focus (see {@link setFocused}). */
+	private readonly _caches = [new Map<string, IResolvedDecorationPaint | null>(), new Map<string, IResolvedDecorationPaint | null>()];
+	/** A class keeps its style id when focus changes, so its paint order and merging stay the same. */
+	private readonly _styleIds = new Map<string, number>();
+	private _focused = false;
 	private readonly _container: HTMLElement;
 	private readonly _baseline: HTMLElement;
 	private readonly _probe: HTMLElement;
@@ -216,13 +220,29 @@ export class EditorViewDecorationResolver {
 	}
 
 	public clear(): void {
-		this._cache.clear();
+		for (const cache of this._caches) {
+			cache.clear();
+		}
+		this._styleIds.clear();
 		this._nextStyleId = 1;
 		this._inlineCache.clear();
 		this._inlineWidthCache.clear();
 		this._nextInlineStyleId = 1;
 		this._labelCache.clear();
 		this._labelGeneration++;
+	}
+
+	/**
+	 * Resolve decoration paint as the editor draws it with or without focus.
+	 * The DOM view overlays carry `focused` while the editor has focus, which
+	 * rules such as `.monaco-editor .focused .selectionHighlight` match. Each
+	 * state keeps what it resolved, so switching back reads no styles.
+	 */
+	public setFocused(focused: boolean): void {
+		if (this._focused !== focused) {
+			this._focused = focused;
+			this._container.classList.toggle('focused', focused);
+		}
 	}
 
 	/** Changes whenever {@link resolveContentLabel} may resolve differently. */
@@ -667,14 +687,23 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _resolvePaint(className: string): IResolvedDecorationPaint | undefined {
-		const cached = this._cache.get(className);
+		const cache = this._caches[this._focused ? 1 : 0];
+		const cached = cache.get(className);
 		if (cached !== undefined) {
 			return cached ?? undefined;
 		}
 
 		const kinds = this._readComputedPaint(className);
-		const resolved = kinds ? { styleId: this._nextStyleId++, kinds } : undefined;
-		this._cache.set(className, resolved ?? null);
+		let resolved: IResolvedDecorationPaint | undefined;
+		if (kinds) {
+			let styleId = this._styleIds.get(className);
+			if (styleId === undefined) {
+				styleId = this._nextStyleId++;
+				this._styleIds.set(className, styleId);
+			}
+			resolved = { styleId, kinds };
+		}
+		cache.set(className, resolved ?? null);
 		return resolved;
 	}
 

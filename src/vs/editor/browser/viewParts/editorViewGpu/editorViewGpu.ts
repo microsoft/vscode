@@ -1997,6 +1997,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// Focus flips selection / current-line highlight to their active colors,
 		// and gates the caret (hidden when unfocused).
 		this._focused = e.isFocused;
+		// Decoration rules can depend on it, such as `.focused .selectionHighlight`.
+		this._decorationResolver.setFocused(e.isFocused);
+		this._decorationsDirty = true;
 		this._updateBlinking();
 		return true;
 	}
