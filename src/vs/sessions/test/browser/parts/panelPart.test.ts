@@ -90,8 +90,10 @@ function createPanelTab(root: HTMLElement): {
 	actionLabel: HTMLElement;
 	badge: HTMLElement;
 	indicator: HTMLElement;
+	edge: HTMLElement;
 	secondActionItem: HTMLElement;
 	secondIndicator: HTMLElement;
+	secondEdge: HTMLElement;
 	titleActions: HTMLElement;
 	titleActionItem: HTMLElement;
 } {
@@ -142,6 +144,10 @@ function createPanelTab(root: HTMLElement): {
 	indicator.className = 'active-item-indicator';
 	actionItem.appendChild(indicator);
 
+	const edge = mainWindow.document.createElement('div');
+	edge.className = 'tab-connected-edge';
+	indicator.appendChild(edge);
+
 	const secondActionItem = mainWindow.document.createElement('div');
 	secondActionItem.className = 'action-item';
 	actionsContainer.appendChild(secondActionItem);
@@ -153,6 +159,10 @@ function createPanelTab(root: HTMLElement): {
 	const secondIndicator = mainWindow.document.createElement('div');
 	secondIndicator.className = 'active-item-indicator';
 	secondActionItem.appendChild(secondIndicator);
+
+	const secondEdge = mainWindow.document.createElement('div');
+	secondEdge.className = 'tab-connected-edge';
+	secondIndicator.appendChild(secondEdge);
 
 	const titleActions = mainWindow.document.createElement('div');
 	titleActions.className = 'title-actions';
@@ -175,7 +185,7 @@ function createPanelTab(root: HTMLElement): {
 	titleActionItem.style.height = '22px';
 	titleActionsContainer.appendChild(titleActionItem);
 
-	return { panel, title, actionItem, actionLabel, badge, indicator, secondActionItem, secondIndicator, titleActions, titleActionItem };
+	return { panel, title, actionItem, actionLabel, badge, indicator, edge, secondActionItem, secondIndicator, secondEdge, titleActions, titleActionItem };
 }
 
 suite('Sessions - Panel Part', () => {
@@ -381,7 +391,7 @@ suite('Sessions - Panel Part', () => {
 		].join(';');
 		mainWindow.document.body.appendChild(root);
 		disposables.add({ dispose: () => root.remove() });
-		const { panel, title, actionItem, actionLabel, badge, indicator, secondActionItem, secondIndicator, titleActions, titleActionItem } = createPanelTab(root);
+		const { panel, title, actionItem, actionLabel, badge, indicator, edge, secondActionItem, secondIndicator, titleActions, titleActionItem } = createPanelTab(root);
 		const targetWindow = mainWindow;
 		const getTitleActionLayout = () => {
 			const titleRect = title.getBoundingClientRect();
@@ -420,8 +430,10 @@ suite('Sessions - Panel Part', () => {
 			top: targetWindow.getComputedStyle(indicator).top,
 			bottom: targetWindow.getComputedStyle(indicator).bottom,
 			borderTopColor: targetWindow.getComputedStyle(indicator).borderTopColor,
-			borderBottomWidth: targetWindow.getComputedStyle(indicator).borderBottomWidth,
 			radius: targetWindow.getComputedStyle(indicator).borderRadius,
+			edgeTopColor: targetWindow.getComputedStyle(edge).borderTopColor,
+			edgeBottomWidth: targetWindow.getComputedStyle(edge).borderBottomWidth,
+			edgeRadius: targetWindow.getComputedStyle(edge).borderRadius,
 			leftShoulder: targetWindow.getComputedStyle(indicator, '::before').content,
 			rightShoulder: targetWindow.getComputedStyle(indicator, '::after').content,
 			firstTabOmitsLeftShoulder: actionItem === actionItem.parentElement?.firstElementChild,
@@ -493,9 +505,11 @@ suite('Sessions - Panel Part', () => {
 				badgeText: '1',
 				top: '-1px',
 				bottom: '-1px',
-				borderTopColor: 'rgb(52, 86, 120)',
-				borderBottomWidth: '0px',
+				borderTopColor: 'rgba(0, 0, 0, 0)',
 				radius: '0px 7px 0px 0px',
+				edgeTopColor: 'rgb(52, 86, 120)',
+				edgeBottomWidth: '0px',
+				edgeRadius: '0px 7px 0px 0px',
 				leftShoulder: 'none',
 				rightShoulder: '""',
 				firstTabOmitsLeftShoulder: true,
@@ -538,41 +552,45 @@ suite('Sessions - Panel Part', () => {
 		root.style.cssText = '--vscode-strokeThickness: 1px; --vscode-cornerRadius-medium: 6px';
 		mainWindow.document.body.appendChild(root);
 		disposables.add({ dispose: () => root.remove() });
-		const { actionItem, indicator, secondActionItem, secondIndicator } = createPanelTab(root);
+		const { actionItem, indicator, edge, secondActionItem, secondIndicator, secondEdge } = createPanelTab(root);
 
 		for (const compact of [false, true]) {
 			root.classList.toggle('modern-ui-compact', compact);
 			for (const direction of ['ltr', 'rtl']) {
 				root.dir = direction;
-				const getLeadingEdge = (element: HTMLElement) => {
-					const style = mainWindow.getComputedStyle(element);
+				const getLeadingEdge = (fill: HTMLElement, stroke: HTMLElement) => {
+					const fillStyle = mainWindow.getComputedStyle(fill);
+					const strokeStyle = mainWindow.getComputedStyle(stroke);
 					return {
-						color: style.borderInlineStartColor,
-						width: style.borderInlineStartWidth,
-						radius: style.borderStartStartRadius,
-						backgroundClip: style.backgroundClip,
+						fillColor: fillStyle.borderInlineStartColor,
+						fillRadius: fillStyle.borderStartStartRadius,
+						strokeColor: strokeStyle.borderInlineStartColor,
+						strokeWidth: strokeStyle.borderInlineStartWidth,
+						strokeInsetInlineStart: strokeStyle.insetInlineStart,
 					};
 				};
 
 				actionItem.classList.add('checked');
 				secondActionItem.classList.remove('checked');
-				const firstTab = getLeadingEdge(indicator);
+				const firstTab = getLeadingEdge(indicator, edge);
 				actionItem.classList.remove('checked');
 				secondActionItem.classList.add('checked');
-				const secondTab = getLeadingEdge(secondIndicator);
+				const secondTab = getLeadingEdge(secondIndicator, secondEdge);
 
 				assert.deepStrictEqual({ firstTab, secondTab }, {
 					firstTab: {
-						color: 'rgba(0, 0, 0, 0)',
-						width: '1px',
-						radius: '0px',
-						backgroundClip: 'border-box',
+						fillColor: 'rgba(0, 0, 0, 0)',
+						fillRadius: '0px',
+						strokeColor: 'rgb(52, 86, 120)',
+						strokeWidth: '0px',
+						strokeInsetInlineStart: '0px',
 					},
 					secondTab: {
-						color: 'rgb(52, 86, 120)',
-						width: '1px',
-						radius: '7px',
-						backgroundClip: 'border-box',
+						fillColor: 'rgba(0, 0, 0, 0)',
+						fillRadius: '7px',
+						strokeColor: 'rgb(52, 86, 120)',
+						strokeWidth: '1px',
+						strokeInsetInlineStart: '-1px',
 					},
 				}, `${direction}, compact: ${compact}`);
 			}

@@ -77,9 +77,22 @@
 	z-index: 1;
 	overflow: visible;
 	background-color: var(--modern-ui-connected-tab-surface);
-	border: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
+	border: var(--vscode-strokeThickness) solid transparent;
 	border-bottom: 0;
 	border-radius: var(--modern-ui-connected-tab-cap-radius) var(--modern-ui-connected-tab-cap-radius) 0 0;
+}
+
+/* Each stroke segment has one owner: the edge paints the cap's straight sides and top, and stops where the shoulders take over the curves. */
+.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .active-item-indicator > .tab-connected-edge {
+	display: block;
+	position: absolute;
+	inset: calc(-1 * var(--vscode-strokeThickness)) calc(-1 * var(--vscode-strokeThickness)) 0;
+	box-sizing: border-box;
+	border: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
+	border-bottom: 0;
+	border-radius: inherit;
+	clip-path: inset(0 0 var(--modern-ui-connected-tab-shoulder-radius));
+	pointer-events: none;
 }
 
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon) > :is(.action-label, .badge) {
@@ -118,8 +131,11 @@
 /* The panel frame owns the leading edge of the first connected tab. */
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:first-child:not(.icon).checked > .active-item-indicator {
 	border-start-start-radius: 0;
-	border-inline-start-color: transparent;
-	background-clip: border-box;
+}
+
+.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:first-child:not(.icon).checked > .active-item-indicator > .tab-connected-edge {
+	inset-inline-start: 0;
+	border-inline-start-width: 0;
 }
 
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:first-child:not(.icon).checked > .active-item-indicator::before {
