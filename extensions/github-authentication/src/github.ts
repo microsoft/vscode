@@ -344,7 +344,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		// rows are read once more; nothing is awaited between their answer and the return. Only what
 		// is still held is answered, whether or not the rows could be read.
 		this.evictUnlinked(await this._accountLinks.linkedAccounts());
-		const answered = answer.filter(session => persisted.includes(session) || this._transientSessions.has(session.id));
+		const held = new Set([...persisted.map(session => session.id), ...this._transientSessions.keys()]);
+		const answered = answer.filter(session => held.has(session.id));
 		this._logger.info(`Got ${answered.length} sessions for ${describedScopes}...`);
 		return answered;
 	}
