@@ -1109,13 +1109,14 @@ suite('Workbench - TerminalInstance', () => {
 		}
 		test('should abbreviate the POSIX home folder with and without a trailing slash', () => {
 			capabilities.add(TerminalCapability.CwdDetection, store.add(new CwdDetectionCapability()));
-			const computer = createLabelComputer({ terminal: { integrated: { tabs: { title: '${process}', description: '${cwdFolder}' } } } });
-			const workspaceFolder = toWorkspaceFolder(URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/work' }));
-			const labels = ['/home/user', '/home/user/'].map(cwd => {
-				computer.refreshLabel(createInstance({ capabilities, workspaceFolder, cwd, os: OperatingSystem.Linux, userHome: '/home/user' }));
-				return computer.description;
+			const computer = createLabelComputer({ terminal: { integrated: { tabs: { title: '${cwd}', description: '${cwdFolder}' } } } });
+			const home = URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/home/user' });
+			const workspaceFolder = toWorkspaceFolder(home.with({ path: '/work' }));
+			const labels = [home.path, home.path + '/'].map(cwd => {
+				computer.refreshLabel(createInstance({ capabilities, workspaceFolder, cwd, os: OperatingSystem.Linux, userHome: home.fsPath }));
+				return [computer.title, computer.description];
 			});
-			deepStrictEqual(labels, ['~', '~']);
+			deepStrictEqual(labels, [['~', '~'], ['~/', '~']]);
 		});
 		test('should provide cwdFolder for all cwds only when in multi-root', () => {
 			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' ~ ', title: '${process}${separator}${cwdFolder}', description: '${cwdFolder}' } } } });

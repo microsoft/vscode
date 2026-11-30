@@ -17,6 +17,7 @@ import { debounce } from '../../../../base/common/decorators.js';
 import { BugIndicatingError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
+import { toSlashes } from '../../../../base/common/extpath.js';
 import { ISeparator, normalizeDriveLetter, template, tildify } from '../../../../base/common/labels.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, ImmortalReference, MutableDisposable, dispose, toDisposable, type IReference } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -2830,8 +2831,10 @@ export class TerminalLabelComputer extends Disposable {
 
 		const rawCwd = instance.cwd || instance.initialCwd || '';
 		const os = instance.os ?? OS;
-		let cwd = tildify(rawCwd, instance.userHome || '', os);
-		if (os !== OperatingSystem.Windows && cwd && instance.userHome && cwd === instance.userHome) {
+		const homeFsPath = instance.userHome || '';
+		const userHome = isWindows && os !== OperatingSystem.Windows ? toSlashes(homeFsPath) : homeFsPath;
+		let cwd = tildify(rawCwd, userHome, os);
+		if (os !== OperatingSystem.Windows && cwd && cwd === userHome) {
 			cwd = '~';
 		}
 
@@ -2886,7 +2889,7 @@ export class TerminalLabelComputer extends Disposable {
 				showCwd = pathLib.resolve(rawCwd).localeCompare(pathLib.resolve(folderPath), undefined, { sensitivity: caseSensitive ? 'case' : 'base' }) !== 0;
 			}
 			if (showCwd) {
-				const isUserHome = os !== OperatingSystem.Windows && instance.userHome && pathLib.relative(instance.userHome, rawCwd) === '';
+				const isUserHome = os !== OperatingSystem.Windows && userHome && pathLib.relative(userHome, rawCwd) === '';
 				templateProperties.cwdFolder = isUserHome ? '~' : pathLib.basename(rawCwd);
 			}
 		}
