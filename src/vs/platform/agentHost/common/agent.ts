@@ -338,6 +338,54 @@ export interface IAgentMaterializeChatEvent {
 export type AgentProvider = string;
 export type AgentSandboxCertificateOperation = 'install' | 'rotate' | 'remove';
 
+/** One host dependency of the command sandbox, as the runtime's `sandbox.checkRequirements` reports it. */
+export interface IAgentSandboxRequirement {
+	/** Stable identifier, such as `bubblewrap`, `slirp4netns` or `namespaces`. Later runtimes can add identifiers. */
+	readonly id: string;
+	readonly label: string;
+	readonly kind: string;
+	/** `ok`, `missing`, `outdated`, `blocked` or `unknown`. */
+	readonly status: string;
+	/** `install` when the report's install command fixes it, `manual` when the user must change the host, otherwise `none`. */
+	readonly fix: string;
+	readonly expected?: string;
+	readonly actual?: string;
+	readonly package?: string;
+	/** What is wrong and, for a manual fix, what to change. */
+	readonly detail?: string;
+	/** Command that makes the manual change `detail` describes, when the runtime knows one and this user can become root on the kernel it changes. */
+	readonly fixCommand?: IAgentSandboxFixCommand;
+}
+
+/** A host change, such as loading a kernel module or setting a sysctl, that fixes a manual sandbox requirement. */
+export interface IAgentSandboxFixCommand {
+	/** Program and arguments, built by the runtime from its own table. Starts with `sudo` unless the runtime runs as root. */
+	readonly argv: readonly string[];
+	/** The change weakens a security setting for every program on the machine, so it needs consent of its own. */
+	readonly lowersSecurity: boolean;
+}
+
+/** Every host dependency of the command sandbox and the fixed command that installs the missing ones. */
+export interface IAgentSandboxRequirementsReport {
+	readonly requirements: readonly IAgentSandboxRequirement[];
+	readonly install?: {
+		readonly packageManager: string;
+		readonly packages: readonly string[];
+		/** Program and arguments, built by the runtime from its own package table. Starts with `sudo` unless the runtime runs as root. */
+		readonly argv: readonly string[];
+	};
+	/** Why the sandbox cannot run on this host whatever is installed. */
+	readonly blockedReason?: string;
+}
+
+/** Result of running the sandbox for real to check that its host dependencies work. */
+export interface IAgentSandboxRequirementsVerification {
+	readonly passed: boolean;
+	/** Every check passed, but the runtime probed the host before the fix and must restart to use the sandbox. */
+	readonly restartRequired: boolean;
+	readonly checks: readonly { readonly id: string; readonly passed: boolean; readonly detail?: string }[];
+}
+
 export interface IAgentPluginUninstallRequest {
 	readonly name: string;
 	readonly marketplace: string;
@@ -431,18 +479,19 @@ export const enum AgentExtensionConsentOption {
 }
 
 /**
- * A Copilot extension that waits for the user's consent before it loads: to read sensitive
- * environment variables, or to load with privileged capabilities. Carries names only, never values.
+ * A Copilot extension that waits for the user's consent before it loads: to start, or to read sensitive
+ * environment variables. Carries names only, never values.
  */
 export interface IAgentExtensionConsentRequest {
 	/** Identifies this request until it is answered. */
 	readonly id: string;
-	readonly kind: 'environment' | 'capabilities';
+	/** What is asked. `capabilities` comes only from hosts that ask about privileged capabilities instead of the start itself. */
+	readonly kind: 'environment' | 'launch' | 'capabilities';
 	/** Source-qualified extension identifier, such as `user:my-canvas`. */
 	readonly extensionName: string;
 	/** Short extension name for display. */
 	readonly displayName: string;
-	/** The requested environment variable names, or the requested capabilities. */
+	/** The requested environment variable names or capabilities; empty for `launch`. */
 	readonly items: readonly string[];
 	/** Whether the decision can be remembered for all sessions ({@link AgentExtensionConsentOption.AlwaysAllow} and {@link AgentExtensionConsentOption.Never}). */
 	readonly persistable: boolean;
@@ -1770,7 +1819,7 @@ export const enum AgentPermissionKind {
 	Memory = 'memory',
 	Workflow = 'workflow',
 	ExtensionManagement = 'extension-management',
-	ExtensionPermissionAccess = 'extension-permission-access',
+	ExtensionLaunch = 'extension-launch',
 	ExtensionEnvAccess = 'extension-env-access',
 }
 
@@ -2352,6 +2401,10 @@ export interface IAgent {
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
 	/** Manages the host's sandbox CA from saved runtime settings without creating a chat. */
 	manageHostSandboxCertificate?(operation: AgentSandboxCertificateOperation): Promise<void>;
+	/** Lists the host dependencies the command sandbox needs. `network` adds those of a policy that reaches the network. Changes nothing. */
+	checkSandboxRequirements?(): Promise<IAgentSandboxRequirementsReport>;
+	/** Runs the sandbox for real to check its dependencies, and reports whether the runtime must restart to use it. */
+	verifySandboxRequirements?(): Promise<IAgentSandboxRequirementsVerification>;
 	/** Installs the live chat runtime's sandbox certificate after explicit client consent, preserving the advertised chat string. */
 	installSandboxCertificate?(chat: string, scopeId: string): Promise<void>;
 	/** Replaces the live runtime's sandbox CA after explicit client consent. */

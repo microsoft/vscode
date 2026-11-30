@@ -13,11 +13,6 @@ export const IAgentsModeService = createDecorator<IAgentsModeService>('agentsMod
 export interface IAgentsModeWillChangeEvent {
 	/** Whether the window enters the mode, rather than leaves it. */
 	readonly active: boolean;
-	/**
-	 * Whether entering goes back into the mode the window just left, because it did not enter another workspace after all:
-	 * it then restores the state it had in the mode rather than starting afresh. Always false when leaving.
-	 */
-	readonly resumed: boolean;
 }
 
 /**
@@ -40,13 +35,6 @@ export interface IAgentsModeService {
 	readonly windowFolders: readonly URI[];
 
 	/**
-	 * The folder whose sessions the window starts on in Agents mode, when it was
-	 * opened as an empty window to show them. Set for the window's lifetime; a
-	 * window restored after a restart has none.
-	 */
-	readonly startScope: URI | undefined;
-
-	/**
 	 * Whether the window is in Agents mode.
 	 */
 	readonly isActive: boolean;
@@ -65,11 +53,11 @@ export interface IAgentsModeService {
 	readonly onDidChange: Event<boolean>;
 
 	/**
-	 * Enters or leaves Agents mode in place, and remembers it so that the window
-	 * restores in the mode. Does nothing when the window doesn't support the mode.
+	 * Enters or leaves Agents mode in place. Does nothing when the window doesn't support the mode.
+	 * The window does not remember the mode: after a reload or restart it opens outside it.
 	 * When entering, `workspaceId` is the id the mode's workspace takes; it defaults
 	 * to the id of the window's current workspace. Pass it only to go back into the
-	 * mode the window just left: {@link onWillChange} then reports it as resumed.
+	 * mode the window just left.
 	 */
 	setActive(active: boolean, workspaceId?: string): Promise<void>;
 }
@@ -84,7 +72,6 @@ export class NullAgentsModeService implements IAgentsModeService {
 
 	readonly isSupported = false;
 	readonly windowFolders: readonly URI[] = [];
-	readonly startScope = undefined;
 	readonly isActive: boolean = false;
 	readonly onWillChange: Event<IAgentsModeWillChangeEvent> = Event.None;
 	readonly onDidChange: Event<boolean> = Event.None;

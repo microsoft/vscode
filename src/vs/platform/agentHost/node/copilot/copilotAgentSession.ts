@@ -902,6 +902,11 @@ export interface ICopilotAgentSessionOptions {
 	readonly extensionSessionApprovals?: Set<string>;
 }
 
+/** Identifies what an extension asked consent for, apart from the request's own ID. */
+function extensionConsentKey(consent: IAgentExtensionConsentRequest): string {
+	return `${consent.kind}:${consent.extensionName}`;
+}
+
 /** A Copilot extension load that waits for the user's consent. */
 interface IExtensionConsentGate {
 	readonly consent: IAgentExtensionConsentRequest;
@@ -1575,7 +1580,7 @@ export class CopilotAgentSession extends Disposable {
 	 * until it is replaced, so asking again needs a new runtime.
 	 */
 	private readonly _extensionConsentDenials = new Map<string, IExtensionConsentDenial>();
-	/** Extensions this runtime asked consent for, by name, whether or not anyone was shown the request. */
+	/** The consents this runtime asked for, by {@link extensionConsentKey}, whether or not anyone was shown the request. */
 	private readonly _extensionConsentRequested = new Set<string>();
 	/** How many consent requests people were shown for each extension, in a turn or by a client, which tells whether a canvas open waited for one. */
 	private readonly _extensionConsentShownCounts = new Map<string, number>();
@@ -5910,9 +5915,12 @@ export class CopilotAgentSession extends Disposable {
 		return denial?.retryable ? denial.consent : undefined;
 	}
 
-	/** Whether this runtime asked consent for `extensionId`, which a runtime that keeps an earlier decline does not do. */
-	hasRequestedExtensionConsent(extensionId: string): boolean {
-		return this._extensionConsentRequested.has(extensionId);
+	/**
+	 * Whether this runtime asked again for the consent that `declined` describes, which a runtime that keeps an earlier
+	 * decline does not do. Its other requests do not count: every extension asks to start before it asks for anything else.
+	 */
+	hasRequestedExtensionConsent(declined: IAgentExtensionConsentRequest): boolean {
+		return this._extensionConsentRequested.has(extensionConsentKey(declined));
 	}
 
 	/** Asks for a new runtime at the next refresh, which forgets this runtime's extension consent denials so the user can be asked again. */
@@ -6728,7 +6736,7 @@ export class CopilotAgentSession extends Disposable {
 				const recorder = this._currentTurn.value?.timingRecorder;
 				recorder?.markMilestone?.('permissionRequest');
 				return measureAgentProviderOperation(recorder, 'permissionRequest', () => this._handlePermissionRequest(request, invocation));
-			}, attributePermissionResult({ kind: 'reject' }, 'unattended_fallback'), 'permission', request => request.kind === 'extension-permission-access' || request.kind === 'extension-env-access' ? this._lifetimeCts.token : this._abortToken),
+			}, attributePermissionResult({ kind: 'reject' }, 'unattended_fallback'), 'permission', request => request.kind === 'extension-launch' || request.kind === 'extension-env-access' ? this._lifetimeCts.token : this._abortToken),
 			handleExitPlanModeRequest: this._guarded((request, invocation) => {
 				const recorder = this._currentTurn.value?.timingRecorder;
 				recorder?.markMilestone?.('exitPlanModeRequest');
@@ -7867,6 +7875,11 @@ export class CopilotAgentSession extends Disposable {
 			}
 			prompt = configAction.strippedPrompt;
 		} else if (slashCommand) {
+			// The runtime lists and runs commands once the extensions that start with the session have started.
+			// Each of them asks to start first, so that request must be answerable in this turn.
+			if (sendingTurn) {
+				this._markPermissionPromptsReady(sendingTurn);
+			}
 			const runtimeSlashCommand = await measureAgentProviderOperation(stageRecorder, 'command', () => this._slashCommandProvider.resolveSlashCommand(slashCommand.command));
 			if (!this._canSendTurn(sendingTurn, abortToken)) {
 				return;
@@ -8836,8 +8849,17 @@ export class CopilotAgentSession extends Disposable {
 		} catch (error) {
 			this._logService.warn(`[Copilot:${this.sessionId}] Failed to flush edit attribution: ${error}`);
 		}
+		// The runtime can hold its disconnect until a request to start an extension is answered, and nobody answers for a session that is going away.
+		this._declineUnanswerableExtensionConsents();
 		await this._wrapper.disconnect();
 		await this._disposeShellInitScript();
+	}
+
+	/** Declines the extension consent requests nobody can answer any more, so the runtime stops waiting for those extensions. */
+	private _declineUnanswerableExtensionConsents(): void {
+		for (const gate of [...this._extensionConsentGates.values()]) {
+			this._decideExtensionConsent(gate, { approved: false, source: 'unattended_fallback' });
+		}
 	}
 
 	/**
@@ -9599,7 +9621,7 @@ export class CopilotAgentSession extends Disposable {
 		request: PermissionRequest,
 		invocation?: Parameters<PermissionHandler>[1],
 	): Promise<PermissionRequestResult | AttributedPermissionResult> {
-		if (request.kind === 'extension-permission-access' || request.kind === 'extension-env-access') {
+		if (request.kind === 'extension-launch' || request.kind === 'extension-env-access') {
 			return this._handleExtensionConsentRequest(request);
 		}
 		let sandboxRequestId: string | undefined;
@@ -10811,20 +10833,26 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/**
-	 * Decides whether a Copilot extension may load with privileged capabilities or read sensitive environment variables.
-	 * The runtime asks while the extension starts, never for a tool call. A stored or session decision answers at once;
+	 * Decides whether a Copilot extension may start or read sensitive environment variables.
+	 * The runtime asks before the extension's process starts, never for a tool call. A stored or session decision answers at once;
 	 * otherwise the request waits, without blocking resumes or turns, to be shown in the next turn or to a client opening
 	 * one of the extension's canvases, or a canvas whose extension must start, which the runtime holds back until then.
 	 */
-	private async _handleExtensionConsentRequest(request: Extract<PermissionRequest, { kind: 'extension-permission-access' | 'extension-env-access' }>): Promise<PermissionRequestResult | AttributedPermissionResult> {
+	private async _handleExtensionConsentRequest(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>): Promise<PermissionRequestResult | AttributedPermissionResult> {
 		// A plugin is named after its package, which another source can reuse, so its access to secrets is remembered only for the install it was granted to.
 		const pluginSource = request.kind === 'extension-env-access' && request.extensionName.startsWith('plugin:') ? await this._resolvePluginInstallIdentity(request.extensionName) : undefined;
 		const gate = this._createExtensionConsentGate(request, pluginSource);
-		this._extensionConsentRequested.add(request.extensionName);
+		this._extensionConsentRequested.add(extensionConsentKey(gate.consent));
 		const lifetimeToken = this._lifetimeCts.token;
+		// The runtime can ask again while its first request still waits, for example when it restarts extensions once its policy settled. One answer covers both.
+		const waiting = [...this._extensionConsentGates.values()].find(candidate => !candidate.decision.isSettled && candidate.approvalKey === gate.approvalKey);
+		if (waiting) {
+			const decision = await raceCancellation(waiting.decision.p, lifetimeToken);
+			return attributePermissionResult({ kind: decision?.approved ? 'approve-once' : 'reject' }, decision?.source ?? 'unattended_fallback');
+		}
 		try {
 			while (!gate.decision.isSettled) {
-				if (lifetimeToken.isCancellationRequested) {
+				if (lifetimeToken.isCancellationRequested || this._retiring) {
 					return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
 				}
 				const settled = this._settledExtensionConsent(gate);
@@ -10860,18 +10888,18 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/** @param pluginSource The install a plugin extension that asks for environment variables comes from, if it can be told. */
-	private _createExtensionConsentGate(request: Extract<PermissionRequest, { kind: 'extension-permission-access' | 'extension-env-access' }>, pluginSource: string | undefined): IExtensionConsentGate {
+	private _createExtensionConsentGate(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>, pluginSource: string | undefined): IExtensionConsentGate {
 		const environment = request.kind === 'extension-env-access';
-		const items = environment ? [...request.environmentVariables] : [...request.capabilities];
-		const sorted = [...items].sort().join(', ');
+		// A launch is approved for the extension as a whole: the runtime no longer names capabilities for it.
+		const items = environment ? [...request.environmentVariables] : [];
 		const plugin = environment && request.extensionName.startsWith('plugin:');
 		const identity = environment
-			? `${request.extensionName}${pluginSource !== undefined ? ` from ${pluginSource}` : ''} (environment variables: ${sorted})`
-			: `${request.extensionName} (${sorted})`;
+			? `${request.extensionName}${pluginSource !== undefined ? ` from ${pluginSource}` : ''} (environment variables: ${[...items].sort().join(', ')})`
+			: request.extensionName;
 		return {
 			consent: {
 				id: generateUuid(),
-				kind: environment ? 'environment' : 'capabilities',
+				kind: environment ? 'environment' : 'launch',
 				extensionName: request.extensionName,
 				displayName: request.extensionName.split(':').at(-1) || request.extensionName,
 				items,
@@ -10918,7 +10946,9 @@ export class CopilotAgentSession extends Disposable {
 
 	/** The decision for an extension consent request when nobody is asked: Allow All approves it, Autopilot declines it. */
 	private _unattendedExtensionConsent(): IExtensionConsentDecision | undefined {
-		if (this._lastAppliedPermissionMode === 'allow-all') {
+		// A permission mode changed while the chat was idle is applied by the next turn that sends a message, which a
+		// turn that runs a runtime command is not. Allow All therefore counts only while it is applied and still selected.
+		if (this._lastAppliedPermissionMode === 'allow-all' && this._approvalPolicy.resolveSelection(this._getApprovalInputs()).mode === 'allow-all') {
 			return { approved: true, source: 'host_policy' };
 		}
 		if (this._isAutopilotMode()) {
@@ -10961,7 +10991,7 @@ export class CopilotAgentSession extends Disposable {
 			displayName: localize('extensionPermissionConsentDisplayName', "Extensions"),
 			invocationMessage: environment
 				? localize('extensionEnvConsentInvocation', "Extension '{0}' ({1}) wants to read these sensitive environment variables: {2}. Their values may be credentials, which the extension could send anywhere or pass to processes it starts.", name, extensionName, items.join(', '))
-				: localize('extensionPermissionConsentInvocation', "Extension '{0}' ({1}) wants to load with these permissions: {2}.", name, extensionName, items.join(', ')),
+				: localize('extensionLaunchConsentInvocation', "Extension '{0}' ({1}) wants to start. Its code runs with access to this session.", name, extensionName),
 			confirmationTitle: environment
 				? localize('extensionEnvConsentConfirmation', "Allow {0} to Read Sensitive Environment Variables?", name)
 				: localize('extensionPermissionConsentConfirmation', "Allow Extension {0}?", name),

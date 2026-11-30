@@ -398,11 +398,6 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(folder), label: basename(folder), description: folder.path };
 	}
 
-	/** The workspace of a local `.code-workspace` file named `name`, as its row of the separate Workspaces header lists it. */
-	static toLocalInboxWorkspaceRow(workspaceFile: URI, name: string): IInboxWorkspaceFilter {
-		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(workspaceFile), label: name, description: workspaceFile.path, workspaceRow: true };
-	}
-
 	private static isSameWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, extUri: IExtUri): boolean {
 		return a.environment === b.environment && !!a.workspaceRow === !!b.workspaceRow && extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
 	}
@@ -422,17 +417,6 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 			return undefined;
 		}
 		return { environment: keepsEnvironment ? environment : undefined, workspace };
-	}
-
-	/**
-	 * Picks `workspace` in the window's stored pick, as {@link pickInboxWorkspace} picks it, for a window owner without a view.
-	 * The filters of every view of the window take it, also of one created later, unless their pick is fixed.
-	 */
-	static pickStoredInboxWorkspace(storageService: IStorageService, logService: ILogService, extUri: IExtUri, workspace: IInboxWorkspaceFilter | undefined): void {
-		const scope = SessionsListFilters.pickInInboxScope(SessionsListFilters.readStoredInboxScope(storageService, logService), workspace, extUri);
-		if (scope) {
-			SessionsListFilters.storeInboxScope(storageService, scope.workspace !== undefined || scope.environment !== undefined ? JSON.stringify(scope) : undefined);
-		}
 	}
 
 	private readInboxScope(logService: ILogService): IInboxScope {
@@ -661,18 +645,12 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	/**
 	 * Fixes the picked inbox scope while the user can't change it, so that resetting it, undoing a reset, or reading the
 	 * filters again, such as of another profile, keeps it.
-	 * @param keepPick when unfixing, keeps the fixed pick and stores it as the user's, rather than reading the stored pick again
 	 */
-	setInboxScopeFixed(fixed: boolean, keepPick?: boolean): void {
+	setInboxScopeFixed(fixed: boolean): void {
 		if (this.inboxScopeFixed === fixed) {
 			return;
 		}
 		this.inboxScopeFixed = fixed;
-
-		if (!fixed && keepPick) {
-			this.storeInboxScope(this.hasInboxScope ? JSON.stringify(this._inboxScope) : undefined);
-			return;
-		}
 
 		// While fixed, the list ignored what was stored: pick up the stored scope again
 		if (!fixed) {

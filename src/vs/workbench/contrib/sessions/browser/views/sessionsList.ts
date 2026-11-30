@@ -119,7 +119,7 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { ICustomViewService } from '../customView.js';
 import { IOpenAICustomizationsCommandOptions, OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../customizationsConstants.js';
 import { ChatCustomizationsTelemetry } from '../../../chat/browser/aiCustomization/chatCustomizationsTelemetry.js';
-import { NEW_SESSION_ACTION_ID, SESSIONS_LIST_WORKSPACES_FILTER_SETTING } from '../../common/chatConstants.js';
+import { NEW_SESSION_ACTION_ID } from '../../common/chatConstants.js';
 import { Menus } from '../menus.js';
 import { ISessionAgentMergeService } from '../sessionAgentMerge.js';
 import { BlockedSessionReason, BlockedSessions } from '../blockedSessions.js';
@@ -367,9 +367,6 @@ interface ISessionsListControlOptions {
 	readonly pinnedCanvases?: IPinnedCanvasService;
 	readonly focusNewSessionInput?: () => void;
 	readonly findWidgetContainer?: HTMLElement;
-	readonly keepFindOpenOnNavigation?: () => boolean;
-	readonly openSearchOnType?: (text: string) => void;
-	readonly findAriaDescribedBy?: string;
 	readonly onDidScroll?: () => void;
 	/**
 	 * Whether the sessions providers list only the sessions of a scope, such as of the folders of the window's workspace:
@@ -380,7 +377,6 @@ interface ISessionsListControlOptions {
 	/** List-side window scope; providers retain their complete inventories. */
 	readonly sessionScope?: IObservable<ReadonlySet<string> | undefined>;
 	readonly pendingSessionScope?: IObservable<((item: IPendingSessionItem) => boolean) | undefined>;
-	readonly scopeChips?: IObservable<boolean>;
 	/**
 	 * Whether grouping by time lists the sessions without a workspace in the "Chats" section, flat, as the other groupings
 	 * do, rather than among the time sections; it does not by default. A {@link scoped} list has no Chats section at all.
@@ -405,7 +401,7 @@ interface ISessionsListControlOptions {
 	/**
 	 * Whether Inbox shows its scope bar where the window offers one, so that the bar's pick narrows Inbox; it does unless
 	 * this is false. Without it, the pick narrows Inbox only as it narrows every grouping ({@link scopeBar},
-	 * {@link scopePickFixed}, {@link scopeChips}), and the filters keep it for when the bar shows again.
+	 * {@link scopePickFixed}), and the filters keep it for when the bar shows again.
 	 */
 	readonly inboxScopeBar?: IObservable<boolean>;
 	onSessionOpen(resource: URI, preserveFocus: boolean, sideBySide: boolean): void | Promise<void>;
@@ -1246,9 +1242,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.options.scopeBar) {
 			this._register(runOnChange(this.options.scopeBar, () => this.update()));
 		}
-		if (this.options.scopeChips) {
-			this._register(runOnChange(this.options.scopeChips, () => this.update()));
-		}
 		if (this.options.scopePickFixed) {
 			this._register(runOnChange(this.options.scopePickFixed, () => this.update()));
 		}
@@ -1409,6 +1402,23 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
+		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			if (!this.isInboxLayout() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+				|| (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || !DOM.isHTMLElement(event.target)) {
+				return;
+			}
+			// Chromium dispatches accessibility expand/collapse actions to the row rather than the focused tree.
+			const element = indentGuides.getElement(event.target);
+			if (!element || !isSessionSection(element) || !this.tree.isCollapsible(element)) {
+				return;
+			}
+			DOM.EventHelper.stop(event, true);
+			if (event.key === 'ArrowRight') {
+				this.tree.expand(element);
+			} else {
+				this.tree.collapse(element);
+			}
+		}, true));
 		this.selectedSessions = observableFromEvent(this, this.tree.onDidChangeSelection,
 			() => this.tree.getSelection().filter((item): item is ISession => !!item && isSessionItem(item)));
 		this.findController = this._register(new SessionsListFindController(this.tree, this.searchFilter, this.contextViewService, {
@@ -1427,7 +1437,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			},
 		}, {
 			findWidgetContainer: this.options.findWidgetContainer,
-			ariaDescribedBy: this.options.findAriaDescribedBy,
 			styles: defaultFindWidgetStyles,
 		}));
 		const focusedChatItemContext = SessionsListFocusedChatItemContext.bindTo(listContextKeyService);
@@ -1682,17 +1691,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 		};
 
 		const searchOpenContext = SessionsListSearchOpenContext.bindTo(listContextKeyService);
-		const openSearchOnType = this.options.openSearchOnType;
-		if (openSearchOnType) {
-			const treeElement = this.tree.getHTMLElement();
-			this._register(DOM.addDisposableListener(treeElement, DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
-				if (!this.options.keepFindOpenOnNavigation?.() || event.target !== treeElement || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.key === ' ' || Array.from(event.key).length !== 1) {
-					return;
-				}
-				DOM.EventHelper.stop(event, true);
-				openSearchOnType(event.key);
-			}, true));
-		}
 		this._register(this.findController.onDidChangeOpenState(open => {
 			searchOpenContext.set(open);
 			this.findOpen.set(open, undefined);
@@ -3597,9 +3595,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private revealOnboardingTarget(session: ISession, archiveAction: boolean): IDisposable & { readonly targetId: string } {
 		if (this.appliesScopeBarPick() && !this.filters.matchesInboxScope(session, undefined, this.workspacesService)) {
-			// A fixed pick can't be reset: the pick is fixed only while the workspaces filter is off, so the user is pointed to it
+			// A fixed pick can't be reset: it stays on the window's folder while the window is in Agents mode
 			if (this.options.scopePickFixed?.get()) {
-				throw new Error(localize('sessionsList.outsideFixedScope', "This session is outside the folders of this window. To reveal it, turn on the '{0}' setting and pick its workspace.", SESSIONS_LIST_WORKSPACES_FILTER_SETTING));
+				throw new Error(localize('sessionsList.outsideFixedScope', "This session is outside the folders of this window. To reveal it, leave Agents mode."));
 			}
 			throw new Error(this.isInboxLayout()
 				? localize('sessionsList.outsideInboxScope', "This session is outside the current Inbox scope. Reset the scope to reveal it.")
@@ -3767,7 +3765,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.navigationSections.some(section => section.id === AUTOMATIONS_SECTION_ID)) {
 			this.focusNavigationSection(AUTOMATIONS_SECTION_ID);
 		} else {
-			this.closeFindOnNavigation();
+			this.closeFind();
 			const section = this.tree.getNode().children.find(node => node.element && isSessionSection(node.element) && node.element.id === AUTOMATIONS_SECTION_ID)?.element;
 			if (section) {
 				this.tree.setFocus([section]);
@@ -3793,7 +3791,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private focusNavigationSection(sectionId: string): void {
-		this.closeFindOnNavigation();
+		this.closeFind();
 		const index = this.navigationSections.findIndex(section => section.id === sectionId);
 		if (!this.navigationList || index < 0) {
 			return;
@@ -3813,12 +3811,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	closeFind(): void {
 		this.findController.close();
-	}
-
-	private closeFindOnNavigation(): void {
-		if (!this.options.keepFindOpenOnNavigation?.()) {
-			this.closeFind();
-		}
 	}
 
 	// -- Drag and drop --
@@ -4123,7 +4115,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			element = chatRow.chatItem;
 		}
 		if (!this.tree.getNode(element).visible) {
-			if (!this.hasFindPattern || this.options.keepFindOpenOnNavigation?.()) {
+			if (!this.hasFindPattern) {
 				return false;
 			}
 			const activeElement = DOM.getActiveElement();
@@ -6067,7 +6059,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private appliesScopeFilters(reader?: IReader): boolean {
-		return !!(this.options.scopePickFixed?.read(reader) || this.options.scopeBar?.read(reader) || this.options.scopeChips?.read(reader));
+		return !!(this.options.scopePickFixed?.read(reader) || this.options.scopeBar?.read(reader));
 	}
 
 	/** Whether the scope bar's pick narrows the list: in Inbox while it shows its bar, and in every grouping while its scope filters apply. */

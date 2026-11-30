@@ -48,6 +48,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 	private readonly _hostedTunnelSuppressions = new Set<string>();
 	private _remoteTunnelStatus: TunnelStatus = { type: 'uninitialized' };
 	private _hasReceivedRemoteTunnelStatus = false;
+	private _remoteTunnelStatusVersion = 0;
 	private readonly _localTunnelId = observableValue<string | undefined>(this, undefined);
 	/**
 	 * `false` until the first {@link _silentStatusCheck} resolves. Until then
@@ -108,6 +109,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		this._register(this._remoteTunnelService.onDidChangeTunnelStatus(status => {
 			this._hasReceivedRemoteTunnelStatus = true;
 			this._remoteTunnelStatus = status;
+			this._remoteTunnelStatusVersion++;
 			this._rememberLocalTunnel(status);
 			this._syncHostedTunnelSuppression();
 			void this._silentStatusCheck();
@@ -187,7 +189,8 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 	}
 
 	private _isHostedTunnel(tunnel: Pick<ITunnelInfo, 'tunnelId' | 'name'>): boolean {
-		return isTunnelHosted(this._remoteTunnelStatus.type === 'connected' ? this._remoteTunnelStatus.info : undefined, tunnel);
+		const info = this._remoteTunnelStatus.type === 'connected' ? this._remoteTunnelStatus.info : undefined;
+		return !!info && (info.tunnelId ? isTunnelHosted(info, tunnel) : tunnel.tunnelId === this._localTunnelId.get());
 	}
 
 	/** Whether the tunnel belongs to this computer, either hosted now or remembered from earlier sharing. */
@@ -199,19 +202,27 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		const status = await this._remoteTunnelService.getTunnelStatus();
 		if (!this._hasReceivedRemoteTunnelStatus) {
 			this._remoteTunnelStatus = status;
+			this._remoteTunnelStatusVersion++;
 		}
 		this._rememberLocalTunnel(this._remoteTunnelStatus);
 		this._syncHostedTunnelSuppression();
+		if (this._remoteTunnelStatus.type === 'connected' && !this._remoteTunnelStatus.info.tunnelId) {
+			void this._silentStatusCheck();
+		}
 	}
 
-	/**
-	 * Remembers the tunnel this computer hosts so its row can be labeled even
-	 * while sharing is off. The ID is kept until this computer hosts a different
-	 * tunnel: discovery can report an empty list on transient failures, and a
-	 * stale ID cannot match another machine's tunnel.
-	 */
-	private _rememberLocalTunnel(status: TunnelStatus): void {
-		const tunnelId = status.type === 'connected' ? status.info.tunnelId : undefined;
+	/** Remember the hosted tunnel across sharing restarts. */
+	private _rememberLocalTunnel(status: TunnelStatus, discovered?: readonly ITunnelInfo[]): void {
+		if (status.type !== 'connected') {
+			return;
+		}
+		let tunnelId = status.info.tunnelId;
+		if (!tunnelId && discovered) {
+			const matches = discovered.filter(tunnel => isTunnelHosted(status.info, tunnel));
+			if (matches.length === 1) {
+				tunnelId = matches[0].tunnelId;
+			}
+		}
 		if (tunnelId && tunnelId !== this._localTunnelId.get()) {
 			this._storageService.store(LOCAL_TUNNEL_ID_KEY, tunnelId, StorageScope.APPLICATION, StorageTarget.MACHINE);
 			this._localTunnelId.set(tunnelId, undefined);
@@ -231,6 +242,10 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 				this._tunnelService.suppressAutoConnect(tunnel.tunnelId);
 			}
 			const address = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+			const provider = this._providerInstances.get(address);
+			if (provider) {
+				this._unpublishLocalTunnel(address, provider);
+			}
 			if (this._remoteAgentHostService.connections.some(connection => connection.address === address && RemoteAgentHostConnectionStatus.isConnected(connection.status))) {
 				void this._tunnelService.disconnect(address);
 			}
@@ -257,6 +272,9 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 			disconnectOnDemand: () => this._disconnectTunnel(address),
 			removeOnDemand: () => this._removeTunnel(address),
 		});
+		if (this._isLocalTunnel({ tunnelId, name })) {
+			provider.unpublishCachedSessions();
+		}
 		// Surface as "Connecting" until the first silent status check determines
 		// the real state; otherwise the picker
 		// flashes "Offline" for every cached tunnel on startup.
@@ -317,6 +335,14 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 	private _wireConnections(): void {
 		for (const [address, provider] of this._providerInstances) {
 			const connectionInfo = this._remoteAgentHostService.connections.find(c => c.address === address);
+			const tunnel = this._tunnelService.getCachedTunnels().find(tunnel => `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}` === address);
+			if (tunnel && this._isLocalTunnel(tunnel)) {
+				this._unpublishLocalTunnel(address, provider);
+				if (connectionInfo && RemoteAgentHostConnectionStatus.isConnected(connectionInfo.status)) {
+					void this._tunnelService.disconnect(address);
+				}
+				continue;
+			}
 			if (connectionInfo && RemoteAgentHostConnectionStatus.isConnected(connectionInfo.status)) {
 				const connection = this._remoteAgentHostService.getConnection(address);
 				if (connection) {
@@ -330,6 +356,13 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 				this._wiredAddresses.delete(address);
 				provider.clearConnection();
 			}
+		}
+	}
+
+	private _unpublishLocalTunnel(address: string, provider: RemoteAgentHostSessionsProvider): void {
+		provider.unpublishCachedSessions();
+		if (this._wiredAddresses.delete(address)) {
+			provider.clearConnection();
 		}
 	}
 
@@ -472,6 +505,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		this._lastStatusCheck = Date.now();
 		const cachedBefore = this._tunnelService.getCachedTunnels().length;
 		const discoveryId = ++this._lastStartedDiscovery;
+		const statusVersion = this._remoteTunnelStatusVersion;
 
 		// Fetch tunnel list silently to check online status
 		let onlineTunnels: ITunnelInfo[] | undefined;
@@ -499,6 +533,11 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		// slower, older result must not undo a newer one's names, removals, or statuses.
 		if (onlineTunnels && discoveryId > this._lastAppliedDiscovery) {
 			this._lastAppliedDiscovery = discoveryId;
+			// A name-only identity needs a complete snapshot started after the current status.
+			if (statusVersion === this._remoteTunnelStatusVersion) {
+				this._rememberLocalTunnel(this._remoteTunnelStatus, onlineTunnels);
+			}
+			this._syncHostedTunnelSuppression();
 			const onlineIds = new Set(onlineTunnels.map(t => t.tunnelId));
 			// Remove cached tunnels that no longer exist on the account
 			for (const tunnel of cached) {
@@ -524,7 +563,6 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 					this._tunnelService.cacheTunnel(tunnel, 'github');
 				}
 			}
-
 			// Update online/offline status based on hostConnectionCount for
 			// tunnels that do not currently have a service-owned connection.
 			const onlineTunnelMap = new Map(onlineTunnels.map(t => [t.tunnelId, t]));

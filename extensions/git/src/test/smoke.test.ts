@@ -16,6 +16,7 @@ import { eventToPromise } from '../util';
 import { Git, findGit } from '../git';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
+import { toGitUri } from '../uri';
 
 suite('git smoke test', function () {
 	const cwd = workspace.workspaceFolders![0].uri.fsPath;
@@ -266,6 +267,63 @@ suite('git smoke test', function () {
 			await commands.executeCommand('workbench.action.closeActiveEditor');
 			cp.execSync(`git rm --cached --ignore-unmatch -q ${imageFileName}`, { cwd });
 			fs.unlinkSync(image.fsPath);
+			await repository.status();
+		}
+	});
+
+	test('shows staged and unstaged type changes', async function () {
+		// Staging a symlink on Windows depends on core.symlinks and elevated permissions
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+
+		const typeChangeFileName = 'typechange.txt';
+		const typeChange = uri(typeChangeFileName);
+
+		fs.writeFileSync(typeChange.fsPath, 'hello', 'utf8');
+		cp.execSync(`git add ${typeChangeFileName}`, { cwd });
+		cp.execSync('git commit -m "add typechange.txt"', { cwd });
+
+		// Replace the regular file with a symlink
+		fs.unlinkSync(typeChange.fsPath);
+		fs.symlinkSync('index.pug', typeChange.fsPath);
+
+		function getChangesAndActiveDiff() {
+			const input = window.tabGroups.activeTabGroup.activeTab?.input;
+			assert(input instanceof TabInputTextDiff);
+
+			return {
+				indexChanges: repository.state.indexChanges.map(change => ({ path: change.uri.path, status: change.status })),
+				workingTreeChanges: repository.state.workingTreeChanges.map(change => ({ path: change.uri.path, status: change.status })),
+				original: input.original.toString(),
+				modified: input.modified.toString()
+			};
+		}
+
+		try {
+			// The staged diff compares HEAD with the index
+			await repository.add([typeChange.fsPath]);
+			await commands.executeCommand('git.openChange', typeChange);
+			assert.deepStrictEqual(getChangesAndActiveDiff(), {
+				indexChanges: [{ path: typeChange.path, status: Status.TYPE_CHANGED }],
+				workingTreeChanges: [],
+				original: toGitUri(typeChange, 'HEAD').toString(),
+				modified: toGitUri(typeChange, '').toString()
+			});
+
+			// The unstaged diff compares HEAD with the working tree
+			await repository.revert([typeChange.fsPath]);
+			await commands.executeCommand('git.openChange', typeChange);
+			assert.deepStrictEqual(getChangesAndActiveDiff(), {
+				indexChanges: [],
+				workingTreeChanges: [{ path: typeChange.path, status: Status.TYPE_CHANGED }],
+				original: toGitUri(typeChange, 'HEAD').toString(),
+				modified: typeChange.toString()
+			});
+		} finally {
+			// Restore the committed file so the following tests start from a clean tree
+			await commands.executeCommand('workbench.action.closeAllEditors');
+			cp.execSync(`git checkout HEAD -- ${typeChangeFileName}`, { cwd });
 			await repository.status();
 		}
 	});
