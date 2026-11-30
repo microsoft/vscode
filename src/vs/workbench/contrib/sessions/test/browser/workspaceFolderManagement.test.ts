@@ -40,12 +40,13 @@ import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/co
 import { FocusedSessionHostService } from '../../browser/sessionHostService.js';
 import { WorkspaceFolderManagementContribution } from '../../browser/workspaceFolderManagement.js';
 import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
-import { AgentsModeWorkspaceService } from '../../../../services/configuration/browser/agents/agentsModeWorkspaceService.js';
+import { AgentsModeWorkspaceService, IAgentsModeServices } from '../../../../services/configuration/browser/agents/agentsModeWorkspaceService.js';
 import { WorkspaceService } from '../../../../services/configuration/browser/configurationService.js';
 import { IConfigurationCache } from '../../../../services/configuration/common/configuration.js';
 import { RemoteAgentService } from '../../../../services/remote/browser/remoteAgentService.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { UserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfileService.js';
+import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { WorkspaceTrustUXHandler } from '../../../workspace/browser/workspace.contribution.js';
 import { IDialogService, IConfirmation } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -158,6 +159,8 @@ class TestWorkspaceEditing extends mock<IWorkspaceEditingService>() {
 	readonly addFoldersCalls: IWorkspaceFolderCreationData[][] = [];
 	readonly removeFoldersCalls: URI[][] = [];
 	readonly updateFoldersCalls: IWorkspaceFolderCreationData[][] = [];
+	/** The folder changes made as mounts of an editor window in Agents mode. */
+	mountCalls = 0;
 	/** The currently-mounted folders, read back by the context service. */
 	folders: IWorkspaceFolderCreationData[] = [];
 	/** Called while a folder update is still running, like the folders change event of the context service. */
@@ -195,6 +198,7 @@ class TestWorkspaceEditing extends mock<IWorkspaceEditingService>() {
 
 	/** Mounts folders as an editor window in Agents mode does, recording the call as the edit it amounts to. */
 	async mountWindowFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], _index: number | undefined, isCurrent: () => boolean): Promise<void> {
+		this.mountCalls++;
 		if (foldersToRemove.length === 0) {
 			this.addFoldersCalls.push([...foldersToAdd]);
 		} else if (foldersToAdd.length === 0) {
@@ -266,6 +270,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		/** A real Agents workspace, whose folder edits wait on their participants, as the window's workspace, and how folder edits apply to it. */
 		agentsWorkspace?: { readonly context: IWorkspaceContextService & { setWorkbenchScope(scope: URI | undefined): void }; readonly editing: IWorkspaceEditingService };
 		createWorkspaceTrust?: (trustedFoldersChanged: Emitter<void>) => TestWorkspaceTrust;
+		/** The window's workspace is not the Agents mode's, though it offers to mount folders. */
+		plainWindowWorkspace?: boolean;
 	} = {}) {
 		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const newSession = observableValue<ISession | undefined>('newSession', undefined);
@@ -297,24 +303,46 @@ suite('WorkspaceFolderManagementContribution', () => {
 			override clearRecentlyOpened(options?: { readonly keepSaved?: boolean }): void { if (options?.keepSaved) { this.clearRecentlyOpenedCalls++; } }
 		};
 
-		const workspaceContextService = new class extends mock<IWorkspaceContextService>() {
-			override readonly onDidChangeWorkspaceFolders = workspaceFoldersChanged.event;
-			override readonly onDidChangeWorkbenchMode = modeChanged.event;
-			override readonly onDidChangeWorkbenchScope = scopeChanged.event;
-			override getWorkbenchMode(): WorkbenchMode { return mode; }
-			override getWorkbenchScope(): URI | undefined { return scope; }
-			mountWindowFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean): Promise<void> {
-				return workspaceEditing.mountWindowFolders(foldersToAdd, foldersToRemove, index, isCurrent);
+		const getWorkspace = (): IWorkspace => ({
+			id: 'test',
+			uri: undefined,
+			folders: workspaceEditing.folders.map((folder, index) =>
+				new WorkspaceFolder({ uri: folder.uri, name: folder.name ?? folder.uri.path, index }))
+		});
+		// The workspace of an editor window that offers Agents mode, which mounts the window's folders
+		const workspaceContextService: IWorkspaceContextService = options.plainWindowWorkspace
+			? new class extends mock<IWorkspaceContextService>() {
+				override readonly onDidChangeWorkspaceFolders = workspaceFoldersChanged.event;
+				override readonly onDidChangeWorkbenchMode = modeChanged.event;
+				override readonly onDidChangeWorkbenchScope = scopeChanged.event;
+				override getWorkbenchMode(): WorkbenchMode { return mode; }
+				override getWorkbenchScope(): URI | undefined { return scope; }
+				override getWorkspace(): IWorkspace { return getWorkspace(); }
+				// Not the Agents mode's workspace, even though it offers to mount folders
+				mountWindowFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean): Promise<void> {
+					return workspaceEditing.mountWindowFolders(foldersToAdd, foldersToRemove, index, isCurrent);
+				}
 			}
-			override getWorkspace(): IWorkspace {
-				return {
-					id: 'test',
-					uri: undefined,
-					folders: workspaceEditing.folders.map((folder, index) =>
-						new WorkspaceFolder({ uri: folder.uri, name: folder.name ?? folder.uri.path, index }))
-				};
-			}
-		};
+			: disposables.add(new class TestAgentsModeWorkspace extends AgentsModeWorkspaceService {
+				override readonly onDidChangeWorkspaceFolders = workspaceFoldersChanged.event;
+				override readonly onDidChangeWorkbenchMode = modeChanged.event;
+				override readonly onDidChangeWorkbenchScope = scopeChanged.event;
+				override getWorkbenchMode(): WorkbenchMode { return mode; }
+				override getWorkbenchScope(): URI | undefined { return scope; }
+				override getWorkspace(): IWorkspace { return getWorkspace(); }
+				override mountWindowFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean): Promise<void> {
+					return workspaceEditing.mountWindowFolders(foldersToAdd, foldersToRemove, index, isCurrent);
+				}
+			}(upcastPartial<WorkspaceService>({
+				onDidChangeConfiguration: Event.None,
+				onDidChangeRestrictedSettings: Event.None,
+				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchScope: Event.None,
+				onDidChangeWorkbenchMode: Event.None,
+				onDidChangeWorkspaceName: Event.None,
+				onWillChangeWorkspaceFolders: Event.None,
+				onDidChangeWorkspaceFolders: Event.None,
+			}), upcastPartial<IAgentsModeServices>({ userDataProfileService: upcastPartial<IUserDataProfileService>({ onDidChangeCurrentProfile: Event.None }) })));
 		const uriIdentityService = new class extends mock<IUriIdentityService>() {
 			override readonly extUri = extUri;
 		};
@@ -417,6 +445,18 @@ suite('WorkspaceFolderManagementContribution', () => {
 			afterExit: workspaceEditing.folders.map(folder => folder.uri.path),
 			clearedHistory: historyService.clearRecentlyOpenedCalls,
 		}, { beforeEntry: [], inMode: ['/first'], afterExit: [], clearedHistory: 0 });
+	});
+
+	test('mounts through the editing service when the window\'s workspace only looks like the Agents mode\'s', async () => {
+		const { activeSession, workspaceEditing } = createContribution({ plainWindowWorkspace: true });
+		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/a'), false)), undefined);
+		await settle();
+
+		assert.deepStrictEqual({ mountCalls: workspaceEditing.mountCalls, added: workspaceEditing.addFoldersCalls.map(folders => folders.map(folder => folder.uri.path)), mounted: workspaceEditing.folders.map(folder => folder.uri.path) }, {
+			mountCalls: 0,
+			added: [['/a']],
+			mounted: ['/a'],
+		});
 	});
 
 	test('does not mount a previous focus while its folders are still being checked', async () => {

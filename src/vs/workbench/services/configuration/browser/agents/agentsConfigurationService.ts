@@ -91,11 +91,12 @@ class AgentsDefaultConfiguration extends DefaultConfiguration {
 interface IStagedFolderConfiguration {
 	readonly folder: IWorkspaceFolder;
 	readonly folderConfiguration: FolderConfiguration;
+	/** The settings as of the latest completed read. */
 	configurationModel: ConfigurationModel;
-	/** Whether the settings changed while staged and were not read again yet, so they are read again once promoted. */
-	changed: boolean;
-	/** Counts the changes while staged, so that only the read for the latest one counts. */
-	changes: number;
+	/** The read in flight, which also covers the changes made while it runs. Reads run one at a time, in order. */
+	reading: Promise<void> | undefined;
+	/** Whether the settings changed after the read in flight started, so that it reads them again. */
+	stale: boolean;
 }
 
 /** A folders change in flight, with what it is to fire once it commits. */
@@ -566,24 +567,40 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		return Promise.all(folders.map(async folder => {
 			const folderConfiguration = this.createFolderConfiguration(folder);
 			this.stagedFolderConfigs.set(folderConfiguration, folderConfiguration);
-			const staged: IStagedFolderConfiguration = { folder, folderConfiguration, configurationModel: ConfigurationModel.createEmptyModel(this.logService), changed: false, changes: 0 };
-			folderConfiguration.addRelated(folderConfiguration.onDidChange(() => {
-				if (this.cachedFolderConfigs.get(folder.uri) === folderConfiguration) {
-					this.onWorkspaceFolderConfigurationChanged(folder);
-				} else {
-					staged.changed = true;
-					const changes = ++staged.changes;
-					folderConfiguration.loadConfiguration().then(configurationModel => {
-						if (changes === staged.changes && this.stagedFolderConfigs.has(folderConfiguration)) {
-							staged.configurationModel = configurationModel;
-							staged.changed = false;
-						}
-					}, onUnexpectedError);
-				}
-			}));
-			staged.configurationModel = await folderConfiguration.loadConfiguration();
+			const staged: IStagedFolderConfiguration = { folder, folderConfiguration, configurationModel: ConfigurationModel.createEmptyModel(this.logService), reading: undefined, stale: false };
+			folderConfiguration.addRelated(folderConfiguration.onDidChange(() => this.readStagedFolderConfiguration(staged)));
+			await this.readStagedFolderConfiguration(staged);
 			return staged;
 		}));
+	}
+
+	/**
+	 * Reads the settings of a staged folder, also once it was promoted, one read at a time: a change during a read reads
+	 * them again, so that only the latest read counts. Settings read once the folder is in the workspace are published.
+	 */
+	private readStagedFolderConfiguration(staged: IStagedFolderConfiguration): Promise<void> {
+		if (staged.reading) {
+			staged.stale = true;
+			return staged.reading;
+		}
+		const reading = staged.reading = (async () => {
+			do {
+				staged.stale = false;
+				try {
+					staged.configurationModel = await staged.folderConfiguration.loadConfiguration();
+				} catch (error) {
+					onUnexpectedError(error);
+				}
+			} while (staged.stale);
+			staged.reading = undefined;
+			// Settings read after their folder left the workspace, or once this service is gone, are not the window's
+			if (!this._store.isDisposed && this.cachedFolderConfigs.get(staged.folder.uri) === staged.folderConfiguration) {
+				const previousData = this._configuration.toData();
+				const change = this._configuration.compareAndUpdateFolderConfiguration(staged.folder.uri, staged.configurationModel);
+				this.triggerConfigurationChange(change, previousData, ConfigurationTarget.WORKSPACE_FOLDER);
+			}
+		})();
+		return reading;
 	}
 
 	private createFolderConfiguration(folder: IWorkspaceFolder): FolderConfiguration {
@@ -597,9 +614,13 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		const keys: string[] = [...pending?.change.keys ?? []];
 		const overrides: [string, string[]][] = [...pending?.change.overrides ?? []];
 		// Promote the settings staged for the added folders, now that they are in the workspace
-		for (const { folder, folderConfiguration, configurationModel } of pending?.staged ?? []) {
+		for (const { folder, folderConfiguration, configurationModel, reading } of pending?.staged ?? []) {
 			this.stagedFolderConfigs.deleteAndLeak(folderConfiguration);
 			this.cachedFolderConfigs.set(folder.uri, folderConfiguration);
+			if (reading) {
+				// The settings changed since they were read: the read in flight publishes them once it completes
+				continue;
+			}
 			const change = this._configuration.compareAndUpdateFolderConfiguration(folder.uri, configurationModel);
 			keys.push(...change.keys);
 			overrides.push(...change.overrides);
@@ -613,12 +634,6 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		}
 		if (keys.length || overrides.length) {
 			this.triggerConfigurationChange({ keys, overrides }, previousData, ConfigurationTarget.WORKSPACE_FOLDER, pending?.previousWorkspace);
-		}
-		// Settings that changed while staged and were not read again yet are read now
-		for (const { folder, changed } of pending?.staged ?? []) {
-			if (changed) {
-				this.onWorkspaceFolderConfigurationChanged(folder);
-			}
 		}
 	}
 

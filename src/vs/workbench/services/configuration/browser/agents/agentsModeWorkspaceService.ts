@@ -81,23 +81,6 @@ interface IAgentsDelegates extends IDisposable {
 type ActiveWorkspace = IEditableWorkspaceContextService & IWorkbenchConfigurationService;
 
 /**
- * The workspace of an editor window that offers Agents mode, which shows the folders of the Agents mode's sessions.
- */
-export interface IAgentsModeWindowWorkspace {
-	/**
-	 * Shows folders in the window while in Agents mode, rather than at the user's request: participants of the change
-	 * that act on the user's behalf, such as the prompt to trust added folders, don't take part, and a change that is
-	 * no longer `isCurrent` once its participants are done changes no folders. Does nothing outside Agents mode.
-	 */
-	mountWindowFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean): Promise<void>;
-}
-
-/** Whether `workspace` is the workspace of an editor window that offers Agents mode. */
-export function isAgentsModeWindowWorkspace(workspace: object): workspace is IAgentsModeWindowWorkspace {
-	return typeof (workspace as Partial<IAgentsModeWindowWorkspace>).mountWindowFolders === 'function';
-}
-
-/**
  * The workspace and configuration service of a local editor window that can
  * switch in place into Agents mode.
  *
@@ -108,7 +91,7 @@ export function isAgentsModeWindowWorkspace(workspace: object): workspace is IAg
  * reloaded, and a window's folders or `.code-workspace` file are never changed,
  * so leaving the mode gives them back as they were.
  */
-export class AgentsModeWorkspaceService extends Disposable implements IEditableWorkspaceContextService, IWorkbenchConfigurationService, IAgentsModeWindowWorkspace {
+export class AgentsModeWorkspaceService extends Disposable implements IEditableWorkspaceContextService, IWorkbenchConfigurationService {
 
 	declare readonly _serviceBrand: undefined;
 
@@ -421,6 +404,11 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	setWorkbenchScope(scope: URI | undefined): void { this.active.setWorkbenchScope(scope); }
 	resetWorkbenchScope(): void { this.active.resetWorkbenchScope(); }
 
+	/**
+	 * Shows folders in the window while in Agents mode, rather than at the user's request: participants of the change
+	 * that act on the user's behalf, such as the prompt to trust added folders, don't take part, and a change that is
+	 * no longer `isCurrent` once its participants are done changes no folders. Does nothing outside Agents mode.
+	 */
 	mountWindowFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean): Promise<void> {
 		const workspace = this._isAgentsMode ? this.agentsWorkspace.value : undefined;
 		return workspace ? workspace.mountFolders(foldersToAdd, foldersToRemove, index, () => isCurrent() && this.agentsWorkspace.value === workspace) : Promise.resolve();

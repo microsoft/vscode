@@ -67,6 +67,8 @@ suite('AgentsConfigurationService', () => {
 	let fileService: FileService;
 	let fileReadsBarrier: Promise<void> | undefined;
 	let fileWriteError: Error | undefined;
+	/** Holds every read of `resource` once its content was read, until the test releases it. */
+	let heldReads: { readonly resource: URI; readonly releases: DeferredPromise<void>[]; readonly onDidHold: Emitter<void> } | undefined;
 	let uriIdentityService: UriIdentityService;
 	let userDataProfileService: IUserDataProfileService;
 	let workspaceConfigResource: URI;
@@ -211,10 +213,19 @@ suite('AgentsConfigurationService', () => {
 	setup(async () => {
 		fileReadsBarrier = undefined;
 		fileWriteError = undefined;
+		heldReads = undefined;
 		fileService = disposables.add(new class extends FileService {
 			override async readFile(...args: Parameters<FileService['readFile']>) {
 				await fileReadsBarrier;
-				return super.readFile(...args);
+				const content = await super.readFile(...args);
+				const hold = heldReads;
+				if (hold && args[0].toString() === hold.resource.toString()) {
+					const release = new DeferredPromise<void>();
+					hold.releases.push(release);
+					hold.onDidHold.fire();
+					await release.p;
+				}
+				return content;
 			}
 			override async writeFile(...args: Parameters<FileService['writeFile']>) {
 				if (fileWriteError) {
@@ -561,36 +572,116 @@ suite('AgentsConfigurationService', () => {
 			await testObject.initialize();
 		});
 
+		/** Holds the reads of `resource` once their content was read, so that the test decides when, and in which order, they complete. */
+		function holdReads(resource: URI) {
+			const hold = { resource, releases: [] as DeferredPromise<void>[], onDidHold: disposables.add(new Emitter<void>()) };
+			heldReads = hold;
+			return {
+				/** The `count`th read, once it started. */
+				async read(count: number): Promise<DeferredPromise<void>> {
+					while (hold.releases.length < count) {
+						await Event.toPromise(hold.onDidHold.event);
+					}
+					return hold.releases[count - 1];
+				},
+				/** Completes the held reads, the newest first, also those started meanwhile, until none is left. */
+				async releaseNewestFirst(): Promise<void> {
+					let pending: DeferredPromise<void> | undefined;
+					while ((pending = [...hold.releases].reverse().find(release => !release.isSettled))) {
+						await pending.complete();
+						await timeout(0);
+					}
+				},
+			};
+		}
+
+		function trackFolder(folder: URI) {
+			const fired: string[][] = [];
+			disposables.add(testObject.onDidChangeConfiguration(e => fired.push([...e.affectedKeys])));
+			return {
+				fired,
+				state: () => ({
+					exported: testObject.getConfigurationData().folders.map(([uri, model]) => [URI.revive(uri).path, model.contents.sessionsConfigurationService]),
+					value: testObject.getValue('sessionsConfigurationService.testSetting', { resource: folder }),
+					fired: [...fired],
+				}),
+			};
+		}
+
+		/** Adds `folder` to the workspace with its folders change held until the returned commit is called. */
+		function addFolderHeld(folder: URI) {
+			const commit = new DeferredPromise<void>();
+			const listener = workspaceService.onWillChangeWorkspaceFolders(e => e.join(commit.p));
+			const added = workspaceService.addFolders([{ uri: folder }]);
+			return async () => {
+				await commit.complete();
+				await added;
+				listener.dispose();
+				await timeout(0);
+			};
+		}
+
 		test('the settings of a folder being added are neither exported nor fired until its folders change commits, also when they change meanwhile', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			const folder = joinPath(ROOT, 'pendingFolder');
 			const folderSettings = joinPath(folder, '.vscode', 'settings.json');
 			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "folderValue" }'));
-			const fired: string[][] = [];
-			disposables.add(testObject.onDidChangeConfiguration(e => fired.push([...e.affectedKeys])));
-			const exportedFolders = () => testObject.getConfigurationData().folders.map(([uri, model]) => [URI.revive(uri).path, model.contents]);
+			const reads = holdReads(folderSettings);
+			const tracked = trackFolder(folder);
 
-			const commit = new DeferredPromise<void>();
-			const listener = workspaceService.onWillChangeWorkspaceFolders(e => e.join(commit.p));
-			const added = workspaceService.addFolders([{ uri: folder }]);
-			await timeout(10);
-			const whileLoaded = { exported: exportedFolders(), fired: [...fired] };
+			const commit = addFolderHeld(folder);
+			await (await reads.read(1)).complete();
+			await timeout(0);
+			const whileLoaded = tracked.state();
 			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "changedValue" }'));
-			// Past the debounce of settings changes
-			await timeout(200);
-			const whileChanged = { exported: exportedFolders(), fired: [...fired] };
-			await commit.complete();
-			await added;
-			listener.dispose();
-			await timeout(200);
+			await (await reads.read(2)).complete();
+			await timeout(0);
+			const whileChanged = tracked.state();
+			await commit();
 
-			assert.deepStrictEqual({ whileLoaded, whileChanged, committed: { exported: exportedFolders(), value: testObject.getValue('sessionsConfigurationService.testSetting', { resource: folder }), fired } }, {
-				whileLoaded: { exported: [], fired: [] },
-				whileChanged: { exported: [], fired: [] },
-				committed: {
-					exported: [['/tests/pendingFolder', { launch: {}, mcp: {}, sessionsConfigurationService: { testSetting: 'changedValue' }, tasks: {} }]],
-					value: 'changedValue',
-					fired: [['sessionsConfigurationService.testSetting']],
-				},
+			assert.deepStrictEqual({ whileLoaded, whileChanged, committed: tracked.state() }, {
+				whileLoaded: { exported: [], value: 'defaultValue', fired: [] },
+				whileChanged: { exported: [], value: 'defaultValue', fired: [] },
+				committed: { exported: [['/tests/pendingFolder', { testSetting: 'changedValue' }]], value: 'changedValue', fired: [['sessionsConfigurationService.testSetting']] },
+			});
+		}));
+
+		test('the settings of a folder being added are those of its latest read, also when an earlier read completes last', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const folder = joinPath(ROOT, 'racedFolder');
+			const folderSettings = joinPath(folder, '.vscode', 'settings.json');
+			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "firstValue" }'));
+			const reads = holdReads(folderSettings);
+			const tracked = trackFolder(folder);
+
+			const commit = addFolderHeld(folder);
+			await reads.read(1);
+			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "latestValue" }'));
+			// Past the debounce of settings changes, in virtual time; every read completes only when the test releases it
+			await timeout(200);
+			await reads.releaseNewestFirst();
+			await commit();
+
+			assert.deepStrictEqual(tracked.state(), { exported: [['/tests/racedFolder', { testSetting: 'latestValue' }]], value: 'latestValue', fired: [['sessionsConfigurationService.testSetting']] });
+		}));
+
+		test('a folder added while its settings are being read again exports none of them until that read completes, then fires once', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const folder = joinPath(ROOT, 'rereadFolder');
+			const folderSettings = joinPath(folder, '.vscode', 'settings.json');
+			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "firstValue" }'));
+			const reads = holdReads(folderSettings);
+			const tracked = trackFolder(folder);
+
+			const commit = addFolderHeld(folder);
+			await (await reads.read(1)).complete();
+			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "latestValue" }'));
+			const reread = await reads.read(2);
+			await commit();
+			const committed = tracked.state();
+			await reread.complete();
+			await timeout(0);
+
+			assert.deepStrictEqual({ committed, reread: tracked.state() }, {
+				committed: { exported: [], value: 'defaultValue', fired: [] },
+				reread: { exported: [['/tests/rereadFolder', { testSetting: 'latestValue' }]], value: 'latestValue', fired: [['sessionsConfigurationService.testSetting']] },
 			});
 		}));
 
