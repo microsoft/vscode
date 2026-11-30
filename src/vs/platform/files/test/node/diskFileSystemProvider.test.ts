@@ -10,7 +10,7 @@ import { constants, promises } from 'fs';
 import { tmpdir } from 'os';
 import { promisify } from 'util';
 import { stub } from 'sinon';
-import { timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
@@ -22,13 +22,16 @@ import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { BufferReader, BufferWriter, deserialize, serialize } from '../../../../base/parts/ipc/common/ipc.js';
 import { getRandomTestPath } from '../../../../base/test/node/testUtils.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { FileSystemProviderErrorCode, FileType, toFileSystemProviderErrorCode } from '../../common/files.js';
-import { Event } from '../../../../base/common/event.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
+import { FileSystemProviderErrorCode, FileType, IFileChange, toFileSystemProviderErrorCode } from '../../common/files.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { DefaultURITransformer, IURITransformer } from '../../../../base/common/uriIpc.js';
 import { DiskFileSystemProviderClient } from '../../common/diskFileSystemProviderClient.js';
 import { FileService } from '../../common/fileService.js';
-import { AbstractDiskFileSystemProviderChannel } from '../../node/diskFileSystemProviderServer.js';
+import { AbstractUniversalWatcherClient } from '../../common/watcher.js';
+import { AbstractDiskFileSystemProviderChannel, AbstractSessionFileWatcher } from '../../node/diskFileSystemProviderServer.js';
 import { DiskFileSystemProvider } from '../../node/diskFileSystemProvider.js';
+import { IEnvironmentService } from '../../../environment/common/environment.js';
 import { NullLogService } from '../../../log/common/log.js';
 
 const execFileAsync = promisify(execFile);
@@ -80,6 +83,28 @@ suite('DiskFileSystemProvider', function () {
 			}),
 		}, {}));
 	}
+
+	test('session file watcher forwards polling for the selected roots only', async () => {
+		const root = URI.file(testDir);
+		const intervals = new DeferredPromise<(number | undefined)[]>();
+		class RecordingProvider extends DiskFileSystemProvider {
+			protected override createUniversalWatcher() {
+				return upcastPartial<AbstractUniversalWatcherClient>({
+					watch: requests => intervals.complete(requests.map(request => request.recursive ? request.pollingInterval : undefined)),
+					dispose() { }
+				});
+			}
+		}
+		const watcher = store.add(new class extends AbstractSessionFileWatcher {
+			protected override getRecursiveWatcherOptions() {
+				return { usePolling: [root.fsPath], pollingInterval: 750 };
+			}
+		}(DefaultURITransformer, store.add(new Emitter<IFileChange[] | string>()), new NullLogService(), upcastPartial<IEnvironmentService>({}), RecordingProvider));
+
+		store.add(watcher.watch(1, root, { recursive: true, excludes: [] }));
+		store.add(watcher.watch(2, URI.joinPath(root, 'other'), { recursive: true, excludes: [] }));
+		assert.deepStrictEqual(await intervals.p, [750, undefined]);
+	});
 
 	test('readFile reads regular files', async () => {
 		const filePath = join(testDir, 'file.txt');

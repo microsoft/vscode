@@ -76,8 +76,7 @@ export interface IRecursiveWatchRequest extends IWatchRequest {
 	readonly recursive: true;
 
 	/**
-	 * @deprecated this only exists for WSL1 support and should never
-	 * be used in any other case.
+	 * @deprecated Only for explicit WSL polling. Prefer native file notifications.
 	 */
 	pollingInterval?: number;
 }
@@ -156,8 +155,7 @@ export interface IRecursiveWatcherOptions {
 	 * If `true`, will enable polling for all watchers, otherwise
 	 * will enable it for paths included in the string array.
 	 *
-	 * @deprecated this only exists for WSL1 support and should never
-	 * be used in any other case.
+	 * @deprecated Only for explicit WSL polling. Prefer native file notifications.
 	 */
 	readonly usePolling: boolean | string[];
 
@@ -165,8 +163,7 @@ export interface IRecursiveWatcherOptions {
 	 * If polling is enabled (via `usePolling`), defines the duration
 	 * in which the watcher will poll for changes.
 	 *
-	 * @deprecated this only exists for WSL1 support and should never
-	 * be used in any other case.
+	 * @deprecated Only for explicit WSL polling. Prefer native file notifications.
 	 */
 	readonly pollingInterval?: number;
 }
