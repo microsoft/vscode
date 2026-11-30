@@ -78,6 +78,12 @@ export class AccountLinks {
 	 */
 	private _stored: Promise<readonly IAccountLink[] | undefined> | undefined;
 
+	/**
+	 * The last change to the table this window has started. Each change reads the rows and writes
+	 * them back, so two started together would each write over the other; they run one at a time.
+	 */
+	private _pendingChange: Promise<void> = Promise.resolve();
+
 	constructor(
 		private readonly secrets: vscode.SecretStorage,
 		private readonly storageKey: string,
@@ -147,37 +153,50 @@ export class AccountLinks {
 	 * side. Both sides are matched by label, so a GitHub account that has been renamed leaves its old
 	 * row behind rather than overwriting it; the Microsoft half of the row is what clears that up.
 	 */
-	async link(microsoftAccountLabel: string, gitHubAccount: vscode.AuthenticationSessionAccountInformation): Promise<void> {
-		const kept = (await this.linkedAccounts()).filter(link =>
-			link.gitHubAccountLabel !== gitHubAccount.label && link.microsoftAccountLabel !== microsoftAccountLabel);
-		// The user has just agreed to this account again, which is the one thing that undoes an
-		// earlier sign out of it.
-		this._unlinkedButStillStored.delete(gitHubAccount.label);
-		await this.write([...kept, {
-			microsoftAccountLabel,
-			gitHubAccountLabel: gitHubAccount.label,
-			gitHubAccountId: gitHubAccount.id
-		}]);
+	link(microsoftAccountLabel: string, gitHubAccount: vscode.AuthenticationSessionAccountInformation): Promise<void> {
+		const step = async () => {
+			const links = await this.read();
+			if (!links) {
+				// Writing this row alone over rows that could not be read would drop every other linked
+				// account, in every window. The agreement is lost instead, which costs an account picker.
+				this.logger.error(`Did not record the Microsoft account link for ${gitHubAccount.label}: the links could not be read`);
+				return;
+			}
+			const kept = links.filter(link =>
+				link.gitHubAccountLabel !== gitHubAccount.label && link.microsoftAccountLabel !== microsoftAccountLabel);
+			// The user has just agreed to this account again, which is the one thing that undoes an
+			// earlier sign out of it.
+			this._unlinkedButStillStored.delete(gitHubAccount.label);
+			await this.write([...kept, {
+				microsoftAccountLabel,
+				gitHubAccountLabel: gitHubAccount.label,
+				gitHubAccountId: gitHubAccount.id
+			}]);
+		};
+		return this._pendingChange = this._pendingChange.then(step, step);
 	}
 
 	/** Forgets the row for a GitHub account the user has signed out of. */
-	async unlinkGitHubAccount(gitHubAccountLabel: string): Promise<void> {
-		const links = await this.read();
-		if (!links) {
-			// Not knowing what is stored is no reason to keep an account the user has just signed out of.
+	unlinkGitHubAccount(gitHubAccountLabel: string): Promise<void> {
+		const step = async () => {
+			const links = await this.read();
+			if (!links) {
+				// Not knowing what is stored is no reason to keep an account the user has just signed out of.
+				this._unlinkedButStillStored.add(gitHubAccountLabel);
+				return;
+			}
+			const kept = links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel);
+			if (kept.length === links.length) {
+				return;
+			}
+			// Recorded before the write, and only cleared by it, so that the deletion holds whether or
+			// not the write does.
 			this._unlinkedButStillStored.add(gitHubAccountLabel);
-			return;
-		}
-		const kept = links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel);
-		if (kept.length === links.length) {
-			return;
-		}
-		// Recorded before the write, and only cleared by it, so that the deletion holds whether or
-		// not the write does.
-		this._unlinkedButStillStored.add(gitHubAccountLabel);
-		if (await this.write(kept)) {
-			this._unlinkedButStillStored.delete(gitHubAccountLabel);
-		}
+			if (await this.write(kept)) {
+				this._unlinkedButStillStored.delete(gitHubAccountLabel);
+			}
+		};
+		return this._pendingChange = this._pendingChange.then(step, step);
 	}
 
 	/** Whether the links reached storage, so a caller can tell a lost hint from a lost deletion. */
@@ -191,8 +210,9 @@ export class AccountLinks {
 			this.logger.error(`Could not update the Microsoft account links: ${e}`);
 			return false;
 		}
-		// Unless storage told of another change meanwhile, what was just written is what it holds.
-		if (this._stored === held) {
+		// Unless storage told of another change since the rows were read, what was just written is
+		// what it holds. Nothing held as the write began means it already had.
+		if (held && this._stored === held) {
 			this._stored = Promise.resolve(links);
 		}
 		return true;

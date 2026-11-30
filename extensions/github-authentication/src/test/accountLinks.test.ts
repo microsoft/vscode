@@ -204,4 +204,117 @@ suite('AccountLinks', () => {
 			{ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountId: '1', gitHubAccountLabel: 'mona_contoso' }
 		]);
 	});
+
+	test('an agreement made while the table cannot be read writes nothing, and the next one adds to it', async () => {
+		const other = new AccountLinks(secrets, STORAGE_KEY, logger);
+		await other.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await other.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+		const read = sinon.stub(secrets, 'get');
+		read.onFirstCall().rejects(new Error('the keychain is locked'));
+		read.callThrough();
+		const writes = sinon.spy(secrets, 'store');
+
+		// The table is shared by every window, so writing one row over rows it could not read would
+		// sign every window out of the others.
+		await links.link('octocat@contoso.com', account('3', 'octocat_contoso'));
+		const whileLocked = { stored: await storedAccounts(), writes: writes.callCount };
+		await links.link('octocat@contoso.com', account('3', 'octocat_contoso'));
+
+		assert.deepStrictEqual({ whileLocked, afterwards: await storedAccounts() }, {
+			whileLocked: { stored: ['mona_contoso', 'hubot_contoso'], writes: 0 },
+			afterwards: ['mona_contoso', 'hubot_contoso', 'octocat_contoso']
+		});
+	});
+
+	test('an agreement that could not read the table leaves a sign out that never reached storage in force', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+		secrets.storeError = new Error('the keychain is locked');
+		await links.unlinkGitHubAccount('mona_contoso');
+		secrets.storeError = undefined;
+
+		links.forgetStoredRows();
+		const read = sinon.stub(secrets, 'get');
+		read.onFirstCall().rejects(new Error('the keychain is locked'));
+		read.callThrough();
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+
+		assert.deepStrictEqual({
+			linked: (await links.linkedAccounts()).map(link => link.gitHubAccountLabel),
+			stored: await storedAccounts()
+		}, {
+			linked: ['hubot_contoso'],
+			stored: ['mona_contoso', 'hubot_contoso']
+		});
+	});
+
+	test('sign outs of two accounts started together remove both', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+
+		await Promise.all([links.unlinkGitHubAccount('mona_contoso'), links.unlinkGitHubAccount('hubot_contoso')]);
+
+		assert.deepStrictEqual({ linked: await links.linkedAccounts(), stored: await storedAccounts() }, {
+			linked: [],
+			stored: []
+		});
+	});
+
+	test('agreements to two accounts started together keep both', async () => {
+		await Promise.all([
+			links.link('mona@contoso.com', account('1', 'mona_contoso')),
+			links.link('hubot@contoso.com', account('2', 'hubot_contoso'))
+		]);
+
+		assert.deepStrictEqual(await storedAccounts(), ['mona_contoso', 'hubot_contoso']);
+	});
+
+	test('a change that failed does not stop the next one', async () => {
+		// A failed write is caught and logged, so the change itself fails only if reporting it does.
+		const store = sinon.stub(secrets, 'store').callThrough();
+		store.onFirstCall().rejects(new Error('the keychain is locked'));
+		const report = sinon.stub(logger, 'error').callThrough();
+		report.onFirstCall().throws(new Error('the log is closed'));
+
+		const first = links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		const second = links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+		const settled = await Promise.allSettled([first, second]);
+
+		assert.deepStrictEqual({
+			settled: settled.map(result => result.status === 'rejected' ? `rejected: ${result.reason.message}` : result.status),
+			stored: await storedAccounts()
+		}, {
+			settled: ['rejected: the log is closed', 'fulfilled'],
+			stored: ['hubot_contoso']
+		});
+	});
+
+	test('a write that began with nothing held does not hide a change made by another window', async () => {
+		const other = new AccountLinks(secrets, STORAGE_KEY, logger);
+		// Storage tells of a change while this table's read is under way, so nothing is held as its
+		// write begins.
+		const read = sinon.stub(secrets, 'get').callsFake(async key => {
+			read.restore();
+			const value = await secrets.get(key);
+			links.forgetStoredRows();
+			return value;
+		});
+		// While this table writes, another window adds a row, and storage tells of it.
+		const write = sinon.stub(secrets, 'store').callsFake(async (key, value) => {
+			write.restore();
+			await secrets.store(key, value);
+			await other.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+			links.forgetStoredRows();
+		});
+
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+
+		assert.deepStrictEqual({
+			linked: (await links.linkedAccounts()).map(link => link.gitHubAccountLabel),
+			stored: await storedAccounts()
+		}, {
+			linked: ['mona_contoso', 'hubot_contoso'],
+			stored: ['mona_contoso', 'hubot_contoso']
+		});
+	});
 });

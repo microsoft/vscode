@@ -579,7 +579,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 				const microsoftAccountLabel = rows.get(this.accountName(session.account.label))?.microsoftAccountLabel;
 				return !microsoftAccountLabel || !reachable.has(microsoftAccountLabel);
 			}),
-			'their Microsoft account is no longer signed in');
+			'their account link or Microsoft account is gone');
 	}
 
 	/**
