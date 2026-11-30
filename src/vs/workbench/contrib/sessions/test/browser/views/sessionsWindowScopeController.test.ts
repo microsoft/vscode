@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -25,6 +25,7 @@ import { IWorkbenchWorkspaceContextService } from '../../../../../services/works
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration } from '../../../../chat/common/constants.js';
 import { SESSIONS_LIST_WORKSPACES_FILTER_SETTING } from '../../../common/chatConstants.js';
+import { SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../../common/sessionConfig.js';
 import { getInboxWorkspaceOptions, SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
 import { buildTestSession } from '../../common/testSessionBuilder.js';
 import { SessionsAgentsModeStartPick, SessionsWindowScopeController } from '../../../browser/views/sessionsWindowScopeController.js';
@@ -41,7 +42,7 @@ suite('SessionsWindowScopeController', () => {
 	 * A window of `kind`, whose own folders are `windowFolders`, which turns into the Agents mode while it is in Agents mode.
 	 * The workspaces service knows `workspaces`, and reads and opens the workspace files `workspaceFiles` it does not know.
 	 */
-	function createScope({ chatEnabled = true, hidden = false, kind = 'agents' as WindowKind, enabled = true, windowFolders = [] as URI[], restoredInMode = false, openViewOnEnter = false, startScope = undefined as URI | undefined, workspaces = [] as IRecentSessionWorkspace[], workspaceFiles = [] as IRecentSessionWorkspace[] } = {}) {
+	function createScope({ chatEnabled = true, hidden = false, kind = 'agents' as WindowKind, enabled = true, inboxEnabled = false, windowFolders = [] as URI[], restoredInMode = false, openViewOnEnter = false, startScope = undefined as URI | undefined, workspaces = [] as IRecentSessionWorkspace[], workspaceFiles = [] as IRecentSessionWorkspace[] } = {}) {
 		const folder = URI.file('/work/repo');
 		// Like the workbench workspace, each mode keeps its own scope
 		const scopes = new Map<WorkbenchMode, URI | undefined>([[WorkbenchMode.Editor, folder], [WorkbenchMode.Agents, folder]]);
@@ -77,7 +78,7 @@ suite('SessionsWindowScopeController', () => {
 			override setWorkbenchScope(value: URI | undefined) { scopeWrites.push(`${this.getWorkbenchMode()}:${value?.path}`); scopes.set(this.getWorkbenchMode(), value); }
 			override resetWorkbenchScope() { scopeWrites.push(`${this.getWorkbenchMode()}:reset`); scopes.set(this.getWorkbenchMode(), folder); }
 		}();
-		const configuration = new TestConfigurationService({ [SESSIONS_LIST_WORKSPACES_FILTER_SETTING]: enabled });
+		const configuration = new TestConfigurationService({ [SESSIONS_LIST_WORKSPACES_FILTER_SETTING]: enabled, [SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING]: inboxEnabled });
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const identity = upcastPartial<IUriIdentityService>({ extUri: extUriIgnorePathCase });
 		const contextKeyService = new MockContextKeyService();
@@ -243,6 +244,29 @@ suite('SessionsWindowScopeController', () => {
 			empty: { isScopeBarWindow: true, barShown: true, scope: 'file:///other' },
 			folder: { isScopeBarWindow: false, barShown: false, scope: 'file:///work/repo' },
 			multiRoot: { isScopeBarWindow: false, barShown: false, scope: 'file:///work/repo' },
+		});
+	});
+
+	test('Inbox bar enablement follows the window type and setting across mode changes', async () => {
+		const results: Record<string, boolean[]> = {};
+		for (const kind of ['agents', 'empty', 'folder', 'multiRoot'] as const) {
+			const window = createScope({ kind, enabled: false, inboxEnabled: true, windowFolders: kind === 'folder' || kind === 'multiRoot' ? [URI.file('/work/app')] : [] });
+			const values: boolean[] = [];
+			store.add(autorun(reader => values.push(window.controller.inboxBarEnabled.read(reader))));
+			window.setAgentsMode(true);
+			window.setAgentsMode(false);
+			const key = SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING;
+			await window.configuration.setUserConfiguration(key, false);
+			window.configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: section => section === key, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] }, source: ConfigurationTarget.USER });
+			await window.configuration.setUserConfiguration(key, true);
+			window.configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: section => section === key, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] }, source: ConfigurationTarget.USER });
+			results[kind] = values;
+		}
+		assert.deepStrictEqual(results, {
+			agents: [true, false, true],
+			empty: [true, false, true],
+			folder: [false, true, false],
+			multiRoot: [false, true, false],
 		});
 	});
 

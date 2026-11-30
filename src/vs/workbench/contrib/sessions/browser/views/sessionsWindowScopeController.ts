@@ -24,7 +24,7 @@ import { IWorkbenchLayoutService } from '../../../../services/layout/browser/lay
 import { IWorkbenchWorkspaceContextService } from '../../../../services/workspaces/common/workbenchWorkspaceContextService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { SESSIONS_LIST_WORKSPACES_FILTER_SETTING } from '../../common/chatConstants.js';
-import { SESSIONS_LIST_FILTER_CHIPS_SETTING } from '../../common/sessionConfig.js';
+import { SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { ISessionsService } from '../sessionsService.js';
 import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilters.js';
@@ -125,9 +125,12 @@ export class SessionsWindowScopeController extends Disposable {
 	/**
 	 * Whether this window is one that shows the bar: the Agents window and empty editor windows. Folder and multi-root editor
 	 * windows keep their own folders as their scope, so they show no bar. The Inbox grouping shows the bar in these windows
-	 * even while {@link SESSIONS_LIST_WORKSPACES_FILTER_SETTING} is off.
+	 * also while {@link SESSIONS_LIST_WORKSPACES_FILTER_SETTING} is off, if Inbox's own setting for it is on.
 	 */
 	readonly isScopeBarWindow: IObservable<boolean>;
+
+	/** Whether Inbox's own setting enables its bar in this window. */
+	readonly inboxBarEnabled: IObservable<boolean>;
 
 	/**
 	 * Whether an editable bar scopes the window in every grouping: the workspaces filter is on in a bar window, or the
@@ -143,7 +146,7 @@ export class SessionsWindowScopeController extends Disposable {
 
 	/**
 	 * Whether the pick is fixed: it {@link scopesWindow scopes the window} while the bar is not {@link barShown shown}, so
-	 * the user cannot change it. The Inbox bar shows it read-only and Reset Filters keeps it.
+	 * the user cannot change it. The Inbox bar, where it shows, shows it read-only, and Reset Filters keeps it.
 	 */
 	readonly scopePickFixed: IObservable<boolean>;
 
@@ -185,6 +188,8 @@ export class SessionsWindowScopeController extends Disposable {
 			windowChanged.read(reader);
 			return workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents || workspaceContextService.getWorkbenchState() === WorkbenchState.EMPTY;
 		});
+		const inboxBarSetting = observableConfigValue<boolean>(SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, false, configurationService);
+		this.inboxBarEnabled = derived(this, reader => inboxBarSetting.read(reader) && this.isScopeBarWindow.read(reader));
 		const aiAvailable = derived(this, reader => !!chatEnabled.read(reader) && !chatEntitlementService.sentimentObs.read(reader).hidden);
 		const inFolderAgentsMode = derived(this, reader => {
 			windowChanged.read(reader);
