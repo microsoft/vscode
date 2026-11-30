@@ -452,6 +452,18 @@ suite('Workbench - TerminalInstance', () => {
 			instance.dispose();
 		});
 
+		test('reusing a task terminal after a failed exit reports the next exit', async () => {
+			const instance = await createTerminalInstance(undefined, undefined, { type: 'Task' });
+			const exits: unknown[] = [];
+			store.add(instance.onExit(e => exits.push(e)));
+			const exitProcess = (code: number) => (instance as unknown as Record<string, (code: number) => Promise<void>>)['_onProcessExit'](code);
+			await exitProcess(1);
+			await instance.reuseTerminal({ type: 'Task' });
+			await exitProcess(2);
+
+			deepStrictEqual({ exits, isDisposed: instance.isDisposed }, { exits: [1, 2], isDisposed: false });
+		});
+
 		test('should not create a process when workspace trust is denied', async () => {
 			const terminalInstanceService = store.add(new TestTerminalInstanceService());
 			let resolveTrust!: (trusted: boolean) => void;
