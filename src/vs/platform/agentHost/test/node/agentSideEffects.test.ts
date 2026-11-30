@@ -143,10 +143,6 @@ class FakeChangesetService implements IAgentHostChangesetService {
 		return `${session}/changeset/compare/${originalTurnId}/${modifiedTurnId}`;
 	}
 
-	async computeAgentMergeChangeset(chat: string, originalTurnId: string, modifiedTurnId: string): Promise<string> {
-		return `${chat}/changeset/agent-merge/${originalTurnId}/${modifiedTurnId}`;
-	}
-
 	onToolCallEditsApplied(session: string, turnId: string): void {
 		this.toolCallEdits.push({ session, turnId });
 	}

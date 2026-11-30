@@ -25,7 +25,6 @@ export class FakeChangesetService implements IAgentHostChangesetService {
 	async computeUncommittedChangeset(session: string): Promise<string> { return `${session}/changeset/uncommitted`; }
 	async computeTurnChangeset(session: string): Promise<string> { return `${session}/x`; }
 	async computeCompareTurnsChangeset(session: string): Promise<string> { return `${session}/y`; }
-	async computeAgentMergeChangeset(chat: string): Promise<string> { return `${chat}/z`; }
 	onToolCallEditsApplied(): void { }
 	onTurnComplete(): void { }
 	onSessionTruncated(): void { }

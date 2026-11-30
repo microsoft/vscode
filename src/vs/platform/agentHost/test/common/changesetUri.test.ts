@@ -12,8 +12,6 @@ import { buildChatUri, buildDefaultChatUri, MessageKind, ResponsePartKind, Sessi
 import {
 	AGENT_MERGE_CHANGESET_ID,
 	ChangesetKind,
-	buildAgentMergeChangesetUri,
-	buildAgentMergeChangesetUriTemplate,
 	buildBranchChangesetUri,
 	buildChangesetUri,
 	buildCompareTurnsChangesetUri,
@@ -121,8 +119,6 @@ suite('changesetUri', () => {
 		assert.strictEqual(buildTurnChangesetUriTemplate(sessionUri), 'copilot:/abc-123/changeset/turn/{turnId}');
 		assert.strictEqual(buildCompareTurnsChangesetUri(sessionUri, 't1', 't2'), 'copilot:/abc-123/changeset/compare/t1/t2');
 		assert.strictEqual(buildCompareTurnsChangesetUriTemplate(sessionUri), 'copilot:/abc-123/changeset/compare/{originalTurnId}/{modifiedTurnId}');
-		assert.strictEqual(buildAgentMergeChangesetUri(sessionUri, 't1', 't2'), 'copilot:/abc-123/changeset/agent-merge/t1/t2');
-		assert.strictEqual(buildAgentMergeChangesetUriTemplate(sessionUri), 'copilot:/abc-123/changeset/agent-merge/{originalTurnId}/{modifiedTurnId}');
 		assert.strictEqual(buildChangesetUri(sessionUri, 'session'), `${sessionUri}/changeset/session`);
 		const folderOwner = buildFolderChangesetOwnerUri(sessionUri, 'folder-id');
 		assert.ok(folderOwner.startsWith('ahp-folder-changeset://scope/'));
@@ -152,8 +148,6 @@ suite('changesetUri', () => {
 			{ ownerUri: sessionUri, sessionUri, changesetId: 'uncommitted', kind: ChangesetKind.Uncommitted });
 		assert.deepStrictEqual(parseChangesetUri(buildCompareTurnsChangesetUri(sessionUri, 't1', 't2')),
 			{ ownerUri: sessionUri, sessionUri, changesetId: 'compare/t1/t2', kind: ChangesetKind.Compare, originalTurnId: 't1', modifiedTurnId: 't2' });
-		assert.deepStrictEqual(parseChangesetUri(buildAgentMergeChangesetUri(buildDefaultChatUri(sessionUri), 't1', 't2')),
-			{ ownerUri: buildDefaultChatUri(sessionUri), sessionUri: undefined, changesetId: 'agent-merge/t1/t2', kind: ChangesetKind.AgentMerge, originalTurnId: 't1', modifiedTurnId: 't2' });
 		assert.deepStrictEqual(parseChangesetUri(buildChangesetUri(sessionUri, 'staged')),
 			{ ownerUri: sessionUri, sessionUri, changesetId: 'staged', kind: ChangesetKind.Unknown });
 	});
@@ -209,7 +203,6 @@ suite('changesetUri', () => {
 		assert.strictEqual(parseChangesetUri(`${sessionUri}/changeset/compare/t1/t2/t3`), undefined);
 		assert.strictEqual(parseChangesetUri(`${sessionUri}/changeset/compare/{originalTurnId}/t2`), undefined);
 		assert.strictEqual(parseChangesetUri(`${sessionUri}/changeset/compare/t1/{modifiedTurnId}`), undefined);
-		assert.strictEqual(parseChangesetUri(buildAgentMergeChangesetUriTemplate(chatUri)), undefined);
 	});
 
 	test('parseTurnChangesetUri only matches expanded turn URIs', () => {
@@ -525,7 +518,7 @@ suite('changesetUri', () => {
 			peerChat: {
 				label: 'Agent Merge',
 				description: 'Show changes made by Agent Merge since the last user message',
-				uriTemplate: buildAgentMergeChangesetUriTemplate(peerChatUri),
+				uriTemplate: buildCompareTurnsChangesetUriTemplate(peerChatUri),
 				changeKind: AGENT_MERGE_CHANGESET_ID,
 			},
 			neverEnabled: undefined,
@@ -533,25 +526,25 @@ suite('changesetUri', () => {
 			enabled: {
 				label: 'Agent Merge',
 				description: 'Show changes made by Agent Merge since the last user message',
-				uriTemplate: buildAgentMergeChangesetUriTemplate(defaultChatUri),
+				uriTemplate: buildCompareTurnsChangesetUriTemplate(defaultChatUri),
 				changeKind: AGENT_MERGE_CHANGESET_ID,
 			},
 			disabledAfterEnable: {
 				label: 'Agent Merge',
 				description: 'Show changes made by Agent Merge since the last user message',
-				uriTemplate: buildAgentMergeChangesetUriTemplate(defaultChatUri),
+				uriTemplate: buildCompareTurnsChangesetUriTemplate(defaultChatUri),
 				changeKind: AGENT_MERGE_CHANGESET_ID,
 			},
 			restoredFromRepairTurn: {
 				label: 'Agent Merge',
 				description: 'Show changes made by Agent Merge since the last user message',
-				uriTemplate: buildAgentMergeChangesetUriTemplate(defaultChatUri),
+				uriTemplate: buildCompareTurnsChangesetUriTemplate(defaultChatUri),
 				changeKind: AGENT_MERGE_CHANGESET_ID,
 			},
 			restoredFromEnabledNotice: {
 				label: 'Agent Merge',
 				description: 'Show changes made by Agent Merge since the last user message',
-				uriTemplate: buildAgentMergeChangesetUriTemplate(defaultChatUri),
+				uriTemplate: buildCompareTurnsChangesetUriTemplate(defaultChatUri),
 				changeKind: AGENT_MERGE_CHANGESET_ID,
 			},
 		});

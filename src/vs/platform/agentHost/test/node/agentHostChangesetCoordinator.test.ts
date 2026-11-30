@@ -12,7 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { AgentSession } from '../../common/agent.js';
 import { withSessionRepositories } from '../../common/meta/agentSessionRepositoriesMeta.js';
-import { buildAgentMergeChangesetUri, buildBranchChangesetUri, buildCompareTurnsChangesetUri, buildDefaultChangesetCatalog, buildSessionChangesetUri, buildTurnChangesetUri, buildUncommittedChangesetUri, buildFolderChangesetOwnerUri, buildWorkingSetChangesetUri, ChangesetKind, parseChangesetUri } from '../../common/changesetUri.js';
+import { buildBranchChangesetUri, buildCompareTurnsChangesetUri, buildDefaultChangesetCatalog, buildSessionChangesetUri, buildTurnChangesetUri, buildUncommittedChangesetUri, buildFolderChangesetOwnerUri, buildWorkingSetChangesetUri, ChangesetKind, parseChangesetUri } from '../../common/changesetUri.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../common/agentHostWorkingDirectories.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
@@ -222,22 +222,6 @@ suite('ChangesetSessionCoordinator', () => {
 			assert.strictEqual(await coordinator.tryHandleSubscribe(URI.parse(resource), async () => session), true);
 		}
 		assert.deepStrictEqual(computed, resources);
-	});
-
-	test('routes Agent Merge changesets to their own computation, not compare-turns', async () => {
-		const { coordinator, stateManager, changesets } = createEnvironment();
-		const session = AgentSession.uri('mock', 'agent-merge').toString();
-		createSession(stateManager, session);
-		const computed: string[] = [];
-		changesets.computeCompareTurnsChangeset = async () => { throw new Error('Agent Merge changes must not compare turn checkpoints'); };
-		changesets.computeAgentMergeChangeset = async (chat, originalTurnId, modifiedTurnId) => {
-			const resource = buildAgentMergeChangesetUri(chat, originalTurnId, modifiedTurnId);
-			computed.push(resource);
-			return resource;
-		};
-		const resource = buildAgentMergeChangesetUri(buildDefaultChatUri(session), 'user-turn', 'repair-turn');
-		assert.strictEqual(await coordinator.tryHandleSubscribe(URI.parse(resource), async () => session), true);
-		assert.deepStrictEqual(computed, [resource]);
 	});
 
 	for (const cancelled of [false, true]) {
@@ -2194,7 +2178,6 @@ class TestChangesetService implements IAgentHostChangesetService {
 		return resource;
 	}
 	async computeCompareTurnsChangeset(session: string, originalTurnId: string, modifiedTurnId: string): Promise<string> { return `${session}/changeset/compare/${originalTurnId}/${modifiedTurnId}`; }
-	async computeAgentMergeChangeset(chat: string, originalTurnId: string, modifiedTurnId: string): Promise<string> { return `${chat}/changeset/agent-merge/${originalTurnId}/${modifiedTurnId}`; }
 	onToolCallEditsApplied(_session: string, _turnId: string): void { }
 	onTurnComplete(_session: string, _turnId: string | undefined): void { }
 	onSessionTruncated(_session: string): void { }

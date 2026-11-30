@@ -223,33 +223,16 @@ export interface IAgentHostChangesetService {
 	/**
 	 * Computes and publishes the compare-turns changeset between
 	 * `originalTurnId` (the "from" endpoint) and `modifiedTurnId` (the
-	 * "to" endpoint) on `session`. Diff direction is
-	 * `originalTurnId.current → modifiedTurnId.current` — endpoint-to-
-	 * endpoint, so it captures what differs between the two turn states.
-	 *
-	 * Implemented via git: both refs come from the per-turn checkpoint
-	 * captured at the end of each turn. When either checkpoint is missing
-	 * (non-git session, baseline never captured, capture failure), the
-	 * changeset transitions to `status: Error` instead of rejecting; no
-	 * SDK edit-tracker fallback exists.
+	 * "to" endpoint) on `session`: the tracked file edits of the turns after
+	 * `originalTurnId` up to and including `modifiedTurnId`, from each file's
+	 * first snapshot in them to its last. Edits made outside file edit tools
+	 * are not included. The changeset transitions to `status: Error` instead
+	 * of rejecting when `session` has no such range of turns.
 	 *
 	 * Compare-turns changesets are not persisted and are computed once
 	 * on subscribe (no live recompute).
 	 */
 	computeCompareTurnsChangeset(session: ProtocolURI, originalTurnId: string, modifiedTurnId: string): Promise<ProtocolURI>;
-
-	/**
-	 * Computes and publishes the Agent Merge changeset of `chat`: the tracked
-	 * file edits of its turns after `originalTurnId` (the last user turn) up to
-	 * and including `modifiedTurnId` (the last Agent Merge turn). Edits made
-	 * outside file edit tools are not included. The changeset transitions to
-	 * `status: Error` instead of rejecting when the chat has no such range of
-	 * turns.
-	 *
-	 * Agent Merge changesets are not persisted and are computed once on
-	 * subscribe; the range changes, and with it the URI, when a turn ends.
-	 */
-	computeAgentMergeChangeset(chat: ProtocolURI, originalTurnId: string, modifiedTurnId: string): Promise<ProtocolURI>;
 
 	/**
 	 * Computes and publishes the uncommitted changeset for `session`

@@ -953,7 +953,6 @@ export function createNoopChangesetService(): import('../../common/agentHostChan
 		recomputeSubscribedChangesets: () => { },
 		computeTurnChangeset: async session => session,
 		computeCompareTurnsChangeset: async session => session,
-		computeAgentMergeChangeset: async chat => chat,
 		computeUncommittedChangeset: async session => session,
 		onToolCallEditsApplied: () => { },
 		onTurnComplete: () => { },

@@ -173,13 +173,13 @@ export class AgentHostChangesetOperationService extends Disposable implements IA
 
 	/**
 	 * Whether operations must be suppressed for a changeset of `kind` in the
-	 * given session. The per-turn `turn`, `compare-turns` and `agent-merge` changesets
-	 * carry no operations in a multi-root session; every other kind and single-folder
+	 * given session. The per-turn `turn` and `compare-turns` changesets carry no
+	 * operations in a multi-root session; every other kind and single-folder
 	 * sessions are unaffected. Uses the effective working directories so the rule
 	 * is provider-agnostic and tracks dynamic root changes.
 	 */
 	private _shouldSuppressOperations(sourceKey: string, kind: ChangesetKind): boolean {
-		return (kind === ChangesetKind.Turn || kind === ChangesetKind.Compare || kind === ChangesetKind.AgentMerge)
+		return (kind === ChangesetKind.Turn || kind === ChangesetKind.Compare)
 			&& isMultiRootSession(this._configurationService.getEffectiveWorkingDirectories(sourceKey));
 	}
 
@@ -426,12 +426,12 @@ export class AgentHostChangesetOperationService extends Disposable implements IA
 		}
 
 		// Re-enforce the multi-folder suppression at invocation time, independent
-		// of the advertised operations. The turn / compare-turns / agent-merge changesets carry
+		// of the advertised operations. The turn / compare-turns changesets carry
 		// NO operations in a multi-root session (see `getOperations`), but cached
 		// advertised operations can go stale if the session became multi-root
 		// after they were published (e.g. the Editor Window added a root), so a
 		// stale operation must not be invocable.
-		if ((parsed.kind === ChangesetKind.Turn || parsed.kind === ChangesetKind.Compare || parsed.kind === ChangesetKind.AgentMerge)
+		if ((parsed.kind === ChangesetKind.Turn || parsed.kind === ChangesetKind.Compare)
 			&& isMultiRootSession(this._configurationService.getEffectiveWorkingDirectories(resolveChangesetOwnerScope(this._stateManager, parsed.ownerUri).sourceUri))) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Operation '${params.operationId}' is not available on a ${parsed.kind} changeset in a multi-root session: ${params.channel}`);
 		}

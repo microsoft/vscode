@@ -24,12 +24,10 @@ import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, S
  *     <ownerUri>/changeset/working-set
  *     <chatUri>/changeset/turn/<turnId>
  *     <ownerUri>/changeset/compare/<originalTurnId>/<modifiedTurnId>
- *     <chatUri>/changeset/agent-merge/<originalTurnId>/<modifiedTurnId>
  *
  * Catalogue entries may also advertise the
- * URI-template forms `<chatUri>/changeset/turn/{turnId}`,
- * `<ownerUri>/changeset/compare/{originalTurnId}/{modifiedTurnId}` and
- * `<chatUri>/changeset/agent-merge/{originalTurnId}/{modifiedTurnId}`;
+ * URI-template forms `<chatUri>/changeset/turn/{turnId}` and
+ * `<ownerUri>/changeset/compare/{originalTurnId}/{modifiedTurnId}`;
  * clients expand the template before subscribing.
  *
  * Keeping changeset URIs nested under the owner URI namespace lets the server
@@ -49,6 +47,9 @@ const SESSION_CHANGESET_ID = 'session';
 /** Stable id of the catalogue entry for the working-set changeset. */
 const WORKING_SET_CHANGESET_ID = 'working-set';
 
+/** Stable id and change kind of the Agent Merge changeset. */
+export const AGENT_MERGE_CHANGESET_ID = 'agent-merge';
+
 /** Path prefix used by per-turn changeset URIs (`turn/<turnId>`). */
 const TURN_CHANGESET_PREFIX = 'turn/';
 
@@ -57,9 +58,6 @@ const TURN_TEMPLATE_VARIABLE = '{turnId}';
 
 /** Path prefix used by compare-turns changeset URIs (`compare/<originalTurnId>/<modifiedTurnId>`). */
 const COMPARE_CHANGESET_PREFIX = 'compare/';
-
-/** Path prefix used by Agent Merge changeset URIs (`agent-merge/<originalTurnId>/<modifiedTurnId>`). */
-const AGENT_MERGE_CHANGESET_PREFIX = 'agent-merge/';
 
 /** Template variable name for the original turn in the compare-turns URI template. */
 const COMPARE_ORIGINAL_TEMPLATE_VARIABLE = '{originalTurnId}';
@@ -124,15 +122,10 @@ export const enum ChangesetKind {
 	Session = 'session',
 	Turn = 'turn',
 	Compare = 'compare-turns',
-	/** The changes of the turns after the original turn up to and including the modified turn. */
-	AgentMerge = 'agent-merge',
 	WorkingSet = 'working-set',
 	/** Producer-defined id we don't recognise (single-segment only). */
 	Unknown = 'unknown',
 }
-
-/** Stable id and change kind of the Agent Merge changeset. */
-export const AGENT_MERGE_CHANGESET_ID = ChangesetKind.AgentMerge;
 
 /**
  * Resolves the selectable catalogue for a chat and the owner of each entry.
@@ -290,34 +283,13 @@ export function buildCompareTurnsChangesetUriTemplate(sessionUri: URI): URI {
  * endpoint). Diff direction is `originalTurnId → modifiedTurnId`.
  */
 export function buildCompareTurnsChangesetUri(sessionUri: URI, originalTurnId: string, modifiedTurnId: string): URI {
-	return buildTurnRangeChangesetUri(sessionUri, COMPARE_CHANGESET_PREFIX, originalTurnId, modifiedTurnId);
-}
-
-/**
- * Returns the URI _template_ that the Agent Merge catalogue entry advertises;
- * clients expand both `{originalTurnId}` and `{modifiedTurnId}` to build the
- * subscribable URI via {@link buildAgentMergeChangesetUri}.
- */
-export function buildAgentMergeChangesetUriTemplate(chatUri: URI): URI {
-	return `${chatUri}${CHANGESET_PATH_SEGMENT}${AGENT_MERGE_CHANGESET_PREFIX}${COMPARE_ORIGINAL_TEMPLATE_VARIABLE}/${COMPARE_MODIFIED_TEMPLATE_VARIABLE}`;
-}
-
-/**
- * Returns the subscribable URI for the Agent Merge changeset: the changes of
- * the turns after `originalTurnId` up to and including `modifiedTurnId`.
- */
-export function buildAgentMergeChangesetUri(chatUri: URI, originalTurnId: string, modifiedTurnId: string): URI {
-	return buildTurnRangeChangesetUri(chatUri, AGENT_MERGE_CHANGESET_PREFIX, originalTurnId, modifiedTurnId);
-}
-
-function buildTurnRangeChangesetUri(ownerUri: URI, prefix: string, originalTurnId: string, modifiedTurnId: string): URI {
 	if (!originalTurnId || originalTurnId.includes('/')) {
-		throw new Error(`originalTurnId must be non-empty and not contain '/' (got ${JSON.stringify(originalTurnId)})`);
+		throw new Error(`buildCompareTurnsChangesetUri: originalTurnId must be non-empty and not contain '/' (got ${JSON.stringify(originalTurnId)})`);
 	}
 	if (!modifiedTurnId || modifiedTurnId.includes('/')) {
-		throw new Error(`modifiedTurnId must be non-empty and not contain '/' (got ${JSON.stringify(modifiedTurnId)})`);
+		throw new Error(`buildCompareTurnsChangesetUri: modifiedTurnId must be non-empty and not contain '/' (got ${JSON.stringify(modifiedTurnId)})`);
 	}
-	return `${ownerUri}${CHANGESET_PATH_SEGMENT}${prefix}${originalTurnId}/${modifiedTurnId}`;
+	return `${sessionUri}${CHANGESET_PATH_SEGMENT}${COMPARE_CHANGESET_PREFIX}${originalTurnId}/${modifiedTurnId}`;
 }
 
 /**
@@ -343,8 +315,8 @@ interface IChangesetAddress {
 
 type ParsedChangesetUri = IChangesetAddress & (
 	| { readonly kind: ChangesetKind.Turn; readonly sessionUri: undefined; readonly turnId: string }
-	| { readonly kind: ChangesetKind.Compare | ChangesetKind.AgentMerge; readonly originalTurnId: string; readonly modifiedTurnId: string }
-	| { readonly kind: Exclude<ChangesetKind, ChangesetKind.Turn | ChangesetKind.Compare | ChangesetKind.AgentMerge> }
+	| { readonly kind: ChangesetKind.Compare; readonly originalTurnId: string; readonly modifiedTurnId: string }
+	| { readonly kind: Exclude<ChangesetKind, ChangesetKind.Turn | ChangesetKind.Compare> }
 );
 
 /** Whether the URI is in the changeset namespace, even if it is not a valid changeset. */
@@ -384,11 +356,8 @@ export function parseChangesetUri(uri: URI): ParsedChangesetUri | undefined {
 	if (changesetId === WORKING_SET_CHANGESET_ID) {
 		return { ownerUri, sessionUri, changesetId, kind: ChangesetKind.WorkingSet };
 	}
-	const turnRangeKind = changesetId.startsWith(COMPARE_CHANGESET_PREFIX) ? ChangesetKind.Compare
-		: changesetId.startsWith(AGENT_MERGE_CHANGESET_PREFIX) ? ChangesetKind.AgentMerge
-			: undefined;
-	if (turnRangeKind) {
-		const tail = changesetId.slice(changesetId.indexOf('/') + 1);
+	if (changesetId.startsWith(COMPARE_CHANGESET_PREFIX)) {
+		const tail = changesetId.slice(COMPARE_CHANGESET_PREFIX.length);
 		const parts = tail.split('/');
 		// Reject anything that isn't exactly `<originalTurnId>/<modifiedTurnId>`,
 		// and reject unexpanded template variables on either side.
@@ -401,7 +370,7 @@ export function parseChangesetUri(uri: URI): ParsedChangesetUri | undefined {
 			|| modifiedTurnId === COMPARE_MODIFIED_TEMPLATE_VARIABLE) {
 			return undefined;
 		}
-		return { ownerUri, sessionUri, changesetId, kind: turnRangeKind, originalTurnId, modifiedTurnId };
+		return { ownerUri, sessionUri, changesetId, kind: ChangesetKind.Compare, originalTurnId, modifiedTurnId };
 	}
 	if (changesetId.includes('/')) {
 		return undefined;
@@ -463,8 +432,8 @@ export function parseCompareTurnsChangesetUri(uri: URI): { ownerUri: URI; origin
  * conditional.
  *
  * The Agent Merge entry is advertised by the chat that owns the enabled folder.
- * It uses a chat-owned URI template because the repair range belongs to that
- * chat, and remains available after Agent Merge is disabled.
+ * It uses the chat-owned compare-turns URI template because the repair range
+ * belongs to that chat, and remains available after Agent Merge is disabled.
  * When chats share the folder, `resolveAgentMergeOwner` picks the one chat
  * whose transcript the repairs run in.
  * `branchChangesetOwnerUri` lets matching chat catalogues share one repository-level Branch Changes resource.
@@ -516,7 +485,7 @@ export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boole
 		? [{
 			label: agentMergeChangesetLabel(),
 			description: agentMergeChangesetDescription(),
-			uriTemplate: buildAgentMergeChangesetUriTemplate(ownerUri),
+			uriTemplate: buildCompareTurnsChangesetUriTemplate(ownerUri),
 			changeKind: AGENT_MERGE_CHANGESET_ID,
 		}] satisfies Changeset[]
 		: [];
