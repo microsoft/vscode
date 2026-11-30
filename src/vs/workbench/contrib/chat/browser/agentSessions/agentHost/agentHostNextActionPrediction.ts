@@ -524,10 +524,10 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	 * VS Code's own opt-in, never merely because the session's stored policy has the runtime active (RUNTIME.md 10.3).
 	 */
 	private _takesClientData(entry: ChatEntry): boolean {
-		const on = (id: string) => this._configurationService.getValue<boolean>(id) === true;
+		// The user's own opt-in, as the agent host reads it: neither a default nor an experiment opts the user in.
+		const on = (id: string) => inspectValue<boolean>(this._configurationService, id)?.[0] === true;
 		return this._supports(entry.connection) && sendsNextActionPredictionClientData(entry.state, {
-			// The user's own opt-in, as the agent host reads it: neither a default nor an experiment opts the user in.
-			enabled: inspectValue<boolean>(this._configurationService, NextActionPredictionEnabledSettingId)?.[0] === true,
+			enabled: on(NextActionPredictionEnabledSettingId),
 			answerQuestions: on(NextActionPredictionHarnessAnswerQuestionsSettingId),
 			applySteers: on(NextActionPredictionHarnessApplySteersSettingId),
 		});

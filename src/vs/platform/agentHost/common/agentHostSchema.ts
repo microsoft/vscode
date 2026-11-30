@@ -1092,18 +1092,14 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.nextActionPredictionIncludeUnsentInput.description', "Whether the text the user typed but hasn't sent reaches Next Action Prediction, so it can complete it. When `false`, only its length does."),
 		default: true,
 	}),
-	[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: schemaProperty<boolean>({
-		type: 'boolean',
-		title: localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.title', "Next Action Prediction: Answer Questions in Autopilot"),
-		description: localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.description', "Whether, in autopilot, Next Action Prediction answers the agent's questions with the reply it predicts, instead of telling the agent the user is not available."),
-		default: false,
-	}),
-	[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: schemaProperty<boolean>({
-		type: 'boolean',
-		title: localize('agentHost.config.nextActionPredictionHarnessApplySteers.title', "Next Action Prediction: Apply Steers in Autopilot"),
-		description: localize('agentHost.config.nextActionPredictionHarnessApplySteers.description', "Whether, in autopilot, Next Action Prediction sends its steers to the running agent itself."),
-		default: false,
-	}),
+	[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: configuredValueProperty<boolean>(
+		localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.title', "Next Action Prediction: Answer Questions in Autopilot"),
+		localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.description', "VS Code's `chat.nextActionPrediction.harness.answerQuestions` setting, when the user set it: whether, in autopilot, Next Action Prediction answers the agent's questions with the reply it predicts, instead of telling the agent the user is not available."),
+		{ type: 'boolean' }),
+	[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: configuredValueProperty<boolean>(
+		localize('agentHost.config.nextActionPredictionHarnessApplySteers.title', "Next Action Prediction: Apply Steers in Autopilot"),
+		localize('agentHost.config.nextActionPredictionHarnessApplySteers.description', "VS Code's `chat.nextActionPrediction.harness.applySteers` setting, when the user set it: whether, in autopilot, Next Action Prediction sends its steers to the running agent itself."),
+		{ type: 'boolean' }),
 	[AgentHostSystemProxyEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.systemProxyEnabled.title', "System Proxy Discovery"),

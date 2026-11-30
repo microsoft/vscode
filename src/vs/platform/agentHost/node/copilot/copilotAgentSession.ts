@@ -8535,7 +8535,7 @@ export class CopilotAgentSession extends Disposable {
 	// ---- Next Action Prediction ---------------------------------------------
 
 	private _nextActionPredictionOptionsNow(): NextActionPredictionOptions | undefined {
-		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key), key => this._configurationService.getRootValue(platformRootSchema, key) === true);
+		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
 	}
 
 	/** Keeps the launched SDK session's effective state and starts its bridge when the runtime serves it (CLIENTS.md 6.3). */
@@ -8568,8 +8568,8 @@ export class CopilotAgentSession extends Disposable {
 			() => ({
 				shown: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionEnabledConfigKey)?.value === true,
 				includeUnsentInput: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionIncludeUnsentInputConfigKey) !== false,
-				answerQuestions: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey) === true,
-				applySteers: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessApplySteersConfigKey) === true,
+				answerQuestions: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey)?.value === true,
+				applySteers: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessApplySteersConfigKey)?.value === true,
 			}),
 			this._logService,
 			uri => this._nextActionPredictionEditRequestId(uri),

@@ -164,7 +164,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
-			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey },
+			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, configuredOnly: true },
 		},
 		[NextActionPredictionHarnessApplySteersSettingId]: {
 			type: 'boolean',
@@ -172,7 +172,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
-			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey },
+			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, configuredOnly: true },
 		},
 	},
 });

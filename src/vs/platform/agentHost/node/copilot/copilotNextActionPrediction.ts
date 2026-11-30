@@ -87,10 +87,9 @@ export type NextActionPredictionOptionConfigKey =
 	| typeof AgentHostNextActionPredictionIntentionConfigKey
 	| typeof AgentHostNextActionPredictionWorkIqConfigKey
 	| typeof AgentHostNextActionPredictionCheckEveryRequestsConfigKey
-	| typeof AgentHostNextActionPredictionCheckEveryMinutesConfigKey;
-
-/** A root config key of VS Code's opt-in to a harness: on when it is `true`. */
-export type NextActionPredictionHarnessConfigKey = typeof AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey | typeof AgentHostNextActionPredictionHarnessApplySteersConfigKey;
+	| typeof AgentHostNextActionPredictionCheckEveryMinutesConfigKey
+	| typeof AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey
+	| typeof AgentHostNextActionPredictionHarnessApplySteersConfigKey;
 
 /**
  * Each of the user's settings that writes a Next Action Prediction option: its root config key and the option's path.
@@ -108,6 +107,8 @@ const nextActionPredictionOptionSettings: readonly { readonly key: NextActionPre
 	{ key: AgentHostNextActionPredictionWorkIqConfigKey, path: ['workIq'], reset: false },
 	{ key: AgentHostNextActionPredictionCheckEveryRequestsConfigKey, path: ['checkEvery', 'requests'], reset: 20 },
 	{ key: AgentHostNextActionPredictionCheckEveryMinutesConfigKey, path: ['checkEvery', 'minutes'], reset: 5 },
+	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, path: ['harness', 'answerQuestions'], reset: false },
+	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, path: ['harness', 'applySteers'], reset: false },
 ];
 
 function optionAt(options: object | undefined, path: readonly string[]): unknown {
@@ -130,20 +131,15 @@ function setOptionAt(options: Record<string, unknown>, path: readonly string[], 
  * What a Copilot session asks of Next Action Prediction on create and resume: only what the user set, no client
  * default, so the runtime applies its own defaults, flags and arms (CLIENTS.md 3.1). Nothing when the user set nothing,
  * so the runtime reads the session as not asking (`not_requested`). `configured` reads a root key mirrored with
- * `configuredOnly`; `harnessOn` whether VS Code opted in to a harness.
+ * `configuredOnly`.
  */
-export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined, harnessOn: (key: NextActionPredictionHarnessConfigKey) => boolean): NextActionPredictionOptions | undefined {
+export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined): NextActionPredictionOptions | undefined {
 	const options: Record<string, unknown> = {};
 	for (const { key, path } of nextActionPredictionOptionSettings) {
 		const value = configured(key)?.value;
 		if (value !== undefined) {
 			setOptionAt(options, path, value);
 		}
-	}
-	const answerQuestions = harnessOn(AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey);
-	const applySteers = harnessOn(AgentHostNextActionPredictionHarnessApplySteersConfigKey);
-	if (answerQuestions || applySteers) {
-		options.harness = { ...(answerQuestions ? { answerQuestions: true } : {}), ...(applySteers ? { applySteers: true } : {}) };
 	}
 	return Object.keys(options).length ? options as NextActionPredictionOptions : undefined;
 }
@@ -166,14 +162,6 @@ export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionO
 			setOptionAt(update, path, after);
 		} else if (reset !== undefined) {
 			setOptionAt(update, path, reset);
-		}
-	}
-	// Create and resume send a harness only while VS Code opts in to it: an absent one reads as off.
-	for (const path of [['harness', 'answerQuestions'], ['harness', 'applySteers']]) {
-		const before = optionAt(applied, path) === true;
-		const after = optionAt(now, path) === true;
-		if (before !== after) {
-			setOptionAt(update, path, after);
 		}
 	}
 	return Object.keys(update).length ? update as NextActionPredictionOptions : undefined;

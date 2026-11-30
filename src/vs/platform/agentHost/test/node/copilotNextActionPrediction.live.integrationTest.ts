@@ -708,8 +708,8 @@ class LiveHost {
 
 		suiteSetup(async () => {
 			({ host, model } = await createHost('harness', {
-				[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: true,
-				[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true,
+				[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: { value: true },
+				[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: { value: true },
 				// Autopilot, with every tool allowed. Without the agent service's session state, the host's values stand for the chat's.
 				[SessionConfigKey.Mode]: 'autopilot',
 				[SessionConfigKey.AutoApprove]: 'autoApprove',
