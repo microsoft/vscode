@@ -7,6 +7,7 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import { AccountLinks } from '../common/accountLinks';
+import { SecretStorageMemento } from '../common/secretStorageMemento';
 import { IGitHubUserInfo } from '../common/gitHubAccount';
 import { Log } from '../common/logger';
 import { EntraTokenExchangeError, EntraTokenExchangeFailure, IEntraExchangedToken, IEntraLoginOptions, IEntraRenewal, IEntraRenewedToken } from '../entraTokenExchange';
@@ -193,7 +194,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		const renewals: IEntraRenewal[] = [];
 		const announced: string[] = [];
 		const secrets = new TestSecretStorage();
-		const accountLinks = new AccountLinks(secrets, STORAGE_KEY, logger);
+		const accountLinks = new AccountLinks(new SecretStorageMemento(secrets, logger), STORAGE_KEY, logger);
 		const transientSessions = new Map<string, ITransientSession>(
 			(overrides.transient ?? []).map(([session, remaining]) => [session.id, { session, expiresAt: Date.now() + remaining }]));
 		let microsoftReads = 0;
@@ -328,6 +329,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 	async function withLink(harness: IHarness): Promise<IHarness> {
 		await harness.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+		// Storage tells of the write, so the row is read back once, as the window that agreed to it does.
+		await harness.accountLinks.linkedAccounts();
 		return harness;
 	}
 
@@ -568,10 +571,11 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 	}
 
-	/** An exchange after which the account links are read again, as after a change to them. */
+	/** An exchange after which the account links are read again, as after another window writes the same rows. */
 	function renewThenForgetLinks(harness: () => IHarness) {
 		return async (_call: number, renewal: IEntraRenewal): Promise<IEntraRenewedToken> => {
-			harness().accountLinks.forgetStoredRows();
+			const rows = await harness().accountLinks.linkedAccounts();
+			await harness().secrets.store(STORAGE_KEY, JSON.stringify(rows, undefined, 1));
 			return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
 		};
 	}
@@ -961,7 +965,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 					? new EntraTokenExchangeError(EntraTokenExchangeFailure.AccountMismatch, 'the mapping changed')
 					: new Error('the exchange failed'));
 				const first = await restoring;
-				const current = await new AccountLinks(secrets, `${SERVICE_ID}.microsoftAccountLinks`, logger)
+				const current = await new AccountLinks(new SecretStorageMemento(secrets, logger), `${SERVICE_ID}.microsoftAccountLinks`, logger)
 					.microsoftAccountFor(GITHUB_ACCOUNT.accountName);
 				const next = await agents.engine.getSessions([...SCOPES]);
 

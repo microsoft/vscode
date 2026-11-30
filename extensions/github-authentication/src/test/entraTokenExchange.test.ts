@@ -12,6 +12,7 @@ import { IGitHubUserInfo } from '../common/gitHubAccount';
 import { IHttpClient, IHttpRequest, IHttpResponse } from '../common/http';
 import { Log } from '../common/logger';
 import { IMicrosoftAuthentication } from '../common/microsoftAuthentication';
+import { SecretStorageMemento } from '../common/secretStorageMemento';
 import {
 	EntraTokenExchange,
 	EntraTokenExchangeError,
@@ -70,6 +71,8 @@ interface IHarness {
 	readonly lookups: string[];
 	/** The real mapping table the exchange wrote to. */
 	readonly accountLinks: AccountLinks;
+	/** The storage that table keeps its rows in. */
+	readonly secrets: TestSecretStorage;
 	readonly confirmations: string[];
 	/** The token each `DELETE /applications/{client_id}/token` asked to revoke, in order. */
 	readonly revocations: string[];
@@ -118,7 +121,7 @@ suite('EntraTokenExchange', () => {
 
 		const secrets = new TestSecretStorage();
 		secrets.storeError = overrides.storageError;
-		const accountLinks = new AccountLinks(secrets, STORAGE_KEY, logger);
+		const accountLinks = new AccountLinks(new SecretStorageMemento(secrets, logger), STORAGE_KEY, logger);
 
 		const microsoft: IMicrosoftAuthentication = {
 			getToken: async request => {
@@ -191,7 +194,7 @@ suite('EntraTokenExchange', () => {
 			accountLinks,
 			http,
 			confirmation);
-		return { exchange, requests, acquisitions, lookups, accountLinks, confirmations, revocations };
+		return { exchange, requests, acquisitions, lookups, accountLinks, secrets, confirmations, revocations };
 	}
 
 	/** Runs a login and reports the failure classification rather than the thrown object. */
@@ -314,10 +317,13 @@ suite('EntraTokenExchange', () => {
 
 		assert.deepStrictEqual({
 			token: result.token,
-			linked: await harness.accountLinks.microsoftAccountFor('mona_contoso')
+			linked: await harness.accountLinks.microsoftAccountFor('mona_contoso'),
+			stored: await harness.secrets.get(STORAGE_KEY)
 		}, {
 			token: 'gho_granted',
-			linked: undefined
+			// Held by this window, as a memento keeps a value it could not write, but never stored.
+			linked: 'mona@contoso.com',
+			stored: undefined
 		});
 	});
 

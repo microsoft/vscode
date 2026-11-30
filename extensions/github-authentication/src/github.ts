@@ -12,6 +12,7 @@ import { PromiseAdapter, arrayEquals, promiseFromEvent } from './common/utils';
 import { ExperimentationTelemetry } from './common/experimentationService';
 import { Log } from './common/logger';
 import { AccountLinks, IAccountLink } from './common/accountLinks';
+import { SecretStorageMemento } from './common/secretStorageMemento';
 import { IGitHubUserInfo } from './common/gitHubAccount';
 import { MICROSOFT_PROVIDER_ID, MicrosoftAuthentication } from './common/microsoftAuthentication';
 import { crypto } from './node/crypto';
@@ -235,7 +236,10 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		this._keychain = new Keychain(this.context, serviceId, this._logger);
 
 		const linksKey = `${serviceId}.microsoftAccountLinks`;
-		this._accountLinks = new AccountLinks(this.context.secrets, linksKey, this._logger);
+		// Built before the listener below subscribes, so that it has forgotten what it held of the
+		// links by the time that listener acts on a change to them.
+		const memento = new SecretStorageMemento(this.context.secrets, this._logger);
+		this._accountLinks = new AccountLinks(memento, linksKey, this._logger);
 
 		this._microsoft = new MicrosoftAuthentication();
 
@@ -259,15 +263,15 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			this._telemetryReporter,
 			this._sessionChangeEmitter,
 			this._logger,
+			memento,
 			this.context.secrets.onDidChange(async e => {
 				if (e.key !== linksKey) {
 					return this.checkForUpdates();
 				}
-				// The account links moved, possibly in another window. What this window held of them is
-				// forgotten first, so that what follows reads them as they now are. A row the user has
-				// just agreed to makes a restore we gave up on worth another try, and a row they have
-				// just signed out of leaves the session minted from it with nothing behind it, so it goes.
-				this._accountLinks.forgetStoredRows();
+				// The account links moved, possibly in another window, and the memento has already
+				// forgotten what it held of them. A row the user has just agreed to makes a restore we
+				// gave up on worth another try, and a row they have just signed out of leaves the
+				// session minted from it with nothing behind it, so it goes.
 				this._restoresTried.clear();
 				await this.evictUnreachable();
 			}),

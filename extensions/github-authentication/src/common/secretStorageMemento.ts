@@ -1,0 +1,96 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as vscode from 'vscode';
+import { Log } from './logger';
+
+/**
+ * A memento over the extension's secret storage, which is the one storage an extension has that
+ * every window of the application shares: global state is kept per profile, and the Agents window
+ * runs in a profile of its own. It stands in for a memento scoped to the application, and keeps the
+ * shape of `vscode.Memento` so that one can take its place.
+ *
+ * It differs from `vscode.Memento` in two ways. It is asynchronous, because secret storage is. And a
+ * read can fail, for example while the keychain is locked: `get` then rejects rather than giving the
+ * default, so that a caller never takes a value it could not read for no value.
+ *
+ * Each key is one secret holding its value as JSON. A value is read once and held until storage
+ * tells of a change to its key, from this window or another, so that the many reads a window makes
+ * as it starts share one. Where the operating system offers no encryption, secret storage is held in
+ * memory by each window, so there the values are neither shared nor kept across a restart.
+ */
+export class SecretStorageMemento implements vscode.Disposable {
+
+	/** The read of each key, or the value last written to it, until storage tells of a change. */
+	private readonly _held = new Map<string, Promise<unknown>>();
+
+	private readonly _listener: vscode.Disposable;
+
+	constructor(
+		private readonly secrets: vscode.SecretStorage,
+		private readonly logger: Log
+	) {
+		this._listener = secrets.onDidChange(e => this._held.delete(e.key));
+	}
+
+	/**
+	 * The value stored under a key, or `undefined` when there is none or it cannot be parsed. Rejects
+	 * when storage cannot be read; a failed read is not held, so the next call reads again.
+	 */
+	async get<T>(key: string): Promise<T | undefined> {
+		while (true) {
+			let held = this._held.get(key);
+			if (!held) {
+				held = this.read(key);
+				this._held.set(key, held);
+			}
+			try {
+				const value = await held;
+				if (this._held.get(key) === held) {
+					return value as T | undefined;
+				}
+				// Storage told of a change, or this window wrote, while the read was under way, so what
+				// it read may be older than that.
+			} catch (e) {
+				if (this._held.get(key) === held) {
+					this._held.delete(key);
+				}
+				throw e;
+			}
+		}
+	}
+
+	/**
+	 * Stores a value under a key, or deletes the key for `undefined`. The value is held before it is
+	 * written and stays held if the write fails, the way `vscode.Memento` keeps it; the call then
+	 * rejects.
+	 */
+	async update(key: string, value: unknown): Promise<void> {
+		const json = value === undefined ? undefined : JSON.stringify(value);
+		this._held.set(key, Promise.resolve(json === undefined ? undefined : JSON.parse(json)));
+		if (json === undefined) {
+			await this.secrets.delete(key);
+		} else {
+			await this.secrets.store(key, json);
+		}
+	}
+
+	private async read(key: string): Promise<unknown> {
+		const stored = await this.secrets.get(key);
+		if (stored === undefined) {
+			return undefined;
+		}
+		try {
+			return JSON.parse(stored);
+		} catch (e) {
+			this.logger.error(`Could not parse the value stored under ${key}: ${e}`);
+			return undefined;
+		}
+	}
+
+	dispose(): void {
+		this._listener.dispose();
+	}
+}

@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { Log } from './logger';
+import { SecretStorageMemento } from './secretStorageMemento';
 
 /**
  * One remembered mapping: the Microsoft account on one side, the GitHub account it resolved to on
@@ -51,11 +52,8 @@ export interface IAccountLink {
  * repopulates, and this table is shared by every window of the application, so acting on a blink of
  * it in one window would sign the user out of all of them for good.
  *
- * The table holds no secret. It lives in the extension's secret storage because that is the
- * extension's only storage shared by every window of the application: global state is kept per
- * profile, and the Agents window runs in a profile of its own. Where the operating system offers no
- * encryption, secret storage is held in memory by each window, so there the table is neither shared
- * nor kept across a restart.
+ * The table is kept in a memento that every window of the application shares, so that an agreement
+ * made in one window counts in all of them.
  */
 export class AccountLinks {
 
@@ -72,74 +70,33 @@ export class AccountLinks {
 	private readonly _unlinkedButStillStored = new Set<string>();
 
 	/**
-	 * The read of the rows as storage has them, held until storage changes. A window is asked for
-	 * sessions hundreds of times as it starts, and every request consults this table, so they share
-	 * one read rather than each reading the secret again. A read that failed is not held.
-	 */
-	private _stored: Promise<readonly IAccountLink[] | undefined> | undefined;
-
-	/**
 	 * The last change to the table this window has started. Each change reads the rows and writes
 	 * them back, so two started together would each write over the other; they run one at a time.
 	 */
 	private _pendingChange: Promise<void> = Promise.resolve();
 
 	constructor(
-		private readonly secrets: vscode.SecretStorage,
+		private readonly memento: SecretStorageMemento,
 		private readonly storageKey: string,
 		private readonly logger: Log
 	) { }
 
 	/**
-	 * Forgets the rows held from storage, because storage has just told of a change to them, so the
-	 * next request reads them again. Call it before anything that acts on the change reads the rows.
-	 */
-	forgetStoredRows(): void {
-		this._stored = undefined;
-	}
-
-	/**
-	 * The rows held from storage that this window has not signed out of, or `undefined` when storage
-	 * could not be read. A table that cannot be parsed reads as empty, so the next agreement replaces
-	 * it.
+	 * The stored rows that this window has not signed out of, or `undefined` when they could not be
+	 * read. A table that cannot be parsed reads as empty, so the next agreement replaces it.
 	 */
 	private async read(): Promise<readonly IAccountLink[] | undefined> {
-		while (true) {
-			this._stored ??= (async () => {
-				let stored: string | undefined;
-				try {
-					stored = await this.secrets.get(this.storageKey);
-				} catch (e) {
-					this.logger.error(`Could not read the Microsoft account links: ${e}`);
-					return undefined;
-				}
-				let parsed: unknown = [];
-				try {
-					parsed = stored ? JSON.parse(stored) : [];
-				} catch (e) {
-					this.logger.error(`Could not parse the Microsoft account links: ${e}`);
-				}
-				return Array.isArray(parsed) ? parsed as IAccountLink[] : [];
-			})();
-			const held = this._stored;
-			const links = await held;
-			if (!links) {
-				// A read that failed is not taken for no rows: the next request reads again, unless the
-				// rows were forgotten or written meanwhile.
-				if (this._stored === held) {
-					this._stored = undefined;
-				}
-				return undefined;
-			}
-			if (this._stored !== held) {
-				// Storage told of a change, or this window wrote, while the read was under way, so
-				// what it read may be older than that.
-				continue;
-			}
-			return this._unlinkedButStillStored.size
-				? links.filter(link => !this._unlinkedButStillStored.has(link.gitHubAccountLabel))
-				: links;
+		let stored: unknown;
+		try {
+			stored = await this.memento.get(this.storageKey);
+		} catch (e) {
+			this.logger.error(`Could not read the Microsoft account links: ${e}`);
+			return undefined;
 		}
+		const links: readonly IAccountLink[] = Array.isArray(stored) ? stored : [];
+		return this._unlinkedButStillStored.size
+			? links.filter(link => !this._unlinkedButStillStored.has(link.gitHubAccountLabel))
+			: links;
 	}
 
 	/** Every mapping the user has agreed to, in the order they were agreed to. */
@@ -219,19 +176,13 @@ export class AccountLinks {
 
 	/** Whether the links reached storage, so a caller can tell a lost hint from a lost deletion. */
 	private async write(links: readonly IAccountLink[]): Promise<boolean> {
-		const held = this._stored;
 		try {
-			await this.secrets.store(this.storageKey, JSON.stringify(links));
+			await this.memento.update(this.storageKey, links);
 		} catch (e) {
 			// A lost hint costs the user an account picker, so it is never worth failing a sign in
 			// or a sign out over.
 			this.logger.error(`Could not update the Microsoft account links: ${e}`);
 			return false;
-		}
-		// Unless storage told of another change since the rows were read, what was just written is
-		// what it holds. Nothing held as the write began means it already had.
-		if (held && this._stored === held) {
-			this._stored = Promise.resolve(links);
 		}
 		return true;
 	}

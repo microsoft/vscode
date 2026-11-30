@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 import { AccountLinks } from '../common/accountLinks';
 import { isSupportedClient, isSupportedTarget } from '../common/env';
 import { Log } from '../common/logger';
+import { SecretStorageMemento } from '../common/secretStorageMemento';
 import { ExtensionHost, getFlows, GitHubTarget } from '../flows';
 import { AuthProviderType, GitHubSessionEngine, UriEventHandler } from '../github';
 import { GitHubServer, IGitHubServer, IGitHubToken } from '../githubServer';
@@ -72,7 +73,7 @@ suite('GitHub session provenance', () => {
 				logout: async (removed: vscode.AuthenticationSession) => { revocations.push(removed.id); },
 				sendAdditionalTelemetryInfo: async () => { }
 			},
-			_accountLinks: new AccountLinks(linkSecrets, 'test.microsoftAccountLinks', logger),
+			_accountLinks: new AccountLinks(new SecretStorageMemento(linkSecrets, logger), 'test.microsoftAccountLinks', logger),
 			_accountsSeen: new Set<string>(),
 			_transientSessions: new Map<string, { session: vscode.AuthenticationSession; expiresAt: number }>(),
 			_renewals: new Map<string, Promise<vscode.AuthenticationSession | undefined>>(),
