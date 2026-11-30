@@ -793,6 +793,10 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 			try {
 				if (prepare) {
 					await prepare();
+					// Cancelling during the preparation must not start the connection, which the cancellation could no longer stop.
+					if (token.isCancellationRequested) {
+						throw new CancellationError();
+					}
 					// The duration of a successful preparation, which can include the user selecting the engine, does not count.
 					stopWatch.reset();
 				}
