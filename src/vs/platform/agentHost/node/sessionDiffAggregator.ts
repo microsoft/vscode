@@ -564,21 +564,36 @@ function isFileDiffWithinFolderScope(diff: ISessionFileDiff, folderRoots: readon
  * absolute roots are returned (an empty scope returns none); omitting it returns
  * every file touched in the turn.
  */
-export async function computeTurnDiffs(
+export function computeTurnDiffs(
 	sessionUri: string,
 	db: ISessionDatabase,
 	diffService: IDiffComputeService,
 	turnId: string,
 	folderScope?: readonly URI[],
 ): Promise<ISessionFileDiff[]> {
-	const turnEdits = withoutAcceptRecords(await db.getFileEditsByTurn(turnId));
+	return computeTurnsDiffs(sessionUri, db, diffService, [turnId], folderScope);
+}
+
+/**
+ * Computes per-file diff stats across consecutive turns, given in chronological
+ * order, from each file's first snapshot in them to its last, following rename
+ * chains. `folderScope` applies as in {@link computeTurnDiffs}.
+ */
+export async function computeTurnsDiffs(
+	sessionUri: string,
+	db: ISessionDatabase,
+	diffService: IDiffComputeService,
+	turnIds: readonly string[],
+	folderScope?: readonly URI[],
+): Promise<ISessionFileDiff[]> {
+	const turnEdits = withoutAcceptRecords((await Promise.all(turnIds.map(turnId => db.getFileEditsByTurn(turnId)))).flat());
 	if (turnEdits.length === 0) {
 		return [];
 	}
 
-	// Build identity graph for this turn only — same algorithm as
-	// `computeSessionDiffs` but scoped to a single turn's edits. Identities are
-	// built from ALL of the turn's edits (not a pre-filtered subset) so rename
+	// Build identity graph for these turns only — same algorithm as
+	// `computeSessionDiffs` but scoped to the turns' edits. Identities are
+	// built from ALL of the turns' edits (not a pre-filtered subset) so rename
 	// chains stay intact; `folderScope` is applied per-identity below, by the
 	// identity's final `terminalPath`.
 	const resolveIdentityKey = createIdentityResolver();
@@ -631,7 +646,11 @@ export async function computeTurnDiffs(
 				const content = await db.readFileEditContent(identity.lastToolCallId, identity.lastFilePath);
 				afterText = content?.afterContent ? new TextDecoder().decode(content.afterContent) : '';
 			}
-			if (beforeText === afterText) {
+			// Created and deleted again, or kept in place with its contents restored: no net change. A file that moved,
+			// or that only appeared or disappeared, changed even when its contents did not.
+			const hasBefore = identity.firstKind !== FileEditKind.Create;
+			const hasAfter = identity.lastKind !== FileEditKind.Delete;
+			if (hasBefore === hasAfter && (!hasBefore || (beforeText === afterText && isSameFileEditPath(identity.firstFilePath, identity.terminalPath)))) {
 				return;
 			}
 			const counts = await diffService.computeDiffCounts(beforeText, afterText);
