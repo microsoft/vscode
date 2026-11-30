@@ -7,7 +7,7 @@ import assert from 'assert';
 import type { IPty, IPtyForkOptions, IWindowsPtyForkOptions } from 'node-pty';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
@@ -214,6 +214,10 @@ class TestPty implements IPty {
 		this._onData.fire(data);
 	}
 
+	fireExit(exitCode: number): void {
+		this._onExit.fire({ exitCode });
+	}
+
 	resize(columns: number, rows: number): void {
 		this.cols = columns;
 		this.rows = rows;
@@ -227,8 +231,9 @@ class TestPty implements IPty {
 	}
 
 	kill(): void { }
-	pause(): void { }
-	resume(): void { }
+	readonly flowControl: ('pause' | 'resume')[] = [];
+	pause(): void { this.flowControl.push('pause'); }
+	resume(): void { this.flowControl.push('resume'); }
 }
 
 class TestAgentHostTerminalManager extends AgentHostTerminalManager {
@@ -342,6 +347,124 @@ suite('AgentHostTerminalManager – command detection integration', () => {
 		await manager.sendText('agenthost-terminal://test/command-input', 'echo first\necho second', { shouldExecute: true });
 
 		assert.deepStrictEqual(pty.writes, ['echo first\recho second\r']);
+	});
+
+	test('pauses PTY output while any output hold is active', async () => {
+		const logService = new NullLogService();
+		const stateManager = disposables.add(new AgentHostStateManager(logService));
+		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+		const productService = { _serviceBrand: undefined, applicationName: 'vscode' } as IProductService;
+		const pty = new TestPty();
+		const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
+		const uri = 'agenthost-terminal://test/held-output';
+
+		const createTerminal = manager.createTerminal({
+			channel: uri,
+			claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
+			cwd: process.cwd(),
+			cols: 80,
+			rows: 24,
+		}, { shell: '/bin/bash' });
+		await pty.dataListenerRegistered.p;
+		pty.fireData('prompt');
+		await createTerminal;
+
+		const first = manager.holdOutput(uri);
+		const second = manager.holdOutput(uri);
+		first?.dispose();
+		first?.dispose();
+		const whileSecondHeld = [...pty.flowControl];
+		second?.dispose();
+
+		assert.deepStrictEqual({ whileSecondHeld, afterRelease: pty.flowControl, unknownTerminal: manager.holdOutput('agenthost-terminal://test/missing') }, {
+			whileSecondHeld: ['pause'],
+			afterRelease: ['pause', 'resume'],
+			unknownTerminal: undefined,
+		});
+	});
+
+	test('keeps output read in the same chunk once a hold starts and dispatches it in order on release', async () => {
+		const logService = new NullLogService();
+		const stateManager = disposables.add(new AgentHostStateManager(logService));
+		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+		const productService = { _serviceBrand: undefined, applicationName: 'vscode' } as IProductService;
+		const pty = new TestPty();
+		const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
+		const uri = 'agenthost-terminal://test/held-chunk';
+
+		const createTerminal = manager.createTerminal({
+			channel: uri,
+			claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
+			cwd: process.cwd(),
+			cols: 80,
+			rows: 24,
+		}, { shell: process.platform === 'win32' ? 'pwsh.exe' : '/bin/bash' });
+		await pty.dataListenerRegistered.p;
+		pty.fireData(osc633('A'));
+		await createTerminal;
+
+		// A client falls behind as soon as the first action of the chunk is dispatched.
+		const dispatched: string[] = [];
+		let hold: IDisposable | undefined;
+		disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+			if (action.type === ActionType.TerminalCommandExecuted) {
+				dispatched.push('executed');
+			} else if (action.type === ActionType.TerminalCommandFinished) {
+				dispatched.push('finished');
+			} else if (action.type === ActionType.TerminalData) {
+				dispatched.push(`data:${action.data}`);
+			} else {
+				return;
+			}
+			hold ??= manager.holdOutput(uri);
+		}));
+
+		pty.fireData(`${osc633('C')}one${osc633('D;0')}${osc633('C')}two${osc633('D;0')}`);
+		const whileHeld = [...dispatched];
+		hold?.dispose();
+
+		assert.deepStrictEqual({ whileHeld, dispatched, flowControl: pty.flowControl }, {
+			whileHeld: ['executed'],
+			dispatched: ['executed', 'data:one', 'finished', 'executed', 'data:two', 'finished'],
+			flowControl: ['pause', 'resume'],
+		});
+	});
+
+	test('reports a PTY exit only after the output it held when the process exited', async () => {
+		const logService = new NullLogService();
+		const stateManager = disposables.add(new AgentHostStateManager(logService));
+		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+		const productService = { _serviceBrand: undefined, applicationName: 'vscode' } as IProductService;
+		const pty = new TestPty();
+		const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
+		const uri = 'agenthost-terminal://test/held-exit';
+
+		const createTerminal = manager.createTerminal({
+			channel: uri,
+			claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
+			cwd: process.cwd(),
+			cols: 80,
+			rows: 24,
+		}, { shell: '/bin/bash' });
+		await pty.dataListenerRegistered.p;
+		pty.fireData('prompt');
+		await createTerminal;
+
+		const dispatched: string[] = [];
+		disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+			if (action.type === ActionType.TerminalData) {
+				dispatched.push(`data:${action.data}`);
+			} else if (action.type === ActionType.TerminalExited) {
+				dispatched.push('exited');
+			}
+		}));
+		const hold = manager.holdOutput(uri);
+		pty.fireData('last output');
+		pty.fireExit(0);
+		const whileHeld = [...dispatched];
+		hold?.dispose();
+
+		assert.deepStrictEqual({ whileHeld, dispatched }, { whileHeld: [], dispatched: ['data:last output', 'exited'] });
 	});
 
 	test('writes bracketed paste command input when enabled by the terminal', async () => {

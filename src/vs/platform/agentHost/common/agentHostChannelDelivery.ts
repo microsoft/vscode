@@ -401,6 +401,16 @@ export class AgentHostChannelDelivery extends Disposable {
 		return !this._error && this._outgoing.length > 0 && this._sentBytes - this._peerConsumed < this._sendLimits.windowBytes;
 	}
 
+	/** Bytes of queued data notifications that have not been fully sent yet. */
+	get queuedBytes(): number {
+		return this._queuedBytes;
+	}
+
+	/** Data notifications that have not been fully sent yet. */
+	get queuedMessages(): number {
+		return this._outgoing.length;
+	}
+
 	sendFrame(): number {
 		if (!this.canSend) {
 			return 0;

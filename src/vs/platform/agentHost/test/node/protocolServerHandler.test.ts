@@ -265,6 +265,7 @@ class MockAgentService extends Disposable implements IAgentService {
 	prepareSessionWorktreeCleanup?: IAgentService['prepareSessionWorktreeCleanup'];
 	listManagedWorktrees?: IAgentService['listManagedWorktrees'];
 	cleanupManagedWorktree?: IAgentService['cleanupManagedWorktree'];
+	holdChannelOutput?: IAgentService['holdChannelOutput'];
 	private readonly _worktreeDiskUsage = this._register(new AgentHostWorktreeDiskUsageService(undefined, new class extends mock<IAgentHostDatabase>() { }(), new class extends mock<AgentHostStateManager>() { }()));
 
 	measureWorktreeDiskUsage(root: URI, token: CancellationToken, session?: URI): Promise<number | undefined> {
@@ -4411,6 +4412,56 @@ suite('ProtocolServerHandler', () => {
 		function receive(transport: MockProtocolTransport, method: string, params: object): void {
 			transport.simulateMessage(parseProtocolMessage(JSON.stringify(notification(method, params))));
 		}
+
+		test('releases the output holds of a connection that a reconnect supersedes, and restores them if it becomes active again', async () => {
+			stateManager.createSession(makeSessionSummary());
+			const holds: string[] = [];
+			const events: string[] = [];
+			let nextHold = 0;
+			agentService.holdChannelOutput = channel => {
+				const id = ++nextHold;
+				holds.push(channel);
+				events.push(`hold ${id}`);
+				return toDisposable(() => {
+					holds.splice(holds.indexOf(channel), 1);
+					events.push(`release ${id}`);
+				});
+			};
+			const subscribeSlowly = async (transport: MockProtocolTransport, id: number) => {
+				const subscribed = waitForResponse(transport, id);
+				transport.simulateMessage(request(id, 'subscribe', { channel: sessionUri, flowControl: { receive: { windowBytes: 1024, maxFrameBytes: 1024 } } }));
+				await subscribed;
+				await timeout(0);
+			};
+			// The client never credits, so these queue on its active connection until it falls behind.
+			const fallBehind = (from: number) => {
+				for (let i = from; i < from + 600; i++) {
+					stateManager.dispatchServerAction(sessionUri, { type: ActionType.SessionTitleChanged, title: `Title ${i}` });
+				}
+			};
+			const first = connectClient('superseded-client');
+			await subscribeSlowly(first, 2);
+			fallBehind(0);
+			const whileBehind = [...holds];
+
+			const second = connectClient('superseded-client');
+			await timeout(0);
+			const afterReconnect = [...holds];
+			const initialized = second.sent.some(message => isJsonRpcResponse(message) && message.id === 1);
+			await subscribeSlowly(second, 2);
+			fallBehind(600);
+			second.simulateClose();
+			await timeout(0);
+
+			// The first connection's hold must be restored before the second's is released, so no output slips through in between.
+			assert.deepStrictEqual({ whileBehind, afterReconnect, initialized, afterNewerCloses: holds, events }, {
+				whileBehind: [sessionUri],
+				afterReconnect: [],
+				initialized: true,
+				afterNewerCloses: [sessionUri],
+				events: ['hold 1', 'release 1', 'hold 2', 'hold 3', 'release 2'],
+			});
+		});
 
 		test('responds before a fresh snapshot, applies client actions and stops on unsubscribe', async () => {
 			stateManager.createSession(makeSessionSummary());

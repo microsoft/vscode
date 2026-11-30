@@ -17237,6 +17237,10 @@ export class AgentService extends Disposable implements IAgentService {
 		return true;
 	}
 
+	holdChannelOutput(channel: string): IDisposable | undefined {
+		return this._terminalManager.holdOutput(channel);
+	}
+
 	private _dispatchResourceWatchChanges(channel: string, raw: readonly IFileChange[]): void {
 		if (raw.length === 0) {
 			return;

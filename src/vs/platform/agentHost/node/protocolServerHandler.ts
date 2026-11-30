@@ -780,6 +780,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private readonly _connectionDisposables = this._register(new DisposableMap<IProtocolTransport, DisposableStore>());
 	private readonly _onDidChangeQueuedCredentials = this._register(new Emitter<void>());
 	private readonly _connectionChannels = new Map<IProtocolTransport, AgentHostConnectionChannels>();
+	/** Output holds each connection's backlogged channels keep on their producers. */
+	private readonly _connectionOutputHolds = new Map<IProtocolTransport, DisposableMap<string>>();
 	private readonly _tcpBudget: AgentHostTcpBudget;
 
 	private readonly _onDidChangeConnectionCount = this._register(new Emitter<number>());
@@ -870,6 +872,21 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		this._connectionChannels.set(transport, channels);
 		disposables.add(toDisposable(() => this._connectionChannels.delete(transport)));
 		let client: IConnectedClient | undefined;
+		// While this client falls behind on a channel, ask its producer to hold output.
+		const outputHolds = disposables.add(new DisposableMap<string>());
+		this._connectionOutputHolds.set(transport, outputHolds);
+		disposables.add(toDisposable(() => this._connectionOutputHolds.delete(transport)));
+		disposables.add(channels.onDidChangeBacklog(({ channel, backlogged }) => {
+			// Delete before disposing: releasing a hold dispatches held output, which can start a new hold right away.
+			outputHolds.deleteAndLeak(channel)?.dispose();
+			// Broadcasts go only to the client's newest connection, so a superseded one must not hold output.
+			if (backlogged && client && this._getActiveClient(client.clientId) === client) {
+				const hold = this._agentService.holdChannelOutput?.(channel);
+				if (hold) {
+					outputHolds.set(channel, hold);
+				}
+			}
+		}));
 		const liveness = disposables.add(new ProtocolLivenessMonitor({
 			pingIntervalMs: CLIENT_PING_INTERVAL,
 			timeoutMs: CLIENT_LIVENESS_TIMEOUT,
@@ -1046,6 +1063,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					const subscriptionCount = client.subscriptions.size;
 					const chatViews = this._chatViews(client);
 					record.connections.splice(connectionIndex, 1);
+					// Restore first: releasing this connection's holds can send held output to the connection that is active again.
+					this._restoreOutputHolds(record);
 					this._releaseClientSubscriptions(client, record);
 					this._rejectPendingReverseRequestsForConnection(client);
 					if (record.connections.length === 0) {
@@ -2139,10 +2158,34 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (existing?.state === 'active') {
 			existing.connections.push(client);
 			existing.clientInfo = client.clientInfo ?? existing.clientInfo;
+			// Older connections no longer receive broadcasts, so their backlog would hold output until they close.
+			for (const superseded of existing.connections.slice(0, -1)) {
+				this._connectionOutputHolds.get(superseded.transport)?.clearAndDisposeAll();
+			}
 		} else {
 			this._clients.set(clientId, { state: 'active', clientInfo: client.clientInfo ?? existing?.clientInfo, connections: [client] });
 		}
 		this._pruneClientRecords();
+	}
+
+	/**
+	 * Holds output again for every channel the client's active connection is
+	 * behind on, such as when a newer connection that superseded it goes away.
+	 */
+	private _restoreOutputHolds(record: IActiveClientRecord): void {
+		const active = record.connections.at(-1);
+		const holds = active && this._connectionOutputHolds.get(active.transport);
+		if (!active || !holds) {
+			return;
+		}
+		for (const channel of active.channels.backloggedChannels) {
+			if (!holds.has(channel)) {
+				const hold = this._agentService.holdChannelOutput?.(channel);
+				if (hold) {
+					holds.set(channel, hold);
+				}
+			}
+		}
 	}
 
 	private _rollbackFailedInitialization(client: IConnectedClient, previousRecord: IClientRecord | undefined): void {
@@ -2152,6 +2195,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const connectionIndex = record.connections.indexOf(client);
 			if (connectionIndex !== -1) {
 				record.connections.splice(connectionIndex, 1);
+				this._restoreOutputHolds(record);
 				this._releaseClientSubscriptions(client, record);
 				this._rejectPendingReverseRequestsForConnection(client);
 			}

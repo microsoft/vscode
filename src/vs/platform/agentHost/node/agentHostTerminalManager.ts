@@ -123,6 +123,11 @@ export interface IAgentHostTerminalManager {
 	createTerminal(params: CreateTerminalParams, options?: { shell?: string; preventShellHistory?: boolean; nonInteractive?: boolean; vscodeTerminalIdentity?: boolean }): Promise<void>;
 	writeInput(uri: string, data: string): void;
 	sendText(uri: string, data: string, options: ISendTextOptions): Promise<void>;
+	/**
+	 * Pauses PTY output for a terminal until the returned hold and every other
+	 * hold on it is disposed. Returns `undefined` for terminals without a PTY.
+	 */
+	holdOutput(uri: string): IDisposable | undefined;
 	onData(uri: string, cb: (data: string) => void): IDisposable;
 	onExit(uri: string, cb: (exitCode: number) => void): IDisposable;
 	onClaimChanged(uri: string, cb: (claim: TerminalClaim) => void): IDisposable;
@@ -183,6 +188,12 @@ interface IManagedTerminal {
 	commandTracker?: ICommandTracker;
 	headlessTerminal?: AgentHostHeadlessTerminal;
 	terminalQueryFilterState: ITerminalQueryFilterState;
+	/** Active {@link IAgentHostTerminalManager.holdOutput} holds; PTY output is paused while non-zero. */
+	outputHolds: number;
+	/** Parsed output not yet dispatched because a hold started while it was being dispatched; sent in order on release. */
+	heldSegments: Osc633ParseSegment[];
+	/** Reports a PTY exit that happened while {@link heldSegments} were waiting, once they are dispatched. */
+	heldExit?: () => void;
 }
 
 /**
@@ -450,6 +461,8 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 			commandTracker,
 			headlessTerminal,
 			terminalQueryFilterState: { pendingData: '' },
+			outputHolds: 0,
+			heldSegments: [],
 		};
 
 		this._terminals.set(uri, managed);
@@ -476,14 +489,22 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 		store.add(toDisposable(() => dataListener.dispose()));
 
 		const exitListener = ptyProcess.onExit(e => {
-			managed.lifecycle = { status: TerminalLifecycleStatus.Exited, exitCode: e.exitCode };
-			managed.onExitEmitter.fire(e.exitCode);
 			onFirstData.complete();
-			this._stateManager.dispatchServerAction(uri, {
-				type: ActionType.TerminalExited,
-				exitCode: e.exitCode,
-			});
-			this._broadcastTerminalList();
+			const reportExit = () => {
+				managed.lifecycle = { status: TerminalLifecycleStatus.Exited, exitCode: e.exitCode };
+				managed.onExitEmitter.fire(e.exitCode);
+				this._stateManager.dispatchServerAction(uri, {
+					type: ActionType.TerminalExited,
+					exitCode: e.exitCode,
+				});
+				this._broadcastTerminalList();
+			};
+			// Held output was read before the exit, so report the exit only after it is dispatched.
+			if (managed.heldSegments.length > 0) {
+				managed.heldExit = reportExit;
+			} else {
+				reportExit();
+			}
 		});
 		store.add(toDisposable(() => exitListener.dispose()));
 
@@ -516,6 +537,56 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 	/** Send input data to a terminal's PTY process (from client-dispatched actions). */
 	private _writeInput(uri: string, data: string): void {
 		this.writeInput(uri, data);
+	}
+
+	/**
+	 * Pauses reading the terminal's PTY until the returned hold and every
+	 * other hold on it is disposed, so a program writing faster than a client
+	 * can receive blocks instead of queueing unbounded output. Output already
+	 * read when the hold starts is dispatched once the last hold is released.
+	 */
+	holdOutput(uri: string): IDisposable | undefined {
+		const terminal = this._terminals.get(uri);
+		if (!terminal) {
+			return undefined;
+		}
+		if (terminal.outputHolds++ === 0) {
+			this._setPtyPaused(terminal, true);
+		}
+		let released = false;
+		return toDisposable(() => {
+			if (released) {
+				return;
+			}
+			released = true;
+			if (--terminal.outputHolds !== 0 || this._terminals.get(uri) !== terminal) {
+				return;
+			}
+			const held = terminal.heldSegments;
+			terminal.heldSegments = [];
+			this._dispatchSegments(terminal, held);
+			const heldExit = terminal.heldExit;
+			if (heldExit && terminal.heldSegments.length === 0) {
+				terminal.heldExit = undefined;
+				heldExit();
+			}
+			// Dispatching held output can start a new hold, which keeps the PTY paused.
+			if (terminal.outputHolds === 0) {
+				this._setPtyPaused(terminal, false);
+			}
+		});
+	}
+
+	private _setPtyPaused(terminal: IManagedTerminal, paused: boolean): void {
+		try {
+			if (paused) {
+				terminal.pty.pause();
+			} else {
+				terminal.pty.resume();
+			}
+		} catch (err) {
+			this._logService.debug(`[TerminalManager] Failed to ${paused ? 'pause' : 'resume'} PTY output for ${terminal.uri}: ${err instanceof Error ? err.message : String(err)}`);
+		}
 	}
 
 	/** Send input data to a terminal's PTY process. */
@@ -665,6 +736,20 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 		const segments: Osc633ParseSegment[] = tracker
 			? tracker.parser.parseSegments(rawData)
 			: (rawData.length > 0 ? [{ kind: 'data', data: rawData }] : []);
+		this._dispatchSegments(managed, segments);
+	}
+
+	/**
+	 * Dispatches parsed output in stream order. While output is held, the rest
+	 * is kept for {@link holdOutput}'s release, so output read before the PTY
+	 * paused, or a hold that starts mid-chunk, does not overflow a client.
+	 */
+	private _dispatchSegments(managed: IManagedTerminal, segments: Osc633ParseSegment[]): void {
+		if (managed.heldSegments.length > 0) {
+			managed.heldSegments.push(...segments);
+			return;
+		}
+		const tracker = managed.commandTracker;
 
 		// Preserve OSC 633 stream order when emitting AHP actions: command data must remain between
 		// TerminalCommandExecuted and TerminalCommandFinished, matching the AHP contract and xterm.
@@ -681,9 +766,17 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 			pendingClientData = '';
 		};
 
-		for (const segment of segments) {
+		for (let i = 0; i < segments.length; i++) {
+			const segment = segments[i];
 			if (segment.kind === 'event') {
 				flushClientData();
+			}
+			// Dispatching an action can start a hold, so check before each segment.
+			if (managed.outputHolds > 0) {
+				managed.heldSegments = segments.slice(i);
+				break;
+			}
+			if (segment.kind === 'event') {
 				this._handleOsc633Event(managed, tracker!, segment.event);
 				continue;
 			}
