@@ -200,7 +200,7 @@ type DevContainerConnectClassification = {
 	sandboxed: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the connection is for sandboxed sessions, which get only the Git identity forwarded.' };
 	sample: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container is for a Dev Container sample.' };
 	remote: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container runs on a remote Docker host through SSH, Tunnel or WSL.' };
-	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine that runs the Dev Container: docker or wslc (WSL containers).' };
+	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine that runs the Dev Container: docker or wslc (WSL containers). The requested engine when it is not available.' };
 	failureStage: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of the stage a failed attempt that was not cancelled failed in: readConfig, prepare, mount, up, link, userCommands, agentHostStart, connect, timeout, host (connecting to the SSH, Tunnel or WSL host) or other.' };
 	failureCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of why a failed attempt that was not cancelled failed, not the error message: duplicateMount, volume, mount, daemon, config, lifecycle or feature (recognized in the Dev Container CLI or container engine output), stopped, removed or notRunning (container state), engineUnavailable, spawn or system (host system errors), containerCommand or shellExited (commands in the container), unsupportedPlatform, cliInstall, agentHostExit, timeout, relayClosed, relayError, hostConnection, hostNotRunning, hostAuthentication or hostUnsupported (the SSH, Tunnel or WSL host) or other.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Duration of the attempt in milliseconds. For the initial connection, reaching the host and selecting the container engine only count when they failed.' };
@@ -299,6 +299,15 @@ export async function isDevContainerWorkspaceAvailable(
 	return await hasDevContainerConfiguration(workspaceUri, fileService) && await isDevContainerEngineAvailable(mainService);
 }
 
+/** The engine requested for a new Dev Container is not available. */
+class UnavailableDevContainerEngineError extends Error {
+	constructor(readonly engine: DevContainerEngine) {
+		super(engine === 'wslc'
+			? localize('devContainerEngine.wslcUnavailable', "WSL containers (wslc) are not available on the machine that runs this Dev Container.")
+			: localize('devContainerEngine.dockerUnavailable', "Docker is not available on the machine that runs this Dev Container."));
+	}
+}
+
 /**
  * Selects the container engine of a Dev Container. Its existing container keeps its engine. A new one gets the
  * `requested` engine, which must be available, or else the engine of {@link DevContainerEngineSettingId}, or the other
@@ -311,9 +320,7 @@ export async function resolveDevContainerEngine(engines: IDevContainerEngines, s
 	}
 	if (requested) {
 		if (!engines.available.includes(requested)) {
-			throw new Error(requested === 'wslc'
-				? localize('devContainerEngine.wslcUnavailable', "WSL containers (wslc) are not available on the machine that runs this Dev Container.")
-				: localize('devContainerEngine.dockerUnavailable', "Docker is not available on the machine that runs this Dev Container."));
+			throw new UnavailableDevContainerEngineError(requested);
 		}
 		return requested;
 	}
@@ -832,8 +839,16 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 			}, false, async () => {
 				// Getting the engines of a remote container reaches its host, which the first attempt reports failing.
 				await remoteService?.resolveHost(connectionId, token);
-				// Connections without user action use the engine of the running container that discovery found, and never ask.
-				engine = runningEngine ?? await this._resolveEngine(mainService, this._getSource(workspaceUri), hostName(), token, options);
+				try {
+					// Connections without user action use the engine of the running container that discovery found, and never ask.
+					engine = runningEngine ?? await this._resolveEngine(mainService, this._getSource(workspaceUri), hostName(), token, options);
+				} catch (error) {
+					if (error instanceof UnavailableDevContainerEngineError) {
+						engine = error.engine;
+						failures.set(connectionId, { connectionId, stage: 'prepare', cause: 'engineUnavailable' });
+					}
+					throw error;
+				}
 			});
 			if (token.isCancellationRequested) {
 				throw new CancellationError();

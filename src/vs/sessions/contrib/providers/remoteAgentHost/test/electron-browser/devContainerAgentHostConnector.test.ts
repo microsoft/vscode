@@ -271,6 +271,66 @@ suite('Dev Container Agent Host Connector', () => {
 		});
 	});
 
+	test('reports a requested engine that is not available without connecting', async () => {
+		const configs: IDevContainerAgentHostConfig[] = [];
+		const events: Array<{ eventName: string; data: unknown }> = [];
+		const service = new class extends mock<IDevContainerAgentHostMainService>() {
+			override readonly onDidOutput = Event.None;
+			override readonly onDidChangeSandboxSupport = Event.None;
+			override readonly onDidReportUserState = Event.None;
+			override readonly onDidFailConnect = Event.None;
+			override readonly onDidRelayMessage = Event.None;
+			override readonly onDidRelayActivity = Event.None;
+			override readonly onDidRelayClose = Event.None;
+			override readonly onDidCloseConnection = Event.None;
+			override async getEngines(): Promise<IDevContainerEngines> { return { available: ['docker'] }; }
+			override async connect(config: IDevContainerAgentHostConfig) {
+				configs.push(config);
+				return { connectionId: config.connectionId, address: 'devcontainer:project', name: config.name, remoteWorkspaceFolder: '/workspaces/project' };
+			}
+			override async disconnect() { }
+		}();
+		const connector = store.add(new DevContainerAgentHostConnector(
+			new class extends mock<ISharedProcessService>() {
+				override getChannel(): IChannel {
+					const channel = createDevContainerAgentHostChannel(service, store.add(new DisposableStore()));
+					return {
+						listen: (event, arg) => channel.listen('', event, arg),
+						call: (command, arg) => channel.call('', command, arg),
+					};
+				}
+			}(),
+			store.add(new TestInstantiationService()),
+			store.add(new NullLogService()),
+			new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true }),
+			new class extends mock<IEnvironmentService>() { }(),
+			new class extends mock<IOutputService>() {
+				override getChannel() {
+					return new class extends mock<IOutputChannel>() { override append() { } }();
+				}
+				override async showChannel(): Promise<void> { }
+			}(),
+			new class extends mock<IFileService>() { override async exists() { return true; } }(),
+			new class extends mock<IRemoteAgentHostService>() { }(),
+			new class extends mock<ISessionsProvidersService>() { }(),
+			new class extends mock<IRequestService>() { }(),
+			new class extends mock<ITelemetryService>() {
+				override publicLog2(eventName: string, data?: ITelemetryData): void {
+					const { success, cancelled, reconnect, engine, failureStage, failureCause } = data as Record<string, unknown>;
+					events.push({ eventName, data: { success, cancelled, reconnect, engine, failureStage, failureCause } });
+				}
+			}(),
+			quickInputService,
+		));
+		await assert.rejects(connector.createConnection(URI.file('/project'), 'devcontainer:project', CancellationToken.None, { resume: true, engine: 'wslc' }), /WSL containers \(wslc\) are not available/);
+		assert.deepStrictEqual({ connects: configs.length, events }, {
+			connects: 0,
+			events: [
+				{ eventName: 'vscodeAgents.devContainer/connect', data: { success: false, cancelled: false, reconnect: false, engine: 'wslc', failureStage: 'prepare', failureCause: 'engineUnavailable' } },
+			],
+		});
+	});
+
 	test('sample setting is application scoped, experiment controlled, and off by default', () => {
 		assert.deepStrictEqual({
 			scope: devContainerSamplesProperty.scope,
