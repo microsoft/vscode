@@ -73,7 +73,8 @@ export interface IDiffComputeService {
 	readonly _serviceBrand: undefined;
 
 	/**
-	 * Computes whitespace-insensitive line counts and whitespace-sensitive character edits between two text strings.
+	 * Computes whitespace-sensitive line counts, as `git diff --numstat` counts them,
+	 * and whitespace-sensitive character edits between two text strings.
 	 * @param original - The original text.
 	 * @param modified - The modified text to compare against the original.
 	 * @param timeoutMs - Maximum time in milliseconds before aborting. Defaults to {@link DEFAULT_DIFF_TIMEOUT_MS}.

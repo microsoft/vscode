@@ -35,6 +35,7 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { IWorkbenchLocalMcpServer, IWorkbenchMcpManagementService, WorkspaceMcpConfigKind } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { IMcpWorkspaceInstallTargetService } from '../../../services/mcp/common/mcpWorkspaceInstallTargetService.js';
+import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { IAgentHostCustomizationService } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatWidgetService } from '../../chat/browser/chat.js';
 import { ICustomizationHarnessService } from '../../chat/common/customizationHarnessService.js';
@@ -163,6 +164,7 @@ export class McpAddConfigurationCommand {
 		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IMcpWorkspaceInstallTargetService private readonly _workspaceInstallTargetService: IMcpWorkspaceInstallTargetService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) { }
 
 	private async getServerType(): Promise<AddConfigurationType | undefined> {
@@ -315,7 +317,10 @@ export class McpAddConfigurationCommand {
 
 		const workbenchState = this._workspaceService.getWorkbenchState();
 		const workspaceTargets = this._workspaceInstallTargetService.getTargets();
-		const target = workbenchState === WorkbenchState.FOLDER
+		// In Agents mode the window keeps a workspace file even with one folder: offer that folder as in a folder window
+		const isSingleFolder = workbenchState === WorkbenchState.FOLDER
+			|| this._agentsModeService.isActive && this._workspaceService.getWorkspace().folders.length === 1;
+		const target = isSingleFolder
 			? workspaceTargets.find(isWorkspaceFolder)
 			: workspaceTargets.find(target => target === ConfigurationTarget.WORKSPACE);
 		if (target !== undefined) {
@@ -325,7 +330,7 @@ export class McpAddConfigurationCommand {
 				options.push({ target: { kind: 'local', target }, label: localize('mcp.target.workspace', "Workspace"), description: localize('mcp.target.workspace.description', "Available in this workspace, runs locally") });
 			}
 		}
-		if (workbenchState === WorkbenchState.WORKSPACE && this._configurationService.getValue<boolean>(mcpWorkspaceRootConfig)) {
+		if (workbenchState === WorkbenchState.WORKSPACE && !isSingleFolder && this._configurationService.getValue<boolean>(mcpWorkspaceRootConfig)) {
 			for (const folder of workspaceTargets.filter(isWorkspaceFolder)) {
 				options.push({ target: { kind: 'local', target: folder }, label: localize('mcp.target.workspaceFolderLabel', "Workspace ({0})", folder.name), description: localize('mcp.target.workspaceFolder', "Workspace Folder") });
 			}
