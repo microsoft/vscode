@@ -4960,7 +4960,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 */
 	private getListedWorkspaceLabel(workspace: IRecentSessionWorkspace): string {
 		const name = basename(workspace.uri);
-		return name.endsWith(WORKSPACE_SUFFIX) ? name.slice(0, -WORKSPACE_SUFFIX.length) : name;
+		// A standalone folder's URI is its folder, whose name is kept as it is
+		const isWorkspaceFile = !workspace.folders.some(folder => this.uriIdentityService.extUri.isEqual(folder, workspace.uri));
+		return isWorkspaceFile && name.endsWith(WORKSPACE_SUFFIX) ? name.slice(0, -WORKSPACE_SUFFIX.length) : name;
 	}
 
 	/**
@@ -6358,9 +6360,16 @@ export class SessionsList extends Disposable implements ISessionsList {
 				workspacesByRow.set(row, workspace);
 			}
 		}
-		// Also the workspaces without sessions, whichever the list shows now
+		// Also the workspaces without sessions, whichever the list shows now. One without sessions in the list is listed by the
+		// label it lists under without them; one with sessions keeps their labels, such as the former name of a renamed one.
 		for (const workspace of this.workspacesService.managedWorkspaces.get()) {
-			workspacesByRow.set(`workspace:${lookup.getKey(workspace.uri)}`, workspace);
+			const row = `workspace:${lookup.getKey(workspace.uri)}`;
+			workspacesByRow.set(row, workspace);
+			if (!labelsByRow.has(row)) {
+				const label = `workspace:${this.getListedWorkspaceLabel(workspace)}`;
+				rowsByLabel.set(label, (rowsByLabel.get(label) ?? new Set()).add(row));
+				labelsByRow.set(row, new Set([label]));
+			}
 		}
 		// A former key that several workspaces were renamed from is not known to be any one's
 		const formerKeys = (workspace: IRecentSessionWorkspace) => new Set((workspace.previousUris ?? []).map(uri => `workspace:${lookup.getKey(uri)}`));

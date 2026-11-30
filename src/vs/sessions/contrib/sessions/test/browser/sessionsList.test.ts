@@ -4462,6 +4462,21 @@ suite('Sessions - SessionsList', () => {
 		assert.deepStrictEqual({ before, after: rows(createList()) }, { before: ['notes (collapsed)'], after: ['notes (collapsed)'] });
 	});
 
+	test('a folder named like a workspace file lists by its whole name without sessions, as its sessions do', () => {
+		const folder: IRecentSessionWorkspace = { uri: URI.file('/work/x.code-workspace'), name: 'x', folders: [URI.file('/work/x.code-workspace')], owned: true };
+		const harness = createListHarness(disposables, [], { workspaces: [folder] });
+		void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const rows = () => {
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 800), { grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created, onSessionOpen: () => { } }));
+			list.layout(800, 400);
+			return list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.id.startsWith('workspace:') ? [`${node.id} ${node.children.length}`] : []);
+		};
+		const before = rows();
+		harness.managementService.sessions = [createTestSession('first', { folders: [folder.uri], workspaceLabel: 'x.code-workspace', workspaceResource: folder.uri }).session];
+
+		assert.deepStrictEqual({ before, after: rows() }, { before: ['workspace:x.code-workspace 0'], after: ['workspace:x.code-workspace 1'] });
+	});
+
 	suite('Group by Workspace with groups and workspaces separate', () => {
 		const vscode = URI.file('/work/vscode');
 		const docs = URI.file('/work/vscode-docs');
@@ -4720,6 +4735,27 @@ suite('Sessions - SessionsList', () => {
 				changedOn: ['Agents'],
 				changedOff: ['Agents'],
 			});
+		});
+
+		test('a workspace without sessions pinned in one layout stays pinned in the other, both ways', () => {
+			let separate = false;
+			const empty: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Empty.code-workspace'), name: 'Empty', folders: [vscode, docs], owned: true };
+			const { list, harness } = render(harness => {
+				void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+				const workspacesService = harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService;
+				workspacesService.managedWorkspaces.set([...workspacesService.managedWorkspaces.get(), empty], undefined);
+			}, undefined, () => separate);
+			const pinned = () => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.id === 'pinned' ? node.children.flatMap(child => child.type !== 'session' ? [child.label] : []) : []);
+			const toggle = (on: boolean) => { separate = on; list.update(); return pinned(); };
+			list.setHeaderPinned('workspace:Empty', true);
+			const pinnedOn = toggle(true);
+			list.setHeaderPinned('workspace:Empty', false);
+			list.setHeaderPinned(rowId(harness, empty.uri), false);
+			const unpinnedOff = toggle(false);
+			toggle(true);
+			list.setHeaderPinned(rowId(harness, empty.uri), true);
+
+			assert.deepStrictEqual({ pinnedOn, unpinnedOff, pinnedOff: toggle(false) }, { pinnedOn: ['Empty'], unpinnedOff: [], pinnedOff: ['Empty'] });
 		});
 
 		test('a workspace keeps its pin and collapse state after its file is renamed, and unpinning or expanding it clears its former state', () => {
