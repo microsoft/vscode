@@ -44,6 +44,7 @@ import { CustomViewVisibleContext } from '../../../../common/agentsWindowContext
 import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { addPeerChat, createTestHarness, ICreateOptions, ITestLayoutHarness, makePaneComposite, makeSession, setActiveChat, TestStubEditorInput } from './layoutControllerTestUtils.js';
 import { stubSessionsHostLayout } from '../../../../test/browser/sessionsHostLayoutTestUtils.js';
+import { SessionWorktreeCleanupEditorInput } from '../../../../../workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanupEditorInput.js';
 
 /** Concrete, behaviourless subclass so the abstract base (its view-state hook is a no-op) can be instantiated. */
 class TestBaseLayoutController extends BaseLayoutController { }
@@ -87,6 +88,18 @@ suite('BaseLayoutController', () => {
 		const { owner, restoring, applying } = harness.editorWorkingSetService.restoreState.get();
 		return { owner: owner && { session: owner.sessionResource.toString(), chat: owner.chatResource?.toString() }, restoring, applying };
 	}
+
+	test('keeps docked Worktree Cleanup open when the session layout owner changes', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const session = makeSession(URI.parse('session:cleanup'));
+		harness.activeSessionObs.set(session, undefined);
+		await timeout(0);
+		harness.activeEditorInput = store.add(new SessionWorktreeCleanupEditorInput());
+		harness.applyWorkingSetCalls = [];
+		harness.activeSessionObs.set(undefined, undefined);
+		await timeout(0);
+		assert.deepStrictEqual(harness.applyWorkingSetCalls, []);
+	});
 
 	test('the side panel\'s command, run in a chat window, toggles the editor of that window, never the side panel of the main window, whatever key the user binds to it', () => {
 		disposables.add(BaseLayoutController.registerSidePaneToggleAction());

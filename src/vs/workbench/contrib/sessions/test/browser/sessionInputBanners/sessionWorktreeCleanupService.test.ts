@@ -25,6 +25,7 @@ import { IQuickInputService } from '../../../../../../platform/quickinput/common
 import { IProgress, IProgressOptions, IProgressService, IProgressStep, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../browser/sessionsListModelService.js';
+import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { ISessionAttentionService } from '../../../common/sessionAttentionService.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IUserDataProfile, IUserDataProfilesService, toUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
@@ -36,6 +37,34 @@ import { AGENT_SESSIONS_STORAGE_CLEANUP_SUGGESTION_SETTING, getWorktreeCleanupId
 
 suite('SessionWorktreeCleanupService', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const startsRunning of ['beforeConfirmation', 'duringConfirmation', 'duringPreparation'] as const) {
+		test(`protects the open running session (${startsRunning})`, async () => {
+			const status = observableValue('status', SessionStatus.Completed);
+			const session = { ...createSession('open', oldDate()), status };
+			const archived: string[] = [];
+			const service = disposables.add(createService([session], true, () => 100, undefined, undefined, [session], undefined, undefined, undefined, undefined, {
+				dialogService: upcastPartial<IDialogService>({ confirm: async () => {
+					if (startsRunning === 'duringConfirmation') {
+						status.set(SessionStatus.InProgress, undefined);
+					}
+					return { confirmed: true };
+				} }),
+				onPrepare: async () => {
+					if (startsRunning === 'duringPreparation') {
+						status.set(SessionStatus.InProgress, undefined);
+					}
+				},
+				onArchive: async session => { archived.push(session.sessionId); },
+			}));
+			const rows = await service.getWorktrees(0);
+			if (startsRunning === 'beforeConfirmation') {
+				status.set(SessionStatus.InProgress, undefined);
+			}
+			await assert.rejects(service.cleanupWorktrees(rows), /session is still running/);
+			assert.deepStrictEqual({ state: (await service.getWorktrees(0))[0].cleanupState, archived }, { state: 'running', archived: [] });
+		});
+	}
 
 	function managedWorktree(worktree = '/repo.worktrees/unlinked'): IManagedSessionWorktree {
 		return { providerId: 'test', repository: URI.file('/repo').toString(), worktree: URI.file(worktree).toString(), branch: 'agents/unlinked', cleanupStatus: { state: 'unknown' } };
@@ -1696,9 +1725,9 @@ suite('SessionWorktreeCleanupService', () => {
 		await service.cleanupWorktrees([archivedCandidate]);
 		await service.cleanupWorktrees([activeCandidate, archivedCandidate]);
 		assert.deepStrictEqual(dialogs, [
-			{ message: 'Clean up 1 worktree?', detail: 'Sessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
-			{ message: 'Clean up 1 worktree?', detail: 'Sessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
-			{ message: 'Clean up 2 worktrees?', detail: 'Sessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
+			{ message: 'Clean up 1 worktree?', detail: 'Machines: Unavailable Host\n\nSessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
+			{ message: 'Clean up 1 worktree?', detail: 'Machines: Unavailable Host\n\nSessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
+			{ message: 'Clean up 2 worktrees?', detail: 'Machines: Unavailable Host\n\nSessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
 		]);
 	});
 
@@ -2497,6 +2526,7 @@ function createService(
 				return fn(storage);
 			},
 		}),
+		upcastPartial<ISessionsProvidersService>({ getProvider: () => undefined }),
 	);
 }
 

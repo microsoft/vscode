@@ -59,6 +59,7 @@ import { IChat, ISession, SessionStatus } from '../../../../workbench/services/s
 import { ChatLayoutOwnerKeyRegistry } from './chatLayoutOwnerKeys.js';
 import { ISessionEditorWorkingSetOwner, ISessionEditorWorkingSetService, IStashedSessionEditors } from '../common/sessionEditorWorkingSet.js';
 import { IShownChat } from '../../../../workbench/services/sessions/common/sessionPane.js';
+import { SessionWorktreeCleanupEditorInput } from '../../../../workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanupEditorInput.js';
 
 const secondarySidebarToggleClosedIcon = registerIcon('agent-secondary-sidebar-toggle-closed', Codicon.layoutSidebarRightOff, localize('agentSecondarySidebarToggleClosedIcon', "Icon for the sessions secondary sidebar when closed."));
 const secondarySidebarToggleOpenIcon = registerIcon('agent-secondary-sidebar-toggle-open', Codicon.layoutSidebarRight, localize('agentSecondarySidebarToggleOpenIcon', "Icon for the sessions secondary sidebar when open."));
@@ -1313,6 +1314,10 @@ export abstract class BaseLayoutController extends Disposable {
 
 		return this._workingSetSequencer.queue(async () => {
 			if (isStaleChatOwner() || !this._editorWorkingSetService.beginApply(owner)) {
+				return;
+			}
+			// Cleanup is a window-wide tool, including when archiving the open session changes the layout owner.
+			if (this._editorService.activeEditor instanceof SessionWorktreeCleanupEditorInput) {
 				return;
 			}
 			if (sessionResource) {
