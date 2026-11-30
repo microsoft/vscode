@@ -18935,6 +18935,43 @@ suite('CopilotAgent', () => {
 			}
 		});
 
+		test('closes only the session that cannot confirm Connectors are disabled, without restarting a client', async () => {
+			const client = new StopCountingClient([]);
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client, rootConfig: { [AgentHostMcpConnectorsEnabledConfigKey]: true } });
+			const live = (scoped: boolean) => ({
+				usesScopedGitHubCredentials: scoped,
+				hasActiveTurn: false,
+				isDisposed: false,
+				hasPendingConnectorRefresh: false,
+				connectorDisablementUnconfirmed: false,
+				destroyed: 0,
+				markConnectorConfigurationChanged() { this.hasPendingConnectorRefresh = true; },
+				async refreshConnectors() { this.hasPendingConnectorRefresh = false; this.connectorDisablementUnconfirmed = scoped; },
+				async destroySession() { this.destroyed++; },
+				dispose() { this.isDisposed = true; },
+			});
+			const scoped = live(true);
+			const shared = live(false);
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'connector-token');
+			await agent.listChatsToMigrate();
+			setDefaultSessionStub(agent, 'scoped', scoped);
+			setDefaultSessionStub(agent, 'shared', shared);
+			configurationService.updateRootConfig({ [AgentHostMcpConnectorsEnabledConfigKey]: false });
+			await timeout(0);
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				scoped: { destroyed: scoped.destroyed, disposed: scoped.isDisposed },
+				shared: { destroyed: shared.destroyed, disposed: shared.isDisposed },
+				stopCount: client.stopCount,
+			}, {
+				scoped: { destroyed: 1, disposed: true },
+				shared: { destroyed: 0, disposed: false },
+				stopCount: 0,
+			});
+		});
+
 		for (const operation of ['create', 'restore'] as const) {
 			for (const [initialExpiresIn, expiresIn] of [[undefined, undefined], [7200, 7200], [undefined, 7200], [7200, undefined]]) {
 				test(`Connector token update does not block ${operation} behind a busy chat (${initialExpiresIn ?? 'static'} -> ${expiresIn ?? 'static'})`, async () => {

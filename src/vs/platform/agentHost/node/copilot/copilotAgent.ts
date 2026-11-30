@@ -3283,8 +3283,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _scheduleConnectorRefresh(session: CopilotAgentSession): Promise<void> {
-		if (!session.hasPendingConnectorRefresh || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._isShuttingDown) {
+		if (session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._isShuttingDown) {
 			return Promise.resolve();
+		}
+		if (!session.hasPendingConnectorRefresh) {
+			return this._scheduleConnectorDisablementRecovery(session);
 		}
 		const pending = this._connectorRefreshTasks.get(session);
 		if (pending) {
@@ -3297,15 +3300,32 @@ export class CopilotAgent extends Disposable implements IAgent {
 		})
 			.catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to schedule Connector MCP refresh`, error))
 			.finally(() => this._connectorRefreshTasks.delete(session))
-			.then(() => {
-				// Fail closed: a session that keeps Connectors against the setting is replaced by a deferred restart.
-				if (session.connectorDisablementFailed && !session.isDisposed && !this._isShuttingDown) {
-					this._requestClientRestart('Copilot Connectors could not be disabled in a live session').catch(error =>
-						this._logService.error('[Copilot] Failed to restart client after a Connector update failure', error));
-				}
-			});
+			.then(() => this._scheduleConnectorDisablementRecovery(session));
 		this._connectorRefreshTasks.set(session, refresh);
 		return refresh;
+	}
+
+	/**
+	 * Fails closed when an SDK session could not confirm that Connectors are off: the session is closed once idle,
+	 * and its next use resumes it with Connectors disabled at launch. This is per session, so it also covers
+	 * sessions on a scoped runtime and never waits for other chats.
+	 */
+	private _scheduleConnectorDisablementRecovery(session: CopilotAgentSession): Promise<void> {
+		const skip = () => this._isShuttingDown || !session.connectorDisablementUnconfirmed || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents;
+		if (skip()) {
+			return Promise.resolve();
+		}
+		return this._queueChat(session.sessionId, session.sessionId, 'recoverConnectorDisablement', async () => {
+			if (skip() || this._findSessionBySdkId(session.sessionId) !== session) {
+				return;
+			}
+			this._logService.warn(`[Copilot:${session.sessionId}] Copilot Connectors could not be disabled in the live SDK session; closing it so it resumes with Connectors disabled`);
+			const canvasHandoff = session.takeCanvasProjection();
+			if (canvasHandoff) {
+				this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
+			}
+			await this._destroyLiveSession(session, true);
+		}).catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to close a session that kept Copilot Connectors enabled`, error));
 	}
 
 	private _findPluginOperationSession(session: URI | undefined, chat: URI | undefined): CopilotAgentSession | undefined {

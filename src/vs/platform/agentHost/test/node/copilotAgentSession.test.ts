@@ -343,6 +343,7 @@ class MockCopilotSession {
 	readonly connectorReconcileCalls: Parameters<CopilotSession['rpc']['connectors']['reconcile']>[0][] = [];
 	readonly featureFlagUpdates: Record<string, boolean | undefined>[] = [];
 	featureFlagUpdateSuccess = true;
+	featureFlagUpdateGate: Promise<void> | undefined;
 	onConnectorReconcile: (() => Promise<void>) | undefined;
 	onConnectorCapabilities: (() => Promise<void>) | undefined;
 	onMcpAuthenticationStateChanged: (() => void) | undefined;
@@ -1064,6 +1065,7 @@ class MockCopilotSession {
 				}
 				if (params.experiments?.flags !== undefined) {
 					this.featureFlagUpdates.push(params.experiments.flags);
+					await this.featureFlagUpdateGate;
 					return { success: this.featureFlagUpdateSuccess };
 				}
 				if (params.experiments?.enableExperimentalMode !== undefined) {
@@ -38818,7 +38820,7 @@ Use the attached image as context.
 				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, false);
 				session.markConnectorConfigurationChanged();
 				await session.refreshConnectors();
-				const disabled = { servers: session.topLevelMcpCustomizations(), pending: session.hasPendingConnectorRefresh, failed: session.connectorDisablementFailed };
+				const disabled = { servers: session.topLevelMcpCustomizations(), pending: session.hasPendingConnectorRefresh, failed: session.connectorDisablementUnconfirmed };
 
 				mockSession.featureFlagUpdateSuccess = false;
 				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, true);
@@ -38834,7 +38836,7 @@ Use the attached image as context.
 				assert.deepStrictEqual({
 					enabled, disabled, flagUpdates: mockSession.featureFlagUpdates,
 					reconciles: mockSession.connectorReconcileCalls.length, disconnected: mockSession.disconnectCalls,
-					rejectedDisable: { pending: session.hasPendingConnectorRefresh, failed: session.connectorDisablementFailed },
+					rejectedDisable: { pending: session.hasPendingConnectorRefresh, failed: session.connectorDisablementUnconfirmed },
 				}, {
 					enabled: ['connector-mail'],
 					disabled: { servers: [], pending: false, failed: false },
@@ -38847,6 +38849,35 @@ Use the attached image as context.
 					],
 					reconciles: 2, disconnected: 0,
 					rejectedDisable: { pending: true, failed: true },
+				});
+			});
+
+			test('treats an unsettled Connector disable as unconfirmed and keeps a later enable pending', async () => {
+				const rig = await createAgentSession(disposables, { rootValues: { ...rootValues } });
+				const { session, mockSession } = rig;
+				const gate = new DeferredPromise<void>();
+				const cancellation = disposables.add(new CancellationTokenSource());
+				mockSession.featureFlagUpdateGate = gate.p;
+				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, false);
+				session.markConnectorConfigurationChanged();
+				const abandoned = session.refreshConnectors(cancellation.token);
+				await timeout(0);
+				cancellation.cancel();
+				await abandoned;
+				const whileUnsettled = { unconfirmed: session.connectorDisablementUnconfirmed, pending: session.hasPendingConnectorRefresh };
+
+				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, true);
+				session.markConnectorConfigurationChanged();
+				mockSession.featureFlagUpdateGate = undefined;
+				gate.complete();
+				await session.refreshConnectors();
+
+				assert.deepStrictEqual({
+					whileUnsettled, flagUpdates: mockSession.featureFlagUpdates.map(flags => flags.CONNECTORS),
+					reconciles: mockSession.connectorReconcileCalls.length, pending: session.hasPendingConnectorRefresh,
+				}, {
+					whileUnsettled: { unconfirmed: true, pending: true }, flagUpdates: [false, true],
+					reconciles: 1, pending: false,
 				});
 			});
 
