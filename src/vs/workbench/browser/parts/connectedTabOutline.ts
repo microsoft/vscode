@@ -21,6 +21,7 @@ export class ConnectedTabOutline extends Disposable {
 	private readonly path: SVGPathElement;
 	private readonly pendingUpdate = this._register(new MutableDisposable());
 	private readonly activeResize = this._register(new MutableDisposable());
+	private readonly resize: DisposableResizeObserver;
 	private activeFill: HTMLElement | undefined;
 
 	constructor(
@@ -64,15 +65,12 @@ export class ConnectedTabOutline extends Disposable {
 			ancestors.observe(ancestor, { attributes: true, attributeFilter: ['class', 'style', 'dir'] });
 		}
 		this._register(addDisposableListener(host, EventType.SCROLL, schedule, true));
-		const resize = this._register(new DisposableResizeObserver('ConnectedTabOutline', schedule, getWindow(host)));
-		this._register(resize.observe(host));
-		this.resize = resize;
+		this.resize = this._register(new DisposableResizeObserver('ConnectedTabOutline', schedule, getWindow(host)));
+		this._register(this.resize.observe(host));
 		this._register(configurationService.onDidChangeConfiguration(schedule));
 		this._register(themeService.onDidColorThemeChange(schedule));
 		schedule();
 	}
-
-	private readonly resize: DisposableResizeObserver;
 
 	private update(): void {
 		const root = this.host.closest('.modern-ui-connected-editor-tabs:not(.phone-layout)');
@@ -110,17 +108,16 @@ export class ConnectedTabOutline extends Disposable {
 		const baseline = height - stroke / 2;
 		const footer = this.host.classList.contains('footer');
 		this.path.setAttribute('transform', footer ? `translate(0 ${height}) scale(1 -1)` : '');
+		// The surrounding frame's painted border owns the outer edge; clip the outline inside it.
 		const frame = this.host.closest('.part, .editor-group-container');
 		const frameStyle = frame ? window.getComputedStyle(frame, '::after') : undefined;
-		const frameBounds = frame?.getBoundingClientRect();
-		const frameTop = frameStyle && frameBounds && frameStyle.content !== 'none'
-			? Math.max(0, (frameBounds.top - hostBounds.top) / scale + parseFloat(frameStyle.borderTopWidth)) : 0;
-		const frameLeft = frameStyle && frameBounds && frameStyle.content !== 'none'
-			? Math.max(0, (frameBounds.left - hostBounds.left) / scale + parseFloat(frameStyle.borderLeftWidth)) : 0;
-		const frameBottom = frameStyle && frameBounds && frameStyle.content !== 'none'
-			? Math.max(0, (hostBounds.bottom - frameBounds.bottom) / scale + parseFloat(frameStyle.borderBottomWidth)) : 0;
-		const frameRight = frameStyle && frameBounds && frameStyle.content !== 'none'
-			? Math.max(0, (hostBounds.right - frameBounds.right) / scale + parseFloat(frameStyle.borderRightWidth)) : 0;
+		const frameBounds = frameStyle?.content !== 'none' ? frame?.getBoundingClientRect() : undefined;
+		const frameInset = (offset: (frame: DOMRect) => number, border: 'borderTopWidth' | 'borderRightWidth' | 'borderBottomWidth' | 'borderLeftWidth') =>
+			frameStyle && frameBounds ? Math.max(0, offset(frameBounds) / scale + parseFloat(frameStyle[border])) : 0;
+		const frameTop = frameInset(f => f.top - hostBounds.top, 'borderTopWidth');
+		const frameRight = frameInset(f => hostBounds.right - f.right, 'borderRightWidth');
+		const frameBottom = frameInset(f => hostBounds.bottom - f.bottom, 'borderBottomWidth');
+		const frameLeft = frameInset(f => f.left - hostBounds.left, 'borderLeftWidth');
 		this.svg.style.clipPath = `inset(${frameTop}px ${frameRight}px ${frameBottom}px ${frameLeft}px)`;
 		this.path.setAttribute('stroke', color || 'transparent');
 		this.path.setAttribute('stroke-width', String(stroke));
