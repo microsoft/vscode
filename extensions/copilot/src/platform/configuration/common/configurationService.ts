@@ -1180,7 +1180,7 @@ export namespace ConfigKey {
 	export const CloudAgentEnabled = defineSetting<boolean>('chat.cloudAgent.enabled', ConfigType.Simple, true);
 	export const AdditionalReadAccessPaths = defineSetting<string[]>('chat.additionalReadAccessPaths', ConfigType.Simple, []);
 	export const SwitchAgentEnabled = defineSetting<boolean>('chat.switchAgent.enabled', ConfigType.ExperimentBased, false);
-	export const RecordVideoSkillEnabled = defineSetting<boolean>('chat.recordVideoSkill.enabled', ConfigType.ExperimentBased, false);
+	export const RecordVideoSkillEnabled = defineSetting<boolean>('chat.recordVideoSkill.enabled', ConfigType.ExperimentBased, true);
 
 	/** Additional tools to enable for the Plan agent (additive to base tools) */
 	export const PlanAgentAdditionalTools = defineSetting<string[]>('chat.planAgent.additionalTools', ConfigType.Simple, []);

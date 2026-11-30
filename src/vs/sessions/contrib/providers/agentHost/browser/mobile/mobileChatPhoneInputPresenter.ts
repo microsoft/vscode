@@ -15,7 +15,7 @@ import { localize } from '../../../../../../nls.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
-import { getSessionApprovalProperty, isSessionConfigWritable, validateSessionConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { getSessionApprovalProperty, isHiddenSessionConfigProperty, isSessionConfigWritable, validateSessionConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ActionListItemKind } from '../../../../../../platform/actionWidget/browser/actionList.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -89,7 +89,7 @@ const MODEL_SHEET_SEARCH_THRESHOLD = 8;
  * rendered as generic rows in the combined sheet.
  */
 function isGenericPhoneSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, isNewSession: boolean): boolean {
-	if (!isSessionConfigWritable(schema, isNewSession)) {
+	if (isHiddenSessionConfigProperty(property) || !isSessionConfigWritable(schema, isNewSession)) {
 		return false;
 	}
 	if (schema.type === 'boolean') {

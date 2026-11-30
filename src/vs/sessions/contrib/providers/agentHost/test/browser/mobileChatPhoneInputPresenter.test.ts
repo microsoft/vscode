@@ -126,6 +126,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		readonly sourceAgentUri?: string;
 		readonly mapAgentHostResource?: (uri: URI) => URI;
 		readonly sandbox?: boolean;
+		readonly worktreeFolders?: boolean;
 		readonly unpublishedDraft?: boolean;
 		readonly inputHostKind?: SessionHostKind.Composer | SessionHostKind.AutomationDialog;
 	} = {}) {
@@ -199,9 +200,10 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 					mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], default: 'interactive', sessionMutable: true },
 					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
 					...(options.sandbox ? { [SessionConfigKey.SandboxEnabled]: { type: 'string' as const, title: 'Sandbox', enum: ['on', 'off'], default: 'off', sessionMutable: true } } : {}),
+					...(options.worktreeFolders ? { [SessionConfigKey.WorktreeFolders]: { type: 'string' as const, title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: false } } : {}),
 				}
 			},
-			values: { mode: 'interactive', approvalMode: 'manual' },
+			values: { mode: 'interactive', approvalMode: 'manual', ...(options.worktreeFolders ? { [SessionConfigKey.WorktreeFolders]: 'primary' } : {}) },
 		} : undefined;
 		const configWrites: { key: string; value: unknown }[] = [];
 		const resolving = observableValue('resolving', false);
@@ -1039,6 +1041,23 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			writes: [{ key: SessionConfigKey.SandboxEnabled, value: 'on' }],
 		});
 	});
+
+	for (const worktreeFolders of [false, true]) {
+		// Without the property (one folder) this is a control; with it, it guards the hidden choice
+		test(`Configure Session has no worktree folders rows for a session of ${worktreeFolders ? 'several folders' : 'one folder'}`, async () => {
+			const harness = createHarness(2, { approvals: true, unpublishedDraft: true, worktreeFolders });
+			const closed = harness.open(harness.session);
+			const sections = Array.from(harness.currentSheet()!.querySelectorAll('.mobile-picker-sheet-section-title'), element => element.textContent);
+			const labels = Array.from(harness.currentSheet()!.querySelectorAll('.mobile-picker-sheet-label'), element => element.textContent);
+			harness.close();
+			await closed;
+			assert.deepStrictEqual({
+				worktreeFoldersSection: sections.includes('Worktree Folders'),
+				worktreeFoldersRows: labels.filter(label => label === 'Main Folder' || label === 'All Folders'),
+				approvalsShown: labels.includes('Allow all'),
+			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], approvalsShown: true });
+		});
+	}
 
 	test('late-resolving permissions appear without reopening the sheet or moving model focus', async () => {
 		const harness = createHarness();

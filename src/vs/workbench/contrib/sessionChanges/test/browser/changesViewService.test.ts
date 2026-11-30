@@ -6,7 +6,9 @@
 import assert from 'assert';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { constObservable, derived, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { ExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -14,14 +16,16 @@ import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../../platf
 import { readSessionGitState, SESSION_META_GIT_KEY } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IChatDeletedEvent, ISessionsManagementService } from '../../../sessions/common/sessionsManagement.js';
-import { BRANCH_CHANGES_CHANGESET_ID, IChat, ISession, ISessionChangeset, ISessionChangesetOperation, ISessionFileChange, ISessionFolder, ISessionGitRepository, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionChangesetOperationScope, SessionChangesetOperationStatus, TURN_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, IChat, IGitHubInfo, ISession, ISessionChangeset, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionFileChange, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionRepositoryKind, SessionChangesetOperationScope, SessionChangesetOperationStatus, TURN_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../services/sessions/common/session.js';
 import { IAgentFeedbackService } from '../../../sessions/browser/agentFeedback.js';
 import { AgentFeedbackState, IAgentFeedback } from '../../../sessions/browser/agentFeedbackModel.js';
 import { ICodeReviewService, PRReviewStateKind } from '../../../sessions/browser/codeReviewService.js';
-import { ChangesetReviewedFilesContext, ChangesViewService } from '../../browser/changesViewService.js';
+import { bindChangesetContextKeys, ChangesetReviewedFilesContext, ChangesHasRepositoriesContext, ChangesViewService } from '../../browser/changesViewService.js';
 import { createChangesEditorScope, createChangesPickerLabelObservable } from '../../browser/changesView.js';
-import { getActiveSessionChanges, getChangesOfSession, IChangesSessionScope } from '../../../sessions/common/changesViewService.js';
+import { getActiveSessionChanges, getChangesOfSession, IChangesSessionObservables, IChangesSessionScope } from '../../../sessions/common/changesViewService.js';
+import { IChangesRepository } from '../../../sessions/common/changesRepositories.js';
 import { buildAgentHostSessionWorkspace } from '../../../sessions/common/agentHostSessionWorkspace.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
@@ -32,6 +36,25 @@ import { IChatSessionFileChange2 } from '../../../../common/chatSessionFileChang
 suite('ChangesViewService', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('binds whether the changes are in several repositories on each host\'s own context key service', () => {
+		const changesOf = (repositories: readonly IChangesRepository[]) => upcastPartial<IChangesSessionObservables>({
+			changesetObs: constObservable(undefined),
+			changesetOperationsObs: constObservable([]),
+			changesObs: constObservable([]),
+			repositoriesObs: constObservable(repositories),
+		});
+		// The main window shows a chat in one folder; a chat window, one in two repositories.
+		const mainWindow = new MockContextKeyService();
+		const chatWindow = new MockContextKeyService();
+		disposables.add(bindChangesetContextKeys(changesOf([]), mainWindow));
+		disposables.add(bindChangesetContextKeys(changesOf([upcastPartial<IChangesRepository>({ root: URI.file('/api') }), upcastPartial<IChangesRepository>({ root: URI.file('/web') })]), chatWindow));
+
+		assert.deepStrictEqual({
+			mainWindow: mainWindow.getContextKeyValue(ChangesHasRepositoriesContext.key),
+			chatWindow: chatWindow.getContextKeyValue(ChangesHasRepositoriesContext.key),
+		}, { mainWindow: false, chatWindow: true });
+	});
 
 	function createSession(id: string, options?: { readonly workspace?: ISessionWorkspace; readonly changesets?: readonly ISessionChangeset[]; readonly activeChat?: IObservable<IChat>; readonly mainChat?: IObservable<IChat>; readonly chats?: IObservable<readonly IChat[]>; readonly loading?: IObservable<boolean>; readonly baseBranchProtected?: boolean; readonly pullRequestState?: 'open' | 'closed' | 'merged'; readonly livePullRequestState?: 'open' | 'closed' | 'merged'; readonly pullRequestIcon?: { readonly id: string } }): ITestSessionWithChat {
 		const workspace = options?.workspace ?? (options?.baseBranchProtected === undefined && options?.pullRequestState === undefined && options?.livePullRequestState === undefined && options?.pullRequestIcon === undefined
@@ -101,10 +124,12 @@ suite('ChangesViewService', () => {
 		readonly isLoadingChanges?: IObservable<boolean>;
 		readonly changes?: IObservable<readonly ISessionFileChange[]>;
 		readonly resource?: URI;
+		readonly folderFailures?: IObservable<readonly ISessionChangesetFolderFailure[]>;
 	}): ISessionChangeset {
 		return upcastPartial<ISessionChangeset>({
 			id: 'branch',
 			resource: options?.resource,
+			folderFailures: options?.folderFailures,
 			label: 'Branch Changes',
 			isDefault: constObservable(true),
 			isEnabled: constObservable(true),
@@ -159,6 +184,8 @@ suite('ChangesViewService', () => {
 			sessionHostServiceOf(disposables, { mainWindowActiveSession: activeSession, gridShown: constObservable([]), windowSessions: constObservable(windowSessions) }),
 			storageService,
 			sessionsManagementService,
+			// Local paths ignore case, as on macOS and Windows; those of an agent host, as on Linux, do not
+			new class extends mock<IUriIdentityService>() { override readonly extUri = new ExtUri(uri => uri.scheme === Schemas.file); }(),
 		));
 
 		return { activeSession, contextKeyService, feedbackByResource, onDidDeleteChat, onDidDeleteSession, onDidDiscardNewSession, onDidReplaceNewDraftSession, onDidReplaceSession, service, storageService };
@@ -315,6 +342,44 @@ suite('ChangesViewService', () => {
 		}, {
 			detailsViewState,
 			draftDetailsViewState: undefined,
+		});
+	});
+
+	test('a Changes editor that follows its input, as in an editor window, is of the session of its input whichever session the window shows, of the chat it names, else of the chat the window shows of it while it shows it, as are its diffs, and is not of the main window, whose workspace is the one mounted', () => {
+		const createChat = (id: string) => upcastPartial<IChat>({
+			resource: URI.from({ scheme: 'test-chat', path: `/${id}` }),
+			changes: constObservable([]),
+			workspace: constObservable(undefined),
+			changesets: constObservable([createChangeset([])]),
+		});
+		const chatA1 = createChat('a1');
+		const chatA2 = createChat('a2');
+		const chatB = createChat('b');
+		const sessionA = createSession('a', { chats: constObservable([chatA1, chatA2]), activeChat: constObservable(chatA1), mainChat: constObservable(chatA1) });
+		const sessionB = createSession('b', { chats: constObservable([chatB]), activeChat: constObservable(chatB), mainChat: constObservable(chatB) });
+		const { service } = createHarness(sessionA);
+		const sessionsManagementService = upcastPartial<ISessionsManagementService>({ onDidChangeSessions: Event.None, getSession: resource => [sessionA, sessionB].find(session => session.resource.toString() === resource.toString()) });
+		const windowSession = observableValue<ITestSessionWithChat | undefined>('windowSession', sessionA);
+		const windowChat = observableValue<IChat | undefined>('windowChat', chatA2);
+		const mainWindowHost = new SessionHost({ kind: SessionHostKind.MainWindow, parent: undefined, session: windowSession, chat: windowChat, contextKeyService: upcastPartial<IContextKeyService>({}) });
+		const ofSession = createChangesEditorScope(service, sessionsManagementService, mainWindowHost, constObservable({ session: sessionA.resource, chat: undefined }), true);
+		const ofChat = createChangesEditorScope(service, sessionsManagementService, mainWindowHost, constObservable({ session: sessionA.resource, chat: chatA2.resource }), true);
+		const describe = (scope: IChangesSessionScope) => ({ session: scope.session.get()?.resource.path, chat: scope.chat.get()?.resource.path, isMainWindow: scope.isMainWindow });
+		const describeAll = () => ({ ofSession: describe(ofSession), ofChat: describe(ofChat) });
+
+		const shown = describeAll();
+		windowSession.set(sessionB, undefined);
+		windowChat.set(chatB, undefined);
+		const anotherShown = describeAll();
+		windowSession.set(sessionA, undefined);
+		windowChat.set(chatA1, undefined);
+		const mainChatShown = describeAll();
+
+		const a = sessionA.resource.path;
+		assert.deepStrictEqual({ shown, anotherShown, mainChatShown }, {
+			shown: { ofSession: { session: a, chat: '/a2', isMainWindow: false }, ofChat: { session: a, chat: '/a2', isMainWindow: false } },
+			anotherShown: { ofSession: { session: undefined, chat: undefined, isMainWindow: false }, ofChat: { session: a, chat: '/a2', isMainWindow: false } },
+			mainChatShown: { ofSession: { session: a, chat: '/a1', isMainWindow: false }, ofChat: { session: a, chat: '/a2', isMainWindow: false } },
 		});
 	});
 
@@ -1289,6 +1354,345 @@ suite('ChangesViewService', () => {
 			['create-pr'],
 			['merge', 'create-pr'],
 		]);
+	});
+
+	suite('repositories', () => {
+		const api = URI.file('/work/api');
+		const web = URI.file('/work/web');
+		const docs = URI.file('/work/docs');
+		const lib = URI.file('/work/api/packages/lib');
+
+		function gitRepository(uri: URI, branchName: string): ISessionGitRepository {
+			return { uri, workTreeUri: undefined, baseBranchName: 'main', branchName, isRepository: constObservable(true), gitHubInfo: constObservable<IGitHubInfo | undefined>(undefined) };
+		}
+
+		function folder(uri: URI, repository?: ISessionGitRepository): ISessionFolder {
+			return { root: uri, workingDirectory: uri, name: uri.path.split('/').pop()!, description: undefined, gitRepository: repository };
+		}
+
+		function repositoriesOf(folders: ISessionFolder[], repositories?: ISessionRepository[]) {
+			const workspace: ISessionWorkspace = { uri: folders[0].workingDirectory, label: 'api', icon: Codicon.folder, folders, repositories, requiresWorkspaceTrust: true, isVirtualWorkspace: false };
+			const { service } = createHarness(createSession('repositories', { workspace }));
+			return { service, repositories: service.activeSessionRepositoriesObs.get() };
+		}
+
+		const resourceOf = (change: ISessionFileChange) => (change as { modifiedUri: URI }).modifiedUri;
+		const change = (path: string, scheme?: string, authority?: string): ISessionFileChange => ({ modifiedUri: scheme ? URI.file(path).with({ scheme, authority }) : URI.file(path), insertions: 1, deletions: 0 });
+
+		test('lists each folder\'s repository, then those found in it, and a folder in none; not for one repository', () => {
+			const { repositories } = repositoriesOf(
+				[folder(api, gitRepository(api, 'feature/api')), folder(web, gitRepository(web, 'feature/web')), folder(docs)],
+				[
+					{ root: api, folder: api, kind: SessionRepositoryKind.Folder },
+					{ root: lib, folder: api, kind: SessionRepositoryKind.Nested, gitRepository: gitRepository(lib, 'lib-branch') },
+					{ root: web, folder: web, kind: SessionRepositoryKind.Folder },
+				],
+			);
+			assert.deepStrictEqual({
+				repositories: repositories.map(repository => ({ root: repository.root.path, name: repository.name, description: repository.description, kind: repository.kind, branch: repository.gitRepository?.branchName })),
+				single: repositoriesOf([folder(api, gitRepository(api, 'main'))]).repositories,
+			}, {
+				repositories: [
+					{ root: '/work/api', name: 'api', description: undefined, kind: SessionRepositoryKind.Folder, branch: 'feature/api' },
+					{ root: '/work/api/packages/lib', name: 'lib', description: 'packages/lib', kind: SessionRepositoryKind.Nested, branch: 'lib-branch' },
+					{ root: '/work/web', name: 'web', description: undefined, kind: SessionRepositoryKind.Folder, branch: 'feature/web' },
+					{ root: '/work/docs', name: 'docs', description: undefined, kind: undefined, branch: undefined },
+				],
+				single: [],
+			});
+		});
+
+		test('groups changes by the deepest repository, failed repositories in place and other changes last', () => {
+			const { service, repositories } = repositoriesOf(
+				[folder(api, gitRepository(api, 'a')), folder(web, gitRepository(web, 'w')), folder(docs)],
+				[
+					{ root: api, folder: api, kind: SessionRepositoryKind.Folder },
+					{ root: lib, folder: api, kind: SessionRepositoryKind.Nested },
+					{ root: web, folder: web, kind: SessionRepositoryKind.Folder },
+				],
+			);
+			const changes = [change('/work/api/packages/lib/index.ts'), change('/work/api/src/a.ts'), change('/elsewhere/x.ts'), change('/work/api/README.md')];
+			// The host reports a folder's own repository by the folder, and one found in it by its root
+			const failures = [{ workingDirectory: web, message: 'Not loaded' }];
+			const groups = service.groupByRepository(changes, resourceOf, repositories, failures);
+			assert.deepStrictEqual({
+				groups: groups.map(group => ({ repository: group.repository?.name, items: group.items.map(item => resourceOf(item).path), failure: group.failure?.message })),
+				nestedByFolder: service.findRepositoryFailure(repositories[1], [{ workingDirectory: api, message: 'Folder' }])?.message,
+			}, {
+				groups: [
+					{ repository: 'api', items: ['/work/api/src/a.ts', '/work/api/README.md'], failure: undefined },
+					{ repository: 'lib', items: ['/work/api/packages/lib/index.ts'], failure: undefined },
+					{ repository: 'web', items: [], failure: 'Not loaded' },
+					{ repository: undefined, items: ['/elsewhere/x.ts'], failure: undefined },
+				],
+				// A failure of its folder is not a failure of a repository found in it
+				nestedByFolder: undefined,
+			});
+		});
+
+		test('notices a folder stop being a repository without the workspace changing', () => {
+			const isRepository = observableValue('test.isRepository', true);
+			const { service } = repositoriesOf([folder(api, { ...gitRepository(api, 'a'), isRepository }), folder(web, gitRepository(web, 'w'))]);
+			const kinds: (SessionRepositoryKind | undefined)[][] = [];
+			disposables.add(autorun(reader => { kinds.push(service.activeSessionRepositoriesObs.read(reader).map(repository => repository.kind)); }));
+			isRepository.set(false, undefined);
+			assert.deepStrictEqual(kinds, [
+				[SessionRepositoryKind.Folder, SessionRepositoryKind.Folder],
+				[undefined, SessionRepositoryKind.Folder],
+			]);
+		});
+
+		test('matches the changes of a remote host to its repositories, and not the same path on another host', () => {
+			const remote = (uri: URI) => uri.with({ scheme: 'vscode-agent-host', authority: 'remote' });
+			const { service, repositories } = repositoriesOf([folder(remote(api), gitRepository(remote(api), 'a')), folder(remote(web), gitRepository(remote(web), 'w'))]);
+			const remoteChange = change('/work/web/index.ts', 'vscode-agent-host', 'remote');
+			const otherHostChange = change('/work/web/other.ts', 'vscode-agent-host', 'other');
+			const groups = service.groupByRepository([remoteChange, otherHostChange, change('/work/web/local.ts')], resourceOf, repositories);
+			assert.deepStrictEqual(groups.map(group => ({ repository: group.repository?.name, items: group.items.map(item => resourceOf(item).toString()) })), [
+				{ repository: 'web', items: [resourceOf(remoteChange).toString()] },
+				{ repository: undefined, items: [resourceOf(otherHostChange).toString(), URI.file('/work/web/local.ts').toString()] },
+			]);
+		});
+
+		const summarize = (repositories: readonly IChangesRepository[]) => repositories.map(repository => ({ root: repository.root.toString(), name: repository.name, description: repository.description, folders: repository.folders.map(folder => folder.toString()) }));
+
+		test('lists a repository several folders are in once, with all of them, named by its root when it is above them', () => {
+			const mono = URI.file('/work/mono');
+			const [monoA, monoB] = [URI.file('/work/mono/a'), URI.file('/work/mono/b')];
+			const apiSub = URI.file('/work/api/sub');
+			// The host lists a repository once, under the first of its folders, as withSessionFolderState reads its records (see agentHostSessionFolders.test.ts)
+			const foldersOfOneRepository = repositoriesOf(
+				[folder(monoA, gitRepository(monoA, 'm')), folder(monoB, gitRepository(monoB, 'm')), folder(web, gitRepository(web, 'w'))],
+				[{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+			);
+			const folderAndSubfolder = repositoriesOf(
+				[folder(api, gitRepository(api, 'a')), folder(apiSub, gitRepository(apiSub, 'a')), folder(web, gitRepository(web, 'w'))],
+				[{ root: api, folder: api, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+			);
+			const groups = folderAndSubfolder.service.groupByRepository([change('/work/api/sub/x.ts'), change('/work/api/y.ts')], resourceOf, folderAndSubfolder.repositories);
+			assert.deepStrictEqual({
+				foldersOfOneRepository: summarize(foldersOfOneRepository.repositories),
+				failureOfSecondFolder: foldersOfOneRepository.service.findRepositoryFailure(foldersOfOneRepository.repositories[0], [{ workingDirectory: monoB, message: 'Not loaded' }])?.message,
+				folderAndSubfolder: summarize(folderAndSubfolder.repositories),
+				groups: groups.map(group => ({ repository: group.repository?.name, items: group.items.map(item => resourceOf(item).path) })),
+				// Folders of one repository only are not grouped
+				oneRepository: repositoriesOf([folder(api, gitRepository(api, 'a')), folder(apiSub, gitRepository(apiSub, 'a'))], [{ root: api, folder: api, kind: SessionRepositoryKind.Folder }]).repositories,
+			}, {
+				foldersOfOneRepository: [
+					{ root: mono.toString(), name: 'mono', description: undefined, folders: [monoA.toString(), monoB.toString()] },
+					{ root: web.toString(), name: 'web', description: undefined, folders: [web.toString()] },
+				],
+				failureOfSecondFolder: 'Not loaded',
+				folderAndSubfolder: [
+					{ root: api.toString(), name: 'api', description: undefined, folders: [api.toString(), apiSub.toString()] },
+					{ root: web.toString(), name: 'web', description: undefined, folders: [web.toString()] },
+				],
+				groups: [{ repository: 'api', items: ['/work/api/sub/x.ts', '/work/api/y.ts'] }],
+				oneRepository: [],
+			});
+		});
+
+		test('lists a repository once for a chat of some of the session\'s folders, also when the folder it is recorded under is not one of them', () => {
+			const mono = URI.file('/work/mono');
+			const [monoA, monoB, monoC] = [URI.file('/work/mono/a'), URI.file('/work/mono/b'), URI.file('/work/mono/c')];
+			// The chat's workspace has its own folders and all the session's repository records
+			const { service, repositories } = repositoriesOf(
+				[folder(monoB, gitRepository(monoB, 'm')), folder(monoC, gitRepository(monoC, 'm')), folder(web, gitRepository(web, 'w'))],
+				[{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+			);
+			assert.deepStrictEqual({
+				repositories: summarize(repositories),
+				branch: repositories[0]?.gitRepository?.branchName,
+				groups: service.groupByRepository([change('/work/mono/b/x.ts'), change('/work/mono/c/y.ts')], resourceOf, repositories).map(group => group.repository?.name),
+			}, {
+				repositories: [
+					{ root: mono.toString(), name: 'mono', description: undefined, folders: [monoB.toString(), monoC.toString()] },
+					{ root: web.toString(), name: 'web', description: undefined, folders: [web.toString()] },
+				],
+				branch: 'm',
+				groups: ['mono'],
+			});
+		});
+
+		test('lists the one repository of several folders while one of them failed, to show why, without making it pickable; not one of one folder', () => {
+			const mono = URI.file('/work/mono');
+			const [monoA, monoB] = [URI.file('/work/mono/a'), URI.file('/work/mono/b')];
+			const failures = observableValue<readonly ISessionChangesetFolderFailure[]>('test.failures', []);
+			const changeset = createChangeset([], { folderFailures: failures });
+			const listed = (folders: URI[]) => {
+				const workspace: ISessionWorkspace = { uri: folders[0], label: 'mono', icon: Codicon.folder, folders: folders.map(uri => folder(uri, gitRepository(uri, 'm'))), repositories: [{ root: mono, folder: folders[0], kind: SessionRepositoryKind.Folder }], requiresWorkspaceTrust: true, isVirtualWorkspace: false };
+				const session = createSession('failures', { workspace, changesets: [changeset] });
+				return createHarness({ ...session, getRepositoryChangeset: () => createChangeset([]) });
+			};
+			const shared = listed([monoA, monoB]);
+			const single = listed([monoA]);
+			// A repository picked before stays unpicked: none can be picked
+			shared.service.setRepository(mono);
+			const snapshot = () => ({
+				shared: shared.service.activeSessionRepositoriesObs.get().map(repository => repository.name),
+				pickable: shared.contextKeyService.getContextKeyValue(ChangesHasRepositoriesContext.key),
+				picked: shared.service.activeSessionRepositoryObs.get()?.name,
+				chatOperations: shared.service.activeSessionOperationsChangesetObs.get() === changeset,
+				single: single.service.activeSessionRepositoriesObs.get().map(repository => repository.name),
+			});
+			const before = snapshot();
+			failures.set([{ workingDirectory: monoB, message: 'Not loaded' }, { workingDirectory: monoA, message: 'Not loaded' }], undefined);
+			const failed = snapshot();
+			failures.set([], undefined);
+			const recovered = snapshot();
+			assert.deepStrictEqual({ before, failed, recovered }, {
+				before: { shared: [], pickable: false, picked: undefined, chatOperations: true, single: [] },
+				failed: { shared: ['mono'], pickable: false, picked: undefined, chatOperations: true, single: [] },
+				recovered: { shared: [], pickable: false, picked: undefined, chatOperations: true, single: [] },
+			});
+		});
+
+		test('finds the one repository all of several folders are in, to label their changes, and none for several repositories or one folder', () => {
+			const mono = URI.file('/work/mono');
+			const [monoA, monoB] = [URI.file('/work/mono/a'), URI.file('/work/mono/b')];
+			const rootOf = (folders: URI[], records: ISessionRepository[]) => {
+				const { service } = repositoriesOf(folders.map(uri => folder(uri, gitRepository(uri, 'm'))), records);
+				return service.getSharedRepositoryRoot({ uri: folders[0], label: 'mono', icon: Codicon.folder, folders: folders.map(uri => folder(uri, gitRepository(uri, 'm'))), repositories: records, requiresWorkspaceTrust: true, isVirtualWorkspace: false })?.path;
+			};
+			assert.deepStrictEqual({
+				// The host lists mono once, under its first folder
+				shared: rootOf([monoA, monoB], [{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }]),
+				several: rootOf([monoA, web], [{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }]),
+				oneFolder: rootOf([monoA], [{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }]),
+				withoutRecords: rootOf([monoA, monoB], []),
+			}, { shared: '/work/mono', several: undefined, oneFolder: undefined, withoutRecords: undefined });
+		});
+
+		test('shows the failure of a folder that joined a repository found in another folder, not that of the folder it was found in', () => {
+			const work = URI.file('/work');
+			const mono = URI.file('/work/mono');
+			const monoLib = URI.file('/work/mono/lib');
+			const { service, repositories } = repositoriesOf(
+				[folder(work), folder(monoLib, gitRepository(monoLib, 'm')), folder(web, gitRepository(web, 'w'))],
+				// The host lists mono once, under the folder it was found in; lib is in it without a record of its own
+				[{ root: mono, folder: work, kind: SessionRepositoryKind.Nested }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+			);
+			const monoRepository = repositories.find(repository => repository.name === 'mono')!;
+			assert.deepStrictEqual({
+				folders: monoRepository.folders.map(uri => uri.path),
+				ofJoinedFolder: service.findRepositoryFailure(monoRepository, [{ workingDirectory: monoLib, message: 'Not loaded' }])?.message,
+				ofFolderItWasFoundIn: service.findRepositoryFailure(monoRepository, [{ workingDirectory: work, message: 'Folder' }])?.message,
+			}, {
+				folders: ['/work', '/work/mono/lib'],
+				ofJoinedFolder: 'Not loaded',
+				ofFolderItWasFoundIn: undefined,
+			});
+		});
+
+		test('compares a folder with a repository root by the case rules of its file system', () => {
+			const remote = (uri: URI) => uri.with({ scheme: 'vscode-agent-host', authority: 'remote' });
+			const [upper, lowerSub] = [URI.file('/work/Mono'), URI.file('/work/mono/sub')];
+			const of = (map: (uri: URI) => URI) => summarize(repositoriesOf(
+				[folder(map(upper), gitRepository(map(upper), 'm')), folder(map(lowerSub), gitRepository(map(lowerSub), 'm')), folder(map(web), gitRepository(map(web), 'w'))],
+				[{ root: map(upper), folder: map(upper), kind: SessionRepositoryKind.Folder }, { root: map(web), folder: map(web), kind: SessionRepositoryKind.Folder }],
+			).repositories).map(repository => repository.name);
+			assert.deepStrictEqual({ local: of(uri => uri), remote: of(remote) }, {
+				// Local paths ignore case: the subfolder is in the repository
+				local: ['Mono', 'web'],
+				// An agent host's paths do not: it is another folder
+				remote: ['Mono', 'sub', 'web'],
+			});
+		});
+
+		test('groups and selects the repositories of an agent host by the case of their paths', () => {
+			const remote = (path: string) => URI.file(path).with({ scheme: 'vscode-agent-host', authority: 'remote' });
+			const [upper, lower] = [remote('/work/Mono'), remote('/work/mono')];
+			const { service, repositories } = repositoriesOf(
+				[folder(upper, gitRepository(upper, 'u')), folder(lower, gitRepository(lower, 'l'))],
+				[{ root: upper, folder: upper, kind: SessionRepositoryKind.Folder }, { root: lower, folder: lower, kind: SessionRepositoryKind.Folder }],
+			);
+			const lowerChange = change('/work/mono/x.ts', 'vscode-agent-host', 'remote');
+			service.setRepository(lower);
+			assert.deepStrictEqual({
+				groups: service.groupByRepository([lowerChange], resourceOf, repositories).map(group => group.repository?.name),
+				selected: service.activeSessionRepositoryObs.get()?.name,
+				failure: service.findRepositoryFailure(repositories[0], [{ workingDirectory: lower, message: 'Not loaded' }])?.message,
+			}, {
+				groups: ['mono'],
+				selected: 'mono',
+				failure: undefined,
+			});
+		});
+	});
+
+	test('shows the changes of one repository of the chat\'s changeset, with that repository\'s own operations and Git state', () => {
+		const repository = (path: string, branchName: string) => {
+			const uri = URI.file(path);
+			return upcastPartial<ISessionFolder>({ root: uri, workingDirectory: uri, name: path.split('/').pop(), gitRepository: upcastPartial<ISessionGitRepository>({ uri, branchName, baseBranchName: 'main', gitHubInfo: constObservable(undefined) }) });
+		};
+		const workspace = upcastPartial<ISessionWorkspace>({ uri: URI.file('/work/api'), folders: [repository('/work/api', 'feature/api'), repository('/work/web', 'feature/web')] });
+		const changes = [URI.file('/work/api/a.ts'), URI.file('/work/web/b.ts')].map(modifiedUri => ({ modifiedUri, insertions: 1, deletions: 0 }));
+		const operation = (id: string, scope: SessionChangesetOperationScope): ISessionChangesetOperation => ({ id, label: id, scopes: [scope], status: SessionChangesetOperationStatus.Idle });
+		const changeset = createChangeset([operation('commit', SessionChangesetOperationScope.Changeset), operation('discard', SessionChangesetOperationScope.Resource)], { changes: constObservable(changes) });
+		const webChangeset = createChangeset([operation('create-pr', SessionChangesetOperationScope.Changeset)]);
+		const asked: string[] = [];
+		const providesRepositoryChangeset = observableValue('test.providesRepositoryChangeset', true);
+		const session = createSession('repositories', { workspace, changesets: [changeset] });
+		const withRepositories: ITestSessionWithChat = {
+			...session,
+			getRepositoryChangeset: (root, changesetId) => {
+				asked.push(`${root.path} ${changesetId}`);
+				return providesRepositoryChangeset.get() ? webChangeset : undefined;
+			},
+		};
+		const { service } = createHarness(withRepositories);
+		const snapshot = () => ({
+			repositories: service.activeSessionRepositoriesObs.get().map(candidate => candidate.name),
+			repository: service.activeSessionRepositoryObs.get()?.name,
+			changes: service.activeSessionChangesObs.get().map(change => (change as { modifiedUri: URI }).modifiedUri.path),
+			operations: service.activeSessionChangesetOperationsObs.get().map(candidate => candidate.id),
+			operationsChangeset: service.activeSessionOperationsChangesetObs.get() === webChangeset ? 'web' : 'chat',
+			branch: service.activeSessionStateObs.get()?.branchName,
+		});
+
+		const all = snapshot();
+		service.setRepository(URI.file('/work/web'));
+		const web = snapshot();
+		// A changeset the repository has none of on its own offers the operations on its files only
+		providesRepositoryChangeset.set(false, undefined);
+		service.setRepository(undefined);
+		service.setRepository(URI.file('/work/web'));
+		const webWithoutOwnChangeset = snapshot();
+		service.setRepository(undefined);
+
+		assert.deepStrictEqual({ all, web, webWithoutOwnChangeset, allAgain: snapshot().repository, asked: [...new Set(asked)] }, {
+			all: { repositories: ['api', 'web'], repository: undefined, changes: ['/work/api/a.ts', '/work/web/b.ts'], operations: ['commit', 'discard'], operationsChangeset: 'chat', branch: 'feature/api' },
+			web: { repositories: ['api', 'web'], repository: 'web', changes: ['/work/web/b.ts'], operations: ['create-pr'], operationsChangeset: 'web', branch: 'feature/web' },
+			webWithoutOwnChangeset: { repositories: ['api', 'web'], repository: 'web', changes: ['/work/web/b.ts'], operations: ['discard'], operationsChangeset: 'chat', branch: 'feature/web' },
+			allAgain: undefined,
+			// Asked only while a repository is shown
+			asked: ['/work/web branch'],
+		});
+	});
+
+	test('labels the changes of several repositories without a base branch, and those of a picked repository with its own', () => {
+		const repository = (path: string, baseBranchRef: string) => {
+			const uri = URI.file(path);
+			return upcastPartial<ISessionFolder>({ root: uri, workingDirectory: uri, name: path.split('/').pop(), gitRepository: upcastPartial<ISessionGitRepository>({ uri, branchName: `feature${path}`, baseBranchName: 'main', baseBranchRef, gitHubInfo: constObservable(undefined) }) });
+		};
+		const workspace = upcastPartial<ISessionWorkspace>({ uri: URI.file('/work/api'), folders: [repository('/work/api', 'refs/remotes/origin/api-base'), repository('/work/web', 'refs/remotes/origin/web-base')] });
+		// The chat's changeset describes its first folder, as a host's does
+		const changeset = { ...createChangeset([]), description: 'feature/work/api → origin/api-base' };
+		const webChangeset = { ...createChangeset([]), description: 'feature/work/web → origin/web-base' };
+		const session = createSession('repositories', { workspace, changesets: [changeset] });
+		const { service } = createHarness({ ...session, getRepositoryChangeset: () => webChangeset });
+		const label = createChangesPickerLabelObservable({}, getActiveSessionChanges(service));
+		const snapshot = () => ({ label: label.get()?.label, tooltip: label.get()?.tooltip });
+
+		const all = snapshot();
+		service.setRepository(URI.file('/work/web'));
+		const web = snapshot();
+		service.setRepository(undefined);
+
+		assert.deepStrictEqual({ all, web }, {
+			all: { label: 'Branch Changes', tooltip: undefined },
+			web: { label: 'Branch Changes → origin/web-base', tooltip: 'feature/work/web → origin/web-base' },
+		});
 	});
 
 	test('reconciles host pull request state with the live icon', () => {
