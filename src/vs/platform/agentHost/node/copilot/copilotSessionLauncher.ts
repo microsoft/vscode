@@ -1594,7 +1594,8 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	 */
 	private async _resolveLaunchByokSessionConfig(plan: CopilotSessionLaunchPlan, token: CancellationToken): Promise<ICopilotByokSessionConfig> {
 		const modelId = plan.kind === 'resume' ? plan.fallback.model?.id : undefined;
-		const awaitsModel = modelId !== undefined && isByokLmAgentModelId(modelId) && !isLocalModelSelectionId(modelId)
+		// A registered model source's model is the agent's own, which the renderer never reports.
+		const awaitsModel = modelId !== undefined && isByokLmAgentModelId(modelId) && !isLocalModelSelectionId(modelId) && !isModelSourceModelId(modelId)
 			&& resolveByokLmEnablement(this._configurationService.getRootValue(platformRootSchema, AgentHostByokModelsEnabledConfigKey)).enabled;
 		if (awaitsModel && !await this._byokLmBridgeRegistry.whenModelAvailable(modelId, BYOK_MODEL_RESUME_WAIT_MS, token) && !token.isCancellationRequested) {
 			this._logService.warn(`[Copilot:${plan.sessionId}] The renderer did not report BYOK model '${modelId}' within ${BYOK_MODEL_RESUME_WAIT_MS}ms; resuming without it`);
