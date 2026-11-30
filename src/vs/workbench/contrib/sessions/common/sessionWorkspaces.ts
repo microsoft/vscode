@@ -37,7 +37,7 @@ export interface IRecentSessionWorkspace {
 	readonly color?: string;
 }
 
-/** Appearance saved in a workspace file, or in profile storage for a standalone folder. */
+/** Appearance saved in a workspace file, or in application storage for a standalone folder. */
 export interface ISessionWorkspaceAppearance {
 	/** The ID of a registered icon. */
 	readonly icon?: string;

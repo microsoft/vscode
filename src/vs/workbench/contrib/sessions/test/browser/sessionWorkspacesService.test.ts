@@ -14,6 +14,7 @@ import { observableValue } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { extUri, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { StorageValue } from '../../../../../base/parts/storage/common/storage.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
@@ -181,7 +182,7 @@ suite('SessionWorkspacesService', () => {
 			...(icon ? { icon } : {}),
 			...(color ? { color } : {}),
 			...(icon || color ? { local: { icon, color } } : {}),
-		}))), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}))), StorageScope.APPLICATION, StorageTarget.MACHINE);
 	}
 
 	test('creates a workspace of several folders as an owned workspace file with absolute folders, default folder first', async () => {
@@ -273,6 +274,89 @@ suite('SessionWorkspacesService', () => {
 			afterRemove: 0,
 			ownedExists: true,
 			externalExists: false,
+		});
+	});
+
+	/** The application values of the windows of all profiles, which the main process keeps for them. */
+	class ApplicationStorage {
+		readonly values = new Map<string, string>();
+		readonly windows = new Set<ProfileWindowStorageService>();
+	}
+
+	/** The storage of a window of one profile, which sees what a window of another profile stores in its application values as an external change. */
+	class ProfileWindowStorageService extends TestStorageService {
+		constructor(private readonly application: ApplicationStorage) {
+			super();
+			application.windows.add(this);
+			this.storeAll([...application.values].map(([key, value]) => ({ key, value, scope: StorageScope.APPLICATION, target: StorageTarget.MACHINE })), true);
+		}
+		override store(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget, external = false): void {
+			super.store(key, value, scope, target, external);
+			if (scope === StorageScope.APPLICATION && !external && typeof value === 'string') {
+				this.application.values.set(key, value);
+				this.share(key, value);
+			}
+		}
+		override remove(key: string, scope: StorageScope, external = false): void {
+			super.remove(key, scope, external);
+			if (scope === StorageScope.APPLICATION && !external) {
+				this.application.values.delete(key);
+				this.share(key, undefined);
+			}
+		}
+		private share(key: string, value: string | undefined): void {
+			for (const window of this.application.windows) {
+				if (window !== this) {
+					window.storeAll([{ key, value, scope: StorageScope.APPLICATION, target: StorageTarget.MACHINE }], true);
+				}
+			}
+		}
+		override dispose(): void {
+			this.application.windows.delete(this);
+			super.dispose();
+		}
+	}
+
+	test('shares the workspaces with the windows of all profiles, which see a change at once', async () => {
+		const application = new ApplicationStorage();
+		const fileService = await createFileService();
+		const work = await createService({ storage: disposables.add(new ProfileWindowStorageService(application)), fileService });
+		const personal = await createService({ storage: disposables.add(new ProfileWindowStorageService(application)), fileService });
+		const agents = await work.service.createWorkspace('Agents', [vscode]);
+		await personal.service.createWorkspace('Tools', [vscode, chat]);
+		const seenByWork = work.service.managedWorkspaces.get().map(workspace => workspace.name);
+		await personal.service.removeWorkspace(agents.uri);
+		const later = await createService({ storage: disposables.add(new ProfileWindowStorageService(application)), fileService });
+
+		assert.deepStrictEqual({
+			seenByWork,
+			afterRemove: work.service.managedWorkspaces.get().map(workspace => workspace.name),
+			laterProfile: later.service.managedWorkspaces.get().map(workspace => workspace.name),
+		}, {
+			seenByWork: ['Tools', 'Agents'],
+			afterRemove: ['Tools'],
+			laterProfile: ['Tools'],
+		});
+	});
+
+	test('stores the workspaces and the forgotten workspace files in the application storage, not in the profile\'s or the storage shared with other applications', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const { service } = await createService({ storage });
+		await service.createWorkspace('Agents', [vscode]);
+		const removed = await service.createWorkspace('Removed', [chat]);
+		await service.removeWorkspace(removed.uri);
+		const keys = ['sessions.workspaces', 'sessions.forgottenRecentWorkspaceFiles'];
+
+		assert.deepStrictEqual({
+			application: keys.map(key => storage.get(key, StorageScope.APPLICATION) !== undefined),
+			profile: keys.map(key => storage.get(key, StorageScope.PROFILE)),
+			workspace: keys.map(key => storage.get(key, StorageScope.WORKSPACE)),
+			applicationShared: storage.keys(StorageScope.APPLICATION_SHARED).filter(key => keys.includes(key)),
+		}, {
+			application: [true, true],
+			profile: [undefined, undefined],
+			workspace: [undefined, undefined],
+			applicationShared: [],
 		});
 	});
 
@@ -691,7 +775,7 @@ suite('SessionWorkspacesService', () => {
 		const before = service.managedWorkspaces.get();
 		let writes = 0;
 		const listeners = disposables.add(new DisposableStore());
-		listeners.add(storage.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(() => writes++));
+		listeners.add(storage.onDidChangeValue(StorageScope.APPLICATION, undefined, listeners)(() => writes++));
 
 		await service.refresh();
 

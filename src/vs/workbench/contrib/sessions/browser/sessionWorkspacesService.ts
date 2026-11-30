@@ -139,14 +139,14 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		this.enabled = observableSessionWorkspacesEnabled(configurationService, productService);
 
 		this._managedWorkspaces.set(this._readStorage(), undefined);
-		// Other windows of the profile share the catalogue
-		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, STORAGE_KEY_WORKSPACES, this._store)(e => {
+		// The windows of all profiles share the catalogue
+		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, STORAGE_KEY_WORKSPACES, this._store)(e => {
 			if (e.external) {
 				this._managedWorkspaces.set(this._readStorage(), undefined);
 			}
 		}));
 		this._forgottenWorkspaceFiles.set(this._readForgottenWorkspaceFiles(), undefined);
-		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES, this._store)(e => {
+		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES, this._store)(e => {
 			if (e.external) {
 				this._forgottenWorkspaceFiles.set(this._readForgottenWorkspaceFiles(), undefined);
 			}
@@ -689,14 +689,14 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		}
 		this._forgottenWorkspaceFiles.set(keys, undefined);
 		if (keys.size) {
-			this.storageService.store(STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES, JSON.stringify([...keys]), StorageScope.PROFILE, StorageTarget.MACHINE);
+			this.storageService.store(STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES, JSON.stringify([...keys]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		} else {
-			this.storageService.remove(STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES, StorageScope.PROFILE);
+			this.storageService.remove(STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES, StorageScope.APPLICATION);
 		}
 	}
 
 	private _readForgottenWorkspaceFiles(): ReadonlySet<string> {
-		const stored = this.storageService.getObject<unknown[]>(STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES, StorageScope.PROFILE, []);
+		const stored = this.storageService.getObject<unknown[]>(STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES, StorageScope.APPLICATION, []);
 		return new Set(Array.isArray(stored) ? stored.filter((key): key is string => typeof key === 'string') : []);
 	}
 
@@ -770,15 +770,15 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			};
 		});
 		if (stored.length) {
-			this.storageService.store(STORAGE_KEY_WORKSPACES, JSON.stringify(stored), StorageScope.PROFILE, StorageTarget.MACHINE);
+			this.storageService.store(STORAGE_KEY_WORKSPACES, JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		} else {
-			this.storageService.remove(STORAGE_KEY_WORKSPACES, StorageScope.PROFILE);
+			this.storageService.remove(STORAGE_KEY_WORKSPACES, StorageScope.APPLICATION);
 		}
 	}
 
 	private _readStorage(): IRecentSessionWorkspace[] {
 		const extUri = this.uriIdentityService.extUri;
-		const stored = this.storageService.getObject<unknown[]>(STORAGE_KEY_WORKSPACES, StorageScope.PROFILE, []);
+		const stored = this.storageService.getObject<unknown[]>(STORAGE_KEY_WORKSPACES, StorageScope.APPLICATION, []);
 		const missing = new Set(this._managedWorkspaces.get().filter(workspace => workspace.missing).map(workspace => extUri.getComparisonKey(workspace.uri)));
 		const localAppearance = new Map<string, ISessionWorkspaceAppearance>();
 		const workspaces = (Array.isArray(stored) ? stored : []).flatMap((entry): IRecentSessionWorkspace[] => {
