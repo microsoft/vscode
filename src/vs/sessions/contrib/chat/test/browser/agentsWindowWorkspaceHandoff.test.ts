@@ -26,7 +26,7 @@ import { ISessionsSetUpService } from '../../../../browser/sessionsSetUpService.
 import { WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ISessionNavigationRequest, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IOpenNewSessionOptions, ISessionNavigationRequest, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { WorkspaceHandoffState } from '../../../sessions/browser/sessionsWindowOpenTelemetry.js';
 import { AgentsWindowWorkspaceHandoff, IAgentsWindowWorkspaceFolders, WORKSPACE_HANDOFF_TIMEOUT_MS } from '../../browser/agentsWindowWorkspaceHandoff.js';
@@ -95,7 +95,7 @@ suite('Agents Window workspace handoff', () => {
 			activeSession,
 			initialRestoreComplete,
 			navigationRequest,
-			openNewSession: async (options, token = CancellationToken.None) => {
+			openNewSession: async (options?: IOpenNewSessionOptions, token = CancellationToken.None) => {
 				if (!options?.preserveNavigation) {
 					navigationRequest.set({ token }, undefined);
 				}

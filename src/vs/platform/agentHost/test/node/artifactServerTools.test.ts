@@ -97,10 +97,11 @@ suite('Artifact Server Tools', () => {
 	test('keeps the full eligibility contract on the eager add tool for restored chats', () => {
 		const addDefinition = artifactServerToolDefinitions.find(definition => definition.name === ArtifactServerToolName.AddArtifactOrReference);
 		const clauses = [
-			'Registration is optional',
-			'default to no registration',
-			'you create or attempt to fix, change, or unblock is an artifact',
+			'you create or attempt to fix, change, or unblock is an artifact, including one you only comment on, label, assign, close, or reopen',
 			'inspection or review alone makes it a reference',
+			'Record each such artifact issue or pull request as soon as you create or change it',
+			'Beyond those issues and pull requests, registration is optional',
+			'default to no registration',
 			'deliverables the user requested',
 			'reopen, download, or reuse',
 			'References are noteworthy existing resources',

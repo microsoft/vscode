@@ -7,6 +7,9 @@ import { Disposable, IDisposable, toDisposable } from '../../../../../base/commo
 
 type RegisterSheet = (dismiss: () => void) => IDisposable;
 
+/** Closes the sidebar drawer of the Agents window's phone layout; nothing in other layouts. */
+export const CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID = 'sessions.closeMobileSidebarDrawer';
+
 const navigationScopes = new WeakMap<HTMLElement, RegisterSheet>();
 
 /** Connects sheets in a workbench scope to its navigation owner without importing their presentation. */

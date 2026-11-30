@@ -714,13 +714,25 @@ function getFolderPullRequestLinks(meta: SessionMeta | undefined): ReadonlySet<s
 	return links;
 }
 
+interface IGitHubRepository {
+	readonly owner: string;
+	readonly repo: string;
+}
+
+function isSameGitHubRepository(a: IGitHubRepository, b: IGitHubRepository | undefined): boolean {
+	return !!b && a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
+}
+
 /**
  * Maps session metadata to the GitHub info of the folder with working-directory
- * key `folderKey`. The session folder also falls back to the session's Git state
- * and adopts recorded links for its repository, except pull requests another
- * folder of the session discovered for itself.
+ * key `folderKey`. The session folder also falls back to the session's Git state.
+ * Recorded links carry no folder, so each goes to a folder of its repository,
+ * whatever the folders' order: the session folder adopts those of its
+ * repository, and another folder those of its own repository unless it is
+ * `sessionRepository`, the session folder's. Neither adopts a pull request that
+ * only another folder of the session discovered for itself.
  */
-function toGitHubInfo(meta: SessionMeta | undefined, workingDirectory: URI | undefined, folderKey: string | undefined, isSessionFolder: boolean): IGitHubInfo | undefined {
+function toGitHubInfo(meta: SessionMeta | undefined, workingDirectory: URI | undefined, folderKey: string | undefined, isSessionFolder: boolean, sessionRepository?: IGitHubRepository): IGitHubInfo | undefined {
 	const headBranchPullRequest = isSessionFolder ? readAgentHeadBranchPullRequest({ _meta: meta }) : undefined;
 	if (headBranchPullRequest) {
 		const { owner, repo, number, title, url } = headBranchPullRequest;
@@ -734,10 +746,11 @@ function toGitHubInfo(meta: SessionMeta | undefined, workingDirectory: URI | und
 	const gitState = isSessionFolder ? readSessionGitState(meta) : undefined;
 	const discoveredPullRequests = dedupeLinks(getSessionRelatedPullRequestUrls(state))
 		.map(url => ({ url }));
-	// Recorded links carry no folder, so only the session folder adopts them; other folders report only their own associations.
-	const recorded = isSessionFolder ? partitionSessionArtifacts(meta) : { pullRequests: [], issues: [] };
+	// Another folder of the session folder's repository, such as a peer chat's worktree, reports only its own associations.
+	const adoptsRecordedLinks = isSessionFolder || (!!state?.owner && !!state.repo && !isSameGitHubRepository({ owner: state.owner, repo: state.repo }, sessionRepository));
+	const recorded = adoptsRecordedLinks ? partitionSessionArtifacts(meta) : { pullRequests: [], issues: [] };
 	// A pull request only another folder discovered, such as one a peer chat created from its worktree, belongs to that folder.
-	const folderPullRequests = isSessionFolder ? getFolderPullRequestLinks(meta) : new Set<string>();
+	const folderPullRequests = adoptsRecordedLinks ? getFolderPullRequestLinks(meta) : new Set<string>();
 	const ownPullRequests = new Set(discoveredPullRequests.map(pullRequest => linkKey(pullRequest.url)));
 	const recordedPullRequests = recorded.pullRequests.filter(pullRequest => ownPullRequests.has(linkKey(pullRequest.url)) || !folderPullRequests.has(linkKey(pullRequest.url)));
 	const recordedIssues = recorded.issues;
@@ -768,8 +781,7 @@ function toGitHubInfo(meta: SessionMeta | undefined, workingDirectory: URI | und
 	}
 
 	// Repository metadata stays scoped to the checkout; chat pills resolve recorded links independently.
-	const belongsToRepository = (ref: { readonly owner: string; readonly repo: string }) =>
-		ref.owner.toLowerCase() === repository.owner.toLowerCase() && ref.repo.toLowerCase() === repository.repo.toLowerCase();
+	const belongsToRepository = (ref: IGitHubRepository) => isSameGitHubRepository(ref, repository);
 
 	const pullRequests = allPullRequests?.filter(belongsToRepository);
 	const pullRequest = pullRequests?.find(pullRequest => pullRequest.createdByThisSession);
@@ -1529,6 +1541,8 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	private readonly _defaultChatWorkspace: IObservable<ISessionWorkspace | undefined>;
 	/** GitHub info per folder, keyed by working-directory key and created on demand. */
 	private readonly _folderGitHubInfos = new Map<string, IObservable<IGitHubInfo | undefined>>();
+	/** The session folder's GitHub repository, whose recorded links the other folders leave to it. */
+	private readonly _sessionFolderRepository: IObservable<IGitHubRepository | undefined>;
 	/**
 	 * The chats that recorded each pull request, by link key. A tool chat is
 	 * not listed, so its pull requests belong to the chat that started it. An
@@ -1788,12 +1802,18 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			});
 		});
 
-		this.gitHubInfo = this._presentGitHubInfo(derivedOpts<IGitHubInfo | undefined>({
+		const sessionFolderGitHubInfo = derivedOpts<IGitHubInfo | undefined>({
 			equalsFn: isGitHubInfoEqual
 		}, reader => {
 			const workingDirectory = this._getSessionFolderWorkingDirectory(reader);
 			return toGitHubInfo(this._metaObs.read(reader), workingDirectory ? URI.parse(workingDirectory) : undefined, this._getSessionFolderKey(reader), true);
-		}));
+		});
+		// Read without the live presentation, so other folders do not keep the session folder's pull request models alive.
+		this._sessionFolderRepository = derivedOpts<IGitHubRepository | undefined>({ owner: this, equalsFn: structuralEquals }, reader => {
+			const info = sessionFolderGitHubInfo.read(reader);
+			return info ? { owner: info.owner, repo: info.repo } : undefined;
+		});
+		this.gitHubInfo = this._presentGitHubInfo(sessionFolderGitHubInfo);
 		this.completedStateIcon = derived(this, reader => {
 			const sourceControlState = readSessionSourceControlState(this._metaObs.read(reader));
 			if (sourceControlState?.latestOutcome === SessionSourceControlOutcome.Merge) {
@@ -3325,7 +3345,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			if (!gitHubInfo) {
 				gitHubInfo = this._presentGitHubInfo(derivedOpts<IGitHubInfo | undefined>({ equalsFn: isGitHubInfoEqual }, reader => {
 					const meta = this._metaObs.read(reader);
-					return toGitHubInfo(meta, workingDirectory, toFolderGitHubKey(meta, workingDirectory), isSessionFolder);
+					return toGitHubInfo(meta, workingDirectory, toFolderGitHubKey(meta, workingDirectory), isSessionFolder, this._sessionFolderRepository.read(reader));
 				}));
 				this._folderGitHubInfos.set(cacheKey, gitHubInfo);
 			}
@@ -9994,7 +10014,6 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}), loading => !loading, undefined, newSession.cancellationToken);
 		this._reconcileNewSessionAgent(newSession);
 		const selectedModelId = this._resolveSendModelId(chatId, newSession.getSelectedModelId());
-		const selectedModelSource = newSession.session.mainChat.get().modelSource.get() ?? ChatModelSource.Chosen;
 		const selectedModelConfiguration = newSession.modelConfiguration.getModelConfigurationForRequest(selectedModelId);
 		const selectedAgent = newSession.getSelectedAgent();
 		if (selectedAgent) {
@@ -10011,6 +10030,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 		const sessionType = chatResource.scheme;
 		const contribution = this._chatSessionsService.getChatSessionContribution(sessionType);
+		const sentConfig = newSession.getConfig();
+		const sentConfigValues = this.getCreateSessionConfig(chatId);
 
 		const sendOptions: IChatSendRequestOptions = {
 			location: ChatAgentLocation.Chat,
@@ -10038,7 +10059,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			},
 			agentIdSilent: contribution?.type,
 			attachedContext,
-			agentHostSessionConfig: this.getCreateSessionConfig(chatId),
+			agentHostSessionConfig: sentConfigValues,
 			hideFromTranscript: options.hideFromTranscript,
 			agentHostMessageOrigin: readAgentMessageDelegationMeta({ _meta: options.metadata }) ? { kind: MessageKind.Agent } : undefined,
 			onDidCreateResponse: options.onDidCreateResponse,
@@ -10090,16 +10111,48 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		// Seed the title from the first line of the query so the new-session
 		// tab shows something meaningful immediately.
 		newSession.setRequestTitle(query, options.title);
-		return this._graduateNewSession(newSession, chatResource, options.title, committedSession => {
-			const committedRawIdForSelections = this._sessionKeyFromChatId(committedSession.sessionId);
-			const committedAdapter = committedRawIdForSelections ? this._sessionCache.get(committedRawIdForSelections) : undefined;
-			if (committedAdapter && selectedModelId) {
-				this._preserveNewSessionModelSelection(committedAdapter, selectedModelId, selectedModelSource, selectedModelConfiguration);
+		let configValuesAtCommit: Record<string, unknown> | undefined;
+		const committedSession = await this._graduateNewSession(newSession, chatResource, options.title, {
+			sentConfig,
+			requestEnded,
+			onDidCommit: committedSession => {
+				// Picks made while the session was starting only changed the draft, so carry over its latest ones.
+				configValuesAtCommit = newSession.getConfigValues();
+				const committedRawIdForSelections = this._sessionKeyFromChatId(committedSession.sessionId);
+				const committedAdapter = committedRawIdForSelections ? this._sessionCache.get(committedRawIdForSelections) : undefined;
+				const modelId = newSession.getSelectedModelId() ?? selectedModelId;
+				if (committedAdapter && modelId) {
+					const modelSource = newSession.session.mainChat.get().modelSource.get() ?? ChatModelSource.Chosen;
+					this._preserveNewSessionModelSelection(committedAdapter, modelId, modelSource, newSession.modelConfiguration.getModelConfigurationForRequest(modelId));
+				}
+				const agent = newSession.getSelectedAgent();
+				if (committedAdapter && (agent || selectedAgent)) {
+					committedAdapter.setChatAgent(committedAdapter.resource, agent);
+				}
+			},
+		});
+		await this._applyConfigPickedWhileStarting(committedSession, sentConfigValues ?? {}, configValuesAtCommit ?? {});
+		return committedSession;
+	}
+
+	/**
+	 * Applies the settings picked while a new session was starting to the session the host started. Until then, picks
+	 * only change the draft, and the host starts the session with the settings sent with its first request. Applying
+	 * them only now keeps the first request, which sends its settings just before the host starts the session, from
+	 * overwriting them.
+	 */
+	private async _applyConfigPickedWhileStarting(session: ISession, sentValues: Readonly<Record<string, unknown>>, values: Readonly<Record<string, unknown>>): Promise<void> {
+		const chat = session.mainChat.get().resource;
+		for (const [property, value] of Object.entries(values)) {
+			if (equals(value, sentValues[property]) || !isSessionConfigWritable(this._runningSessionConfigs.get(session.sessionId)?.schema.properties[property], false)) {
+				continue;
 			}
-			if (committedAdapter && selectedAgent) {
-				committedAdapter.setChatAgent(committedAdapter.resource, selectedAgent);
+			try {
+				await this.setSessionConfigValue(session.sessionId, chat, property, value);
+			} catch (error) {
+				this._logService.error(`[${this.id}] Failed to apply '${property}' picked while session '${session.sessionId}' was starting`, error);
 			}
-		}, requestEnded);
+		}
 	}
 
 	/**
@@ -10107,8 +10160,14 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * the committed session that replaces it. The caller titles the draft meanwhile; `explicitTitle` also renames the
 	 * committed session. When the host never commits the session, abandons the draft and throws. `requestEnded` settles
 	 * with the response of the first request once it has ended, which stops the wait if the host did not start the session.
+	 * `sentConfig` is the draft's config that the first request sent; the committed session starts from it.
 	 */
-	private async _graduateNewSession(newSession: NewSession, chatResource: URI, explicitTitle: string | undefined, onDidCommit?: (committedSession: ISession) => void, requestEnded?: Promise<IChatResponseModel | undefined>): Promise<ISession> {
+	private async _graduateNewSession(newSession: NewSession, chatResource: URI, explicitTitle: string | undefined, options?: {
+		readonly sentConfig?: ResolveSessionConfigResult;
+		readonly onDidCommit?: (committedSession: ISession) => void;
+		readonly requestEnded?: Promise<IChatResponseModel | undefined>;
+	}): Promise<ISession> {
+		const requestEnded = options?.requestEnded;
 		const newSessionRawId = chatResource.path.replace(/^\//, '');
 		this._unpublishedDraftSessions.delete(newSession.session.resource);
 		// This skeleton is replaced by the committed AgentHostSession once it arrives.
@@ -10121,14 +10180,14 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		try {
 			const committedSession = await this._waitForNewSession(chatResource.scheme, newSessionRawId, newSession.cancellationToken, requestEnded);
 			if (committedSession) {
-				this._preserveNewSessionConfig(newSession, committedSession.sessionId);
+				this._preserveNewSessionConfig(newSession, committedSession.sessionId, options?.sentConfig);
 				if (explicitTitle) {
 					await this.renameSession(committedSession.sessionId, explicitTitle);
 				}
 				if (newSession.session.isArchived.get() && !committedSession.isArchived.get()) {
 					await this.archiveSession(committedSession.sessionId).catch(error => this._logService.error(`[${this.id}] Failed to archive session '${committedSession.sessionId}' after it was created.`, error));
 				}
-				onDidCommit?.(committedSession);
+				options?.onDidCommit?.(committedSession);
 				// Session graduated: release the eager subscription without
 				// firing `disposeSession`. The session handler has already
 				// acquired its own subscription (chat widget was opened
@@ -10185,9 +10244,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * the session-settings JSONC editor can round-trip non-mutable values
 	 * (`isolation`, `branch`, …) through a replace dispatch. Mutable-vs-readonly
 	 * behavior is still driven off the per-property `sessionMutable` flag.
+	 * `sentConfig`, when given, is the config the host received with the first
+	 * request, rather than the draft's current one.
 	 */
-	private _preserveNewSessionConfig(newSession: NewSession, committedSessionId: string): void {
-		const config = newSession.getConfig();
+	private _preserveNewSessionConfig(newSession: NewSession, committedSessionId: string, sentConfig?: ResolveSessionConfigResult): void {
+		const config = sentConfig ?? newSession.getConfig();
 		if (config && Object.keys(config.schema.properties).length > 0) {
 			this._runningSessionConfigs.set(committedSessionId, {
 				schema: { type: 'object', properties: { ...config.schema.properties } },

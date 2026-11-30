@@ -47,7 +47,7 @@ import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { IWorkspaceFolderRepositories } from '../workspaceFolderRepositories.js';
 import { SessionsInScope } from '../sessionScope.js';
-import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
+import { isSessionsFilterRowShown, SessionsWindowScopeController } from './sessionsWindowScopeController.js';
 import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
@@ -621,7 +621,7 @@ export class SessionsView extends ViewPane {
 		this.hideCustomizations = options.showCustomizations === false;
 		this.scoped = options.scoped;
 		const filterChipsSetting = observableConfigValue(SESSIONS_LIST_FILTER_CHIPS_SETTING, false, configurationService);
-		this.showFilterRow = derived(this, reader => !isPhoneLayout(layoutService) && filterChipsSetting.read(reader));
+		this.showFilterRow = derived(this, reader => isSessionsFilterRowShown(layoutService, filterChipsSetting.read(reader)));
 		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController, this.showFilterRow));
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
 		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);

@@ -12320,6 +12320,21 @@ export class AgentService extends Disposable implements IAgentService {
 				}
 				return containing;
 			};
+			// Mirrors the chat subscription below, which resolves a restored chat with the observing client's credentials.
+			const resolveChangesetOwnerTurns = async (owner: string): Promise<void> => {
+				const session = isAhpChatChannel(owner) ? this._chatOwnership.getChatOwner(owner) : owner;
+				const chat = isAhpChatChannel(owner) ? owner : this._defaultChat(owner);
+				if (session === undefined || chat === undefined) {
+					return;
+				}
+				try {
+					const restorationCredentials = this._authService.getSessionCredentialPrincipal(session) ? await restorationSource(URI.parse(session)) : undefined;
+					await this._stateManager.resolveChatState(chat, restorationCredentials);
+				} catch (err) {
+					// The changeset then reports that the turns are unavailable.
+					this._logService.warn(`[AgentService] subscribe: failed to resolve chat ${chat} for changeset owner ${owner}: ${toErrorMessage(err)}`);
+				}
+			};
 			await this._sessionResidency.waitForRelease(resource);
 			if (this._store.isDisposed || (isActive && !isActive())) {
 				throw new Error(`Subscription cancelled: ${resourceStr}`);
@@ -12403,7 +12418,7 @@ export class AgentService extends Disposable implements IAgentService {
 					// owns its URI shape, the unknown-id early throw, and turn
 					// / static seeding). Other URIs fall through to the
 					// subagent / session-default path below.
-					const handled = await this._changesetCoordinator.tryHandleSubscribe(resource, restoreChangesetOwner);
+					const handled = await this._changesetCoordinator.tryHandleSubscribe(resource, restoreChangesetOwner, resolveChangesetOwnerTurns);
 					if (handled) {
 						snapshot = this._stateManager.getSnapshot(resourceStr);
 					} else {

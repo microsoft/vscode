@@ -101,7 +101,7 @@ suite('EmptyEditorHintActionsWidget', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual({ rowLabels, hasDropdown: !!domNode.querySelector('.empty-editor-hint-actions-dropdown'), commands, selectedEditors: selectedEditors.map(input => input === thisInput ? 'this' : 'other'), callbacks, events }, {
-			rowLabels: ['New Chat Editor', 'Select a Language', '---', 'Open in Hex Editor'],
+			rowLabels: ['Select a Language', '---', 'Open in Hex Editor', 'New Chat Editor'],
 			hasDropdown: true,
 			commands: [['reopenActiveEditorWith', 'hexEditor.hexedit', { groupId: 1, editorIndex: 0 }]],
 			selectedEditors: ['this'],

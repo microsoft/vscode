@@ -4,9 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { DecorationInput, DecorationKindInput, DecorationStrokeStyle } from './editorViewTypes.js';
-import { Color } from '../../../../base/common/color.js';
+import type { ITextDecorationLines } from './editorViewTextStyles.js';
+import { Color, RGBA } from '../../../../base/common/color.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import type { BareFontInfo } from '../../../common/config/fontInfo.js';
+import { applyFontInfo } from '../../config/domFontInfo.js';
 
 interface IResolvedDecorationPaint {
 	readonly styleId: number;
@@ -33,10 +36,96 @@ export interface IInlineTextStyle {
 	readonly opacity?: number;
 	readonly bold?: true;
 	readonly italic?: true;
+	/**
+	 * The decoration's underline and line-through (deprecated symbols, detected
+	 * links). They replace the token's own `.mtku`/`.mtks` lines, whose rules
+	 * rank below decoration rules on the DOM span.
+	 */
+	readonly lines?: ITextDecorationLines;
+	/** The background and padding the class draws around the text, as the renderer's inline box. */
+	readonly box?: IInlineBoxStyle;
+}
+
+/** A background and padding around inline text, like a padded CSS inline element. */
+export interface IInlineBoxStyle {
+	/** Packed `0xRRGGBBAA`; absent paints no background. */
+	readonly background?: number;
+	readonly paddingLeft: number;
+	readonly paddingRight: number;
+	readonly paddingTop: number;
+	readonly paddingBottom: number;
+	/** CSS px: top-left, top-right, bottom-right, bottom-left. */
+	readonly radii: [number, number, number, number];
+	readonly verticalAlign?: 'middle';
 }
 
 /** Sentinel parent color: a decoration that sets `color` computes to something else. */
 const INLINE_SENTINEL_COLOR = 'rgb(1, 2, 3)';
+
+/**
+ * The text a `beforeContentClassName`/`afterContentClassName` decoration's
+ * pseudo-element draws, with the paint the GPU renderer can draw it in after
+ * a line's text.
+ */
+export interface IContentLabel {
+	readonly text: string;
+	/** Packed `0xRRGGBBAA`, opacity applied. */
+	readonly foreground: number;
+	readonly bold?: true;
+	readonly italic?: true;
+	readonly marginLeft: number;
+	readonly marginRight: number;
+	/** Whether its white space collapses, as in the view lines' `white-space: nowrap`. */
+	readonly collapsesWhiteSpace: boolean;
+}
+
+/**
+ * The text of a computed CSS `content` value made of strings (`"a" "b"`), or
+ * `undefined` for anything else, such as `url()`, `attr()`, counters or quotes.
+ */
+export function parseContentStrings(content: string): string | undefined {
+	let text = '';
+	let i = 0;
+	while (i < content.length) {
+		const quote = content[i];
+		if (/\s/.test(quote)) {
+			i++;
+			continue;
+		}
+		if (quote === '/') {
+			// Alternative text for assistive technology follows.
+			break;
+		}
+		if (quote !== '"' && quote !== '\'') {
+			return undefined;
+		}
+		i++;
+		while (content[i] !== quote) {
+			if (i >= content.length) {
+				return undefined;
+			}
+			if (content[i] !== '\\') {
+				text += content[i++];
+				continue;
+			}
+			const hex = /^[0-9a-fA-F]{1,6}/.exec(content.slice(i + 1))?.[0];
+			if (hex) {
+				const codePoint = Number.parseInt(hex, 16);
+				const valid = codePoint > 0 && codePoint <= 0x10ffff && (codePoint < 0xd800 || codePoint > 0xdfff);
+				text += String.fromCodePoint(valid ? codePoint : 0xfffd);
+				i += 1 + hex.length;
+				if (/\s/.test(content[i] ?? '')) {
+					i++;
+				}
+			} else {
+				text += content[i + 1] ?? '';
+				i += 2;
+			}
+		}
+		i++;
+	}
+	return text;
+}
 
 /**
  * Resolves the browser's final CSS cascade for content decorations into the
@@ -51,11 +140,20 @@ export class EditorViewDecorationResolver {
 	private _nextStyleId = 1;
 
 	private readonly _inlineCache = new Map<string, IInlineTextStyle | null>();
+	private readonly _inlineWidthCache = new Map<string, number | null>();
 	private readonly _inlineContainer: HTMLElement;
 	private readonly _inlineBaseline: HTMLElement;
 	private readonly _inlineProbe: HTMLElement;
 	private readonly _inlineTokenProbe: HTMLElement;
 	private _nextInlineStyleId = 1;
+	private _inlineBoxes = false;
+
+	private readonly _labelCache = new Map<string, IContentLabel | null>();
+	private readonly _labelContainer: HTMLElement;
+	private readonly _labelBaseline: HTMLElement;
+	private readonly _labelProbe: HTMLElement;
+	private _labelFontId: string | undefined;
+	private _labelGeneration = 0;
 
 	constructor(private readonly _editorRoot: HTMLElement) {
 		// Auxiliary documents disallow element creation to preserve the main DOM realm.
@@ -74,6 +172,9 @@ export class EditorViewDecorationResolver {
 		this._baseline = document.createElement('div');
 		this._baseline.className = 'cdr';
 		this._probe = document.createElement('div');
+		// The size of a rendered `.cdr` box, which a `::before` can fill.
+		this._probe.style.width = '100px';
+		this._probe.style.height = '20px';
 		line.append(this._baseline, this._probe);
 		this._container.append(line);
 
@@ -95,20 +196,251 @@ export class EditorViewDecorationResolver {
 		inlineParent.append(this._inlineBaseline, this._inlineProbe, this._inlineTokenProbe);
 		inlineLine.append(inlineParent);
 		this._inlineContainer.append(inlineLine);
+
+		// Mirrors the empty span a view line renders for before/after content,
+		// `.view-lines > .view-line > span > span.className`, in the editor's
+		// font (see `setFontInfo`), so `em` margins resolve as in the DOM.
+		this._labelContainer = document.createElement('div');
+		this._labelContainer.className = 'view-lines';
+		this._labelContainer.style.position = 'absolute';
+		this._labelContainer.style.opacity = '0';
+		this._labelContainer.style.pointerEvents = 'none';
+		const labelLine = document.createElement('div');
+		labelLine.className = 'view-line';
+		const labelParent = document.createElement('span');
+		this._labelBaseline = document.createElement('span');
+		this._labelProbe = document.createElement('span');
+		labelParent.append(this._labelBaseline, this._labelProbe);
+		labelLine.append(labelParent);
+		this._labelContainer.append(labelLine);
 	}
 
 	public clear(): void {
 		this._cache.clear();
 		this._nextStyleId = 1;
 		this._inlineCache.clear();
+		this._inlineWidthCache.clear();
 		this._nextInlineStyleId = 1;
+		this._labelCache.clear();
+		this._labelGeneration++;
+	}
+
+	/** Changes whenever {@link resolveContentLabel} may resolve differently. */
+	public get labelGeneration(): number {
+		return this._labelGeneration;
+	}
+
+	/**
+	 * Resolve content labels in the editor's font, as `ViewLines` renders
+	 * lines, and inline styles in its family and size, so that a class setting
+	 * them to the editor's counts as unchanged.
+	 */
+	public setFontInfo(fontInfo: BareFontInfo): void {
+		const id = fontInfo.getId();
+		if (id === this._labelFontId) {
+			return;
+		}
+		this._labelFontId = id;
+		applyFontInfo(this._labelContainer, fontInfo);
+		this._labelCache.clear();
+		this._labelGeneration++;
+		// Not its weight: the bold check compares with a regular token.
+		this._inlineContainer.style.fontFamily = fontInfo.getMassagedFontFamily();
+		this._inlineContainer.style.fontSize = `${fontInfo.fontSize}px`;
+		this._inlineCache.clear();
+		this._inlineWidthCache.clear();
+	}
+
+	/**
+	 * Resolve the text that the `pseudo` element of a span carrying `className`
+	 * draws (`beforeContentClassName`/`afterContentClassName` content). Returns
+	 * `undefined` when it draws nothing, or something the renderer can't draw
+	 * as a label after a line's text: boxes, other fonts or sizes, text
+	 * decorations, images or generated values.
+	 */
+	public resolveContentLabel(className: string, pseudo: '::before' | '::after'): IContentLabel | undefined {
+		const key = `${pseudo} ${className}`;
+		const cached = this._labelCache.get(key);
+		if (cached !== undefined) {
+			return cached ?? undefined;
+		}
+		const resolved = this._readContentLabel(className, pseudo);
+		this._labelCache.set(key, resolved ?? null);
+		return resolved;
+	}
+
+	private _readContentLabel(className: string, pseudo: '::before' | '::after'): IContentLabel | undefined {
+		const window = this._editorRoot.ownerDocument.defaultView;
+		if (!window) {
+			return undefined;
+		}
+		this._labelProbe.className = className;
+		this._editorRoot.append(this._labelContainer);
+		try {
+			const baseline = window.getComputedStyle(this._labelBaseline);
+			const span = window.getComputedStyle(this._labelProbe);
+			const style = window.getComputedStyle(this._labelProbe, pseudo);
+			const text = style.display === 'inline' && style.visibility === 'visible' ? parseContentStrings(style.content) : undefined;
+			const color = Color.Format.CSS.parse(style.color);
+			if (!text || !color || this._spanMovesContent(span) || this._hasUnsupportedLabelPaint(style, baseline)) {
+				return undefined;
+			}
+
+			const weight = Number.parseInt(style.fontWeight, 10);
+			const baselineWeight = Number.parseInt(baseline.fontWeight, 10);
+			const bold = weight !== baselineWeight;
+			if (bold && (weight !== 700 || baselineWeight >= 600)) {
+				return undefined;
+			}
+			const italic = style.fontStyle !== baseline.fontStyle;
+			if (italic && style.fontStyle !== 'italic' && !style.fontStyle.startsWith('oblique')) {
+				return undefined;
+			}
+			const opacity = Math.max(0, Number.parseFloat(style.opacity) * Number.parseFloat(span.opacity));
+			const { r, g, b, a } = color.rgba;
+			const whiteSpaceCollapse = style.getPropertyValue('white-space-collapse');
+			return {
+				text,
+				foreground: this._packColor(new Color(new RGBA(r, g, b, a * opacity))),
+				...(bold ? { bold: true } : {}),
+				...(italic ? { italic: true } : {}),
+				marginLeft: Number.parseFloat(style.marginLeft) || 0,
+				marginRight: Number.parseFloat(style.marginRight) || 0,
+				collapsesWhiteSpace: whiteSpaceCollapse
+					? whiteSpaceCollapse === 'collapse' || whiteSpaceCollapse === 'preserve-breaks'
+					: style.whiteSpace === 'normal' || style.whiteSpace === 'nowrap' || style.whiteSpace === 'pre-line',
+			};
+		} finally {
+			this._labelContainer.remove();
+			this._labelProbe.className = '';
+		}
+	}
+
+	/** Paint or geometry of the span holding before/after content that a label can't reproduce. */
+	private _spanMovesContent(span: CSSStyleDeclaration): boolean {
+		const sides = ['top', 'right', 'bottom', 'left'];
+		return span.display !== 'inline'
+			|| span.position !== 'static'
+			|| this._visibleColor(span.backgroundColor) !== undefined
+			|| span.backgroundImage !== 'none'
+			|| this._hasVisibleBorder(span)
+			|| this._hasVisibleOutline(span)
+			|| span.transform !== 'none'
+			|| sides.some(side => Number.parseFloat(span.getPropertyValue(`padding-${side}`)) !== 0
+				|| (Number.parseFloat(span.getPropertyValue(`margin-${side}`)) || 0) !== 0);
+	}
+
+	/** Pseudo-element paint the renderer can't draw as a label. */
+	private _hasUnsupportedLabelPaint(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		if (style.position !== 'static'
+			|| style.float !== 'none'
+			|| this._visibleColor(style.backgroundColor) !== undefined
+			|| style.backgroundImage !== 'none'
+			|| style.boxShadow !== 'none'
+			|| style.textShadow !== 'none'
+			|| style.textDecorationLine !== 'none'
+			|| this._hasVisibleBorder(style)
+			|| this._hasVisibleOutline(style)
+			|| ['top', 'right', 'bottom', 'left'].some(side => Number.parseFloat(style.getPropertyValue(`padding-${side}`)) !== 0)) {
+			return true;
+		}
+		return [
+			'font-size',
+			'font-family',
+			'font-variant',
+			'font-stretch',
+			'font-feature-settings',
+			'font-variation-settings',
+			'letter-spacing',
+			'word-spacing',
+			'text-transform',
+			'vertical-align',
+			'transform',
+			'filter',
+			'mix-blend-mode',
+		].some(property => style.getPropertyValue(property) !== baseline.getPropertyValue(property));
+	}
+
+	/**
+	 * Whether the renderer draws inline boxes (`LineInput.inlineBoxes`), so
+	 * inline classes with a background or padding resolve, and width-only
+	 * injected text takes its space.
+	 */
+	public get inlineBoxes(): boolean {
+		return this._inlineBoxes;
+	}
+
+	public set inlineBoxes(supported: boolean) {
+		if (this._inlineBoxes !== supported) {
+			this._inlineBoxes = supported;
+			this._inlineCache.clear();
+			this._inlineWidthCache.clear();
+		}
+	}
+
+	/**
+	 * The horizontal space of an empty element carrying `className`, as the
+	 * DOM renders width-only injected text (`{ content: '', widthInEm }`), or
+	 * `undefined` when the renderer can't draw inline boxes or the class's
+	 * size depends on layout. Its paint, such as a color swatch, is not drawn.
+	 */
+	public resolveInlineWidth(className: string): number | undefined {
+		if (!this._inlineBoxes) {
+			return undefined;
+		}
+		const cached = this._inlineWidthCache.get(className);
+		if (cached !== undefined) {
+			return cached ?? undefined;
+		}
+		const resolved = this._readInlineWidth(className);
+		this._inlineWidthCache.set(className, resolved ?? null);
+		return resolved;
+	}
+
+	private _readInlineWidth(className: string): number | undefined {
+		const window = this._editorRoot.ownerDocument.defaultView;
+		if (!window) {
+			return undefined;
+		}
+		this._inlineProbe.className = className;
+		this._editorRoot.append(this._inlineContainer);
+		try {
+			const display = window.getComputedStyle(this._inlineProbe).display;
+			// Without a box, sizes read as computed values, which need no layout.
+			this._inlineProbe.style.display = 'none';
+			const style = window.getComputedStyle(this._inlineProbe);
+			const length = (property: string) => {
+				const value = style.getPropertyValue(property);
+				return value === 'auto' ? 0 : value.endsWith('px') ? Number.parseFloat(value) : Number.NaN;
+			};
+			const sum = (properties: string[]) => properties.reduce((total, property) => total + length(property), 0);
+			const margins = sum(['margin-left', 'margin-right']);
+			const insets = sum(['padding-left', 'padding-right', 'border-left-width', 'border-right-width']);
+			let width: number;
+			if (display === 'none') {
+				width = 0;
+			} else if (display === 'inline') {
+				width = margins + insets;
+			} else if (display === 'inline-block') {
+				const contentWidth = length('width');
+				width = margins + (style.boxSizing === 'border-box' ? Math.max(contentWidth, insets) : contentWidth + insets);
+			} else {
+				return undefined;
+			}
+			return Number.isFinite(width) ? Math.max(0, width) : undefined;
+		} finally {
+			this._inlineProbe.style.display = '';
+			this._inlineContainer.remove();
+		}
 	}
 
 	/**
 	 * Resolve the text paint of a span carrying `className` (one or more inline
 	 * decoration classes) on top of its token classes. Returns `undefined` when
-	 * the classes paint something the renderer can't draw in place yet (boxes,
-	 * text decorations, pseudo-element content) or change the text's width.
+	 * the classes paint something the renderer can't draw in place yet
+	 * (borders, other text decoration lines, pseudo-element content, and
+	 * backgrounds and padding unless it draws {@link inlineBoxes}) or change
+	 * the text's font or width.
 	 */
 	public resolveInlineStyle(className: string): IInlineTextStyle | undefined {
 		const cached = this._inlineCache.get(className);
@@ -138,6 +470,10 @@ export class EditorViewDecorationResolver {
 				|| this._pseudoElementPaints(window.getComputedStyle(this._inlineProbe, '::after'))) {
 				return undefined;
 			}
+			const lines = this._readTextDecorationLines(style, baseline);
+			if (lines === null) {
+				return undefined;
+			}
 
 			let foreground: number | undefined;
 			const sentinel = Color.Format.CSS.parse(INLINE_SENTINEL_COLOR);
@@ -153,7 +489,8 @@ export class EditorViewDecorationResolver {
 			}
 			const italic = style.fontStyle !== 'normal' && baseline.fontStyle === 'normal';
 			const bold = Number.parseInt(style.fontWeight, 10) >= 600 && Number.parseInt(baseline.fontWeight, 10) < 600;
-			if (foreground === undefined && !(opacity < 1) && !italic && !bold) {
+			const box = this._inlineBoxes ? this._readInlineBox(style) : undefined;
+			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box) {
 				return undefined;
 			}
 			return {
@@ -162,15 +499,87 @@ export class EditorViewDecorationResolver {
 				...(opacity < 1 ? { opacity: Math.max(0, opacity) } : {}),
 				...(bold ? { bold: true } : {}),
 				...(italic ? { italic: true } : {}),
+				...(lines ? { lines } : {}),
+				...(box ? { box } : {}),
 			};
 		} finally {
 			this._inlineContainer.remove();
 		}
 	}
 
+	/**
+	 * The `text-decoration` lines a decoration draws, if the renderer draws
+	 * them as it draws token lines: solid, `auto` thick, and underlines at
+	 * `text-underline-position: under` (as `.mtku` and `.detected-link` set).
+	 * `undefined` when the decoration draws no lines, `null` when it draws
+	 * others, such as wavy or overlines, or `goto-definition-link`'s underline
+	 * at the default position, near the baseline.
+	 */
+	private _readTextDecorationLines(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): ITextDecorationLines | undefined | null {
+		const line = style.textDecorationLine;
+		if (line === baseline.textDecorationLine) {
+			return undefined;
+		}
+		const kinds = line.split(/\s+/);
+		const underline = kinds.includes('underline');
+		const strikethrough = kinds.includes('line-through');
+		if (kinds.some(kind => kind !== 'underline' && kind !== 'line-through')
+			|| style.textDecorationStyle !== 'solid'
+			|| style.getPropertyValue('text-decoration-thickness') !== 'auto'
+			|| (underline && (style.getPropertyValue('text-underline-position') !== 'under'
+				|| style.getPropertyValue('text-underline-offset') !== 'auto'))) {
+			return null;
+		}
+		// The computed `currentcolor` is the text color.
+		if (style.textDecorationColor === style.color) {
+			return { underline, strikethrough };
+		}
+		const color = this._visibleColor(style.textDecorationColor);
+		return color
+			? { underline, strikethrough, color: this._packColor(color) }
+			: { underline: false, strikethrough: false };
+	}
+
+	/** The background, padding and alignment `style` gives inline text, if any. */
+	private _readInlineBox(style: CSSStyleDeclaration): IInlineBoxStyle | undefined {
+		const length = (property: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(property)) || 0);
+		const background = this._visibleColor(style.backgroundColor);
+		const paddingLeft = length('padding-left');
+		const paddingRight = length('padding-right');
+		const middle = style.verticalAlign === 'middle';
+		if (!background && !paddingLeft && !paddingRight && !middle) {
+			return undefined;
+		}
+		return {
+			...(background ? { background: this._packColor(background) } : {}),
+			paddingLeft,
+			paddingRight,
+			paddingTop: length('padding-top'),
+			paddingBottom: length('padding-bottom'),
+			radii: [
+				length('border-top-left-radius'),
+				length('border-top-right-radius'),
+				length('border-bottom-right-radius'),
+				length('border-bottom-left-radius'),
+			],
+			...(middle ? { verticalAlign: 'middle' } : {}),
+		};
+	}
+
+	/**
+	 * Whether `style` draws its text in the editor's font: the same size, and
+	 * the editor's font families first. Families after the editor's only serve
+	 * characters none of the editor's fonts has.
+	 */
+	private _hasEditorFont(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		return style.fontSize === baseline.fontSize
+			&& (style.fontFamily === baseline.fontFamily || style.fontFamily.startsWith(`${baseline.fontFamily},`));
+	}
+
 	/** Paint or geometry the renderer cannot draw in place of DOM text yet. */
 	private _hasUnsupportedInlinePaint(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
-		if (this._visibleColor(style.backgroundColor)
+		const boxes = this._inlineBoxes;
+		if ((!boxes && this._visibleColor(style.backgroundColor))
 			|| style.backgroundImage !== 'none'
 			|| this._hasVisibleBorder(style)
 			|| this._hasVisibleOutline(style)) {
@@ -180,24 +589,31 @@ export class EditorViewDecorationResolver {
 		if (fontWeight !== 400 && fontWeight !== 700) {
 			return true;
 		}
+		if (!this._hasEditorFont(style, baseline)) {
+			return true;
+		}
 		const sides = ['top', 'right', 'bottom', 'left'];
+		if (boxes) {
+			if (style.verticalAlign !== baseline.verticalAlign && style.verticalAlign !== 'middle') {
+				return true;
+			}
+			if (sides.some(side => !style.getPropertyValue(`padding-${side}`).endsWith('px'))) {
+				return true;
+			}
+		}
 		return [
 			'display',
-			'font-size',
-			'font-family',
 			'font-variant',
 			'font-stretch',
 			'letter-spacing',
 			'word-spacing',
 			'text-transform',
-			'text-decoration-line',
 			'text-shadow',
 			'box-shadow',
 			'filter',
 			'mix-blend-mode',
-			'vertical-align',
 			'transform',
-			...sides.map(side => `padding-${side}`),
+			...(boxes ? [] : ['vertical-align', ...sides.map(side => `padding-${side}`)]),
 			...sides.map(side => `margin-${side}`),
 		].some(property => style.getPropertyValue(property) !== baseline.getPropertyValue(property));
 	}
@@ -206,7 +622,7 @@ export class EditorViewDecorationResolver {
 		return this.resolve(decoration, 0) !== undefined;
 	}
 
-	public resolve(decoration: ViewModelDecoration, firstId: number): readonly DecorationInput[] | undefined {
+	public resolve(decoration: ViewModelDecoration, firstId: number, strokeStyles?: readonly DecorationStrokeStyle[]): readonly DecorationInput[] | undefined {
 		const className = decoration.options.className?.trim();
 		if (!className) {
 			return undefined;
@@ -234,8 +650,20 @@ export class EditorViewDecorationResolver {
 		return paint.kinds.map((kind, index) => ({
 			id: firstId + index,
 			...range,
-			kind,
+			kind: this._drawableKind(kind, strokeStyles),
 		}));
+	}
+
+	/**
+	 * A renderer without `double` strokes (npm 0.0.3 and older) rejects them,
+	 * so it gets one of the two stripes.
+	 */
+	private _drawableKind(kind: DecorationKindInput, strokeStyles: readonly DecorationStrokeStyle[] | undefined): DecorationKindInput {
+		if (kind.kind !== 'underline' || kind.style !== 'double' || strokeStyles?.includes('double')) {
+			return kind;
+		}
+		const width = kind.width ?? 1;
+		return { ...kind, style: 'solid', width: width < 3 ? width : Math.floor((width + 1) / 3) };
 	}
 
 	private _resolvePaint(className: string): IResolvedDecorationPaint | undefined {
@@ -265,8 +693,11 @@ export class EditorViewDecorationResolver {
 			const after = window.getComputedStyle(this._probe, '::after');
 
 			if (this._hasUnsupportedPaint(style, baseline)
-				|| this._pseudoElementPaints(before)
 				|| this._pseudoElementPaints(after)) {
+				return undefined;
+			}
+			const boxFill = this._readBoxFill(style, before, window.getComputedStyle(this._baseline, '::before'));
+			if (boxFill === null) {
 				return undefined;
 			}
 
@@ -298,6 +729,10 @@ export class EditorViewDecorationResolver {
 			}
 			if (stroke) {
 				kinds.push(stroke);
+			}
+			// A child paints after its parent's background and border.
+			if (boxFill) {
+				kinds.push({ kind: 'background', color: this._packColor(boxFill) });
 			}
 			return kinds.length > 0 ? kinds : undefined;
 		} finally {
@@ -346,6 +781,49 @@ export class EditorViewDecorationResolver {
 			|| this._hasVisibleOutline(style);
 	}
 
+	/**
+	 * The color of a `::before` that only fills its decoration's box, as the
+	 * marker classes' `editorError.background` does (`.squiggly-error::before`).
+	 * `undefined` when it paints nothing, `null` when it paints anything else.
+	 */
+	private _readBoxFill(style: CSSStyleDeclaration, before: CSSStyleDeclaration, baselineBefore: CSSStyleDeclaration): Color | undefined | null {
+		if (!this._pseudoElementPaints(before)) {
+			return undefined;
+		}
+		const fill = this._visibleColor(before.backgroundColor);
+		const sides = ['top', 'right', 'bottom', 'left'];
+		const unchanged = [
+			'opacity',
+			'visibility',
+			'filter',
+			'transform',
+			'mix-blend-mode',
+			'clip-path',
+			'mask-image',
+			'border-radius',
+			'background-clip',
+			...sides.map(side => `padding-${side}`),
+			...sides.map(side => `margin-${side}`),
+		];
+		// Its resolved size is the decoration's, so it covers the line box: a
+		// border or padding inside a `border-box` decoration shrinks it.
+		if (!fill
+			|| (before.content !== '""' && before.content !== '\'\'')
+			|| before.display !== 'block'
+			|| before.position !== 'static'
+			|| before.float !== 'none'
+			|| before.width !== style.width
+			|| before.height !== style.height
+			|| before.backgroundImage !== 'none'
+			|| before.boxShadow !== 'none'
+			|| this._hasVisibleBorder(before)
+			|| this._hasVisibleOutline(before)
+			|| unchanged.some(property => before.getPropertyValue(property) !== baselineBefore.getPropertyValue(property))) {
+			return null;
+		}
+		return fill;
+	}
+
 	private _hasVisibleBorder(style: CSSStyleDeclaration): boolean {
 		return ['top', 'right', 'bottom', 'left'].some(side => {
 			const borderStyle = style.getPropertyValue(`border-${side}-style`);
@@ -375,7 +853,7 @@ export class EditorViewDecorationResolver {
 		}
 
 		const first = sides[0];
-		if (visibleCount !== 4 || !first || style.boxSizing !== 'border-box' || first.style === 'dashed'
+		if (visibleCount !== 4 || !first || style.boxSizing !== 'border-box' || first.style === 'dashed' || first.style === 'double'
 			|| sides.some(side => !side
 				|| side.width !== first.width
 				|| side.style !== first.style
@@ -392,7 +870,7 @@ export class EditorViewDecorationResolver {
 
 	private _readBorderSide(style: CSSStyleDeclaration, side: string): IBorderSide | undefined {
 		const borderStyle = style.getPropertyValue(`border-${side}-style`);
-		if (borderStyle !== 'solid' && borderStyle !== 'dotted' && borderStyle !== 'dashed') {
+		if (borderStyle !== 'solid' && borderStyle !== 'dotted' && borderStyle !== 'dashed' && borderStyle !== 'double') {
 			return undefined;
 		}
 		const width = Number.parseFloat(style.getPropertyValue(`border-${side}-width`));

@@ -9,6 +9,7 @@ import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -28,12 +29,13 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { ChatEntitlementContextKeys } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { SessionsCategories } from '../../common/categories.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
 import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
-import { getSessionListChats, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
-import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
+import { canStartNewSessionLike, getNewSessionSources, getSessionListChats, getSessionSectionType, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
+import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
 import { getChatCapabilities, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
@@ -55,6 +57,7 @@ import { ChatAutomationsEnabledContext } from '../../../chat/common/automations/
 import { AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { SessionsListNotificationFocused } from './sessionsListNotification.js';
+import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxSection, SessionInboxAction, SessionInboxSection } from '../../common/sessionInbox.js';
 import { ISessionAttentionService, InboxTab } from '../../common/sessionAttentionService.js';
 
@@ -915,6 +918,19 @@ export function registerSessionsListAccessibilityHelp(): IDisposable {
 	});
 }
 
+// A section of the grouping with sessions to start a new one like; the row of a workspace without any has none
+const SessionGroupingSectionContext = ContextKeyExpr.and(
+	ContextKeyExpr.or(
+		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
+		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'repository'),
+		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'environment'),
+	),
+	SessionSectionHasSessionsContext,
+);
+
+// The Agents window, or an editor window in the Agents mode
+const AgentsExperienceContext = ContextKeyExpr.or(IsSessionsWindowContext, WorkbenchModeContext.isEqualTo('agents'));
+
 /**
  * Registers the actions, menu items, keybindings and accessibility help of the sessions list that do not depend on the
  * window it shows in, until every returned disposable is disposed: the Agents window and the Sessions view of an editor
@@ -942,6 +958,63 @@ export function registerSessionsListActions(): IDisposable {
 
 function createSessionsListActions(): DisposableStore {
 	const store = new DisposableStore();
+
+	// The New Session action of the sections of the Sessions list and its command for one environment of a section. Both open the new session where the window opens it, see `ISessionsNavigationService.openNewSessionLike`.
+	store.add(registerAction2(class NewSessionForWorkspaceAction extends Action2 {
+		constructor() {
+			super({
+				id: NEW_SESSION_FOR_WORKSPACE_ACTION_ID,
+				title: localize2('newSessionForWorkspace', "New Session"),
+				icon: Codicon.plus,
+				menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].flatMap(id => [
+					{
+						id,
+						group: 'navigation',
+						order: 0,
+						when: ContextKeyExpr.and(
+							AgentsExperienceContext,
+							ChatContextKeys.enabled,
+							SessionSectionHasNonCloudRepositoryContext,
+							SessionGroupingSectionContext)
+					},
+					{
+						id,
+						group: 'navigation',
+						order: 0,
+						when: ContextKeyExpr.and(
+							AgentsExperienceContext,
+							SessionGroupingSectionContext,
+							// Without AI features only the Agents window starts sessions; an editor window has no chat to start them in
+							ContextKeyExpr.or(
+								ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled.negate()),
+								ContextKeyExpr.and(ChatContextKeys.enabled, SessionSectionHasNonCloudRepositoryContext.negate())),
+						),
+					},
+				])
+			});
+		}
+		async run(accessor: ServicesAccessor, context?: ISessionSection): Promise<void> {
+			if (!context || !context.sessions || context.sessions.length === 0) {
+				return;
+			}
+			const sessionsManagementService = accessor.get(ISessionsManagementService);
+			const latest = (sessions: readonly ISession[]) => sessions.reduce<ISession | undefined>((latest, session) => !latest || session.createdAt.getTime() > latest.createdAt.getTime() ? session : latest, undefined);
+			// Sections spanning workspaces start like their most recently created available session.
+			const source = context.repository || context.environment
+				? latest(getNewSessionSources(context.sessions, accessor.get(ISessionsProvidersService), sessionsManagementService).map(({ session }) => session))
+				: undefined;
+			const like = source ?? context.sessions.find(session => canStartNewSessionLike(session, sessionsManagementService));
+			// A workspace or environment section whose sessions have no workspace to start in, such as those of an extension's
+			// host of jobs, still starts in their environment. A repository section spans environments, so it keeps the composer's.
+			const navigationService = accessor.get(ISessionsNavigationService);
+			return like || context.repository ? navigationService.openNewSessionLike(like, false) : navigationService.openNewSessionLike(latest(context.sessions), true);
+		}
+	}));
+
+	store.add(CommandsRegistry.registerCommand(NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, (accessor, section: ISessionSection, environment: string) => {
+		const source = getNewSessionSources(section.sessions, accessor.get(ISessionsProvidersService), accessor.get(ISessionsManagementService)).find(source => source.environment.id === environment);
+		return source ? accessor.get(ISessionsNavigationService).openNewSessionLike(source.session, false) : undefined;
+	}));
 
 	// What marks the list's targets read or unread, which the commands of either window run
 	store.add(CommandsRegistry.registerCommand(SESSIONS_LIST_MARK_READ_COMMAND_ID, (accessor, context?: ISession | ISession[] | ISessionChatItem) => markSessionListTargetsRead(accessor, context, true)));
@@ -1092,7 +1165,10 @@ function createSessionsListActions(): DisposableStore {
 	}));
 
 	// Opens the root folder of a workspace or repository section in a new editor window; offered in windows that list all
-	// sessions and in the Agents mode, also while the workspaces filter scopes it to one workspace
+	// sessions, outside Agents mode. In Agents mode, it opens a new empty window in the mode instead, scoped to the row's
+	// workspace file or root folder, which starts a new session there: only for a row on this computer (a folder, a workspace
+	// file or a repository with a local folder), as the scope of a window in the mode picks among the local sessions
+	const sectionTypes = ContextKeyExpr.or(...['workspace', 'repository'].map(type => ContextKeyExpr.equals(SessionSectionTypeContext.key, type)));
 	store.add(registerAction2(class extends Action2 {
 		constructor() {
 			super({
@@ -1105,17 +1181,37 @@ function createSessionsListActions(): DisposableStore {
 					order: 1,
 					when: ContextKeyExpr.and(
 						ChatContextKeys.enabled,
-						ContextKeyExpr.or(WorkbenchScopeContext.isEqualTo('all'), WorkbenchModeContext.isEqualTo('agents')),
-						ContextKeyExpr.or(...['workspace', 'repository'].map(type => ContextKeyExpr.equals(SessionSectionTypeContext.key, type))),
+						WorkbenchScopeContext.isEqualTo('all'),
+						WorkbenchModeContext.notEqualsTo('agents'),
+						sectionTypes,
 						SessionSectionHasRootFolderContext,
+					),
+				}, {
+					id: Menus.SessionSectionContext,
+					group: 'navigation',
+					order: 1,
+					when: ContextKeyExpr.and(
+						ChatContextKeys.enabled,
+						WorkbenchModeContext.isEqualTo('agents'),
+						sectionTypes,
+						SessionSectionOpensLocallyContext,
 					),
 				}],
 			});
 		}
 		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
+			const hostService = accessor.get(IHostService);
+			if (accessor.get(IAgentsModeService).isActive) {
+				const sectionType = section && getSessionSectionType(section.id);
+				const agentsModeScope = sectionType === 'workspace' || sectionType === 'repository' ? section?.workspace?.uri ?? section?.rootFolder : undefined;
+				if (agentsModeScope?.scheme === Schemas.file) {
+					await hostService.openWindow({ agentsModeScope });
+				}
+				return;
+			}
 			const folderUri = section?.rootFolder;
 			if (folderUri) {
-				await accessor.get(IHostService).openWindow([{ folderUri }], { forceNewWindow: true });
+				await hostService.openWindow([{ folderUri }], { forceNewWindow: true });
 			}
 		}
 	}));

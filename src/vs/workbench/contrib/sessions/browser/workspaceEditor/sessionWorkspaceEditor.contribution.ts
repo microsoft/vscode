@@ -28,6 +28,7 @@ import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/com
 import { IWindowOpenable } from '../../../../../platform/window/common/window.js';
 import { IExtUri } from '../../../../../base/common/resources.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
+import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../views/sessionsListCommon.js';
@@ -42,6 +43,8 @@ import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, NEW_S
 import { SessionWorkspaceEditorInput } from './sessionWorkspaceEditorInput.js';
 import { SessionWorkspaceRenamePlacementContribution } from './sessionWorkspaceRenamePlacement.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ISessionsPartService } from '../../../../services/sessions/browser/sessionsPartService.js';
+import { WorkspaceSelectionOrigin } from '../../../../services/sessions/common/workspaceSelection.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 
 /** Tells the window's UI that it has the Workspace editor, which only the windows that load this contribution have. */
@@ -104,9 +107,29 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor): Promise<IRecentSessionWorkspace | undefined> {
+		// Only the Agents window has session views. The one New Workspace... is run from, with the new chat it shows, selects the
+		// workspace once created.
+		const sessionsPartService = accessor.get(IContextKeyService).getContextKeyValue<boolean>(IsSessionsWindowContext.key) ? accessor.get(ISessionsPartService) : undefined;
+		const view = sessionsPartService?.getActiveSessionView();
+		const session = view?.getSession();
+		// Without a new chat, there is no selection to make
+		const selectionId = view?.getWorkspaceSelectionId();
+		const sessionsManagementService = accessor.get(ISessionsManagementService);
 		const input = new SessionWorkspaceEditorInput({ kind: 'new' }, accessor.get(IUriIdentityService).extUri);
 		await accessor.get(IEditorService).openEditor(input, { pinned: true });
-		return input.whenClosed();
+		const workspace = await input.whenClosed();
+		const folderUri = workspace?.folders[0];
+		// Not when the user went to another view or session meanwhile. The new chat keeps a workspace selected meanwhile.
+		if (workspace && folderUri && view && selectionId !== undefined && sessionsPartService?.getActiveSessionView() === view && view.getSession()?.sessionId === session?.sessionId) {
+			// As picking it in the new chat's workspace picker does; a view that is not a new chat leaves it unselected
+			view.selectWorkspace(folderUri, {
+				providerId: sessionsManagementService.resolveWorkspace(folderUri)?.providerId,
+				selectionOrigin: WorkspaceSelectionOrigin.User,
+				workspaceConfig: { uri: workspace.uri, name: workspace.name, folders: workspace.folders },
+				expectedSelectionId: selectionId,
+			});
+		}
+		return workspace;
 	}
 });
 
@@ -286,7 +309,8 @@ registerAction2(class OpenWorkspaceRowInEditorWindowAction extends SessionWorksp
 			category: CHAT_CATEGORY,
 			// An editor window opens a workspace on this computer
 			precondition: ContextKeyExpr.and(SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext),
-			menu: [{ id: Menus.SessionSectionContext, group: 'navigation', order: 10, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext) }],
+			// An editor window in Agents mode offers Open in New Window instead, as it already is an editor window
+			menu: [{ id: Menus.SessionSectionContext, group: 'navigation', order: 10, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext, WorkbenchModeContext.notEqualsTo('agents')) }],
 		});
 	}
 

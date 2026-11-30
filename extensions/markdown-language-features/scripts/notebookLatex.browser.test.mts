@@ -6,9 +6,11 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { it } from 'node:test';
 import { promisify } from 'node:util';
+import MarkdownIt from 'markdown-it';
 import { chromium } from 'playwright';
 
 it('renders IPython Latex matrices without treating all LaTeX or Markdown as math', async () => {
@@ -84,6 +86,59 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
 			markdownMath: false, invalidMatchesMarkdown: true, macroExpansion: ['xy', 'xy'], macroRemainsUndefined: true, restrictedClass: false, form: trusted,
 		})));
+	} finally {
+		await browser.close();
+	}
+});
+
+it('preserves wide typeset math and its accessible MathML in a narrow Markdown preview', async () => {
+	const mathExtension = path.resolve(import.meta.dirname, '../../markdown-math');
+	const mathRequire = createRequire(path.join(mathExtension, 'package.json'));
+	const plugin = mathRequire.resolve('@vscode/markdown-it-katex');
+	// The preview's notebook-out assets are copied verbatim from the plugin's KaTeX, not the top-level KaTeX.
+	const katexDist = path.dirname(createRequire(plugin).resolve('katex/dist/katex.min.css'));
+	const mathStyles: string[] = mathRequire('./package.json').contributes['markdown.previewStyles'];
+	const html = new MarkdownIt().use(mathRequire(plugin).default).render(`$$\n${'x_i + '.repeat(24)}\\frac{a}{b}\n$$`);
+
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage({ viewport: { width: 240, height: 160 } });
+		await page.route('https://preview.test/**', route => {
+			const { pathname } = new URL(route.request().url());
+			if (pathname === '/') {
+				return route.fulfill({ contentType: 'text/html', body: `<!doctype html><div class="markdown-body">${html}</div>` });
+			}
+			const resource = pathname.startsWith('/notebook-out/')
+				? path.join(katexDist, pathname.slice('/notebook-out/'.length))
+				: path.join(mathExtension, pathname);
+			return route.fulfill({ path: resource });
+		});
+		await page.goto('https://preview.test/');
+		const previewStyles: string[] = createRequire(import.meta.url)('../package.json').contributes['markdown.previewStyles'];
+		for (const style of previewStyles) {
+			await page.addStyleTag({ path: path.resolve(import.meta.dirname, '..', style) });
+		}
+		const snapshot = async () => {
+			const geometry = await page.locator('.katex-html .mfrac').evaluate(async fraction => {
+				await document.fonts.ready;
+				window.scrollTo({ left: document.documentElement.scrollWidth, behavior: 'instant' });
+				const { left, right, width } = fraction.getBoundingClientRect();
+				return { scroll: window.scrollX, fractionVisible: width > 0 && left >= 0 && right <= window.innerWidth };
+			});
+			return { geometry, math: await page.locator('.katex').ariaSnapshot(), pixels: await page.screenshot() };
+		};
+		const katexOnly = await page.addStyleTag({ url: '/notebook-out/katex.min.css' });
+		const before = await snapshot();
+		assert.ok(before.geometry.scroll > 0 && before.geometry.fractionVisible, 'the final fraction should be reachable by scrolling');
+		assert.match(before.math, /- math\b/);
+		await katexOnly.evaluate(sheet => { sheet.parentNode!.removeChild(sheet); });
+		for (const url of mathStyles) {
+			await page.addStyleTag({ url });
+		}
+		assert.match(await page.locator('math').evaluate(math => getComputedStyle(math.parentElement!).contain), /\bpaint\b/);
+		const after = await snapshot();
+		assert.deepStrictEqual([after.geometry, after.math], [before.geometry, before.math]);
+		assert.ok(after.pixels.equals(before.pixels), 'the right end of the typeset equation should paint identically');
 	} finally {
 		await browser.close();
 	}
