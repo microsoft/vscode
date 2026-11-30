@@ -438,6 +438,33 @@ export function getPlanFacts(summary: IPlanSummary, language: string): IPlanFact
 }
 
 /**
+ * What a plan shows, for telemetry. Strings, so that one event can tell which
+ * facts the user saw and what they picked from them.
+ */
+export interface IPlanTelemetry {
+	/** What the first fact says about usage: `credits` or `premiumRequests` for an amount, `unlimited`, `organizationCovered` or `none`. */
+	readonly planCredits: string;
+	/** The models or model families the plan lists, comma-separated in display order. */
+	readonly planModels: string;
+	/** The harnesses the plan lists, comma-separated in display order. */
+	readonly planHarnesses: string;
+}
+
+/**
+ * What the given facts of a plan show, for telemetry. Never includes the amount
+ * of credits.
+ */
+export function getPlanTelemetry(summary: IPlanSummary, facts: readonly IPlanFact[]): IPlanTelemetry {
+	const choices = (kind: IPlanFactChoices['kind']) => facts.find(fact => fact.choices?.kind === kind)?.choices?.names.join(',') ?? '';
+	const credits = summary.credits;
+	return {
+		planCredits: !credits ? 'none' : credits.kind === 'remaining' ? credits.unit : credits.kind,
+		planModels: choices('model'),
+		planHarnesses: choices('harness'),
+	};
+}
+
+/**
  * The AI credits of the plan in one sentence, with the amount emphasized, for
  * hints that have room for one line, for example
  * `You have **10,000 AI credits** available, paid by your organization.`

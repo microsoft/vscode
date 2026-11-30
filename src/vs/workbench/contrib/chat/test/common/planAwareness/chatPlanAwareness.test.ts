@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { URI } from '../../../../../../base/common/uri.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IQuotaSnapshot } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
+import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getPlanTelemetry, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
 
 suite('ChatPlanAwareness', () => {
 
@@ -126,6 +126,30 @@ suite('ChatPlanAwareness', () => {
 			phrases: ['**10,000 AI credits** available, paid by your organization', 'Paid by your organization', 'Included in your Copilot Pro plan', '**10,000 AI credits** available in your Copilot Pro plan'],
 			choices: [undefined, '[Claude Opus 5.5], [GPT-6 Astra], [Gemini 4 Argon]', '[Copilot], [Claude], or [Codex]'],
 		});
+	});
+
+	test('plan telemetry names what the plan lists, without the amount of credits', () => {
+		const plan: IPlanSummary = {
+			planName: 'Copilot Enterprise',
+			paidByOrganization: true,
+			organization: 'contoso',
+			credits: { kind: 'remaining', remaining: 10000, resetDate: undefined, unit: 'credits' },
+			modelFamilies: ['Claude', 'GPT'],
+			models: ['Claude Opus 5.5', 'GPT-6 Astra'],
+			hasMoreModels: true,
+			harnesses: ['Claude'],
+		};
+		const telemetry = (summary: IPlanSummary) => getPlanTelemetry(summary, getPlanFacts(summary, 'en'));
+		assert.deepStrictEqual([
+			telemetry(plan),
+			// The plan names model families when it cannot name models
+			telemetry({ ...plan, credits: { kind: 'organizationCovered' }, models: [], hasMoreModels: false, harnesses: [] }),
+			telemetry({ ...plan, credits: undefined, modelFamilies: [], models: [], hasMoreModels: false, harnesses: [] }),
+		], [
+			{ planCredits: 'credits', planModels: 'Claude Opus 5.5,GPT-6 Astra', planHarnesses: 'Copilot,Claude' },
+			{ planCredits: 'organizationCovered', planModels: 'Claude,GPT', planHarnesses: '' },
+			{ planCredits: 'none', planModels: '', planHarnesses: '' },
+		]);
 	});
 
 	test('customization file hint: files, inactivity, copy and experiment triggers', () => {
