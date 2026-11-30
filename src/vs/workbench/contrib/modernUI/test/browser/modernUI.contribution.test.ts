@@ -186,16 +186,18 @@ suite('ModernUIContribution', () => {
 	const colorRegistry = Registry.as<IColorRegistry>(ColorRegistryExtensions.ColorContribution);
 	const themingRegistry = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution);
 
-	test('shows layout density options in the Settings menu only when Modern UI is enabled', () => {
+	test('shows layout density options in the Settings menu only when Modern UI is enabled, and while named layouts are enabled only without the layout control in the title bar, whose layouts menu has them', () => {
 		const parent = MenuRegistry.getMenuItems(MenuId.GlobalActivity)
 			.filter(isISubmenuItem)
 			.find(item => (typeof item.title === 'string' ? item.title : item.title.value) === 'Layout Density');
 		const options = parent ? MenuRegistry.getMenuItems(parent.submenu).filter(isIMenuItem) : [];
-		const context = (modernUI: boolean, density: ModernUIDensity) => ({
+		const context = (modernUI: boolean, density: ModernUIDensity, namedLayouts = false, layoutControl = true) => ({
 			getValue: <T extends ContextKeyValue = ContextKeyValue>(key: string) => (
 				key === `config.${LayoutSettings.MODERN_UI}` ? modernUI
 					: key === `config.${LayoutSettings.MODERN_UI_DENSITY}` ? density
-						: undefined
+						: key === `config.${LayoutSettings.NAMED_LAYOUTS}` ? namedLayouts
+							: key === `config.${LayoutSettings.LAYOUT_ACTIONS}` ? layoutControl
+								: undefined
 			) as T,
 		});
 
@@ -205,6 +207,8 @@ suite('ModernUIContribution', () => {
 				order: parent.order,
 				visibleWhenEnabled: parent.when?.evaluate(context(true, ModernUIDensity.Default)),
 				visibleWhenDisabled: parent.when?.evaluate(context(false, ModernUIDensity.Default)),
+				visibleWithNamedLayouts: parent.when?.evaluate(context(true, ModernUIDensity.Default, true)),
+				visibleWithNamedLayoutsWithoutLayoutControl: parent.when?.evaluate(context(true, ModernUIDensity.Default, true, false)),
 			},
 			options: options.map(item => ({
 				title: typeof item.command.title === 'string' ? item.command.title : item.command.title.value,
@@ -217,6 +221,8 @@ suite('ModernUIContribution', () => {
 				order: 8,
 				visibleWhenEnabled: true,
 				visibleWhenDisabled: false,
+				visibleWithNamedLayouts: false,
+				visibleWithNamedLayoutsWithoutLayoutControl: true,
 			},
 			options: [
 				{ title: 'Default', checkedForDefault: true, checkedForCompact: false },
