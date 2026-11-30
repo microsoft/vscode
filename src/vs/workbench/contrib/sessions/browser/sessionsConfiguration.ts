@@ -40,6 +40,7 @@ export const sessionsListConfigurationProperties = {
 		tags: ['experimental'],
 		description: localize('sessions.list.inboxEnabled', "Shows a toggle on the Sessions list to open Inbox Mode and keeps session attention up to date even outside Inbox Mode. Turning the toggle off restores the previous grouping. Disabling this setting also leaves Inbox Mode."),
 		default: false,
+		experiment: { mode: 'auto' },
 	},
 	[SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING]: {
 		type: 'string',
