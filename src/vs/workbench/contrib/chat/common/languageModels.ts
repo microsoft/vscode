@@ -417,6 +417,14 @@ export namespace ILanguageModelChatMetadata {
 		return !!metadata.promo && metadata.promo.discountPercent >= 0 && !!metadata.promo.message;
 	}
 
+	/** Warning categories that mean the model itself is going away. */
+	const RETIREMENT_WARNING_CODES: ReadonlySet<string> = new Set(['model_pending_deprecation', 'model_deprecated']);
+
+	/** Whether the model is retiring, which its provider reports as a warning category. */
+	export function isRetiring(metadata: Pick<ILanguageModelChatMetadata, 'warningText'>): boolean {
+		return Object.keys(metadata.warningText ?? {}).some(code => RETIREMENT_WARNING_CODES.has(code));
+	}
+
 	/**
 	 * Whether the model's promo may also be surfaced as a banner above the chat input.
 	 * Promos are banner-eligible by default; `showBanner: false` keeps them in the model picker only.
