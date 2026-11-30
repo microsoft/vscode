@@ -4564,9 +4564,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				opts.sink([resolution]);
 			}));
 
-			// A Copilot Fusion workflow names the model of its own pass in its milestones rather than
-			// in the turn's usage. Each change of that model gets a routing row, as Auto's pick does.
-			const fusionPassRows$ = derivedOpts({ equalsFn: equals }, reader => fusionPassModels(responseParts$.read(reader), previousFusionPass$.read(reader)).rows);
+			// A Copilot Fusion workflow names the model of its own pass in its milestones. Each change of that
+			// model gets a routing row, as Auto's pick does, unless the turn's usage reports that model as the
+			// routed one, which has a row already. That report can follow the milestone and takes its row back.
+			const fusionPassRows$ = derivedOpts({ equalsFn: equals }, reader => fusionPassModels(responseParts$.read(reader), previousFusionPass$.read(reader), readUsageInfoMeta(usage$.read(reader)).autoModeResolved?.chosenModel).rows);
 			const selectedModelId$ = derived(reader => turn$.read(reader)?.message.model?.id);
 			// A turn that was joined part way already shows the rows of the parts it started with.
 			const initialResponsePartCount = opts.initialResponsePartCount ?? 0;

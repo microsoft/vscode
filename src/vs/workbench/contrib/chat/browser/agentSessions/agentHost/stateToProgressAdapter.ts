@@ -1099,9 +1099,11 @@ export interface IFusionPassRow {
  * The models that a turn's Copilot Fusion milestones name for the workflow's own pass, the one that
  * writes into the chat. `rows` are the models a routing row has to name: each model once per change,
  * counted from `previousModel`, the model the turn before ended on. A model that a notice of its own
- * names, such as the fallback of a failed routing, needs no row. `last` is the model the turn ended on.
+ * names, such as the fallback of a failed routing, needs no row. Neither does `routedModel`, the model
+ * the turn's usage reports as the routed one: that report has a routing row of its own. `last` is the
+ * model the turn ended on.
  */
-export function fusionPassModels(parts: readonly ResponsePart[], previousModel?: string): { readonly rows: readonly IFusionPassRow[]; readonly last: string | undefined } {
+export function fusionPassModels(parts: readonly ResponsePart[], previousModel?: string, routedModel?: string): { readonly rows: readonly IFusionPassRow[]; readonly last: string | undefined } {
 	const rows: IFusionPassRow[] = [];
 	let current = previousModel;
 	let last: string | undefined;
@@ -1117,7 +1119,7 @@ export function fusionPassModels(parts: readonly ResponsePart[], previousModel?:
 		last = model;
 		if (model !== current) {
 			current = model;
-			if (meta.fusionStatus === 'selected') {
+			if (meta.fusionStatus === 'selected' && model !== routedModel) {
 				rows.push({ index, model });
 			}
 		}
@@ -1576,7 +1578,7 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 		}
 		previousRouted = readUsageInfoMeta(turn.usage).modelRouted ?? previousRouted;
 		// A turn can move to another model after the first one has answered, so each row sits where its milestone is.
-		const fusionPass = fusionPassModels(turn.responseParts, previousFusionPass);
+		const fusionPass = fusionPassModels(turn.responseParts, previousFusionPass, readUsageInfoMeta(turn.usage).autoModeResolved?.chosenModel);
 		const fusionPassRows = fusionPassResolutions(fusionPass.rows, turnLookup);
 		previousFusionPass = fusionPass.last;
 
@@ -2065,7 +2067,7 @@ export function activeTurnToProgress(sessionResource: URI, activeTurn: ActiveTur
 	if (usage) {
 		parts.push(usage);
 	}
-	const fusionPassRows = fusionPassResolutions(fusionPassModels(activeTurn.responseParts, previousFusionPass).rows, lookup);
+	const fusionPassRows = fusionPassResolutions(fusionPassModels(activeTurn.responseParts, previousFusionPass, readUsageInfoMeta(activeTurn.usage).autoModeResolved?.chosenModel).rows, lookup);
 
 	for (const [index, rp] of activeTurn.responseParts.entries()) {
 		const fusionPassRow = fusionPassRows.get(index);

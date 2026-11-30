@@ -1767,13 +1767,24 @@ suite('stateToProgressAdapter', () => {
 			const restored = turnsToHistory(URI.file('/'), [createTurn({ responseParts })], 'p', lookup)[1];
 			const reconnected = (previousFusionPass?: string) => rawActiveTurnToProgress(URI.file('/'), { id: 'active', startedAt: '2025-01-01T00:00:00.000Z', message: message('Go'), responseParts, usage: undefined },
 				'local', undefined, undefined, lookup, undefined, undefined, undefined, undefined, previousFusionPass);
+			// A usage that reports the first model as the routed one names it in a row of its own.
+			const usage = { model: 'model-a', _meta: { autoModeResolved: { chosenModel: 'model-a' } } } as Turn['usage'];
+			const restoredWithRoutedModel = turnsToHistory(URI.file('/'), [createTurn({ responseParts, usage })], 'p', lookup)[1];
+			const reconnectedWithRoutedModel = rawActiveTurnToProgress(URI.file('/'), { id: 'active', startedAt: '2025-01-01T00:00:00.000Z', message: message('Go'), responseParts, usage },
+				'local', undefined, undefined, lookup);
 			const rows = ['fusionPass:0: Copilot Fusion routed task to Model A', 'Answer from A', 'fusionPass:2: Copilot Fusion routed task to Model B', 'Answer from B'];
 			assert.deepStrictEqual({
 				restored: restored.type === 'response' ? shown(restored.parts) : undefined,
 				reconnected: shown(reconnected()),
 				// The turn before ended on the first model, so only the move away from it is new.
 				reconnectedOnSameModel: shown(reconnected('model-a')),
-			}, { restored: rows, reconnected: rows, reconnectedOnSameModel: rows.slice(1) });
+				restoredWithRoutedModel: restoredWithRoutedModel.type === 'response' ? shown(restoredWithRoutedModel.parts) : undefined,
+				reconnectedWithRoutedModel: shown(reconnectedWithRoutedModel),
+			}, {
+				restored: rows, reconnected: rows, reconnectedOnSameModel: rows.slice(1),
+				restoredWithRoutedModel: ['undefined: Auto routed task to Model A', ...rows.slice(1)],
+				reconnectedWithRoutedModel: rows.slice(1),
+			});
 		});
 
 		test('a model router is settled after its first pick for a chat', () => {

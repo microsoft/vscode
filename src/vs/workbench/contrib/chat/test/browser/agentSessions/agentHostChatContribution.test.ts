@@ -11306,6 +11306,9 @@ suite('AgentHostChatContribution', () => {
 			step();
 			configuration.set(ChatConfiguration.ModelLogos, true);
 			step();
+			// The usage reports the first model as the routed one, which names it in a row of its own.
+			fire({ type: 'chat/usage', session, turnId, usage: { model: 'gpt-5.4-mini', _meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini' } } } } as ChatAction);
+			step();
 			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
 			await turnPromise;
 
@@ -11315,6 +11318,7 @@ suite('AgentHostChatContribution', () => {
 				['fusionPass:1: Copilot Fusion routed task to GPT-5.5'],
 				['removed fusionPass:0', 'removed fusionPass:1'],
 				['fusionPass:0: Copilot Fusion routed task to GPT-5.4 mini', 'fusionPass:1: Copilot Fusion routed task to GPT-5.5'],
+				['undefined: Auto routed task to GPT-5.4 mini', 'removed fusionPass:0'],
 			]);
 		}));
 
