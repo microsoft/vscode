@@ -10931,7 +10931,9 @@ export class CopilotAgentSession extends Disposable {
 
 	/** The decision for an extension consent request when nobody is asked: Allow All approves it, Autopilot declines it. */
 	private _unattendedExtensionConsent(): IExtensionConsentDecision | undefined {
-		if (this._lastAppliedPermissionMode === 'allow-all') {
+		// A permission mode changed while the chat was idle is applied by the next turn that sends a message, which a
+		// turn that runs a runtime command is not. Allow All therefore counts only while it is applied and still selected.
+		if (this._lastAppliedPermissionMode === 'allow-all' && this._approvalPolicy.resolveSelection(this._getApprovalInputs()).mode === 'allow-all') {
 			return { approved: true, source: 'host_policy' };
 		}
 		if (this._isAutopilotMode()) {

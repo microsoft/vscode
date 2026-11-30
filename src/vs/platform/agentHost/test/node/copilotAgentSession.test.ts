@@ -21993,6 +21993,28 @@ Use the attached image as context.
 				assert.deepStrictEqual({ turnId: shown.action.turnId, answer: await response, invoked: mockSession.commandInvokeCalls }, { turnId: 'turn-env', answer: { kind: 'approve-once' }, invoked: [{ name: 'env' }] });
 			});
 
+			test('asks in a runtime command turn after Allow All was turned off while the chat was idle', async () => {
+				const { session, runtime, mockSession, waitForSignal, setConfigValue, fireSessionConfigChange } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' } });
+				await session.send('Hello', undefined, 'turn-allow-all');
+				mockSession.fire('session.idle', {});
+				await waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete);
+				// Only a turn that sends a message applies the new mode, so the runtime still runs with Allow All.
+				setConfigValue(SessionConfigKey.AutoApprove, 'default');
+				fireSessionConfigChange({ [SessionConfigKey.AutoApprove]: 'default' });
+				mockSession.commandListResult = { commands: [{ name: 'env', kind: 'builtin', description: 'Show loaded environment details', allowDuringAgentExecution: true }] };
+				const response = runtime.handlePermissionRequest(request);
+				mockSession.commandHold = response;
+				const ready = waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady);
+				const sent = session.send('/env', undefined, 'turn-env');
+				const shown = await ready;
+				assert.ok(shown.kind === 'action' && shown.action.type === ActionType.ChatToolCallReady);
+				session.respondToPermissionRequest(shown.action.toolCallId, false, { selectedOptionId: 'not-now' });
+				await sent;
+				assert.deepStrictEqual({ appliedModes: mockSession.permissionModeSetCalls, asked: shown.action.confirmationTitle, answer: await response }, {
+					appliedModes: ['allow-all'], asked: 'Allow Extension grove-agent-monitor?', answer: { kind: 'reject' },
+				});
+			});
+
 			test('shows a queued request in a provider-initiated turn', async () => {
 				const { session, runtime, mockSession, signals } = await createAgentSession(disposables);
 				const response = runtime.handlePermissionRequest(request);
