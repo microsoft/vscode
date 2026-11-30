@@ -34,6 +34,7 @@ import { ISerializedStringEdit, StringEdit } from '../core/edits/stringEdit.js';
 import { TextEdit as CoreTextEdit } from '../core/edits/textEdit.js';
 import { StringText } from '../core/text/abstractText.js';
 import { ensureDependenciesAreSet } from '../core/text/positionToOffset.js';
+import { DiffShadowRuns, IDiffShadowCandidate, IDiffShadowMeasurement, MinimalEditsShadowRecorder, getLoadedDiffShadowCandidate } from './diffShadow.js';
 
 export interface IMirrorModel extends IMirrorTextModel {
 	readonly uri: URI;
@@ -74,12 +75,14 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 	_requestHandlerBrand: void = undefined;
 
 	private readonly _workerTextModelSyncServer = new WorkerTextModelSyncServer();
+	private readonly _diffShadowRuns = new DiffShadowRuns(() => this._getLoadedDiffShadowCandidate());
 
 	constructor(
 		private readonly _foreignModule: unknown | null = null
 	) { }
 
 	dispose(): void {
+		this._diffShadowRuns.dispose();
 	}
 
 	public async $ping() {
@@ -192,7 +195,11 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 		return true;
 	}
 
-	public async $computeDirtyDiff(originalUrl: string, modifiedUrl: string, ignoreTrimWhitespace: boolean): Promise<IChange[] | null> {
+	/**
+	 * @param shadowId If set, a shadow run measures `@vscode/diff` on the same input after the result is returned.
+	 * See {@link $takeDiffShadowMeasurement}.
+	 */
+	public async $computeDirtyDiff(originalUrl: string, modifiedUrl: string, ignoreTrimWhitespace: boolean, shadowId?: number): Promise<IChange[] | null> {
 		const original = this._getModel(originalUrl);
 		const modified = this._getModel(modifiedUrl);
 		if (!original || !modified) {
@@ -208,7 +215,24 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 			shouldMakePrettyDiff: true,
 			maxComputationTime: 1000
 		});
-		return diffComputer.computeDiff().changes;
+		const sw = shadowId !== undefined ? StopWatch.create() : undefined;
+		const changes = diffComputer.computeDiff().changes;
+		if (shadowId !== undefined && sw) {
+			this._diffShadowRuns.scheduleDirtyDiff(shadowId, { originalLines, modifiedLines, ignoreTrimWhitespace, currentMs: sw.elapsed(), currentChanges: changes });
+		}
+		return changes;
+	}
+
+	/**
+	 * Resolves once the shadow run of `shadowId` measured the candidate, or with `undefined` if it was skipped.
+	 */
+	public $takeDiffShadowMeasurement(shadowId: number): Promise<IDiffShadowMeasurement | undefined> {
+		return this._diffShadowRuns.take(shadowId);
+	}
+
+	/** Overridden in tests. */
+	protected _getLoadedDiffShadowCandidate(): IDiffShadowCandidate | undefined {
+		return getLoadedDiffShadowCandidate();
 	}
 
 	public async $computeStringDiff(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName): Promise<{ edit: ISerializedStringEdit; isCoarse: boolean }> {
@@ -223,11 +247,15 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 
 	private static readonly _diffLimit = 100000;
 
-	public async $computeMoreMinimalEdits(modelUrl: string, edits: TextEdit[], pretty: boolean): Promise<TextEdit[]> {
+	/**
+	 * @param shadowId See {@link $computeDirtyDiff}.
+	 */
+	public async $computeMoreMinimalEdits(modelUrl: string, edits: TextEdit[], pretty: boolean, shadowId?: number): Promise<TextEdit[]> {
 		const model = this._getModel(modelUrl);
 		if (!model) {
 			return edits;
 		}
+		const shadow = shadowId !== undefined ? new MinimalEditsShadowRecorder() : undefined;
 
 		const result: TextEdit[] = [];
 		let lastEol: EndOfLineSequence | undefined = undefined;
@@ -281,7 +309,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 			}
 
 			// compute diff between original and edit.text
-			const changes = stringDiff(original, text, pretty);
+			const changes = shadow ? shadow.measure(original, text, () => stringDiff(original, text, pretty)) : stringDiff(original, text, pretty);
 			const editOffset = model.offsetAt(Range.lift(range).getStartPosition());
 			const newEdits: TextEdit[] = [];
 			let useOriginalEdit = false;
@@ -318,6 +346,10 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 
 		if (typeof lastEol === 'number') {
 			result.push({ eol: lastEol, text: '', range: { startLineNumber: 0, startColumn: 0, endLineNumber: 0, endColumn: 0 } });
+		}
+
+		if (shadowId !== undefined && shadow) {
+			this._diffShadowRuns.scheduleMinimalEdits(shadowId, shadow.toInput());
 		}
 
 		return result;

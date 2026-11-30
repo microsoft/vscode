@@ -8,6 +8,7 @@ import sinon from 'sinon';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../../base/common/errors.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { Position } from '../../../common/core/position.js';
 import { IRange, Range } from '../../../common/core/range.js';
 import { TextEdit } from '../../../common/languages.js';
@@ -17,6 +18,7 @@ import { ILinesDiffComputer, LinesDiff } from '../../../common/diff/linesDiffCom
 import { resolveLinesDiffComputerWithFallback } from '../../../common/diff/linesDiffWithFallback.js';
 import { EditorWorker } from '../../../common/services/editorWebWorker.js';
 import { DiffAlgorithmName } from '../../../common/services/editorWorker.js';
+import { diffShadowLimits, IDiffShadowCandidate, IDiffShadowMeasurement } from '../../../common/services/diffShadow.js';
 import { ICommonModel } from '../../../common/services/textModelSync/textModelSync.impl.js';
 import { createTextModel } from '../testTextModel.js';
 
@@ -172,6 +174,108 @@ suite('EditorWebWorker', () => {
 			'it is followed by #3', //20
 			'and finished with the fourth.', //29
 		]);
+	});
+
+	suite('diff shadow runs', () => {
+
+		class ShadowWorker extends WorkerWithModels {
+			candidateRuns = 0;
+			candidate: IDiffShadowCandidate | undefined = {
+				wasm: true,
+				linesDiffComputer: new DefaultLinesDiffComputer(),
+				computeStringDiff: (original, modified) => {
+					this.candidateRuns++;
+					return { changes: 1, changedChars: original.length + modified.length, hitTimeout: false };
+				},
+			};
+
+			protected override _getLoadedDiffShadowCandidate(): IDiffShadowCandidate | undefined {
+				return this.candidate;
+			}
+		}
+
+		function withShadowWorker<T>(fn: (worker: ShadowWorker) => Promise<T>): Promise<T> {
+			return runWithFakedTimers({}, async () => {
+				const worker = new ShadowWorker();
+				try {
+					return await fn(worker);
+				} finally {
+					worker.dispose();
+				}
+			});
+		}
+
+		function withoutTimings(m: IDiffShadowMeasurement | undefined) {
+			return m && { ...m, currentMs: m.currentMs >= 0, candidateMs: m.candidateMs >= 0 };
+		}
+
+		test('minimal edits: returns the result first and measures the candidate afterwards', () => withShadowWorker(async worker => {
+			const uri = worker.addModel(['This is line one']).uri.toString();
+			const edits = await worker.$computeMoreMinimalEdits(uri, [{ text: 'This is line One', range: new Range(1, 1, 1, 17) }], false, 1);
+			const candidateRunsBeforeResult = worker.candidateRuns;
+			const measurement = await worker.$takeDiffShadowMeasurement(1);
+
+			assert.deepStrictEqual({ edits, candidateRunsBeforeResult, measurement: withoutTimings(measurement) }, {
+				edits: [{ text: 'O', range: { startLineNumber: 1, startColumn: 14, endLineNumber: 1, endColumn: 15 } }],
+				candidateRunsBeforeResult: 0,
+				measurement: {
+					caller: 'minimalEdits', currentMs: true, candidateMs: true, originalLength: 16, modifiedLength: 16, diffCount: 1,
+					currentChanges: 1, candidateChanges: 1, changedCharsCurrent: 2, changedCharsCandidate: 32,
+					candidateTimedOut: false, candidateError: false, wasm: true,
+				},
+			});
+		}));
+
+		test('dirty diff: measures the candidate on the same lines', () => withShadowWorker(async worker => {
+			const original = worker.addModel(['a', 'b', 'c']).uri.toString();
+			const modified = worker.addModel(['a', 'B', 'c']).uri.toString();
+			const changes = await worker.$computeDirtyDiff(original, modified, false, 2);
+			const measurement = await worker.$takeDiffShadowMeasurement(2);
+
+			assert.deepStrictEqual({ changes: changes?.map(c => ({ ...c })), measurement: withoutTimings(measurement) }, {
+				changes: [{ originalStartLineNumber: 2, originalEndLineNumber: 2, modifiedStartLineNumber: 2, modifiedEndLineNumber: 2, charChanges: undefined }],
+				measurement: {
+					caller: 'dirtyDiff', currentMs: true, candidateMs: true, originalLength: 6, modifiedLength: 6, diffCount: 1,
+					currentChanges: 1, candidateChanges: 1, changedCharsCurrent: 4, changedCharsCandidate: 4,
+					candidateTimedOut: false, candidateError: false, wasm: true,
+				},
+			});
+		}));
+
+		test('skips if @vscode/diff is not loaded, the input is too large, or the candidate throws', () => withShadowWorker(async worker => {
+			const uri = worker.addModel(['abc']).uri.toString();
+			const large = 'x'.repeat(diffShadowLimits.maxInputLength);
+
+			worker.candidate = undefined;
+			await worker.$computeMoreMinimalEdits(uri, [{ text: 'abd', range: new Range(1, 1, 1, 4) }], false, 1);
+			const notLoaded = await worker.$takeDiffShadowMeasurement(1);
+
+			worker.candidate = { wasm: false, linesDiffComputer: new DefaultLinesDiffComputer(), computeStringDiff: () => { throw new Error('candidate failed'); } };
+			const largeOriginal = worker.addModel([large]).uri.toString();
+			await worker.$computeDirtyDiff(largeOriginal, uri, false, 2);
+			const tooLarge = await worker.$takeDiffShadowMeasurement(2);
+
+			await worker.$computeMoreMinimalEdits(uri, [{ text: 'abd', range: new Range(1, 1, 1, 4) }], false, 3);
+			const failed = await worker.$takeDiffShadowMeasurement(3);
+
+			assert.deepStrictEqual({ notLoaded, tooLarge, failed: withoutTimings(failed) }, {
+				notLoaded: undefined,
+				tooLarge: undefined,
+				failed: {
+					caller: 'minimalEdits', currentMs: true, candidateMs: false, originalLength: 3, modifiedLength: 3, diffCount: 1,
+					currentChanges: 1, candidateChanges: -1, changedCharsCurrent: 2, changedCharsCandidate: -1,
+					candidateTimedOut: false, candidateError: true, wasm: false,
+				},
+			});
+		}));
+
+		test('disposing the worker cancels pending shadow runs', () => withShadowWorker(async worker => {
+			const uri = worker.addModel(['abc']).uri.toString();
+			await worker.$computeMoreMinimalEdits(uri, [{ text: 'abd', range: new Range(1, 1, 1, 4) }], false, 1);
+			const measurement = worker.$takeDiffShadowMeasurement(1);
+			worker.dispose();
+			assert.deepStrictEqual({ measurement: await measurement, candidateRuns: worker.candidateRuns }, { measurement: undefined, candidateRuns: 0 });
+		}));
 	});
 
 	function assertPositionAt(offset: number, line: number, column: number) {

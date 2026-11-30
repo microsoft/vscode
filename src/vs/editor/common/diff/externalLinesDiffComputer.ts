@@ -35,14 +35,26 @@ function loadExternalModule(): Promise<ExternalDiffModule> {
 }
 
 const externalComputers = new Map<boolean, Promise<ILinesDiffComputer>>();
+const loadedExternalComputers = new Map<boolean, IExternalDiffComputer>();
 
 export function getExternalLinesDiffComputer(useWasm: boolean): Promise<ILinesDiffComputer> {
 	let computer = externalComputers.get(useWasm);
 	if (!computer) {
-		computer = loadExternalModule().then(m => createExternalLinesDiffComputer(m, useWasm));
+		computer = loadExternalModule().then(async m => {
+			const external = await m.createDiffComputer({ useWasm });
+			loadedExternalComputers.set(useWasm, external);
+			return new ExternalLinesDiffComputer(external);
+		});
 		externalComputers.set(useWasm, computer);
 	}
 	return computer;
+}
+
+/**
+ * The `@vscode/diff` computer if a diff already loaded it. Never triggers loading.
+ */
+export function getLoadedExternalDiffComputer(useWasm: boolean): IExternalDiffComputer | undefined {
+	return loadedExternalComputers.get(useWasm);
 }
 
 export async function createExternalLinesDiffComputer(externalModule: ExternalDiffModule, useWasm: boolean): Promise<ILinesDiffComputer> {
@@ -52,7 +64,7 @@ export async function createExternalLinesDiffComputer(externalModule: ExternalDi
 /**
  * Adapts the offset-based string edit of `@vscode/diff` to line range mappings.
  */
-class ExternalLinesDiffComputer implements ILinesDiffComputer {
+export class ExternalLinesDiffComputer implements ILinesDiffComputer {
 	constructor(private readonly _computer: IExternalDiffComputer) { }
 
 	computeDiff(originalLines: string[], modifiedLines: string[], options: ILinesDiffComputerOptions): LinesDiff {
