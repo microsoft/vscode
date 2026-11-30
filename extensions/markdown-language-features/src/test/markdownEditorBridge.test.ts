@@ -183,6 +183,7 @@ suite('Markdown editor bridge', () => {
 			}
 
 			// The first undo removes " world" as a single step rather than just "d", the second "hello"
+			await undoStops.settled();
 			assert.deepStrictEqual(undoStops.textsAfterUndo(), ['hello', '']);
 		} finally {
 			undoStops.dispose();
@@ -218,6 +219,7 @@ suite('Markdown editor bridge', () => {
 			await until(() => document.getText() === phrase && client.getContent() === phrase, () => [document.getText(), client.getContent()]);
 
 			// Undo must still remove " world" first and then "hello"
+			await undoStops.settled();
 			assert.deepStrictEqual(undoStops.textsAfterUndo(), ['hello', '']);
 		} finally {
 			undoStops.dispose();
@@ -294,6 +296,7 @@ suite('Markdown editor bridge', () => {
 			await until(() => document.getText() === 'abbar!' && client.getContent() === 'abbar!', () => [document.getText(), client.getContent()]);
 
 			// Undo 1 removes "!" (typed after the paste), undo 2 the short paste "bar" without "b", undo 3 "ab" together
+			await undoStops.settled();
 			assert.deepStrictEqual(undoStops.textsAfterUndo(), ['abbar', 'ab', '']);
 		} finally {
 			undoStops.dispose();
@@ -455,29 +458,40 @@ function type(client: WebEditorClient, offset: number, text: string): void {
  */
 class UndoStopRecorder implements vscode.Disposable {
 	readonly #steps: { readonly textBefore: string; readonly undoStopBefore: boolean; readonly undoStopAfter: boolean }[] = [];
+	readonly #pending = new Set<Promise<boolean>>();
 	readonly #applyEdit = vscode.workspace.applyEdit;
 	readonly #applyEditSequence = vscode.workspace.applyEditSequence;
 
 	constructor(readonly document: vscode.TextDocument) {
-		vscode.workspace.applyEdit = async (edit, metadata) => {
+		vscode.workspace.applyEdit = (edit, metadata) => this.#track(async () => {
 			const textBefore = document.getText();
 			const applied = await this.#applyEdit(edit, metadata);
 			if (applied) {
 				this.#record(textBefore, edit, metadata);
 			}
 			return applied;
-		};
-		vscode.workspace.applyEditSequence = async steps => {
+		});
+		vscode.workspace.applyEditSequence = steps => this.#track(async () => {
 			const textBefore = document.getText();
 			const applied = await this.#applyEditSequence(steps);
 			if (applied) {
 				steps.reduce((text, step) => this.#record(text, step.edit, step.metadata), textBefore);
 			}
 			return applied;
-		};
+		});
 	}
 
-	/** The document's text after each undo, starting with the most recent undo step. */
+	/**
+	 * Waits until all wrapped calls have returned. The document can show an edit's text
+	 * before its `applyEdit` call returns, and steps are only recorded when it returns.
+	 */
+	async settled(): Promise<void> {
+		while (this.#pending.size > 0) {
+			await Promise.all(this.#pending);
+		}
+	}
+
+	/** The document's text after each undo, starting with the most recent undo step. Call {@link settled} first. */
 	textsAfterUndo(): string[] {
 		return this.#steps
 			.filter((step, i) => i === 0 || step.undoStopBefore || this.#steps[i - 1].undoStopAfter)
@@ -488,6 +502,14 @@ class UndoStopRecorder implements vscode.Disposable {
 	dispose(): void {
 		vscode.workspace.applyEdit = this.#applyEdit;
 		vscode.workspace.applyEditSequence = this.#applyEditSequence;
+	}
+
+	#track(apply: () => Promise<boolean>): Promise<boolean> {
+		const result = apply();
+		this.#pending.add(result);
+		const remove = () => { this.#pending.delete(result); };
+		result.then(remove, remove);
+		return result;
 	}
 
 	#record(textBefore: string, edit: vscode.WorkspaceEdit, metadata: vscode.WorkspaceEditMetadata | undefined): string {
