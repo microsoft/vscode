@@ -1118,10 +1118,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			case RenderLineNumbersType.Custom:
 				return lineNumbers.renderFn ? lineNumbers.renderFn(modelLineNumber) : '';
 			case RenderLineNumbersType.Relative: {
-				// The DOM `LineNumbersOverlay` draws the cursor line's number,
-				// left-aligned, above the canvas: the renderer right-aligns labels.
 				const diff = Math.abs(this._primaryCursorModelLineNumber() - modelLineNumber);
-				return diff === 0 ? '' : String(diff);
+				return diff === 0 ? String(modelLineNumber) : String(diff);
 			}
 			case RenderLineNumbersType.Interval: {
 				if (this._primaryCursorModelLineNumber() === modelLineNumber) {
