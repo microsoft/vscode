@@ -7,7 +7,7 @@ import { IGitHubService } from '../../../../../workbench/contrib/sessions/browse
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import assert from 'assert';
 import sinon from 'sinon';
-import { $, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
 import { DeferredPromise, retry, timeout } from '../../../../../base/common/async.js';
 import { IDelayedHoverOptions, isManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
@@ -8585,18 +8585,28 @@ suite('Sessions - SessionsList', () => {
 			const state = () => ({
 				inbox: list.getItemRow({ section: SessionInboxSection.ReadyForYou })?.getAttribute('aria-expanded'),
 				done: list.getItemRow({ section: SessionInboxSection.Acknowledged })?.getAttribute('aria-expanded'),
+				inboxFocused: list.getItemRow({ section: SessionInboxSection.ReadyForYou })?.classList.contains('focused'),
 			});
 			const send = (target: HTMLElement, key: string, modifiers: KeyboardEventInit = {}) => {
-				const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...modifiers });
+				const keyCode = key === 'ArrowLeft' ? 37 : 39;
+				const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, keyCode, ...modifiers });
 				target.dispatchEvent(event);
 				return event.defaultPrevented;
 			};
 			const initial = state();
 			const row = () => list.getItemRow({ section: SessionInboxSection.Acknowledged })!;
+			let bubbled = 0;
+			const tree = list.element.querySelector<HTMLElement>('.monaco-list')!;
+			disposables.add(addDisposableListener(tree, 'keydown', event => {
+				if (event.target === row()) {
+					bubbled++;
+				}
+			}));
 			const expanded = send(row(), 'ArrowRight');
 			const afterExpand = state();
 			send(row(), 'ArrowRight');
 			const afterRepeatedExpand = state();
+			const handledBubbled = bubbled;
 			const nested = send(row().querySelector<HTMLElement>('.session-section-label')!, 'ArrowLeft');
 			const modified = send(row(), 'ArrowLeft', { altKey: true });
 			const afterIgnored = state();
@@ -8608,20 +8618,21 @@ suite('Sessions - SessionsList', () => {
 			list = create();
 
 			assert.deepStrictEqual({
-				initial, expanded, afterExpand, afterRepeatedExpand, nested, modified, afterIgnored,
+				initial, expanded, afterExpand, afterRepeatedExpand, handledBubbled, nested, modified, afterIgnored,
 				collapsed, afterCollapse, afterRepeatedCollapse, restored: state(),
 			}, {
-				initial: { inbox: 'true', done: 'false' },
+				initial: { inbox: 'true', done: 'false', inboxFocused: true },
 				expanded: true,
-				afterExpand: { inbox: 'true', done: 'true' },
-				afterRepeatedExpand: { inbox: 'true', done: 'true' },
+				afterExpand: { inbox: 'true', done: 'true', inboxFocused: true },
+				afterRepeatedExpand: { inbox: 'true', done: 'true', inboxFocused: true },
+				handledBubbled: 0,
 				nested: false,
 				modified: false,
-				afterIgnored: { inbox: 'true', done: 'true' },
+				afterIgnored: { inbox: 'true', done: 'true', inboxFocused: true },
 				collapsed: true,
-				afterCollapse: { inbox: 'true', done: 'false' },
-				afterRepeatedCollapse: { inbox: 'true', done: 'false' },
-				restored: { inbox: 'true', done: 'false' },
+				afterCollapse: { inbox: 'true', done: 'false', inboxFocused: true },
+				afterRepeatedCollapse: { inbox: 'true', done: 'false', inboxFocused: true },
+				restored: { inbox: 'true', done: 'false', inboxFocused: false },
 			});
 		});
 

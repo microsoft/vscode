@@ -1416,7 +1416,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			} else {
 				this.tree.collapse(element);
 			}
-		}));
+		}, true));
 		this.selectedSessions = observableFromEvent(this, this.tree.onDidChangeSelection,
 			() => this.tree.getSelection().filter((item): item is ISession => !!item && isSessionItem(item)));
 		this.findController = this._register(new SessionsListFindController(this.tree, this.searchFilter, this.contextViewService, {

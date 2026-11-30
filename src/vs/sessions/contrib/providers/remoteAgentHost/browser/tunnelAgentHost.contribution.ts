@@ -101,7 +101,6 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 
 		// Reconcile providers when the tunnel cache changes
 		this._register(this._tunnelService.onDidChangeTunnels(() => {
-			this._rememberLocalTunnel(this._remoteTunnelStatus);
 			this._syncHostedTunnelSuppression();
 			this._reconcileProviders();
 		}));
@@ -188,7 +187,8 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 	}
 
 	private _isHostedTunnel(tunnel: Pick<ITunnelInfo, 'tunnelId' | 'name'>): boolean {
-		return isTunnelHosted(this._remoteTunnelStatus.type === 'connected' ? this._remoteTunnelStatus.info : undefined, tunnel);
+		const info = this._remoteTunnelStatus.type === 'connected' ? this._remoteTunnelStatus.info : undefined;
+		return !!info && (info.tunnelId ? isTunnelHosted(info, tunnel) : tunnel.tunnelId === this._localTunnelId.get());
 	}
 
 	/** Whether the tunnel belongs to this computer, either hosted now or remembered from earlier sharing. */
@@ -203,23 +203,19 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		}
 		this._rememberLocalTunnel(this._remoteTunnelStatus);
 		this._syncHostedTunnelSuppression();
+		if (this._remoteTunnelStatus.type === 'connected' && !this._remoteTunnelStatus.info.tunnelId) {
+			void this._silentStatusCheck();
+		}
 	}
 
-	/**
-	 * Remembers the tunnel this computer hosts so its row can be labeled even
-	 * while sharing is off. The ID is kept until this computer hosts a different
-	 * tunnel: discovery can report an empty list on transient failures, and a
-	 * stale ID cannot match another machine's tunnel.
-	 */
-	private _rememberLocalTunnel(status: TunnelStatus): void {
+	/** Remember the hosted tunnel across sharing restarts. */
+	private _rememberLocalTunnel(status: TunnelStatus, discovered?: readonly ITunnelInfo[]): void {
 		if (status.type !== 'connected') {
 			return;
 		}
 		let tunnelId = status.info.tunnelId;
-		if (!tunnelId) {
-			// Older tunnel CLIs only report the name. Remember the ID only when
-			// the cached name identifies a single tunnel.
-			const matches = this._tunnelService.getCachedTunnels().filter(tunnel => isTunnelHosted(status.info, tunnel));
+		if (!tunnelId && discovered) {
+			const matches = discovered.filter(tunnel => isTunnelHosted(status.info, tunnel));
 			if (matches.length === 1) {
 				tunnelId = matches[0].tunnelId;
 			}
@@ -533,6 +529,9 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		// slower, older result must not undo a newer one's names, removals, or statuses.
 		if (onlineTunnels && discoveryId > this._lastAppliedDiscovery) {
 			this._lastAppliedDiscovery = discoveryId;
+			// Name-only identities must be resolved against the complete result, not intermediate cache events.
+			this._rememberLocalTunnel(this._remoteTunnelStatus, onlineTunnels);
+			this._syncHostedTunnelSuppression();
 			const onlineIds = new Set(onlineTunnels.map(t => t.tunnelId));
 			// Remove cached tunnels that no longer exist on the account
 			for (const tunnel of cached) {
@@ -558,7 +557,6 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 					this._tunnelService.cacheTunnel(tunnel, 'github');
 				}
 			}
-
 			// Update online/offline status based on hostConnectionCount for
 			// tunnels that do not currently have a service-owned connection.
 			const onlineTunnelMap = new Map(onlineTunnels.map(t => [t.tunnelId, t]));

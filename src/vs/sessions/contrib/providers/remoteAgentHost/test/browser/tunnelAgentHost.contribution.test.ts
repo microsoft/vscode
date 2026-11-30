@@ -27,7 +27,7 @@ import {
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { InMemoryStorageService, IStorageService, StorageScope } from '../../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
@@ -788,7 +788,7 @@ suite('TunnelAgentHostContribution', () => {
 	});
 
 	for (const cachedFirst of [true, false]) {
-		test(`keeps a name-identified local tunnel hidden after sharing stops (cached first: ${cachedFirst})`, () => {
+		test(`keeps a name-identified local tunnel hidden after sharing stops (cached first: ${cachedFirst})`, async () => {
 			const tunnelService = store.add(new StubTunnelService());
 			const remoteService = store.add(new StubRemoteAgentHostService());
 			const remoteTunnelService = store.add(new StubRemoteTunnelService());
@@ -807,6 +807,7 @@ suite('TunnelAgentHostContribution', () => {
 			const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
 			const tunnel = { tunnelId: 'local', clusterId: 'use', name: 'This Computer' };
 			const address = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+			tunnelService.setListed([{ ...tunnel, tags: [], protocolVersion: 6, hostConnectionCount: 1 }]);
 			if (cachedFirst) {
 				tunnelService.setCached([tunnel]);
 			}
@@ -814,6 +815,7 @@ suite('TunnelAgentHostContribution', () => {
 			if (!cachedFirst) {
 				tunnelService.setCached([tunnel]);
 			}
+			await (contribution as unknown as { _silentStatusCheck(): Promise<void> })._silentStatusCheck();
 			const provider = contribution.stubProviders.get(address)!;
 			const hiddenWhileSharing = !provider.published;
 			remoteTunnelService.setStatus({ type: 'disconnected' });
@@ -833,6 +835,65 @@ suite('TunnelAgentHostContribution', () => {
 				hiddenWhileSharing: true,
 				afterSharingStops: { published: false, wired: 0 },
 				afterReplacement: { published: true, wired: 1 },
+			});
+		});
+	}
+
+	for (const { remoteFirst, previouslyRemembered } of [
+		{ remoteFirst: true, previouslyRemembered: true },
+		{ remoteFirst: true, previouslyRemembered: false },
+		{ remoteFirst: false, previouslyRemembered: true },
+		{ remoteFirst: false, previouslyRemembered: false },
+	]) {
+		test(`does not remember an ambiguous name during discovery (remote first: ${remoteFirst}, remembered: ${previouslyRemembered})`, async () => {
+			const tunnelService = store.add(new StubTunnelService());
+			const remoteService = store.add(new StubRemoteAgentHostService());
+			const remoteTunnelService = store.add(new StubRemoteTunnelService());
+			const storageService = store.add(new InMemoryStorageService());
+			if (previouslyRemembered) {
+				storageService.store('tunnelAgentHost.localTunnelId', 'local', StorageScope.APPLICATION, StorageTarget.MACHINE);
+			}
+			const instantiationService = createInstantiationService();
+			instantiationService.stub(IStorageService, storageService);
+			instantiationService.stub(ITunnelAgentHostService, tunnelService);
+			instantiationService.stub(IRemoteAgentHostService, remoteService);
+			instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+			instantiationService.stub(INotificationService, new TestNotificationService());
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None });
+			instantiationService.stub(ITelemetryService, { publicLog2: () => { } });
+			instantiationService.stub(IHostService, new StubHostService());
+			instantiationService.stub(IRemoteTunnelService, remoteTunnelService);
+			instantiationService.stub(IAgentHostFilterService, new StubFilterService());
+			const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+			const tunnel = (tunnelId: string): ITunnelInfo => ({ tunnelId, clusterId: 'use', name: 'Same Name', tags: [], protocolVersion: 6, hostConnectionCount: 1 });
+			const remote = tunnel('remote');
+			const local = tunnel('local');
+			const address = `${TUNNEL_ADDRESS_PREFIX}remote`;
+			tunnelService.setListed(remoteFirst ? [remote, local] : [local, remote]);
+			remoteService.addConnection(
+				{ address, name: remote.name, clientId: 'remote', status: RemoteAgentHostConnectionStatus.connected },
+				new class extends mock<IAgentConnection>() { }(),
+			);
+			remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: remote.name, isAttached: false }, serviceInstallFailed: false });
+			await (contribution as unknown as { _silentStatusCheck(): Promise<void> })._silentStatusCheck();
+			remoteService.fireConnectionChange();
+			const provider = contribution.stubProviders.get(address)!;
+			const sharing = { remembered: storageService.get('tunnelAgentHost.localTunnelId', StorageScope.APPLICATION), published: provider.published, disconnects: [...tunnelService.disconnectCalls] };
+			remoteTunnelService.setStatus({ type: 'disconnected' });
+			remoteService.fireConnectionChange();
+			const stopped = { published: provider.published, suppressed: tunnelService.isAutoConnectSuppressed('remote') };
+			contribution.dispose();
+			const cached = tunnelService.getCachedTunnels();
+			tunnelService.setCached([]);
+			const reloaded = store.add(instantiationService.createInstance(TestTunnelContribution));
+			tunnelService.setCached(cached);
+
+			assert.deepStrictEqual({ sharing, stopped, reloaded: reloaded.stubProviders.get(address)!.published }, {
+				sharing: { remembered: previouslyRemembered ? 'local' : undefined, published: true, disconnects: [] },
+				stopped: { published: true, suppressed: false },
+				reloaded: true,
 			});
 		});
 	}
