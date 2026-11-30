@@ -4130,6 +4130,33 @@ suite('ProtocolServerHandler', () => {
 		}, { connected: true, hostPings: [] });
 	}));
 
+	test('restartAgentHost is advertised to direct clients only when the host can restart, and answers before restarting', async () => {
+		const restarts: string[] = [];
+		const localServer = disposables.add(new MockProtocolServer());
+		disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, localServer, { requestRestart: () => restarts.push('restart') },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new MockProtocolTransport());
+		localServer.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'restart-client' }));
+		const initialize = findResponse(transport.sent, 1);
+		assert.ok(initialize && hasKey(initialize, { result: true }));
+		const response = waitForResponse(transport, 2);
+		transport.simulateMessage(request(2, 'vscode/restartAgentHost', undefined));
+		const succeeded = hasKey(await response, { result: true });
+		const beforeRestart = [...restarts];
+		await timeout(150);
+		const withoutRestart = findResponse(connectClient('no-restart').sent, 1);
+		assert.deepStrictEqual({
+			advertised: (initialize.result as InitializeResult)._meta?.['vscode.agentHost.restart'],
+			advertisedWithoutRestart: withoutRestart && hasKey(withoutRestart, { result: true }) ? (withoutRestart.result as InitializeResult)._meta?.['vscode.agentHost.restart'] : 'no response',
+			succeeded, beforeRestart, restarts,
+		}, { advertised: true, advertisedWithoutRestart: undefined, succeeded: true, beforeRestart: [], restarts: ['restart'] });
+	});
+
 	for (const operation of ['install', 'rotate', 'remove', 'refresh'] as const) {
 		test(`sandbox certificate ${operation} validates requests and forwards opaque chat identities`, async () => {
 			const calls: { chat: string; scopeId: string }[] = [];

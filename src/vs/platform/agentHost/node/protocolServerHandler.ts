@@ -6,6 +6,7 @@
 import { createChatUriError } from '../common/agentHostChatMinting.js';
 import { sandboxCertificateInstallationCapability, sandboxCertificateRefreshCapability, sandboxCertificateRemovalCapability, sandboxCertificateRotationCapability } from '../common/meta/agentSandboxCertificate.js';
 import { InstallSandboxCertificateExtensionMethod, RefreshSandboxCertificateExtensionMethod, RemoveSandboxCertificateExtensionMethod, RotateSandboxCertificateExtensionMethod, sandboxCertificateParamsValidator } from '../common/sandboxCertificateProtocol.js';
+import { agentHostRestartCapability, CheckSandboxRequirementsExtensionMethod, RestartAgentHostExtensionMethod, sandboxRequirementsCapability, sandboxRequirementsParamsValidator, VerifySandboxRequirementsExtensionMethod } from '../common/sandboxRequirementsProtocol.js';
 import { LoadClientCertificatesExtensionMethod, loadClientCertificatesResultValidator } from '../common/clientCertificatesProtocol.js';
 import { supportsAgentHostClientCertificates } from '../common/meta/agentHostClientCertificatesMeta.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationResultValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationResultValidator, ResolveClientProxyExtensionMethod, resolveClientProxyResultValidator } from '../common/clientProxyProtocol.js';
@@ -673,6 +674,12 @@ export interface IProtocolServerConfig {
 	 */
 	readonly allowExtensionMethods?: boolean;
 	/**
+	 * Shuts the host process down so its launcher starts it again. Offered to
+	 * direct clients through `vscode/restartAgentHost` only when set, because
+	 * only the process entry point knows how its launcher handles the exit.
+	 */
+	readonly requestRestart?: () => void;
+	/**
 	 * Whether to serve the Dev Container methods and advertise their capabilities.
 	 * Defaults to {@link allowExtensionMethods}. Unlike host-control methods, they
 	 * only manage Dev Containers and relay to their agent hosts.
@@ -1279,6 +1286,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							? { [sandboxCertificateRemovalCapability]: true } : {}),
 						...(this._agentService.refreshSandboxCertificate && transport.relayClientId === undefined && !transport.relayPassive
 							? { [sandboxCertificateRefreshCapability]: true } : {}),
+						...(this._config.allowExtensionMethods !== false && this._agentService.checkSandboxRequirements && this._agentService.verifySandboxRequirements
+							&& transport.relayClientId === undefined && !transport.relayPassive
+							? { [sandboxRequirementsCapability]: true } : {}),
+						...(this._config.allowExtensionMethods !== false && this._config.requestRestart
+							&& transport.relayClientId === undefined && !transport.relayPassive
+							? { [agentHostRestartCapability]: true } : {}),
 						...this._getGitHubEnvironmentMeta(transport),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
@@ -4464,6 +4477,28 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					return Promise.reject(new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'chat and scopeId must be non-empty'));
 				}
 				return this._agentService[operation]!(chat, scopeId);
+			}
+			case CheckSandboxRequirementsExtensionMethod:
+			case VerifySandboxRequirementsExtensionMethod: {
+				const operation = method === CheckSandboxRequirementsExtensionMethod ? 'checkSandboxRequirements' : 'verifySandboxRequirements';
+				if (!this._agentService[operation] || client.transport.relayClientId !== undefined || client.transport.relayPassive) {
+					return undefined;
+				}
+				const validated = sandboxRequirementsParamsValidator.validate(params);
+				if (validated.error) {
+					return Promise.reject(new ProtocolError(JsonRpcErrorCodes.InvalidParams, validated.error.message));
+				}
+				return this._agentService[operation]!(validated.content.provider);
+			}
+			case RestartAgentHostExtensionMethod: {
+				const requestRestart = this._config.requestRestart;
+				if (!requestRestart || client.transport.relayClientId !== undefined || client.transport.relayPassive) {
+					return undefined;
+				}
+				this._logService.info(`[ProtocolServerHandler] Client ${client.clientId} requested an agent host restart`);
+				// Answer first: the restart closes this connection.
+				setTimeout(requestRestart, 100);
+				return Promise.resolve();
 			}
 			case 'shutdown':
 				return this._agentService.shutdown();
