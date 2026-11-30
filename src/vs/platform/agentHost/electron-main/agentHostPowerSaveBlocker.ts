@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { spawn } from 'child_process';
+import { Readable } from 'stream';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Event } from '../../../base/common/event.js';
 import { Disposable, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
@@ -18,15 +19,52 @@ interface IAgentHostPowerRuntime {
 	readonly pollInterval: number;
 	readonly onDidChangeOnBatteryPower: Event<boolean>;
 	isOnBatteryPower(): boolean | Promise<boolean>;
-	watchPowerChanges?(onChange: () => void, onError: (error: Error) => void): IDisposable;
+	/**
+	 * Watches for power source changes. `onChange` receives whether the new
+	 * source is battery power, or `undefined` when it is unknown.
+	 */
+	watchPowerChanges?(onChange: (onBattery: boolean | undefined) => void, onError: (error: Error) => void): IDisposable;
 	createPowerSaveBlocker(): IDisposable;
 }
 
-function watchMacPowerChanges(onChange: () => void, onError: (error: Error) => void): IDisposable {
-	const child = spawn('/usr/bin/pmset', ['-g', 'pslog'], { stdio: ['ignore', 'pipe', 'pipe'] });
+interface IPowerMonitorProcess {
+	readonly stdout: Readable;
+	readonly stderr: Readable;
+	on(event: 'error', listener: (error: Error) => void): unknown;
+	on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+	kill(): boolean;
+}
+
+const powerSourcePattern = /Now drawing from '(?<source>[^']+)'/;
+
+/**
+ * Follows `pmset -g pslog`, which reports `Now drawing from '<source>'`
+ * whenever the power source changes.
+ */
+export function watchMacPowerChanges(
+	onChange: (onBattery: boolean | undefined) => void,
+	onError: (error: Error) => void,
+	spawnMonitor: () => IPowerMonitorProcess = () => spawn('/usr/bin/pmset', ['-g', 'pslog'], { stdio: ['ignore', 'pipe', 'pipe'] }),
+): IDisposable {
+	const child = spawnMonitor();
 	let disposed = false;
+	let stdout = '';
 	let stderr = '';
-	child.stdout.on('data', onChange);
+	child.stdout.on('data', (data: Buffer) => {
+		if (disposed) {
+			return;
+		}
+		const lines = (stdout + data.toString()).split('\n');
+		stdout = lines.pop()!.slice(-4096);
+		let onBattery: boolean | undefined;
+		for (const line of lines) {
+			const source = powerSourcePattern.exec(line)?.groups?.source;
+			if (source) {
+				onBattery = source === 'Battery Power';
+			}
+		}
+		onChange(onBattery);
+	});
 	child.stderr.on('data', (data: Buffer) => stderr = (stderr + data.toString()).slice(-4096));
 	child.on('error', error => {
 		if (!disposed) {
@@ -105,7 +143,13 @@ export class AgentHostElectronPowerSaveBlocker extends Disposable {
 		this._poll.cancel();
 		try {
 			if (!this._allowOnBattery && !this._powerWatcher.value && this._powerRuntime.watchPowerChanges) {
-				this._powerWatcher.value = this._powerRuntime.watchPowerChanges(() => void this._update(), error => {
+				this._powerWatcher.value = this._powerRuntime.watchPowerChanges(onBattery => {
+					if (onBattery && this._allowOnBattery === false) {
+						// Release now rather than waiting for the probe, which may be slow.
+						this._blocker.clear();
+					}
+					void this._update();
+				}, error => {
 					this._powerWatcher.clear();
 					this._logService.warn('[AgentHostKeepAwake] Cannot monitor power source changes', error);
 				});

@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { EventEmitter } from 'events';
+import { Readable } from 'stream';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -11,7 +13,7 @@ import { runWithFakedTimers } from '../../../../base/test/common/timeTravelSched
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { toAgentHostPowerSaveBlockerMessage } from '../../common/agentHostPowerSaveBlocker.js';
-import { AgentHostElectronPowerSaveBlocker } from '../../electron-main/agentHostPowerSaveBlocker.js';
+import { AgentHostElectronPowerSaveBlocker, watchMacPowerChanges } from '../../electron-main/agentHostPowerSaveBlocker.js';
 
 suite('AgentHostElectronPowerSaveBlocker', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -25,7 +27,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 	function createBlocker(
 		supportsBatteryPower = true,
 		powerSource: () => boolean | Promise<boolean> = () => onBattery,
-		watchPowerChanges?: (onChange: () => void, onError: (error: Error) => void) => IDisposable,
+		watchPowerChanges?: (onChange: (onBattery: boolean | undefined) => void, onError: (error: Error) => void) => IDisposable,
 	): AgentHostElectronPowerSaveBlocker {
 		const log = new class extends NullLogService {
 			override warn(message: string): void {
@@ -118,7 +120,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 
 	test('responds to native power changes and restarts a failed monitor', async () => {
 		await runWithFakedTimers({}, async () => {
-			let onChange: () => void = () => { throw new Error('No monitor'); };
+			let onChange: (onBattery: boolean | undefined) => void = () => { throw new Error('No monitor'); };
 			let onError: (error: Error) => void = () => { throw new Error('No monitor'); };
 			let watches = 0;
 			let unwatches = 0;
@@ -131,7 +133,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 			blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
 			await timeout(0);
 			onBattery = true;
-			onChange();
+			onChange(undefined);
 			await timeout(0);
 			onError(new Error('Monitor exited'));
 			onBattery = false;
@@ -144,8 +146,33 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 		});
 	});
 
+	test('releases immediately when the monitor reports battery power and reacquires after confirming AC', async () => {
+		const pending = [new DeferredPromise<boolean>(), new DeferredPromise<boolean>(), new DeferredPromise<boolean>()];
+		let next = 0;
+		let onChange: (onBattery: boolean | undefined) => void = () => { throw new Error('No monitor'); };
+		const blocker = createBlocker(true, () => pending[next++].p, change => {
+			onChange = change;
+			return toDisposable(() => { });
+		});
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		await pending[0].complete(false);
+		onChange(true);
+		const released = { starts, stops };
+		onChange(false);
+		const whileProbing = { starts, stops };
+		await pending[1].complete(false);
+		await pending[2].complete(false);
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'release' }));
+		assert.deepStrictEqual({ released, whileProbing, starts, stops }, {
+			released: { starts: 1, stops: 1 },
+			whileProbing: { starts: 1, stops: 1 },
+			starts: 2,
+			stops: 2,
+		});
+	});
+
 	test('ignores a late power monitor event after disposal', async () => {
-		let onChange: () => void = () => { throw new Error('No monitor'); };
+		let onChange: (onBattery: boolean | undefined) => void = () => { throw new Error('No monitor'); };
 		let watches = 0;
 		const blocker = createBlocker(true, () => onBattery, change => {
 			watches++;
@@ -155,7 +182,7 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
 		await Promise.resolve();
 		blocker.dispose();
-		onChange();
+		onChange(true);
 		assert.deepStrictEqual({ probes, starts, stops, watches }, { probes: 1, starts: 1, stops: 1, watches: 1 });
 	});
 
@@ -195,5 +222,49 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: true }));
 		await pending.error(new Error('Unavailable'));
 		assert.deepStrictEqual({ probes, starts, stops, unwatches, warnings }, { probes: 1, starts: 1, stops: 0, unwatches: 1, warnings: [] });
+	});
+});
+
+suite('watchMacPowerChanges', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	class FakeMonitorProcess extends EventEmitter {
+		readonly stdout = new Readable({ read() { } });
+		readonly stderr = new Readable({ read() { } });
+		kills = 0;
+		kill(): boolean {
+			this.kills++;
+			return true;
+		}
+	}
+
+	function watch(child: FakeMonitorProcess) {
+		const changes: (boolean | undefined)[] = [];
+		const errors: string[] = [];
+		const watcher = watchMacPowerChanges(onBattery => changes.push(onBattery), error => errors.push(error.message), () => child);
+		return { changes, errors, watcher };
+	}
+
+	test('reports power sources from split output lines and stops on disposal', () => {
+		const child = new FakeMonitorProcess();
+		const { changes, errors, watcher } = watch(child);
+		child.stdout.emit('data', Buffer.from('pmset is in logging mode now.\n'));
+		child.stdout.emit('data', Buffer.from('Now drawing from \'Battery'));
+		child.stdout.emit('data', Buffer.from(' Power\'\n -InternalBattery-0\t99%; discharging\n'));
+		child.stdout.emit('data', Buffer.from('Now drawing from \'AC Power\'\n'));
+		watcher.dispose();
+		child.stdout.emit('data', Buffer.from('Now drawing from \'Battery Power\'\n'));
+		child.emit('close', null, 'SIGTERM');
+		assert.deepStrictEqual({ changes, errors, kills: child.kills }, { changes: [undefined, undefined, true, false], errors: [], kills: 1 });
+	});
+
+	test('reports process errors and unexpected exits with stderr', () => {
+		const child = new FakeMonitorProcess();
+		const { errors, watcher } = watch(child);
+		child.emit('error', new Error('spawn failed'));
+		child.stderr.emit('data', Buffer.from('pmset: unavailable'));
+		child.emit('close', 1, null);
+		watcher.dispose();
+		assert.deepStrictEqual({ errors, kills: child.kills }, { errors: ['spawn failed', 'Power source monitor exited (1): pmset: unavailable'], kills: 1 });
 	});
 });
