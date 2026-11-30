@@ -438,8 +438,26 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 	 * open in the active group, such as the one that moves and those of New, would open in it, out of sight.
 	 */
 	private _focusEditorAreaAsChatPartHides(editorArea: IObservable<boolean>): void {
+		// Where the chat part filled the editor area's place, the editor area shows again only after the chat part hid, which
+		// it can report more than once, the focus gone from it by then
+		let focusOnceEditorAreaShows = false;
 		this._register(this._layoutService.onDidChangePartVisibility(({ partId, visible }) => {
-			if (partId === Parts.CHAT_PART && !visible && editorArea.get() && this._layoutService.hasFocus(Parts.CHAT_PART) && this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow)) {
+			if (partId === Parts.CHAT_PART) {
+				if (visible) {
+					focusOnceEditorAreaShows = false;
+				} else if (editorArea.get() && this._layoutService.hasFocus(Parts.CHAT_PART)) {
+					focusOnceEditorAreaShows = true;
+				}
+			} else if (partId !== Parts.EDITOR_PART || !visible) {
+				return;
+			}
+			if (!focusOnceEditorAreaShows || !this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow)) {
+				return;
+			}
+			focusOnceEditorAreaShows = false;
+			// Not once the focus moved on to another part meanwhile
+			const focusMovedOn = [Parts.SIDEBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART].some(part => this._layoutService.hasFocus(part));
+			if (editorArea.get() && !focusMovedOn) {
 				this._editorGroupsService.mainPart.activeGroup.focus();
 			}
 		}));

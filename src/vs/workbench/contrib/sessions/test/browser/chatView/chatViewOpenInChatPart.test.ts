@@ -308,20 +308,31 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		let maximizeClaims = 0;
 		const partVisibilityChanged = store.add(new Emitter<IPartVisibilityChangeEvent>());
 		let focusedPart: Parts | undefined;
+		let editorPartVisible = true;
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({
 			hideAuxiliaryBarMaximize: () => { maximizeClaims++; return toDisposable(() => maximizeClaims--); },
 			onDidChangePartVisibility: partVisibilityChanged.event,
 			hasFocus: part => part === focusedPart,
-			isVisible: () => true,
+			isVisible: (part: Parts) => part !== Parts.EDITOR_PART || editorPartVisible,
 		}));
 		const editorAreaFocused: string[] = [];
 		instantiationService.stub(IEditorGroupsService, upcastPartial<IEditorGroupsService>({
 			mainPart: upcastPartial<IEditorGroupsService['mainPart']>({ activeGroup: upcastPartial<IEditorGroupsService['mainPart']['activeGroup']>({ focus: () => { editorAreaFocused.push(focusedPart ?? 'nothing'); } }) }),
 		}));
-		// The chat part hides, with the part that has focus then
-		const hideChatPart = (focused: Parts | undefined) => {
+		// The chat part hides, with the part that has focus then; where it filled the editor area's place, the editor area
+		// shows again only after it hid, once `focusBeforeEditorAreaShows` moved the focus, where it does
+		const hideChatPart = (focused: Parts | undefined, filledEditorArea?: { focusBeforeEditorAreaShows?: Parts }) => {
 			focusedPart = focused;
+			editorPartVisible = !filledEditorArea;
 			partVisibilityChanged.fire({ partId: Parts.CHAT_PART, visible: false });
+			if (filledEditorArea) {
+				// The layout reports the chat part hidden again, once the focus left it
+				focusedPart = undefined;
+				partVisibilityChanged.fire({ partId: Parts.CHAT_PART, visible: false });
+				focusedPart = filledEditorArea.focusBeforeEditorAreaShows ?? focusedPart;
+				editorPartVisible = true;
+				partVisibilityChanged.fire({ partId: Parts.EDITOR_PART, visible: true });
+			}
 		};
 
 		const agentsModeWillChange = store.add(new Emitter<boolean>());
@@ -412,18 +423,22 @@ suite('ChatViewOpenInChatPartContribution', () => {
 	});
 
 	test('as the focused chat part hides for Editor Area, the editor area takes the focus, so that chats do not open in the hidden chat part', async () => {
-		const run = async (location: ChatViewSessionsOpenChatIn, focused: Parts | undefined) => {
+		const run = async (location: ChatViewSessionsOpenChatIn, focused: Parts | undefined, filledEditorArea?: { focusBeforeEditorAreaShows?: Parts }) => {
 			const fixture = setup({ setting: true, agentsMode: true });
 			await fixture.setLocation(location);
-			fixture.hideChatPart(focused);
+			fixture.hideChatPart(focused, filledEditorArea);
 			return fixture.editorAreaFocused;
 		};
 		assert.deepStrictEqual({
 			editorArea: await run(ChatViewSessionsOpenChatIn.EditorArea, Parts.CHAT_PART),
+			editorAreaShowsAfter: await run(ChatViewSessionsOpenChatIn.EditorArea, Parts.CHAT_PART, {}),
+			editorAreaShowsAfterFocusMovedOn: await run(ChatViewSessionsOpenChatIn.EditorArea, Parts.CHAT_PART, { focusBeforeEditorAreaShows: Parts.SIDEBAR_PART }),
 			editorAreaFocusElsewhere: await run(ChatViewSessionsOpenChatIn.EditorArea, Parts.SIDEBAR_PART),
 			chatPanel: await run(ChatViewSessionsOpenChatIn.ChatPanel, Parts.CHAT_PART),
 		}, {
 			editorArea: [Parts.CHAT_PART],
+			editorAreaShowsAfter: ['nothing'],
+			editorAreaShowsAfterFocusMovedOn: [],
 			editorAreaFocusElsewhere: [],
 			chatPanel: [],
 		});
