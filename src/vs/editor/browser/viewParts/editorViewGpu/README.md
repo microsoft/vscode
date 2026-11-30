@@ -216,9 +216,11 @@ fallback decorations) draw above the GPU text here.
 Some of a line's payload depends on more than its own content: gutter labels
 (inserts and deletes renumber the lines below, relative and interval modes
 follow the primary cursor, and `lineNumbers` can change), and text paint from
-inline decorations and, in high-contrast themes, the selection. The adapter
-records what it sent for each line, and before each frame it re-sends visible
-lines whose label or text paint changed.
+inline decorations and, in high-contrast themes, the selection. Relative mode
+also left-aligns the cursor line's number (`gutterLabelAlign`), as the DOM's
+`.relative-current-line-number` does. The adapter records what it sent for
+each line, and before each frame it re-sends visible lines whose label or text
+paint changed.
 
 ### Inline decorations
 

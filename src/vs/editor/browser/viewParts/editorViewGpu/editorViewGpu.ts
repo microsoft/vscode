@@ -289,6 +289,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _sentGutterLabels: (string | undefined)[] = [];
 	/** Gutter label color of each view line as last sent ({@link _getGutterLabelForeground}). */
 	private _sentGutterLabelForegrounds: (number | undefined)[] = [];
+	/** Gutter label alignment of each view line as last sent ({@link _getGutterLabelAlign}). */
+	private _sentGutterLabelAligns: ('left' | 'right' | undefined)[] = [];
 	/** 1-based view lines in {@link _decorationWindow} with a `lineNumberClassName` decoration. */
 	private _decoratedGutterLines = new Set<number>();
 	/**
@@ -619,6 +621,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			// gutter, and expand tabs by the model's tab size.
 			gutterWidth: layoutInfo.contentLeft,
 			lineNumbersRight: layoutInfo.lineNumbersLeft + layoutInfo.lineNumbersWidth,
+			lineNumbersLeft: layoutInfo.lineNumbersLeft,
 			foldingControlLeft: layoutInfo.decorationsLeft,
 			foldingControlWidth: layoutInfo.decorationsWidth,
 			foldingControlForeground: this._packColor(
@@ -870,6 +873,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			tokens,
 			gutterLabel: this._getGutterLabel(viewLineNumber),
 			gutterLabelForeground: this._getGutterLabelForeground(viewLineNumber),
+			gutterLabelAlign: this._getGutterLabelAlign(viewLineNumber),
 			continuesWithWrappedLine: lineData.continuesWithWrappedLine,
 			fauxIndentLength: lineData.minColumn - 1,
 			// Re-sending a line replaces its folding control too.
@@ -1167,6 +1171,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return color ? this._packColor(color, 0) : undefined;
 	}
 
+	/**
+	 * Where a 1-based view line's gutter label sits. Relative mode left-aligns
+	 * the cursor line's absolute number (`.relative-current-line-number`), as
+	 * `LineNumbersOverlay` does; every other label is right-aligned.
+	 */
+	private _getGutterLabelAlign(viewLineNumber: number): 'left' | undefined {
+		return this._context.configuration.options.get(EditorOption.lineNumbers).renderType === RenderLineNumbersType.Relative
+			&& viewLineNumber - 1 === this._activeGutterLine() ? 'left' : undefined;
+	}
+
 	/** Model line number of the primary cursor (for relative/interval labels). */
 	private _primaryCursorModelLineNumber(): number {
 		const primary = this._cursorPositions[0];
@@ -1279,6 +1293,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			if (delta.type === 'replaceLines') {
 				this._sentGutterLabels.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabel));
 				this._sentGutterLabelForegrounds.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelForeground));
+				this._sentGutterLabelAligns.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelAlign));
 				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
 				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
 			}
@@ -1307,6 +1322,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 		spliceUnsent(this._sentGutterLabels, start, deleteCount, insertCount);
 		spliceUnsent(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
+		spliceUnsent(this._sentGutterLabelAligns, start, deleteCount, insertCount);
 		spliceUnsent(this._sentTextStyle, start, deleteCount, insertCount);
 		this._lineState.spliceLines(start, deleteCount, insertCount);
 	}
@@ -1332,6 +1348,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			|| ((all || line < checked.start || line >= checked.end)
 				&& (this._getGutterLabel(line + 1) !== this._sentGutterLabels[line]
 					|| this._getGutterLabelForeground(line + 1) !== this._sentGutterLabelForegrounds[line]
+					|| this._getGutterLabelAlign(line + 1) !== this._sentGutterLabelAligns[line]
 					|| (line + 1 >= styled.start && line + 1 <= styled.end
 						&& this._lineTextStyle(line + 1).key !== this._sentTextStyle[line]))));
 		this._lineStateDirty = false;
@@ -1428,6 +1445,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 			this._sentGutterLabels = [];
 			this._sentGutterLabelForegrounds = [];
+			this._sentGutterLabelAligns = [];
 			this._sentTextStyle = [];
 			this._lineState.reset();
 			this._lineStateDirty = true;

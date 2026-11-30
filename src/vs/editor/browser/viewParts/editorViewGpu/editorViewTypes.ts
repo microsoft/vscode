@@ -37,6 +37,7 @@ export interface EditorViewConfig {
 	renderControlCharacters?: boolean;
 	gutterWidth?: number;
 	lineNumbersRight?: number;
+	lineNumbersLeft?: number;
 	foldingControlLeft?: number;
 	foldingControlWidth?: number;
 	foldingControlForeground?: number;
@@ -112,6 +113,8 @@ export interface LineInput {
 	tokens?: TokenInput[];
 	gutterLabel?: string;
 	gutterLabelForeground?: number;
+	/** Where the label sits: from `lineNumbersLeft`, or (the default) up to `lineNumbersRight`. */
+	gutterLabelAlign?: 'left' | 'right';
 	continuesWithWrappedLine?: boolean;
 	fauxIndentLength?: number;
 	indentGuideCount?: number;
