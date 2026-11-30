@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -28,6 +29,10 @@ suite('AgentsModeSettingContribution', () => {
 			override isActive = isActive;
 			override readonly onDidChange = onDidChange.event;
 			override async setActive(active: boolean): Promise<void> {
+				// Like the workspace service, skips the state the window is in; `calls` records the switches
+				if (active === this.isActive) {
+					return;
+				}
 				calls.push(active);
 				this.isActive = active;
 				onDidChange.fire(active);
@@ -142,5 +147,49 @@ suite('AgentsModeSettingContribution', () => {
 			settingTurnedOff: await run(configuration => setSetting(configuration, false)),
 			aiHidden: await run((_configuration, setHidden) => setHidden(true)),
 		}, { unchanged: true, settingTurnedOff: false, aiHidden: false });
+	});
+
+	test('a change while the window is still entering the mode is not lost: turning the setting off, or AI features being hidden, leaves the mode', async () => {
+		const run = async (change: (configuration: TestConfigurationService, setHidden: (hidden: boolean) => void) => Promise<void> | void) => {
+			const configuration = new TestConfigurationService({ [AGENT_FIRST_ENABLED_SETTING]: false });
+			disposables.add(configuration.onDidChangeConfigurationEmitter);
+			// Like the workspace service: switches one at a time, skips the state the window is in, and is in the mode only once
+			// entering it finished
+			let entering: DeferredPromise<void> | undefined;
+			let queue = Promise.resolve();
+			const onDidChange = disposables.add(new Emitter<boolean>());
+			const service = new class extends mock<IAgentsModeService>() {
+				override readonly isSupported = true;
+				override isActive = false;
+				override readonly onDidChange = onDidChange.event;
+				override setActive(active: boolean): Promise<void> {
+					queue = queue.then(async () => {
+						if (active === this.isActive) {
+							return;
+						}
+						if (active) {
+							entering = new DeferredPromise<void>();
+							await entering.p;
+						}
+						this.isActive = active;
+						onDidChange.fire(active);
+					});
+					return queue;
+				}
+			};
+			const chatEntitlement = createChatEntitlementService();
+			disposables.add(new AgentsModeSettingContribution(service, configuration, chatEntitlement.service, createWorkspaceEditingService().service));
+			const entered = setSetting(configuration, true);
+			await timeout(0);
+			await change(configuration, chatEntitlement.setHidden);
+			entering?.complete();
+			await entered;
+			await queue;
+			return service.isActive;
+		};
+		assert.deepStrictEqual({
+			settingOff: await run(configuration => setSetting(configuration, false)),
+			aiHidden: await run((_configuration, setHidden) => setHidden(true)),
+		}, { settingOff: false, aiHidden: false });
 	});
 });

@@ -191,7 +191,7 @@ suite('Agent host New Chat entries', () => {
 			instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkbenchState: () => agentsMode ? WorkbenchState.WORKSPACE : WorkbenchState.FOLDER, getWorkspace: () => upcastPartial<IWorkspace>({ folders: [upcastPartial<IWorkspaceFolder>({ uri: agentsMode?.shown ?? folder })] }) }));
 			instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: !!agentsMode, windowFolders: agentsMode?.windowFolders ?? [] }));
 			// The Chat view's path, which seeds the new worktree of its new chat first: here the agent host does not prepare it
-			instantiationService.stub(IAgentHostNewSessionFolderService, upcastPartial<IAgentHostNewSessionFolderService>({ onDidChangeFolder: Event.None, setNewWorktree: () => { routes.push('chatView'); }, isNewWorktree: () => false, clear: () => { } }));
+			instantiationService.stub(IAgentHostNewSessionFolderService, upcastPartial<IAgentHostNewSessionFolderService>({ onDidChangeFolder: Event.None, setFolder: (_resource: URI, chosen: URI) => { routes.push(`folder ${chosen.path}`); }, setNewWorktree: () => { routes.push('chatView'); }, isNewWorktree: () => false, clear: () => { } }));
 			instantiationService.stub(IAgentHostUntitledProvisionalSessionService, upcastPartial<IAgentHostUntitledProvisionalSessionService>({ onDidChange: Event.None, getPreparedSessionConfig: () => undefined, prepareSessionConfig: async () => { }, releaseSession: () => { } }));
 			instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ onDidChangeSessionResolution: Event.None }));
 			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NewChatInWorktreeAction.ID)!.handler(accessor));
@@ -203,11 +203,14 @@ suite('Agent host New Chat entries', () => {
 			none: await run('none'), takes: await run('takes'), declines: await run('declines'),
 			// In Agents mode, of the folder the window was opened with, not the folder of the session it shows
 			agentsMode: await run('takes', { windowFolders: [folder], shown: URI.file('/work/other-project') }),
+			// In the Chat view, the new chat is set to the window's own folder before its worktree is asked for
+			agentsModeChatView: await run('none', { windowFolders: [folder], shown: URI.file('/work/other-project') }),
 		}, {
 			none: ['chatView'],
 			takes: [host],
 			declines: [host, 'chatView'],
 			agentsMode: [host],
+			agentsModeChatView: ['folder /work/vscode', 'chatView'],
 		});
 	});
 

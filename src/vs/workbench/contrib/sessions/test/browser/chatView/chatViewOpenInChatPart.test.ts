@@ -66,7 +66,7 @@ import { IManagedSettingsService, NullManagedSettingsService } from '../../../..
 import { EditorWindowChatPartService, IEditorWindowChatPartOptions, IEditorWindowChatPartService } from '../../../browser/agentsView/agentsChatPartContribution.js';
 import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
-import { IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../../services/agentsMode/common/agentsMode.js';
+import { NullAgentsModeService, IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { agentSessionsOrientationSubmenu, HideAgentSessionsSidebar, SetAgentSessionsOrientationSideBySideAction, SetAgentSessionsOrientationStackedAction, ShowAgentSessionsSidebar, ToggleAgentSessionsSidebar } from '../../../../chat/browser/agentSessions/agentSessionsActions.js';
 import { AgentsModeActive } from '../../../../chat/browser/agentSessions/agentsModeActions.js';
 import { AgentSessionsViewerOrientation } from '../../../../chat/browser/agentSessions/agentSessions.js';
@@ -183,6 +183,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			upcastPartial<IChatService>({ onDidDisposeSession: Event.None }),
 			workspaceContextService,
 			upcastPartial<IUriIdentityService>({ extUri }),
+			new NullAgentsModeService(),
 		));
 		instantiationService.stub(IAgentHostNewSessionFolderService, draftFolders);
 		const editorOpens: { resource: URI; target: unknown; revealIfOpened: boolean | undefined; pinned?: boolean }[] = [];

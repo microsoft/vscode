@@ -205,7 +205,13 @@ export class NewChatInWorktreeAction extends Action2 {
 			return undefined;
 		}
 		const openOptions = { type: contribution.type, displayName: contribution.displayName, position: ChatSessionPosition.Sidebar };
-		const resource = await prepareNewAgentHostChat(getResourceForNewChatSession(openOptions), folderService, provisional, connectionsService, notificationService);
+		const newResource = getResourceForNewChatSession(openOptions);
+		// In Agents mode the window shows the folders of the session it shows, which can be of another folder: the new chat works
+		// in the window's own folder. Before the new worktree is asked for, as choosing a folder forgets it
+		if (folder && agentsModeService.isActive) {
+			folderService.setFolder(newResource, folder, { updateDefault: false });
+		}
+		const resource = await prepareNewAgentHostChat(newResource, folderService, provisional, connectionsService, notificationService);
 		return resource && openPreparedAgentHostChat(resource, () => instantiationService.invokeFunction(accessor => openChatSession(accessor, { ...openOptions, sessionResource: resource })), folderService, provisional);
 	}
 }

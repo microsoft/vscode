@@ -35,11 +35,11 @@ export class AgentsModeSettingContribution extends Disposable implements IWorkbe
 		// The setting is experiment controlled with mode `startup`: an experiment value arrives as a change of the default
 		// value, which applies only as the window starts. So the value is read once and then follows only the user's changes.
 		let settingEnabled = configurationService.getValue(AGENT_FIRST_ENABLED_SETTING) === true;
+		// Always asks for the wanted state: the window is in the mode only once entering it finished, so a change while it enters
+		// must not be dropped. The switch skips a state the window is in already
 		const update = async () => {
 			const enabled = settingEnabled && !chatEntitlementService.sentiment.hidden;
-			if (enabled !== agentsModeService.isActive) {
-				await agentsModeService.setActive(enabled);
-			}
+			await agentsModeService.setActive(enabled);
 		};
 		this._register(configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(AGENT_FIRST_ENABLED_SETTING) && e.source !== ConfigurationTarget.DEFAULT) {
