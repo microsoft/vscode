@@ -269,12 +269,28 @@
 }
 
 /* Connected tabs: the selected tab and the editor below it share one surface, as in editor groups. The other tabs sit on the header. */
-.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .monaco-modal-editor-block .modal-editor-tab-list {
-	--modern-ui-connected-tab-strip-background: transparent;
-	--modern-ui-editor-tab-active-background: var(--modern-ui-connected-tab-active-background);
-	--modern-ui-editor-tab-unfocused-active-background: var(--modern-ui-connected-tab-active-background);
-	--modern-ui-editor-tab-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
-	--modern-ui-editor-tab-unfocused-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .monaco-modal-editor-block .modal-editor-header.has-editor-tabs {
+	/* The line below the header is the line below the tabs, which the selected tab opens into the editor through */
+	border-bottom-color: var(--modern-ui-connected-tab-border);
+
+	.modal-editor-tabs {
+		margin-bottom: calc(-1 * var(--vscode-strokeThickness));
+	}
+
+	.modal-editor-tab-list {
+		box-sizing: border-box;
+		--modern-ui-connected-tab-strip-background: transparent;
+		--modern-ui-editor-tab-active-background: var(--modern-ui-connected-tab-active-background);
+		--modern-ui-editor-tab-unfocused-active-background: var(--modern-ui-connected-tab-active-background);
+		--modern-ui-editor-tab-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
+		--modern-ui-editor-tab-unfocused-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
+		/* As in editor groups, the tabs rise into the frame, whose line is the top of the selected tab */
+		--modern-ui-connected-tab-fill-block-inset: calc(-1 * var(--vscode-strokeThickness));
+	}
+
+	.modal-editor-tab {
+		align-self: stretch;
+	}
 }
 
 /* Like the first editor tab, a selected first tab is flush with the frame */
