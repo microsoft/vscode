@@ -37,6 +37,7 @@ import type { ActionEnvelope, ChatAction, ClientAnnotationsAction, ClientAutomat
 import type { IRemoteWatchHandle } from '../../../../platform/agentHost/common/agentHostFileSystemProvider.js';
 import type { CreateResourceWatchParams, CreateResourceWatchResult, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWriteParams, ResourceWriteResult } from '../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { ComponentToState, RootState, StateComponents } from '../../../../platform/agentHost/common/state/sessionState.js';
+import type { OtlpExportLogsParams } from '../../../../platform/agentHost/common/state/protocol/channels-otlp/notifications.js';
 import type { InitializeResult } from '../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
@@ -82,6 +83,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 	private readonly _protocolClient: AgentHostProtocolClient | undefined;
 	private readonly _connectionAuthority: string | undefined;
 	get clientConnectionKind() { return this._protocolClient?.clientConnectionKind; }
+	get connectionAvailable(): IObservable<boolean> { return this._protocolClient?.connectionAvailable ?? constObservable(false); }
 	get resourceUris() { return this._protocolClient?.resourceUris ?? identityAgentHostResourceUriMapper; }
 	private readonly _noopRootState: IAgentSubscription<RootState> = {
 		value: undefined,
@@ -129,17 +131,22 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 			async () => {
 				const hostKey = getSSHRemoteAuthorityConnectionKey(connection.remoteAuthority);
 				const preferredAgentLocation = hostKey ? locationPreferenceService.getPreference(hostKey) : undefined;
-				const preference = preferredAgentLocation === undefined ? undefined : { preferredAgentLocation };
+				// The Agents window's Dev Container connections may reuse the Agent Host this window's server starts.
+				const clientForwarding = ['dev-container', 'attached-container'].includes(getRemoteName(connection.remoteAuthority));
+				const options = preferredAgentLocation === undefined && !clientForwarding ? undefined : {
+					...preferredAgentLocation === undefined ? {} : { preferredAgentLocation },
+					...clientForwarding ? { clientForwarding } : {},
+				};
 				this._useHostProxy = (await this._remoteAgentService.getRawEnvironment())?.useHostProxy === true;
 				let resolverResult: ResolverResult;
 				try {
 					resolverResult = await remoteAuthorityResolverService.resolveAuthority(connection.remoteAuthority);
 				} catch {
 					this._logService.warn(`${LOG_PREFIX} Unable to resolve the remote environment; connecting without environment overrides.`);
-					return preference;
+					return options;
 				}
 				return {
-					...preference,
+					...options,
 					env: resolverResult.options?.extensionHostEnv ?? {},
 					debugEnv: environmentService.debugExtensionHost.env,
 				};
@@ -279,6 +286,18 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	get onDidAction(): Event<ActionEnvelope> {
 		return this._protocolClient?.onDidAction ?? Event.None;
+	}
+
+	get onDidReceiveOtlpLogs(): Event<OtlpExportLogsParams> {
+		return this._protocolClient?.onDidReceiveOtlpLogs ?? Event.None;
+	}
+
+	async subscribeStateless(resource: URI): Promise<void> {
+		await this._requireClient().subscribeStateless(resource);
+	}
+
+	unsubscribe(resource: URI): void {
+		this._protocolClient?.unsubscribe(resource);
 	}
 
 	get onMcpNotification(): Event<IMcpNotification> {
@@ -446,6 +465,26 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	resourceList(uri: URI): Promise<ResourceListResult> {
 		return this._requireClient().resourceList(uri);
+	}
+
+	measureWorktreeDiskUsage(root: URI, token: CancellationToken, session?: URI): Promise<number | undefined> {
+		return this._requireClient().measureWorktreeDiskUsage(root, token, session);
+	}
+
+	prepareSessionWorktreeCleanup(session: URI): Promise<void> {
+		return this._requireClient().prepareSessionWorktreeCleanup(session);
+	}
+
+	sessionWorktreeCleanup(session: URI, retry: boolean, force?: boolean) {
+		return this._requireClient().sessionWorktreeCleanup(session, retry, force);
+	}
+
+	listManagedWorktrees(repositories: readonly URI[]) {
+		return this._requireClient().listManagedWorktrees(repositories);
+	}
+
+	cleanupManagedWorktree(repository: URI, worktree: URI, branch: string, force?: boolean) {
+		return this._requireClient().cleanupManagedWorktree(repository, worktree, branch, force);
 	}
 
 	resourceRead(uri: URI, encoding?: ContentEncoding): Promise<ResourceReadResult> {

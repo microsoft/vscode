@@ -172,7 +172,8 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		this._isAgentModeEnabled = observableConfigValue(ChatConfiguration.AgentEnabled, true, this._configurationService);
 		this._isMcpDisabledByPolicy = observableFromEvent(this,
 			Event.filter(this._configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(mcpAccessConfig)),
-			() => this._configurationService.inspect<string>(mcpAccessConfig).policyValue === McpAccessValue.None);
+			() => this._configurationService.inspect<string>(mcpAccessConfig).policyValue === McpAccessValue.None)
+			.recomputeInitiallyAndOnChange(this._store);
 
 		this._register(this._contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(this._toolContextKeys)) {
@@ -260,9 +261,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 	}
 
 	private isAllowedByPolicy(toolOrToolSet: IToolData | IToolSet, reader?: IReader): boolean {
-		return toolOrToolSet.source.type !== 'extension' || !(reader
-			? this._isMcpDisabledByPolicy.read(reader)
-			: this._configurationService.inspect<string>(mcpAccessConfig).policyValue === McpAccessValue.None);
+		return toolOrToolSet.source.type !== 'extension' || !this._isMcpDisabledByPolicy.read(reader);
 	}
 
 	/** Applies enterprise policy and restricts agentic-loop tools to a read-only subset when agent mode is disabled. */
@@ -1677,15 +1676,16 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 	/**
 	 * Create a map that contains all tools and toolsets with their enablement state.
-	 * @param fullReferenceNames A list of tool or toolset by their full reference names that are enabled.
+	 * @param fullReferenceNames Enabled tool or toolset full reference names, or `['*']` to enable all available tools.
 	 * @returns A map of tool or toolset instances to their enablement state.
 	 */
 	toToolAndToolSetEnablementMap(fullReferenceNames: readonly string[], model: ILanguageModelChatMetadata | undefined): ToolAndToolSetEnablementMap {
 		const toolOrToolSetNames = new Set(fullReferenceNames);
+		const enableAll = toolOrToolSetNames.has('*');
 		const result = new Map<IToolSet | IToolData, boolean>();
 		for (const [tool, fullReferenceName] of this.toolsWithFullReferenceName.get()) {
 			if (isToolSet(tool)) {
-				const enabled = toolOrToolSetNames.has(fullReferenceName) || Iterable.some(this.getToolSetAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name));
+				const enabled = enableAll || toolOrToolSetNames.has(fullReferenceName) || Iterable.some(this.getToolSetAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name));
 				const scoped = model ? new ToolSetForModel(tool, model) : tool;
 				result.set(scoped, enabled);
 				if (enabled) {
@@ -1699,7 +1699,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				}
 
 				if (!result.has(tool)) { // already set via an enabled toolset
-					const enabled = toolOrToolSetNames.has(fullReferenceName)
+					const enabled = enableAll || toolOrToolSetNames.has(fullReferenceName)
 						|| Iterable.some(this.getToolAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name))
 						|| !!tool.legacyToolReferenceFullNames?.some(toolFullName => {
 							// enable tool if just the legacy tool set name is present
@@ -1952,16 +1952,19 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 	}
 
 	getFullReferenceName(tool: IToolData | IToolSet, toolSet?: IToolSet): string {
+		return this.createFullReferenceNameResolver()(tool, toolSet);
+	}
+
+	createFullReferenceNameResolver(): (tool: IToolData | IToolSet, toolSet?: IToolSet) => string {
+		const fullReferenceNames = new Map<IToolData | IToolSet, string>();
 		for (const [item, toolFullReferenceName] of this.toolsWithFullReferenceName.get()) {
-			if (item === tool) {
-				return toolFullReferenceName;
+			// A tool in several tool sets is named after the first one.
+			if (!fullReferenceNames.has(item)) {
+				fullReferenceNames.set(item, toolFullReferenceName);
 			}
 		}
 
-		if (isToolSet(tool)) {
-			return getToolSetFullReferenceName(tool);
-		}
-		return getToolFullReferenceName(tool, toolSet);
+		return (tool, toolSet) => fullReferenceNames.get(tool) ?? (isToolSet(tool) ? getToolSetFullReferenceName(tool) : getToolFullReferenceName(tool, toolSet));
 	}
 
 	getFullReferenceNameMap(): Map<IToolData | IToolSet, string> {

@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../../../base/common/async.js';
-import { autorun } from '../../../../../../../base/common/observable.js';
+import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
+import { autorun, constObservable, waitForState } from '../../../../../../../base/common/observable.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
@@ -15,21 +15,28 @@ import { getComparisonKey } from '../../../../../../../base/common/resources.js'
 import { Schemas } from '../../../../../../../base/common/network.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { devContainerSamples, devContainerSampleUri } from '../../../../../../../platform/agentHost/common/devContainerSamples.js';
+import { findDevContainerEnvironment } from '../../../../../../../platform/agentHost/common/devContainerEnvironments.js';
+import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
+import { IDevContainerAgentHostMainService } from '../../../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { resolveDevContainerSourceWorkspace } from '../../../../browser/openInVSCodeUtils.js';
-import { mock } from '../../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostProtocolClient } from '../../../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, toAgentHostUri } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
-import { getEntryAddress, IRemoteAgentHostConnectionFactory, IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { agentHostUri } from '../../../../../../../platform/agentHost/common/agentHostFileSystemProvider.js';
+import { getEntryAddress, IRemoteAgentHostConnectionFactory, IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
+import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
-import { IWorkspaceTrustRequestService } from '../../../../../../../platform/workspace/common/workspaceTrust.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../../../platform/workspace/common/workspaceTrust.js';
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
 import { ISession } from '../../../../../../services/sessions/common/session.js';
 import { ISessionChangeEvent, ISessionsProvider } from '../../../../common/sessionsProvider.js';
-import { IDevContainerAgentHostConnector } from '../../../../common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
 import { DevContainerAgentHostService } from '../../browser/devContainerAgentHostService.js';
 import { IRemoteAgentHostSessionsProviderConfig, RemoteAgentHostSessionsProvider } from '../../browser/remoteAgentHostSessionsProvider.js';
 
@@ -59,6 +66,7 @@ class TestRemoteAgentHostService extends mock<IRemoteAgentHostService>() impleme
 	override readonly onDidChangeDisplayName = this._onDidChangeDisplayName.event;
 	private readonly _displayNames = new Map<string, string>();
 	private _connections: IRemoteAgentHostConnectionInfo[] = [];
+	private readonly _hostConnections = new Map<string, IAgentConnection>();
 	private _factory: IRemoteAgentHostConnectionFactory | undefined;
 	private _pendingConnect: Promise<void> | undefined;
 
@@ -68,7 +76,25 @@ class TestRemoteAgentHostService extends mock<IRemoteAgentHostService>() impleme
 	transportDisposable: IDisposable | undefined;
 
 	override get connections(): readonly IRemoteAgentHostConnectionInfo[] {
-		return this._connections;
+		return [
+			...[...this._hostConnections.keys()].map(address => ({ address, name: address, clientId: `${address}-client`, status: RemoteAgentHostConnectionStatus.connected })),
+			...this._connections,
+		];
+	}
+
+	/** Connects or disconnects an SSH, Tunnel, or WSL source host. */
+	setHostConnection(address: string, connection: IAgentConnection | undefined): void {
+		if (connection) {
+			this._hostConnections.set(address, connection);
+		} else {
+			this._hostConnections.delete(address);
+		}
+		this._onDidChangeConnections.fire();
+	}
+
+	setConfiguredEntries(entries: readonly IRemoteAgentHostEntry[]): void {
+		this.configuredEntries = entries;
+		this._onDidChangeConfiguredEntries.fire();
 	}
 
 	override getDisplayNameOverride(address: string): string | undefined {
@@ -85,6 +111,10 @@ class TestRemoteAgentHostService extends mock<IRemoteAgentHostService>() impleme
 	}
 
 	override getConnection(address: string): IAgentConnection | undefined {
+		const hostConnection = this._hostConnections.get(address);
+		if (hostConnection) {
+			return hostConnection;
+		}
 		return this._connections.some(connection => connection.address === address && RemoteAgentHostConnectionStatus.isConnected(connection.status))
 			? this.connection
 			: undefined;
@@ -193,11 +223,14 @@ class TestProvider extends mock<RemoteAgentHostSessionsProvider>() {
 	clearConnectionCalls = 0;
 	sandboxSupported: boolean | undefined;
 	readonly labels: string[] = [];
+	readonly forgotten: string[] = [];
 
 	constructor(readonly config: IRemoteAgentHostSessionsProviderConfig) {
 		super();
 		this.id = `agenthost-${agentHostAuthority(config.address)}`;
 	}
+
+	override get label(): string { return this.config.name; }
 
 	override setConnection(connection: IAgentConnection, defaultDirectory?: string): void {
 		this.wiredConnection = connection;
@@ -222,6 +255,10 @@ class TestProvider extends mock<RemoteAgentHostSessionsProvider>() {
 		this.defaultDirectory = undefined;
 	}
 
+	override forgetSessions(): void {
+		this.forgotten.push(this.disposed ? 'after disposal' : 'before disposal');
+	}
+
 	override getSessions(): ISession[] {
 		return this.sessionPublished ? [this.testSession] : [];
 	}
@@ -229,6 +266,11 @@ class TestProvider extends mock<RemoteAgentHostSessionsProvider>() {
 	publishSession(): void {
 		this.sessionPublished = true;
 		this.sessionsChangedEmitter.fire({ added: [this.testSession], removed: [], changed: [] });
+	}
+
+	removeSession(): void {
+		this.sessionPublished = false;
+		this.sessionsChangedEmitter.fire({ added: [], removed: [this.testSession], changed: [] });
 	}
 
 	override dispose(): void {
@@ -241,8 +283,18 @@ class TestDevContainerAgentHostService extends DevContainerAgentHostService {
 	provider: TestProvider | undefined;
 	publishSessionOnCreate = false;
 
-	constructor(...args: [IInstantiationService, IRemoteAgentHostService, ISessionsProvidersService, IStorageService]) {
-		super(...args, new class extends mock<IWorkspaceTrustRequestService>() { }());
+	constructor(...args: [IInstantiationService, IRemoteAgentHostService, ISessionsProvidersService, IStorageService, IConfigurationService?, { readonly trusted?: (uri: URI) => boolean; readonly requestTrust?: (uri: URI) => Promise<boolean> }?]) {
+		const [instantiationService, remoteService, providersService, storageService, configurationService, trust] = args;
+		super(
+			instantiationService, remoteService, providersService, storageService,
+			new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust(options: ResourceTrustRequestOptions) { return trust?.requestTrust ? trust.requestTrust(options.uri) : true; }
+			}(),
+			new class extends mock<IWorkspaceTrustManagementService>() {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trust?.trusted?.(uri) ?? true }; }
+			}(),
+			configurationService ?? new TestConfigurationService(), new NullLogService(),
+		);
 	}
 
 	protected override _createProvider(config: IRemoteAgentHostSessionsProviderConfig): RemoteAgentHostSessionsProvider {
@@ -256,6 +308,267 @@ class TestDevContainerAgentHostService extends DevContainerAgentHostService {
 
 suite('Dev Container Agent Host Service', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function setupEnvironments(removeContainer: (workspaceUri: URI) => Promise<boolean> = async () => true, options: { readonly localDocker?: boolean; readonly stored?: readonly unknown[]; readonly beforeConnect?: () => Promise<void> } = {}) {
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
+		const remoteService = store.add(new TestRemoteAgentHostService());
+		remoteService.configuredEntries = [{ name: 'Build', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:build', hostName: 'build' } }];
+		const storage = store.add(new InMemoryStorageService());
+		if (options.stored) {
+			storage.store('devContainerAgentHost.environments', JSON.stringify(options.stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		}
+		const configurationService = new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: true, [DevContainerEnvironmentsEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true });
+		const providersService = store.add(new TestSessionsProvidersService());
+		const service = store.add(new TestDevContainerAgentHostService(instantiationService, remoteService, providersService, storage, configurationService));
+		const createdUris: URI[] = [];
+		const removedUris: URI[] = [];
+		const requestedNames: (string | undefined)[] = [];
+		const requestedEngines: { readonly engine?: string; readonly promptForEngine?: boolean }[] = [];
+		store.add(service.registerConnector({
+			isAvailable: async () => true,
+			isLocalContainerEngineAvailable: async () => !!options.localDocker,
+			showLog: async () => { },
+			createConnection: async (workspaceUri, address, _token, requested) => {
+				createdUris.push(workspaceUri);
+				requestedNames.push(requested?.name);
+				requestedEngines.push({ engine: requested?.engine, promptForEngine: requested?.promptForEngine });
+				await options.beforeConnect?.();
+				// The host names the connection as requested, as the real connector does, and reports the engine it chose.
+				return { address, name: requested?.name ?? 'Dev Container on Build', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/ubuntu-2' }), transportFactory: () => undefined as never, defaultDirectory: '/workspaces/ubuntu-2', engine: requested?.engine ?? 'docker' };
+			},
+			removeContainer: async workspaceUri => {
+				removedUris.push(workspaceUri);
+				return removeContainer(workspaceUri);
+			},
+		}));
+		const dockerChecks: string[] = [];
+		const createHostConnection = () => new class extends mock<IAgentConnection>() {
+			override readonly initializeResult = constObservable({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: getAgentHostExtensionInitializeResultMeta(true, true) });
+			override readonly devContainerService = new class extends mock<IDevContainerAgentHostMainService>() {
+				override async isDockerAvailable() { dockerChecks.push('checked'); return true; }
+			}();
+		}();
+		return { service, remoteService, storage, createdUris, removedUris, requestedNames, requestedEngines, createHostConnection, providersService, dockerChecks, configurationService };
+	}
+
+	test('passes the engine choice only to the connection that creates an environment, which then keeps and remembers its engine', async () => {
+		const { service, requestedEngines, storage } = setupEnvironments(undefined, { localDocker: true });
+		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
+		const created = await service.createEnvironment(LocalDevContainerEnvironmentHost, { engine: 'wslc', promptForEngine: false });
+		const stored = JSON.parse(storage.get('devContainerAgentHost.environments', StorageScope.APPLICATION)!);
+		const provider = service.provider!;
+		await provider.config.disconnectOnDemand!();
+		await provider.config.connectOnDemand!();
+		await service.deleteEnvironment(created.address);
+		assert.deepStrictEqual({ createdEngine: created.engine, storedEngines: stored.map((environment: { engine?: string }) => environment.engine), requestedEngines }, {
+			createdEngine: 'wslc',
+			storedEngines: ['wslc'],
+			// Later connections request the remembered engine without asking, so a failed lookup cannot recreate the environment in Docker.
+			requestedEngines: [{ engine: 'wslc', promptForEngine: false }, { engine: 'wslc', promptForEngine: undefined }],
+		});
+	});
+
+	test('connects restored environments with their remembered engine, and others with the engine their lookup finds', async () => {
+		const { service, providersService, requestedEngines } = setupEnvironments(undefined, {
+			localDocker: true,
+			stored: [
+				{ id: 'wslc', sourceAddress: LocalDevContainerEnvironmentHost, name: 'WSLc Dev Container', engine: 'wslc' },
+				{ id: 'unknown', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Dev Container', engine: 'podman' },
+			],
+		});
+		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
+		for (const provider of providersService.getProviders().filter((provider): provider is TestProvider => provider instanceof TestProvider)) {
+			await provider.config.connectOnDemand!();
+		}
+		assert.deepStrictEqual(requestedEngines, [{ engine: 'wslc', promptForEngine: undefined }, { engine: undefined, promptForEngine: undefined }]);
+	});
+
+	test('checks Docker again on a host that was removed and configured again', async () => {
+		const { service, remoteService, createHostConnection, dockerChecks } = setupEnvironments();
+		const entries = remoteService.configuredEntries;
+		remoteService.setHostConnection('ssh:build', createHostConnection());
+		await waitForState(service.environmentHosts, hosts => hosts.has('ssh:build'));
+		remoteService.setConfiguredEntries([]);
+		const removed = [...service.environmentHosts.get()];
+		remoteService.setConfiguredEntries(entries);
+		await waitForState(service.environmentHosts, hosts => hosts.has('ssh:build'));
+		assert.deepStrictEqual({ removed, dockerChecks: dockerChecks.length }, { removed: [], dockerChecks: 2 });
+	});
+
+	test('discovers local container environments after the Docker executable setting changes', async () => {
+		const options = { localDocker: false };
+		const { service, configurationService } = setupEnvironments(undefined, options);
+		await timeout(0);
+		const unavailable = [...service.environmentHosts.get()];
+
+		options.localDocker = true;
+		await configurationService.setUserConfiguration('dev.containers.dockerPath', 'podman');
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === 'dev.containers.dockerPath' }));
+		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
+
+		assert.deepStrictEqual({ unavailable, available: [...service.environmentHosts.get()] }, {
+			unavailable: [],
+			available: [LocalDevContainerEnvironmentHost],
+		});
+	});
+
+	test('creates environments on Docker hosts that connect and disconnect with the host until deleted', async () => {
+		const { service, remoteService, storage, createdUris, removedUris, createHostConnection } = setupEnvironments();
+		const hostsWhileDisconnected = [...service.environmentHosts.get()];
+		remoteService.setHostConnection('ssh:build', createHostConnection());
+		await waitForState(service.environmentHosts, hosts => hosts.has('ssh:build'));
+
+		const environment = await service.createEnvironment('ssh:build');
+		const provider = service.provider!;
+		const snapshot = () => ({ status: provider.status.kind, connected: !!provider.wiredConnection, defaultDirectory: provider.defaultDirectory });
+		const created = snapshot();
+		remoteService.setHostConnection('ssh:build', undefined);
+		await timeout(0);
+		const hostDisconnected = snapshot();
+		remoteService.setHostConnection('ssh:build', createHostConnection());
+		await timeout(0);
+		const hostReconnected = snapshot();
+		await service.deleteEnvironment(environment.address);
+
+		assert.deepStrictEqual({
+			hostsWhileDisconnected,
+			environment: { sourceAddress: environment.sourceAddress, providerId: environment.providerId, workspaceUri: environment.workspaceUri?.toString() },
+			providerConfig: { name: provider.config.name, host: provider.config.devContainerEnvironmentHost, canRemove: provider.config.canRemove, sourceWorkspace: provider.config.devContainerSourceWorkspaceUri },
+			stagedEntry: remoteService.stagedEntry?.connection,
+			sources: [...createdUris, ...removedUris].map(uri => findDevContainerEnvironment(uri)?.sourceAuthority),
+			created, hostDisconnected, hostReconnected,
+			deleted: { environments: service.environments.get(), providerDisposed: provider.disposed, stored: storage.get('devContainerAgentHost.environments', StorageScope.APPLICATION) },
+		}, {
+			hostsWhileDisconnected: [],
+			environment: { sourceAddress: 'ssh:build', providerId: provider.id, workspaceUri: agentHostUri(agentHostAuthority(environment.address), '/workspaces/ubuntu-2').toString() },
+			providerConfig: { name: 'Dev Container', host: 'ssh:build', canRemove: false, sourceWorkspace: undefined },
+			// Open in VS Code identifies the container by the volume and folder of its workspace.
+			stagedEntry: { type: RemoteAgentHostEntryType.DevContainer, address: environment.address, environmentId: findDevContainerEnvironment(createdUris[0])?.environmentId, volume: { volumeName: 'ubuntu-2', folder: 'ubuntu-2' }, hostAuthority: 'ssh-remote+build' },
+			sources: [agentHostAuthority('ssh:build'), agentHostAuthority('ssh:build'), agentHostAuthority('ssh:build')],
+			created: { status: 'connected', connected: true, defaultDirectory: '/workspaces/ubuntu-2' },
+			hostDisconnected: { status: 'disconnected', connected: false, defaultDirectory: undefined },
+			hostReconnected: { status: 'connected', connected: true, defaultDirectory: '/workspaces/ubuntu-2' },
+			deleted: { environments: [], providerDisposed: true, stored: undefined },
+		});
+	});
+
+	test('environments on this computer need no source host and connect when created or first used, not when restored', async () => {
+		const { service, createdUris, removedUris, providersService } = setupEnvironments(undefined, {
+			localDocker: true,
+			stored: [{ id: 'restored', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Dev Container' }],
+		});
+		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
+		const restored = providersService.getProviders().find((provider): provider is TestProvider => provider instanceof TestProvider)!;
+		await timeout(0);
+		const afterRestore = { status: restored.status.kind, connections: createdUris.length };
+		await restored.config.connectOnDemand!();
+		const afterFirstUse = { status: restored.status.kind, connections: createdUris.length };
+		let announced: { readonly providerId: string; readonly connections: number } | undefined;
+		const created = await service.createEnvironment(LocalDevContainerEnvironmentHost, { onWillConnect: environment => announced = { providerId: environment.providerId, connections: createdUris.length } });
+		const afterCreate = { status: service.provider!.status.kind, host: service.provider!.config.devContainerEnvironmentHost, connections: createdUris.length, announcedBeforeConnecting: announced?.providerId === created.providerId && announced.connections === 1 };
+		await service.deleteEnvironment(created.address);
+		assert.deepStrictEqual({
+			hosts: [...service.environmentHosts.get()],
+			afterRestore, afterFirstUse, afterCreate,
+			sources: [...createdUris, ...removedUris].map(uri => findDevContainerEnvironment(uri)?.sourceAuthority),
+			environments: service.environments.get().map(environment => environment.sourceAddress),
+		}, {
+			hosts: [LocalDevContainerEnvironmentHost],
+			afterRestore: { status: 'disconnected', connections: 0 },
+			afterFirstUse: { status: 'connected', connections: 1 },
+			afterCreate: { status: 'connected', host: LocalDevContainerEnvironmentHost, connections: 2, announcedBeforeConnecting: true },
+			sources: ['local', 'local', 'local'],
+			environments: [LocalDevContainerEnvironmentHost],
+		});
+	});
+
+	test('names the connection of each environment after the environment, so environments on the same host differ', async () => {
+		const { service, remoteService, requestedNames } = setupEnvironments(undefined, { localDocker: true });
+		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
+		const connectionNames: (string | undefined)[] = [];
+		let address = '';
+		for (let index = 0; index < 2; index++) {
+			address = (await service.createEnvironment(LocalDevContainerEnvironmentHost)).address;
+			connectionNames.push(remoteService.stagedEntry?.name);
+		}
+		// The connection factory rebuilds a connection, e.g., after its relay closed, with the same name.
+		remoteService.reconnect(address, false);
+		await remoteService.waitForConnection(address);
+		assert.deepStrictEqual({ connectionNames, requestedNames }, {
+			connectionNames: ['Dev Container', 'Dev Container 2'],
+			requestedNames: ['Dev Container', 'Dev Container 2', 'Dev Container 2'],
+		});
+	});
+
+	test('drops the disposed client of an environment whose relay closed for good, so first use connects again', async () => {
+		const { service, remoteService, createdUris } = setupEnvironments(undefined, { localDocker: true });
+		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
+		await service.createEnvironment(LocalDevContainerEnvironmentHost);
+		const provider = service.provider!;
+		remoteService.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		const closed = { status: provider.status.kind, connected: !!provider.wiredConnection };
+		await provider.config.connectOnDemand!();
+		assert.deepStrictEqual({ closed, reopened: { status: provider.status.kind, connected: !!provider.wiredConnection, connections: createdUris.length } }, {
+			closed: { status: 'disconnected', connected: false },
+			reopened: { status: 'connected', connected: true, connections: 2 },
+		});
+	});
+
+	test('keeps an environment whose creation was cancelled by disconnecting its host, without connecting the host to remove it', async () => {
+		const host: { disconnect?: () => void } = {};
+		const { service, remoteService, removedUris, createHostConnection } = setupEnvironments(undefined, {
+			beforeConnect: async () => {
+				host.disconnect?.();
+				throw new CancellationError();
+			},
+		});
+		remoteService.setHostConnection('ssh:build', createHostConnection());
+		await waitForState(service.environmentHosts, hosts => hosts.has('ssh:build'));
+		host.disconnect = () => remoteService.setHostConnection('ssh:build', undefined);
+		await assert.rejects(service.createEnvironment('ssh:build'), /Canceled/);
+		assert.deepStrictEqual({ environments: service.environments.get().map(environment => environment.sourceAddress), removals: removedUris.length }, { environments: ['ssh:build'], removals: 0 });
+	});
+
+	test('removes the sessions of an environment deleted here or in another window, not of one hidden by disabling environments', async () => {
+		const stored = [
+			{ id: 'deleted-here', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Dev Container' },
+			{ id: 'deleted-elsewhere', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Dev Container 2' },
+			{ id: 'hidden', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Dev Container 3' },
+		];
+		const { service, storage, providersService, configurationService } = setupEnvironments(undefined, { localDocker: true, stored });
+		await waitForState(service.environmentHosts, hosts => hosts.has(LocalDevContainerEnvironmentHost));
+		const providers = providersService.getProviders().filter((provider): provider is TestProvider => provider instanceof TestProvider);
+		await service.deleteEnvironment(service.environments.get().find(environment => environment.providerId === providers[0].id)!.address);
+		storage.store('devContainerAgentHost.environments', JSON.stringify(stored.slice(2)), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		await configurationService.setUserConfiguration(DevContainerEnvironmentsEnabledSettingId, false);
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === DevContainerEnvironmentsEnabledSettingId }));
+		await timeout(0);
+		assert.deepStrictEqual(providers.map(provider => ({ name: provider.config.name, forgotten: provider.forgotten, disposed: provider.disposed })), [
+			{ name: 'Dev Container', forgotten: ['before disposal'], disposed: true },
+			{ name: 'Dev Container 2', forgotten: ['before disposal'], disposed: true },
+			{ name: 'Dev Container 3', forgotten: [], disposed: true },
+		]);
+	});
+
+	test('does not reconnect an environment whose deletion connects its host', async () => {
+		const host = { connect: () => { } };
+		const { service, remoteService, createdUris, createHostConnection } = setupEnvironments(async () => {
+			// The connector connects a disconnected host to remove the container there.
+			host.connect();
+			await timeout(0);
+			return true;
+		});
+		host.connect = () => remoteService.setHostConnection('ssh:build', createHostConnection());
+		host.connect();
+		await waitForState(service.environmentHosts, hosts => hosts.has('ssh:build'));
+		const environment = await service.createEnvironment('ssh:build');
+		remoteService.setHostConnection('ssh:build', undefined);
+		await timeout(0);
+		await service.deleteEnvironment(environment.address);
+		await timeout(0);
+		assert.deepStrictEqual({ connections: createdUris.length, environments: service.environments.get() }, { connections: 1, environments: [] });
+	});
 
 	test('publishes inspected sandbox support even when the first connection fails', async () => {
 		const instantiationService = store.add(new TestInstantiationService());
@@ -296,7 +609,7 @@ suite('Dev Container Agent Host Service', () => {
 				onDidChangeSandboxSupport: changes.event,
 				createConnection: async (_workspace, address) => {
 					changes.fire({ workspaceUri: source, supported });
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker' };
 				},
 				stopContainer: async () => true,
 			}));
@@ -322,7 +635,7 @@ suite('Dev Container Agent Host Service', () => {
 				onDidChangeSandboxSupport: changes.event,
 				createConnection: async (_workspace, address) => {
 					connectorCalls++;
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported: initialSupport };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: initialSupport };
 				},
 				stopContainer: async () => true,
 			}));
@@ -351,7 +664,7 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address) => ({
 					address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }),
-					transportFactory: () => undefined as never, sandboxSupported: !sandboxEnabled,
+					transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: !sandboxEnabled,
 				}),
 				stopContainer: async () => true,
 				removeContainer: async () => true,
@@ -371,7 +684,7 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address, _token, requested) => {
 					options.push(requested!);
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported: sandboxEnabled };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: sandboxEnabled };
 				},
 				stopContainer: async () => true,
 			}));
@@ -395,7 +708,7 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address, _token, requested) => {
 					options.push(requested!);
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported: options.length === 1 ? !sandboxEnabled : sandboxEnabled };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: options.length === 1 ? !sandboxEnabled : sandboxEnabled };
 				},
 				stopContainer: async () => true,
 				removeContainer: async () => true,
@@ -423,14 +736,15 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address, _token, requested) => {
 					options.push(requested!);
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported: options.length === 1 ? !sandboxEnabled : sandboxEnabled };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: options.length === 1 ? !sandboxEnabled : sandboxEnabled };
 				},
 				stopContainer: async () => true,
 			}));
 			const target = await service.connect(source, CancellationToken.None, { sandboxEnabled });
 			remoteService.reconnect(devContainerAddress(source));
 			await remoteService.waitForConnection(devContainerAddress(source));
-			assert.deepStrictEqual(options, [{ resume: true, sandboxEnabled }, { resume: true, sandboxEnabled }]);
+			// The rebuilt connection requests the engine of the first.
+			assert.deepStrictEqual(options, [{ resume: true, sandboxEnabled }, { resume: true, sandboxEnabled, engine: 'docker' }]);
 			assert.strictEqual(service.getSandboxSupported(source), sandboxEnabled);
 			await target.release();
 		});
@@ -449,7 +763,7 @@ suite('Dev Container Agent Host Service', () => {
 			showLog: async () => { },
 			createConnection: async (_workspace, address) => ({
 				address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }),
-				transportFactory: () => undefined as never, sandboxSupported: ++calls === 1 ? true : undefined,
+				transportFactory: () => undefined as never, engine: 'docker', sandboxSupported: ++calls === 1 ? true : undefined,
 			}),
 			stopContainer: async () => true,
 		}));
@@ -474,7 +788,7 @@ suite('Dev Container Agent Host Service', () => {
 				showLog: async () => { },
 				createConnection: async (_workspace, address, _token, requested) => {
 					options.push(requested!);
-					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, sandboxSupported };
+					return { address, name: 'Project', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }), transportFactory: () => undefined as never, engine: 'docker', sandboxSupported };
 				},
 				stopContainer: async () => true,
 			}));
@@ -520,6 +834,7 @@ suite('Dev Container Agent Host Service', () => {
 					address,
 					name: 'Source Dev Container',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					transportDisposable: toDisposable(() => transportDisposed = true),
 					workspaceUri: remoteWorkspace,
 				};
@@ -638,6 +953,7 @@ suite('Dev Container Agent Host Service', () => {
 				address: stagedAddress,
 				name: 'Source Dev Container',
 				transportFactory: () => undefined as never,
+				engine: 'docker',
 				workspaceUri: remoteWorkspace,
 			}),
 		}));
@@ -673,6 +989,7 @@ suite('Dev Container Agent Host Service', () => {
 					address: stagedAddress,
 					name: 'Source Dev Container',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					workspaceUri: remoteWorkspace,
 				};
 			},
@@ -750,6 +1067,7 @@ suite('Dev Container Agent Host Service', () => {
 					address: stagedAddress,
 					name: 'Source Dev Container',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					workspaceUri: URI.from({
 						scheme: AGENT_HOST_SCHEME,
 						authority: agentHostAuthority(address),
@@ -784,6 +1102,66 @@ suite('Dev Container Agent Host Service', () => {
 		});
 	});
 
+	test('connects a restored workspace, and rebuilds its connection, with its remembered engine until its container is removed', async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const sourceWorkspace = URI.file('/source');
+		const address = devContainerAddress(sourceWorkspace);
+		storageService.store('devContainerAgentHost.connections', JSON.stringify([{ workspaceUri: sourceWorkspace.toString(), name: 'Source Dev Container', engine: 'wslc' }]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const instantiationService = store.add(new TestInstantiationService());
+		const remoteService = store.add(new TestRemoteAgentHostService());
+		const service = store.add(new TestDevContainerAgentHostService(instantiationService, remoteService, store.add(new TestSessionsProvidersService()), storageService));
+		const provider = service.provider!;
+		const lifecycle = provider.config.devContainerLifecycle!;
+		instantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
+		const requestedEngines: (string | undefined)[] = [];
+		store.add(service.registerConnector({
+			isAvailable: async () => true,
+			showLog: async () => { },
+			createConnection: async (_workspaceUri, stagedAddress, _token, options) => {
+				requestedEngines.push(options?.engine);
+				return { address: stagedAddress, name: 'Source Dev Container', transportFactory: () => undefined as never, workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/source' }), engine: options?.engine ?? 'docker' };
+			},
+			removeContainer: async () => true,
+		}));
+		await lifecycle.connect();
+		provider.publishSession();
+		// The connection factory rebuilds the connection without user action, e.g., after the source host restarted.
+		remoteService.reconnect(address, false);
+		await remoteService.waitForConnection(address);
+		await lifecycle.remove();
+		const storedAfterRemoval = JSON.parse(storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION)!);
+		await lifecycle.connect();
+		assert.deepStrictEqual({ requestedEngines, storedAfterRemoval }, {
+			// A failed lookup of the WSLc container can neither pick Docker nor ask; a new container gets the setting's engine.
+			requestedEngines: ['wslc', 'wslc', undefined],
+			storedAfterRemoval: [{ workspaceUri: sourceWorkspace.toString(), name: 'Source Dev Container' }],
+		});
+	});
+
+	test('remembers the engine of a new workspace whose first session appears after it connected', async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const sourceWorkspace = URI.file('/source');
+		const address = devContainerAddress(sourceWorkspace);
+		const instantiationService = store.add(new TestInstantiationService());
+		const service = store.add(new TestDevContainerAgentHostService(instantiationService, store.add(new TestRemoteAgentHostService()), store.add(new TestSessionsProvidersService()), storageService));
+		instantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
+		store.add(service.registerConnector({
+			isAvailable: async () => true,
+			showLog: async () => { },
+			createConnection: async (_workspaceUri, stagedAddress) => ({ address: stagedAddress, name: 'Source Dev Container', transportFactory: () => undefined as never, workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/source' }), engine: 'wslc' }),
+		}));
+		const target = await service.connect(sourceWorkspace, CancellationToken.None);
+		const storedWithoutSessions = storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION);
+		service.provider!.publishSession();
+		const stored = JSON.parse(storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION)!);
+		await target.release();
+		assert.deepStrictEqual({ storedWithoutSessions, stored }, {
+			storedWithoutSessions: undefined,
+			// So that after a restart, a failed lookup of the WSLc container can neither pick Docker nor ask.
+			stored: [{ workspaceUri: sourceWorkspace.toString(), name: 'Source Dev Container', engine: 'wslc' }],
+		});
+	});
+
 	test('persists a provider whose sessions were already cached', async () => {
 		const storageService = store.add(new InMemoryStorageService());
 		const sourceWorkspace = URI.file('/source');
@@ -811,6 +1189,7 @@ suite('Dev Container Agent Host Service', () => {
 				address: stagedAddress,
 				name: 'Source Dev Container',
 				transportFactory: () => undefined as never,
+				engine: 'docker',
 				workspaceUri: remoteWorkspace,
 			}),
 		}));
@@ -935,6 +1314,7 @@ suite('Dev Container Agent Host Service', () => {
 					name: 'Project Dev Container',
 					hostWorkspaceFolder: '/native/project',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/project' }),
 				}),
 			}));
@@ -953,12 +1333,14 @@ suite('Dev Container Agent Host Service', () => {
 				worktreeScope: service.provider?.config.devContainerWorktreeScope,
 				workspaceHostLabels,
 				providerLabels: [service.provider?.config.name, ...service.provider?.labels ?? []],
+				workspaceLabel: service.getWorkspaceLabel(source),
 			}, {
 				connection: { type: RemoteAgentHostEntryType.DevContainer, address: devContainerAddress(source), hostPath: '/native/project', hostAuthority },
 				remoteWorktree: true,
 				worktreeScope: getComparisonKey(URI.file('/project')),
 				workspaceHostLabels: [`Dev Container on ${entry.name}`, 'Dev Container on Renamed'],
 				providerLabels: [`project [Dev Container on ${entry.name}]`, 'project [Dev Container on Renamed]'],
+				workspaceLabel: 'project [Dev Container on Renamed]',
 			});
 			await target.release();
 		});
@@ -986,6 +1368,7 @@ suite('Dev Container Agent Host Service', () => {
 				address: stagedAddress,
 				name: 'Source Dev Container',
 				transportFactory: () => undefined as never,
+				engine: 'docker',
 				transportDisposable: toDisposable(() => transportDisposed = true),
 				workspaceUri: URI.from({
 					scheme: AGENT_HOST_SCHEME,
@@ -1044,6 +1427,7 @@ suite('Dev Container Agent Host Service', () => {
 					address: stagedAddress,
 					name: 'Source Dev Container',
 					transportFactory: () => undefined as never,
+					engine: 'docker',
 					workspaceUri: URI.from({
 						scheme: AGENT_HOST_SCHEME,
 						authority: agentHostAuthority(address),
@@ -1112,12 +1496,7 @@ suite('Dev Container Agent Host Service', () => {
 		const connection = new TestAgentConnection();
 		let connectorCalls = 0;
 		let connectorToken = CancellationToken.None;
-		const result = new DeferredPromise<{
-			address: string;
-			name: string;
-			transportFactory: () => never;
-			workspaceUri: URI;
-		}>();
+		const result = new DeferredPromise<IDevContainerAgentHostConnection>();
 		store.add(service.registerConnector({
 			isAvailable: async () => true,
 			showLog: async () => { },
@@ -1137,6 +1516,7 @@ suite('Dev Container Agent Host Service', () => {
 			address,
 			name: 'Source Dev Container',
 			transportFactory: () => undefined as never,
+			engine: 'docker',
 			workspaceUri: URI.from({
 				scheme: AGENT_HOST_SCHEME,
 				authority: agentHostAuthority(address),
@@ -1172,7 +1552,7 @@ suite('Dev Container Agent Host Service', () => {
 			isAvailable: async () => true,
 			showLog: async () => { },
 			createConnection: async (_workspace, address) => ({
-				address, name: 'Container', transportFactory: () => undefined as never,
+				address, name: 'Container', transportFactory: () => undefined as never, engine: 'docker',
 				workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }),
 			}),
 			stopContainer: async () => canStop,
@@ -1205,7 +1585,7 @@ suite('Dev Container Agent Host Service', () => {
 			isAvailable: async () => true,
 			showLog: async () => { },
 			createConnection: async (_workspace, address) => ({
-				address, name: 'Container', transportFactory: () => undefined as never,
+				address, name: 'Container', transportFactory: () => undefined as never, engine: 'docker',
 				workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspace' }),
 			}),
 		}));
@@ -1249,6 +1629,7 @@ suite('Dev Container Agent Host Service', () => {
 						name: 'Dev Container',
 						workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/source' }),
 						transportFactory: () => undefined as never,
+						engine: 'docker',
 					};
 				},
 			}));
@@ -1294,13 +1675,7 @@ suite('Dev Container Agent Host Service', () => {
 		const address = devContainerAddress(sourceWorkspace);
 		let transportDisposed = false;
 		let connectorToken = CancellationToken.None;
-		const result = new DeferredPromise<{
-			address: string;
-			name: string;
-			transportFactory: () => never;
-			transportDisposable: IDisposable;
-			workspaceUri: URI;
-		}>();
+		const result = new DeferredPromise<IDevContainerAgentHostConnection>();
 		store.add(service.registerConnector({
 			isAvailable: async () => true,
 			showLog: async () => { },
@@ -1317,6 +1692,7 @@ suite('Dev Container Agent Host Service', () => {
 			address,
 			name: 'Source Dev Container',
 			transportFactory: () => undefined as never,
+			engine: 'docker',
 			transportDisposable: toDisposable(() => transportDisposed = true),
 			workspaceUri: URI.from({
 				scheme: AGENT_HOST_SCHEME,
@@ -1361,6 +1737,7 @@ suite('Dev Container Agent Host Service', () => {
 				address: stagedAddress,
 				name: 'Source Dev Container',
 				transportFactory: () => undefined as never,
+				engine: 'docker',
 				transportDisposable: toDisposable(() => transportDisposed = true),
 				workspaceUri: URI.from({
 					scheme: AGENT_HOST_SCHEME,
@@ -1385,6 +1762,249 @@ suite('Dev Container Agent Host Service', () => {
 			registeredProviders: [],
 			connectionDisposed: true,
 			transportDisposed: true,
+		});
+	});
+
+	suite('folder Dev Containers', () => {
+		const project = URI.file('/project');
+		const untrusted = URI.file('/untrusted');
+		const stopped = URI.file('/stopped');
+
+		function setupFolders(containers: { folder: URI; running: boolean }[], hostConnection?: IAgentConnection, onTrustLookup?: () => void) {
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
+			const remoteService = store.add(new TestRemoteAgentHostService());
+			remoteService.configuredEntries = [{ name: 'Build', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:build', hostName: 'build' } }];
+			const providersService = store.add(new TestSessionsProvidersService());
+			const configurationService = new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true, [DevContainerDiscoveryEnabledSettingId]: true });
+			store.add(configurationService.onDidChangeConfigurationEmitter);
+			const trusted = (uri: URI) => {
+				onTrustLookup?.();
+				return uri.path !== untrusted.path;
+			};
+			const service = store.add(new TestDevContainerAgentHostService(instantiationService, remoteService, providersService, store.add(new InMemoryStorageService()), configurationService, { trusted, requestTrust: async uri => trusted(uri) }));
+			const connections: { readonly workspaceUri: string; readonly requireRunning: boolean | undefined }[] = [];
+			const local: { containers: { folder: URI; running: boolean }[]; failListing: boolean; beforeConnect?: () => Promise<void> } = { containers, failListing: false };
+			store.add(service.registerConnector({
+				isAvailable: async () => true,
+				showLog: async () => { },
+				listLocalFolderContainers: async () => {
+					if (local.failListing) {
+						throw new Error('Docker did not answer.');
+					}
+					return local.containers.map(({ folder, running }) => ({ folder: folder.toString(), running }));
+				},
+				createConnection: async (workspaceUri, address, _token, options) => {
+					connections.push({ workspaceUri: workspaceUri.toString(), requireRunning: options?.requireRunning });
+					await local.beforeConnect?.();
+					return { address, name: 'Project Dev Container', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/project' }), transportFactory: () => undefined as never, engine: 'docker' };
+				},
+				stopContainer: async () => true,
+			}));
+			if (hostConnection) {
+				remoteService.setHostConnection('ssh:build', hostConnection);
+			}
+			const provider = (workspaceUri: URI) => providersService.providers.get(`agenthost-${agentHostAuthority(devContainerAddress(workspaceUri))}`) as unknown as TestProvider | undefined;
+			const refresh = async () => {
+				await service.refreshFolderContainers();
+				await timeout(0);
+			};
+			const rows = () => service.folderContainers.get().map(({ workspaceUri, sourceAddress, running, providerId }) => ({ folder: workspaceUri.toString(), sourceAddress, running, provider: providerId === provider(workspaceUri)?.id }));
+			return { service, local, connections, provider, refresh, rows, configurationService, remoteService };
+		}
+
+		test('lists running ones and connects those of trusted folders without user action until this window disconnects them while they run', async () => {
+			const { service, local, connections, provider, refresh, rows } = setupFolders([{ folder: project, running: true }, { folder: untrusted, running: true }, { folder: stopped, running: false }]);
+			await refresh();
+			const listed = rows();
+			const connected = [...connections];
+			const connectUntrusted = await provider(untrusted)!.config.connectOnDemand!().then(() => 'connected', (error: Error) => error.name);
+			await service.disconnect(project);
+			await refresh();
+			const afterDisconnect = { rows: rows().map(row => row.folder), connections: connections.length };
+			local.containers = [{ folder: project, running: false }, { folder: untrusted, running: true }];
+			await refresh();
+			const afterStop = rows().map(row => row.folder);
+			local.containers = [{ folder: project, running: true }, { folder: untrusted, running: true }];
+			await refresh();
+			assert.deepStrictEqual({ listed, connected, connectUntrusted, afterDisconnect, afterStop, afterRestart: connections }, {
+				listed: [
+					{ folder: project.toString(), sourceAddress: LocalDevContainerEnvironmentHost, running: true, provider: true },
+					{ folder: untrusted.toString(), sourceAddress: LocalDevContainerEnvironmentHost, running: true, provider: true },
+				],
+				// Never without the container running, nor for a folder this window doesn't trust.
+				connected: [{ workspaceUri: project.toString(), requireRunning: true }],
+				connectUntrusted: 'Canceled',
+				afterDisconnect: { rows: [project.toString(), untrusted.toString()], connections: 1 },
+				afterStop: [untrusted.toString()],
+				afterRestart: [{ workspaceUri: project.toString(), requireRunning: true }, { workspaceUri: project.toString(), requireRunning: true }],
+			});
+		});
+
+		test('keeps one this window disconnected from disconnected while listing its host fails', async () => {
+			const { service, local, connections, refresh } = setupFolders([{ folder: project, running: true }]);
+			await refresh();
+			await service.disconnect(project);
+			local.failListing = true;
+			await refresh();
+			local.failListing = false;
+			await refresh();
+			assert.deepStrictEqual(connections, [{ workspaceUri: project.toString(), requireRunning: true }]);
+		});
+
+		test('keeps one disconnected that this window disconnected from after listing its host failed', async () => {
+			const { service, local, connections, refresh } = setupFolders([{ folder: project, running: true }]);
+			await refresh();
+			local.failListing = true;
+			await refresh();
+			await service.disconnect(project);
+			local.failListing = false;
+			await refresh();
+			assert.deepStrictEqual(connections, [{ workspaceUri: project.toString(), requireRunning: true }]);
+		});
+
+		test('does not retry one without user action whose connection failed while listing its host failed', async () => {
+			const attempt = new DeferredPromise<void>();
+			const { local, connections, refresh } = setupFolders([{ folder: project, running: true }]);
+			local.beforeConnect = () => attempt.p;
+			await refresh();
+			local.failListing = true;
+			await refresh();
+			attempt.error(new Error('The container stopped.'));
+			await timeout(0);
+			local.failListing = false;
+			local.beforeConnect = undefined;
+			await refresh();
+			assert.deepStrictEqual(connections.length, 1);
+		});
+
+		test('retries a stopped connection without user action only once while the first attempt is pending', async () => {
+			const { service, local, connections, provider, refresh } = setupFolders([{ folder: project, running: true }]);
+			await refresh();
+			await (await service.connect(project, CancellationToken.None)).release();
+			provider(project)!.publishSession();
+			await provider(project)!.config.devContainerLifecycle!.stop();
+			const attempt = new DeferredPromise<void>();
+			local.beforeConnect = () => attempt.p;
+			await refresh();
+			await refresh();
+			attempt.error(new Error('The container stopped.'));
+			await timeout(0);
+			await refresh();
+			assert.deepStrictEqual(connections.length, 2);
+		});
+
+		test('drops an automatic reconnect of a stopped connection that completes after this window disconnected', async () => {
+			const { service, local, provider, refresh } = setupFolders([{ folder: project, running: true }]);
+			await refresh();
+			await (await service.connect(project, CancellationToken.None)).release();
+			provider(project)!.publishSession();
+			await provider(project)!.config.devContainerLifecycle!.stop();
+			const attempt = new DeferredPromise<void>();
+			local.beforeConnect = () => attempt.p;
+			await refresh();
+			const disconnected = service.disconnect(project);
+			attempt.complete();
+			await disconnected;
+			await timeout(0);
+			assert.deepStrictEqual({ connected: !!provider(project)!.wiredConnection, status: provider(project)!.status }, { connected: false, status: RemoteAgentHostConnectionStatus.disconnected });
+		});
+
+		test('keeps the connection made after disconnecting when a stale automatic reconnect settles', async () => {
+			const { service, local, provider, refresh, remoteService } = setupFolders([{ folder: project, running: true }]);
+			await refresh();
+			await (await service.connect(project, CancellationToken.None)).release();
+			provider(project)!.publishSession();
+			await provider(project)!.config.devContainerLifecycle!.stop();
+			const attempt = new DeferredPromise<void>();
+			local.beforeConnect = () => attempt.p;
+			await refresh();
+			await service.disconnect(project);
+			local.beforeConnect = undefined;
+			await (await service.connect(project, CancellationToken.None)).release();
+			attempt.complete();
+			await timeout(0);
+			assert.deepStrictEqual(remoteService.connections.map(connection => ({ address: connection.address, status: connection.status })), [
+				{ address: devContainerAddress(project), status: RemoteAgentHostConnectionStatus.connected },
+			]);
+		});
+
+		test('lists one with sessions as stopped right after this window stopped it', async () => {
+			const { service, local, provider, refresh, rows } = setupFolders([{ folder: project, running: true }]);
+			await refresh();
+			await (await service.connect(project, CancellationToken.None)).release();
+			provider(project)!.publishSession();
+			local.containers = [{ folder: project, running: false }];
+			await provider(project)!.config.devContainerLifecycle!.stop();
+			await timeout(0);
+			await timeout(0);
+			assert.deepStrictEqual(rows().map(row => row.running), [false]);
+		});
+
+		test('removes the provider of one without sessions once this window stopped it while idle', async () => {
+			const { service, local, provider, refresh, rows } = setupFolders([{ folder: project, running: true }]);
+			await refresh();
+			await (await service.connect(project, CancellationToken.None)).release();
+			const listedProvider = provider(project)!;
+			local.containers = [{ folder: project, running: false }];
+			await listedProvider.config.devContainerLifecycle!.stop();
+			const afterStop = { disposed: listedProvider.disposed, rows: rows().length };
+			await refresh();
+			assert.deepStrictEqual({ afterStop, afterRefresh: { provider: !!provider(project), rows: rows().length } }, {
+				afterStop: { disposed: true, rows: 0 },
+				afterRefresh: { provider: false, rows: 0 },
+			});
+		});
+
+		test('does not connect one without user action once discovery is disabled while checking its folder\'s trust', async () => {
+			let onTrustLookup = () => { };
+			const { connections, refresh, configurationService } = setupFolders([{ folder: project, running: true }], undefined, () => onTrustLookup());
+			onTrustLookup = () => { void configurationService.setUserConfiguration(DevContainerDiscoveryEnabledSettingId, false); };
+			await refresh();
+			assert.deepStrictEqual(connections, []);
+		});
+
+		test('keeps listing one whose provider has sessions while it is stopped, until its last session is removed, and none while disabled', async () => {
+			const { local, provider, refresh, rows, configurationService } = setupFolders([{ folder: project, running: true }]);
+			await refresh();
+			provider(project)!.publishSession();
+			local.containers = [{ folder: project, running: false }];
+			await refresh();
+			const stoppedRows = rows();
+			provider(project)!.removeSession();
+			const withoutSessions = rows();
+			provider(project)!.publishSession();
+			await configurationService.setUserConfiguration(DevContainerDiscoveryEnabledSettingId, false);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER, affectedKeys: new Set([DevContainerDiscoveryEnabledSettingId]),
+				change: { keys: [DevContainerDiscoveryEnabledSettingId], overrides: [] }, affectsConfiguration: key => key === DevContainerDiscoveryEnabledSettingId,
+			});
+			await refresh();
+			assert.deepStrictEqual({ stoppedRows, withoutSessions, disabled: rows() }, {
+				stoppedRows: [{ folder: project.toString(), sourceAddress: LocalDevContainerEnvironmentHost, running: false, provider: true }],
+				withoutSessions: [],
+				disabled: [],
+			});
+		});
+
+		test('lists those of connected hosts that support it, in the folder URIs of their connection', async () => {
+			const listing = (meta: Record<string, unknown>) => new class extends mock<IAgentConnection>() {
+				override readonly initializeResult = constObservable({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: meta });
+				override readonly devContainerService = new class extends mock<IDevContainerAgentHostMainService>() {
+					override async isDockerAvailable() { return true; }
+					override async listFolderContainers() { return [{ folder: URI.file('/home/me/project').toString(), running: true }]; }
+				}();
+			}();
+			const supported = setupFolders([], listing(getAgentHostExtensionInitializeResultMeta(true, true)));
+			await supported.refresh();
+			const older = setupFolders([], listing({ 'vscode.devContainers': true }));
+			await older.refresh();
+			const folder = toAgentHostUri(URI.file('/home/me/project'), agentHostAuthority('ssh:build')).toString();
+			assert.deepStrictEqual({ supported: supported.rows(), connections: supported.connections, older: older.rows() }, {
+				supported: [{ folder, sourceAddress: 'ssh:build', running: true, provider: true }],
+				connections: [{ workspaceUri: folder, requireRunning: true }],
+				older: [],
+			});
 		});
 	});
 });

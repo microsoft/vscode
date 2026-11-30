@@ -28,7 +28,7 @@ import { createEditorParts, registerTestEditor, TestEditorParts, TestFileEditorI
 import { IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { IStatusbarService } from '../../../statusbar/browser/statusbar.js';
 import { EditorService } from '../../browser/editorService.js';
-import { GroupDirection, GroupsOrder, IContentPart, IEditorGroup, IEditorGroupsService } from '../../common/editorGroupsService.js';
+import { GroupDirection, GroupsOrder, IContentPart, ICreateEditorPartOptions, IEditorGroup, IEditorGroupsService } from '../../common/editorGroupsService.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../common/editorService.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { IMenu, IMenuActionOptions, IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
@@ -88,9 +88,14 @@ class TestView implements IViewEditorView {
 	focus(): void { }
 
 	disposed = false;
+	/** Whether the instantiation service it was created with is disposed. */
+	instantiationServiceDisposed = false;
+	/** Whether that service was disposed before the view, which can no longer create instances as it is disposed then. */
+	instantiationServiceDisposedBeforeView: boolean | undefined;
 
 	dispose(): void {
 		this.disposed = true;
+		this.instantiationServiceDisposedBeforeView = this.instantiationServiceDisposed;
 		this._onDidChange.dispose();
 	}
 }
@@ -105,6 +110,10 @@ suite('View Editors', () => {
 	const log: string[] = [];
 	const editorTransfer = LocalSelectionTransfer.getInstance<DraggedEditorIdentifier>();
 
+	function disposeOrder(view: TestView) {
+		return { disposed: view.disposed, serviceDisposed: view.instantiationServiceDisposed, serviceDisposedBeforeView: view.instantiationServiceDisposedBeforeView };
+	}
+
 	setup(() => {
 		disposables.add(registerTestEditor(TEST_EDITOR_ID, [new SyncDescriptor(TestFileEditorInput), new SyncDescriptor(SideBySideEditorInput)], TEST_EDITOR_INPUT_ID));
 		disposables.add(Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(ViewEditorPane, ViewEditorPane.ID, 'View Editor'), [new SyncDescriptor(ViewEditorInput)]));
@@ -115,6 +124,9 @@ suite('View Editors', () => {
 				providesTitle,
 				createView: instantiationService => {
 					const view = new TestView(providesTitle, instantiationService, log, `view${views.length + 1}`);
+					// Children of test instantiation services only restore sinon as they are disposed, which their root does too,
+					// so note when the view's own one is disposed instead
+					instantiationService.dispose = () => view.instantiationServiceDisposed = true;
 					views.push(view);
 					return view;
 				}
@@ -135,7 +147,7 @@ suite('View Editors', () => {
 		return disposables.add(new ViewEditorInput(viewType, path ? URI.file(path) : undefined));
 	}
 
-	async function createServices(menuService?: IMenuService) {
+	async function createServices(menuService?: IMenuService, partOptions?: Pick<ICreateEditorPartOptions, 'singleTabTitleProvidedByEditor'>) {
 		const instantiationService = workbenchInstantiationService({ contextKeyService: instantiationService => instantiationService.createInstance(MockScopableContextKeyService) }, disposables);
 		if (menuService) {
 			instantiationService.stub(IMenuService, menuService);
@@ -149,7 +161,7 @@ suite('View Editors', () => {
 		instantiationService.stub(IEditorService, editorService);
 
 		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
-		const part = parts.createEditorPart({ container });
+		const part = parts.createEditorPart({ container, ...partOptions });
 		part.layout(800, 600, 0, 0);
 		disposables.add({ dispose: () => { part.close(); container.remove(); } });
 
@@ -241,6 +253,52 @@ suite('View Editors', () => {
 			afterClosingSecond: false,
 			onlyUntitledView: true,
 			mainPart: true
+		});
+	});
+
+	test('with a single tab, a group of a part created asking for it shows the title of its active view that provides it instead of its own title area, also beside other editors; not while another editor is active, nor in a part that does not ask, such as the main editor area; tabs bring its title area back, as they change', async () => {
+		const { parts, part } = await createServices(undefined, { singleTabTitleProvidedByEditor: true });
+		const group = groupViewOf(parts, part.activeGroup);
+		const options = disposables.add(new DisposableStore());
+		const setShowTabs = (showTabs: 'single' | 'multiple') => {
+			options.clear();
+			options.add(part.enforcePartOptions({ showTabs }));
+		};
+		const groupTitleShown = (view: IEditorGroupView) => view.element.querySelector<HTMLElement>(':scope > .title')!.style.display !== 'none' && !view.element.classList.contains('title-provided-by-editor');
+		const state = () => ({
+			groupTitle: groupTitleShown(group),
+			viewTitle: views[0].providedTitleVisible,
+		});
+
+		setShowTabs('single');
+		const titled = createViewInput('test.titled', '/chat/a');
+		await part.activeGroup.openEditor(titled, { pinned: true });
+		const file = disposables.add(new TestFileEditorInput(URI.file('/beside.txt'), TEST_EDITOR_INPUT_ID));
+		await part.activeGroup.openEditor(file, { pinned: true });
+		const fileActive = state().groupTitle;
+		await part.activeGroup.openEditor(titled);
+		const singleTab = state();
+		setShowTabs('multiple');
+		const tabs = state();
+		setShowTabs('single');
+		const singleTabAgain = state();
+		// A part created without asking for it, with a single tab too
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		const other = parts.createEditorPart({ container, partOptions: { showTabs: 'single' } });
+		other.layout(800, 600, 0, 0);
+		disposables.add({ dispose: () => { other.close(); container.remove(); } });
+		const otherTitled = createViewInput('test.titled', '/chat/c');
+		await other.activeGroup.openEditor(otherTitled, { pinned: true });
+		await other.activeGroup.openEditor(disposables.add(new TestFileEditorInput(URI.file('/beside2.txt'), TEST_EDITOR_INPUT_ID)), { pinned: true });
+		await other.activeGroup.openEditor(otherTitled);
+		const notAsked = { groupTitle: groupTitleShown(groupViewOf(parts, other.activeGroup)), viewTitle: views.at(-1)!.providedTitleVisible };
+
+		assert.deepStrictEqual({ fileActive, singleTab, tabs, singleTabAgain, notAsked }, {
+			fileActive: true,
+			singleTab: { groupTitle: false, viewTitle: true },
+			tabs: { groupTitle: true, viewTitle: false },
+			singleTabAgain: { groupTitle: false, viewTitle: true },
+			notAsked: { groupTitle: true, viewTitle: false },
 		});
 	});
 
@@ -380,20 +438,30 @@ suite('View Editors', () => {
 		await part.activeGroup.openEditor(file);
 		await part.activeGroup.closeEditor(titled);
 		const closedWhileHidden = views[0].disposed;
+		const disposedWhileHidden = disposeOrder(views[0]);
 
 		const moved = createViewInput('test.titled', '/chat/b');
 		await part.activeGroup.openEditor(moved, { pinned: true });
 		await part.activeGroup.openEditor(file);
 		part.activeGroup.moveEditor(moved, parts.mainPart.activeGroup);
 		await timeout(0);
+		const createdForMove = views.length;
 
-		assert.deepStrictEqual({ whileTabShows, shownAgain, closedWhileHidden, movedWhileHidden: views[1].disposed, createdForMove: views.length }, {
+		const active = createViewInput('test.titled', '/chat/c');
+		await part.activeGroup.openEditor(active, { pinned: true });
+		await part.activeGroup.closeEditor(active);
+		const activeView = views[views.length - 1];
+
+		assert.deepStrictEqual({ whileTabShows, shownAgain, closedWhileHidden, movedWhileHidden: views[1].disposed, createdForMove, closedWhileActive: disposeOrder(activeView), disposedWhileHidden }, {
 			whileTabShows: { views: 1, disposed: false, inDom: false },
 			// It is told it hides and shows, so that it does not render or act as seen meanwhile
 			shownAgain: { views: 1, disposed: false, inDom: true, log: ['save view1', 'hide view1', 'show view1'] },
 			closedWhileHidden: true,
 			movedWhileHidden: true,
 			createdForMove: 3,
+			// Its instantiation service goes after it, as what it disposes may still create instances
+			closedWhileActive: { disposed: true, serviceDisposed: true, serviceDisposedBeforeView: false },
+			disposedWhileHidden: { disposed: true, serviceDisposed: true, serviceDisposedBeforeView: false },
 		});
 	});
 

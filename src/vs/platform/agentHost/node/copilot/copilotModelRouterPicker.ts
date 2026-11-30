@@ -5,9 +5,11 @@
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { hash } from '../../../../base/common/hash.js';
+import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { agentDecisionErrorKind, type IAgentDecisionQuestion, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
-import { MODEL_ROUTER_DECISION_MODEL, MODEL_ROUTER_MAX_ROUTES } from '../../common/modelRouter.js';
-import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
+import { MODEL_ROUTER_MAX_ROUTES } from '../../common/modelRouter.js';
+import { MODEL_ROUTER_DEFAULT_DECISION_MODEL } from '../../common/modelRouterConfig.js';
+import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
 
 /** Routing holds up the turn, so a slow decision falls back to the router's first route. */
 const DECISION_TIMEOUT_MS = 5000;
@@ -30,6 +32,9 @@ const agentFraming = 'The request goes to an AI coding agent that works in the u
 /** Short follow-ups read as easy on their own; the work they hand over usually isn't. */
 const followUpEffortNote = 'This is a follow-up in an ongoing chat; recentTurns are the earlier messages and replies. Read the latest message together with them: a short message such as "fix it", "do that", "go ahead and implement it" or "open a PR with the fix" asks the agent to carry out the work the earlier turns discussed, so judge the work that involves, not the length of the message.';
 
+/** On its own, a question about the last reply reads as a quick question, and would move the chat off the route its work is on. */
+const followUpModelNote = 'This is a follow-up in an ongoing chat: recentTurns are the earlier messages and replies, and currentModel is the route the chat is on. A message that asks about the last reply or about the work just done, or asks to adjust it, is part of the work the chat is already doing, so pick currentModel for it, however short or simple the message is. Pick another route only when the message starts a different kind of work, such as asking the agent to build what the chat has only discussed.';
+
 /** A first turn's message goes as plain text, as the Decisions API expects its input; this routes better than a JSON field. */
 const firstTurnLead = 'A user sent this message to an AI coding agent:\n\n';
 
@@ -49,23 +54,32 @@ const effortCriteria: readonly string[] = [
 /** Asks the decision model which route fits a request, through the agent's gated `askDecisions`. */
 export class DecisionsModelRouterPicker implements IModelRouterPicker {
 
-	constructor(private readonly _ask: ModelRouterAskDecisions) { }
+	private readonly _model: string;
+
+	/** `model` is the decision model to ask; a missing or blank one is the default. */
+	constructor(private readonly _ask: ModelRouterAskDecisions, model?: string) {
+		this._model = model?.trim() || MODEL_ROUTER_DEFAULT_DECISION_MODEL;
+	}
 
 	async pick(request: IModelRouterPickRequest): Promise<IModelRouterPick> {
 		if (request.candidates.length > MODEL_ROUTER_MAX_ROUTES) {
 			throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, `A router picks between at most ${MODEL_ROUTER_MAX_ROUTES} models`);
 		}
+		const built = buildRequest(request, this._model);
+		const stopWatch = StopWatch.create();
+		const call = (decisionModel: string): IModelRouterPickCall => ({ decisionModel, durationMs: Math.round(stopWatch.elapsed()), ...built.sent });
 		let result: IAgentDecisionsResult;
 		try {
-			result = await this._ask(buildModelRouterDecisionsRequest(request));
+			result = await this._ask(built.decisions);
 		} catch (error) {
 			const kind = agentDecisionErrorKind(error);
 			throw new ModelRouterPickerError(
 				kind === 'notEnabled' || kind === 'noModel' || kind === 'unauthenticated' ? ModelRouterPickerFailure.NoDecisionModel : ModelRouterPickerFailure.Unavailable,
 				`decisions.ask failed: ${kind ?? (error instanceof Error ? error.name : 'unknown')}`,
+				call(this._model),
 			);
 		}
-		return toPick(result);
+		return { ...toPick(result, built.facts), call: call(result.model) };
 	}
 }
 
@@ -99,7 +113,12 @@ export function truncateToEscapedBytes(text: string, maxBytes: number): string {
 	return text.slice(0, end);
 }
 
-export function buildModelRouterDecisionsRequest(request: IModelRouterPickRequest): IAgentDecisionsRequest {
+export function buildModelRouterDecisionsRequest(request: IModelRouterPickRequest, model: string = MODEL_ROUTER_DEFAULT_DECISION_MODEL): IAgentDecisionsRequest {
+	return buildRequest(request, model).decisions;
+}
+
+/** The request to ask, and what of the turn is in it. The facts are each cut to a line, and all are left out when the request has no room. */
+function buildRequest(request: IModelRouterPickRequest, model: string): { readonly decisions: IAgentDecisionsRequest; readonly facts: readonly string[]; readonly sent: Omit<IModelRouterPickCall, 'decisionModel' | 'durationMs'> } {
 	const { followUp } = request;
 	// Each fact stays one bounded line, so none can pose as another or crowd out the message.
 	const facts = (request.situation ?? []).map(line => line.replace(/\s+/g, ' ').trim().slice(0, modelRouterRequestLimits.situationLine)).filter(line => line).slice(0, modelRouterRequestLimits.situationLines);
@@ -112,7 +131,7 @@ export function buildModelRouterDecisionsRequest(request: IModelRouterPickReques
 		{
 			kind: 'choice',
 			name: 'model',
-			instructions: `${agentFraming}${situation ? situationNote : ''}\n\nPick the model the user would want for this request, going by the routes they wrote for when to use each model. Follow the routes over your own view of the models.${guidance}`,
+			instructions: `${agentFraming}${situation ? situationNote : ''}\n\nPick the model the user would want for this request, going by the routes they wrote for when to use each model. Follow the routes over your own view of the models.${guidance}${followUp ? `\n\n${followUpModelNote}` : ''}`,
 			options,
 		},
 		...(request.askEffort ? [{
@@ -128,9 +147,23 @@ export function buildModelRouterDecisionsRequest(request: IModelRouterPickReques
 		return { prompt, response: truncateToEscapedBytes(turn.response, modelRouterRequestLimits.recentTurn - escapedBytes(prompt)) };
 	}) ?? [];
 	const build = (): IAgentDecisionsRequest => ({
-		model: MODEL_ROUTER_DECISION_MODEL,
+		model,
 		context: followUp
-			? { kind: 'json', value: { request: prompt, ...(situation ? { situation } : {}), ...followUp, recentTurns } }
+			? {
+				kind: 'json',
+				// JSON has no `undefined`, so facts the turn lacks are left out.
+				value: {
+					request: prompt,
+					...(situation ? { situation } : {}),
+					currentModel: followUp.currentModel,
+					...(followUp.currentEffort !== undefined ? { currentEffort: followUp.currentEffort } : {}),
+					recentTurns,
+					turns: followUp.turns,
+					...(followUp.lastTurnState !== undefined ? { lastTurnState: followUp.lastTurnState } : {}),
+					lastTurnToolCalls: followUp.lastTurnToolCalls,
+					lastTurnFailedToolCalls: followUp.lastTurnFailedToolCalls,
+				},
+			}
 			: { kind: 'text', text: `${firstTurnLead}${prompt}${situation ? `\n\n${situationLead}${situation.map(line => `- ${line}`).join('\n')}` : ''}` },
 		questions: questions(),
 		timeoutMs: DECISION_TIMEOUT_MS,
@@ -153,7 +186,7 @@ export function buildModelRouterDecisionsRequest(request: IModelRouterPickReques
 	if (escapedBytes(built) > modelRouterRequestLimits.request || (!prompt.trim() && !situation)) {
 		throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'The router\'s routes and guidance leave no room for the request');
 	}
-	return built;
+	return { decisions: built, facts: situation ?? [], sent: { text: prompt, facts: situation ?? [], recentTurns, routes: options.map(option => ({ id: option.value, description: option.description })), questions: built.questions.map(question => ({ name: question.name, instructions: question.instructions })) } };
 }
 
 function describeRoute(candidate: IModelRouterPickRequest['candidates'][number]): string {
@@ -161,7 +194,7 @@ function describeRoute(candidate: IModelRouterPickRequest['candidates'][number])
 }
 
 /** A tied or refused model answer is no pick, so the router falls back rather than choosing between equals. */
-function toPick(result: IAgentDecisionsResult): IModelRouterPick {
+function toPick(result: IAgentDecisionsResult, facts: readonly string[]): IModelRouterPick {
 	const answer = (name: string) => result.answers.find(candidate => candidate.name === name);
 	const model = answer('model');
 	const effort = answer('effort');
@@ -171,5 +204,6 @@ function toPick(result: IAgentDecisionsResult): IModelRouterPick {
 		confidence: clearModel?.confidence ?? 0,
 		probabilities: model?.kind === 'choice' ? Object.fromEntries(model.probabilities.map(entry => [entry.value, entry.probability])) : {},
 		...(effort?.kind === 'score' ? { effortScore: effort.score } : {}),
+		...(facts.length ? { facts } : {}),
 	};
 }
