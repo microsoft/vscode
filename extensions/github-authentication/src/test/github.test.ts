@@ -660,6 +660,38 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 	});
 
+	test('throws away a restored token when its account link cannot be read at the check, and restores it at the next request', async () => {
+		const harness: IHarness = await withLink(createHarness({
+			renew: async (call, renewal) => {
+				const renewed = await renewThenForgetLinks(() => harness)(call, renewal);
+				if (call === 0) {
+					// The rows are no longer held, so the check reads them, and that read fails.
+					const read = sinon.stub(harness.secrets, 'get');
+					read.withArgs(STORAGE_KEY).onFirstCall().rejects(new Error('the keychain is locked'));
+					read.callThrough();
+				}
+				return renewed;
+			}
+		}));
+
+		const sessions = await harness.provider.getSessions(SCOPES);
+		const atFailedCheck = { sessions: sessions.length, announced: [...harness.announced], held: harness.heldSessions() };
+		const next = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			atFailedCheck,
+			next: next.map(session => session.account.label),
+			renewals: harness.renewals.length,
+			announced: harness.announced
+		}, {
+			// Rows that cannot be read do not show the link still holds, so the token is not published.
+			atFailedCheck: { sessions: 0, announced: [], held: [] },
+			next: [GITHUB_ACCOUNT_LABEL],
+			renewals: 2,
+			announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+		});
+	});
+
 	test('renews every session in the renewal window, not only when there is nothing else to hand back', async () => {
 		const harness = await withLink(createHarness({
 			// Another account, signed in the ordinary way, so it has no expiry and is always usable.
@@ -956,6 +988,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 		test('a sign in whose account link could not be written keeps its session at the next request', async () => {
 			const agents = openWindow();
+			const editor = openWindow();
 			// What the exchange does once the user has confirmed the account.
 			sinon.stub(agents.server, 'loginWithMicrosoft').callsFake(async () => {
 				await agents.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
@@ -964,16 +997,22 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			secrets.storeError = new Error('the keychain is locked');
 
 			await agents.engine.createSession([...SCOPES], { provider: GitHubSignInProvider.Microsoft });
+			secrets.storeError = undefined;
+			await settle();
 			const answered = await agents.engine.getSessions([...SCOPES]);
+			// The row never reached storage, so another window has nothing to restore from.
+			const answeredElsewhere = await editor.engine.getSessions([...SCOPES]);
 
 			assert.deepStrictEqual({
 				stored: await secrets.get(LINKS_KEY),
 				answered: answered.map(session => session.accessToken),
-				announced: agents.announced
+				announced: agents.announced,
+				elsewhere: { answered: answeredElsewhere.length, renewals: editor.renewals.length, announced: editor.announced }
 			}, {
 				stored: undefined,
 				answered: ['gho_login'],
-				announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+				announced: [`added ${GITHUB_ACCOUNT_LABEL}`],
+				elsewhere: { answered: 0, renewals: 0, announced: [] }
 			});
 		});
 
