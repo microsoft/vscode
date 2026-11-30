@@ -10,6 +10,10 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ISessionGridPane, SessionGridPaneKind } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { ISessionsPartService, ISessionView } from '../../../../services/sessions/browser/sessionsPartService.js';
 import { IChat, ISession, ISessionFolder, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { SessionsServiceNavigationService } from '../../browser/sessionsServiceNavigationService.js';
@@ -17,6 +21,8 @@ import { ISessionsService } from '../../browser/sessionsService.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { INewSessionComposerService } from '../../browser/newSessionComposerService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ISessionsNavigationService } from '../../browser/sessionsNavigationService.js';
+import { SessionHostService } from '../../browser/sessionHostService.js';
 
 suite('SessionsServiceNavigationService', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -26,8 +32,8 @@ suite('SessionsServiceNavigationService', () => {
 	const chat = upcastPartial<IChat>({ resource: URI.parse('chat:/a/side') });
 
 	/** The navigation over `sessionsService` and `sessionsPartService`, whose other services do nothing. */
-	function navigation(sessionsService: ISessionsService, sessionsPartService: ISessionsPartService, sessionsManagementService = upcastPartial<ISessionsManagementService>({}), sessionHostService = upcastPartial<ISessionHostService>({})) {
-		return new SessionsServiceNavigationService(sessionsService, sessionsPartService, sessionsManagementService, upcastPartial<INewSessionComposerService>({ notifyUserWorkspaceSelection: () => { } }), upcastPartial<ICommandService>({}), sessionHostService);
+	function navigation(sessionsService: ISessionsService, sessionsPartService: ISessionsPartService, sessionsManagementService = upcastPartial<ISessionsManagementService>({})) {
+		return new SessionsServiceNavigationService(sessionsService, sessionsPartService, sessionsManagementService, upcastPartial<INewSessionComposerService>({ notifyUserWorkspaceSelection: () => { } }), upcastPartial<ICommandService>({}));
 	}
 
 	/** The navigation over a sessions service that records what it is asked, with the grid's active pane showing `active` and its open chats. */
@@ -51,6 +57,30 @@ suite('SessionsServiceNavigationService', () => {
 		const sessionsPartService = upcastPartial<ISessionsPartService>({ getActiveSessionView: () => pane && upcastPartial<ISessionView>({ pane: constObservable(pane) }) });
 		return { host: navigation(sessionsService, sessionsPartService), calls, gridHost, slotPanes };
 	}
+
+	test('is created with the real session host service of the Agents window, which depends on it, without a cycle', () => {
+		const gridHost = upcastPartial<ISessionHost>({});
+		const services = new ServiceCollection(
+			[ISessionsNavigationService, new SyncDescriptor(SessionsServiceNavigationService)],
+			[ISessionHostService, new SyncDescriptor(SessionHostService)],
+			[ISessionsService, upcastPartial<ISessionsService>({ gridHost })],
+			[ISessionsPartService, upcastPartial<ISessionsPartService>({})],
+			[ISessionsManagementService, upcastPartial<ISessionsManagementService>({})],
+			[INewSessionComposerService, upcastPartial<INewSessionComposerService>({})],
+			[ICommandService, upcastPartial<ICommandService>({})],
+			[IEditorGroupsService, upcastPartial<IEditorGroupsService>({})],
+		);
+		const instantiationService = new InstantiationService(services, true);
+		try {
+			const created = instantiationService.invokeFunction(accessor => ({
+				hostService: accessor.get(ISessionHostService),
+				navigation: accessor.get(ISessionsNavigationService),
+			}));
+			assert.deepStrictEqual({ hostWindow: created.hostService.hosts.get()[0] === gridHost, navigationWindow: created.navigation.mainWindowHost === gridHost }, { hostWindow: true, navigationWindow: true });
+		} finally {
+			instantiationService.dispose();
+		}
+	});
 
 	test('forwards every navigation to the sessions service of the Agents window as is', async () => {
 		const { host, calls, gridHost, slotPanes } = create();
@@ -136,6 +166,7 @@ suite('SessionsServiceNavigationService', () => {
 		const opened = async (session: ISession | undefined, environmentOnly: boolean) => {
 			const calls: string[] = [];
 			const sessionsService = upcastPartial<ISessionsService>({
+				gridHost: upcastPartial<ISessionHost>({ session: constObservable(upcastPartial<ISession>({ sessionId: 'new' })) }),
 				openNewSession: async () => { calls.push('openNewSession'); return undefined!; },
 				focusActiveSession: () => { calls.push('focusActiveSession'); },
 			});
@@ -149,8 +180,7 @@ suite('SessionsServiceNavigationService', () => {
 				getNewSessionTarget: providerId => providerId === 'cloud' ? { providerId: 'cloud', sessionTypeId: 'cloud-type', folderUri: alternate } : undefined,
 				isNewSessionTargetAvailable: (_folderUri, target) => target?.providerId !== 'gone',
 			});
-			const mainWindowHost = upcastPartial<ISessionHost>({ session: constObservable(upcastPartial<ISession>({ sessionId: 'new' })) });
-			await navigation(sessionsService, sessionsPartService, sessionsManagementService, upcastPartial<ISessionHostService>({ getHostOfWindow: () => mainWindowHost })).openNewSessionLike(session, environmentOnly);
+			await navigation(sessionsService, sessionsPartService, sessionsManagementService).openNewSessionLike(session, environmentOnly);
 			return calls;
 		};
 

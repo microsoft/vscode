@@ -2553,6 +2553,7 @@ suite('Sessions - Actions', () => {
 		});
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: () => opening.p,
 		}));
@@ -2620,6 +2621,7 @@ suite('Sessions - Actions', () => {
 		}));
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: async () => ({ session: undefined, trustDeclined: false }),
 		}));
@@ -2681,6 +2683,7 @@ suite('Sessions - Actions', () => {
 				});
 				instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 					activeSession: constObservable(draft),
+					gridHost: upcastPartial<ISessionHost>({ session: constObservable(draft) }),
 					openNewSession: async () => ({ session: draft, trustDeclined: false }),
 					focusActiveSession: () => { focused.push(draft); },
 				}));
@@ -2749,6 +2752,7 @@ suite('Sessions - Actions', () => {
 			});
 			instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 				activeSession: constObservable(undefined),
+				gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 				focusActiveSession: () => { },
 				openNewSession: async () => ({ session: undefined, trustDeclined: false }),
 			}));
@@ -2815,6 +2819,7 @@ suite('Sessions - Actions', () => {
 		}));
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: async () => {
 				opened++;

@@ -8,7 +8,7 @@ import { isMobile, isWeb } from '../../../../base/common/platform.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ISessionGridPane, SessionGridPaneKind } from '../../../services/sessions/browser/sessionGridPane.js';
-import { getMainWindowHost, ISessionHost, ISessionHostService } from '../../../services/sessions/browser/sessionHost.js';
+import { ISessionHost } from '../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession } from '../../../services/sessions/common/session.js';
 import { ISessionsPartService } from '../../../services/sessions/browser/sessionsPartService.js';
 import { isEqual } from '../../../../base/common/resources.js';
@@ -30,7 +30,6 @@ export class SessionsServiceNavigationService implements ISessionsNavigationServ
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@INewSessionComposerService private readonly newSessionComposerService: INewSessionComposerService,
 		@ICommandService private readonly commandService: ICommandService,
-		@ISessionHostService private readonly sessionHostService: ISessionHostService,
 	) { }
 
 	get mainWindowHost(): ISessionHost {
@@ -70,7 +69,7 @@ export class SessionsServiceNavigationService implements ISessionsNavigationServ
 		this.newSessionComposerService.notifyUserWorkspaceSelection();
 		await this.sessionsService.openNewSession();
 
-		const sessionView = this.sessionsPartService.getSessionView(getMainWindowHost(this.sessionHostService).session.get()?.sessionId);
+		const sessionView = this.sessionsPartService.getSessionView(this.mainWindowHost.session.get()?.sessionId);
 		const folderUri = like?.workspace.get()?.folders[0]?.root;
 		if (like && environmentOnly) {
 			sessionView?.selectEnvironment(like.providerId);

@@ -408,7 +408,7 @@ export function testPaneContentOf(session: LegacyFakePaneState, close: () => voi
 
 /** The navigation of the Agents window over `sessionsService`, with a grid that shows no session view. */
 export function navigationServiceOf(sessionsService: ISessionsService): SessionsServiceNavigationService {
-	return new SessionsServiceNavigationService(sessionsService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => undefined }), upcastPartial<ISessionsManagementService>({}), upcastPartial<INewSessionComposerService>({}), upcastPartial<ICommandService>({}), upcastPartial<ISessionHostService>({}));
+	return new SessionsServiceNavigationService(sessionsService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => undefined }), upcastPartial<ISessionsManagementService>({}), upcastPartial<INewSessionComposerService>({}), upcastPartial<ICommandService>({}));
 }
 
 /** Stubs `service` as the window's {@link ISessionsService} and its navigation, as the Agents window registers both. */
