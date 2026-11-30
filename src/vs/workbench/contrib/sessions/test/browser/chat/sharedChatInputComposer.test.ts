@@ -643,7 +643,7 @@ suite('SharedChatInputComposer', () => {
 	suite('with an input snapshot of its host, as its input changes', () => {
 
 		/** A chat widget whose input, attachments, inline references and pills change and say so, as the real one's do. */
-		function createEventfulWidget(text: string, attachments: IChatRequestVariableEntry[], references: IDynamicVariable[]) {
+		function createEventfulWidget(text: string, attachments: IChatRequestVariableEntry[], references: IDynamicVariable[], hasModel = true) {
 			const content = store.add(new Emitter<void>());
 			const attachmentsChanged = store.add(new Emitter<void>());
 			const referencesChanged = store.add(new Emitter<void>());
@@ -653,7 +653,7 @@ suite('SharedChatInputComposer', () => {
 				getInput: () => state.text,
 				setInput: (value: string) => { state.text = value; content.fire(); },
 				inputEditor: { onDidChangeModelContent: content.event, getModel: () => undefined, getValue: () => state.text },
-				viewModel: { sessionResource: URI.parse('draft:/chat') },
+				viewModel: hasModel ? { sessionResource: URI.parse('draft:/chat') } : undefined,
 				supportsFileReferences: true,
 				attachmentModel: {
 					get attachments() { return state.attachments; },
@@ -744,6 +744,54 @@ suite('SharedChatInputComposer', () => {
 			}, {
 				input: { text: 'keep me', attachments: ['context'], references: ['a'] },
 				snapshot: { text: 'keep me', attachments: ['context'], references: ['a'] },
+			});
+		});
+
+		test('keeps restored file references in the snapshot while the chat model loads and binds', async () => {
+			const uri = URI.file('/workspace/a.ts');
+			const fileReference: IDynamicVariable = { id: uri.toString(), range: new Range(1, 5, 1, 10), data: uri, isFile: true };
+			const draft: IChatDraft = { inputText: 'Fix #a.ts', attachments: [], references: [fileReference] };
+			const storage = store.add(new InMemoryStorageService());
+			writeNewChatDraftState(storage, draft);
+			const snapshot = new ComposerInputSnapshot({ input: readNewChatDraftState(storage)! });
+			const { widget, state, pillsChanged } = createEventfulWidget('', [], [], false);
+			const loading = new DeferredPromise<{ object: object; dispose(): void }>();
+			Object.assign(widget, {
+				setModel: () => {
+					widget.viewModel = { sessionResource: URI.parse('draft:/chat') };
+					state.text = '';
+					state.references = [];
+				},
+			});
+			const composer: SharedChatInputComposer = Object.assign(createSnapshotComposer(widget, snapshot), {
+				_store: store.add(new DisposableStore()),
+				_modelRef: store.add(new MutableDisposable()),
+				_modelBinding: 0,
+				chatService: { acquireOrLoadSession: () => loading.p },
+			});
+
+			Reflect.get(SharedChatInputComposer.prototype, '_restoreInput').call(composer, widget);
+			const beforeBinding = snapshot.get().input;
+			const binding = Reflect.get(SharedChatInputComposer.prototype, '_bindModel').call(composer, URI.parse('draft:/chat')) as Promise<void>;
+			state.text = 'Fix \uFFFC';
+			state.references = [];
+			widget.getInput = () => state.text.replace('\uFFFC', '#a.ts');
+			widget.input.inlineAttachments.project = references => ({ references: state.text.includes('\uFFFC') ? [fileReference] : references });
+			pillsChanged.fire();
+			const whileCollapsed = snapshot.get().input;
+			await loading.complete({ object: {}, dispose: () => { } });
+			await binding;
+			writeNewChatDraftState(storage, snapshot.get().input);
+			const reopened = readNewChatDraftState(storage);
+
+			const summarize = (input: IChatDraft | undefined) => ({
+				text: input?.inputText,
+				attachments: input?.attachments.map(entry => entry.id),
+				references: input?.references?.map(entry => ({ id: entry.id, range: { ...entry.range }, data: entry.data, isFile: entry.isFile })),
+			});
+			const expected = summarize(draft);
+			assert.deepStrictEqual({ beforeBinding: summarize(beforeBinding), whileCollapsed: summarize(whileCollapsed), bound: summarize(composer.getDraft()), reopened: summarize(reopened) }, {
+				beforeBinding: expected, whileCollapsed: expected, bound: expected, reopened: expected,
 			});
 		});
 
