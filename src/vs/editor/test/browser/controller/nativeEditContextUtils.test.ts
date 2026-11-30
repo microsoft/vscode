@@ -79,4 +79,50 @@ suite('NativeEditContextUtils', () => {
 			changes: ['first:true', 'first:false', 'second:true'],
 		});
 	});
+
+	test('keeps focus of a paused tracker until it resumes when no blur event is dispatched', () => {
+		const iframe = document.createElement('iframe');
+		document.body.appendChild(iframe);
+		disposables.add(toDisposable(() => iframe.remove()));
+		disposables.add(registerTestIframe(iframe));
+
+		const iframeWindow = iframe.contentWindow!;
+		const iframeDocument = iframe.contentDocument!;
+		const createTarget = () => {
+			const target = iframeDocument.createElement('div');
+			target.tabIndex = 0;
+			iframeDocument.body.appendChild(target);
+			return target;
+		};
+		const first = createTarget();
+		const second = createTarget();
+
+		const changes: string[] = [];
+		const firstTracker = disposables.add(new FocusTracker(new NullLogService(), first, value => changes.push(`first:${value}`)));
+		const secondTracker = disposables.add(new FocusTracker(new NullLogService(), second, value => changes.push(`second:${value}`)));
+		firstTracker.focus();
+		firstTracker.pause();
+
+		// Simulate a window without OS focus, where the browser dispatches no blur event
+		const suppressBlur = (e: FocusEvent) => e.stopImmediatePropagation();
+		iframeWindow.addEventListener('blur', suppressBlur, true);
+		disposables.add(toDisposable(() => iframeWindow.removeEventListener('blur', suppressBlur, true)));
+		secondTracker.focus();
+		const firstFocusedWhilePaused = firstTracker.isFocused;
+		firstTracker.resume();
+
+		assert.deepStrictEqual({
+			activeElement: iframeDocument.activeElement === second,
+			firstFocusedWhilePaused,
+			firstFocused: firstTracker.isFocused,
+			secondFocused: secondTracker.isFocused,
+			changes,
+		}, {
+			activeElement: true,
+			firstFocusedWhilePaused: true,
+			firstFocused: false,
+			secondFocused: true,
+			changes: ['first:true', 'second:true', 'first:false'],
+		});
+	});
 });
