@@ -2470,8 +2470,9 @@ export class AgentSideEffects extends Disposable {
 				type: ActionType.ChatError,
 				turnId,
 				duration: this._turnDuration(turnStopWatch),
-				// The turn can run once its model source can serve it again.
-				part: createErrorResponsePart(error, error.errorCode === AhpErrorCodes.ModelSourceUnavailable),
+				// Not resumable, even when the model source was unavailable: resuming continues the agent's conversation, which
+				// never received this prompt. Sending it again selects the model again.
+				part: createErrorResponsePart(error),
 			});
 			const endedTurn = this._completeTurn(turnChannel, turnId, 'error', failure);
 			this._toolCallTracker.clearSession(turnChannel);

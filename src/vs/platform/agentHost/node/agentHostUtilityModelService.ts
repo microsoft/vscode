@@ -26,6 +26,7 @@ import { IAgentHostGitHubEndpointService } from './agentHostGitHubEndpointServic
 import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { IByokLmBridgeRegistry } from './byokLmBridgeRegistry.js';
+import { isModelSourceModelId } from './copilot/copilotModelSources.js';
 import { ICopilotApiService, ICopilotApiServiceRequestOptions, ICopilotUtilityChatCompletionRequest, UTILITY_DEFAULT_TEMPERATURE, UTILITY_DEFAULT_TOP_P } from './shared/copilotApiService.js';
 import { getUtilityModelCallFailureOutcome, reportUtilityModelCall, toUtilityModelCallGitHubTelemetry, type IAgentHostUtilityModelCallReport } from './shared/utilityModelCallTelemetry.js';
 import type { IAgentHostGitHubTelemetryContext } from './agentHostRestrictedTelemetry.js';
@@ -162,7 +163,8 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
 	 * session, so it can't serve utility requests itself yet.
 	 */
 	private _assertCopilotServesModelSourceChat(context: IAgentHostUtilityModelContext): void {
-		if (this._resolveMainAgentModel(context)?.model?.modelSourceId === undefined) {
+		const resolved = this._resolveMainAgentModel(context);
+		if (!resolved || !isModelSourceSelection(resolved.agent, resolved.selection, resolved.model)) {
 			return;
 		}
 		switch (this._byokUtilityModelDefault()) {
@@ -287,6 +289,10 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
 			return undefined;
 		}
 		const { agent, selection, model } = resolved;
+		// A registered model source's model carries the identifier of its bridged copy, but no renderer serves it.
+		if (isModelSourceSelection(agent, selection, model)) {
+			return undefined;
+		}
 		if (model) {
 			return readAgentModelByokIdentifier(model) !== undefined ? model.id : undefined;
 		}
@@ -405,4 +411,12 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
 			return undefined;
 		}
 	}
+}
+
+/**
+ * Whether a chat's main agent model comes from a registered model source. The Copilot agent withdraws a removed or
+ * draining source's models from its catalog, but the chat keeps its selection; recognize it by its id.
+ */
+function isModelSourceSelection(agent: IAgent, selection: ModelSelection, model: IAgentModelInfo | undefined): boolean {
+	return model ? model.modelSourceId !== undefined : agent.id === COPILOT_CLI_AGENT_PROVIDER_ID && isModelSourceModelId(selection.id);
 }

@@ -2520,14 +2520,14 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 		assert.deepStrictEqual(agent.sendMessageCalls.map(call => call.prompt), ['keep this prompt']);
 	});
 
-	test('ends a turn on an unavailable model source with a resumable ModelSourceUnavailable error', async () => {
+	test('ends a turn whose model source is unavailable with a ModelSourceUnavailable error that can\'t be resumed, since the agent never received the prompt', async () => {
 		setupSession(false);
 		agent.changeModel = async () => { throw new AgentModelSourceUnavailableError('The model is unavailable.'); };
 		startTurn('turn-1', 'keep this prompt', 'model-a');
 		await timeout(10);
 
 		const part = getErrorResponsePart(stateManager.getSessionState(defaultChatUri)?.turns[0]);
-		assert.deepStrictEqual({ errorCode: part?.error.errorCode, resumable: part?.resumable }, { errorCode: AhpErrorCodes.ModelSourceUnavailable, resumable: true });
+		assert.deepStrictEqual({ errorCode: part?.error.errorCode, resumable: part?.resumable }, { errorCode: AhpErrorCodes.ModelSourceUnavailable, resumable: undefined });
 	});
 
 	test('cancelling pending model selection does not report a policy or creation failure', async () => {
