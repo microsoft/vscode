@@ -17,7 +17,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
-import { ConnectedTabOutline } from '../../../browser/parts/connectedTabOutline.js';
+import { ConnectedTabOutline, createConnectedTabFill } from '../../../browser/parts/connectedTabs.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
@@ -90,8 +90,7 @@ export class ChatPetAchievementsEditor extends EditorPane {
 				role: 'tab',
 				id: `${prefix}-${tab}`,
 			}));
-			DOM.append(tabElement, DOM.$('.chat-pet-customization-tab-fill.modern-ui-editor-tab-fill', { 'aria-hidden': 'true' }));
-			DOM.append(tabElement, DOM.$('.tab-connected-edge', { 'aria-hidden': 'true' }));
+			createConnectedTabFill(tabElement, '.chat-pet-customization-tab-fill.modern-ui-editor-tab-fill');
 			DOM.append(tabElement, DOM.$('.chat-pet-customization-tab-label.modern-ui-editor-tab-label')).textContent = tab === 'achievements'
 				? localize('chatPet.customization.achievements', "Achievements")
 				: localize('chatPet.customization.color', "Color");

@@ -544,6 +544,27 @@ function render(modernUI: boolean, options: Omit<IEditorTabsFixtureOptions, 'mod
 	return ctx => renderEditorTabsFixture(ctx, { ...options, modernUI });
 }
 
+function renderContrastingConnectedOutline(direction: 'ltr' | 'rtl'): (ctx: ComponentFixtureContext) => Promise<void> {
+	return async ctx => {
+		ctx.container.dir = direction;
+		ctx.container.style.setProperty('--vscode-editor-background', '#282a36');
+		ctx.container.style.setProperty('--vscode-editorGroupHeader-connectedTabsBackground', '#44475a');
+		ctx.container.style.setProperty('--modern-ui-editor-tab-custom-border', 'rgba(248, 248, 242, .5)');
+		renderEditorTabsFixture(ctx, {
+			modernUI: true,
+			editors: [
+				{ resource: file('/project/main.ts'), pinned: true },
+				{ resource: file('/project/README.md'), pinned: true, active: true },
+				{ resource: file('/project/package.json'), pinned: true },
+			],
+		});
+		await waitForFixtureCondition(() => {
+			const path = ctx.container.querySelector('.connected-tab-outline path');
+			return !!path?.getAttribute('d') && path.getAttribute('stroke') === 'rgba(248, 248, 242, .5)';
+		}, 'Expected the contrasting translucent connected outline to render');
+	};
+}
+
 function renderTabStyleDensityComparison(tabHeight: IEditorPartOptions['tabHeight'], showScrollbar = false): (ctx: ComponentFixtureContext) => void {
 	return ctx => {
 		for (const [name, modernUI, editorTabStyle] of [
@@ -866,6 +887,14 @@ export default defineThemedFixtureGroup({ path: 'editor/' }, {
 		],
 	}),
 	Styles: defineThemedFixtureGroup({
+		ConnectedContrastingOutline: defineComponentFixture({
+			render: renderContrastingConnectedOutline('ltr'),
+			expectedVisualDescriptions: ['A translucent light outline on contrasting dark tab and editor surfaces has one continuous shoulder-to-baseline stroke, without a doubled horizontal junction.'],
+		}),
+		ConnectedContrastingOutlineRtl: defineComponentFixture({
+			render: renderContrastingConnectedOutline('rtl'),
+			expectedVisualDescriptions: ['Right-to-left connected tabs retain the same continuous translucent shoulder outline and mirrored labels and actions.'],
+		}),
 		Connected: defineComponentFixture({
 			render: render(true, {}),
 			additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],

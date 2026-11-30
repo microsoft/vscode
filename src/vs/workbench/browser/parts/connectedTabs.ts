@@ -3,18 +3,79 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import './media/connectedTabOutline.css';
-import { addDisposableListener, DisposableResizeObserver, EventType, getDomNodeZoomLevel, getWindow, Namespace, scheduleAtNextAnimationFrame } from '../../../base/browser/dom.js';
+import './media/connectedTabs.css';
+import { $, addDisposableListener, append, DisposableResizeObserver, EventType, getDomNodeZoomLevel, getWindow, Namespace, scheduleAtNextAnimationFrame } from '../../../base/browser/dom.js';
 import { mainWindow } from '../../../base/browser/window.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 
-/* eslint-disable eslint-js/no-restricted-syntax -- Tab strips share fill, cap and overflow classes, but not a DOM builder. */
+/**
+ * Creates decorative fill and cap elements without consuming the tab's drop-indicator pseudo-elements.
+ * Pane indicators contain their edge; editor-style tabs keep it beside the fill for independent clipping.
+ */
+export function createConnectedTabFill(tab: HTMLElement, selector = '.tab-fill', edgeParent: 'tab' | 'fill' = 'tab'): HTMLElement {
+	const fill = append(tab, $(selector, { 'aria-hidden': true }));
+	append(edgeParent === 'fill' ? fill : tab, $('.tab-connected-edge', { 'aria-hidden': true }));
+	return fill;
+}
+
+/** Creates the shared viewport-edge reconstruction for horizontally clipped tabs. */
+export function createConnectedTabOverflow(container: HTMLElement): HTMLElement {
+	const overflow = append(container, $('.tab-connected-overflow-edge', { 'aria-hidden': true }));
+	const right = append(overflow, $('.tab-connected-overflow-right'));
+	append(right, $('.tab-connected-overflow-right-edge'));
+	return overflow;
+}
+
+export interface IConnectedTabBounds {
+	readonly tab: HTMLElement;
+	readonly overflowEdge: HTMLElement;
+	readonly fillLeft: number;
+	readonly fillRight: number;
+	readonly viewportLeft: number;
+	readonly viewportRight: number;
+	readonly shoulderExtent: number;
+}
+
+export function clearConnectedTabClipping(tab: HTMLElement | undefined, overflowEdge: HTMLElement | undefined): void {
+	tab?.classList.remove('connected-tab-left-edge', 'connected-tab-right-edge', 'connected-tab-left-clipped', 'connected-tab-right-clipped', 'connected-tab-hidden');
+	if (overflowEdge) {
+		overflowEdge.style.removeProperty('top');
+		overflowEdge.style.removeProperty('right');
+		overflowEdge.style.removeProperty('bottom');
+		overflowEdge.style.removeProperty('left');
+		overflowEdge.classList.remove('connected-tab-left-clipped', 'connected-tab-right-clipped', 'connected-tab-hovered');
+	}
+}
+
+export function updateConnectedTabClipping(bounds: IConnectedTabBounds, scrollLeft: number): void {
+	const { tab, overflowEdge, fillLeft, fillRight, viewportLeft, viewportRight, shoulderExtent } = bounds;
+	const visibleLeft = scrollLeft + viewportLeft;
+	const visibleRight = scrollLeft + viewportRight;
+	const visibleFillLeft = Math.max(fillLeft, visibleLeft);
+	const visibleFillRight = Math.min(fillRight, visibleRight);
+	const leftClipped = fillLeft < visibleLeft;
+	const rightClipped = fillRight > visibleRight;
+	const leftEdge = fillLeft - shoulderExtent < visibleLeft;
+	const rightEdge = fillRight + shoulderExtent > visibleRight;
+	const hidden = visibleFillLeft + shoulderExtent >= visibleFillRight;
+	tab.classList.toggle('connected-tab-left-edge', leftEdge);
+	tab.classList.toggle('connected-tab-right-edge', rightEdge);
+	tab.classList.toggle('connected-tab-left-clipped', leftClipped);
+	tab.classList.toggle('connected-tab-right-clipped', rightClipped);
+	tab.classList.toggle('connected-tab-hidden', hidden);
+	overflowEdge.classList.toggle('connected-tab-left-clipped', leftClipped && !hidden);
+	overflowEdge.classList.toggle('connected-tab-right-clipped', rightEdge && !hidden);
+}
+
+/* eslint-disable eslint-js/no-restricted-syntax -- Host state classes select the active surface across tab implementations. */
 
 /**
- * Continues the native cap at its vertical tangents. Each reverse curve and its horizontal
- * separator are one stroke; the native cap retains theme accents and focus treatment.
+ * Owns the shared connected-tab silhouette with its stylesheet and decorative element builders.
+ * Hosts supply layout, semantic state, and the current background, border, cap and shoulder tokens.
+ * CSS paints fills and caps synchronously; this overlay joins each shoulder to its separator in
+ * one stroke. Native caps retain theme accents and focus treatment.
  */
 export class ConnectedTabOutline extends Disposable {
 	private readonly svg: SVGSVGElement;
@@ -41,7 +102,6 @@ export class ConnectedTabOutline extends Disposable {
 		this._register(toDisposable(() => {
 			host.classList.remove('connected-tab-outline-enabled');
 			host.style.removeProperty('--connected-tab-outline-clip-top');
-			host.style.removeProperty('--connected-tab-outline-clip-bottom');
 			this.svg.remove();
 		}));
 
@@ -49,16 +109,13 @@ export class ConnectedTabOutline extends Disposable {
 			this.pendingUpdate.value ??= scheduleAtNextAnimationFrame(getWindow(host), () => {
 				this.pendingUpdate.clear();
 				this.update();
+				mutations.takeRecords(); // Discard the outline's own writes.
 			});
 		};
-		const mutations = new (getWindow(host).MutationObserver)(records => {
-			if (records.some(record => !this.svg.contains(record.target))) {
-				schedule();
-			}
-		});
+		const mutations = new (getWindow(host).MutationObserver)(schedule);
 		this._register(toDisposable(() => mutations.disconnect()));
 		mutations.observe(host, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'dir'] });
-
+		// Ancestors toggle the connected mode, direction and zoom without resizing the host.
 		const ancestors = new (getWindow(host).MutationObserver)(schedule);
 		this._register(toDisposable(() => ancestors.disconnect()));
 		for (let ancestor = host.parentElement; ancestor; ancestor = ancestor.parentElement) {
@@ -154,17 +211,13 @@ export class ConnectedTabOutline extends Disposable {
 			path.push(`M ${Math.min(width, right + stroke / 2)} ${baseline} H ${width}`);
 		}
 		this.path.setAttribute('d', path.join(' '));
+		// The cap's sides stop where the shoulders begin; only its top edge depends on the frame.
 		const edgeBounds = edge.getBoundingClientRect();
 		const clipTop = `${footer
 			? Math.max(0, (edgeBounds.bottom - hostBounds.bottom) / scale + frameBottom)
 			: Math.max(0, (hostBounds.top - edgeBounds.top) / scale + frameTop)}px`;
-		const capEnd = (footer ? hostBounds.bottom - edgeBounds.top : edgeBounds.bottom - hostBounds.top) / scale;
-		// A square junction belongs entirely to the horizontal stroke, including its half-width.
-		const clipBottom = `${Math.max(0, capEnd - baseline + Math.max(shoulderLeft, shoulderRight, stroke / 2))}px`;
-		for (const [name, value] of [['--connected-tab-outline-clip-top', clipTop], ['--connected-tab-outline-clip-bottom', clipBottom]]) {
-			if (this.host.style.getPropertyValue(name) !== value) {
-				this.host.style.setProperty(name, value);
-			}
+		if (this.host.style.getPropertyValue('--connected-tab-outline-clip-top') !== clipTop) {
+			this.host.style.setProperty('--connected-tab-outline-clip-top', clipTop);
 		}
 	}
 }

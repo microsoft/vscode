@@ -21,8 +21,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
 import { EditorCommandsContextActionRunner, EditorTabsControl } from './editorTabsControl.js';
 import { EditorAddTabControl } from './editorAddTabControl.js';
-import { clearConnectedTabClipping, IConnectedTabBounds, updateConnectedTabClipping } from './connectedTabClipping.js';
-import { ConnectedTabOutline } from '../connectedTabOutline.js';
+import { clearConnectedTabClipping, ConnectedTabOutline, createConnectedTabFill, createConnectedTabOverflow, IConnectedTabBounds, updateConnectedTabClipping } from '../connectedTabs.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IDisposable, dispose, DisposableStore, combinedDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
@@ -287,11 +286,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		this.tabsScrollbar = this.createTabsScrollbar(this.tabsContainer);
 		this.tabsAndActionsContainer.appendChild(this.tabsScrollbar.getDomNode());
 		this.tabsScrollbar.getDomNode().appendChild(this.stickyTabsBackground);
-		this.connectedTabOverflowEdge = $('.tab-connected-overflow-edge', { 'aria-hidden': true });
-		const connectedTabOverflowRight = $('.tab-connected-overflow-right');
-		connectedTabOverflowRight.appendChild($('.tab-connected-overflow-right-edge'));
-		this.connectedTabOverflowEdge.appendChild(connectedTabOverflowRight);
-		this.tabsScrollbar.getDomNode().appendChild(this.connectedTabOverflowEdge);
+		this.connectedTabOverflowEdge = createConnectedTabOverflow(this.tabsScrollbar.getDomNode());
 
 		// Tabs Container listeners
 		this.registerTabsContainerListeners(this.tabsContainer, this.tabsScrollbar);
@@ -1026,12 +1021,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		// Gesture Support
 		const gestureDisposable = Gesture.addTarget(tabContainer);
 
-		// Modern UI fill and shoulder masks. Real elements leave the tab's
-		// pseudo-elements available for drop-target indicators.
-		const tabFillContainer = $('.tab-fill', { 'aria-hidden': true });
-		tabContainer.appendChild(tabFillContainer);
-		const tabConnectedEdgeContainer = $('.tab-connected-edge', { 'aria-hidden': true });
-		tabContainer.appendChild(tabConnectedEdgeContainer);
+		createConnectedTabFill(tabContainer);
 		const tabDivider = $('.tab-divider', { 'aria-hidden': true });
 		tabContainer.appendChild(tabDivider);
 

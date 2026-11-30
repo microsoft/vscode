@@ -29,7 +29,7 @@ import { ResultKind } from '../../../../platform/keybinding/common/keybindingRes
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IEditorGroupView, IEditorPartsView } from './editor.js';
-import { ConnectedTabOutline } from '../connectedTabOutline.js';
+import { ConnectedTabOutline, createConnectedTabFill } from '../connectedTabs.js';
 import { EditorPart } from './editorPart.js';
 import { IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, USE_MODAL_EDITOR_SETTING, UseModalEditorMode } from '../../../services/editor/common/editorService.js';
@@ -513,8 +513,7 @@ export class ModalEditorPart {
 		const editorTabDisposables = disposables.add(new DisposableStore());
 		const createEditorTab = (editor: EditorInput) => {
 			const element = append(editorTabsList, $('div.modal-editor-tab.modern-ui-editor-tab', { role: 'tab' }));
-			append(element, $('div.modern-ui-editor-tab-fill', { 'aria-hidden': 'true' }));
-			append(element, $('div.tab-connected-edge', { 'aria-hidden': 'true' }));
+			createConnectedTabFill(element, '.modern-ui-editor-tab-fill');
 			const label = editorTabDisposables.add(scopedInstantiationService.createInstance(ResourceLabel, append(element, $('div.modal-editor-tab-label.modern-ui-editor-tab-label')), {}));
 
 			editorTabDisposables.add(addDisposableListener(element, EventType.CLICK, () => editorPart.activeGroup.openEditor(editor)));

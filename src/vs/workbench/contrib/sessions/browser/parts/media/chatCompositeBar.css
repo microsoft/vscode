@@ -816,8 +816,8 @@
 	clip-path: polygon(
 		0 var(--connected-tab-outline-clip-top, 0px), 100% var(--connected-tab-outline-clip-top, 0px), 100% 100%,
 		calc(100% - var(--vscode-strokeThickness)) 100%,
-		calc(100% - var(--vscode-strokeThickness)) calc(100% - var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius))),
-		0 calc(100% - var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius)))
+		calc(100% - var(--vscode-strokeThickness)) calc(100% - max(var(--modern-ui-connected-tab-shoulder-radius), var(--vscode-strokeThickness))),
+		0 calc(100% - max(var(--modern-ui-connected-tab-shoulder-radius), var(--vscode-strokeThickness)))
 	);
 }
 

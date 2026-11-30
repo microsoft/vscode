@@ -41,7 +41,7 @@ import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../platform/actions/browser/toolbar.js';
 import { DeferredPromise } from '../../../base/common/async.js';
-import { ConnectedTabOutline } from './connectedTabOutline.js';
+import { ConnectedTabOutline } from './connectedTabs.js';
 
 export enum CompositeBarPosition {
 	TOP,
