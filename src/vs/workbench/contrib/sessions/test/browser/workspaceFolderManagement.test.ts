@@ -23,7 +23,9 @@ import { IWorkspaceTrustManagementService, IWorkspaceTrustUriInfo } from '../../
 import { IHistoryService } from '../../../../services/history/common/history.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionHostContent } from '../../../../services/sessions/browser/sessionHost.js';
-import { ChatInteractivity, IChat, ISessionFolder, ISessionGitRepository, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
+import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionGitRepository, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { IWorkspaceEditingService } from '../../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
 import { FocusedSessionHostService } from '../../browser/sessionHostService.js';
@@ -182,10 +184,19 @@ suite('WorkspaceFolderManagementContribution', () => {
 
 	function createContribution(options: {
 		mode?: WorkbenchMode;
+		isSessionsWindow?: boolean;
 		createFocusedSessionHostService?: () => IFocusedSessionHostService;
 		canHandleResource?: IFileService['canHandleResource'];
 	} = {}) {
 		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const newSession = observableValue<ISession | undefined>('newSession', undefined);
+		const scopeChanged = disposables.add(new Emitter<URI | undefined>());
+		let scope: URI | undefined;
+		// Mirrors the Sessions filter: picking a folder sets the window's workbench scope
+		const setScope = (uri: URI | undefined) => {
+			scope = uri;
+			scopeChanged.fire(uri);
+		};
 		const workspaceEditing = new TestWorkspaceEditing();
 		const workspaceTrust = new TestWorkspaceTrust();
 		const workspaceFoldersChanged = disposables.add(new Emitter<IWorkspaceFoldersChangeEvent>());
@@ -202,7 +213,9 @@ suite('WorkspaceFolderManagementContribution', () => {
 		const workspaceContextService = new class extends mock<IWorkspaceContextService>() {
 			override readonly onDidChangeWorkspaceFolders = workspaceFoldersChanged.event;
 			override readonly onDidChangeWorkbenchMode = modeChanged.event;
+			override readonly onDidChangeWorkbenchScope = scopeChanged.event;
 			override getWorkbenchMode(): WorkbenchMode { return mode; }
+			override getWorkbenchScope(): URI | undefined { return scope; }
 			override getWorkspace(): IWorkspace {
 				return {
 					id: 'test',
@@ -231,6 +244,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrust);
 		instantiationService.stub(IWorkspaceFolderLabelService, folderLabel);
 		instantiationService.stub(IHistoryService, historyService);
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: options.isSessionsWindow ?? false }));
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ newSession }));
 		instantiationService.stub(IFileService, upcastPartial<IFileService>({
 			canHandleResource: options.canHandleResource ?? (async resource => resource.scheme === Schemas.file),
 		}));
@@ -242,7 +257,7 @@ suite('WorkspaceFolderManagementContribution', () => {
 			switchWorkspace?.();
 			modeChanged.fire(newMode);
 		};
-		return { contribution, activeSession, workspaceEditing, workspaceTrust, folderLabel, historyService, workspaceFoldersChanged, setMode, workspaceContextService };
+		return { contribution, activeSession, newSession, setScope, workspaceEditing, workspaceTrust, folderLabel, historyService, workspaceFoldersChanged, setMode, workspaceContextService };
 	}
 
 	// Lets the reactive autorun's queued folder-management work run to completion.
@@ -702,5 +717,107 @@ suite('WorkspaceFolderManagementContribution', () => {
 			afterMainChatChanged: ['/alpha'],
 			afterMainFocused: ['/beta'],
 		});
+	});
+
+	function makeDraft(workspace: ISessionWorkspace | undefined): ISession {
+		return upcastPartial<ISession>({ sessionId: 'draft', workspace: constObservable(workspace) });
+	}
+
+	const mountedPaths = (workspaceEditing: TestWorkspaceEditing) => workspaceEditing.folders.map(folder => folder.uri.path);
+
+	test('mounts the Sessions filter folder in an editor window with no session shown, even when untrusted, without granting trust', async () => {
+		const { setScope, workspaceEditing, workspaceTrust } = createContribution();
+		const filterFolder = URI.file('/filter');
+
+		setScope(filterFolder);
+		await settle();
+
+		assert.deepStrictEqual({
+			mounted: mountedPaths(workspaceEditing),
+			trusted: (await workspaceTrust.getUriTrustInfo(filterFolder)).trusted,
+			granted: workspaceTrust.setUrisTrustCalls,
+		}, { mounted: ['/filter'], trusted: false, granted: [] });
+	});
+
+	test('prefers the shown chat, then the untitled new session, then the Sessions filter folder, live', async () => {
+		const { activeSession, newSession, setScope, workspaceEditing } = createContribution();
+
+		setScope(URI.file('/filter'));
+		await settle();
+		const filterOnly = mountedPaths(workspaceEditing);
+		newSession.set(makeDraft(makeWorkspace(localFolder('/draft'), false)), undefined);
+		await settle();
+		const withDraft = mountedPaths(workspaceEditing);
+		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/chat'), false)), undefined);
+		await settle();
+		const withChat = mountedPaths(workspaceEditing);
+		activeSession.set(undefined, undefined);
+		newSession.set(undefined, undefined);
+		await settle();
+		const chatAndDraftGone = mountedPaths(workspaceEditing);
+		setScope(URI.file('/other-filter'));
+		await settle();
+
+		assert.deepStrictEqual({ filterOnly, withDraft, withChat, chatAndDraftGone, filterChanged: mountedPaths(workspaceEditing) }, {
+			filterOnly: ['/filter'],
+			withDraft: ['/draft'],
+			withChat: ['/chat'],
+			chatAndDraftGone: ['/filter'],
+			filterChanged: ['/other-filter'],
+		});
+	});
+
+	test('keeps the last shown workspace when no session is shown and the Sessions filter has no folder', async () => {
+		const { activeSession, setScope, workspaceEditing } = createContribution();
+
+		await settle();
+		const nothingShownYet = mountedPaths(workspaceEditing);
+		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/chat'), false)), undefined);
+		await settle();
+		activeSession.set(undefined, undefined);
+		await settle();
+		const chatGone = mountedPaths(workspaceEditing);
+		setScope(URI.file('/filter'));
+		await settle();
+		setScope(undefined);
+		await settle();
+		const filterCleared = mountedPaths(workspaceEditing);
+		setScope(URI.parse('https://example.com/repo'));
+		await settle();
+
+		assert.deepStrictEqual({ nothingShownYet, chatGone, filterCleared, unreadableFilter: mountedPaths(workspaceEditing), removed: workspaceEditing.removeFoldersCalls.length }, {
+			nothingShownYet: [],
+			chatGone: ['/chat'],
+			filterCleared: ['/filter'],
+			unreadableFilter: ['/filter'],
+			removed: 0,
+		});
+	});
+
+	test('keeps a shown quick chat without a workspace empty', async () => {
+		const { activeSession, newSession, setScope, workspaceEditing } = createContribution();
+		setScope(URI.file('/filter'));
+		newSession.set(makeDraft(makeWorkspace(localFolder('/draft'), false)), undefined);
+		await settle();
+
+		activeSession.set(makeActiveSession('quick', undefined), undefined);
+		await settle();
+
+		assert.deepStrictEqual(mountedPaths(workspaceEditing), []);
+	});
+
+	test('does not fall back to the untitled new session or the Sessions filter folder in the Agents window', async () => {
+		const { activeSession, newSession, setScope, workspaceEditing } = createContribution({ isSessionsWindow: true });
+		setScope(URI.file('/filter'));
+		newSession.set(makeDraft(makeWorkspace(localFolder('/draft'), false)), undefined);
+		await settle();
+		const noChat = mountedPaths(workspaceEditing);
+
+		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/chat'), false)), undefined);
+		await settle();
+		activeSession.set(undefined, undefined);
+		await settle();
+
+		assert.deepStrictEqual({ noChat, chatGone: mountedPaths(workspaceEditing) }, { noChat: [], chatGone: [] });
 	});
 });
