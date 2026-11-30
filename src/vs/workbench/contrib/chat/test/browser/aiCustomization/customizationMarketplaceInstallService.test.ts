@@ -950,6 +950,50 @@ suite('CustomizationMarketplaceInstallService', () => {
 		});
 	});
 
+	test('does not share a pending provider uninstall across session targets with the same installation ID', async () => {
+		const candidate = resource();
+		const oldReview = new DeferredPromise<void>();
+		const confirmOldReview = new DeferredPromise<void>();
+		const calls: URI[] = [];
+		const applied: URI[] = [];
+		const provider = new class implements ICustomizationMarketplaceInstallProvider {
+			readonly onDidChange = Event.None;
+			async getInstallations(): Promise<readonly IRecordedCustomizationMarketplaceResource[]> {
+				return [{
+					installationId: 'shared-mcp',
+					resource: candidate,
+					state: { kind: 'installed', target: { kind: 'mcp', id: 'mcp', name: 'shared' } },
+				}];
+			}
+			async install(): Promise<void> { throw new Error('Unexpected install'); }
+			async repair(): Promise<void> { throw new Error('Unexpected repair'); }
+			async uninstall(session: URI, _installation: IRecordedCustomizationMarketplaceResource, token: CancellationToken): Promise<void> {
+				calls.push(session);
+				if (calls.length === 1) {
+					await oldReview.complete();
+					await confirmOldReview.p;
+				}
+				if (token.isCancellationRequested) {
+					throw new CancellationError();
+				}
+				applied.push(session);
+			}
+		}();
+		const { service, harnessService } = await createFixture({ enabled: true, installProvider: provider });
+		await timeout(0);
+		const oldSession = harnessService.activeSessionResource.get();
+		const newSession = oldSession.with({ path: '/new-session' });
+		const oldUninstall = assert.rejects(service.uninstallProviderInstallation(oldSession, 'shared-mcp'), CancellationError);
+		await oldReview.p;
+		harnessService.activeSessionResource.set(newSession, undefined);
+		await timeout(0);
+		const newUninstall = service.uninstallProviderInstallation(newSession, 'shared-mcp');
+		await confirmOldReview.complete();
+		await Promise.all([oldUninstall, newUninstall]);
+
+		assert.deepStrictEqual({ calls, applied }, { calls: [oldSession, newSession], applied: [newSession] });
+	});
+
 	test('associates SDK plugin records without client discovery or an installed filesystem URI', async () => {
 		const candidate = resource({
 			identifier: 'featured-plugin',

@@ -42,9 +42,9 @@ export class ActiveSessionMcpServerMatcher {
 		}
 	}
 
-	take(keys: readonly (string | undefined)[]): AgentHostMcpServer | undefined {
+	take(keys: readonly (string | undefined)[], canMatch?: (server: AgentHostMcpServer) => boolean): AgentHostMcpServer | undefined {
 		for (const key of getUniqueMcpMatchKeys(keys)) {
-			const matches = this.byKey.get(key)?.filter(server => !this.matchedIds.has(server.id));
+			const matches = this.byKey.get(key)?.filter(server => !this.matchedIds.has(server.id) && (!canMatch || canMatch(server)));
 			if (matches?.length === 1) {
 				this.matchedIds.add(matches[0].id);
 				return matches[0];

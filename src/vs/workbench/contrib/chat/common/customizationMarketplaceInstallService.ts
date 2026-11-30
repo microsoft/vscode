@@ -5,6 +5,7 @@
 
 import { Event } from '../../../../base/common/event.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import type { IWorkbenchMcpServer } from '../../mcp/common/mcpTypes.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -42,6 +43,8 @@ export interface ICustomizationMarketplaceInstallProvider {
 }
 
 export interface ICustomizationMarketplaceInstallationSnapshot {
+	/** Session that owns the provider-backed records in this snapshot. */
+	readonly providerSession?: URI;
 	readonly installations: readonly IRecordedCustomizationMarketplaceResource[];
 	findByResource(resource: ICustomizationMarketplaceResource): IRecordedCustomizationMarketplaceResource | undefined;
 	findByTarget(target: CustomizationMarketplaceInstallationTarget): IRecordedCustomizationMarketplaceResource | undefined;
@@ -50,6 +53,7 @@ export interface ICustomizationMarketplaceInstallationSnapshot {
 export function createCustomizationMarketplaceInstallationSnapshot(
 	installations: readonly IRecordedCustomizationMarketplaceResource[],
 	isCompatibleResource?: (recorded: ICustomizationMarketplaceResource, resource: ICustomizationMarketplaceResource) => boolean,
+	providerSession?: URI,
 ): ICustomizationMarketplaceInstallationSnapshot {
 	const snapshotInstallations = [...installations];
 	const byResource = new Map<string, IRecordedCustomizationMarketplaceResource>();
@@ -91,6 +95,7 @@ export function createCustomizationMarketplaceInstallationSnapshot(
 		}
 	}
 	return {
+		providerSession,
 		installations: snapshotInstallations,
 		findByResource: resource => byResource.get(getCustomizationMarketplaceResourceKey(resource))
 			?? snapshotInstallations.find(installation => isCompatibleResource?.(installation.resource, resource)),
@@ -128,5 +133,7 @@ export interface ICustomizationMarketplaceInstallService {
 	/** Removes a previously installed marketplace resource through its owning service. */
 	uninstall(resource: ICustomizationMarketplaceResource): Promise<void>;
 	/** Removes an exact installation in the bound harness, without falling back to workbench ownership. */
-	uninstallProviderInstallation(session: URI, installationId: string): Promise<void>;
+	uninstallProviderInstallation(session: URI, installationId: string, token?: CancellationToken): Promise<void>;
+	/** Removes the exact VS Code-owned server and forgets its catalog associations. */
+	uninstallWorkbenchMcpServer(server: IWorkbenchMcpServer): Promise<void>;
 }

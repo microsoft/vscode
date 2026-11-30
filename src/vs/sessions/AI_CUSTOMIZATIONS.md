@@ -185,7 +185,9 @@ The management-editor command may select a section, target a session type, revea
 
 Provider-backed items retain provider identity through the shared contract. Shared widgets must not import or branch on provider implementations.
 
-The customization management provider binds to an exact target. Consumers keep that binding with its row actions and dispose it on target change or teardown. MCP inventory distinguishes loading, unavailable, and a ready list (which can be empty). Uninstall revalidates the binding and the opaque, binding-scoped entry ID before apply, including after review. Missing entries or invalidated bindings return stale; unsupported operations return a reason; cancellations before apply and backend failures reject. None of these cases redirects the operation to another owner. This contract does not yet replace the existing renderer routing.
+The MCP list uses the customization management provider for Local and Agent Host harnesses. The provider binds to an exact target; consumers keep that binding with its row actions and dispose it on target change or teardown. MCP inventory distinguishes loading, unavailable, and a ready list (which can be empty). Uninstall revalidates the binding and the opaque, binding-scoped entry ID before apply, including after review. Missing entries or invalidated bindings return stale; unsupported operations return a reason; cancellations before apply and backend failures reject. None of these cases redirects the operation to another owner.
+
+VS Code-owned configurations retain native uninstall. Agent Host installations use the exact SDK installation identity where exposed; host-owned rows without that capability are not individually uninstallable and do not fall back to file removal. Lifecycle, enablement, and diagnostics remain on their existing paths.
 
 A provider may also report section notices: problems with a section as a whole, such as hook files the runtime could not load. The list shows them above its search box rather than as items, and they are not part of the extension API.
 

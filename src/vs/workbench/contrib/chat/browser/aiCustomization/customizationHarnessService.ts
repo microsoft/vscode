@@ -8,8 +8,9 @@ import {
 	CustomizationHarnessServiceBase,
 	ICustomizationHarnessService,
 	createVSCodeHarnessDescriptor,
-
 } from '../../common/customizationHarnessService.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { McpCustomizationManagementProvider } from '../customizationManagement/mcpCustomizationManagementProvider.js';
 import { IPromptsService } from '../../common/promptSyntax/service/promptsService.js';
 import { SessionType } from '../../common/chatSessionsService.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -28,9 +29,15 @@ import { isUntitledChatSession } from '../../common/model/chatUri.js';
 export class CustomizationHarnessService extends CustomizationHarnessServiceBase {
 	constructor(
 		@IPromptsService promptsService: IPromptsService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super(
-			[createVSCodeHarnessDescriptor()],
+			[{
+				...createVSCodeHarnessDescriptor(),
+				customizationManagementProvider: {
+					bind: resource => instantiationService.createInstance(McpCustomizationManagementProvider, undefined).bind(resource),
+				},
+			}],
 			SessionType.Local,
 			promptsService,
 		);

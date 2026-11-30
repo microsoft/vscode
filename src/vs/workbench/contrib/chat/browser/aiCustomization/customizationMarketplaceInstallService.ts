@@ -52,6 +52,8 @@ interface IPendingOperation {
 interface IInstallProviderBinding {
 	readonly provider: ICustomizationMarketplaceInstallProvider;
 	readonly session: URI;
+	readonly token: CancellationToken;
+	readonly pendingUninstalls: Map<string, Promise<void>>;
 	refreshVersion: number;
 }
 
@@ -138,40 +140,41 @@ export class CustomizationMarketplaceInstallService extends Disposable implement
 		return this.installationSnapshot ??= createCustomizationMarketplaceInstallationSnapshot(
 			[...providerInstallations, ...associations],
 			(recorded, resource) => this.isLegacyConfiguredPluginResource(recorded, resource),
+			this.providerBinding?.session,
 		);
 	}
 
 	private bindInstallProvider(session: URI, provider: ICustomizationMarketplaceInstallProvider | undefined): void {
+		const providerChanged = this.providerBinding?.provider !== provider || (provider !== undefined && !isEqual(this.providerBinding?.session, session));
+		if (!providerChanged) {
+			return;
+		}
 		this.providerRequest.clear();
-		const providerChanged = this.providerBinding?.provider !== provider || !isEqual(this.providerBinding?.session, session);
-		const hadInstallations = this.providerInstallations.length > 0;
 		this.providerInstallations = [];
 		if (!provider) {
 			this.providerBinding = undefined;
-			if (hadInstallations || providerChanged) {
-				this.emitChange();
-			}
-			return;
-		}
-		const binding: IInstallProviderBinding = {
-			provider,
-			session,
-			refreshVersion: 0,
-		};
-		this.providerBinding = binding;
-		if (hadInstallations || providerChanged) {
 			this.emitChange();
+			return;
 		}
 		const store = new DisposableStore();
 		this.providerRequest.value = store;
+		const binding: IInstallProviderBinding = {
+			provider,
+			session,
+			token: cancelOnDispose(store),
+			pendingUninstalls: new Map(),
+			refreshVersion: 0,
+		};
+		this.providerBinding = binding;
 		store.add(provider.onDidChange(() => void this.refreshProviderInstallations(binding)));
+		this.emitChange();
 		void this.refreshProviderInstallations(binding);
 	}
 
 	private async refreshProviderInstallations(binding: IInstallProviderBinding): Promise<void> {
 		const refreshVersion = ++binding.refreshVersion;
 		const store = new DisposableStore();
-		const cancellation = store.add(new CancellationTokenSource(this.lifetimeToken));
+		const cancellation = store.add(new CancellationTokenSource(binding.token));
 		try {
 			const installations = await binding.provider.getInstallations(binding.session, cancellation.token);
 			if (binding !== this.providerBinding || refreshVersion !== binding.refreshVersion || cancellation.token.isCancellationRequested || this._store.isDisposed) {
@@ -773,7 +776,7 @@ export class CustomizationMarketplaceInstallService extends Disposable implement
 
 	private getProviderInstallState(installation: IRecordedCustomizationMarketplaceResource): RecordedCustomizationMarketplaceInstallState {
 		const key = installation.installationId ?? getCustomizationMarketplaceResourceKey(installation.resource);
-		if (this.pendingUninstalls.has(key)) {
+		if (this.providerBinding?.pendingUninstalls.has(key)) {
 			return { kind: 'uninstalling', target: installation.state.target };
 		}
 		if (this.pendingRepairs.has(key)) {
@@ -1016,39 +1019,54 @@ export class CustomizationMarketplaceInstallService extends Disposable implement
 		}
 	}
 
-	async uninstallProviderInstallation(session: URI, installationId: string): Promise<void> {
+	async uninstallProviderInstallation(session: URI, installationId: string, token: CancellationToken = CancellationToken.None): Promise<void> {
 		const binding = this.providerBinding;
 		const matches = this.providerInstallations.filter(installation => installation.installationId === installationId);
 		if (!binding || !isEqual(binding.session, session) || matches.length !== 1) {
 			throw new Error(localize('customizationMarketplace.providerUninstallIdentityUnavailable', "The installed customization could not be identified in this session. Refresh the inventory and try again."));
 		}
-		await this.doUninstallProviderInstallation(binding, matches[0]);
+		await this.doUninstallProviderInstallation(binding, matches[0], token);
 	}
 
-	private async doUninstallProviderInstallation(providerBinding: IInstallProviderBinding, providerInstallation: IRecordedCustomizationMarketplaceResource): Promise<void> {
+	async uninstallWorkbenchMcpServer(server: IWorkbenchMcpServer): Promise<void> {
+		const serverId = server.id;
+		await this.mcpWorkbenchService.uninstall(server);
+		for (const record of this.getRecordsByKind('mcp')) {
+			if (record.installation.kind === 'mcpGallery' && record.target.kind === 'mcp' && record.target.id === serverId) {
+				this.removeRecord(record);
+			}
+		}
+		this.emitChange();
+	}
+
+	private async doUninstallProviderInstallation(providerBinding: IInstallProviderBinding, providerInstallation: IRecordedCustomizationMarketplaceResource, token: CancellationToken = CancellationToken.None): Promise<void> {
+		if (token.isCancellationRequested || providerBinding.token.isCancellationRequested) {
+			throw new CancellationError();
+		}
 		if (providerInstallation.state.kind === 'installed' && providerInstallation.state.uninstallUnavailableMessage) {
 			throw new Error(providerInstallation.state.uninstallUnavailableMessage);
 		}
 		const key = providerInstallation.installationId ?? getCustomizationMarketplaceResourceKey(providerInstallation.resource);
-		const pending = this.pendingUninstalls.get(key);
+		const pending = providerBinding.pendingUninstalls.get(key);
 		if (pending) {
 			return pending;
 		}
 		const operationDisposables = new DisposableStore();
-		const token = cancelOnDispose(operationDisposables);
+		const cancellation = operationDisposables.add(new CancellationTokenSource(providerBinding.token));
+		operationDisposables.add(token.onCancellationRequested(() => cancellation.cancel()));
 		const operation = (async () => {
-			await providerBinding.provider.uninstall(providerBinding.session, providerInstallation, token);
+			await providerBinding.provider.uninstall(providerBinding.session, providerInstallation, cancellation.token);
 			if (providerBinding === this.providerBinding) {
 				await this.refreshProviderInstallations(providerBinding);
 			}
 		})();
-		this.pendingUninstalls.set(key, operation);
+		providerBinding.pendingUninstalls.set(key, operation);
 		this.emitChange();
 		try {
 			await operation;
 		} finally {
 			operationDisposables.dispose();
-			this.pendingUninstalls.delete(key);
+			providerBinding.pendingUninstalls.delete(key);
 			this.emitChange();
 		}
 	}

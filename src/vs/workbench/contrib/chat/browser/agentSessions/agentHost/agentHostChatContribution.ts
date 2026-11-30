@@ -44,6 +44,7 @@ import { AgentCustomizationItemProvider } from './agentCustomizationItemProvider
 import { agentHostProviderHasBuiltInGitHubMcpServer, COPILOT_CHAT_GITHUB_MCP_COLLECTION_ID } from './agentHostMcpServerSupport.js';
 import { createCustomizationMcpServerCompatibilityScope } from './agentHostMcpServerSupportScope.js';
 import { AgentHostMcpServerMigrationProvider } from './agentHostMcpServerMigrationProvider.js';
+import { McpCustomizationManagementProvider } from '../../customizationManagement/mcpCustomizationManagementProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from './agentHostCustomizationMarketplaceInstallProvider.js';
 import { isComputerUseSetupPlatform } from './computerUseSetup.js';
 import { AgentHostDownloadProgress } from './agentHostDownloadProgress.js';
@@ -429,6 +430,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 				() => this._resolveMarketplaceAuthenticationInteractively(this._protectedResourcesService.getProtectedResources(agent.provider) ?? []),
 			))
 			: undefined;
+		const hiddenMcpServerCollectionIds = agentHostProviderHasBuiltInGitHubMcpServer(agent.provider) ? [COPILOT_CHAT_GITHUB_MCP_COLLECTION_ID] : undefined;
 		const marketplaceManagementProvider = marketplaceInstallProvider
 			&& this._agentHostService.listPluginMarketplaces
 			&& this._agentHostService.addPluginMarketplace
@@ -449,7 +451,14 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			showGenerateButtonFor: agent.provider === 'copilotcli' ? [PromptsType.hook] : undefined,
 			syncProvider,
 			itemProvider,
-			hiddenMcpServerCollectionIds: agentHostProviderHasBuiltInGitHubMcpServer(agent.provider) ? [COPILOT_CHAT_GITHUB_MCP_COLLECTION_ID] : undefined,
+			hiddenMcpServerCollectionIds,
+			customizationManagementProvider: {
+				bind: resource => this._instantiationService.createInstance(McpCustomizationManagementProvider, {
+					hiddenCollectionIds: hiddenMcpServerCollectionIds,
+					sdkUninstall: !!(marketplaceInstallProvider && this._agentHostService.listCustomizationInstallations && this._agentHostService.prepareCustomizationInstallation && this._agentHostService.applyCustomizationInstallation),
+					available: this._agentHostService.connectionAvailable,
+				}).bind(resource),
+			},
 			mcpServerCompatibilityProvider: agent.provider === 'copilotcli' ? {
 				acquire: sessionResource => createCustomizationMcpServerCompatibilityScope(
 					this._agentHostCustomizationService.onDidChangeCustomizations,

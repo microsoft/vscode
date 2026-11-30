@@ -20,6 +20,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpAuthRequiredReason, McpServerStatus, type Customization, type CustomizationEnablement } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IOpenerService, OpenOptions } from '../../../../../../platform/opener/common/opener.js';
 import { COPILOT_COMMUNICATION_SUPPORT_URL_KEY, IManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { CustomizationMarketplaceMediaType, getCustomizationMarketplaceIconUri, ICustomizationMarketplaceResource } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
@@ -50,7 +51,7 @@ import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agent
 import { IMcpServer, IMcpService, IMcpWorkbenchService, IMcpSamplingService, IWorkbenchMcpServer, MCP_PLUGIN_COLLECTION_ID_PREFIX, McpCollectionDefinition, McpCollectionProvenance, McpConnectionState, McpServerDefinition, McpServerInstallState, McpServerTransportType } from '../../../../mcp/common/mcpTypes.js';
 import { DisableMcpServerForWorkspaceAction, DisableMcpServerGloballyAction, EnableMcpServerForWorkspaceAction, EnableMcpServerGloballyAction } from '../../../../mcp/browser/mcpServerActions.js';
 import { McpCommandIds } from '../../../../mcp/common/mcpCommandIds.js';
-import { ExternalDiscoverySource } from '../../../../mcp/common/mcpConfiguration.js';
+import { McpCustomizationManagementProvider, toMcpManagementEntry } from '../../../browser/customizationManagement/mcpCustomizationManagementProvider.js';
 import {
 	AgentHostMcpServer,
 	authenticateMcpServer,
@@ -285,6 +286,7 @@ suite('mcpListWidget', () => {
 		const message = DOM.$('p', { role: 'status' });
 		const widget = Object.assign(Object.create(McpListWidget.prototype), {
 			discoveryMessage: message,
+			managementBinding: disposables.add(new MutableDisposable()),
 			customizationHarnessService: { activeSessionResource: constObservable(URI.parse('copilotcli:/session')) },
 			agentHostCustomizationService: { getCustomizations: () => customizations },
 		}) as { updateDiscoveryMessage(): void };
@@ -467,19 +469,16 @@ suite('mcpListWidget', () => {
 		const remote = createAgentHostServer({ ...configured, id: 'remote', sourceUri: remoteSource });
 		const plugin = createAgentHostServer({ ...configured, id: 'plugin', name: 'plugin', isPluginProvided: true });
 		const unknown = createAgentHostServer({ ...configured, id: 'unknown', name: 'unknown' });
-		const local = createMcpDetailTestServer(source);
-		const { collection, server } = local.readDefinitions().get();
-		assert.ok(collection && server);
-		const native: IMcpInstalledEntry = {
-			type: 'builtin-item',
+		const nativeCollection: McpCollectionDefinition = {
+			...new class extends mock<McpCollectionDefinition>() { }(),
 			id: 'native',
-			label: 'Server Display Name',
-			description: '',
-			localServer: {
-				...local,
-				definition: { ...server, label: configured.name },
-				readDefinitions: () => constObservable({ server, collection: { ...collection, discoverySource: ExternalDiscoverySource.Copilot, remoteAuthority: null } }),
-			},
+			label: 'Native',
+		};
+		const local = createMcpDetailTestServer(source);
+		const native: IMcpServer = {
+			...local,
+			collection: nativeCollection,
+			definition: { ...local.readDefinitions().get().server!, label: configured.name },
 		};
 		const resource: ICustomizationMarketplaceResource = {
 			sourceId: 'testSource',
@@ -495,21 +494,65 @@ suite('mcpListWidget', () => {
 			resource,
 			installationId: server === unknown ? undefined : server.id,
 			state: { kind: 'installed', target: { kind: 'mcp', id: server.id, name: server.name } },
-		})));
+		})), undefined, sessionResource);
 		const installations = observableValue('installations', snapshot(configured));
 		const uninstalls: [URI, string][] = [];
 		const errors: string[] = [];
+		const reviewStarted = new DeferredPromise<void>();
+		const confirmRemoval = new DeferredPromise<void>();
+		let holdReview = false;
+		let applied = false;
+		const hostChanged = disposables.add(new Emitter<void>());
+		let hostServers = [configured, remote, unknown, plugin];
+		const hostService = new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = hostChanged.event;
+			override getMcpServers() { return hostServers; }
+		}();
+		const marketplace = new class extends mock<ICustomizationMarketplaceInstallService>() {
+			override readonly installations = installations;
+			override async uninstallProviderInstallation(session: URI, id: string, token: CancellationToken): Promise<void> {
+				uninstalls.push([session, id]);
+				if (holdReview) {
+					await reviewStarted.complete();
+					await confirmRemoval.p;
+					if (!token.isCancellationRequested) {
+						applied = true;
+						return;
+					}
+				}
+				throw new CancellationError();
+			}
+		}();
+		const provider = new McpCustomizationManagementProvider({ sdkUninstall: true },
+			new class extends mock<IMcpWorkbenchService>() {
+				override readonly local = [];
+				override readonly onChange = Event.None;
+				override readonly onReset = Event.None;
+			}(),
+			new class extends mock<IMcpService>() {
+				override readonly servers = constObservable([native]);
+			}(),
+			new class extends mock<IMcpRegistry>() {
+				override readonly collections = constObservable([nativeCollection]);
+			}(),
+			hostService, marketplace,
+			new class extends mock<ICopilotConnectorsService>() {
+				override readonly onDidChange = Event.None;
+			}(),
+			new TestConfigurationService(),
+		);
+		const binding = disposables.add(provider.bind(sessionResource));
+		const getEntry = (key: string) => {
+			const inventory = binding.mcp.inventory.get();
+			assert.strictEqual(inventory.kind, 'ready');
+			const entry = inventory.servers.map(server => toMcpManagementEntry(binding, server)).find(entry => getMcpRowKey(entry) === key);
+			assert.ok(entry, `expected row ${key}`);
+			return entry;
+		};
 		let menuActions: readonly IAction[] = [];
 		const widget = Object.assign(Object.create(McpListWidget.prototype), {
 			customizationHarnessService: { activeSessionResource: constObservable(sessionResource) },
-			agentHostCustomizationService: { getMcpServers: () => [configured, remote, unknown, plugin] },
-			marketplaceInstallService: {
-				installations,
-				uninstallProviderInstallation: async (session: URI, id: string) => {
-					uninstalls.push([session, id]);
-					throw new CancellationError();
-				},
-			},
+			agentHostCustomizationService: hostService,
 			getMcpServerManagementActions: () => [],
 			getMcpServerOutputHandler: () => undefined,
 			notificationService: { error: (message: string) => errors.push(message) },
@@ -521,30 +564,109 @@ suite('mcpListWidget', () => {
 			return menuActions.find(action => action.id === 'extensions.uninstall');
 		};
 
-		const uninstall = getUninstall({ ...native, activeSessionServer: configured });
+		const nativeKey = `builtin:builtin-${native.definition.id}`;
+		const uninstall = getUninstall(getEntry(nativeKey));
 		assert.ok(uninstall);
 		await uninstall.run();
+		hostServers = [remote, unknown, plugin];
+		hostChanged.fire();
 		installations.set(snapshot(remote, plugin, unknown), undefined);
-		const localWithRemoteMatch = getUninstall({ ...native, activeSessionServer: remote });
-		const localWithoutHostMatch = getUninstall(native);
-		const remoteEntry = getUninstall({ type: 'session-server-item', server: remote });
+		const localWithoutHostMatch = getUninstall(getEntry(nativeKey));
+		const remoteEntry = getUninstall(getEntry(`session:${remote.id}`));
 		assert.ok(remoteEntry);
 		await remoteEntry.run();
-		const [providerEntry] = createProviderMcpEntries(snapshot(remote).installations, [], '');
-		const providerUninstall = getUninstall(providerEntry);
+		const unowned = getUninstall(getEntry(`session:${unknown.id}`))?.label;
+		const pluginProvided = getUninstall(getEntry(`session:${plugin.id}`))?.label;
+		hostServers = [];
+		hostChanged.fire();
+		const providerUninstall = getUninstall(getEntry(`provider:${remote.id}`));
 		assert.ok(providerUninstall);
 		await providerUninstall.run();
-		const unowned = getUninstall({ type: 'session-server-item', server: unknown })?.label;
-		const pluginProvided = getUninstall({ type: 'session-server-item', server: plugin })?.label;
+
+		holdReview = true;
+		const pending = providerUninstall.run();
+		await reviewStarted.p;
+		binding.dispose();
+		await confirmRemoval.complete();
+		await pending;
+
 		assert.deepStrictEqual({
-			localWithRemoteMatch, localWithoutHostMatch, unowned, pluginProvided, uninstalls, errors,
+			localWithoutHostMatch, unowned, pluginProvided, uninstalls, applied, errors,
 		}, {
-			localWithRemoteMatch: undefined,
 			localWithoutHostMatch: undefined,
 			unowned: undefined,
 			pluginProvided: undefined,
-			uninstalls: [[sessionResource, configured.id], [sessionResource, remote.id], [sessionResource, remote.id]],
-			errors: [],
+			uninstalls: [[sessionResource, configured.id], [sessionResource, remote.id], [sessionResource, remote.id], [sessionResource, remote.id]],
+			applied: false,
+			errors: ['This MCP server changed or is no longer available. Open its menu and try again.'],
+		});
+	});
+
+	test('keeps native uninstall available without giving it ownership of a remote host server', async () => {
+		const sessionResource = URI.parse('test-remote:/session');
+		const file = URI.file('/workspace/.vscode/mcp.json');
+		const local = new class extends mock<IWorkbenchMcpServer>() {
+			override readonly id = 'local/shared';
+			override readonly name = 'shared';
+			override readonly label = 'shared';
+			override readonly description = '';
+			override readonly installState = McpServerInstallState.Installed;
+			override readonly local = new class extends mock<IWorkbenchLocalMcpServer>() {
+				override readonly name = 'shared';
+				override readonly scope = LocalMcpServerScope.Workspace;
+				override readonly mcpResource = file;
+			}();
+		}();
+		const remote = createAgentHostServer({
+			id: 'remote/shared', name: 'shared',
+			sourceUri: URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+test', path: file.path }),
+		});
+		const removed: IWorkbenchMcpServer[] = [];
+		const createProvider = (host: { sdkUninstall: boolean } | undefined) => new McpCustomizationManagementProvider(host,
+			new class extends mock<IMcpWorkbenchService>() {
+				override readonly local = [local];
+				override readonly onChange = Event.None;
+				override readonly onReset = Event.None;
+			}(),
+			new class extends mock<IMcpService>() {
+				override readonly servers = constObservable([]);
+			}(),
+			new class extends mock<IMcpRegistry>() {
+				override readonly collections = constObservable([]);
+			}(),
+			new class extends mock<IAgentHostCustomizationService>() {
+				override readonly onDidChangeCustomizations = Event.None;
+				override getMcpServers() { return [remote]; }
+			}(),
+			new class extends mock<ICustomizationMarketplaceInstallService>() {
+				override readonly installations = constObservable(emptyCustomizationMarketplaceInstallationSnapshot);
+				override async uninstallWorkbenchMcpServer(server: IWorkbenchMcpServer): Promise<void> { removed.push(server); }
+			}(),
+			new class extends mock<ICopilotConnectorsService>() {
+				override readonly onDidChange = Event.None;
+			}(),
+			new TestConfigurationService(),
+		);
+		const binding = disposables.add(createProvider({ sdkUninstall: false }).bind(sessionResource));
+		const inventory = binding.mcp.inventory.get();
+		assert.strictEqual(inventory.kind, 'ready');
+		const [localRow, remoteRow] = inventory.servers;
+		const localResult = await binding.mcp.uninstall(localRow.id, CancellationToken.None);
+		const remoteResult = await binding.mcp.uninstall(remoteRow.id, CancellationToken.None);
+		const localBinding = disposables.add(createProvider(undefined).bind(URI.parse('test-local:/session')));
+		const localInventory = localBinding.mcp.inventory.get();
+		assert.strictEqual(localInventory.kind, 'ready');
+		const standaloneResult = await localBinding.mcp.uninstall(localInventory.servers[0].id, CancellationToken.None);
+		assert.deepStrictEqual({
+			entries: inventory.servers.map(server => [server.name, server.origin.uri]),
+			local: localResult.kind, remote: remoteResult.kind,
+			standalone: { result: standaloneResult.kind, size: localInventory.servers.length },
+			removed,
+		}, {
+			entries: [['shared', file], ['shared', remote.sourceUri]],
+			local: 'uninstalled', remote: 'unsupported',
+			standalone: { result: 'uninstalled', size: 1 },
+			removed: [local, local],
 		});
 	});
 

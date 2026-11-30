@@ -33,7 +33,8 @@ import { IMcpRegistry } from '../../../mcp/common/mcpRegistryTypes.js';
 import { MCP_PLUGIN_COLLECTION_ID_PREFIX } from '../../../mcp/common/discovery/pluginMcpDiscovery.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { ContributionEnablementState, isContributionDisabled, isContributionEnabled } from '../../common/enablement.js';
-import { ICustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, IRecordedCustomizationMarketplaceResource } from '../../common/customizationMarketplaceInstallService.js';
+import { ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
+import type { ICustomizationManagementBinding } from '../../common/customizationManagement/customizationManagementProvider.js';
 import { McpCommandIds } from '../../../../contrib/mcp/common/mcpCommandIds.js';
 import { autorun, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
@@ -63,7 +64,7 @@ import { AICustomizationManagementSection, IAICustomizationWorkspaceService } fr
 import { CustomizationOrganizationPolicyNotice } from './customizationOrganizationPolicy.js';
 import { AgentPluginItemKind, IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';
 import { CustomizationMcpServerCompatibilityKind, getCustomizationDisabledLabel, ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
-import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
+import { IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IOutputService } from '../../../../services/output/common/output.js';
 import { ChatConfiguration } from '../../common/constants.js';
@@ -82,9 +83,9 @@ import { focusFirstCustomizationTreeItem, setVirtualizedRowActionsTabbable, stop
 import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ExtensionEditorTab, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
-import { ActiveSessionMcpServerMatcher, type AgentHostMcpServer, getRuntimeServerMatchKeys, getUniqueMcpMatchKeys, isMcpServerInUse } from './mcpServerCount.js';
+import { type AgentHostMcpServer, getRuntimeServerMatchKeys, isMcpServerInUse } from './mcpServerCount.js';
 import { getConnectorActionLabel } from './connectorPresentation.js';
-import { ICopilotConnector, ICopilotConnectorsService, IConnectedCopilotConnectorMcpServer } from './copilotConnectorsService.js';
+import { ICopilotConnector, ICopilotConnectorsService } from './copilotConnectorsService.js';
 import { CustomizationGroupHeaderRenderer, CUSTOMIZATION_GROUP_HEADER_HEIGHT, CUSTOMIZATION_GROUP_HEADER_HEIGHT_WITH_SEPARATOR, getCustomizationGroupAriaLabel, ICustomizationGroupHeaderEntry } from './customizationGroupHeaderRenderer.js';
 import { asTreeRenderer, customizationTreeStyles, getCustomizationTreeContentHeight, ICustomizationTreeGroup, isCustomizationTreeEntryVisible } from './customizationTree.js';
 import { getCustomizationContributionSourceLabel } from './customizationContributionSource.js';
@@ -94,8 +95,11 @@ import { renderCustomizationMarketplaceIcon } from './aiCustomizationPresentatio
 import { findAICustomizationWorkspaceGroupContaining, getAICustomizationWorkspaceGroups, isAICustomizationWorkspaceGroupKey, isInAICustomizationWorkspaceFolder } from './aiCustomizationWorkspaceGroups.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { collectMcpManagementEntries, createBuiltinEntry, getActiveSessionServer, getMcpEntryLabel, getMcpEntrySourceUri, getMcpRowKey, getWorkbenchServerMatchKeys, isCopilotExtension, matchesMcpManagementEntry, type IMcpBuiltinItemEntry, type IMcpConnectorItemEntry, type IMcpInstalledEntry, type IMcpServerItemEntry, type IMcpSessionServerItemEntry } from '../customizationManagement/mcpManagementEntries.js';
+import { toMcpManagementEntry } from '../customizationManagement/mcpCustomizationManagementProvider.js';
 
 export type { AgentHostMcpServer } from './mcpServerCount.js';
+export { createBuiltinActiveSessionMcpEntries, createProviderMcpEntries, getMcpEntrySourceUri, getMcpRowKey, isMcpServerCollectionVisible, type IMcpInstalledEntry, type IMcpProviderItemEntry } from '../customizationManagement/mcpManagementEntries.js';
 
 const $ = DOM.$;
 
@@ -125,12 +129,6 @@ export function getMarketplaceMcpManagementAction(
 	return marketplaceUninstall;
 }
 
-const COPILOT_EXTENSION_IDS = ['github.copilot', 'github.copilot-chat'];
-
-function isCopilotExtension(id: ExtensionIdentifier): boolean {
-	return COPILOT_EXTENSION_IDS.some(copilotId => ExtensionIdentifier.equals(id, copilotId));
-}
-
 function getPluginUriFromCollectionId(collectionId: string | undefined): string | undefined {
 	return collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX) ? collectionId.slice(PLUGIN_COLLECTION_PREFIX.length) : undefined;
 }
@@ -145,84 +143,6 @@ export function createInstalledPluginItem(plugin: IAgentPlugin): IAgentPluginIte
 	};
 }
 
-/**
- * Represents an individual MCP server item in the list.
- */
-interface IMcpServerItemEntry {
-	readonly type: 'server-item';
-	readonly server: IWorkbenchMcpServer;
-	readonly activeSessionServer?: AgentHostMcpServer;
-	readonly localServer?: IMcpServer;
-	readonly localEnablement?: IObservable<ContributionEnablementState>;
-	/**
-	 * Whether this entry originates from a marketplace browse result. Marketplace rows always use
-	 * the gallery row presentation (with an Install/Installed button), even when the server is
-	 * already installed, so installed and not-installed results look consistent.
-	 */
-	readonly marketplace?: boolean;
-	readonly marketplaceRecord?: IRecordedCustomizationMarketplaceResource;
-}
-
-interface IMcpSessionServerItemEntry {
-	readonly type: 'session-server-item';
-	readonly server: AgentHostMcpServer;
-	/** The catalog name of the server's installation, when it differs from the server's configuration key. */
-	readonly label?: string;
-}
-
-/**
- * Represents a built-in MCP server provided by an extension or plugin.
- */
-interface IMcpBuiltinItemEntry {
-	readonly type: 'builtin-item';
-	readonly id: string;
-	readonly label: string;
-	readonly description: string;
-	readonly collectionId?: string;
-	readonly extensionId?: ExtensionIdentifier;
-	readonly activeSessionServer?: AgentHostMcpServer;
-	readonly localServer?: IMcpServer;
-}
-
-interface IMcpConnectorItemEntry {
-	readonly type: 'connector-item';
-	readonly id: string;
-	readonly label: string;
-	readonly description: string;
-	readonly activeSessionServer?: AgentHostMcpServer;
-	readonly localServer?: IMcpServer;
-	readonly connector: IConnectedCopilotConnectorMcpServer;
-}
-
-export interface IMcpProviderItemEntry {
-	readonly type: 'provider-item';
-	readonly id: string;
-	readonly name: string;
-	readonly label: string;
-	readonly description: string;
-	readonly marketplaceRecord: IRecordedCustomizationMarketplaceResource;
-	readonly activeSessionServer?: undefined;
-	readonly localServer?: undefined;
-}
-
-/**
- * Creates the rows of servers only the active session knows. A row is named after its installation
- * in {@link installations} when that has a catalog name, and matches {@link query} by either name.
- */
-export function createBuiltinActiveSessionMcpEntries(servers: readonly AgentHostMcpServer[], installations?: ICustomizationMarketplaceInstallationSnapshot, query = ''): readonly IMcpSessionServerItemEntry[] {
-	return servers.map((server): IMcpSessionServerItemEntry => {
-		// A server that reports its own display name keeps it.
-		const label = server.displayName === undefined ? installations?.findByTarget({ kind: 'mcp', id: server.id })?.resource.displayName : undefined;
-		return label && label !== server.name ? { type: 'session-server-item', server, label } : { type: 'session-server-item', server };
-	}).filter(entry => customizationSearchMatchesAny(query, [entry.server.name, entry.server.displayName, entry.label]));
-}
-
-export function isMcpServerCollectionVisible(collectionId: string, hiddenCollectionIds: readonly string[] | undefined): boolean {
-	return !hiddenCollectionIds?.includes(collectionId);
-}
-
-export type IMcpInstalledEntry = IMcpServerItemEntry | IMcpSessionServerItemEntry | IMcpBuiltinItemEntry | IMcpConnectorItemEntry | IMcpProviderItemEntry;
-
 function hasMcpInstalledEntryIcon(entry: IMcpInstalledEntry): boolean {
 	return getMcpInstalledEntryIcon(entry) !== undefined;
 }
@@ -232,7 +152,7 @@ function getMcpInstalledEntryIcon(entry: IMcpInstalledEntry): CustomizationMarke
 		return entry.connector.connector.icon;
 	}
 	if (entry.type === 'provider-item') {
-		return entry.marketplaceRecord.resource.icon;
+		return entry.marketplaceRecord?.resource.icon;
 	}
 	if (entry.type !== 'server-item') {
 		return undefined;
@@ -1101,10 +1021,6 @@ export function getMcpErrorMessage(state: McpStatusKind | undefined, message: st
 	return message && /\S/u.test(message) ? message : localize('mcpServerErrorWithoutDetails', "The server reported an error without additional details.");
 }
 
-function getActiveSessionServer(entry: IMcpInstalledEntry): AgentHostMcpServer | undefined {
-	return entry.type === 'session-server-item' ? entry.server : entry.activeSessionServer;
-}
-
 /** A missing host snapshot invalidates the row's actions, rather than falling back to its local twin. */
 function resolveMcpEntry(entry: IMcpInstalledEntry, customizations: IAgentHostCustomizationService, sessionResource: URI): IMcpInstalledEntry | undefined {
 	if (entry.type === 'provider-item') {
@@ -1118,25 +1034,6 @@ function resolveMcpEntry(entry: IMcpInstalledEntry, customizations: IAgentHostCu
 	return server ? entry.type === 'session-server-item' ? { ...entry, server } : { ...entry, activeSessionServer: server } : undefined;
 }
 
-/**
- * Which row a template is currently showing. List entries are recreated on every refresh, so
- * object identity says nothing about whether this is still the same server in the same place.
- */
-export function getMcpRowKey(entry: IMcpInstalledEntry): string {
-	switch (entry.type) {
-		case 'server-item':
-			return `server:${entry.server.id}:${entry.marketplace ? 1 : 0}`;
-		case 'session-server-item':
-			return `session:${entry.server.id}`;
-		case 'builtin-item':
-			return `builtin:${entry.id}`;
-		case 'connector-item':
-			return `connector:${entry.id}`;
-		case 'provider-item':
-			return `provider:${entry.id}`;
-	}
-}
-
 export type McpEntryGroup = 'user' | 'workspace' | 'application';
 
 /**
@@ -1147,7 +1044,8 @@ export type McpEntryGroup = 'user' | 'workspace' | 'application';
  */
 export function getMcpEntryGroup(entry: IMcpInstalledEntry): McpEntryGroup {
 	if (entry.type === 'provider-item') {
-		return 'user';
+		return entry.management?.server.origin.kind === 'workspace' ? 'workspace'
+			: entry.management?.server.origin.kind === 'builtin' ? 'application' : 'user';
 	}
 	if (entry.type === 'server-item') {
 		return entry.server.local?.scope === LocalMcpServerScope.Workspace ? 'workspace' : 'user';
@@ -1314,19 +1212,6 @@ export function getMcpStatusRenderSignature(input: IMcpStatusRenderInput): strin
 	]);
 }
 
-function getMcpEntryLabel(element: IMcpInstalledEntry): string {
-	switch (element.type) {
-		case 'server-item':
-			return element.server.label;
-		case 'session-server-item':
-			return element.label ?? getMcpServerDisplayLabel(element.server);
-		case 'builtin-item':
-		case 'connector-item':
-		case 'provider-item':
-			return element.label;
-	}
-}
-
 /** The server's configuration key, which a managed catalog's display name can differ from. */
 function getMcpEntryName(element: IMcpInstalledEntry): string {
 	return element.type === 'session-server-item'
@@ -1334,24 +1219,6 @@ function getMcpEntryName(element: IMcpInstalledEntry): string {
 		: element.type === 'provider-item'
 			? element.name
 			: getMcpEntryLabel(element);
-}
-
-export function getMcpEntrySourceUri(element: IMcpInstalledEntry): URI | undefined {
-	switch (element.type) {
-		case 'server-item':
-			return element.server.local?.mcpResource;
-		case 'session-server-item':
-			return element.server.sourceUri;
-		case 'connector-item':
-			return element.activeSessionServer?.sourceUri;
-		case 'builtin-item':
-			// A client-bundled server's host-reported file is in the internal bundle, not its own configuration.
-			return (element.activeSessionServer?.isClientBundled ? undefined : element.activeSessionServer?.sourceUri)
-				?? element.localServer?.readDefinitions().get().server?.presentation?.origin?.uri
-				?? element.localServer?.collection?.presentation?.origin;
-		case 'provider-item':
-			return undefined;
-	}
 }
 
 function getMcpEntrySource(element: IMcpInstalledEntry, labelService: ILabelService, agentPluginService: IAgentPluginService, extensionsWorkbenchService?: IExtensionsWorkbenchService, openPlugin?: (plugin: IAgentPlugin) => void): { label: string; hover: string; ariaLabel?: string; open?(): void } | undefined {
@@ -1545,68 +1412,6 @@ function getMcpDisabledReason(entry: IMcpInstalledEntry): CustomizationDisabledR
 			return { source: 'scope', scope: CustomizationEnablementKind.Global };
 	}
 	return undefined;
-}
-
-function getWorkbenchServerMatchKeys(server: IWorkbenchMcpServer): string[] {
-	return getUniqueMcpMatchKeys([server.id, server.name, server.label]);
-}
-
-function getProviderMcpInstallation(entry: IMcpInstalledEntry, inventory: ICustomizationMarketplaceInstallationSnapshot): IRecordedCustomizationMarketplaceResource | undefined {
-	if (!inventory.installations.length || entry.type === 'connector-item' || (entry.type === 'builtin-item' && (entry.extensionId || entry.collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX)))) {
-		return undefined;
-	}
-	const host = getActiveSessionServer(entry);
-	const localSource = !host || entry.type === 'session-server-item' || entry.type === 'provider-item'
-		? undefined
-		: getMcpEntrySourceUri({ ...entry, activeSessionServer: undefined });
-	const hostMatchesRow = host && !host.isClientBundled && !host.isPluginProvided && !host.connectorName && !host.hostConfiguration
-		&& (!host.source || host.source === 'user')
-		&& (entry.type === 'session-server-item' || (localSource && isEqual(localSource, host.sourceUri)));
-	const matches = inventory.installations.filter(installation => {
-		const target = installation.state.target;
-		return installation.installationId && installation.state.kind === 'installed' && target.kind === 'mcp' && (
-			entry.type === 'provider-item' ? installation.installationId === entry.id :
-				hostMatchesRow && target.id === host.id && (target.name === undefined || target.name === host.name)
-		);
-	});
-	return matches.length === 1 ? matches[0] : undefined;
-}
-
-export function createProviderMcpEntries(
-	installations: readonly IRecordedCustomizationMarketplaceResource[],
-	existingMatchKeys: readonly string[],
-	query: string,
-): readonly IMcpProviderItemEntry[] {
-	const occupied = new Set(existingMatchKeys.map(key => key.toLowerCase()));
-	const normalizedQuery = query.toLowerCase().trim();
-	const result: IMcpProviderItemEntry[] = [];
-	for (const installation of installations) {
-		const target = installation.state.target;
-		if (!installation.installationId || installation.state.kind !== 'installed' || target.kind !== 'mcp') {
-			continue;
-		}
-		const matchKeys = getUniqueMcpMatchKeys([target.id, target.name]);
-		if (matchKeys.length === 0 || matchKeys.some(key => occupied.has(key.toLowerCase()))) {
-			continue;
-		}
-		const resource = installation.resource;
-		const name = target.name ?? target.id!;
-		if (!customizationSearchMatchesAny(normalizedQuery, [name, resource.displayName, resource.description])) {
-			continue;
-		}
-		for (const key of matchKeys) {
-			occupied.add(key.toLowerCase());
-		}
-		result.push({
-			type: 'provider-item',
-			id: installation.installationId,
-			name,
-			label: resource.displayName,
-			description: resource.description,
-			marketplaceRecord: installation,
-		});
-	}
-	return result;
 }
 
 export function getActiveSessionServerPresentation(server: AgentHostMcpServer): { readonly enabled: boolean; readonly status: McpStatusKind } {
@@ -1932,30 +1737,6 @@ export function getServerItemContextMenuActions(menuActionGroups: readonly (read
 	return actions;
 }
 
-function createBuiltinEntry(server: IMcpServer, activeSessionServer?: AgentHostMcpServer, extensionId?: ExtensionIdentifier): IMcpBuiltinItemEntry {
-	return {
-		type: 'builtin-item',
-		id: `builtin-${server.definition.id}`,
-		label: server.definition.label,
-		description: '',
-		collectionId: server.collection.id,
-		extensionId,
-		activeSessionServer,
-		localServer: server,
-	};
-}
-
-function createConnectorMcpEntry(connector: IConnectedCopilotConnectorMcpServer, activeSessionServer?: AgentHostMcpServer): IMcpConnectorItemEntry {
-	return {
-		type: 'connector-item',
-		id: `copilot-connector:${connector.id}`,
-		label: connector.connector.displayName,
-		description: localize('mcpServerFromConnector', "Connector"),
-		activeSessionServer,
-		connector,
-	};
-}
-
 function isConnectorMcpEntry(entry: IMcpInstalledEntry): entry is IMcpConnectorItemEntry {
 	return entry.type === 'connector-item';
 }
@@ -1999,7 +1780,7 @@ export function createInstalledMcpServerDetailInput(entry: IMcpInstalledEntry, e
 		id: getMcpRowKey(entry),
 		name: getMcpEntryName(entry),
 		label: getMcpEntryLabel(entry),
-		icon: entry.type === 'provider-item' ? entry.marketplaceRecord.resource.icon : undefined,
+		icon: entry.type === 'provider-item' ? entry.marketplaceRecord?.resource.icon : undefined,
 		installState: McpServerInstallState.Installed,
 		config: localDefinition ? getMcpServerConfiguration(localDefinition) : activeSessionServer?.hostConfiguration,
 		compatibilityId: localDefinition?.id,
@@ -2097,7 +1878,7 @@ export class McpListWidget extends Disposable {
 	/** Identifies the message in `disabledMessage`, so unchanged state doesn't rebuild it and drop focus. */
 	private renderedDisabledMessage: string | undefined;
 
-	private filteredServers: IWorkbenchMcpServer[] = [];
+	private readonly managementBinding = this._register(new MutableDisposable<ICustomizationManagementBinding>());
 	private installedEntries: IMcpInstalledPresentation[] = [];
 	private readonly installedEntryEnablementListener = this._register(new MutableDisposable());
 	private readonly installedEntryOrder = new Map<string, number>();
@@ -2166,8 +1947,32 @@ export class McpListWidget extends Disposable {
 		this.element = $('.mcp-list-widget.plugin-list-widget');
 		this.create();
 		this._register(autorun(reader => {
+			this.customizationHarnessService.availableHarnesses.read(reader);
+			const resource = this.customizationHarnessService.activeSessionResource.read(reader);
+			const provider = this.customizationHarnessService.getActiveDescriptor().customizationManagementProvider;
+			this.managementBinding.value = provider?.bind(resource);
+			const binding = this.managementBinding.value;
+			if (binding) {
+				reader.store.add(autorun(inventoryReader => {
+					binding.mcp.inventory.read(inventoryReader);
+					this.updateDiscoveryMessage();
+					const previousMembership = this.getInstalledEntryMembershipSignature();
+					this.filterServers(false);
+					if (!hasSameMcpMembership(previousMembership, this.getInstalledEntryMembershipSignature())) {
+						this.renderFilteredServers();
+					}
+					this._onDidUpdateServerDetail.fire();
+				}));
+			} else {
+				this.updateDiscoveryMessage();
+				this.filterServers();
+			}
+		}));
+		this._register(autorun(reader => {
 			this.marketplaceInstallService.installations.read(reader);
-			this.filterServers();
+			if (!this.managementBinding.value) {
+				this.filterServers();
+			}
 		}));
 		const resizeObserver = this._register(new DOM.DisposableResizeObserver(
 			'McpListWidget',
@@ -2509,7 +2314,9 @@ export class McpListWidget extends Disposable {
 			customization.type === CustomizationType.Directory && customization.contents === CustomizationType.McpServer
 				&& (customization.load?.kind === CustomizationLoadStatus.Error || customization.load?.kind === CustomizationLoadStatus.Degraded)
 				? [customization.load.message] : []);
-		const message = messages.length ? localize('mcpDiscoveryFailed', "MCP server discovery needs attention: {0}", messages.join('\n')) : '';
+		const inventory = this.managementBinding.value?.mcp.inventory.get();
+		const message = inventory?.kind === 'unavailable' ? inventory.reason
+			: messages.length ? localize('mcpDiscoveryFailed', "MCP server discovery needs attention: {0}", messages.join('\n')) : '';
 		if (this.discoveryMessage.textContent !== message) {
 			this.discoveryMessage.textContent = message;
 		}
@@ -2849,7 +2656,7 @@ export class McpListWidget extends Disposable {
 		const activeSessionServer = getActiveSessionServer(entry);
 		const agentLabel = this.customizationHarnessService.getActiveDescriptor().label;
 		if (entry.type === 'provider-item') {
-			const source = this.customizationMarketplaceService.sources.find(source => source.id === entry.marketplaceRecord.resource.sourceId);
+			const source = this.customizationMarketplaceService.sources.find(source => source.id === entry.marketplaceRecord?.resource.sourceId);
 			return {
 				provenance: { label: source?.displayName ?? agentLabel },
 				definitionUnavailable: {
@@ -3278,99 +3085,24 @@ export class McpListWidget extends Disposable {
 			return;
 		}
 		const query = this.searchQuery.toLowerCase().trim();
-		const activeSessionResource = this.customizationHarnessService.activeSessionResource.get();
-		const activeSessionServers = this.agentHostCustomizationService.getMcpServers(activeSessionResource);
-		const localServers = this.mcpWorkbenchService.local;
-		const runtimeServers = this.mcpService.servers.get();
-		const activeSessionMatcher = new ActiveSessionMcpServerMatcher(activeSessionServers);
-		const runtimeServersById = new Map(runtimeServers.map(server => [server.definition.id, server]));
-		const marketplaceInstallations = this.marketplaceInstallService.installations.get();
-		if (query) {
-			this.filteredServers = localServers.filter(server => customizationSearchMatchesAny(query, [server.label, server.description]));
-		} else {
-			this.filteredServers = [...localServers];
-		}
-
-		// Find extension-provided servers not in the local list (e.g. GitHub MCP)
-		const localIds = new Set(this.filteredServers.map(s => s.id));
-		const hiddenCollectionIds = this.customizationHarnessService.getActiveDescriptor().hiddenMcpServerCollectionIds;
-		const builtinServers = runtimeServers
-			.filter(s => !localIds.has(s.definition.id))
-			.filter(s => isMcpServerCollectionVisible(s.collection.id, hiddenCollectionIds))
-			.filter(s => customizationSearchMatchesAny(query, [s.definition.label]));
-
-		const groups: { entries: Array<IMcpServerItemEntry | IMcpSessionServerItemEntry> }[] = [
-			{ entries: [] },
-			{ entries: [] },
-		];
-
-		for (const server of this.filteredServers) {
-			const localServer = runtimeServersById.get(server.id);
-			// A shadowed configuration must not claim another source's agent-host server by name.
-			const canMatchSessionByName = localServer !== undefined || !localServers.some(other => other.id !== server.id && other.name === server.name);
-			const entry: IMcpServerItemEntry = {
-				type: 'server-item',
-				server,
-				marketplaceRecord: marketplaceInstallations.findByTarget({ kind: 'mcp', id: server.id }),
-				activeSessionServer: activeSessionMatcher.take(canMatchSessionByName ? getWorkbenchServerMatchKeys(server) : [server.id]),
-				localServer,
-				localEnablement: derived(this, reader => this.mcpService.enablementModel.readEnabled(server.id, reader)),
-			};
-			const scope = server.local?.scope;
-			if (scope === LocalMcpServerScope.Workspace) {
-				groups[0].entries.push(entry);
-			} else {
-				// User, RemoteUser, or unknown → group under User
-				groups[1].entries.push(entry);
-			}
-		}
-
-		// Add plugin-provided, extension-provided, and built-in servers.
-		// Servers from the Copilot extension (github.copilot / github.copilot-chat)
-		// are treated as built-in; servers from other extensions go under "Extensions".
-		const collectionSources = new Map(this.mcpRegistry.collections.get().map(c => [c.id, c.source]));
-		const pluginServers: Array<{ server: IMcpServer; activeSessionServer?: AgentHostMcpServer }> = [];
-		const extensionServers: Array<{ server: IMcpServer; activeSessionServer?: AgentHostMcpServer; extensionId: ExtensionIdentifier }> = [];
-		const otherBuiltinServers: Array<{ server: IMcpServer; activeSessionServer?: AgentHostMcpServer; extensionId?: ExtensionIdentifier }> = [];
-		for (const server of builtinServers) {
-			const entry = { server, activeSessionServer: activeSessionMatcher.take(getRuntimeServerMatchKeys(server)) };
-			const source = collectionSources.get(server.collection.id);
-			if (server.collection.id.startsWith(PLUGIN_COLLECTION_PREFIX)) {
-				pluginServers.push(entry);
-			} else if (source instanceof ExtensionIdentifier && !isCopilotExtension(source)) {
-				extensionServers.push({ ...entry, extensionId: source });
-			} else {
-				// Copilot's servers stay built-in, but keep the extension so the UI can show where they come from.
-				otherBuiltinServers.push({ ...entry, extensionId: source instanceof ExtensionIdentifier ? source : undefined });
-			}
-		}
-		const regularMatchKeys = new Set([
-			...this.filteredServers.flatMap(getWorkbenchServerMatchKeys),
-			...builtinServers.flatMap(getRuntimeServerMatchKeys),
-		].map(key => key.toLowerCase()));
-		const connectorMcpEntries = this.isConnectorsEnabled()
-			? this.connectorsService.connectedMcpServers
-				.filter(server => !regularMatchKeys.has(server.serverName.toLowerCase()))
-				.filter(server => customizationSearchMatchesAny(query, [
-					server.connector.displayName,
-					server.connector.description,
-					server.serverName,
-				]))
-				.map(server => createConnectorMcpEntry(server, activeSessionMatcher.takeConnector([server.serverName], [server.connector.name, server.connector.displayName])))
-			: [];
-		const activeSessionBuiltinEntries = createBuiltinActiveSessionMcpEntries(activeSessionMatcher.unmatched(''), marketplaceInstallations, query);
-		this.installedEntries = [
-			...groups.flatMap(group => group.entries.map(entry => ({ entry }))),
-			...pluginServers.map(({ server, activeSessionServer }) => ({ entry: createBuiltinEntry(server, activeSessionServer) })),
-			...extensionServers.map(({ server, activeSessionServer, extensionId }) => ({ entry: createBuiltinEntry(server, activeSessionServer, extensionId) })),
-			...otherBuiltinServers.map(({ server, activeSessionServer, extensionId }) => ({ entry: createBuiltinEntry(server, activeSessionServer, extensionId) })),
-			...connectorMcpEntries.map(entry => ({ entry })),
-			...activeSessionBuiltinEntries.map(entry => ({ entry })),
-		];
-		const representedInstallations = new Set(this.installedEntries.map(({ entry }) => getProviderMcpInstallation(entry, marketplaceInstallations)?.installationId));
-		const providerEntries = createProviderMcpEntries(marketplaceInstallations.installations.filter(installation => !representedInstallations.has(installation.installationId)), [], query);
-		this.installedEntries.push(...providerEntries.map(entry => ({ entry })));
-		this.installedEntries = preserveMcpEntryOrder(this.installedEntries, this.installedEntryOrder);
+		const binding = this.managementBinding?.value;
+		const descriptor = this.customizationHarnessService.getActiveDescriptor();
+		const inventory = binding?.mcp.inventory.get();
+		const entries = binding && inventory?.kind === 'ready'
+			? inventory.servers.map(server => toMcpManagementEntry(binding, server))
+			: descriptor.customizationManagementProvider
+				? []
+				: collectMcpManagementEntries(
+					this.mcpWorkbenchService.local,
+					this.mcpService.servers.get(),
+					this.agentHostCustomizationService.getMcpServers(this.customizationHarnessService.activeSessionResource.get()),
+					this.mcpRegistry.collections.get(),
+					this.isConnectorsEnabled() ? this.connectorsService.connectedMcpServers : [],
+					this.marketplaceInstallService.installations.get(),
+					this.mcpService.enablementModel,
+					descriptor.hiddenMcpServerCollectionIds,
+				);
+		this.installedEntries = preserveMcpEntryOrder(entries.filter(entry => !query || matchesMcpManagementEntry(entry, query)).map(entry => ({ entry })), this.installedEntryOrder);
 		this.element.classList.toggle('show-mcp-item-icons', this.installedEntries.some(({ entry }) => hasMcpInstalledEntryIcon(entry)));
 
 		this.installedEntryEnablementListener.value = autorun(reader => {
@@ -3403,6 +3135,8 @@ export class McpListWidget extends Disposable {
 			getMcpEntrySourceUri(entry)?.toString() ?? '',
 			// A host can report a display name after the row first renders.
 			getMcpEntryLabel(entry),
+			entry.management?.server.id,
+			entry.management?.server.uninstall.kind,
 		].join(':')).join('|');
 	}
 
@@ -3615,26 +3349,33 @@ export class McpListWidget extends Disposable {
 				actions.push(outputAction);
 			}
 		}
-		const installationId = getProviderMcpInstallation(entry, this.marketplaceInstallService.installations.get())?.installationId;
-		if (installationId) {
-			const uninstall = disposables.add(this.createProviderUninstallAction(getMcpEntryLabel(entry), sessionResource, installationId));
+		if (entry.management) {
 			const uninstallIndex = actions.findIndex(action => action.id === MCP_UNINSTALL_ACTION_ID);
 			if (uninstallIndex !== -1) {
-				actions.splice(uninstallIndex, 1, uninstall);
-			} else {
-				return Separator.join(actions, [uninstall]);
+				actions.splice(uninstallIndex, 1);
+				if (actions[uninstallIndex - 1] instanceof Separator && (uninstallIndex === actions.length || actions[uninstallIndex] instanceof Separator)) {
+					actions.splice(uninstallIndex - 1, 1);
+				}
+			}
+			if (entry.management.server.uninstall.kind === 'available') {
+				return Separator.join(actions, [disposables.add(this.createManagementUninstallAction(entry.management))]);
 			}
 		}
 		return actions;
 	}
 
-	private createProviderUninstallAction(label: string, sessionResource: URI, installationId: string): Action {
+	private createManagementUninstallAction({ binding, server }: NonNullable<IMcpInstalledEntry['management']>): Action {
 		return new Action(MCP_UNINSTALL_ACTION_ID, localize('uninstallMcpServer', "Uninstall"), undefined, true, async () => {
 			try {
-				await this.marketplaceInstallService.uninstallProviderInstallation(sessionResource, installationId);
+				const result = await binding.mcp.uninstall(server.id, CancellationToken.None);
+				if (result.kind === 'stale') {
+					this.notificationService.error(localize('uninstallMcpServerStale', "This MCP server changed or is no longer available. Open its menu and try again."));
+				} else if (result.kind === 'unsupported') {
+					this.notificationService.error(result.reason);
+				}
 			} catch (error) {
 				if (!isCancellationError(error)) {
-					this.notificationService.error(localize('uninstallMcpServerFailed', "Could not uninstall the MCP server '{0}': {1}", label, getErrorMessage(error)));
+					this.notificationService.error(localize('uninstallMcpServerFailed', "Could not uninstall the MCP server '{0}': {1}", server.label, getErrorMessage(error)));
 				}
 			}
 		});
@@ -3770,7 +3511,7 @@ export class McpListWidget extends Disposable {
 				if (isDisposable(originalMenuAction)) {
 					disposables.add(originalMenuAction);
 				}
-				const menuAction = getMarketplaceMcpManagementAction(originalMenuAction, mcpServer.id, this.marketplaceInstallService);
+				const menuAction = entry.management ? originalMenuAction : getMarketplaceMcpManagementAction(originalMenuAction, mcpServer.id, this.marketplaceInstallService);
 				menuActions[index] = menuAction;
 				if (menuAction !== originalMenuAction && isDisposable(menuAction)) {
 					disposables.add(menuAction);

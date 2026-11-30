@@ -46,6 +46,7 @@ import { IAgentHostFileSystemService } from '../../../../services/agentHost/comm
 import { AuthenticationSession, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { findRemoteAgentHostSessionTypeAuthority, isCopilotAgentHostProvider, isRemoteAgentHostSessionType, remoteAgentHostSessionTypeId } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { createRemoteAgentHarnessDescriptor, RemoteAgentPluginController } from './remoteAgentHostCustomizationHarness.js';
+import { McpCustomizationManagementProvider } from '../customizationManagement/mcpCustomizationManagementProvider.js';
 import { RemoteAgentHostLogForwarder } from './remoteAgentHostLogForwarder.js';
 import { authenticateWithConnectionCustomization, IRemoteAgentHostConnectionCustomizationService, RemoteAgentHostSessionPreparation } from './remoteAgentHostConnectionCustomization.js';
 import { IAgentHostTerminalService } from '../../../terminal/browser/agentHostTerminalService.js';
@@ -529,7 +530,15 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			modelCatalogueStatus,
 			agentLabel,
 		);
-		agentStore.add(this._customizationHarnessService.registerExternalHarness(harnessDescriptor));
+		agentStore.add(this._customizationHarnessService.registerExternalHarness({
+			...harnessDescriptor,
+			customizationManagementProvider: {
+				bind: resource => this._instantiationService.createInstance(McpCustomizationManagementProvider, {
+					sdkUninstall: false,
+					available: connection.connectionAvailable,
+				}).bind(resource),
+			},
+		}));
 
 		// Session handler (unified)
 		const sessionHandler = agentStore.add(this._instantiationService.createInstance(
