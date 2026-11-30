@@ -8376,6 +8376,39 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('Inbox without its scope bar keeps the pick without narrowing by it, and is narrowed by it again once the bar shows', () => {
+			const workspaceResource = URI.file('/projects/app');
+			const ready = createTestSession('ready', { workspaceResource }).session;
+			const otherReady = createTestSession('other-ready').session;
+			const harness = createListHarness(disposables, [ready, otherReady]);
+			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+			const inboxScopeBar = observableValue('inboxScopeBar', false);
+			const container = harness.createContainer();
+			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+				grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, inboxScopeBar,
+			}));
+			list.layout(800, 320);
+			const state = () => ({
+				rows: list.getTreeSnapshot().flatMap(node => node.type !== 'section' ? [] : node.children.flatMap(child => child.type === 'session' ? [child.session.sessionId] : [])).sort(),
+				emptyScope: !!container.textContent?.includes('No Inbox activity matches this scope.'),
+			});
+			list.filters.setInboxWorkspace(getInboxWorkspaceFilter(ready));
+			const hidden = { ...state(), revealsOutside: list.reveal(otherReady.resource) };
+			inboxScopeBar.set(true, undefined);
+			const shown = state();
+			assert.throws(() => list.revealArchiveAction(otherReady), /outside the current Inbox scope/);
+			list.filters.setInboxEnvironment({ id: 'empty-host', label: 'Empty host' });
+			const shownOnEmptyHost = state();
+			inboxScopeBar.set(false, undefined);
+			assert.deepStrictEqual({ hidden, shown, shownOnEmptyHost, hiddenAgain: state(), kept: list.filters.hasInboxScope }, {
+				hidden: { rows: ['other-ready', 'ready'], emptyScope: false, revealsOutside: true },
+				shown: { rows: ['ready'], emptyScope: false },
+				shownOnEmptyHost: { rows: [], emptyScope: true },
+				hiddenAgain: { rows: ['other-ready', 'ready'], emptyScope: false },
+				kept: true,
+			});
+		});
+
 		test('revealing a session outside a fixed pick does not ask to reset the scope, which the user can\'t do', () => {
 			const workspaceResource = URI.file('/projects/app');
 			const inside = createTestSession('inside', { workspaceResource }).session;

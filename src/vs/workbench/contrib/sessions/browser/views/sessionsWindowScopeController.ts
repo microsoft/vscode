@@ -125,7 +125,7 @@ export class SessionsWindowScopeController extends Disposable {
 	/**
 	 * Whether this window is one that shows the bar: the Agents window and empty editor windows. Folder and multi-root editor
 	 * windows keep their own folders as their scope, so they show no bar. The Inbox grouping shows the bar in these windows
-	 * even while {@link SESSIONS_LIST_WORKSPACES_FILTER_SETTING} is off.
+	 * also while {@link SESSIONS_LIST_WORKSPACES_FILTER_SETTING} is off, if Inbox's own setting for it is on.
 	 */
 	readonly isScopeBarWindow: IObservable<boolean>;
 
@@ -143,7 +143,7 @@ export class SessionsWindowScopeController extends Disposable {
 
 	/**
 	 * Whether the pick is fixed: it {@link scopesWindow scopes the window} while the bar is not {@link barShown shown}, so
-	 * the user cannot change it. The Inbox bar shows it read-only and Reset Filters keeps it.
+	 * the user cannot change it. The Inbox bar, where it shows, shows it read-only, and Reset Filters keeps it.
 	 */
 	readonly scopePickFixed: IObservable<boolean>;
 

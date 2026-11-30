@@ -342,6 +342,7 @@ suite('Sessions - View Menu', () => {
 			onDidUpdate: sessionsChanged.event,
 			isSessionInScope: (session, reader) => !session.isAutomation?.read(reader),
 			ignoresEnvironmentExclusions: reader => grouping.get() === SessionsGrouping.Inbox || (windowOptions?.barShown ?? windowOptions?.scopesWindow)?.read(reader) === true,
+			appliesScopeBarPick: reader => grouping.get() === SessionsGrouping.Inbox || windowOptions?.scopesWindow?.read(reader) === true,
 			isExcludeArchived: () => excludeArchived,
 			setExcludeArchived: excluded => { excludeArchived = excluded; },
 			isWorkspaceGroupCapped: () => workspaceGroupCapped,
