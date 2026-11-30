@@ -1094,9 +1094,9 @@ function createSessionsListActions(): DisposableStore {
 	}));
 
 	// Opens the root folder of a workspace or repository section in a new editor window; offered in windows that list all
-	// sessions, outside Agents mode. In Agents mode, it is offered on workspace rows only (a folder or a workspace file, not
-	// a repository) and opens a new empty window in the mode instead, scoped to that workspace, which starts a new session
-	// there: only for a local one, as the scope of a window in the mode picks among the local sessions
+	// sessions, outside Agents mode. In Agents mode, it opens a new empty window in the mode instead, scoped to the row's
+	// workspace file or root folder, which starts a new session there: only for a row on this computer (a folder, a workspace
+	// file or a repository with a local folder), as the scope of a window in the mode picks among the local sessions
 	const sectionTypes = ContextKeyExpr.or(...['workspace', 'repository'].map(type => ContextKeyExpr.equals(SessionSectionTypeContext.key, type)));
 	store.add(registerAction2(class extends Action2 {
 		constructor() {
@@ -1122,7 +1122,7 @@ function createSessionsListActions(): DisposableStore {
 					when: ContextKeyExpr.and(
 						ChatContextKeys.enabled,
 						WorkbenchModeContext.isEqualTo('agents'),
-						ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
+						sectionTypes,
 						SessionSectionOpensLocallyContext,
 					),
 				}],
@@ -1131,7 +1131,8 @@ function createSessionsListActions(): DisposableStore {
 		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
 			const hostService = accessor.get(IHostService);
 			if (accessor.get(IAgentsModeService).isActive) {
-				const agentsModeScope = section && getSessionSectionType(section.id) === 'workspace' ? section.workspace?.uri ?? section.rootFolder : undefined;
+				const sectionType = section && getSessionSectionType(section.id);
+				const agentsModeScope = sectionType === 'workspace' || sectionType === 'repository' ? section?.workspace?.uri ?? section?.rootFolder : undefined;
 				if (agentsModeScope?.scheme === Schemas.file) {
 					await hostService.openWindow({ agentsModeScope });
 				}

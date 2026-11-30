@@ -99,7 +99,7 @@ import { ISessionsListModelService, SessionsListModelService } from '../../../..
 import { ISessionGroup, ISessionGroupsChangeEvent, ISessionGroupsService, SessionGroupsService, SessionGroupTree } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../../workbench/services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionArtifact, ISessionChangeset, ISessionChangesSummary, ISessionFileChange, ISessionFolder, ISessionType, ISessionWorkspace, SessionArtifactKind, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, GITHUB_REMOTE_FILE_SCHEME, ChatOriginKind, IChat, ISession, ISessionArtifact, ISessionChangeset, ISessionChangesSummary, ISessionFileChange, ISessionFolder, ISessionType, ISessionWorkspace, SessionArtifactKind, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
 import { ICreateNewSessionOptions, ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionChangeEvent, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionComparison, ISessionComparisonService, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
@@ -6150,7 +6150,7 @@ suite('Sessions - SessionsList', () => {
 	});
 
 	suite('repository and environment grouping', () => {
-		function render(sessions: ISession[], options: Parameters<typeof createListHarness>[2] = {}, hostConnected = true, grouping = SessionsGrouping.Repository) {
+		function render(sessions: ISession[], options: Parameters<typeof createListHarness>[2] = {}, hostConnected = true, grouping = SessionsGrouping.Repository, separateNavigation?: boolean) {
 			const providers = [
 				{ id: 'local-provider', environment: { id: 'local', label: 'This Computer' } },
 				{ id: 'cloud-provider', environment: { id: 'cloud', label: 'Cloud' } },
@@ -6177,6 +6177,7 @@ suite('Sessions - SessionsList', () => {
 				grouping: () => grouping,
 				sorting: () => SessionsSorting.Created,
 				onSessionOpen: () => { },
+				showNavigationShortcuts: separateNavigation === undefined ? undefined : () => separateNavigation,
 			}));
 			list.layout(800, 400);
 			const rowOf = (label: string) => {
@@ -6197,6 +6198,26 @@ suite('Sessions - SessionsList', () => {
 				createdAt: new Date(Date.now() - minutesAgo * 60_000),
 			}).session;
 		}
+
+		test('in an editor window in Agents mode, a repository row with a local folder offers only Open in New Window, and a cloud-only one no Open action, in both sidebar layouts', () => {
+			disposables.add(registerSessionsListActions());
+			const results = [false, true].map(separateNavigation => {
+				const { harness, rowOf, contextMenus } = render([
+					createTestSession('Local', { providerId: 'local-provider', environment: 'local', repository: 'microsoft/vscode', workspaceLabel: 'vscode', workspaceResource: URI.file('/work/vscode') }).session,
+					createTestSession('Cloud', { providerId: 'cloud-provider', environment: 'cloud', repository: 'microsoft/vscode-docs', workspaceLabel: 'vscode-docs', workspaceResource: URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, path: '/microsoft/vscode-docs' }) }).session,
+				], undefined, undefined, undefined, separateNavigation);
+				const contextKeyService = harness.instantiationService.get(IContextKeyService);
+				WorkbenchScopeContext.bindTo(contextKeyService).set('all');
+				WorkbenchModeContext.bindTo(contextKeyService).set('agents');
+				const openActions = (label: string) => {
+					rowOf(label).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+					return contextMenus.at(-1)?.filter(action => action.label.startsWith('Open')).map(action => action.label);
+				};
+				return { separateNavigation, local: openActions('vscode'), cloud: openActions('vscode-docs') };
+			});
+
+			assert.deepStrictEqual(results, [false, true].map(separateNavigation => ({ separateNavigation, local: ['Open in New Window'], cloud: [] })));
+		});
 
 		test('does not offer an empty Move to Group submenu when no custom groups exist', () => {
 			const { rowOf, contextMenus } = render([repositorySession('Session', 'local', 1)]);

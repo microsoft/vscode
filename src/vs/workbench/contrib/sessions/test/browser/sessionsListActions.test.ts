@@ -128,7 +128,7 @@ suite('Sessions list actions', () => {
 			.some(item => item.command.id === commandId && !!item.when?.evaluate({ getValue: <T>(key: string) => context[key] as T }));
 	}
 
-	test('in an editor window in Agents mode, offers Open in New Window on local folder and workspace rows only, never on repository rows', () => {
+	test('in an editor window in Agents mode, offers Open in New Window on rows on this computer only: folders, workspace files and repositories with a local folder', () => {
 		const registrations = new DisposableStore();
 		try {
 			registrations.add(registerSessionsListActions());
@@ -147,7 +147,7 @@ suite('Sessions list actions', () => {
 			const offered = (mode: string) => Object.fromEntries(Object.entries(rows).map(([name, [type, keys]]) => [name, isSectionActionShown(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, row(type, keys, mode))]));
 
 			assert.deepStrictEqual({ agents: offered('agents'), editor: offered('editor') }, {
-				agents: { folder: true, workspaceFile: true, remoteFolder: false, localRepository: false, cloudRepository: false, environment: false },
+				agents: { folder: true, workspaceFile: true, remoteFolder: false, localRepository: true, cloudRepository: false, environment: false },
 				// Outside the mode, as before: only a section with a root folder, which a row under the Workspaces header has not
 				editor: { folder: false, workspaceFile: false, remoteFolder: false, localRepository: true, cloudRepository: false, environment: false },
 			});
@@ -156,7 +156,7 @@ suite('Sessions list actions', () => {
 		}
 	});
 
-	test('in Agents mode, opens a new empty window in the mode, scoped to a local workspace row, and nothing for a repository row', async () => {
+	test('in Agents mode, opens a new empty window in the mode, scoped to a row on this computer, and nothing for a cloud-only repository row', async () => {
 		const registrations = new DisposableStore();
 		try {
 			registrations.add(registerSessionsListActions());
@@ -179,8 +179,9 @@ suite('Sessions list actions', () => {
 			// The rows under the Workspaces header: a workspace file and a folder, which have no root folder of their own
 			await runOn({ id: 'workspace:agents', label: 'agents', sessions: [], workspace: { uri: URI.file('/work/agents.code-workspace'), known: true } });
 			await runOn({ id: 'workspace:other', label: 'other', sessions: [], workspace: { uri: URI.file('/work/other'), known: false } });
-			// A repository row is not offered the action in the mode, and does not open a window when run there
+			// A repository row with a local folder scopes the new window to that folder; a cloud-only one has none and opens nothing
 			await runOn({ id: 'repository:microsoft/vscode', label: 'vscode', sessions: [worktree], rootFolder: repo });
+			await runOn({ id: 'repository:microsoft/cloud', label: 'cloud', sessions: [] });
 
 			assert.deepStrictEqual(opened, [
 				// The section's root folder, never a worktree, as the scope of an empty window; not as the window's own folder
@@ -189,6 +190,7 @@ suite('Sessions list actions', () => {
 				// A workspace row scopes the new window to its workspace file, a folder row to its folder
 				'empty, forceReuseWindow: undefined, scope: file:///work/agents.code-workspace',
 				'empty, forceReuseWindow: undefined, scope: file:///work/other',
+				'empty, forceReuseWindow: undefined, scope: file:///work/repo',
 			]);
 		} finally {
 			registrations.dispose();
