@@ -29,7 +29,7 @@ import { CONTEXT_MODELS_EDITOR, CONTEXT_MODELS_SEARCH_FOCUS, MANAGE_CHAT_COMMAND
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { ModelsManagementEditor } from './chatManagementEditor.js';
 import { ModelsManagementEditorInput } from './chatManagementEditorInput.js';
-import { IModelRoutersEditorOptions, ModelRoutersEditorInput } from './modelRoutersEditorInput.js';
+import { hasModelRoutersEditor, IModelRoutersEditorOptions, ModelRoutersEditorInput } from './modelRoutersEditorInput.js';
 import { ILanguageModelsConfigurationService } from '../../common/languageModelsConfiguration.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { IChatWidgetService } from '../chat.js';
@@ -151,18 +151,16 @@ class ChatManagementActionsContribution extends Disposable implements IWorkbench
 
 				// Model routers open as a second editor, beside the models of the agent that reads them and beside
 				// every model, in a window that has an editor for them. A search is for the models.
-				const routers = new ModelRoutersEditorInput();
 				const offersRouters = configurationService.getValue(ModelRouterEnabledSettingId) === true
 					&& !chatEntitlementService.sentiment.hidden
 					&& (modelsSessionType === undefined || modelsSessionType === SessionType.AgentHostCopilot)
-					&& !!Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).getEditorPane(routers);
+					&& hasModelRoutersEditor();
 				if (!offersRouters) {
-					routers.dispose();
 					return pane;
 				}
 				const showRouters = !searchQuery && editorId === MODEL_ROUTERS_EDITOR_ID;
 				const options: IModelRoutersEditorOptions = { pinned: true, inactive: !showRouters, modelRouterFile: showRouters ? modelRouterFile : undefined };
-				const routersPane = await editorService.openEditor(routers, options);
+				const routersPane = await editorService.openEditor(new ModelRoutersEditorInput(), options);
 				return showRouters ? routersPane : pane;
 			}
 		}));
