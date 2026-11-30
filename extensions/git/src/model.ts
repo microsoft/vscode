@@ -412,7 +412,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				}
 
 				this.logger.trace(`[Model][scanWorkspaceFolders] Workspace scan sub folders: [${[...subfolders].join(', ')}]`);
-				await Promise.all([...subfolders].map(f => this.openRepository(f)));
+				await Promise.all([...subfolders].map(f => this.openRepository(f, false, false, false, true)));
 			}));
 		}
 		catch (err) {
@@ -710,9 +710,10 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 	/**
 	 * @param isWarm Whether the repository opens hidden, as a warm repository of a location that a folder switched to.
+	 * @param isWorkspaceScan Whether the path was found by scanning the workspace folders, in which case a submodule only opens when `git.detectSubmodules` is enabled.
 	 */
 	@sequentialize
-	async openRepository(repoPath: string, openIfClosed = false, openIfParent = false, isWarm = false): Promise<void> {
+	async openRepository(repoPath: string, openIfClosed = false, openIfParent = false, isWarm = false, isWorkspaceScan = false): Promise<void> {
 		this.logger.trace(`[Model][openRepository] Repository: ${repoPath}`);
 		const existingRepository = await this.getRepositoryExact(repoPath);
 		if (existingRepository) {
@@ -785,6 +786,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			// Get .git path and real path
 			const [dotGit, repositoryRootRealPath] = await Promise.all([this.git.getRepositoryDotGit(repositoryRoot), this.getRepositoryRootRealPath(repositoryRoot)]);
+
+			// Handle submodules found by the workspace scan
+			if (isWorkspaceScan && !dotGit.commonPath && dotGit.superProjectPath && config.get<boolean>('detectSubmodules') !== true) {
+				this.logger.trace(`[Model][openRepository] Automatic detection of git submodules is not enabled: ${repositoryRoot}`);
+				return;
+			}
 
 			// Check that the folder containing the .git folder is trusted
 			const dotGitPath = dotGit.commonPath ?? dotGit.path;
