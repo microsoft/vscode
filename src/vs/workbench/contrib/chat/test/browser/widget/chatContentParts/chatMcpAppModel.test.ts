@@ -291,9 +291,8 @@ suite('ChatMcpAppModel', () => {
 		const fixture = createFixture(McpServerStatus.Ready, async () => resource);
 		const response = await fixture.initialize(false);
 		assert.ok(hasKey(response, { result: true }));
-		const capabilities = response.result.hostCapabilities;
-		assert.ok(typeof capabilities === 'object' && capabilities !== null && 'message' in capabilities);
-		assert.deepStrictEqual(capabilities.message, { text: {}, image: {}, resourceLink: {} });
+		const result = response.result as MCP.Result & McpApps.McpUiInitializeResult;
+		assert.deepStrictEqual(result.hostCapabilities.message, { text: {}, image: {}, resourceLink: {} });
 	});
 
 	test('loads on first attach even when the matched server is not Ready', async () => {
