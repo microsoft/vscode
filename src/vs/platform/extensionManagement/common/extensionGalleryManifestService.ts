@@ -41,34 +41,11 @@ export function getExtensionGalleryAuthenticationHeader(headers: IHeaders): stri
 
 /** Interpret a single Bearer challenge; malformed, non-Bearer and multiple challenges retain legacy behavior. */
 export function getExtensionGalleryAuthenticationError(wwwAuthenticate: string | undefined): string | undefined {
-	if (!wwwAuthenticate || wwwAuthenticate.length > 16_384 || /[\r\n]/.test(wwwAuthenticate)) {
+	if (!wwwAuthenticate || wwwAuthenticate.length > 16_384) {
 		return undefined;
 	}
-	const header = wwwAuthenticate.trim();
-	const scheme = /^Bearer[ \t]+/i.exec(header);
-	if (!scheme) {
-		return undefined;
-	}
-	let remaining = header.slice(scheme[0].length);
-	const names = new Set<string>();
-	const parameters: string[] = [];
-	const parameter = /^(?<name>[!#$%&'*+.^_`|~\w-]+)[ \t]*=[ \t]*(?<value>"(?:[^"\\\r\n]|\\[^\r\n])*"|[!#$%&'*+.^_`|~\w-]+)[ \t]*(?<separator>,[ \t]*)?/;
-	while (remaining) {
-		const match = parameter.exec(remaining);
-		const name = match?.groups?.name.toLowerCase();
-		const value = match?.groups?.value;
-		if (!match || !name || value === undefined || names.has(name)) {
-			return undefined;
-		}
-		names.add(name);
-		parameters.push(`${name}=${value}`);
-		remaining = remaining.slice(match[0].length);
-		if (!!remaining !== !!match.groups?.separator) {
-			return undefined;
-		}
-	}
-	const challenge = parseWWWAuthenticateHeader(`Bearer ${parameters.join(', ')}`)[0];
-	return challenge?.params.error;
+	const challenges = parseWWWAuthenticateHeader(wwwAuthenticate);
+	return challenges.length === 1 && challenges[0].scheme.toLowerCase() === 'bearer' ? challenges[0].params.error : undefined;
 }
 
 /** Renew only a proven same-origin bearer rejection and replay at most one explicitly safe request. */

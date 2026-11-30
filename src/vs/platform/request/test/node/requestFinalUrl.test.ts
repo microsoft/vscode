@@ -6,12 +6,13 @@
 import assert from 'assert';
 import type { RequestListener, Server } from 'http';
 import { streamToBuffer } from '../../../../base/common/buffer.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { nodeRequest } from '../../node/requestService.js';
 
 suite('Request Service response URL', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let servers: Server[];
 
 	setup(() => servers = []);
@@ -42,6 +43,21 @@ suite('Request Service response URL', () => {
 		const result = await nodeRequest({ url: `${origin}/asset`, headers: { Authorization: 'Bearer test-token' }, callSite: 'requestFinalUrl.test' }, CancellationToken.None);
 		await streamToBuffer(result.stream);
 		assert.deepStrictEqual({ authorization: received, retained: result.requestHasAuthorization }, { authorization: 'Bearer test-token', retained: true });
+	});
+
+	test('preserves authorization metadata while cancelling a response body', async () => {
+		const origin = await listen((_request, response) => {
+			response.writeHead(401);
+			response.write('partial');
+		});
+		const source = store.add(new CancellationTokenSource());
+		const url = `${origin}/asset`;
+		const result = await nodeRequest({ url, headers: { Authorization: 'Bearer test-token' }, callSite: 'requestFinalUrl.test' }, source.token);
+		const body = streamToBuffer(result.stream);
+		source.cancel();
+
+		await assert.rejects(body, CancellationError);
+		assert.deepStrictEqual({ url: result.url, retained: result.requestHasAuthorization }, { url, retained: true });
 	});
 
 	test('records a cross-origin redirect destination rather than its entry URL', async () => {

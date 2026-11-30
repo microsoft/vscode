@@ -68,6 +68,7 @@ suite('Extension gallery authorization', () => {
 			[undefined, undefined],
 			['Bearer realm="marketplace", scope="read", resource_metadata="https://marketplace.example.com/metadata"', undefined],
 			['Bearer error="invalid_token", error_description="expired, sign in"', 'invalid_token'],
+			['Bearer error_description="expired \\"now\\", retry", error="invalid_token"', 'invalid_token'],
 			['bEaReR ERROR=invalid_token', 'invalid_token'],
 			['Bearer realm = "marketplace", error = "invalid_token"', 'invalid_token'],
 			['Bearer error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnt9fQ=="', 'insufficient_claims'],
@@ -78,6 +79,8 @@ suite('Extension gallery authorization', () => {
 			['Bearer error="invalid_token",', undefined],
 			['Bearer error="invalid_token" garbage', undefined],
 			['Bearer error="invalid_token"\r\nInjected: true', undefined],
+			['Bearer, error="invalid_token"', undefined],
+			['Bearer token==, error="invalid_token"', undefined],
 			['Basic realm="other", Bearer error="invalid_token"', undefined],
 			['Bearer error="invalid_token", Bearer error="other"', undefined],
 		];

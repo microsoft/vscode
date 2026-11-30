@@ -385,6 +385,29 @@ suite('OAuth', () => {
 			});
 		});
 
+		test('parseWWWAuthenticateHeader handles quoted escapes, whitespace and parameter casing', () => {
+			assert.deepStrictEqual(
+				parseWWWAuthenticateHeader('bEaReR realm = "api", ERROR = "invalid_token", error_description="expired \\"now\\", retry", Basic YWxhZGRpbjpvcGVuc2VzYW1l'),
+				[
+					{ scheme: 'bEaReR', params: { realm: 'api', error: 'invalid_token', error_description: 'expired "now", retry' } },
+					{ scheme: 'Basic', params: {} },
+				]
+			);
+		});
+
+		test('parseWWWAuthenticateHeader rejects malformed or ambiguous challenges', () => {
+			const headers = [
+				'Bearer error="invalid_token',
+				'Bearer error="invalid_token", ERROR="other"',
+				'Bearer error="invalid_token",',
+				'Bearer error="invalid_token" garbage',
+				'Bearer error="invalid_token"\r\nInjected: true',
+				'Bearer, error="invalid_token"',
+				'Bearer token==, error="invalid_token"',
+			];
+			assert.deepStrictEqual(headers.map(header => parseWWWAuthenticateHeader(header)), headers.map(() => []));
+		});
+
 
 		test('getClaimsFromJWT should correctly parse a JWT token', () => {
 			// Create a sample JWT with known payload
