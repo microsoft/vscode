@@ -544,8 +544,8 @@ export class WorkspacePicker extends Disposable {
 		if (!uri || !this._workspacesEnabled.get()) {
 			return false;
 		}
-		// A workspace that is no longer listed, as a file of fewer than two folders is not, or whose file can no longer be
-		// read, keeping its last known folders, is no workspace to create a session in
+		// A workspace that is no longer listed, such as a recently opened workspace file reduced to one folder, or whose
+		// file can no longer be read, keeping its last known folders, is no workspace to create a session in
 		const workspace = this.selectedSessionWorkspace;
 		return !this.sessionWorkspacesService.getWorkspace(uri) || !workspace || !!workspace.missing;
 	}

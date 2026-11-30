@@ -732,6 +732,22 @@ suite('WorkspacePicker - Workspaces group', () => {
 		});
 	});
 
+	test('lists workspaces of the same one folder each with its own file, and picking one creates the session in its own workspace file', async () => {
+		const agents: IRecentSessionWorkspace = { uri: URI.file('/ws/agents/Agents.code-workspace'), name: 'Agents', folders: [app], owned: true, icon: 'rocket' };
+		const tools: IRecentSessionWorkspace = { uri: URI.file('/ws/tools/Tools.code-workspace'), name: 'Tools', folders: [app], owned: true };
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [agents, tools]);
+		const picks = [];
+		for (const row of workspaceRows()) {
+			await picker.dispatchItem(row.item!);
+			const config = picker.selectedWorkspaceConfig;
+			picks.push({ label: row.label, sessionWorkspaceUri: row.item?.sessionWorkspaceUri?.path, folder: picker.selectedFolderUri?.path, workspace: picker.selectedSessionWorkspace?.name, config: config && { uri: config.uri.path, folders: config.folders.map(folder => folder.path) } });
+		}
+		assert.deepStrictEqual(picks, [
+			{ label: 'Agents', sessionWorkspaceUri: '/ws/agents/Agents.code-workspace', folder: '/work/app', workspace: 'Agents', config: { uri: '/ws/agents/Agents.code-workspace', folders: ['/work/app'] } },
+			{ label: 'Tools', sessionWorkspaceUri: '/ws/tools/Tools.code-workspace', folder: '/work/app', workspace: 'Tools', config: { uri: '/ws/tools/Tools.code-workspace', folders: ['/work/app'] } },
+		]);
+	});
+
 	test('a workspace pick that the picker refuses neither selects nor records the workspace for a later pick of its folder', async () => {
 		const allowedFolders = observableValue<readonly URI[]>('allowedFolders', [docs]);
 		const { picker, touched } = setupPicker(true, allowedFolders);
