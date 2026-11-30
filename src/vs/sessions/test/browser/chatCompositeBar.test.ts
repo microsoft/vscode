@@ -381,7 +381,7 @@ suite('Sessions - ChatCompositeBar', () => {
 						strokeWidth: '1px',
 						bottomBorder: 'rgba(0, 0, 0, 0)',
 						shoulder: ['5px', border],
-						actionBackground: 'rgb(18, 52, 86)',
+						actionBackground: 'rgba(0, 0, 0, 0)',
 						closeOpacity: '1',
 						selected: 'true',
 						tabIndex: 0,
@@ -428,13 +428,64 @@ suite('Sessions - ChatCompositeBar', () => {
 			root.classList.remove('session-comparison-grid-active');
 			group.classList.add('active-group');
 			assert.deepStrictEqual({ active, inactive, comparison, restored: readSurface() }, {
-				active: { group: 'rgb(18, 52, 86)', surface: 'rgb(18, 52, 86)', tab: 'rgb(18, 52, 86)', actions: 'rgb(18, 52, 86)' },
-				inactive: { group: 'rgb(16, 16, 16)', surface: 'rgb(16, 16, 16)', tab: 'rgb(16, 16, 16)', actions: 'rgb(16, 16, 16)' },
+				active: { group: 'rgb(18, 52, 86)', surface: 'rgb(18, 52, 86)', tab: 'rgb(18, 52, 86)', actions: 'rgba(0, 0, 0, 0)' },
+				inactive: { group: 'rgb(16, 16, 16)', surface: 'rgb(16, 16, 16)', tab: 'rgb(16, 16, 16)', actions: 'rgba(0, 0, 0, 0)' },
 				comparison: active,
 				restored: active,
 			}, theme);
 			root.classList.remove(theme);
 		}
+	});
+
+	test('connected chat tabs apply customized backgrounds to the cap and focused action', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		harness.activeChatResource.set(harness.tabs[1].dataset.chatResource!, undefined);
+		const tab = harness.tabs[1];
+		const fill = tab.querySelector<HTMLElement>('.chat-composite-bar-tab-fill')!;
+		const edge = tab.querySelector<HTMLElement>('.tab-connected-edge')!;
+		const actions = tab.querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		const action = actions.querySelector<HTMLElement>('.action-label')!;
+		root.style.setProperty('--modern-ui-editor-tab-custom-active-background', '#aabbcc');
+		root.style.setProperty('--modern-ui-editor-tab-custom-action-active-background', '#445566');
+		root.style.setProperty('--modern-ui-editor-tab-active-border', '#012345');
+		root.style.setProperty('--modern-ui-editor-tab-custom-active-border-top', '#6789ab');
+		const read = () => ({
+			fill: mainWindow.getComputedStyle(fill).backgroundColor,
+			shoulder: mainWindow.getComputedStyle(fill, '::after').boxShadow,
+			action: mainWindow.getComputedStyle(actions).backgroundColor,
+			topBorder: mainWindow.getComputedStyle(edge).borderTopColor,
+			bottomBorder: mainWindow.getComputedStyle(fill).boxShadow,
+		});
+		const unfocused = read();
+		action.focus();
+		const focused = read();
+		root.style.removeProperty('--modern-ui-editor-tab-custom-active-background');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-action-active-background');
+		root.style.removeProperty('--modern-ui-editor-tab-active-border');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-active-border-top');
+		const restored = read();
+
+		assert.deepStrictEqual({ unfocused, focused, restored }, {
+			unfocused: { fill: 'rgb(170, 187, 204)', shoulder: 'rgb(170, 187, 204) -2.5px 2.5px 0px 2.5px', action: 'rgba(0, 0, 0, 0)', topBorder: 'rgb(103, 137, 171)', bottomBorder: 'rgb(1, 35, 69) 0px -1px 0px 0px inset' },
+			focused: { fill: 'rgb(170, 187, 204)', shoulder: 'rgb(170, 187, 204) -2.5px 2.5px 0px 2.5px', action: 'rgb(68, 85, 102)', topBorder: 'rgb(103, 137, 171)', bottomBorder: 'rgb(1, 35, 69) 0px -1px 0px 0px inset' },
+			restored: { fill: 'rgb(18, 52, 86)', shoulder: 'rgb(18, 52, 86) -2.5px 2.5px 0px 2.5px', action: 'rgba(0, 0, 0, 0)', topBorder: 'rgb(68, 85, 102)', bottomBorder: 'rgba(0, 0, 0, 0) 0px -1px 0px 0px inset' },
+		});
+	});
+
+	test('pill chat actions use modern colors without changing legacy action colors', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		root.classList.remove('modern-ui-connected-editor-tabs');
+		harness.container.style.setProperty('--modern-ui-editor-tab-action-active-background', '#112233');
+		harness.container.style.setProperty('--chat-modern-tab-action-active-background', '#445566');
+		harness.activeChatResource.set(harness.tabs[1].dataset.chatResource!, undefined);
+		const actions = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		actions.querySelector<HTMLElement>('.action-label')!.focus();
+		const modern = mainWindow.getComputedStyle(actions).backgroundColor;
+		root.classList.remove('modern-ui-tabs');
+		const legacy = mainWindow.getComputedStyle(actions).backgroundColor;
+		assert.deepStrictEqual({ modern, legacy }, { modern: 'rgb(68, 85, 102)', legacy: 'rgb(17, 34, 51)' });
 	});
 
 	test('keeps connected chat tab actions at the trailing edge in LTR and RTL', () => {
