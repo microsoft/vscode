@@ -6362,14 +6362,21 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 		// Also the workspaces without sessions, whichever the list shows now. One without sessions in the list is listed by the
 		// label it lists under without them; one with sessions keeps their labels, such as the former name of a renamed one.
+		// Its listed label is still a row of that label, so a label it shares with another row is ambiguous, pinning neither.
+		const listedClaims = new Map<string, string>();
 		for (const workspace of this.workspacesService.managedWorkspaces.get()) {
 			const row = `workspace:${lookup.getKey(workspace.uri)}`;
 			workspacesByRow.set(row, workspace);
+			const label = `workspace:${this.getListedWorkspaceLabel(workspace)}`;
 			if (!labelsByRow.has(row)) {
-				const label = `workspace:${this.getListedWorkspaceLabel(workspace)}`;
 				rowsByLabel.set(label, (rowsByLabel.get(label) ?? new Set()).add(row));
 				labelsByRow.set(row, new Set([label]));
+			} else {
+				listedClaims.set(row, label);
 			}
+		}
+		for (const [row, label] of listedClaims) {
+			rowsByLabel.get(label)?.add(row);
 		}
 		// A former key that several workspaces were renamed from is not known to be any one's
 		const formerKeys = (workspace: IRecentSessionWorkspace) => new Set((workspace.previousUris ?? []).map(uri => `workspace:${lookup.getKey(uri)}`));
