@@ -10,6 +10,7 @@ import { autorun, derived, derivedOpts, IObservable, observableFromEvent, observ
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { localize } from '../../../../../nls.js';
 import { IAgentHostEnablementService } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -49,8 +50,8 @@ import { IEditorWindowPresentedChat, IEditorWindowPresenterOpenOptions, IEditorW
 import { shouldRevealSessionEditor } from '../../../chat/browser/agentSessions/agentSessionsOpener.js';
 import { IAgentHostNewSessionFolderService } from '../../../chat/browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
 import { INewSessionTarget } from '../parts/chatView.js';
-import { ACTIVE_GROUP, IEditorService, PreferredGroup, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
-import { IEditorGroupsService, preferredSideBySideGroupDirection } from '../../../../services/editor/common/editorGroupsService.js';
+import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { EditorsOrder } from '../../../../common/editor.js';
 import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -105,7 +106,6 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 	constructor(
 		readonly activeChat: IObservable<IEditorWindowPresentedChat | undefined>,
 		private readonly _openComposerInEditor: boolean,
-		private readonly _editorAreaGroup: (sideBySide: boolean | undefined) => PreferredGroup,
 		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
 		@IChatViewHostService private readonly _chatViewHostService: IChatViewHostService,
 		@IEditorService private readonly _editorService: IEditorService,
@@ -126,7 +126,7 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 
 	async openChat(session: ISession, chatResource: URI | undefined, options?: IEditorWindowPresenterOpenOptions): Promise<void> {
 		const resource = chatResource ?? session.mainChat.get().resource;
-		await this._chatWidgetService.openSession(resource, this._editorAreaGroup(options?.sideBySide), { preserveFocus: options?.preserveFocus, revealIfOpened: !options?.sideBySide && shouldRevealSessionEditor(this._chatWidgetService, resource) });
+		await this._chatWidgetService.openSession(resource, options?.sideBySide ? SIDE_GROUP : ACTIVE_GROUP, { preserveFocus: options?.preserveFocus, revealIfOpened: !options?.sideBySide && shouldRevealSessionEditor(this._chatWidgetService, resource) });
 	}
 
 	async openComposer(target: INewSessionTarget | undefined, options?: IEditorWindowPresenterOpenOptions): Promise<void> {
@@ -162,7 +162,7 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 			if (folder && folderInWorkspace && editorSupportsFolder) {
 				this._draftFolders.setFolder(resource, folder, { updateDefault: false });
 			}
-			const widget = await this._chatWidgetService.openSession(resource, this._editorAreaGroup(options?.sideBySide), {
+			const widget = await this._chatWidgetService.openSession(resource, options?.sideBySide ? SIDE_GROUP : ACTIVE_GROUP, {
 				pinned: true, preserveFocus: options?.preserveFocus, sessionTypeSelectionReason: resolved.selectionReason,
 				explicitSessionType: resolved.selectionReason === 'explicitOverride' ? resolved.sessionType : undefined,
 			});
@@ -206,7 +206,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 	static readonly ID = 'workbench.contrib.chatViewOpenInChatPart';
 
 	constructor(
-		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IConfigurationService configurationService: IConfigurationService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 		@IEditorWindowChatPartService private readonly _chatPartService: IEditorWindowChatPartService,
 		@IEditorWindowSessionsRuntime sessionsRuntime: IEditorWindowSessionsRuntime,
@@ -231,8 +231,8 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			return;
 		}
 
-		const openChatIn = observableConfigValue<string>(ChatConfiguration.ChatViewSessionsOpenChatIn, ChatViewSessionsOpenChatIn.ChatPanel, this._configurationService);
-		const orientation = observableConfigValue<unknown>(ChatConfiguration.ChatViewSessionsOrientation, 'sideBySide', this._configurationService);
+		const openChatIn = observableConfigValue<string>(ChatConfiguration.ChatViewSessionsOpenChatIn, ChatViewSessionsOpenChatIn.ChatPanel, configurationService);
+		const orientation = observableConfigValue<unknown>(ChatConfiguration.ChatViewSessionsOrientation, 'sideBySide', configurationService);
 		// Side by side as configured; in Agents mode always, as its layout is the sessions beside the chat part: a stacked
 		// orientation, such as one that hiding the sessions sidebar outside the mode wrote to the user settings, does not apply
 		const agentsMode = observableFromEvent(this, agentsModeService.onDidChange, () => agentsModeService.isActive);
@@ -267,7 +267,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		this._register(autorun(reader => {
 			// Not over the presenter of the chat part, which the Agents viewlet enables: its chats open there
 			if (editorArea.read(reader)) {
-				reader.store.add(presenterService.registerPresenter(instantiationService.createInstance(EditorAreaSessionsPresenter, editorChat, openComposerInEditor, sideBySide => this._editorAreaGroup(sideBySide))));
+				reader.store.add(presenterService.registerPresenter(instantiationService.createInstance(EditorAreaSessionsPresenter, editorChat, openComposerInEditor)));
 				// The window shows the chat of the active chat editor, in place of the chat of the Chat view while there is one
 				const shown = derived(this, reader => {
 					const chat = editorChat.read(reader);
@@ -282,7 +282,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 				if (!openComposerInEditor) {
 					reader.store.add(runOnChange(this._chatViewHostService.shownSession, shownSession => {
 						if (shownSession?.reason === 'commit' && !isUntitledChatSession(shownSession.resource) && this._chatViewHostService.chatViewHosts.read(undefined)) {
-							this._chatWidgetService.openSession(shownSession.resource, this._editorAreaGroup(false), { pinned: true }).catch(onUnexpectedError);
+							this._chatWidgetService.openSession(shownSession.resource, ACTIVE_GROUP, { pinned: true }).catch(onUnexpectedError);
 						}
 					}));
 				}
@@ -429,19 +429,20 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			}
 		}));
 		this._hideMaximizeWhileSessionsOnly();
+		this._focusEditorAreaAsChatPartHides(editorArea);
 	}
 
 	/**
-	 * Where Editor Area opens a chat: in the editor area, also while the active editor part is the hidden chat part, which
-	 * stays active once it hid, as it had focus last, and would otherwise take the chat out of sight.
+	 * As the chat part hides for Editor Area while it has focus, the editor area takes the focus, as it does as the window
+	 * leaves Agents mode: the chat part, which is an editor part, would otherwise stay the active one, and the chats that
+	 * open in the active group, such as the one that moves and those of New, would open in it, out of sight.
 	 */
-	private _editorAreaGroup(sideBySide: boolean | undefined): PreferredGroup {
-		const mainPart = this._editorGroupsService.mainPart;
-		const activeGroup = this._editorGroupsService.activeGroup;
-		if (activeGroup.windowId !== mainPart.windowId || mainPart.groups.includes(activeGroup) || this._layoutService.isVisible(Parts.CHAT_PART)) {
-			return sideBySide ? SIDE_GROUP : ACTIVE_GROUP;
-		}
-		return sideBySide ? mainPart.addGroup(mainPart.activeGroup, preferredSideBySideGroupDirection(this._configurationService)) : mainPart.activeGroup;
+	private _focusEditorAreaAsChatPartHides(editorArea: IObservable<boolean>): void {
+		this._register(this._layoutService.onDidChangePartVisibility(({ partId, visible }) => {
+			if (partId === Parts.CHAT_PART && !visible && editorArea.get() && this._layoutService.hasFocus(Parts.CHAT_PART) && this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow)) {
+				this._editorGroupsService.mainPart.activeGroup.focus();
+			}
+		}));
 	}
 
 	private async _moveToEditorArea(resource: URI, token: CancellationToken): Promise<void> {
@@ -453,7 +454,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			|| !isEqual(this._chatViewHostService.shownSession.get()?.resource, resource)) {
 			return;
 		}
-		await this._chatWidgetService.openSession(resource, this._editorAreaGroup(false), {
+		await this._chatWidgetService.openSession(resource, ACTIVE_GROUP, {
 			pinned: true,
 			// When moving from the view, let the widget service detach it first and then reveal an existing editor.
 			revealIfOpened: shouldRevealSessionEditor(this._chatWidgetService, resource) || undefined,
