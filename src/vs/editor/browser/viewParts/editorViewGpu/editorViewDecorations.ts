@@ -155,7 +155,6 @@ export class EditorViewDecorationResolver {
 	private readonly _inlineTokenProbe: HTMLElement;
 	private _nextInlineStyleId = 1;
 	private _inlineBoxes = false;
-	private _tokenFonts = false;
 
 	private readonly _labelCache = new Map<string, IContentLabel | null>();
 	private readonly _labelContainer: HTMLElement;
@@ -404,22 +403,6 @@ export class EditorViewDecorationResolver {
 	}
 
 	/**
-	 * Whether the renderer draws tokens in their own font family and size
-	 * (`TokenInput.fontFamily`/`fontSize`), so inline classes that change
-	 * them resolve.
-	 */
-	public get tokenFonts(): boolean {
-		return this._tokenFonts;
-	}
-
-	public set tokenFonts(supported: boolean) {
-		if (this._tokenFonts !== supported) {
-			this._tokenFonts = supported;
-			this._inlineCache.clear();
-		}
-	}
-
-	/**
 	 * The horizontal space of an empty element carrying `className`, as the
 	 * DOM renders width-only injected text (`{ content: '', widthInEm }`), or
 	 * `undefined` when the renderer can't draw inline boxes or the class's
@@ -480,10 +463,9 @@ export class EditorViewDecorationResolver {
 	 * decoration classes) on top of its token classes. Paint the renderer can't
 	 * draw in place is left out and the rest still applies, because the DOM
 	 * view lines hold no text in this mode to draw it instead: borders (whose
-	 * space is kept), outlines, shadows, spacing, other fonts and sizes unless
-	 * the renderer draws {@link tokenFonts} and the class draws no box, lines
-	 * other than solid underlines and line-throughs, pseudo-element content,
-	 * and backgrounds and padding unless the renderer draws
+	 * space is kept), outlines, shadows, spacing, other fonts and sizes in a
+	 * box, lines other than solid underlines and line-throughs, pseudo-element
+	 * content, and backgrounds and padding unless the renderer draws
 	 * {@link inlineBoxes}. Returns `undefined` when nothing drawable remains.
 	 */
 	public resolveInlineStyle(className: string): IInlineTextStyle | undefined {
@@ -530,9 +512,9 @@ export class EditorViewDecorationResolver {
 			const box = this._inlineBoxes ? this._readInlineBox(style, opacity) : undefined;
 			// The renderer sizes inline boxes for the editor's font, so text
 			// with a box keeps it.
-			const fontFamily = this._tokenFonts && !box && !this._hasEditorFamily(style, baseline) ? style.fontFamily : undefined;
+			const fontFamily = !box && !this._hasEditorFamily(style, baseline) ? style.fontFamily : undefined;
 			const size = Number.parseFloat(style.fontSize);
-			const fontSize = this._tokenFonts && !box && style.fontSize !== baseline.fontSize && size > 0 ? size : undefined;
+			const fontSize = !box && style.fontSize !== baseline.fontSize && size > 0 ? size : undefined;
 			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box && fontFamily === undefined && fontSize === undefined) {
 				return undefined;
 			}
