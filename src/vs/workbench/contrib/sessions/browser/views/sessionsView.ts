@@ -11,7 +11,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { getOrSet } from '../../../../../base/common/map.js';
-import { autorun, derived, derivedOpts, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue, observableValueOpts, runOnChange } from '../../../../../base/common/observable.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { getComparisonKey } from '../../../../../base/common/resources.js';
@@ -47,7 +47,7 @@ import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { IWorkspaceFolderRepositories } from '../workspaceFolderRepositories.js';
 import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
-import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
+import { getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
 import { Action2, IMenuService, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -749,6 +749,8 @@ export class SessionsView extends ViewPane {
 		// In the view's context, so that its keys, such as `inSessionsView`, apply in the list, also where a host embeds the view
 		const listInstantiationService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.scopedContextKeyService])));
 		const listsQuickChats = listsQuickChatsIn(this.workspaceContextService);
+		// Compared by value: the list's updates refresh the sessions it is computed from, so setting an equal new value would loop
+		const otherWorkspaces = observableValueOpts<{ readonly showingAll: boolean; readonly count: number; readonly label: string } | undefined>({ owner: this, equalsFn: structuralEquals }, undefined);
 		const sessionsControl = this.sessionsControl = this._register(listInstantiationService.createInstance(SessionsList, this.sessionsControlContainer, {
 			pendingSections: derived(this, reader => {
 				const claimedDraftIds = this.scheduledChatsService.claimedDraftIds.read(reader);
@@ -792,6 +794,8 @@ export class SessionsView extends ViewPane {
 			pendingSessionScope,
 			scopeBar: scopePickFixed,
 			scopePickFixed,
+			otherWorkspaces,
+			toggleOtherWorkspaces: () => this.toggleShowAllWorkspaces(),
 			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,
@@ -849,6 +853,16 @@ export class SessionsView extends ViewPane {
 			derived(reader => scopeEnvironments.read(reader).localEnvironmentIds),
 			inInbox, this.windowScope.windowWorkspaces, scopePickFixed));
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
+		this._register(autorun(reader => {
+			if (!this.windowScope.offersWorkspaceToggle.read(reader)) {
+				otherWorkspaces.set(undefined, undefined);
+				return;
+			}
+			const own = this.windowScope.windowWorkspaces.read(reader);
+			const count = getInboxWorkspaceOptions(scopeSessions.read(reader), this.uriIdentityService.extUri, undefined, reader)
+				.filter(workspace => !own.some(folder => sessionsControl.filters.isSameInboxWorkspace(folder, workspace))).length;
+			otherWorkspaces.set({ showingAll: this.windowScope.showAllWorkspaces.read(reader), count, label: own.at(0)?.label ?? '' }, undefined);
+		}));
 		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;
 			return inInbox.read(reader) && inboxScopeBar.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled);
@@ -1054,6 +1068,19 @@ export class SessionsView extends ViewPane {
 			return item;
 		}
 		return super.createActionViewItem(action, options);
+	}
+
+	/**
+	 * Switches the list, and the window's scope, between the sessions of the window's workspace and of all workspaces. Returns
+	 * whether it now shows all workspaces, or undefined when the view does not offer the switch.
+	 */
+	toggleShowAllWorkspaces(): boolean | undefined {
+		if (!this.windowScope.offersWorkspaceToggle.get()) {
+			return undefined;
+		}
+		const showAll = !this.windowScope.showAllWorkspaces.get();
+		this.windowScope.setShowAllWorkspaces(showAll);
+		return showAll;
 	}
 
 	/** Whether the focus is on Toggle Inbox in the host's title, which tells its checked state itself. */

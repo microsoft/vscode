@@ -5,10 +5,11 @@
 
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, IReader, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReader, ISettableObservable, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { observableConfigValue, observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
@@ -22,11 +23,14 @@ import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilter
 
 /**
  * Decides which windows show the Inbox workspace bar, and scopes a window with folders of its own in Agents mode to its own
- * folder: it fixes the pick there, so the user cannot change it. A window has one Sessions view, which creates this. On
+ * folder: it fixes the pick there, or on All Workspaces as the user switches to it, so the user cannot change it otherwise. A
+ * window has one Sessions view, which creates this. On
  * dispose, or once the pick no longer scopes the window, it scopes the window back, unless something else changed the scope
  * since.
  */
 export class SessionsWindowScopeController extends Disposable {
+
+	private static readonly AGENTS_MODE_SHOW_ALL_WORKSPACES_STORAGE_KEY = 'sessions.agentsModeShowAllWorkspaces';
 
 	/**
 	 * Whether this window is one that offers the workspace bar: the Agents window and empty editor windows. Folder and
@@ -51,6 +55,13 @@ export class SessionsWindowScopeController extends Disposable {
 	 */
 	readonly windowWorkspaces: IObservable<readonly IInboxWorkspaceFilter[]>;
 
+	/** Whether the window offers to switch its fixed pick between its own workspace and All Workspaces: while the pick is {@link scopePickFixed fixed}. */
+	readonly offersWorkspaceToggle: IObservable<boolean>;
+
+	/** Whether the {@link offersWorkspaceToggle workspace toggle} shows All Workspaces, rather than the window's own workspace; remembered per window. */
+	readonly showAllWorkspaces: IObservable<boolean>;
+	private readonly _showAllWorkspaces: ISettableObservable<boolean>;
+
 	private readonly scopeBarFilters = observableValue<SessionsListFilters | undefined>(this, undefined);
 	private readonly scopeBarPickChanged = observableSignal(this);
 	private readonly scopeBarFiltersListener = this._register(new MutableDisposable());
@@ -62,6 +73,7 @@ export class SessionsWindowScopeController extends Disposable {
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
 		@IAgentsModeService agentsModeService: IAgentsModeService,
+		@IStorageService private readonly storageService: IStorageService,
 		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
 	) {
 		super();
@@ -81,6 +93,9 @@ export class SessionsWindowScopeController extends Disposable {
 			return agentsModeService.isActive && agentsModeService.windowFolders.length > 0;
 		});
 		this.scopePickFixed = derived(this, reader => inFolderAgentsMode.read(reader) && aiAvailable.read(reader));
+		this._showAllWorkspaces = observableValue<boolean>(this, this.storageService.getBoolean(SessionsWindowScopeController.AGENTS_MODE_SHOW_ALL_WORKSPACES_STORAGE_KEY, StorageScope.WORKSPACE, false));
+		this.showAllWorkspaces = this._showAllWorkspaces;
+		this.offersWorkspaceToggle = this.scopePickFixed;
 		this.windowWorkspaces = derived(this, reader => {
 			if (!this.scopePickFixed.read(reader)) {
 				return [];
@@ -106,7 +121,8 @@ export class SessionsWindowScopeController extends Disposable {
 				filters.setInboxScopeFixed(true);
 				// TEMPORARY: a multi-root workspace picks its first folder, as the Agents window has no multi-root workspaces to pick yet
 				const folder = agentsModeService.windowFolders.at(0);
-				filters.pickInboxWorkspace(folder ? SessionsListFilters.toLocalInboxWorkspace(folder) : undefined);
+				const showAll = this._showAllWorkspaces.read(reader);
+				filters.pickInboxWorkspace(showAll || !folder ? undefined : SessionsListFilters.toLocalInboxWorkspace(folder));
 			} else {
 				filters.setInboxScopeFixed(false);
 			}
@@ -155,6 +171,12 @@ export class SessionsWindowScopeController extends Disposable {
 	private readWorkspace(workspaceFile: URI, reader: IReader | undefined): IRecentSessionWorkspace | undefined {
 		this.sessionWorkspacesService.workspaces.read(reader);
 		return this.sessionWorkspacesService.getWorkspace(workspaceFile);
+	}
+
+	/** Switches the {@link offersWorkspaceToggle workspace toggle} between All Workspaces and the window's own workspace. */
+	setShowAllWorkspaces(showAll: boolean): void {
+		this.storageService.store(SessionsWindowScopeController.AGENTS_MODE_SHOW_ALL_WORKSPACES_STORAGE_KEY, showAll, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		this._showAllWorkspaces.set(showAll, undefined);
 	}
 
 	/** Sets the filters of the view's bar, whose workspace pick scopes the window while {@link scopePickFixed}. */
