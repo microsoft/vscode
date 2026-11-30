@@ -35,7 +35,7 @@ import { AutomationSessionsListMode, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSION
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
 import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { getSessionListChats, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
-import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
+import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
 import { getChatCapabilities, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
@@ -1094,9 +1094,10 @@ function createSessionsListActions(): DisposableStore {
 	}));
 
 	// Opens the root folder of a workspace or repository section in a new editor window; offered in windows that list all
-	// sessions and in the Agents mode, also while the workspaces filter scopes it to one workspace. In Agents mode, it opens a
-	// new empty window in the mode instead, with its sessions scoped to that folder: only a local one, as the scope of a window
-	// in the mode picks among the local sessions
+	// sessions. In an editor window in Agents mode, it opens a new empty window in the mode instead, scoped to the section's
+	// workspace file or folder, else its root folder, which starts a new session there: only a local one, as the scope of a
+	// window in the mode picks among the local sessions
+	const sectionTypes = ContextKeyExpr.or(...['workspace', 'repository'].map(type => ContextKeyExpr.equals(SessionSectionTypeContext.key, type)));
 	store.add(registerAction2(class extends Action2 {
 		constructor() {
 			super({
@@ -1109,22 +1110,33 @@ function createSessionsListActions(): DisposableStore {
 					order: 1,
 					when: ContextKeyExpr.and(
 						ChatContextKeys.enabled,
-						ContextKeyExpr.or(WorkbenchScopeContext.isEqualTo('all'), WorkbenchModeContext.isEqualTo('agents')),
-						ContextKeyExpr.or(...['workspace', 'repository'].map(type => ContextKeyExpr.equals(SessionSectionTypeContext.key, type))),
+						WorkbenchScopeContext.isEqualTo('all'),
+						WorkbenchModeContext.notEqualsTo('agents'),
+						sectionTypes,
 						SessionSectionHasRootFolderContext,
+					),
+				}, {
+					id: Menus.SessionSectionContext,
+					group: 'navigation',
+					order: 1,
+					when: ContextKeyExpr.and(
+						ChatContextKeys.enabled,
+						WorkbenchModeContext.isEqualTo('agents'),
+						sectionTypes,
+						SessionSectionOpensLocallyContext,
 					),
 				}],
 			});
 		}
 		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
-			const folderUri = section?.rootFolder;
-			if (!folderUri) {
+			const hostService = accessor.get(IHostService);
+			const agentsModeScope = section?.workspace?.uri ?? section?.rootFolder;
+			if (accessor.get(IAgentsModeService).isActive && agentsModeScope?.scheme === Schemas.file) {
+				await hostService.openWindow({ agentsModeScope });
 				return;
 			}
-			const hostService = accessor.get(IHostService);
-			if (accessor.get(IAgentsModeService).isActive && folderUri.scheme === Schemas.file) {
-				await hostService.openWindow({ agentsModeScope: folderUri });
-			} else {
+			const folderUri = section?.rootFolder;
+			if (folderUri) {
 				await hostService.openWindow([{ folderUri }], { forceNewWindow: true });
 			}
 		}

@@ -17,7 +17,8 @@ import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { getSessionApplication } from '../../../../../services/sessions/common/sessionApplication.js';
 import { ISession, ISessionEnvironment, ISessionWorkspace } from '../../../../../services/sessions/common/session.js';
-import { buildTestSession, buildTestWorkspace } from '../../common/testSessionBuilder.js';
+import { buildTestSession, buildTestWorkspace, getTestWorkspaceFile } from '../../common/testSessionBuilder.js';
+import { IRecentSessionWorkspace } from '../../../common/sessionWorkspaces.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchMode } from '../../../../../../platform/workspace/common/workspace.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { AGENT_HOST_SCHEME } from '../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -400,6 +401,29 @@ suite('SessionsListFilters', () => {
 		const pick = getInboxWorkspaceFilter(local)!;
 		filters.setInboxWorkspace({ ...pick, resource: pick.resource.replace('/repo', '/REPO') });
 		assert.deepStrictEqual([local, remote].filter(session => filters.matchesInboxScope(session)).map(session => session.sessionId), ['local']);
+	});
+
+	test('a workspace row pick matches exactly the sessions of its workspace file, also under the name it had before a rename', () => {
+		const filters = createFilters();
+		const workspaceFile = getTestWorkspaceFile('agents');
+		const renamed = getTestWorkspaceFile('agents-old');
+		const sessions = [
+			buildTestSession({ id: 'inWorkspace', workspace: 'app', title: 'In workspace', workspaceFile: 'agents' }).session,
+			buildTestSession({ id: 'beforeRename', workspace: 'app', title: 'Before rename', workspaceFile: 'agents-old' }).session,
+			buildTestSession({ id: 'otherWorkspace', workspace: 'app', title: 'Other workspace', workspaceFile: 'other' }).session,
+			// The workspace's default folder without the workspace
+			buildTestSession({ id: 'folderOnly', workspace: 'app', title: 'Folder only' }).session,
+			buildTestSession({ id: 'remote', workspace: 'app', title: 'Remote', workspaceFile: 'agents', environment: 'ssh:other' }).session,
+		];
+		const workspaces = { getWorkspace: (uri: URI) => extUri.isEqual(uri, workspaceFile) || extUri.isEqual(uri, renamed) ? upcastPartial<IRecentSessionWorkspace>({ uri: workspaceFile }) : undefined };
+		filters.setInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, 'Agents'));
+		const matched = (known?: typeof workspaces) => sessions.filter(session => filters.matchesInboxScope(session, undefined, known)).map(session => session.sessionId);
+		assert.deepStrictEqual({ label: filters.inboxScope.workspace !== 'none' && filters.inboxScope.workspace?.label, known: matched(workspaces), unknown: matched() }, {
+			label: 'Agents',
+			known: ['inWorkspace', 'beforeRename'],
+			// Without the workspace known, only the sessions of its current file
+			unknown: ['inWorkspace'],
+		});
 	});
 
 	test('workspace options deduplicate case-insensitive resource identities only within the same environment', () => {
