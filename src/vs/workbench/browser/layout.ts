@@ -185,6 +185,8 @@ function isChatPartLayout(value: unknown): value is IChatPartLayout {
 		&& typeof candidate.size === 'number';
 }
 
+const lockableParts: readonly LockablePart[] = [Parts.SIDEBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART, Parts.EDITOR_PART];
+
 export abstract class Layout extends Disposable implements IWorkbenchLayoutService {
 
 	declare readonly _serviceBrand: undefined;
@@ -507,6 +509,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		// Configuration changes
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(LayoutSettings.PART_SIZE_LOCKS)) {
+				this.updatePartSizeLocks();
+			}
 
 			// Layout related
 			if ([
@@ -2310,12 +2315,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		}
 	}
 
+	private arePartSizeLocksEnabled(): boolean {
+		return this.configurationService.getValue<boolean>(LayoutSettings.PART_SIZE_LOCKS) !== false;
+	}
+
 	isPartSizeLocked(part: LockablePart): boolean {
-		return this.stateModel.getRuntimeValue(this.getPartSizeLockKeys(part).locked);
+		return this.stateModel.getRuntimeValue(this.getPartSizeLockKeys(part).locked) && this.arePartSizeLocksEnabled();
 	}
 
 	setPartSizeLocked(part: LockablePart, locked: boolean): void {
-		if (this.isPartSizeLocked(part) === locked) {
+		if (!this.arePartSizeLocksEnabled() || this.isPartSizeLocked(part) === locked) {
 			return;
 		}
 
@@ -2448,10 +2457,25 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	}
 
 	private syncAllPartLockedSizes(grid: SerializableGrid<ISerializableView> | undefined = this.workbenchGrid): void {
-		this.syncPartLockedSize(Parts.SIDEBAR_PART, grid);
-		this.syncPartLockedSize(Parts.PANEL_PART, grid);
-		this.syncPartLockedSize(Parts.AUXILIARYBAR_PART, grid);
-		this.syncPartLockedSize(Parts.EDITOR_PART, grid);
+		for (const part of lockableParts) {
+			this.syncPartLockedSize(part, grid);
+		}
+	}
+
+	private updatePartSizeLocks(): void {
+		const enabled = this.arePartSizeLocksEnabled();
+		const savedLocks = lockableParts.filter(part => this.stateModel.getRuntimeValue(this.getPartSizeLockKeys(part).locked));
+		for (const part of savedLocks) {
+			this.syncPartLockedSize(part);
+		}
+
+		if (enabled && savedLocks.length > 0 && this.workbenchGrid) {
+			this.layout();
+		}
+
+		for (const part of savedLocks) {
+			this._onDidChangePartSizeLock.fire({ part, locked: enabled });
+		}
 	}
 
 	private getPersistedPartSize(part: LockablePart, fallback: number | undefined): number | undefined {
@@ -2466,8 +2490,6 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	}
 
 	private onDidSashChange(e: IGridSashChangeEvent<ISerializableView>): void {
-		const lockableParts: readonly LockablePart[] = [Parts.SIDEBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART, Parts.EDITOR_PART];
-
 		for (const part of lockableParts) {
 			if (!this.isPartSizeLocked(part) || this.isPartMaximizedForLock(part) || !this.isVisible(part, mainWindow)) {
 				continue;
@@ -3729,7 +3751,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			this.adjustPartPositions(this.getSideBarPosition(), this.getPanelAlignment(), position);
 		}
 
-		if (panelAxisChanged && this.isPartSizeLocked(Parts.PANEL_PART)) {
+		if (panelAxisChanged && this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_SIZE_LOCKED)) {
 			this.captureLockedSize(Parts.PANEL_PART);
 		}
 

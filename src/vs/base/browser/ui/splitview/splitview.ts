@@ -31,6 +31,11 @@ export const enum LayoutPriority {
 	High
 }
 
+export interface IViewSizeLock {
+	readonly min: number;
+	readonly max: number;
+}
+
 /**
  * The interface to implement for views within a {@link SplitView}.
  *
@@ -68,16 +73,13 @@ export interface IView<TLayoutContext = undefined> {
 	readonly priority?: LayoutPriority;
 
 	/**
-	 * A size that the view keeps across {@link SplitView.layout layouts}. Unlocked views absorb
-	 * size changes first so that locked views stay at their locked size whenever possible. When
-	 * the {@link SplitView} is too small to fit it, a locked view gives up space as a last resort
-	 * and reclaims it up to its locked size as soon as space becomes available again.
-	 *
-	 * The {@link SplitView} reads this property on each layout, so changing it needs no event.
+	 * The range the view prefers to keep across {@link SplitView.layout layouts}.
+	 * A fixed target has equal bounds. A range leaves room for unlocked children
+	 * in a nested view. The view can go outside this range when space requires it.
 	 *
 	 * @remarks Only used when `proportionalLayout` is false.
 	 */
-	readonly lockedSize?: number;
+	readonly sizeLock?: IViewSizeLock;
 
 	/**
 	 * If the {@link SplitView} supports {@link ISplitViewOptions.proportionalLayout proportional layout},
@@ -255,7 +257,8 @@ abstract class ViewItem<TLayoutContext, TView extends IView<TLayoutContext>> {
 		}
 
 		if (visible) {
-			const restoredSize = this.lockedSize !== undefined ? Math.round(this.lockedSize) : this._cachedVisibleSize!;
+			const lock = this.sizeLock;
+			const restoredSize = lock ? clamp(this._cachedVisibleSize!, lock.min, lock.max) : this._cachedVisibleSize!;
 			this.size = clamp(restoredSize, this.viewMinimumSize, this.viewMaximumSize);
 			this._cachedVisibleSize = undefined;
 		} else {
@@ -280,7 +283,13 @@ abstract class ViewItem<TLayoutContext, TView extends IView<TLayoutContext>> {
 	get viewMaximumSize(): number { return this.view.maximumSize; }
 
 	get priority(): LayoutPriority | undefined { return this.view.priority; }
-	get lockedSize(): number | undefined { return this.view.lockedSize; }
+	get sizeLock(): IViewSizeLock | undefined {
+		const lock = this.view.sizeLock;
+		return lock && {
+			min: clamp(Math.round(lock.min), this.viewMinimumSize, this.viewMaximumSize),
+			max: clamp(Math.round(lock.max), this.viewMinimumSize, this.viewMaximumSize)
+		};
+	}
 	get proportionalLayout(): boolean { return this.view.proportionalLayout ?? true; }
 	get snap(): boolean { return !!this.view.snap; }
 
@@ -478,6 +487,7 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	private proportionalLayout: boolean;
 	private readonly getSashOrthogonalSize: { (): number } | undefined;
 
+	private readonly _onDidSashStart = this._register(new Emitter<number>());
 	private _onDidSashChange = this._register(new Emitter<number>());
 	private _onDidSashReset = this._register(new Emitter<number>());
 	private _orthogonalStartSash: Sash | undefined;
@@ -489,6 +499,11 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	 * The sum of all views' sizes.
 	 */
 	get contentSize(): number { return this._contentSize; }
+
+	/**
+	 * Fires when the user starts dragging a {@link Sash sash}.
+	 */
+	readonly onDidSashStart = this._onDidSashStart.event;
 
 	/**
 	 * Fires whenever the user resizes a {@link Sash sash}.
@@ -870,8 +885,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.layoutContext = layoutContext;
 
 		if (!this.proportions) {
-			if (this.viewItems.some(item => item.visible && item.lockedSize !== undefined)) {
-				this.layoutWithLockedViews(size - previousSize);
+			if (this.viewItems.some(item => item.visible && item.view.sizeLock !== undefined)) {
+				this.layoutWithLockedViews();
 			} else {
 				const indexes = range(this.viewItems.length);
 				const lowPriorityIndexes = indexes.filter(i => this.viewItems[i].priority === LayoutPriority.Low);
@@ -927,116 +942,64 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		return ordered;
 	}
 
-	private getLockedTarget(item: ViewItem<TLayoutContext, TView>): number {
-		return clamp(Math.round(item.lockedSize!), item.minimumSize, item.maximumSize);
-	}
+	private layoutWithLockedViews(): void {
+		const indexes = range(this.viewItems.length).filter(i => this.viewItems[i].visible);
+		const views = this.viewItems.map(item => {
+			item.size = clamp(item.size, item.minimumSize, item.maximumSize);
+			return { item, lock: item.visible ? item.sizeLock : undefined };
+		});
+		const byPriority = this.getPriorityOrderedIndexes(indexes).map(i => views[i]);
+		const locked = views.filter(view => view.lock !== undefined);
+		const lockedByPriority = byPriority.filter(view => view.lock !== undefined);
+		const min = (view: typeof views[number]) => view.lock?.min ?? view.item.minimumSize;
+		const max = (view: typeof views[number]) => view.lock?.max ?? view.item.maximumSize;
+		let delta = this.size - views.reduce((size, { item }) => size + item.size, 0);
 
-	/**
-	 * Applies a layout delta while preserving each visible view's {@link IView.lockedSize locked size}:
-	 * - When shrinking, excess above a locked target is shed first, then unlocked views shrink by priority,
-	 *   and locked views shrink below target only after unlocked views reach their minimum size.
-	 * - When growing, locked views below their target reclaim space first, then unlocked views grow by
-	 *   priority, and locked views grow past target only if no unlocked view can absorb the remainder.
-	 * - Finally, any locked view still below target reclaims spare space from unlocked views above minimum.
-	 */
-	private layoutWithLockedViews(delta: number): void {
-		const visibleIndexes = range(this.viewItems.length).filter(i => this.viewItems[i].visible);
-		const unlockedByPriority = this.getPriorityOrderedIndexes(visibleIndexes.filter(i => this.viewItems[i].lockedSize === undefined));
-		const lockedIndexes = visibleIndexes.filter(i => this.viewItems[i].lockedSize !== undefined);
-		const lockedByPriority = this.getPriorityOrderedIndexes(lockedIndexes);
+		const resize = (candidates: typeof views, limit: (view: typeof views[number]) => number) => {
+			for (const view of candidates) {
+				if (delta === 0) {
+					break;
+				}
+				const available = limit(view) - view.item.size;
+				const change = delta < 0 ? clamp(available, delta, 0) : clamp(available, 0, delta);
+				view.item.size += change;
+				delta -= change;
+			}
+		};
 
 		if (delta < 0) {
-			let remaining = -delta;
-
-			// 1. Shed any over-expansion above locked targets first
-			for (const i of lockedByPriority) {
-				if (remaining <= 0) {
-					break;
-				}
-				const item = this.viewItems[i];
-				const target = this.getLockedTarget(item);
-				if (item.size > target) {
-					const shrink = Math.min(remaining, item.size - target);
-					item.size -= shrink;
-					remaining -= shrink;
-				}
-			}
-
-			// 2. Shrink unlocked views by priority before touching locked views
-			for (const i of unlockedByPriority) {
-				if (remaining <= 0) {
-					break;
-				}
-				const item = this.viewItems[i];
-				const shrink = Math.min(remaining, Math.max(0, item.size - item.minimumSize));
-				item.size -= shrink;
-				remaining -= shrink;
-			}
-
-			// 3. Last resort: shrink locked views below target down to their minimum
-			for (const i of lockedByPriority) {
-				if (remaining <= 0) {
-					break;
-				}
-				const item = this.viewItems[i];
-				const shrink = Math.min(remaining, Math.max(0, item.size - item.minimumSize));
-				item.size -= shrink;
-				remaining -= shrink;
-			}
+			resize(lockedByPriority, max);
+			resize(byPriority, min);
+			resize(lockedByPriority, view => view.item.minimumSize);
 		} else if (delta > 0) {
-			let remaining = delta;
-
-			// 1. Restore locked views that were previously squeezed below their locked target
-			for (const i of lockedIndexes) {
-				if (remaining <= 0) {
-					break;
-				}
-				const item = this.viewItems[i];
-				const target = this.getLockedTarget(item);
-				if (item.size < target) {
-					const grow = Math.min(remaining, target - item.size);
-					item.size += grow;
-					remaining -= grow;
-				}
-			}
-
-			// 2. Give remaining growth to unlocked views by priority
-			for (const i of unlockedByPriority) {
-				if (remaining <= 0) {
-					break;
-				}
-				const item = this.viewItems[i];
-				const grow = Math.min(remaining, Math.max(0, item.maximumSize - item.size));
-				item.size += grow;
-				remaining -= grow;
-			}
-
-			// 3. Overflow: if no unlocked view can absorb the rest, grow locked views by priority
-			for (const i of lockedByPriority) {
-				if (remaining <= 0) {
-					break;
-				}
-				const item = this.viewItems[i];
-				const grow = Math.min(remaining, Math.max(0, item.maximumSize - item.size));
-				item.size += grow;
-				remaining -= grow;
-			}
+			resize(locked, min);
+			resize(byPriority, max);
+			resize(lockedByPriority, view => view.item.maximumSize);
 		}
 
-		// Rebalance: if any locked view is still below target and unlocked views have room above min
-		for (const i of lockedIndexes) {
-			const item = this.viewItems[i];
-			let missing = this.getLockedTarget(item) - item.size;
-
-			for (let j = 0; missing > 0 && j < unlockedByPriority.length; j++) {
-				const donor = this.viewItems[unlockedByPriority[j]];
-				const transfer = Math.min(missing, Math.max(0, donor.size - donor.minimumSize));
-
-				donor.size -= transfer;
-				item.size += transfer;
-				missing -= transfer;
+		const transfer = (
+			recipients: typeof views,
+			donors: typeof views,
+			recipientLimit: (view: typeof views[number]) => number,
+			donorLimit: (view: typeof views[number]) => number
+		) => {
+			for (const recipient of recipients) {
+				let missing = recipientLimit(recipient) - recipient.item.size;
+				for (let j = 0; missing > 0 && j < donors.length; j++) {
+					const donor = donors[j];
+					const amount = Math.min(missing, Math.max(0, donor.item.size - donorLimit(donor)));
+					donor.item.size -= amount;
+					recipient.item.size += amount;
+					missing -= amount;
+				}
 			}
-		}
+		};
+
+		// A restored descriptor can fill the split and still leave locks outside their ranges.
+		// Recover squeezed locks first, then move any remaining excess to views with room.
+		transfer(locked, lockedByPriority, min, max);
+		transfer(locked, byPriority, min, min);
+		transfer(byPriority, lockedByPriority, max, max);
 	}
 
 	private saveProportions(): void {
@@ -1126,6 +1089,7 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		};
 
 		resetSashDragState(start, alt);
+		this._onDidSashStart.fire(index);
 	}
 
 	private onSashChange({ current }: ISashEvent): void {
@@ -1505,10 +1469,11 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 					continue;
 				}
 				const item = this.viewItems[i];
-				if (!item.visible || item.lockedSize === undefined) {
+				const lock = item.sizeLock;
+				if (!item.visible || !lock) {
 					continue;
 				}
-				const target = this.getLockedTarget(item);
+				const target = lock.min;
 				if (item.size < target) {
 					const grow = Math.min(emptyDelta, target - item.size);
 					item.size += grow;
@@ -1529,25 +1494,26 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 			pushToEnd(indexes, index);
 		}
 
-		if (!this.proportions) {
-			const lockedIndexes = indexes.filter(i => this.viewItems[i].visible && this.viewItems[i].lockedSize !== undefined);
-			for (const index of lockedIndexes) {
-				pushToEnd(indexes, index);
-			}
-		}
-
 		if (typeof lowPriorityIndex === 'number') {
 			pushToEnd(indexes, lowPriorityIndex);
 		}
 
-		for (let i = 0; emptyDelta !== 0 && i < indexes.length; i++) {
-			const item = this.viewItems[indexes[i]];
-			const size = clamp(item.size + emptyDelta, item.minimumSize, item.maximumSize);
-			const viewDelta = size - item.size;
+		const distribute = (respectLocks: boolean) => {
+			for (let i = 0; emptyDelta !== 0 && i < indexes.length; i++) {
+				const item = this.viewItems[indexes[i]];
+				const lock = respectLocks && item.visible ? item.sizeLock : undefined;
+				const min = lock ? Math.min(item.size, lock.min) : item.minimumSize;
+				const max = lock ? Math.max(item.size, lock.max) : item.maximumSize;
+				const size = clamp(item.size + emptyDelta, min, max);
+				emptyDelta -= size - item.size;
+				item.size = size;
+			}
+		};
 
-			emptyDelta -= viewDelta;
-			item.size = size;
+		if (!this.proportions && this.viewItems.some(item => item.visible && item.view.sizeLock !== undefined)) {
+			distribute(true);
 		}
+		distribute(false);
 	}
 
 	private layoutViews(): void {

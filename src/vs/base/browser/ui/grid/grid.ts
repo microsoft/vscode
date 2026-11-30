@@ -279,9 +279,9 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 	/**
 	 * Fires whenever the user ends dragging or resets a sash, with the resize
-	 * orientation and the views bordering the sash.
+	 * orientation and the views whose sizes changed along that axis.
 	 */
-	private readonly _onDidSashChange = this._register(new Emitter<IGridSashChangeEvent<T>>());
+	private readonly _onDidSashChange: Pick<Emitter<IGridSashChangeEvent<T>>, 'event' | 'fire' | 'hasListeners'> = this._register(new Emitter<IGridSashChangeEvent<T>>());
 	readonly onDidSashChange: Event<IGridSashChangeEvent<T>> = this._onDidSashChange.event;
 
 	/**
@@ -329,7 +329,22 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 		this.onDidChange = this.gridview.onDidChange;
 		this.onDidScroll = this.gridview.onDidScroll;
-		this._register(this.gridview.onDidSashChange(location => this._onDidSashChange.fire(this.getSashChangeEvent(location))));
+		const sashDragStartSizes = new Map<string, Map<T, number>>();
+		this._register(this.gridview.onDidSashDrag(({ location, phase }) => {
+			const orientation = getLocationOrientation(this.orientation, location);
+			const key = location.join('/');
+			if (phase === 'start') {
+				if (this._onDidSashChange.hasListeners()) {
+					sashDragStartSizes.set(key, this.getViewSizes(orientation));
+				}
+			} else {
+				const startSizes = sashDragStartSizes.get(key);
+				sashDragStartSizes.delete(key);
+				if (startSizes) {
+					this.fireSashChange(orientation, startSizes);
+				}
+			}
+		}));
 		this.onDidChangeViewMaximized = this.gridview.onDidChangeViewMaximized;
 	}
 
@@ -725,6 +740,8 @@ export class Grid<T extends IView = IView> extends Disposable {
 	}
 
 	private onDidSashReset(location: GridLocation): void {
+		const orientation = getLocationOrientation(this.orientation, location);
+		const startSizes = this._onDidSashChange.hasListeners() ? this.getViewSizes(orientation) : undefined;
 		const resizeToPreferredSize = (location: GridLocation): boolean => {
 			const node = this.gridview.getView(location) as GridNode<T>;
 
@@ -732,65 +749,52 @@ export class Grid<T extends IView = IView> extends Disposable {
 				return false;
 			}
 
-			const direction = getLocationOrientation(this.orientation, location);
-			const size = direction === Orientation.HORIZONTAL ? node.view.preferredWidth : node.view.preferredHeight;
+			const size = orientation === Orientation.HORIZONTAL ? node.view.preferredWidth : node.view.preferredHeight;
 
 			if (typeof size !== 'number') {
 				return false;
 			}
 
-			const viewSize = direction === Orientation.HORIZONTAL ? { width: Math.round(size) } : { height: Math.round(size) };
+			const viewSize = orientation === Orientation.HORIZONTAL ? { width: Math.round(size) } : { height: Math.round(size) };
 			this.gridview.resizeView(location, viewSize);
 			return true;
 		};
 
-		if (resizeToPreferredSize(location)) {
-			this._onDidSashChange.fire(this.getSashChangeEvent(location));
-			return;
-		}
-
 		const [parentLocation, index] = tail(location);
-
-		if (resizeToPreferredSize([...parentLocation, index + 1])) {
-			this._onDidSashChange.fire(this.getSashChangeEvent(location));
-			return;
+		if (!resizeToPreferredSize(location) && !resizeToPreferredSize([...parentLocation, index + 1])) {
+			this.gridview.distributeViewSizes(parentLocation);
 		}
 
-		this.gridview.distributeViewSizes(parentLocation);
-		this._onDidSashChange.fire(this.getSashChangeEvent(location));
+		if (startSizes) {
+			this.fireSashChange(orientation, startSizes);
+		}
 	}
 
-	/**
-	 * Returns the resize orientation and views bordering the sash that follows the node at the given location.
-	 */
-	private getSashChangeEvent(location: GridLocation): IGridSashChangeEvent<T> {
-		const orientation = getLocationOrientation(this.orientation, location);
-		const [parentLocation, index] = tail(location);
-		const views: T[] = [];
-
-		this.collectViewsTouchingEdge(this.gridview.getView(location) as GridNode<T>, true, false, views);
-		this.collectViewsTouchingEdge(this.gridview.getView([...parentLocation, index + 1]) as GridNode<T>, false, false, views);
-
-		return { orientation, views };
-	}
-
-	private collectViewsTouchingEdge(node: GridNode<T>, fromEnd: boolean, parallel: boolean, out: T[]): void {
-		if (!isGridBranchNode(node)) {
-			out.push(node.view);
-			return;
-		}
-
-		if (node.children.length === 0) {
-			return;
-		}
-
-		if (parallel) {
-			const edgeChild = fromEnd ? node.children[node.children.length - 1] : node.children[0];
-			this.collectViewsTouchingEdge(edgeChild, fromEnd, false, out);
-		} else {
-			for (const child of node.children) {
-				this.collectViewsTouchingEdge(child, fromEnd, true, out);
+	private getViewSizes(orientation: Orientation): Map<T, number> {
+		const sizes = new Map<T, number>();
+		const visit = (node: GridNode<T>) => {
+			if (isGridBranchNode(node)) {
+				node.children.forEach(visit);
+			} else {
+				sizes.set(node.view, orientation === Orientation.HORIZONTAL ? node.box.width : node.box.height);
 			}
+		};
+
+		visit(this.getViews());
+		return sizes;
+	}
+
+	private fireSashChange(orientation: Orientation, startSizes: Map<T, number>): void {
+		const views: T[] = [];
+		for (const [view, size] of this.getViewSizes(orientation)) {
+			const startSize = startSizes.get(view);
+			if (startSize !== undefined && size !== startSize) {
+				views.push(view);
+			}
+		}
+
+		if (views.length > 0) {
+			this._onDidSashChange.fire({ orientation, views });
 		}
 	}
 }

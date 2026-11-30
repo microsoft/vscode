@@ -16,7 +16,7 @@ import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { Layout } from '../../browser/layout.js';
 import { Part, updateSashEndpoints } from '../../browser/part.js';
-import { IPartsLayoutState, PanelAlignment, Parts, Position, positionToString } from '../../services/layout/browser/layoutService.js';
+import { IPartsLayoutState, LayoutSettings, PanelAlignment, Parts, Position, positionToString } from '../../services/layout/browser/layoutService.js';
 import { NullExtensionService } from '../../services/extensions/common/extensions.js';
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
@@ -194,6 +194,7 @@ suite('Workbench layout chat part', () => {
 		readonly anchorRegistered?: boolean;
 		/** The width of the window and of its bars, 1600, 250 and 260 by default. */
 		readonly widths?: { readonly window?: number; readonly sideBar?: number; readonly auxiliaryBar?: number };
+		readonly sizeLocksEnabled?: boolean;
 	}
 
 	/** The state a window left, to start another window from, as after a reload. */
@@ -256,6 +257,7 @@ suite('Workbench layout chat part', () => {
 		const viewEvents = { location: store.add(new Emitter<void>()), container: store.add(new Emitter<void>()), containerLocation: store.add(new Emitter<void>()), containers: store.add(new Emitter<void>()) };
 		let stored = saved ? saved.stored : configuration.chat && configuration.chat !== 'noLayout' ? JSON.stringify({ version: 1, ...configuration.chat }) : undefined;
 		const focus = { chat: false, focused: [] as string[] };
+		let sizeLocksEnabled = configuration.sizeLocksEnabled;
 		const layout = store.add(new class extends Layout {
 			override isVisible(part: Parts, targetWindow?: Window): boolean {
 				return part === Parts.TITLEBAR_PART || super.isVisible(part, targetWindow);
@@ -263,7 +265,10 @@ suite('Workbench layout chat part', () => {
 			override hasFocus(part: Parts) { return part === Parts.CHAT_PART && focus.chat; }
 			override focusPart(part: Parts) { focus.focused.push(part.split('.').pop()!); }
 			override isFloatingPanelsEnabled() { return false; }
-			override layout() { (Reflect.get(this, 'workbenchGrid') as SerializableGrid<ISerializableView>).layout(configuration.widths?.window ?? 1600, 900); }
+			override layout() {
+				const { width, height } = this.mainContainerDimension;
+				(Reflect.get(this, 'workbenchGrid') as SerializableGrid<ISerializableView>).layout(width, height);
+			}
 			protected override getPart(id: Parts) { return views.get(id)!; }
 			listenToParts() { this.listenToGridPartVisibility(); }
 		}(mainWindow.document.body));
@@ -284,7 +289,7 @@ suite('Workbench layout chat part', () => {
 				onDidChangeContainerLocation: viewEvents.containerLocation.event,
 				onDidChangeViewContainers: viewEvents.containers.event,
 			},
-			configurationService: { getValue: () => undefined },
+			configurationService: { getValue: (key: string) => key === LayoutSettings.PART_SIZE_LOCKS ? sizeLocksEnabled : undefined },
 			storageService: { get: () => stored, store: (_key: string, value: string) => stored = value },
 			stateModel: {
 				getRuntimeValue: (key: { name: string; defaultValue: unknown }) => runtime.has(key.name) ? runtime.get(key.name) : key.defaultValue,
@@ -303,7 +308,11 @@ suite('Workbench layout chat part', () => {
 			(Reflect.get(layout, 'saveChatPartLayout') as () => void).call(layout);
 			return { runtime, stored, initialization };
 		};
-		return { layout, views, descriptor, save, anchor, focus, viewEvents, visibility };
+		const setSizeLocksEnabled = (enabled: boolean): void => {
+			sizeLocksEnabled = enabled;
+			(Reflect.get(layout, 'updatePartSizeLocks') as () => void).call(layout);
+		};
+		return { layout, views, descriptor, save, anchor, focus, viewEvents, visibility, setSizeLocksEnabled };
 	}
 
 	/** The parts of `node`, nested as the grid nests them, marking hidden parts. */
@@ -1927,6 +1936,7 @@ suite('Workbench layout chat part', () => {
 			readonly panelAlignment?: PanelAlignment;
 			readonly widths?: { readonly window?: number; readonly sideBar?: number; readonly auxiliaryBar?: number };
 			readonly saved?: ISavedLayout;
+			readonly sizeLocksEnabled?: boolean;
 		}) {
 			let currentWidth = options?.widths?.window ?? 1600;
 			let currentHeight = 900;
@@ -1935,6 +1945,7 @@ suite('Workbench layout chat part', () => {
 				panel: options?.panelPosition ?? Position.BOTTOM,
 				alignment: options?.panelAlignment ?? 'center',
 				widths: options?.widths,
+				sizeLocksEnabled: options?.sizeLocksEnabled,
 			}, options?.saved);
 
 			const grid = (Reflect.get(result.layout, 'createWorkbenchGrid') as () => SerializableGrid<ISerializableView>).call(result.layout);
@@ -1992,6 +2003,50 @@ suite('Workbench layout chat part', () => {
 
 			resizeWindow(1600);
 			assert.strictEqual(layout.getSize(Parts.EDITOR_PART).width, initialEditorWidth);
+		});
+
+		for (const panelAlignment of ['left', 'right'] as const) {
+			test(`locking editor width with a ${panelAlignment}-aligned bottom panel`, () => {
+				const { layout, resizeWindow } = createResizableLayout({
+					panelAlignment,
+					widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 },
+				});
+				const editorWidth = () => layout.getSize(Parts.EDITOR_PART).width;
+				const target = editorWidth();
+				layout.setPartSizeLocked(Parts.EDITOR_PART, true);
+
+				resizeWindow(1350);
+				const moderate = editorWidth();
+				resizeWindow(650);
+				const squeezed = editorWidth();
+				resizeWindow(1600);
+				assert.deepStrictEqual([moderate, squeezed < target, editorWidth()], [target, true, target]);
+			});
+		}
+
+		test('the master setting suspends saved part size locks and restores them when enabled again', () => {
+			const first = createResizableLayout({ widths: { sideBar: 300 } });
+			first.layout.setPartSizeLocked(Parts.SIDEBAR_PART, true);
+
+			const { layout, resizeWindow, setSizeLocksEnabled } = createResizableLayout({ saved: first.save(), sizeLocksEnabled: false });
+			const state = () => [layout.isPartSizeLocked(Parts.SIDEBAR_PART), layout.getSize(Parts.SIDEBAR_PART).width];
+			const events: boolean[] = [];
+			store.add(layout.onDidChangePartSizeLock(e => events.push(e.locked)));
+
+			resizeWindow(650);
+			layout.togglePartSizeLocked(Parts.SIDEBAR_PART);
+			resizeWindow(1600);
+			const disabled = state();
+			setSizeLocksEnabled(true);
+			const enabled = state();
+			setSizeLocksEnabled(false);
+
+			assert.deepStrictEqual({ disabled, enabled, disabledAgain: state(), events }, {
+				disabled: [false, 170],
+				enabled: [true, 300],
+				disabledAgain: [false, 300],
+				events: [true, false],
+			});
 		});
 
 		test('locking panel preserves height when bottom and width when right', () => {

@@ -1338,6 +1338,11 @@ registerAction2(DecreaseViewHeightAction);
 
 //#region Part Size Lock Actions
 
+const PartSizeLocksEnabled = ContextKeyExpr.and(
+	IsSessionsWindowContext.negate(),
+	ContextKeyExpr.has(`config.${LayoutSettings.PART_SIZE_LOCKS}`)
+)!;
+
 abstract class TogglePartSizeLockAction extends Action2 {
 
 	constructor(
@@ -1348,7 +1353,7 @@ abstract class TogglePartSizeLockAction extends Action2 {
 			readonly lockTooltip: string;
 			readonly unlockTooltip: string;
 			readonly lockedContext: ContextKeyExpression;
-			readonly menu: IAction2Options['menu'];
+			readonly menu: Extract<IAction2Options['menu'], unknown[]>;
 		}
 	) {
 		super({
@@ -1358,13 +1363,13 @@ abstract class TogglePartSizeLockAction extends Action2 {
 			category: Categories.View,
 			f1: true,
 			icon: panelSizeUnlockIcon,
-			precondition: ContextKeyExpr.and(IsAuxiliaryWindowFocusedContext.toNegated(), IsSessionsWindowContext.negate()),
+			precondition: ContextKeyExpr.and(PartSizeLocksEnabled, IsAuxiliaryWindowFocusedContext.toNegated()),
 			toggled: {
 				condition: options.lockedContext,
 				icon: panelSizeLockIcon,
 				tooltip: options.unlockTooltip,
 			},
-			menu: options.menu,
+			menu: options.menu.map(item => ({ ...item, when: ContextKeyExpr.and(PartSizeLocksEnabled, item.when) })),
 		});
 	}
 
@@ -1389,22 +1394,17 @@ export class ToggleSideBarSizeLockAction extends TogglePartSizeLockAction {
 					id: MenuId.SidebarTitle,
 					group: 'navigation',
 					order: 0,
-					when: IsSessionsWindowContext.negate(),
 				},
 				{
 					id: MenuId.ViewContainerTitleContext,
 					group: '3_workbench_layout_move',
 					order: 10,
-					when: ContextKeyExpr.and(
-						IsSessionsWindowContext.negate(),
-						ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.Sidebar))
-					),
+					when: ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.Sidebar)),
 				},
 				{
 					id: MenuId.MenubarAppearanceMenu,
 					group: '4_workbench_layout_lock',
 					order: 1,
-					when: IsSessionsWindowContext.negate(),
 				},
 			],
 		});
@@ -1427,19 +1427,18 @@ export class ToggleEditorAreaSizeLockAction extends TogglePartSizeLockAction {
 					id: MenuId.EditorTitle,
 					group: '8_group_operations',
 					order: 15,
-					when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), IsSessionsWindowContext.negate()),
+					when: IsAuxiliaryWindowContext.toNegated(),
 				},
 				{
 					id: MenuId.EditorTitle,
 					group: 'navigation',
 					order: 100,
-					when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), IsSessionsWindowContext.negate(), EditorAreaSizeLockedContext),
+					when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), EditorAreaSizeLockedContext),
 				},
 				{
 					id: MenuId.MenubarAppearanceMenu,
 					group: '4_workbench_layout_lock',
 					order: 2,
-					when: IsSessionsWindowContext.negate(),
 				},
 			],
 		});
@@ -1462,22 +1461,17 @@ export class TogglePanelSizeLockAction extends TogglePartSizeLockAction {
 					id: MenuId.PanelTitle,
 					group: 'navigation',
 					order: 0,
-					when: IsSessionsWindowContext.negate(),
 				},
 				{
 					id: MenuId.ViewContainerTitleContext,
 					group: '3_workbench_layout_move',
 					order: 10,
-					when: ContextKeyExpr.and(
-						IsSessionsWindowContext.negate(),
-						ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.Panel))
-					),
+					when: ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.Panel)),
 				},
 				{
 					id: MenuId.MenubarAppearanceMenu,
 					group: '4_workbench_layout_lock',
 					order: 3,
-					when: IsSessionsWindowContext.negate(),
 				},
 			],
 		});
@@ -1500,22 +1494,17 @@ export class ToggleAuxiliaryBarSizeLockAction extends TogglePartSizeLockAction {
 					id: MenuId.AuxiliaryBarTitle,
 					group: 'navigation',
 					order: 0,
-					when: IsSessionsWindowContext.negate(),
 				},
 				{
 					id: MenuId.ViewContainerTitleContext,
 					group: '3_workbench_layout_move',
 					order: 10,
-					when: ContextKeyExpr.and(
-						IsSessionsWindowContext.negate(),
-						ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.AuxiliaryBar))
-					),
+					when: ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.AuxiliaryBar)),
 				},
 				{
 					id: MenuId.MenubarAppearanceMenu,
 					group: '4_workbench_layout_lock',
 					order: 4,
-					when: IsSessionsWindowContext.negate(),
 				},
 			],
 		});
@@ -1680,7 +1669,7 @@ for (const { active } of [...ToggleVisibilityActions, ...LockPartSizeActions, ..
 		LayoutContextKeySet.add(key);
 	}
 }
-for (const key of ModernUIEnabledContext.keys()) {
+for (const key of [...ModernUIEnabledContext.keys(), ...PartSizeLocksEnabled.keys()]) {
 	LayoutContextKeySet.add(key);
 }
 
@@ -1781,17 +1770,24 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 			);
 		}
 
+		const partSizeLockItems: QuickPickItem[] = [];
+		if (PartSizeLocksEnabled.evaluate(contextKeyService.getContext(null))) {
+			partSizeLockItems.push(
+				{
+					type: 'separator',
+					label: localize('lockPartSize', "Size Lock")
+				},
+				...LockPartSizeActions.map(toQuickPickItem)
+			);
+		}
+
 		return [
 			{
 				type: 'separator',
 				label: localize('toggleVisibility', "Visibility")
 			},
 			...ToggleVisibilityActions.map(toQuickPickItem),
-			{
-				type: 'separator',
-				label: localize('lockPartSize', "Size Lock")
-			},
-			...LockPartSizeActions.map(toQuickPickItem),
+			...partSizeLockItems,
 			{
 				type: 'separator',
 				label: localize('sideBarPosition', "Primary Side Bar Position")

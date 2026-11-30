@@ -43,6 +43,9 @@ class TestView implements IView<number> {
 	readonly onDidSetVisible = this._onDidSetVisible.event;
 
 	lockedSize: number | undefined = undefined;
+	get sizeLock() {
+		return this.lockedSize === undefined ? undefined : { min: this.lockedSize, max: this.lockedSize };
+	}
 
 	constructor(
 		private _minimumSize: number,
@@ -673,30 +676,42 @@ suite('Splitview', () => {
 	suite('locked size', () => {
 
 		/** Mirrors the middle row of the workbench: activity bar, primary side bar, editor area, secondary side bar. */
-		function createWorkbenchRow() {
+		function createWorkbenchRow(
+			initialSizes = [10, 70, 80, 40],
+			locks?: { readonly sideBar?: number; readonly editor?: number },
+			sideBarMaximum = Number.POSITIVE_INFINITY,
+			auxiliaryBarMaximum = Number.POSITIVE_INFINITY
+		) {
 			const activityBar = store.add(new TestView(10, 10));
-			const sideBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, LayoutPriority.Low));
+			const sideBar = store.add(new TestView(20, sideBarMaximum, LayoutPriority.Low));
 			const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, LayoutPriority.High));
-			const auxiliaryBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, LayoutPriority.Low));
+			const auxiliaryBar = store.add(new TestView(20, auxiliaryBarMaximum, LayoutPriority.Low));
+			sideBar.lockedSize = locks?.sideBar;
+			editor.lockedSize = locks?.editor;
+			const width = initialSizes.reduce((sum, size) => sum + size, 0);
 			const splitview = store.add(new SplitView(container, {
 				proportionalLayout: false,
 				descriptor: {
-					size: 200,
-					views: [
-						{ view: activityBar, size: 10 },
-						{ view: sideBar, size: 70 },
-						{ view: editor, size: 80 },
-						{ view: auxiliaryBar, size: 40 },
-					]
+					size: width,
+					views: [activityBar, sideBar, editor, auxiliaryBar].map((view, i) => ({ view, size: initialSizes[i] }))
 				}
 			}));
-			splitview.layout(200);
+			splitview.layout(width);
 
 			const sizes = () => [activityBar.size, sideBar.size, editor.size, auxiliaryBar.size];
-			assert.deepStrictEqual(sizes(), [10, 70, 80, 40]);
 
 			return { splitview, sideBar, editor, auxiliaryBar, sizes };
 		}
+
+		test('a locked descriptor respects minimum sizes on first layout at the saved width', () => {
+			const { sizes } = createWorkbenchRow([10, 70, 10, 40], { sideBar: 70 });
+			assert.deepStrictEqual(sizes(), [10, 50, 50, 20]);
+		});
+
+		test('a locked descriptor gives excess width to unlocked views up to their maximums', () => {
+			const { sizes } = createWorkbenchRow([10, 20, 150, 20], { editor: 80 }, 40, 60);
+			assert.deepStrictEqual(sizes(), [10, 40, 90, 60]);
+		});
 
 		test('a view with a low priority loses the size squeezed from it when there is no locked size', () => {
 			const { splitview, sizes } = createWorkbenchRow();
