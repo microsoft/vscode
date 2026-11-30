@@ -25,6 +25,8 @@ import { isEqualOrParent, joinPath } from '../../../../base/common/resources.js'
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
+import { IAgentModelRouterRoute } from '../../../../platform/agentHost/common/meta/agentModelMeta.js';
+import { ModelRouterSwitching } from '../../../../platform/agentHost/common/modelRouter.js';
 import { parseProviderQualifiedModelId } from '../../../../platform/agentHost/common/providerQualifiedModelId.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
@@ -166,15 +168,6 @@ export enum ChatImageMimeType {
 	BMP = 'image/bmp',
 }
 
-/**
- * Specifies the detail level of the image.
- */
-export enum ImageDetailLevel {
-	Low = 'low',
-	High = 'high'
-}
-
-
 export interface IChatMessageToolResultPart {
 	type: 'tool_result';
 	toolCallId: string;
@@ -224,18 +217,7 @@ export interface IChatResponseThinkingPart {
 	metadata?: { readonly [key: string]: any };
 }
 
-export interface IChatResponsePullRequestPart {
-	type: 'pullRequest';
-	uri: URI;
-	title: string;
-	description: string;
-	author: string;
-	linkTag: string;
-}
-
 export type IChatResponsePart = IChatResponseTextPart | IChatResponseToolUsePart | IChatResponseDataPart | IChatResponseThinkingPart;
-
-export type IExtendedChatResponsePart = IChatResponsePullRequestPart;
 
 export interface ILanguageModelConfigurationSchema extends IJSONSchema {
 	properties?: {
@@ -349,8 +331,12 @@ export interface ILanguageModelChatMetadata {
 		 */
 		readonly sourceId?: string;
 	};
-	/** A file that the model picker's Details opens instead of its details card, such as a model router's file. */
+	/** The file that defines the model, such as a model router's file, which its details in the model picker link to. */
 	readonly detailsResource?: UriComponents;
+	/** A model router's routes in its file's order, which its details in the model picker list. A chat starts on the first when none clearly fits. */
+	readonly modelRouterRoutes?: readonly IAgentModelRouterRoute[];
+	/** Whether a chat on a model router can move to another route after its first message (`auto`) or keeps that route (`first-turn`). Absent when there is nothing to switch between. */
+	readonly modelRouterSwitching?: ModelRouterSwitching;
 	/**
 	 * For an agent-host copy of an extension-provided BYOK model, the identifier the
 	 * original model is registered under in the renderer's LM service
@@ -429,6 +415,14 @@ export namespace ILanguageModelChatMetadata {
 	/** Whether the model has a promo message to surface, including message-only (0%) promos. */
 	export function hasPromoMessage(metadata: ILanguageModelChatMetadata): metadata is ILanguageModelChatMetadata & { readonly promo: NonNullable<ILanguageModelChatMetadata['promo']> } {
 		return !!metadata.promo && metadata.promo.discountPercent >= 0 && !!metadata.promo.message;
+	}
+
+	/** Warning categories that mean the model itself is going away. */
+	const RETIREMENT_WARNING_CODES: ReadonlySet<string> = new Set(['model_pending_deprecation', 'model_deprecated']);
+
+	/** Whether the model is retiring, which its provider reports as a warning category. */
+	export function isRetiring(metadata: Pick<ILanguageModelChatMetadata, 'warningText'>): boolean {
+		return Object.keys(metadata.warningText ?? {}).some(code => RETIREMENT_WARNING_CODES.has(code));
 	}
 
 	/**
@@ -579,12 +573,6 @@ export interface ILanguageModelChatProvider {
 	provideLanguageModelChatInfo(options: ILanguageModelChatInfoOptions, token: CancellationToken): Promise<ILanguageModelChatMetadataAndIdentifier[]>;
 	sendChatRequest(modelId: string, messages: IChatMessage[], from: ExtensionIdentifier | undefined, options: ILanguageModelChatRequestOptions, token: CancellationToken): Promise<ILanguageModelChatResponse>;
 	provideTokenCount(modelId: string, message: string | IChatMessage, token: CancellationToken): Promise<number>;
-}
-
-export interface ILanguageModelChat {
-	metadata: ILanguageModelChatMetadata;
-	sendChatRequest(messages: IChatMessage[], from: ExtensionIdentifier | undefined, options: ILanguageModelChatRequestOptions, token: CancellationToken): Promise<ILanguageModelChatResponse>;
-	provideTokenCount(message: string | IChatMessage, token: CancellationToken): Promise<number>;
 }
 
 export interface ILanguageModelChatSelector {

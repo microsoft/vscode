@@ -19,6 +19,9 @@ export interface IDevContainerShellResult {
 	readonly code: number;
 }
 
+/** The shell exited, failing its pending and later commands. */
+export class DevContainerShellExitedError extends Error { }
+
 /**
  * Runs commands one at a time through one long-lived `/bin/sh` in the
  * container, because each Dev Container CLI exec takes seconds to start.
@@ -59,7 +62,7 @@ export class DevContainerShell implements IDisposable {
 			if (stderr) {
 				this._reportOutput(`${stderr}\n`);
 			}
-			this._fail(new Error(localize('devContainerShell.exited', "Dev Container shell exited ({0}): {1}", signal ?? `exit ${code}`, stderr)));
+			this._fail(new DevContainerShellExitedError(localize('devContainerShell.exited', "Dev Container shell exited ({0}): {1}", signal ?? `exit ${code}`, stderr)));
 		});
 		this._cancellationListener = token.onCancellationRequested(() => this.dispose());
 		if (token.isCancellationRequested) {

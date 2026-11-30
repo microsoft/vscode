@@ -21,15 +21,21 @@ import { ViewEventHandler } from '../../common/viewEventHandler.js';
 import { EditorOption } from '../../common/config/editorOptions.js';
 import { NavigationCommandRevealType } from '../coreCommands.js';
 import { MouseWheelClassifier } from '../../../base/browser/ui/scrollbar/scrollableElement.js';
-import type { ViewLinesGpu } from '../viewParts/viewLinesGpu/viewLinesGpu.js';
 import { TopBottomDragScrolling, LeftRightDragScrolling } from './dragScrolling.js';
 import { TextDirection } from '../../common/model.js';
+import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../base/browser/ui/mouseCursor/mouseCursor.js';
+
+export interface IViewLineHitTestProvider {
+	getLineWidth(lineNumber: number): number | undefined;
+	getPositionAtCoordinate(lineNumber: number, mouseContentHorizontalOffset: number): Position | undefined;
+}
 
 export interface IPointerHandlerHelper {
 	viewDomNode: HTMLElement;
+	marginDomNode: HTMLElement;
 	linesContentDomNode: HTMLElement;
 	viewLinesDomNode: HTMLElement;
-	viewLinesGpu: ViewLinesGpu | undefined;
+	viewLineHitTestProvider: IViewLineHitTestProvider | undefined;
 
 	focusTextArea(): void;
 	dispatchTextAreaEvent(event: CustomEvent): void;
@@ -282,9 +288,14 @@ export class MouseHandler extends ViewEventHandler {
 			return;
 		}
 
+		const target = this._createMouseTarget(e, true);
+		// Show the text cursor where a click in the margin places the cursor (see `MouseTargetFactory._hitTestMargin`)
+		const options = this._context.configuration.options;
+		const isContentInMargin = target.type === MouseTargetType.CONTENT_EMPTY && e.relativePos.x < options.get(EditorOption.layoutInfo).contentLeft;
+		this.viewHelper.marginDomNode.classList.toggle(MOUSE_CURSOR_TEXT_CSS_CLASS_NAME, isContentInMargin && options.get(EditorOption.mouseStyle) === 'text');
 		this.viewController.emitMouseMove({
 			event: e,
-			target: this._createMouseTarget(e, true)
+			target
 		});
 	}
 
@@ -293,6 +304,7 @@ export class MouseHandler extends ViewEventHandler {
 			this._mouseLeaveMonitor.dispose();
 			this._mouseLeaveMonitor = null;
 		}
+		this.viewHelper.marginDomNode.classList.remove(MOUSE_CURSOR_TEXT_CSS_CLASS_NAME);
 		this.lastMouseLeaveTime = (new Date()).getTime();
 		this.viewController.emitMouseLeave({
 			event: e,

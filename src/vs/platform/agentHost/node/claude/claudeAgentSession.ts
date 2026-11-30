@@ -471,7 +471,17 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		super();
 		this._chatChannelUri = chatChannelUri;
 		this.project = project;
-		this._register(this._configurationService.onDidRootConfigChange(() => this.markMcpConfigurationDirty()));
+		// `onDidRootConfigChange` fires for every root-config key, including transient status values other providers
+		// publish (e.g. Copilot's model catalog status). Only rebuild the SDK for the root inputs of the GitHub MCP server.
+		let gitHubMcpServerEnabled = this._isGitHubMcpServerEnabled();
+		this._register(this._configurationService.onDidRootConfigChange(() => {
+			const enabled = this._isGitHubMcpServerEnabled();
+			if (enabled !== gitHubMcpServerEnabled) {
+				gitHubMcpServerEnabled = enabled;
+				this.markMcpConfigurationDirty();
+			}
+		}));
+		this._register(this._gitHubEndpointService.onDidChange(() => this.markMcpConfigurationDirty()));
 		this._register(this._authenticationService.onDidChangeAuthToken(event => {
 			if (event.resource === this._gitHubEndpointService.getCopilotResource().resource) {
 				this.markMcpConfigurationDirty();
@@ -875,13 +885,17 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		};
 	}
 
+	private _isGitHubMcpServerEnabled(): boolean {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostGitHubMcpServerEnabledConfigKey) !== false;
+	}
+
 	private async _getGitHubMcpServerConfiguration(): Promise<IMcpServerConfiguration | undefined> {
 		const resource = this._gitHubEndpointService.getCopilotResource();
 		const token = this._authenticationService.getAuthToken({
 			resource: resource.resource,
 			scopes: resource.scopes_supported,
 		});
-		if (!token || this._configurationService.getRootValue(platformRootSchema, AgentHostGitHubMcpServerEnabledConfigKey) === false) {
+		if (!token || !this._isGitHubMcpServerEnabled()) {
 			return undefined;
 		}
 		try {
@@ -1339,22 +1353,42 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		/** Phase 12 step 5 — when the confirmation belongs to a subagent context, route it to the subagent session. */
 		readonly parentToolCallId?: string;
 	}): Promise<boolean> {
-		if (!this._pipeline || this._pipeline.isAborted) {
+		const pipeline = this._pipeline;
+		if (!pipeline || pipeline.isAborted) {
 			return Promise.resolve(false);
 		}
-		return this._pendingPermissions.registerAndFire(args.toolUseID, () => {
+		const fire = async () => {
+			let mcpServerName: string | undefined;
+			let mcpToolName: string | undefined;
+			if (args.permissionKind === AgentPermissionKind.Mcp) {
+				try {
+					const serverNames = await pipeline.getMcpServerNames();
+					const matches = [...new Set(serverNames)].filter(name => args.state.toolName.startsWith(`mcp__${toClaudeMcpToolServerName(name)}__`));
+					if (matches.length === 1) {
+						mcpServerName = matches[0];
+						mcpToolName = args.state.toolName.slice(`mcp__${toClaudeMcpToolServerName(mcpServerName)}__`.length);
+					}
+				} catch (error) {
+					this._logService.warn(`[Claude:${this.sessionId}] Failed to resolve MCP permission identity`, error);
+				}
+			}
+			if (!this._pendingPermissions.has(args.toolUseID)) {
+				return;
+			}
 			this._onDidSessionProgress.fire({
 				kind: 'pending_confirmation',
 				chat: this._chatChannelUri,
 				state: args.state,
 				permissionKind: args.permissionKind,
+				...(mcpServerName !== undefined ? { mcpServerName, mcpToolName } : {}),
 				...(args.permissionPath !== undefined ? { permissionPath: args.permissionPath } : {}),
 				...(args.permissionUrl !== undefined ? { permissionUrl: args.permissionUrl } : {}),
 				...(args.shellLanguage !== undefined ? { shellLanguage: args.shellLanguage } : {}),
 				...(args.shellCommand !== undefined ? { shellCommand: args.shellCommand } : {}),
 				...(args.parentToolCallId !== undefined ? { parentToolCallId: args.parentToolCallId } : {}),
 			});
-		});
+		};
+		return this._pendingPermissions.registerAndFire(args.toolUseID, () => { void fire(); });
 	}
 
 	respondToPermissionRequest(requestId: string, approved: boolean): boolean {

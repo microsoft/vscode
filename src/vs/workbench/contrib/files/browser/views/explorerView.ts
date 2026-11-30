@@ -13,6 +13,7 @@ import { IFilesConfiguration, ExplorerFolderContext, FilesExplorerFocusedContext
 import { FileCopiedContext, NEW_FILE_COMMAND_ID, NEW_FOLDER_COMMAND_ID } from '../fileActions.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
+import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { isUntitledWorkspace, IWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IConfigurationService, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
@@ -56,6 +57,7 @@ import { AbstractTreePart } from '../../../../../base/browser/ui/tree/abstractTr
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 
 
 function hasExpandedRootChild(tree: WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>, treeInput: ExplorerItem[]): boolean {
@@ -179,7 +181,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 	static readonly TREE_VIEW_STATE_STORAGE_KEY: string = 'workbench.explorer.treeViewState';
 
-	private tree!: WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>;
+	protected tree!: WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>;
 	private filter!: FilesFilter;
 	private findProvider!: ExplorerFindProvider;
 
@@ -221,6 +223,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
+		@IWorkspaceFolderLocationService private readonly folderLocationService: IWorkspaceFolderLocationService,
 		@IProgressService private readonly progressService: IProgressService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IEditorResolverService private readonly editorResolverService: IEditorResolverService,
@@ -240,7 +243,8 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		@ICommandService protected readonly commandService: ICommandService,
 		@IOpenerService openerService: IOpenerService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
-		@IEnvironmentService private readonly environmentService: IEnvironmentService
+		@IEnvironmentService private readonly environmentService: IEnvironmentService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
@@ -273,6 +277,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 	}
 
 	get name(): string {
+		// The folder's location shows in the window title and the status bar, not here
 		return this.labelService.getWorkspaceLabel(this.contextService.getWorkspace());
 	}
 
@@ -320,7 +325,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		// Expand on drag over
 		this.dragHandler = new DelayedDragHandler(container, () => this.setExpanded(true));
 
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const titleElement = container.querySelector('.title') as HTMLElement;
 		const setHeader = () => {
 			titleElement.textContent = this.name;
@@ -333,7 +338,12 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 			setHeader();
 			this.updateWorkspaceTitleCase();
 		}));
-		this._register(this.contextService.onDidChangeWorkbenchState(() => this.updateWorkspaceTitleCase()));
+		this._register(this.contextService.onDidChangeWorkbenchState(() => {
+			setHeader();
+			this.updateWorkspaceTitleCase();
+		}));
+		// In Agents mode the name follows the folders: the single folder's name, or the mode's name
+		this._register(this.contextService.onDidChangeWorkspaceFolders(setHeader));
 		this._register(this.labelService.onDidChangeFormatters(setHeader));
 		setHeader();
 	}
@@ -385,6 +395,11 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 		// Also handle configuration updates
 		this._register(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
+
+		// The tree shows the single folder or the roots depending on the state, also when the folders stay the same
+		this._register(this.contextService.onDidChangeWorkbenchState(() => this.setTreeInput()));
+		// Entering or leaving Agents mode from a saved workspace can keep both the state and the folders
+		this._register(this.contextService.onDidChangeWorkbenchMode(() => this.setTreeInput()));
 
 		this._register(this.onDidChangeBodyVisibility(async visible => {
 			if (visible) {
@@ -579,6 +594,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		});
 		this._register(this.tree);
 		this._register(this.themeService.onDidColorThemeChange(() => this.tree.rerender()));
+		this._register(this.folderLocationService.onDidChangeLocation(() => this.tree.rerender()));
 
 		// Bind configuration
 		const onDidChangeCompressionConfiguration = Event.filter(this.configurationService.onDidChangeConfiguration, e => e.affectsConfiguration('explorer.compactFolders'));
@@ -827,10 +843,21 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 	override getOptimalWidth(): number {
 		const parentNode = this.tree.getHTMLElement();
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const childNodes = ([] as HTMLElement[]).slice.call(parentNode.querySelectorAll('.explorer-item .label-name')); // select all file labels
 
 		return DOM.getLargestChildWidth(parentNode, childNodes);
+	}
+
+	/**
+	 * Whether the tree shows the single folder's contents without its root: in a folder window,
+	 * and in an editor window in Agents mode with exactly one folder mounted.
+	 */
+	private showsSingleFolder(roots: readonly ExplorerItem[]): boolean {
+		if (this.contextService.getWorkbenchState() === WorkbenchState.FOLDER) {
+			return true;
+		}
+		return roots.length === 1 && this.agentsModeService.isActive;
 	}
 
 	setTreeInput(): Promise<void> {
@@ -848,7 +875,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 		const roots = this.explorerService.roots;
 		let input: ExplorerItem | ExplorerItem[] = roots[0];
-		if (this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER || roots[0].error) {
+		if (!this.showsSingleFolder(roots) || roots[0].error) {
 			// Display roots only when multi folder workspace
 			input = roots;
 		}
