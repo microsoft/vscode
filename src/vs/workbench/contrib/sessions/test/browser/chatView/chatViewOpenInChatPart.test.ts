@@ -19,8 +19,13 @@ import { IActionViewItemService } from '../../../../../../platform/actions/brows
 import { ContextKeyExpression, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { extUri } from '../../../../../../base/common/resources.js';
+import { TestWorkspace, testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IViewDescriptor, IViewDescriptorService, ViewContainer } from '../../../../../common/views.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
@@ -32,6 +37,8 @@ import { ChatViewHostService } from '../../../../chat/browser/widgetHosts/viewPa
 import { IAgentsChatPartService } from '../../../browser/agentsView/agentsChatPart.js';
 import { IAgentsChatPartFrame } from '../../../browser/agentsView/agentsChatPartFrame.js';
 import { IAgentsViewProvidersService } from '../../../browser/agentsView/agentsViewProviders.js';
+import { EditorWindowSessionsService } from '../../../browser/agentsView/editorWindowSessionsService.js';
+import { storeUserSelectedSessionType } from '../../../../chat/common/chatSessionTypePreference.js';
 import { IEditorWindowSessionsPresenter, IEditorWindowSessionsPresenterService } from '../../../browser/editorWindow/editorWindowSessionsPresenter.js';
 import { ChatEditorInput } from '../../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
@@ -43,12 +50,14 @@ import { ActiveAuxiliaryContext, RemoteNameContext } from '../../../../../common
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { isUntitledChatSession, LocalChatSessionUri } from '../../../../chat/common/model/chatUri.js';
 import { IChatRequestVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
-import { IChat, ISession, SessionStatus } from '../../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionType, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { IEditorWindowShownChat, IEditorWindowShownChatBindOptions, IEditorWindowShownChatService } from '../../../browser/agentsView/editorWindowMainSessionHost.js';
-import { ChatConfiguration, ChatViewSessionsOpenChatIn, getDefaultNewChatSessionTypeAndReason } from '../../../../chat/common/constants.js';
+import { ChatConfiguration, ChatViewSessionsOpenChatIn, getDefaultNewChatSessionTypeAndReason, isEditorLocalAgentEnabled } from '../../../../chat/common/constants.js';
 import { NewChatAction } from '../../../../chat/browser/actions/chatNewActions.js';
 import { IChatSessionsService, localChatSessionType, SessionType } from '../../../../chat/common/chatSessionsService.js';
 import { MockChatSessionsService } from '../../../../chat/test/common/mockChatSessionsService.js';
+import { AgentHostNewSessionFolderService, IAgentHostNewSessionFolderService } from '../../../../chat/browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
+import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -93,7 +102,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(options: { remote?: boolean; sessionsWindow?: boolean; setting?: boolean; orientation?: string; chatEnabled?: boolean; agentEnabled?: boolean; chatViewShows?: URI; lateHost?: boolean; partDeclinesNewChat?: boolean; localChatsShown?: boolean; partComposerInput?: string; viewOpenShows?: URI | null; duringNewChat?: () => void; duringReveal?: () => void; partParks?: boolean; chatOpenIn?: string; chatPartEnabledByOther?: boolean; agentsMode?: boolean } = {}) {
+	function setup(options: { remote?: boolean; sessionsWindow?: boolean; setting?: boolean; orientation?: string; chatEnabled?: boolean; agentEnabled?: boolean; chatViewShows?: URI; lateHost?: boolean; partDeclinesNewChat?: boolean; localChatsShown?: boolean; partComposerInput?: string; viewOpenShows?: URI | null; duringNewChat?: () => void; duringReveal?: () => void; partParks?: boolean; chatOpenIn?: string; chatPartEnabledByOther?: boolean; agentsMode?: boolean; stable?: boolean; partClose?: Promise<void>; prepareEditorOpen?: () => Promise<void> } = {}) {
 		const configurationService = new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsOpenChatIn]: options.chatOpenIn ?? openChatIn(options.setting ?? false), [ChatConfiguration.ChatViewSessionsOrientation]: options.orientation ?? 'sideBySide', [ChatConfiguration.AgentEnabled]: options.agentEnabled ?? true });
 		const contextKeyService = store.add(new ContextKeyService(configurationService));
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(options.chatEnabled ?? true);
@@ -105,12 +114,13 @@ suite('ChatViewOpenInChatPartContribution', () => {
 
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IContextKeyService, contextKeyService);
+		instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options.stable ? 'stable' : 'insider' }));
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority: options.remote ? 'remote' : undefined, isSessionsWindow: !!options.sessionsWindow }));
 		const handovers: string[] = [];
 		instantiationService.stub(IEditorWindowChatPartService, upcastPartial<IEditorWindowChatPartService>({
 			enabled: constObservable(!!options.chatPartEnabledByOther),
 			enable: (o: IEditorWindowChatPartOptions): IDisposable => { chatPartOptions.push(o); return toDisposable(() => { }); },
-			closeChat: async resource => { handovers.push(`part closes ${resource.path}`); },
+			closeChat: async resource => { handovers.push(`part closes ${resource.path}`); await options.partClose; },
 			parkComposerInput: () => {
 				handovers.push(options.partParks === false ? 'part keeps its composer input' : 'part parks its composer input');
 				return options.partParks !== false;
@@ -146,13 +156,51 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		const partComposer = options.partComposerInput !== undefined ? new FakeChatWidget(options.partComposerInput) : undefined;
 		const widgets = new Map<string, FakeChatWidget>();
 		const widgetOf = (resource: URI | undefined) => (resource && widgets.get(resource.toString())) as IChatWidget | undefined;
+		const defaultFolder = URI.file('/default-workspace-folder');
+		const composerFolder = URI.file('/other-workspace-folder');
+		const foldersAtOpen = new Map<string, URI | undefined>();
+		const workspace = testWorkspace(defaultFolder, composerFolder);
+		const errors: string[] = [];
+		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({
+			error: message => { errors.push(String(message)); },
+		}));
+		instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: resource => resource.path }));
+		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+		const workspaceContextService = upcastPartial<IWorkspaceContextService>({
+			getWorkspace: () => workspace,
+			onDidChangeWorkspaceFolders: Event.None,
+		});
+		instantiationService.stub(IWorkspaceContextService, workspaceContextService);
+		const storageService = store.add(new TestStorageService());
+		instantiationService.stub(IStorageService, storageService);
+		const chatSessionsService = new MockChatSessionsService();
+		instantiationService.stub(IChatSessionsService, chatSessionsService);
+		instantiationService.stub(IAgentHostEnablementService, upcastPartial<IAgentHostEnablementService>({ enabled: constObservable(true), managedSandboxEnforced: constObservable(false) }));
+		instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
+		instantiationService.stub(ILanguageModelsService, upcastPartial<ILanguageModelsService>({}));
+		const draftFolders = store.add(new AgentHostNewSessionFolderService(
+			upcastPartial<IChatService>({ onDidDisposeSession: Event.None }),
+			workspaceContextService,
+			upcastPartial<IUriIdentityService>({ extUri }),
+		));
+		instantiationService.stub(IAgentHostNewSessionFolderService, draftFolders);
 		const editorOpens: { resource: URI; target: unknown; revealIfOpened: boolean | undefined; pinned?: boolean }[] = [];
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
 			getWidgetBySessionResource: resource => widgetOf(resource),
-			openSession: async (resource, target, openOptions) => { editorOpens.push({ resource, target, revealIfOpened: openOptions?.revealIfOpened, pinned: openOptions?.pinned }); return undefined; },
+			openSession: async (resource, target, openOptions, token) => {
+				foldersAtOpen.set(resource.toString(), draftFolders.resolveNewSessionPrimary(resource));
+				if (options.prepareEditorOpen) {
+					await options.prepareEditorOpen();
+				}
+				if (!token?.isCancellationRequested) {
+					editorOpens.push({ resource, target, revealIfOpened: openOptions?.revealIfOpened, pinned: openOptions?.pinned });
+				}
+				return undefined;
+			},
 		}));
 		const presenters: IEditorWindowSessionsPresenter[] = [];
 		instantiationService.stub(IEditorWindowSessionsPresenterService, upcastPartial<IEditorWindowSessionsPresenterService>({
+			presenter: derived(() => presenters.at(-1)!),
 			registerPresenter: presenter => { presenters.push(presenter); return toDisposable(() => presenters.splice(presenters.indexOf(presenter), 1)); },
 		}));
 		// The chat editors that are open, the active one last, with the chat they show
@@ -167,15 +215,31 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			closeEditors: async editors => { closedEditors.push(...editors.map(({ editor }) => (editor as ChatEditorInput).sessionResource!.path)); },
 		}));
 		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+			getAllProviderSessionTypes: () => [{ providerId: 'local-agent-host', sessionType: upcastPartial<ISessionType>({ id: 'claude', label: 'Claude', chatSessionType: SessionType.AgentHostClaude }) }],
 			onDidChangeSession: Event.None,
 			getSessionForChatResource: chatOfResource,
 			markRead: async () => true,
 		}));
 		const bindings: { shown: IObservable<IEditorWindowShownChat | undefined>; options: IEditorWindowShownChatBindOptions | undefined }[] = [];
+		const shownOverride = observableValue<IObservable<IEditorWindowShownChat | undefined> | undefined>('shownOverride', undefined);
 		instantiationService.stub(IEditorWindowShownChatService, upcastPartial<IEditorWindowShownChatService>({
-			bind: (shown, bindOptions) => { bindings.push({ shown, options: bindOptions }); return toDisposable(() => bindings.splice(bindings.findIndex(binding => binding.shown === shown), 1)); },
-			// The chat shown in the window: the chat part's, or else the Chat view's
+			bind: (shown, bindOptions) => {
+				bindings.push({ shown, options: bindOptions });
+				if (bindOptions?.override) {
+					shownOverride.set(shown, undefined);
+				}
+				return toDisposable(() => {
+					bindings.splice(bindings.findIndex(binding => binding.shown === shown), 1);
+					if (shownOverride.get() === shown) {
+						shownOverride.set(undefined, undefined);
+					}
+				});
+			},
 			shown: derived(reader => {
+				const override = shownOverride.read(reader);
+				if (override) {
+					return override.read(reader);
+				}
 				const resource = shown.part.read(reader) ?? shown.view.read(reader);
 				return resource && upcastPartial<IEditorWindowShownChat>({ session: upcastPartial<ISession>({ status: constObservable(isUntitledChatSession(resource) ? SessionStatus.Untitled : SessionStatus.Completed) }), chat: upcastPartial<IChat>({ resource }) });
 			}),
@@ -255,12 +319,13 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			runtime: runtimeOptions.map(o => o.viewIds),
 			runtimeHeld,
 		});
-		const setSetting = async (value: boolean) => {
-			await configurationService.setUserConfiguration(ChatConfiguration.ChatViewSessionsOpenChatIn, openChatIn(value));
+		const setLocation = async (value: ChatViewSessionsOpenChatIn) => {
+			await configurationService.setUserConfiguration(ChatConfiguration.ChatViewSessionsOpenChatIn, value);
 			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([ChatConfiguration.ChatViewSessionsOpenChatIn]), affectsConfiguration: key => key === ChatConfiguration.ChatViewSessionsOpenChatIn }));
 			// The handover runs once the hosts changed
 			await timeout(0);
 		};
+		const setSetting = (value: boolean) => setLocation(openChatIn(value));
 		// As the window enters or leaves the mode, the mode's default of the setting changes before the mode reports the change
 		const setAgentsMode = async (active: boolean, options?: { setting: boolean }) => {
 			agentsModeActive = active;
@@ -277,8 +342,134 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			}
 			activeEditorChanged.fire();
 		};
-		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, reportView, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode };
+		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, reportView, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode, defaultFolder, composerFolder, foldersAtOpen, errors, instantiationService, storageService, chatSessionsService };
 	}
+
+	for (const pick of [false, true]) {
+		test(`after leaving Agents mode, returning ${pick ? 'uses an explicit Panel pick' : 'keeps the retained chat instead of a restored Panel chat'}`, async () => {
+			const panel = URI.parse('agent-host-copilot:/panel-chat');
+			const retained = URI.parse('agent-host-copilot:/retained-chat');
+			const window = setup({ chatViewShows: panel });
+			await window.setAgentsMode(true, { setting: true });
+			window.shown.part.set(retained, undefined);
+			await window.setAgentsMode(false, { setting: false });
+			window.reportView('restore');
+			if (pick) {
+				window.reportView('open');
+			}
+			await window.setAgentsMode(true, { setting: true });
+			assert.deepStrictEqual({ chat: window.shown.part.get(), editors: window.editorOpens }, { chat: pick ? panel : retained, editors: [] });
+		});
+	}
+
+	test('after leaving Agents mode, switching the Panel to Editor Area opens its shown chat in a pinned editor', async () => {
+		const panel = URI.parse('agent-host-copilot:/panel-chat');
+		const retained = URI.parse('agent-host-copilot:/retained-chat');
+		const window = setup({ chatViewShows: panel });
+		await window.setAgentsMode(true, { setting: true });
+		window.shown.part.set(retained, undefined);
+		await window.setAgentsMode(false, { setting: false });
+		window.reportView('open');
+		await window.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		assert.deepStrictEqual({
+			editors: window.editorOpens,
+			sessionsOnly: window.sessionsOnly.get(),
+			retained: window.shown.part.get(),
+		}, {
+			editors: [{ resource: panel, target: ACTIVE_GROUP, pinned: true, revealIfOpened: true }],
+			sessionsOnly: true,
+			retained,
+		});
+	});
+
+	test('switching to Editor Area opens the shown session as a pinned editor from either chat host', async () => {
+		const resource = URI.parse('agent-host-copilot:/session-1');
+		const panel = setup({ chatViewShows: resource });
+		const area = setup({ setting: true });
+		area.shown.part.set(resource, undefined);
+		area.activateChatEditor(URI.parse('agent-host-copilot:/another-session'));
+		await panel.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await area.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		const pinnedEditor = [{ resource, target: ACTIVE_GROUP, pinned: true, revealIfOpened: true }];
+		assert.deepStrictEqual({
+			panel: panel.editorOpens,
+			area: area.editorOpens,
+			handover: area.handovers,
+		}, {
+			panel: pinnedEditor,
+			area: pinnedEditor,
+			handover: ['view opens /session-1', 'part closes /session-1'],
+		});
+	});
+
+	test('does not move the shown chat to Editor Area at startup, on Stable, or for drafts or local chats', async () => {
+		const resource = URI.parse('agent-host-copilot:/session-1');
+		const startup = setup({ chatOpenIn: ChatViewSessionsOpenChatIn.EditorArea, chatViewShows: resource });
+		const stable = setup({ stable: true, chatViewShows: resource });
+		const draft = setup({ chatViewShows: URI.parse('agent-host-copilot:/untitled-new') });
+		const local = setup({ chatViewShows: LocalChatSessionUri.forSession('local-chat') });
+		for (const fixture of [stable, draft, local]) {
+			await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		}
+		assert.deepStrictEqual([startup.editorOpens, stable.editorOpens, draft.editorOpens, local.editorOpens], [[], [], [], []]);
+	});
+
+	test('switching locations again cancels an Editor Area move waiting on the Chat Area handover', async () => {
+		const partClose = new DeferredPromise<void>();
+		const fixture = setup({ setting: true, partClose: partClose.p });
+		fixture.shown.part.set(URI.parse('agent-host-copilot:/session-1'), undefined);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatPanel);
+		await partClose.complete();
+		await timeout(0);
+		assert.deepStrictEqual({ opens: fixture.editorOpens, handovers: fixture.handovers }, {
+			opens: [],
+			handovers: ['view opens /session-1', 'part closes /session-1'],
+		});
+	});
+
+	test('switching to Editor Area hides the Chat input without discarding the local chat when switching back', async () => {
+		const resource = LocalChatSessionUri.forSession('local-chat');
+		const fixture = setup({ chatViewShows: resource });
+		fixture.viewReason.set('restore', undefined);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		const withLocalChat = { sessionsOnly: fixture.sessionsOnly.get(), hidden: fixture.localChatAvailability.hidden.get(), shown: fixture.shown.view.get(), editors: [...fixture.editorOpens] };
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatPanel);
+		assert.deepStrictEqual({ withLocalChat, afterSwitchingBack: fixture.shown.view.get() }, {
+			withLocalChat: { sessionsOnly: true, hidden: true, shown: resource, editors: [] },
+			afterSwitchingBack: resource,
+		});
+	});
+
+	test('Editor Area keeps a restored local chat behind the sessions list and does not offer a new local chat', () => {
+		const fixture = setup({ chatOpenIn: ChatViewSessionsOpenChatIn.EditorArea, orientation: 'stacked' });
+		transaction(tx => {
+			fixture.viewReason.set('restore', tx);
+			fixture.shown.view.set(LocalChatSessionUri.forSession('restored-local-chat'), tx);
+		});
+		assert.deepStrictEqual({
+			restoredSessionsOnly: fixture.sessionsOnly.get(),
+			newLocalChatOffered: isEditorLocalAgentEnabled(fixture.configurationService, TestWorkspace, false, fixture.localChatAvailability.hidden.get()),
+		}, { restoredSessionsOnly: true, newLocalChatOffered: false });
+	});
+
+	test('switching back to Chat Panel cancels an Editor Area move already preparing to open', async () => {
+		const started = new DeferredPromise<void>();
+		const finish = new DeferredPromise<void>();
+		const fixture = setup({
+			chatViewShows: URI.parse('agent-host-copilot:/session-1'),
+			prepareEditorOpen: async () => {
+				await started.complete();
+				await finish.p;
+			},
+		});
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await started.p;
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatPanel);
+		await finish.complete();
+		await timeout(0);
+		assert.deepStrictEqual(fixture.editorOpens, []);
+	});
 
 	test('editorArea opens the chats of sessions as editors, revealing one that is open, and does not use the chat part', async () => {
 		const chat = URI.parse('agent-host-copilot:/session-1');
@@ -302,6 +493,73 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		});
 	});
 
+	test('switching to Editor Area opens a new composer in an editor without opening one in the Chat view', async () => {
+		const fixture = setup();
+		const panel = fixture.sessionsOnly.get();
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatArea);
+		const area = fixture.sessionsOnly.get();
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		const editor = fixture.sessionsOnly.get();
+		const beforeNew = fixture.handovers.length;
+		await fixture.presenters.at(-1)?.openComposer(undefined);
+		const viewNewChats = fixture.handovers.slice(beforeNew);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.ChatPanel);
+		assert.deepStrictEqual({
+			visibility: [panel, area, editor, fixture.sessionsOnly.get()],
+			viewNewChats,
+			editorTargets: fixture.editorOpens.map(open => open.target),
+		}, {
+			visibility: [false, true, true, false],
+			viewNewChats: [],
+			editorTargets: [ACTIVE_GROUP],
+		});
+	});
+
+	test('Editor Area resolves default and provider drafts, and sets the explicit folder before opening', async () => {
+		const fixture = setup({ chatOpenIn: 'editorArea' });
+		const presenter = fixture.presenters[0];
+		await presenter.openComposer(undefined);
+		await presenter.openComposer({ providerId: 'local-agent-host', sessionTypeId: 'claude' });
+		await presenter.openComposer({ folderUri: fixture.composerFolder });
+		await presenter.openComposer(undefined);
+		assert.deepStrictEqual(fixture.editorOpens.map(({ resource }) => [resource.scheme, fixture.foldersAtOpen.get(resource.toString())?.path]), [
+			[SessionType.AgentHostCopilot, fixture.defaultFolder.path],
+			[SessionType.AgentHostClaude, fixture.defaultFolder.path],
+			[SessionType.AgentHostCopilot, fixture.composerFolder.path],
+			[SessionType.AgentHostCopilot, fixture.defaultFolder.path],
+		]);
+	});
+
+	test('Editor Area opens the remembered Cloud chat from plain New, but rejects an explicitly requested folder', async () => {
+		const fixture = setup({ chatOpenIn: 'editorArea' });
+		fixture.chatSessionsService.setContributions([{ type: SessionType.CopilotCloud, name: 'cloud', displayName: 'Cloud', description: 'Cloud' }]);
+		storeUserSelectedSessionType(fixture.storageService, SessionType.CopilotCloud);
+		const sessionsService = store.add(fixture.instantiationService.createInstance(EditorWindowSessionsService));
+		await sessionsService.openNewSession();
+		await sessionsService.openNewSession({ folderUri: fixture.defaultFolder });
+		assert.deepStrictEqual({
+			opened: fixture.editorOpens.map(open => open.resource.scheme),
+			errors: fixture.errors.map(message => message.includes(fixture.defaultFolder.path) && message.includes('does not accept a folder')),
+		}, { opened: [SessionType.CopilotCloud], errors: [true] });
+	});
+
+	test('Editor Area reports unsupported folders and Dev Containers without opening a draft', async () => {
+		const fixture = setup({ chatOpenIn: 'editorArea' });
+		const presenter = fixture.presenters[0];
+		await presenter.openComposer({ folderUri: URI.file('/outside/worktree') });
+		await presenter.openComposer({ folderUri: fixture.composerFolder, requireDevContainer: true });
+		await presenter.openComposer({ folderUri: fixture.composerFolder, sessionTypeId: SessionType.CopilotCloud });
+		assert.deepStrictEqual({
+			opens: fixture.editorOpens,
+			handovers: fixture.handovers,
+			errors: fixture.errors.map((message, index) => [
+				message.includes(index === 0 ? '/outside/worktree' : fixture.composerFolder.path),
+				message.includes('Switch Show Chat In to Chat Area'),
+				message.includes(['not a workspace folder', 'do not support Dev Containers', 'does not accept a folder'][index]),
+			]),
+		}, { opens: [], handovers: [], errors: [[true, true, true], [true, true, true], [true, true, true]] });
+	});
+
 	test('editorArea shows the Chat view as chatArea does, only its sessions, and chatPanel keeps its chat', () => {
 		const shows = (chatOpenIn: string) => {
 			const fixture = setup({ chatOpenIn });
@@ -309,15 +567,15 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		};
 		const chatArea = shows('chatArea');
 		assert.deepStrictEqual({ editorArea: shows('editorArea'), chatArea, chatPanel: shows('chatPanel') }, {
-			editorArea: chatArea,
+			editorArea: { registered: [{ chatsOpenElsewhere: true, newChatsOpenInEditor: true }], sessionsOnly: true, localChatHidden: true },
 			chatArea: { registered: [{ chatsOpenElsewhere: true }], sessionsOnly: true, localChatHidden: true },
 			chatPanel: { registered: [], sessionsOnly: false, localChatHidden: false },
 		});
 	});
 
-	test('editorArea opens the chat that the first request of the Chat view\'s new chat commits as a pinned editor, also of a new chat revealed before its request', () => {
-		const run = (chatOpenIn: string) => {
-			const { shown, viewHostsNewChat, viewReason, editorOpens } = setup({ chatOpenIn });
+	test('Editor Area keeps the legacy commit handover on Stable only', () => {
+		const run = (chatOpenIn: string, stable = false) => {
+			const { shown, viewHostsNewChat, viewReason, editorOpens } = setup({ chatOpenIn, stable });
 			// New Chat shows the composer, whose first request commits the chat
 			transaction(tx => {
 				viewHostsNewChat.set(true, tx);
@@ -344,8 +602,9 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			});
 			return editorOpens.map(open => `${open.resource.path} ${open.target === ACTIVE_GROUP ? 'active' : 'other'} pinned=${open.pinned}`);
 		};
-		assert.deepStrictEqual({ editorArea: run('editorArea'), chatArea: run('chatArea'), chatPanel: run('chatPanel') }, {
-			editorArea: ['/session-1 active pinned=true', '/session-2 active pinned=true'],
+		assert.deepStrictEqual({ editorArea: run('editorArea'), stableEditorArea: run('editorArea', true), chatArea: run('chatArea'), chatPanel: run('chatPanel') }, {
+			editorArea: [],
+			stableEditorArea: ['/session-1 active pinned=true', '/session-2 active pinned=true'],
 			chatArea: [],
 			chatPanel: [],
 		});
@@ -542,6 +801,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			stub(IProgressService, {});
 			stub(IContextKeyService, contextKeyService);
 			stub(IConfigurationService, configurationService);
+			stub<IProductService>(IProductService, { quality: 'insider' });
 			stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined, isSessionsWindow: false });
 			stub(IAgentsModeService, { isActive: false, onDidChange: Event.None });
 			stub(ILifecycleService, { when: () => new Promise<void>(() => { }) });

@@ -31,6 +31,7 @@ import { RemoteAgentService } from '../../../../remote/browser/remoteAgentServic
 import { IRemoteAgentService } from '../../../../remote/common/remoteAgentService.js';
 import { UserDataProfileService } from '../../../../userDataProfile/common/userDataProfileService.js';
 import { IUserDataProfileService } from '../../../../userDataProfile/common/userDataProfile.js';
+import { IAgentsModeWillChangeEvent } from '../../../../agentsMode/common/agentsMode.js';
 import { AGENTS_MODE_ENABLED_SETTING, agentsModeEnabledConfiguration, AgentsModeWorkspaceService } from '../../../browser/agents/agentsModeWorkspaceService.js';
 import { WorkspaceService } from '../../../browser/configurationService.js';
 import { IConfigurationCache } from '../../../common/configuration.js';
@@ -126,7 +127,7 @@ suite('AgentsModeWorkspaceService', () => {
 		disposables.add(testObject.onDidChangeWorkbenchState(state => events.push(`state:${state}`)));
 		disposables.add(testObject.onDidChangeWorkbenchScope(scope => events.push(`scope:${scope}`)));
 		disposables.add(testObject.onDidChangeWorkbenchMode(mode => events.push(`workbenchMode:${mode}`)));
-		disposables.add(testObject.onWillChangeAgentsMode(enabled => events.push(`willMode:${enabled}`)));
+		disposables.add(testObject.onWillChangeAgentsMode(e => events.push(`willMode:${e.active}`)));
 		disposables.add(testObject.onDidChangeAgentsMode(enabled => events.push(`mode:${enabled}`)));
 		disposables.add(testObject.onDidChangeConfiguration(e => {
 			for (const key of ['agentsMode.modeDefault', 'agentsMode.agentsDefault', 'agentsMode.userWins', 'agentsMode.readOnly', 'agentsMode.modeReadOnly']) {
@@ -163,6 +164,15 @@ suite('AgentsModeWorkspaceService', () => {
 			inMode: 'Unable to write agentsMode.modeReadOnly because it is read-only in Agents mode.',
 			editor: 'changed',
 		});
+	}));
+
+	test('reports going back into the mode with the workspace it left as resumed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const events: IAgentsModeWillChangeEvent[] = [];
+		disposables.add(testObject.onWillChangeAgentsMode(e => events.push(e)));
+		await testObject.setAgentsMode(true);
+		await testObject.setAgentsMode(false);
+		await testObject.setAgentsMode(true, 'empty-window');
+		assert.deepStrictEqual(events, [{ active: true, resumed: false }, { active: false, resumed: false }, { active: true, resumed: true }]);
 	}));
 
 	test('keeps the editor scope apart from the mode scope, fires only on a change, and is about all sessions again on entering the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -253,11 +263,33 @@ suite('AgentsModeWorkspaceService', () => {
 		assert.deepStrictEqual({ folders: testObject.getWorkspace().folders.map(f => f.uri.toString()), folderEvents }, { folders: [folder.toString()], folderEvents: [] });
 	}));
 
-	test('keeps the empty window identity with one mounted folder in the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+	test('names the workspace in the mode after what its folders follow, fires on a change only, and ignores it outside the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const events: string[] = [];
+		disposables.add(testObject.onDidChangeWorkspaceName(() => events.push(testObject.getWorkspace().name ?? '')));
+		testObject.setWorkspaceName('ignored');
+		const outsideMode = testObject.getWorkspace().name;
+		await testObject.setAgentsMode(true);
+		await testObject.addFolders([{ uri: joinPath(ROOT, 'vscode') }, { uri: joinPath(ROOT, 'agent-host-protocol') }]);
+		const inMode = testObject.getWorkspace().name;
+		testObject.setWorkspaceName('VS Code Agent Host');
+		testObject.setWorkspaceName('VS Code Agent Host');
+		const named = testObject.getWorkspace().name;
+		testObject.setWorkspaceName(undefined);
+
+		assert.deepStrictEqual({ outsideMode, inMode, named, unnamed: testObject.getWorkspace().name, events }, {
+			outsideMode: undefined,
+			inMode: 'Agents Window',
+			named: 'VS Code Agent Host',
+			unnamed: 'Agents Window',
+			events: ['Agents Window', 'VS Code Agent Host', 'Agents Window'],
+		});
+	}));
+
+	test('keeps the empty window id with one mounted folder in the mode, with the Agents window\'s workspace file', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		await testObject.setAgentsMode(true);
 		await testObject.addFolders([{ uri: joinPath(ROOT, 'folder') }]);
 
-		assert.deepStrictEqual(toWorkspaceIdentifier(testObject.getWorkspace()), { id: 'empty-window' });
+		assert.deepStrictEqual(toWorkspaceIdentifier(testObject.getWorkspace()), { id: 'empty-window', configPath: TestEnvironmentService.agentSessionsWorkspace });
 	}));
 
 	test('leaving the mode unmounts a moved folder without moving it back first or clearing history', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -349,8 +381,8 @@ suite('AgentsModeWorkspaceService', () => {
 
 		assert.deepStrictEqual({ before, inMode, after, folderSettingEvents }, {
 			before: { workspaceId: 'folder-window', configuration: undefined, folders: [folderUri.toString()], state: WorkbenchState.FOLDER, windowFolders: [folderUri.toString()], folderSetting: 'folder' },
-			// Same identity (storage, backups), with no workspace file of its own: the folders follow the sessions
-			inMode: { workspaceId: 'folder-window', configuration: undefined, folders: [], state: WorkbenchState.WORKSPACE, windowFolders: [folderUri.toString()], folderSetting: 'default' },
+			// Same id (storage, backups), with the Agents window's workspace file: the folders follow the sessions
+			inMode: { workspaceId: 'folder-window', configuration: TestEnvironmentService.agentSessionsWorkspace.toString(), folders: [], state: WorkbenchState.WORKSPACE, windowFolders: [folderUri.toString()], folderSetting: 'default' },
 			after: { workspaceId: 'folder-window', configuration: undefined, folders: [folderUri.toString()], state: WorkbenchState.FOLDER, windowFolders: [folderUri.toString()], folderSetting: 'folder' },
 			folderSettingEvents: ['default', 'folder'],
 		});
@@ -384,6 +416,19 @@ suite('AgentsModeWorkspaceService', () => {
 			'folders:+1-0',
 			`name:${WorkbenchState.FOLDER}`,
 		]);
+	}));
+
+	test('a folder window that mounts its own folder under another name in the mode hears the folder change on leaving', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folderUri = joinPath(ROOT, 'folder');
+		const folderObject = await createWindowWithFolderSetting({ id: 'folder-window', uri: folderUri }, folderUri);
+		await folderObject.setAgentsMode(true);
+		await folderObject.addFolders([{ uri: folderUri, name: 'repository' }]);
+		const events: { added: string[]; removed: string[]; changed: string[]; name: string }[] = [];
+		disposables.add(folderObject.onDidChangeWorkspaceFolders(e => events.push({ added: e.added.map(f => f.name), removed: e.removed.map(f => f.name), changed: e.changed.map(f => f.name), name: folderObject.getWorkspace().folders[0].name })));
+
+		await folderObject.setAgentsMode(false);
+
+		assert.deepStrictEqual(events, [{ added: [], removed: [], changed: ['repository'], name: 'folder' }]);
 	}));
 
 	test('editors open in a folder of a multi-root window hear that its folder settings stop and start applying', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

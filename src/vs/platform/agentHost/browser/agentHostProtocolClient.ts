@@ -79,7 +79,7 @@ import { normalizeLegacyActionEnvelope } from '../common/state/legacyProtocolCom
 import { getAgentHostClientProtocolVersions } from '../common/agentHostProtocolCompatibility.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../common/agentHostChatProviders.js';
 import { compareProtocolVersions } from '../common/state/protocol/version/registry.js';
-import { isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, ProtocolError, ReconnectResultType, JSON_RPC_INTERNAL_ERROR, type ProtocolMessage, type IStateSnapshot, type SubscribeResult, type JsonRpcNotification, type AhpNotification } from '../common/state/sessionProtocol.js';
+import { ClientProtocolError, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, ProtocolError, ReconnectResultType, JSON_RPC_INTERNAL_ERROR, type ProtocolMessage, type IStateSnapshot, type SubscribeResult, type JsonRpcNotification, type AhpNotification } from '../common/state/sessionProtocol.js';
 import { type IVscodeUpgradeResult } from '../common/state/protocolUpgrade.js';
 import { isClientTransport, NonReconnectableTransportError, AgentHostTransportFailureReason, type IProtocolTransport } from '../common/state/sessionTransport.js';
 import { AhpErrorCodes, JsonRpcErrorCodes } from '../common/state/protocol/errors.js';
@@ -166,22 +166,22 @@ const relayChatPageTurns = 10;
 const LIVENESS_TIMEOUT_MS = 20_000;
 
 function connectionTimeoutError(address: string, silenceMs: number): ProtocolError {
-	return new ProtocolError(
+	return new ClientProtocolError(
 		AHP_CLIENT_CONNECTION_CLOSED,
 		`Connection appears dead: ${address}; no data received for ${silenceMs}ms.`,
 	);
 }
 
 function connectionClosedError(address: string): ProtocolError {
-	return new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Connection closed: ${address}`);
+	return new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Connection closed: ${address}`);
 }
 
 function connectionDisposedError(address: string): ProtocolError {
-	return new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Connection disposed: ${address}`);
+	return new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Connection disposed: ${address}`);
 }
 
 function transportLostError(address: string): ProtocolError {
-	return new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Transport lost (reconnecting): ${address}`);
+	return new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Transport lost (reconnecting): ${address}`);
 }
 
 /**
@@ -915,7 +915,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const message = localize('agentHost.reconnectTimedOut', "Automatic reconnect timed out after {0}ms.", this._reconnectPolicy.maxElapsedTimeMs);
 		this._diagnostic('reconnect.timedOut', message);
 		this._logService.warn(`[RemoteAgentHostProtocol] ${message}`);
-		this._handleFatalClose(new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, message));
+		this._handleFatalClose(new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, message));
 	}
 
 	private _checkReconnectState(reconnect: IReconnectState): boolean {
@@ -1011,7 +1011,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._logService.warn(`[RemoteAgentHostProtocol] Connection failed: address=${this._address} clientId=${this._clientId} stage=${stage} durationMs=${watch.elapsed()} pendingRequests=${this._pendingRequests.size}`);
 			const protocolError = error instanceof ProtocolError
 				? error
-				: new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, error instanceof Error ? error.message : String(error));
+				: new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, error instanceof Error ? error.message : String(error));
 			if (protocolError.code === AhpErrorCodes.UnsupportedProtocolVersion) {
 				this._diagnostic('protocol.incompatible', '');
 				this._cancelLivenessTimers();
@@ -1192,7 +1192,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 		if (!userInitiated && hasExhaustedReconnectAttempts(this._reconnectPolicy, reconnect.attempt)) {
 			this._diagnostic('reconnect.exhausted', `attempts=${reconnect.attempt}`);
-			const error = new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Automatic reconnect gave up after ${reconnect.attempt} attempts.`);
+			const error = new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, `Automatic reconnect gave up after ${reconnect.attempt} attempts.`);
 			this._logService.warn(`[RemoteAgentHostProtocol] Automatic reconnect to ${this._address} gave up after ${reconnect.attempt} attempts.`);
 			this._handleFatalClose(error);
 			return;
@@ -1351,7 +1351,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 			if (err instanceof NonReconnectableTransportError) {
 				this._diagnostic(err instanceof InitialAuthenticationError ? 'authentication.failed' : 'reconnect.nonReconnectable', '');
-				const protocolError = new ProtocolError(AHP_CLIENT_CONNECTION_CLOSED, err.message);
+				const protocolError = new ClientProtocolError(AHP_CLIENT_CONNECTION_CLOSED, err.message);
 				this._handleFatalClose(protocolError, err.reason);
 				return;
 			}
@@ -1378,7 +1378,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._freshInitializeRequested = false;
 		try {
 			if (freshInitialize) {
-				throw new ProtocolError(AhpErrorCodes.NotFound, 'A fresh initialize was requested');
+				throw new ClientProtocolError(AhpErrorCodes.NotFound, 'A fresh initialize was requested');
 			}
 			const result = await this._dispatchRequest<CommandMap['reconnect']['result'] & { readonly _meta?: Record<string, unknown> }>('reconnect', {
 				channel: ROOT_STATE_URI,
@@ -1650,7 +1650,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (isExpired(authentication.expiresAt, now)) {
 				this._authentication.delete(key);
 				if (required) {
-					throw new ProtocolError(JSON_RPC_INTERNAL_ERROR, `Authentication expired before restoring ${authentication.params.resource}`);
+					throw new ClientProtocolError(JSON_RPC_INTERNAL_ERROR, `Authentication expired before restoring ${authentication.params.resource}`);
 				}
 				return;
 			}
@@ -2453,7 +2453,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 		const result = await this._sendExtensionRequest(RegisterGitHubEnvironmentExtensionMethod, { accountId, credential, ...(name ? { name } : {}) });
 		if (typeof result?.name !== 'string' || (result.environmentId !== undefined && typeof result.environmentId !== 'string')) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid GitHub environment registration');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid GitHub environment registration');
 		}
 		return result;
 	}
@@ -2482,7 +2482,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		try {
 			const result = await raceCancellationError(measurement, token);
 			if (result.sizeBytes !== undefined && (!Number.isSafeInteger(result.sizeBytes) || result.sizeBytes < 0)) {
-				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree size');
+				throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree size');
 			}
 			return result.sizeBytes;
 		} finally {
@@ -2510,7 +2510,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const result = await this._sendExtensionRequest(SessionWorktreeCleanupExtensionMethod, { session: session.toString(), retry, ...(force ? { force } : {}) });
 		const validated = sessionWorktreeCleanupStatusValidator.validate(result);
 		if (validated.error) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree cleanup status');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree cleanup status');
 		}
 		return validated.content;
 	}
@@ -2522,7 +2522,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const result = await this._sendExtensionRequest(ListManagedWorktreesExtensionMethod, { repositories: repositories.map(repository => repository.toString()) });
 		const validated = managedWorktreesValidator.validate(result);
 		if (validated.error) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree inventory');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid worktree inventory');
 		}
 		return validated.content;
 	}
@@ -2623,7 +2623,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		} : undefined);
 		const mode = toAgentExtensionMode(result.mode);
 		if (!mode || !Array.isArray(result.extensions)) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid extension inventory');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid extension inventory');
 		}
 		const extensions = result.extensions.flatMap((extension, index) => {
 			if (!extension || typeof extension !== 'object'
@@ -2951,7 +2951,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 			const snapshot = result.snapshot;
 			if (!snapshot || !isAhpRootChannel(snapshot.resource) || !hasKey(snapshot.state, { agents: true })) {
-				throw new ProtocolError(JSON_RPC_INTERNAL_ERROR, 'Relay root subscription returned no root snapshot');
+				throw new ClientProtocolError(JSON_RPC_INTERNAL_ERROR, 'Relay root subscription returned no root snapshot');
 			}
 			this._subscriptionManager.handleRootSnapshot(snapshot.state, snapshot.fromSeq);
 			this._serverSeq = Math.max(this._serverSeq, snapshot.fromSeq);
@@ -3009,7 +3009,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 		const resource = URI.parse(result.resource, true);
 		if (resource.scheme !== Schemas.file) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned a non-file session state resource: ${resource.toString()}`);
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned a non-file session state resource: ${resource.toString()}`);
 		}
 		return this.resourceUris.fromAgentHost(resource);
 	}
@@ -3022,18 +3022,18 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			...(progressToken ? { progressToken } : {}),
 		});
 		if (result.kind !== kind) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned ${result.kind} debug logs for a ${kind} request`);
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned ${result.kind} debug logs for a ${kind} request`);
 		}
 		const resource = URI.parse(result.resource, true);
 		if (resource.scheme !== Schemas.file) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned a non-file debug log resource: ${resource.toString()}`);
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent Host returned a non-file debug log resource: ${resource.toString()}`);
 		}
 		if (!Number.isSafeInteger(result.size) || result.size < 0
 			|| !Number.isSafeInteger(result.uncompressedSize) || result.uncompressedSize < 0) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned invalid debug log artifact sizes');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned invalid debug log artifact sizes');
 		}
 		if (!Array.isArray(result.entries) || result.entries.length > AGENT_HOST_DEBUG_LOGS_MAX_ENTRIES) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid debug log artifact manifest');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid debug log artifact manifest');
 		}
 		const entryPaths = new Set<string>();
 		let manifestSize = 0;
@@ -3042,13 +3042,13 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (!entry.path || entry.path.includes('\\') || segments.some((segment: string) => !segment || segment === '.' || segment === '..')
 				|| !Number.isSafeInteger(entry.size) || entry.size < 0
 				|| entryPaths.has(entry.path)) {
-				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid debug log artifact manifest entry');
+				throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid debug log artifact manifest entry');
 			}
 			entryPaths.add(entry.path);
 			manifestSize += entry.size;
 		}
 		if (!Number.isSafeInteger(manifestSize) || manifestSize !== result.uncompressedSize) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host debug log artifact manifest size does not match its declared size');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host debug log artifact manifest size does not match its declared size');
 		}
 		return {
 			kind: result.kind,
@@ -3080,7 +3080,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}, { timeoutMs: 60_000 });
 		const data = decodeBase64(result.data);
 		if (data.byteLength > AGENT_HOST_DEBUG_LOGS_CHUNK_BYTES) {
-			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an oversized debug log chunk');
+			throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an oversized debug log chunk');
 		}
 		return { data, eof: result.eof === true };
 	}
@@ -4222,7 +4222,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const deadline = disposableTimeout(() => {
 				if (this._pendingRequests.get(id)?.deferred === deferred) {
 					this._pendingRequests.delete(id);
-					deferred.error(new ProtocolError(JSON_RPC_INTERNAL_ERROR, `${method} response timed out`));
+					deferred.error(new ClientProtocolError(JSON_RPC_INTERNAL_ERROR, `${method} response timed out`));
 				}
 			}, timeoutMs, this._store);
 			void deferred.p.then(() => deadline.dispose(), () => deadline.dispose());

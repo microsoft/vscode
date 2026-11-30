@@ -14,6 +14,7 @@ export interface EditorViewConfig {
 	/** Newer than 0.0.2, which ignores it. */
 	fontWeight?: number | string;
 	lineHeight: number;
+	letterSpacing?: number;
 	fontLigatures?: boolean;
 	monospaceWidth?: number;
 	/** Newer than 0.0.1, which ignores it. */
@@ -32,6 +33,8 @@ export interface EditorViewConfig {
 	spaceMarker?: string;
 	tabMarker?: string;
 	stopRenderingLineAfter?: number;
+	/** Newer than 0.0.3; defaults to rendering control-character badges. */
+	renderControlCharacters?: boolean;
 	gutterWidth?: number;
 	lineNumbersRight?: number;
 	foldingControlLeft?: number;
@@ -96,25 +99,59 @@ export interface TokenInput {
 	italic?: boolean;
 	underline?: boolean;
 	strikethrough?: boolean;
+	/** The underline and line-through color; omitted means `foreground`. */
+	decorationColor?: number;
 }
 
 export interface LineInput {
 	text: string;
 	tokens?: TokenInput[];
 	gutterLabel?: string;
+	gutterLabelForeground?: number;
 	continuesWithWrappedLine?: boolean;
 	fauxIndentLength?: number;
 	indentGuideCount?: number;
 	activeIndentGuideLevel?: number;
 	foldingControl?: FoldingControlInput;
+	/** Newer than 0.0.3, which ignores it. */
+	endLabels?: LineLabelInput[];
+	/** Ignored unless {@link EditorView.supportsInlineBoxes}. */
+	inlineBoxes?: InlineBoxInput[];
 }
 
-export type DecorationStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'wavy';
+/**
+ * Space and a background around columns `[startColumn, endColumn)`, like a
+ * padded CSS inline element; with equal columns, only space (`width`).
+ */
+export interface InlineBoxInput {
+	startColumn: number;
+	endColumn: number;
+	paddingLeft?: number;
+	paddingRight?: number;
+	width?: number;
+	background?: number;
+	paddingTop?: number;
+	paddingBottom?: number;
+	radii?: [number, number, number, number];
+	verticalAlign?: 'baseline' | 'middle';
+}
+
+/** Text drawn after a line's last character; not part of its columns. */
+export interface LineLabelInput {
+	text: string;
+	foreground: number;
+	bold?: boolean;
+	italic?: boolean;
+	marginLeft?: number;
+	marginRight?: number;
+}
+
+export type DecorationStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'wavy' | 'double';
 export type DecorationKindInput =
 	| { kind: 'background'; color: number }
 	| { kind: 'foreground'; color: number }
 	| { kind: 'underline'; color: number; style?: DecorationStrokeStyle; width?: number; inside?: boolean }
-	| { kind: 'border'; color: number; style?: Exclude<DecorationStrokeStyle, 'wavy'>; width?: number };
+	| { kind: 'border'; color: number; style?: Exclude<DecorationStrokeStyle, 'wavy' | 'double'>; width?: number };
 
 export interface DecorationInput extends SelectionInput {
 	id: number;
@@ -250,6 +287,13 @@ export interface EditorView {
 	 * renderer's WebGPU device. Absent in npm 0.0.1, and `false` on WebGL2.
 	 */
 	readonly supportsSurfaces?: boolean;
+	/**
+	 * The stroke styles decorations can use; a renderer rejects a batch with
+	 * another. Absent in npm 0.0.3 and older, which lack `'double'`.
+	 */
+	readonly decorationStrokeStyles?: readonly DecorationStrokeStyle[];
+	/** Lines' `inlineBoxes` take space and paint. Absent in npm 0.0.3 and older, which ignore them. */
+	readonly supportsInlineBoxes?: boolean;
 	attachSurface?(id: string, canvas: HTMLCanvasElement, width: number, height: number): void;
 	resizeSurface?(id: string, width: number, height: number): void;
 	detachSurface?(id: string): void;

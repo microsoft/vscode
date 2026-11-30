@@ -26,7 +26,7 @@ import { DisposableMap, DisposableStore, ImmortalReference, MutableDisposable, t
 import { autorun, constObservable, derived, ISettableObservable, observableFromEvent, observableValue, runOnChange, type IObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
-import { basename, extUriIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
+import { basename, ExtUri, extUriIgnorePathCase, IExtUri, isEqual } from '../../../../../../base/common/resources.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -49,7 +49,7 @@ import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, buildSubagen
 import { SessionArtifactType, withSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { ActionType, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type ChatAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction, type SessionSummaryChangedParams } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatTurnComplete } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
-import { AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, ClientProtocolError, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import type { AgentChatMoveDestination } from '../../../../../../platform/agentHost/common/agentHostChatMove.js';
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
@@ -86,7 +86,7 @@ import { ILanguageModelsService, type ILanguageModelChatMetadata } from '../../.
 import type { IChatModel, IChatModelInputState, IInputModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ISessionChangeEvent, ISessionsProvider, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { CanvasOpenFailedError } from '../../../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId } from '../../../../../../workbench/services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
 import { readSessionChangesStats } from '../../../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
 import { getSessionGitHubReferences } from '../../../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
 import { ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -793,7 +793,7 @@ class BackendSchemeTestProvider extends LocalAgentHostSessionsProvider {
 
 function createProvider(disposables: DisposableStore, agentHostService: MockAgentHostService, contributions = [
 	{ type: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', description: 'test', icon: undefined },
-], options?: { chatSessionsService?: Partial<IChatSessionsService>; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; acquireOrLoadSession?: (resource: URI) => Promise<IChatModelReference | undefined>; languageModelsService?: Partial<ILanguageModelsService>; languageModelIds?: string[]; lookupLanguageModel?: (modelId: string) => ILanguageModelChatMetadata | undefined; languageModelChanges?: Event<string>; hiddenLanguageModelIds?: ReadonlySet<string>; languageModelVisibilityChanges?: Event<void>; getChatModel?: (resource: URI) => IChatModel | undefined; openSession?: boolean; configurationService?: IConfigurationService; activeSession?: IObservable<ITestSessionWithChat | undefined>; visibleSessions?: IObservable<readonly (ITestSessionWithChat | undefined)[]>; windowSessions?: IObservable<readonly ITestSessionWithChat[]>; activeClient?: Omit<SessionActiveClient, 'clientId'>; sessionTools?: (resource: URI) => readonly ToolDefinition[]; mcpAppTools?: (resource: URI) => readonly ToolDefinition[]; activeClientAgents?: IObservable<readonly AgentCustomization[]>; activeClientScope?: (sessionType: string, roots: readonly URI[]) => IAgentCustomizationScope; storageService?: IStorageService; recentWorkspacesService?: ISessionsRecentWorkspacesService; isSessionsWindow?: boolean; confirmDelete?: boolean; workspaceTrusted?: boolean; untrustedUris?: readonly URI[]; requestWorkspaceTrust?: (uri: URI) => Promise<boolean>; workspaceTrustBarrier?: DeferredPromise<void>; workspaceTrustError?: Error; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; gitHubService?: IGitHubService; devContainerAgentHostService?: IDevContainerAgentHostService; sessionsProvidersService?: ISessionsProvidersService; pathService?: IPathService; labelService?: ILabelService; telemetryService?: ITelemetryService; providerCtor?: typeof LocalAgentHostSessionsProvider }): LocalAgentHostSessionsProvider {
+], options?: { chatSessionsService?: Partial<IChatSessionsService>; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; acquireOrLoadSession?: (resource: URI) => Promise<IChatModelReference | undefined>; languageModelsService?: Partial<ILanguageModelsService>; languageModelIds?: string[]; lookupLanguageModel?: (modelId: string) => ILanguageModelChatMetadata | undefined; languageModelChanges?: Event<string>; hiddenLanguageModelIds?: ReadonlySet<string>; languageModelVisibilityChanges?: Event<void>; getChatModel?: (resource: URI) => IChatModel | undefined; openSession?: boolean; configurationService?: IConfigurationService; activeSession?: IObservable<ITestSessionWithChat | undefined>; visibleSessions?: IObservable<readonly (ITestSessionWithChat | undefined)[]>; windowSessions?: IObservable<readonly ITestSessionWithChat[]>; activeClient?: Omit<SessionActiveClient, 'clientId'>; sessionTools?: (resource: URI) => readonly ToolDefinition[]; mcpAppTools?: (resource: URI) => readonly ToolDefinition[]; activeClientAgents?: IObservable<readonly AgentCustomization[]>; activeClientScope?: (sessionType: string, roots: readonly URI[]) => IAgentCustomizationScope; storageService?: IStorageService; recentWorkspacesService?: ISessionsRecentWorkspacesService; isSessionsWindow?: boolean; confirmDelete?: boolean; workspaceTrusted?: boolean; untrustedUris?: readonly URI[]; requestWorkspaceTrust?: (uri: URI) => Promise<boolean>; workspaceTrustBarrier?: DeferredPromise<void>; workspaceTrustError?: Error; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; gitHubService?: IGitHubService; devContainerAgentHostService?: IDevContainerAgentHostService; sessionsProvidersService?: ISessionsProvidersService; pathService?: IPathService; labelService?: ILabelService; telemetryService?: ITelemetryService; providerCtor?: typeof LocalAgentHostSessionsProvider; extUri?: IExtUri }): LocalAgentHostSessionsProvider {
 	const instantiationService = disposables.add(new TestInstantiationService());
 
 	instantiationService.stubInstance(AgentHostArtifactIntegrations, { setConnection: () => { }, dispose: () => { } });
@@ -883,7 +883,7 @@ function createProvider(disposables: DisposableStore, agentHostService: MockAgen
 	instantiationService.stub(ILogService, new NullLogService());
 	const storageService = options?.storageService ?? disposables.add(new InMemoryStorageService());
 	instantiationService.stub(IStorageService, storageService);
-	instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: extUriIgnorePathCase }));
+	instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: options?.extUri ?? extUriIgnorePathCase }));
 	instantiationService.stub(ISessionsRecentWorkspacesService, options?.recentWorkspacesService ?? upcastPartial<ISessionsRecentWorkspacesService>({
 		onDidChangeRecentWorkspaces: Event.None,
 		onDidRemoveRecentWorkspaces: Event.None,
@@ -5368,6 +5368,155 @@ suite('LocalAgentHostSessionsProvider', () => {
 				{ modelId, modelConfiguration: { thinkingLevel: 'medium' } },
 				{ modelId, modelConfiguration: { thinkingLevel: 'medium' } },
 			],
+		});
+	});
+
+	/** Sends a new session's first request; `commit` lets the host announce the session. */
+	async function sendFirstRequestWithoutCommitting(options?: { readonly template?: ISessionsProviderCreateSessionOptions; readonly modelIds?: readonly string[]; readonly agent?: ISessionAgentRef }) {
+		const modelIds = options?.modelIds ?? [];
+		const sent: IChatSendRequestOptions[] = [];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true,
+			languageModelIds: [...modelIds],
+			lookupLanguageModel: modelId => modelIds.includes(modelId) ? {
+				...createTestLanguageModel(modelId.substring(modelId.indexOf(':') + 1)),
+				targetChatSessionType: 'agent-host-copilotcli',
+				configurationSchema: {
+					type: 'object',
+					properties: { thinkingLevel: { type: 'string', enum: ['low', 'medium', 'high'], default: 'high' } },
+				},
+			} : undefined,
+			acquireOrLoadSession: async () => new ImmortalReference(new class extends mock<IChatModel>() {
+				override readonly inputModel = new class extends mock<IInputModel>() {
+					override readonly state = constObservable<IChatModelInputState | undefined>(undefined);
+					override setState(): void { }
+					override clearState(): void { }
+				}();
+			}()),
+			sendRequest: async (_resource, _message, options): Promise<ChatSendResult> => {
+				if (options) {
+					sent.push(options);
+				}
+				return { kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+			},
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, options?.template);
+		if (options?.agent) {
+			provider.setAgent?.(session.sessionId, options.agent);
+		}
+		const chat = await provider.createNewChat(session.sessionId);
+		const draftAdvertised = new DeferredPromise<void>();
+		disposables.add(provider.onDidChangeSessions(e => {
+			if (e.added.includes(session)) {
+				draftAdvertised.complete();
+			}
+		}));
+		const request = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+		await draftAdvertised.p;
+		const rawId = AgentSession.id(session.resource);
+		const commit = () => {
+			agentHost.addSession(createSession(rawId, { summary: 'Committed Session' }));
+			fireSessionAdded(agentHost, rawId, { title: 'Committed Session' });
+			return request;
+		};
+		return { provider, session, chat, rawId, sent, commit };
+	}
+
+	test('sends the committed session a permission level picked while the new session was starting', async () => {
+		const schema: SessionConfigState['schema'] = {
+			type: 'object',
+			properties: {
+				autoApprove: { type: 'string', title: 'Approvals', enum: ['default', 'autoApprove'], sessionMutable: true },
+				isolation: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'] },
+			},
+		};
+		agentHost.resolveSessionConfigResult = { schema, values: { autoApprove: 'default', isolation: 'worktree' } };
+		const { provider, session, chat, rawId, sent, commit } = await sendFirstRequestWithoutCommitting();
+
+		// A started session can't change its isolation, so only the permission level reaches it.
+		await provider.setSessionConfigValue(session.sessionId, chat.resource, SessionConfigKey.Isolation, 'folder');
+		await provider.setSessionConfigValue(session.sessionId, chat.resource, SessionConfigKey.AutoApprove, 'autoApprove');
+		const committed = await commit();
+		const committedResolveConfig = agentHost.resolveSessionConfigRequests.at(-1)?.config;
+		const sessionChannel = AgentSession.uri('copilotcli', rawId).toString();
+		const configDispatches = agentHost.dispatchedActions
+			.filter(dispatch => dispatch.channel === sessionChannel && dispatch.action.type === ActionType.SessionConfigChanged)
+			.map(dispatch => dispatch.action);
+
+		// The host's state reflects the first request's settings and the dispatched change.
+		const committedChat = committed.mainChat.get().resource;
+		provider.getSessionConfig(committed.sessionId, committedChat);
+		const hostValues = Object.assign({}, sent[0].agentHostSessionConfig, ...configDispatches.map(action => action.type === ActionType.SessionConfigChanged ? action.config : {}));
+		agentHost.setSessionState(rawId, 'copilotcli', {
+			provider: 'copilotcli',
+			title: 'Committed Session',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients: [],
+			chats: [],
+			config: { schema, values: hostValues },
+		});
+
+		assert.deepStrictEqual({
+			sentWithFirstRequest: sent[0].agentHostSessionConfig,
+			configDispatches,
+			committedResolveConfig,
+			afterHostState: provider.getSessionConfig(committed.sessionId, committedChat)?.values,
+		}, {
+			sentWithFirstRequest: { autoApprove: 'default', isolation: 'worktree' },
+			configDispatches: [{ type: ActionType.SessionConfigChanged, config: { autoApprove: 'autoApprove' } }],
+			committedResolveConfig: { autoApprove: 'autoApprove', isolation: 'worktree' },
+			afterHostState: { autoApprove: 'autoApprove', isolation: 'worktree' },
+		});
+	});
+
+	test('carries a model and configuration picked while a new session was starting onto the committed session', async () => {
+		const modelA = 'agent-host-copilotcli:model-a';
+		const modelB = 'agent-host-copilotcli:model-b';
+		const { provider, session, chat, sent, commit } = await sendFirstRequestWithoutCommitting({
+			template: { modelId: modelA, modelConfiguration: { thinkingLevel: 'medium' } },
+			modelIds: [modelA, modelB],
+		});
+
+		provider.setModel(session.sessionId, chat.resource, modelB, ChatModelSource.Chosen);
+		await provider.getAutomationModelConfiguration(session.sessionId)?.setModelConfiguration(modelB, { thinkingLevel: 'low' });
+		const committed = await commit();
+		await provider.sendRequest(committed.sessionId, committed.resource, { query: 'follow up' });
+
+		assert.deepStrictEqual({
+			modelId: committed.modelId.get(),
+			modelSource: committed.mainChat.get().modelSource.get(),
+			modelConfiguration: provider.getAutomationModelConfiguration(committed.sessionId)?.getModelConfiguration(modelB),
+			sent: sent.map(options => ({ modelId: options.userSelectedModelId, modelConfiguration: options.userSelectedModelConfiguration })),
+		}, {
+			modelId: modelB,
+			modelSource: ChatModelSource.Chosen,
+			modelConfiguration: { thinkingLevel: 'low' },
+			sent: [
+				{ modelId: modelA, modelConfiguration: { thinkingLevel: 'medium' } },
+				{ modelId: modelB, modelConfiguration: { thinkingLevel: 'low' } },
+			],
+		});
+	});
+
+	test('carries an agent picked while a new session was starting onto the committed session, including the default agent', async () => {
+		const pickAgent = async (agent: ISessionAgentRef | undefined) => {
+			const { provider, session, sent, commit } = await sendFirstRequestWithoutCommitting({ agent: { uri: 'agent://first', name: 'first' } });
+			provider.setAgent?.(session.sessionId, agent);
+			const committed = await commit();
+			await provider.sendRequest(committed.sessionId, committed.resource, { query: 'follow up' });
+			return {
+				mode: committed.mode.get(),
+				sentAgents: sent.map(options => options.modeInfo?.modeInstructions?.uri?.toString()),
+			};
+		};
+
+		assert.deepStrictEqual({
+			customAgent: await pickAgent({ uri: 'agent://second', name: 'second' }),
+			defaultAgent: await pickAgent(undefined),
+		}, {
+			customAgent: { mode: { id: 'agent://second', kind: 'agent' }, sentAgents: ['agent://first', 'agent://second'] },
+			defaultAgent: { mode: undefined, sentAgents: ['agent://first', undefined] },
 		});
 	});
 
@@ -10876,6 +11025,90 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
+	for (const [name, isolationMode, offered, expected] of [
+		['the folder the host does not default to', 'workspace', ['folder', 'worktree'], 'folder'],
+		['a worktree', 'worktree', ['folder', 'worktree'], 'worktree'],
+		['a worktree the folder does not offer', 'worktree', ['folder'], undefined],
+	] as const) {
+		test(`creates a draft with the isolation of its draft configuration once its host resolved its configuration: ${name}`, async () => {
+			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema({ isolation: { type: 'string', title: 'Isolation', enum: [...offered], default: offered.length > 1 ? 'worktree' : 'folder', sessionMutable: false } }), values: {} };
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode } });
+			const config = await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+			assert.strictEqual(config.values[SessionConfigKey.Isolation], expected);
+		});
+	}
+
+	for (const [name, branch, expected] of [
+		['a branch', 'feature/x', 'feature/x'],
+		['no branch, which leaves the host\'s', undefined, 'main'],
+	] as const) {
+		test(`creates a draft with the base branch of its draft configuration once its host resolved its configuration: ${name}`, async () => {
+			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { [SessionConfigKey.Branch]: 'main' } };
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode: 'worktree', branch } });
+			// Until then, it reports those it is created with, so that a draft that replaces it is created with them too
+			const pending = provider.getDraftSessionConfiguration(session.sessionId);
+			const config = await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+			const resolved = provider.getDraftSessionConfiguration(session.sessionId);
+			assert.deepStrictEqual({ pending: [pending?.isolationMode, pending?.branch], branch: config.values[SessionConfigKey.Branch], resolved: [resolved?.isolationMode, resolved?.branch] }, {
+				pending: ['worktree', branch],
+				branch: expected,
+				resolved: ['worktree', expected],
+			});
+		});
+	}
+
+	for (const outcome of ['resolved', 'refusedWithServerErrorCode', 'retryRefused', 'disconnected', 'timedOut', 'cancelled', 'authenticationRequired'] as const) {
+		test(`a draft whose host refuses the base branch of its draft configuration ${{ resolved: 'resolves without it, at the host\'s own', refusedWithServerErrorCode: 'resolves without it also when the host refuses it with the code a closed connection has', retryRefused: 'keeps it when resolving without it fails too', disconnected: 'is not resolved without it when the connection closed', timedOut: 'is not resolved without it when the request timed out', cancelled: 'is not resolved without it when resolving is cancelled', authenticationRequired: 'is not resolved without it when the host requires authentication' }[outcome]}`, async () => {
+			const schema = createVSCodeSessionConfigSchema();
+			const fallback = new DeferredPromise<void>();
+			const requests: (string | undefined)[] = [];
+			// As a host that refuses a branch its repository does not have, or a lost connection
+			agentHost.onResolveSessionConfig = async request => {
+				const branch = request.config?.[SessionConfigKey.Branch];
+				requests.push(typeof branch === 'string' ? branch : undefined);
+				if (branch === 'gone') {
+					throw {
+						resolved: new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unknown branch'),
+						// A host may answer with the generic server error code
+						refusedWithServerErrorCode: new ProtocolError(-32000, 'Unknown branch'),
+						retryRefused: new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unknown branch'),
+						// As the protocol client fails a request whose connection closes, or that times out, without the host answering
+						disconnected: new ClientProtocolError(-32000, 'Connection closed: host'),
+						timedOut: new ClientProtocolError(JsonRpcErrorCodes.InternalError, 'resolveSessionConfig response timed out'),
+						cancelled: new CancellationError(),
+						authenticationRequired: new ProtocolError(AhpErrorCodes.AuthRequired, 'Sign in'),
+					}[outcome];
+				}
+				if (requests.length > 1) {
+					await fallback.p;
+					if (outcome === 'retryRefused') {
+						throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unavailable');
+					}
+				}
+				return { schema, values: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main', ...request.config } };
+			};
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode: 'workspace', branch: 'gone' } });
+			const resolution = provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None).then(config => config.values[SessionConfigKey.Branch], () => 'failed');
+			await timeout(0);
+			// While it resolves again at the host's own, a draft that replaces it is still created with them
+			const meanwhile = provider.getDraftSessionConfiguration(session.sessionId)?.branch;
+			fallback.complete();
+			const branch = await resolution;
+			assert.deepStrictEqual({ requests, meanwhile, branch, after: provider.getDraftSessionConfiguration(session.sessionId)?.branch }, {
+				resolved: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'main', after: 'main' },
+				refusedWithServerErrorCode: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'main', after: 'main' },
+				retryRefused: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				disconnected: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				timedOut: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				cancelled: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				authenticationRequired: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+			}[outcome]);
+		});
+	}
+
 	test('createNewSession restores and captures an Automation session template', async () => {
 		const sessionTemplate = {
 			modelId: 'agent-host-copilotcli:auto',
@@ -13891,6 +14124,84 @@ suite('LocalAgentHostSessionsProvider', () => {
 				peerChat: [{ activePullRequest: undefined, pullRequests: [], issues: undefined }],
 				mainChatPill: [[2, 'recorded-pr'], [1, undefined]],
 				sessionArtifacts: ['recorded-issue', 'recorded-pr'],
+			});
+		});
+
+		test('adopts a recorded pull request in the folder of its repository, whatever the order of the folders', () => {
+			const provider = createProviderWithPullRequestModels();
+			const alphaDirectory = URI.file('/work/alpha');
+			const betaDirectory = URI.file('/work/beta');
+			const describeSession = (rawId: string, folders: readonly URI[]) => {
+				const session = setupMultiChatSession(provider, rawId, folders);
+				const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', rawId).toString());
+				let meta: SessionState['_meta'] = {
+					githubData: {
+						[alphaDirectory.toString()]: { owner: 'microsoft', repo: 'alpha' },
+						[betaDirectory.toString()]: { owner: 'microsoft', repo: 'beta' },
+					},
+				};
+				for (const folder of folders) {
+					meta = withWorkingDirectoryKey(meta, folder.toString(), folder.toString());
+				}
+				meta = withSessionArtifacts(meta, [
+					{ id: 'beta-pr', type: SessionArtifactType.PullRequest, label: 'Beta PR', isArtifact: true, link: 'https://github.com/microsoft/beta/pull/7', isGitHub: true },
+				]);
+				agentHost.setSessionState(rawId, 'copilotcli', makeState([
+					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, folders.map(folder => folder.toString())),
+				], { defaultChat, meta }));
+				return {
+					folders: describeFolderGitHubInfo(session.mainChat.get()),
+					// What the session's row in the sessions list shows.
+					icon: session.completedStateIcon?.get()?.id,
+				};
+			};
+
+			const withPullRequest = { activePullRequest: 7, pullRequests: [[7, 'beta-pr']], issues: undefined };
+			const withoutPullRequest = { activePullRequest: undefined, pullRequests: [], issues: undefined };
+			const openIcon = computePullRequestIcon(GitHubPullRequestState.Open).id;
+			assert.deepStrictEqual({
+				repositoryFolderSecond: describeSession('recorded-pr-second-folder', [alphaDirectory, betaDirectory]),
+				repositoryFolderFirst: describeSession('recorded-pr-first-folder', [betaDirectory, alphaDirectory]),
+			}, {
+				repositoryFolderSecond: { folders: [withoutPullRequest, withPullRequest], icon: openIcon },
+				repositoryFolderFirst: { folders: [withPullRequest, withoutPullRequest], icon: openIcon },
+			});
+		});
+
+		test('shows a pull request recorded as an artifact of another repository on the chat that recorded it', () => {
+			const provider = createProviderWithPullRequestModels();
+			const directory = URI.file('/work/vscode');
+			const session = setupMultiChatSession(provider, 'other-repository-pr-icon', [directory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'other-repository-pr-icon').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer-1');
+			const discovered: SessionState['_meta'] = { githubData: { [directory.toString()]: { owner: 'microsoft', repo: 'vscode' } } };
+			const chats = [
+				makeChatSummary(defaultChat, 'Main', ProtocolSessionStatus.Idle, [directory.toString()]),
+				makeChatSummary(peerChat, 'Peer', ProtocolSessionStatus.Idle, [directory.toString()]),
+			];
+			const vscePullRequest = { id: 'vsce-pr', chat: defaultChat, type: SessionArtifactType.PullRequest, label: 'VSCE PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode-vsce/pull/7' };
+			const readIcons = (artifacts: Parameters<typeof withSessionArtifacts>[1]) => {
+				agentHost.setSessionState('other-repository-pr-icon', 'copilotcli', makeState(chats, { defaultChat, meta: withSessionArtifacts(discovered, artifacts) }));
+				return {
+					session: session.completedStateIcon?.get()?.id,
+					main: session.mainChat.get().completedStateIcon?.get()?.id,
+					peer: session.chats.get().find(chat => chat.resource.fragment === 'peer-1')?.completedStateIcon?.get()?.id,
+				};
+			};
+
+			const recordedByMain = readIcons([vscePullRequest]);
+			// The folder's GitHub info stays scoped to its own repository.
+			const mainFolders = describeFolderGitHubInfo(session.mainChat.get());
+			const recordedByPeer = readIcons([{ ...vscePullRequest, chat: peerChat }]);
+			const referencedByMain = readIcons([{ ...vscePullRequest, isArtifact: false }]);
+
+			const openIcon = computePullRequestIcon(GitHubPullRequestState.Open).id;
+			assert.deepStrictEqual({ recordedByMain, mainFolders, recordedByPeer, referencedByMain }, {
+				recordedByMain: { session: openIcon, main: openIcon, peer: undefined },
+				mainFolders: [{ activePullRequest: undefined, pullRequests: [], issues: undefined }],
+				recordedByPeer: { session: undefined, main: undefined, peer: openIcon },
+				referencedByMain: { session: undefined, main: undefined, peer: undefined },
 			});
 		});
 
@@ -20275,6 +20586,16 @@ suite('LocalAgentHostSessionsProvider', () => {
 				repositories: session.workspace.get()?.repositories?.map(repository => repository.root.toString()),
 				api: session.getRepositoryChangeset?.(api, BRANCH_CHANGES_CHANGESET_ID)?.resource?.toString(),
 			}, { repositories: [api.toString(), web.toString()], api: ownerOf(apiSource) });
+		});
+
+		test('keeps the Agent Merge state of repositories whose roots differ only in case apart on a file system that compares paths by case', async () => {
+			const provider = createProvider(disposables, agentHost, undefined, { extUri: new ExtUri(() => false) });
+			await timeout(0);
+			const [upper, lower] = [URI.file('/work/Mono'), URI.file('/work/mono')];
+			fireSessionAdded(agentHost, 'case', { workingDirectories: [upper.toString(), lower.toString()] });
+			const session = provider.getSessions()[0];
+			const chat = session.mainChat.get().resource;
+			assert.strictEqual(provider.getAgentMergeClientStateObservable(session.sessionId, chat, upper) === provider.getAgentMergeClientStateObservable(session.sessionId, chat, lower), false);
 		});
 
 		test('gives the one repository of a session that also has a folder in no repository its own Branch changeset', async () => {

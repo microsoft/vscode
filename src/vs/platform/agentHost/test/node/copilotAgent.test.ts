@@ -9,6 +9,7 @@ import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { CCAModel } from '@vscode/copilot-api';
 import assert from 'assert';
+import * as net from 'net';
 import { readCustomizationOrganizationMeta } from '../../common/meta/customizationOrganizationMeta.js';
 import { readCustomizationTeamProvided } from '../../common/meta/customizationTeamMeta.js';
 import { readRuntimePluginEnablement } from '../../common/meta/pluginEnablementMeta.js';
@@ -187,6 +188,8 @@ import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
+import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../node/agentHostClientCommandsRegistry.js';
+import { AGENT_HOST_EXTENSION_API_ENV, IAgentHostExtensionApiLaunchConfig } from '../../node/copilot/extensionHost/agentHostExtensionApiProtocol.js';
 
 /** The session-backed chat a host addresses when it resumes the Copilot session `id`. */
 function sessionBackedChat(id: string): URI {
@@ -1543,8 +1546,9 @@ class ResumePathCopilotAgent extends CopilotAgent {
 		@IRequestService requestService: IRequestService,
 		@ICopilotAccountService accountService: ICopilotAccountService,
 		@IAgentHostAuthenticationService authenticationService: IAgentHostAuthenticationService,
+		@IAgentHostClientCommandsRegistry clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
-		super(logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService);
+		super(logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
 	}
 
 	protected override _createCopilotClient(options: CopilotClientOptions): CopilotClient {
@@ -1597,8 +1601,9 @@ class TestableCopilotAgent extends CopilotAgent {
 		@IRequestService requestService: IRequestService,
 		@ICopilotAccountService accountService: ICopilotAccountService,
 		@IAgentHostAuthenticationService authenticationService: IAgentHostAuthenticationService,
+		@IAgentHostClientCommandsRegistry clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
-		super(logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService);
+		super(logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
 		this._now = now;
 	}
 
@@ -1676,7 +1681,7 @@ async function centralCustomizationDirectory(agent: CopilotAgent, session: URI):
 	return values.get('copilot.customizationDirectory');
 }
 
-function createTestAgentContext(disposables: Pick<DisposableStore, 'add'>, options?: { sessionDataService?: ISessionDataService; copilotClient?: ITestCopilotClient; useRealResumePath?: boolean; gitService?: TestAgentHostGitService; environmentServiceRegistration?: 'native' | 'none'; pluginManager?: IAgentPluginManager; fileService?: FileService; copilotApiService?: ICopilotApiService; gitHubEndpointService?: IAgentHostGitHubEndpointService; telemetryService?: ITelemetryService; userHome?: URI; copilotHome?: string; logService?: ILogService; proxyResolver?: IAgentHostProxyResolver; byokBridgeRegistry?: IByokLmBridgeRegistry; byokProxyService?: IByokLmProxyService; otelService?: IAgentHostOTelService; customizationEnablementService?: ICustomizationEnablementService; useRealCustomizationEnablementService?: boolean; worktreeIsolation?: IAgentHostWorktreeIsolation; rootConfig?: Record<string, unknown>; now?: () => number; startupPerformance?: IAgentHostStartupPerformance; productService?: IProductService; localModelSetupService?: ILocalModelSetupService; appSettingsHome?: URI }): { agent: CopilotAgent; instantiationService: IInstantiationService; authenticationService: AgentHostAuthenticationService; configurationService: IAgentConfigurationService; worktreeIsolation: IAgentHostWorktreeIsolation; managedSettingsService: IAgentHostManagedSettingsService; fileService: FileService; stateManager: AgentHostStateManager } {
+function createTestAgentContext(disposables: Pick<DisposableStore, 'add'>, options?: { sessionDataService?: ISessionDataService; copilotClient?: ITestCopilotClient; useRealResumePath?: boolean; gitService?: TestAgentHostGitService; environmentServiceRegistration?: 'native' | 'none'; pluginManager?: IAgentPluginManager; fileService?: FileService; copilotApiService?: ICopilotApiService; gitHubEndpointService?: IAgentHostGitHubEndpointService; telemetryService?: ITelemetryService; userHome?: URI; copilotHome?: string; logService?: ILogService; proxyResolver?: IAgentHostProxyResolver; byokBridgeRegistry?: IByokLmBridgeRegistry; clientCommandsRegistry?: IAgentHostClientCommandsRegistry; byokProxyService?: IByokLmProxyService; otelService?: IAgentHostOTelService; customizationEnablementService?: ICustomizationEnablementService; useRealCustomizationEnablementService?: boolean; worktreeIsolation?: IAgentHostWorktreeIsolation; rootConfig?: Record<string, unknown>; now?: () => number; startupPerformance?: IAgentHostStartupPerformance; productService?: IProductService; localModelSetupService?: ILocalModelSetupService; appSettingsHome?: URI }): { agent: CopilotAgent; instantiationService: IInstantiationService; authenticationService: AgentHostAuthenticationService; configurationService: IAgentConfigurationService; worktreeIsolation: IAgentHostWorktreeIsolation; managedSettingsService: IAgentHostManagedSettingsService; fileService: FileService; stateManager: AgentHostStateManager } {
 	const services = new ServiceCollection();
 	const logService = options?.logService ?? new NullLogService();
 	const authenticationService = disposables.add(new AgentHostAuthenticationService(logService));
@@ -1731,6 +1736,7 @@ function createTestAgentContext(disposables: Pick<DisposableStore, 'add'>, optio
 			))
 			: createNoopCustomizationEnablementService()));
 	services.set(IByokLmBridgeRegistry, options?.byokBridgeRegistry ?? new ByokLmBridgeRegistry());
+	services.set(IAgentHostClientCommandsRegistry, options?.clientCommandsRegistry ?? new AgentHostClientCommandsRegistry(false));
 	services.set(IByokLmProxyService, options?.byokProxyService ?? new NullByokLmProxyService());
 	services.set(ILocalModelSetupService, options?.localModelSetupService ?? new NullLocalModelSetupService());
 	const copilotApiService = options?.copilotApiService ?? new TestCopilotApiService();
@@ -7072,6 +7078,142 @@ suite('CopilotAgent', () => {
 			},
 			projectLaunchDenied: true,
 			sessionLaunchDenied: true,
+		});
+	});
+
+	test('injects @vscode/agent-host into extension launches only when windows are reachable, and rejects callers without a live session', async () => {
+		const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), clientCommandsRegistry: new AgentHostClientCommandsRegistry(true) });
+		afterTest(() => disposeAgent(agent));
+		await agent.listChatsToMigrate();
+		const launch = await getCreatedClientOptions(agent as TestableCopilotAgent).at(-1)?.extensions?.launchProvider?.resolve({
+			id: 'user:preview',
+			name: 'preview',
+			modulePath: '/user/extensions/preview/extension.mjs',
+			source: 'user',
+		});
+		const { [AGENT_HOST_EXTENSION_API_ENV]: apiEnv, ...env } = launch?.launch?.env ?? {};
+		const config: IAgentHostExtensionApiLaunchConfig = JSON.parse(apiEnv!);
+		const socket = net.connect(config.handle);
+		afterTest(async () => { socket.destroy(); });
+		socket.write(JSON.stringify({ id: 1, method: 'hello', params: { version: 1, credential: config.credential, sessionId: 'missing-session', pid: process.pid } }) + '\n');
+		const response = await new Promise<Buffer>(resolve => socket.once('data', resolve));
+
+		assert.deepStrictEqual({
+			args: launch?.launch?.args.map(arg => basename(arg)),
+			env,
+			version: config.version,
+			response: JSON.parse(response.toString()),
+		}, {
+			args: ['agentHostExtensionBootstrap.js', 'extension_bootstrap.mjs'],
+			env: {
+				EXTENSION_PATH: '/user/extensions/preview/extension.mjs',
+				...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+			},
+			version: 1,
+			response: { id: 1, ok: false, error: { name: 'Error', message: `Extension 'user:preview' is no longer running in session 'missing-session'` } },
+		});
+	});
+
+	test('requires explicit chat membership for @vscode/agent-host commands and never falls back to another peer chat window', async () => {
+		let sdkSessionA: MockCopilotSession | undefined;
+		const client = new TestCopilotClient([]);
+		client.createSession = async config => {
+			sdkSessionA = new MockCopilotSession(config.sessionId ?? 'sdk-chat-a');
+			sdkSessionA.extensions.push({ id: 'user:preview', name: 'preview', source: 'user', status: 'running', pid: 4242 });
+			return sdkSessionA as unknown as CopilotSession;
+		};
+		const registry = new AgentHostClientCommandsRegistry(true);
+		const calls: string[] = [];
+		disposables.add(registry.register('window-a', {
+			list: async () => ['window-a.cmd'],
+			execute: async command => { calls.push(`a:${command}`); return 'a'; },
+		}));
+		disposables.add(registry.register('window-b', {
+			list: async () => ['window-b.cmd'],
+			execute: async command => { calls.push(`b:${command}`); return 'b'; },
+		}));
+		const { agent } = createTestAgentContext(disposables, {
+			copilotClient: client,
+			clientCommandsRegistry: registry,
+			sessionDataService: disposables.add(new TestSessionDataService()),
+		});
+		afterTest(() => disposeAgent(agent));
+		await agent.authenticate('https://api.github.com', 'token');
+
+		const ownerSession = AgentSession.uri('copilotcli', 'owner-session');
+		const chatA = defaultChatUri(ownerSession);
+		const chatB = URI.parse(buildChatUri(ownerSession, 'peer-b'));
+		const contextA = exactChatContext(ownerSession, chatA, ownerSession);
+		const contextB = exactChatContext(ownerSession, chatB, ownerSession);
+		const directory = URI.file(os.tmpdir());
+
+		await provisionSession(agent, { session: ownerSession, workingDirectories: [directory] });
+		agent.getOrCreateActiveClient(chatA, contextA, { clientId: 'window-a' });
+		agent.getOrCreateActiveClient(chatB, contextB, { clientId: 'window-b' });
+		await agent.chats.sendMessage(chatA, 'hi', [directory], undefined, 'turn-1', undefined, contextA);
+		assert.ok(sdkSessionA);
+		const liveSdkSession = sdkSessionA;
+
+		const launch = await getCreatedClientOptions(agent as TestableCopilotAgent).at(-1)?.extensions?.launchProvider?.resolve({
+			id: 'user:preview',
+			name: 'preview',
+			modulePath: '/user/extensions/preview/extension.mjs',
+			source: 'user',
+		});
+		const config: IAgentHostExtensionApiLaunchConfig = JSON.parse(launch!.launch!.env[AGENT_HOST_EXTENSION_API_ENV]!);
+		const socket = net.connect(config.handle);
+		afterTest(async () => { socket.destroy(); });
+		await new Promise<void>((resolve, reject) => socket.once('connect', resolve).once('error', reject));
+		socket.setEncoding('utf8');
+		let buf = '';
+		const responses = new Map<number, DeferredPromise<unknown>>();
+		socket.on('data', (chunk: string) => {
+			buf += chunk;
+			let nl: number;
+			while ((nl = buf.indexOf('\n')) >= 0) {
+				const parsed = JSON.parse(buf.slice(0, nl));
+				buf = buf.slice(nl + 1);
+				responses.get(parsed.id)?.complete(parsed);
+			}
+		});
+		let reqId = 1;
+		const rpc = (method: string, params?: unknown) => {
+			const id = reqId++;
+			const d = new DeferredPromise<unknown>();
+			responses.set(id, d);
+			socket.write(JSON.stringify({ id, method, params }) + '\n');
+			return d.p;
+		};
+
+		const hello = await rpc('hello', { version: 1, credential: config.credential, sessionId: liveSdkSession.sessionId, pid: 4242 });
+		const beforeDisconnect = await rpc('commands.list');
+		// Window A disconnects from chat A while window B still contributes to peer chat B.
+		agent.removeActiveClient(chatA, contextA, 'window-a');
+		const whileDisconnected = await rpc('commands.execute', { command: 'test.cmd', args: [] });
+		// Window A reconnects to chat A.
+		agent.getOrCreateActiveClient(chatA, contextA, { clientId: 'window-a' });
+		const afterReconnect = await rpc('commands.execute', { command: 'test.cmd', args: [] });
+		// Disposing the session while the async PID lookup is in flight must reject before running commands.
+		const lookupStarted = new DeferredPromise<void>();
+		const finishLookup = new DeferredPromise<void>();
+		liveSdkSession.rpc.extensions.list = async () => {
+			lookupStarted.complete();
+			await finishLookup.p;
+			return { extensions: liveSdkSession.extensions };
+		};
+		const duringDisposePromise = rpc('commands.execute', { command: 'after.dispose', args: [] });
+		await lookupStarted.p;
+		chatEntriesBySdkId(agent).get(liveSdkSession.sessionId)!.chatSession.dispose();
+		finishLookup.complete();
+		const duringDispose = await duringDisposePromise;
+
+		assert.deepStrictEqual({ hello, beforeDisconnect, whileDisconnected, afterReconnect, duringDispose, calls }, {
+			hello: { id: 1, ok: true, result: { sessionUri: ownerSession.toString() } },
+			beforeDisconnect: { id: 2, ok: true, result: ['window-a.cmd'] },
+			whileDisconnected: { id: 3, ok: false, error: { name: 'Error', message: `No VS Code window is connected to session '${liveSdkSession.sessionId}'` } },
+			afterReconnect: { id: 4, ok: true, result: 'a' },
+			duringDispose: { id: 5, ok: false, error: { name: 'Error', message: `Extension 'user:preview' is no longer running in session '${liveSdkSession.sessionId}'` } },
+			calls: ['a:test.cmd'],
 		});
 	});
 
@@ -27773,6 +27915,7 @@ suite('CopilotAgent', () => {
 			services.set(IAgentHostProxyResolver, new TestProxyResolver());
 			services.set(IAgentHostWorktreeIsolation, new NullAgentHostWorktreeIsolation());
 			services.set(IByokLmBridgeRegistry, new ByokLmBridgeRegistry());
+			services.set(IAgentHostClientCommandsRegistry, new AgentHostClientCommandsRegistry(false));
 			services.set(IByokLmProxyService, new NullByokLmProxyService());
 			services.set(ICopilotApiService, new TestCopilotApiService());
 			services.set(ITelemetryService, NullTelemetryService);
@@ -28066,6 +28209,7 @@ suite('CopilotAgent', () => {
 			services.set(IAgentHostProxyResolver, new TestProxyResolver());
 			services.set(IAgentHostWorktreeIsolation, new NullAgentHostWorktreeIsolation());
 			services.set(IByokLmBridgeRegistry, new ByokLmBridgeRegistry());
+			services.set(IAgentHostClientCommandsRegistry, new AgentHostClientCommandsRegistry(false));
 			services.set(IByokLmProxyService, new NullByokLmProxyService());
 			services.set(ICopilotApiService, new TestCopilotApiService());
 			services.set(ITelemetryService, NullTelemetryService);

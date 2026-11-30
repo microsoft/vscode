@@ -1417,6 +1417,8 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				reasoningEffort: resolveCopilotReasoningEffort(model, this._configurationService, this._logService, plan.sessionId),
 				contextTier: omittedContextDefault ? undefined : getCopilotContextTier(model, plan.longContextWindow, plan.freeLongContext),
 			},
+			// The SDK caches instruction discovery across sessions; refresh it for every new chat.
+			instructions: { ...openConfig.instructions, refreshCustomInstructions: true },
 			github: {
 				...openConfig.github,
 				...toSdkCapiSessionOptions(resolveCopilotAutoTier(model, this._configurationService, this._logService, plan.sessionId, plan.isInlineChatSurface === true, plan.autoTierSupport?.())),

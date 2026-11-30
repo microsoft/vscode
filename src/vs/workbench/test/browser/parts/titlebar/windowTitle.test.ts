@@ -23,6 +23,11 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { IUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { LabelService } from '../../../../services/label/common/labelService.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
 
 suite('Folder Location in Window Title and Command Center', () => {
 
@@ -55,10 +60,10 @@ suite('Folder Location in Window Title and Command Center', () => {
 		return { title, locationService, onDidChangeLocation, workspace };
 	}
 
-	async function changes(title: WindowTitle, action: () => void): Promise<number> {
+	async function changes(title: WindowTitle, action: () => unknown): Promise<number> {
 		let count = 0;
 		const listener = title.onDidChange(() => count++);
-		action();
+		await action();
 		await new Promise(resolve => setTimeout(resolve, 10));
 		listener.dispose();
 		return count;
@@ -160,5 +165,94 @@ suite('Folder Location in Window Title and Command Center', () => {
 					options.map(option => render(mainDefaultWindowTitle, createWorkspace(), option)));
 			});
 		}
+	});
+
+	suite('in Agents mode', () => {
+
+		// The folder is mounted in the Agents workspace with its session folder's name: a worktree with its repository's name,
+		// a plain folder with its directory's name
+		async function createAgentsModeWindowTitle(uri: URI, name: string, agentsModeActive: boolean, windowTitle = '${rootName}|${rootNameShort}') {
+			const instantiationService = workbenchInstantiationService({}, disposables);
+			const agentsWorkspace = disposables.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: URI.file('/agents/agents.code-workspace') }, instantiationService.get(IUriIdentityService)));
+			await agentsWorkspace.addFolders([{ uri, name }]);
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ window: { title: windowTitle, titleSeparator: ' - ' } }));
+			instantiationService.stub(IWorkspaceContextService, agentsWorkspace);
+			instantiationService.stub(IWorkspaceFolderLocationService, new class extends mock<IWorkspaceFolderLocationService>() {
+				override readonly onDidChangeLocation = Event.None;
+				override getLocation() { return undefined; }
+			}());
+			instantiationService.stub(IViewsService, new TestViewsService());
+			instantiationService.stub(IAgentsModeService, new class extends mock<IAgentsModeService>() {
+				override readonly onWillChange = Event.None;
+				override readonly onDidChange = Event.None;
+				override readonly isActive = agentsModeActive;
+			}());
+			const labelService = disposables.add(instantiationService.createInstance(LabelService));
+			instantiationService.stub(ILabelService, labelService);
+			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
+			const labels = () => ({ title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }), workspaceName: title.workspaceName });
+			// Like the sessions folder management when the folder's session loads: the folder is mounted again with a new name
+			const rename = (newName: string) => changes(title, () => agentsWorkspace.updateFolders(0, 1, [{ uri, name: newName }]));
+			return { title, labels, rename, agentsWorkspace, labelService };
+		}
+
+		test('names the window by the folder\'s mounted name, also after it changes as sessions load', async () => {
+			const worktree = await createAgentsModeWindowTitle(URI.file('/work/agent-host-protocol.worktrees/isolate-the-workspace'), 'isolate-the-workspace', true);
+			const beforeSessionsLoad = worktree.labels();
+			const count = await worktree.rename('agent-host-protocol');
+			// The project of /work/vscode2 is called vscode, but a plain folder is mounted with its directory's name
+			const plainFolder = await createAgentsModeWindowTitle(URI.file('/work/vscode2'), 'vscode2', true);
+
+			assert.deepStrictEqual({ beforeSessionsLoad, count, updatedTitle: worktree.title.value, afterSessionsLoad: worktree.labels(), plainFolder: plainFolder.labels() }, {
+				beforeSessionsLoad: { title: 'isolate-the-workspace|isolate-the-workspace', commandCenter: 'isolate-the-workspace|isolate-the-workspace', workspaceName: 'isolate-the-workspace' },
+				count: 1,
+				updatedTitle: 'agent-host-protocol|agent-host-protocol',
+				afterSessionsLoad: { title: 'agent-host-protocol|agent-host-protocol', commandCenter: 'agent-host-protocol|agent-host-protocol', workspaceName: 'agent-host-protocol' },
+				plainFolder: { title: 'vscode2|vscode2', commandCenter: 'vscode2|vscode2', workspaceName: 'vscode2' },
+			});
+		});
+
+		test('names the window with 2 or more folders by the workspace file their session was created in, and by the Agents window otherwise', async () => {
+			const window = await createAgentsModeWindowTitle(URI.file('/work/vscode'), 'vscode', true);
+			await window.agentsWorkspace.addFolders([{ uri: URI.file('/work/agent-host-protocol'), name: 'agent-host-protocol' }]);
+			const unnamed = window.labels();
+			// Like the sessions folder management when it mounts a session created in a workspace file
+			const count = await changes(window.title, () => window.agentsWorkspace.setWorkspaceName('VS Code Agent Host'));
+			const named = window.labels();
+			await changes(window.title, () => window.agentsWorkspace.setWorkspaceName(undefined));
+
+			assert.deepStrictEqual({ unnamed, count, named, unnamedAgain: window.labels() }, {
+				unnamed: { title: 'Agents Window|Agents Window', commandCenter: 'Agents Window|Agents Window', workspaceName: 'Agents Window' },
+				count: 1,
+				named: { title: 'VS Code Agent Host|VS Code Agent Host', commandCenter: 'VS Code Agent Host|VS Code Agent Host', workspaceName: 'VS Code Agent Host' },
+				unnamedAgain: { title: 'Agents Window|Agents Window', commandCenter: 'Agents Window|Agents Window', workspaceName: 'Agents Window' },
+			});
+		});
+
+		test('resolves ${rootPath} to the mounted folder in an editor window in Agents mode, not to the workspace file', async () => {
+			const editorWindow = await createAgentsModeWindowTitle(URI.file('/work/vscode2'), 'vscode2', true, '${rootPath}');
+			// The Agents window keeps showing its workspace file
+			const agentsWindow = await createAgentsModeWindowTitle(URI.file('/work/vscode2'), 'vscode2', false, '${rootPath}');
+
+			assert.deepStrictEqual({ editorWindow: editorWindow.title.getWindowTitle(), agentsWindow: agentsWindow.title.getWindowTitle() }, {
+				editorWindow: editorWindow.labelService.getUriLabel(URI.file('/work/vscode2')),
+				agentsWindow: agentsWindow.labelService.getUriLabel(URI.file('/agents/agents.code-workspace')),
+			});
+		});
+
+		test('names the Agents window like an editor window in Agents mode', async () => {
+			// The Agents window's workspace is always the Agents workspace: the editor window's Agents mode is off there
+			const singleFolder = await createAgentsModeWindowTitle(URI.file('/work/agent-host-protocol.worktrees/isolate-the-workspace'), 'agent-host-protocol', false);
+			const multiRoot = await createAgentsModeWindowTitle(URI.file('/work/vscode'), 'vscode', false);
+			await multiRoot.agentsWorkspace.addFolders([{ uri: URI.file('/work/agent-host-protocol'), name: 'agent-host-protocol' }]);
+			const unnamed = multiRoot.labels().workspaceName;
+			await changes(multiRoot.title, () => multiRoot.agentsWorkspace.setWorkspaceName('VS Code Agent Host'));
+
+			assert.deepStrictEqual({ singleFolder: singleFolder.labels().workspaceName, unnamed, named: multiRoot.labels().workspaceName }, {
+				singleFolder: 'agent-host-protocol',
+				unnamed: 'Agents Window',
+				named: 'VS Code Agent Host',
+			});
+		});
 	});
 });

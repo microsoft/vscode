@@ -167,6 +167,8 @@ export interface IChatViewContribution {
 	readonly sessionsOnly?: boolean;
 	/** Whether the chats open elsewhere, such as in editors, so the Chat view shows only its sessions even while no host replaces it ({@link IChatViewHostService.sessionsOnly}). */
 	readonly chatsOpenElsewhere?: boolean;
+	/** Whether new chats open as editors and the Chat view stays sessions-only even while it holds a draft. */
+	readonly newChatsOpenInEditor?: boolean;
 }
 
 /**
@@ -233,6 +235,8 @@ export interface IChatViewHostService extends IChatViewHost {
 	readonly sessionsOnly: IObservable<boolean>;
 	/** Whether a contribution has the chats open elsewhere, such as in editors ({@link IChatViewContribution.chatsOpenElsewhere}). */
 	readonly chatsOpenElsewhere: IObservable<boolean>;
+	/** Whether a contribution routes new chats to editors ({@link IChatViewContribution.newChatsOpenInEditor}). */
+	readonly newChatsOpenInEditor: IObservable<boolean>;
 
 	/**
 	 * Registers what a feature contributes to the Chat view until the returned disposable is disposed. Of each part, the

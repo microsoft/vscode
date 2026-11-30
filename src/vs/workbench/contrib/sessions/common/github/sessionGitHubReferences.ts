@@ -41,6 +41,32 @@ function dedupeByLink<T extends { readonly uri: URI }>(refs: readonly T[]): read
 	});
 }
 
+/** GitHub pull requests recorded as artifacts by any chat of `session`, whatever their repository, in recording order. */
+export function getSessionRecordedPullRequests(session: ISession | undefined, reader: IReader | undefined): readonly IGitHubPullRequestRef[] {
+	const pullRequests: IGitHubPullRequestRef[] = [];
+	for (const artifact of session?.artifacts?.read(reader) ?? []) {
+		const parsed = artifact.kind === SessionArtifactKind.PullRequest && artifact.isArtifact ? parseGitHubArtifactLink(artifact) : undefined;
+		if (parsed && artifact.link) {
+			pullRequests.push({ ...parsed, uri: artifact.link, ...(artifact.label ? { title: artifact.label } : {}), recordedReferenceId: artifact.id, createdByThisSession: true });
+		}
+	}
+	return dedupeByLink(pullRequests);
+}
+
+/**
+ * The pull requests `session` produced: the session folder's primary pull request, then those
+ * {@link getSessionRecordedPullRequests recorded as its artifacts}. A folder's GitHub info keeps only pull requests of
+ * its own repository, so only the recorded ones include pull requests of other repositories.
+ */
+export function getSessionPullRequests(session: ISession | undefined, reader: IReader | undefined): readonly IGitHubPullRequestRef[] {
+	const gitHubInfo = session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader);
+	const primary = gitHubInfo?.pullRequest;
+	return dedupeByLink([
+		...(primary ? [{ owner: gitHubInfo.owner, repo: gitHubInfo.repo, number: primary.number, uri: primary.uri, icon: primary.icon, state: primary.state, liveState: primary.liveState, title: primary.title }] : []),
+		...getSessionRecordedPullRequests(session, reader),
+	]);
+}
+
 function mergeGitHubReferences<T extends IGitHubIssueRef>(recorded: readonly T[], associated: readonly T[], merge: (recorded: T, associated: T) => T): readonly T[] {
 	const uniqueRecorded = dedupeByLink(recorded);
 	const recordedLinks = new Set(uniqueRecorded.map(ref => linkKey(ref.uri.toString())));

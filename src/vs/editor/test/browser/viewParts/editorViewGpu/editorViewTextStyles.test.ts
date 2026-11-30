@@ -62,4 +62,23 @@ suite('applyTextStyleRuns', () => {
 			[5, 6, '111111ff', undefined],
 		]);
 	});
+
+	test('decoration lines replace the token\'s own and keep a fixed color under later recoloring', () => {
+		const deprecated = { underline: false, strikethrough: true, color: 0xd4d4d4ff };
+		const tokens = [token(0, 4, 0x111111ff, { underline: true }), token(4, 8, 0x222222ff)];
+		const inline = applyTextStyleRuns(tokens, [
+			{ start: 0, end: 2, style: { lines: deprecated } },
+			{ start: 2, end: 6, style: { lines: { underline: true, strikethrough: false } } },
+			{ start: 6, end: 8, style: { opacity: 0.5, lines: deprecated } },
+		]);
+		const lines = (result: TokenInput[]) => result.map(t => [t.startColumn, t.endColumn, t.underline, t.strikethrough, t.decorationColor?.toString(16)]);
+		assert.deepStrictEqual(lines(inline), [
+			[0, 2, false, true, 'd4d4d4ff'],
+			[2, 4, true, false, undefined],
+			[4, 6, true, false, undefined],
+			[6, 8, false, true, 'd4d4d480'],
+		]);
+		// High-contrast selected text recolors the glyphs, not a fixed line color.
+		assert.deepStrictEqual(lines(applyTextStyleRuns(inline, [{ start: 0, end: 8, style: { foreground: 0xffffffff } }])), lines(inline));
+	});
 });

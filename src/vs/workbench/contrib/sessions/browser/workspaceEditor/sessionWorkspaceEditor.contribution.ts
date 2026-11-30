@@ -28,20 +28,23 @@ import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/com
 import { IWindowOpenable } from '../../../../../platform/window/common/window.js';
 import { IExtUri } from '../../../../../base/common/resources.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
+import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../views/sessionsListCommon.js';
-import { WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
+import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../common/sessionWorkspaces.js';
 import { getSessionWorkspaceIcon } from './sessionWorkspaceAppearance.js';
 import { SessionWorkspaceEditor } from './sessionWorkspaceEditor.js';
 import { SessionGroupEditorAccessibilityHelp, SessionWorkspaceEditorAccessibilityHelp } from './sessionWorkspaceEditorAccessibilityHelp.js';
-import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
+import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from './sessionWorkspaceEditorInput.js';
 import { SessionWorkspaceRenamePlacementContribution } from './sessionWorkspaceRenamePlacement.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ISessionsPartService } from '../../../../services/sessions/browser/sessionsPartService.js';
+import { WorkspaceSelectionOrigin } from '../../../../services/sessions/common/workspaceSelection.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 
 /** Tells the window's UI that it has the Workspace editor, which only the windows that load this contribution have. */
@@ -104,9 +107,29 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor): Promise<IRecentSessionWorkspace | undefined> {
+		// Only the Agents window has session views. The one New Workspace... is run from, with the new chat it shows, selects the
+		// workspace once created.
+		const sessionsPartService = accessor.get(IContextKeyService).getContextKeyValue<boolean>(IsSessionsWindowContext.key) ? accessor.get(ISessionsPartService) : undefined;
+		const view = sessionsPartService?.getActiveSessionView();
+		const session = view?.getSession();
+		// Without a new chat, there is no selection to make
+		const selectionId = view?.getWorkspaceSelectionId();
+		const sessionsManagementService = accessor.get(ISessionsManagementService);
 		const input = new SessionWorkspaceEditorInput({ kind: 'new' }, accessor.get(IUriIdentityService).extUri);
 		await accessor.get(IEditorService).openEditor(input, { pinned: true });
-		return input.whenClosed();
+		const workspace = await input.whenClosed();
+		const folderUri = workspace?.folders[0];
+		// Not when the user went to another view or session meanwhile. The new chat keeps a workspace selected meanwhile.
+		if (workspace && folderUri && view && selectionId !== undefined && sessionsPartService?.getActiveSessionView() === view && view.getSession()?.sessionId === session?.sessionId) {
+			// As picking it in the new chat's workspace picker does; a view that is not a new chat leaves it unselected
+			view.selectWorkspace(folderUri, {
+				providerId: sessionsManagementService.resolveWorkspace(folderUri)?.providerId,
+				selectionOrigin: WorkspaceSelectionOrigin.User,
+				workspaceConfig: { uri: workspace.uri, name: workspace.name, folders: workspace.folders },
+				expectedSelectionId: selectionId,
+			});
+		}
+		return workspace;
 	}
 });
 
@@ -286,7 +309,8 @@ registerAction2(class OpenWorkspaceRowInEditorWindowAction extends SessionWorksp
 			category: CHAT_CATEGORY,
 			// An editor window opens a workspace on this computer
 			precondition: ContextKeyExpr.and(SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext),
-			menu: [{ id: Menus.SessionSectionContext, group: 'navigation', order: 10, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext) }],
+			// An editor window in Agents mode offers Open in New Window instead, as it already is an editor window
+			menu: [{ id: Menus.SessionSectionContext, group: 'navigation', order: 10, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionWorkspaceKindContext.notEqualsTo(''), SessionSectionWorkspaceIsLocalContext, WorkbenchModeContext.notEqualsTo('agents')) }],
 		});
 	}
 
@@ -328,6 +352,25 @@ registerAction2(class RemoveWorkspaceRowAction extends SessionWorkspaceRowAction
 	override run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> | undefined {
 		const workspace = this.getRowWorkspace(section);
 		return workspace ? accessor.get(ICommandService).executeCommand(REMOVE_SESSION_WORKSPACE_COMMAND_ID, workspace.uri) : undefined;
+	}
+});
+
+registerAction2(class NewSessionGroupAction extends Action2 {
+	constructor() {
+		super({
+			id: NEW_SESSION_GROUP_COMMAND_ID,
+			title: localize2('newGroup', "New Group..."),
+			category: CHAT_CATEGORY,
+			icon: Codicon.add,
+			f1: true,
+			precondition: SESSION_WORKSPACE_EDITOR_WHEN,
+			// The separate Groups header of Group by Workspace, inline and in its context menu
+			menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({ id, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(GROUPS_SECTION_ID)) })),
+		});
+	}
+
+	override async run(accessor: ServicesAccessor): Promise<void> {
+		await accessor.get(IEditorService).openEditor(new SessionWorkspaceEditorInput({ kind: 'newGroup' }, accessor.get(IUriIdentityService).extUri), { pinned: true });
 	}
 });
 

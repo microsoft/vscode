@@ -307,6 +307,13 @@ export interface ISessionGroupsService {
 	 * and it never takes or clears the main composer's intent.
 	 */
 	setDraftSlotGroup(slotId: string, groupId: string | undefined): IDisposable;
+
+	/**
+	 * Record that the new session the chat `chat` of the session `sessionId` becomes when it moves into a new session,
+	 * as when it is dropped on a group, joins `groupId` instead of the group of the session it comes from. It applies to
+	 * the chat's next such move until the returned disposable is disposed. No-op when the group does not exist.
+	 */
+	setPromotedChatGroup(sessionId: string, chat: URI, groupId: string): IDisposable;
 }
 
 export const ISessionGroupsService = createDecorator<ISessionGroupsService>('sessionGroupsService');
@@ -423,6 +430,9 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 	 * also while its session is not listed, and dropped when it ends without starting.
 	 */
 	private readonly _slotSendSessionIds = new Set<string>();
+
+	/** The groups that chats join when they move into new sessions ({@link setPromotedChatGroup}). */
+	private readonly _promotedChatGroups = new Set<{ readonly sessionId: string; readonly chat: URI; readonly groupId: string }>();
 
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
@@ -578,10 +588,11 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 	/**
 	 * A session's main chat moves only when the session itself moves under another
 	 * session, which ends it, so its membership is dropped like a deleted one's.
-	 * A chat that becomes the main chat of a new session (a promotion) keeps the
-	 * custom group of the session it came from, unless the new session already
-	 * has a placement of its own. Moves into an existing session never land as
-	 * its main chat, so they leave the destination's placement alone.
+	 * A chat that becomes the main chat of a new session (a promotion) joins the
+	 * group the user promoted it into ({@link setPromotedChatGroup}); otherwise it
+	 * keeps the custom group of the session it came from, unless the new session
+	 * already has a placement of its own. Moves into an existing session never land
+	 * as its main chat, so they leave the destination's placement alone.
 	 */
 	private onDidMoveChat(source: ISession, sourceChat: URI, destination: ISession, destinationChat: URI): void {
 		if (source.sessionId === destination.sessionId) {
@@ -595,12 +606,17 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 				stateChanged = true;
 			}
 			stateChanged = this._explicitlyUngroupedSessionIds.delete(source.sessionId) || stateChanged;
-		} else if (isEqual(destination.mainChat.get().resource, destinationChat) && !destination.isArchived.get()
-			&& !this._membership.has(destination.sessionId) && !this._inFlightSessionGroups.has(destination.sessionId) && !this._explicitlyUngroupedSessionIds.has(destination.sessionId)) {
-			const groupId = this._membership.get(source.sessionId);
-			if (groupId !== undefined && this._groups.has(groupId)) {
-				this.setMembership(destination.sessionId, groupId, changed);
+		} else if (isEqual(destination.mainChat.get().resource, destinationChat) && !destination.isArchived.get()) {
+			const promotedGroupId = this.takePromotedChatGroup(source.sessionId, sourceChat);
+			if (promotedGroupId !== undefined) {
+				this.setMembership(destination.sessionId, promotedGroupId, changed);
 				stateChanged = true;
+			} else if (!this._membership.has(destination.sessionId) && !this._inFlightSessionGroups.has(destination.sessionId) && !this._explicitlyUngroupedSessionIds.has(destination.sessionId)) {
+				const groupId = this._membership.get(source.sessionId);
+				if (groupId !== undefined && this._groups.has(groupId)) {
+					this.setMembership(destination.sessionId, groupId, changed);
+					stateChanged = true;
+				}
 			}
 		}
 		if (stateChanged) {
@@ -1009,7 +1025,28 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 		});
 	}
 
+	setPromotedChatGroup(sessionId: string, chat: URI, groupId: string): IDisposable {
+		if (!this._groups.has(groupId)) {
+			return Disposable.None;
+		}
+		const intent = { sessionId, chat, groupId };
+		this._promotedChatGroups.add(intent);
+		return toDisposable(() => this._promotedChatGroups.delete(intent));
+	}
+
 	// -- Helpers --
+
+	/** Consumes the latest group recorded for the chat `chat` of `sessionId` ({@link setPromotedChatGroup}) that still exists. */
+	private takePromotedChatGroup(sessionId: string, chat: URI): string | undefined {
+		let groupId: string | undefined;
+		for (const intent of this._promotedChatGroups) {
+			if (intent.sessionId === sessionId && isEqual(intent.chat, chat)) {
+				this._promotedChatGroups.delete(intent);
+				groupId = this._groups.has(intent.groupId) ? intent.groupId : groupId;
+			}
+		}
+		return groupId;
+	}
 
 	/** Whether a session is not owned by an independent new-session draft slot, so the main composer's intent applies. */
 	private isMainComposerSession(sessionId: string): boolean {

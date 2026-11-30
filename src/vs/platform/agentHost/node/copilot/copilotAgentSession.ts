@@ -5564,6 +5564,24 @@ export class CopilotAgentSession extends Disposable {
 		return definitions;
 	}
 
+	/**
+	 * The process id the runtime reports for one of this session's running or starting
+	 * extensions, or `undefined` when the runtime is not initialized, was replaced, or
+	 * the session was disposed while the lookup was in flight.
+	 */
+	async getExtensionProcessId(extensionId: string): Promise<number | undefined> {
+		const wrapper = this._wrapper;
+		if (!wrapper || this._store.isDisposed) {
+			return undefined;
+		}
+		const { extensions } = await this._awaitControlPlaneRpc('rpc.extensions.list', wrapper.session.rpc.extensions.list());
+		if (this._store.isDisposed || this._wrapper !== wrapper) {
+			return undefined;
+		}
+		const extension = extensions.find(candidate => candidate.id === extensionId);
+		return extension?.status === 'running' || extension?.status === 'starting' ? extension.pid : undefined;
+	}
+
 	async listExtensions(): Promise<readonly IAgentExtensionInfo[]> {
 		const { extensions } = await this._listRuntimeExtensions(this._wrapper);
 		return extensions.map(({ id, name, source, status }) => ({ id, name, source, status }));

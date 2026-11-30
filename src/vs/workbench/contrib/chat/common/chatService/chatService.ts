@@ -1526,6 +1526,8 @@ export const enum AgentFeedbackReviewCommandId {
 	Reveal = '_agentFeedbackReview.reveal',
 	/** `(resourceUri, range)` -> resolves the owning session and reveals the comment at that file range. */
 	RevealAt = '_agentFeedbackReview.revealAt',
+	/** `(pullRequestThreadId, sessionOrChatResource?)` -> reveals the comment mirroring that GitHub review thread in the given session (or focused session when omitted); `false` when none does. */
+	RevealPullRequestThread = '_agentFeedbackReview.revealPullRequestThread',
 	/** `(sessionOrChatResource, commentId)` -> deletes the comment entirely. */
 	Delete = '_agentFeedbackReview.delete',
 	/** `(sessionOrChatResource, commentIds)` -> accepts (reveals) the given comments. */

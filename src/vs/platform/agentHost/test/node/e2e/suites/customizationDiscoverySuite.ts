@@ -381,4 +381,53 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 			name: 'After Agent',
 		}]);
 	}, config.supportsWorkspaceAgentWatchE2E === true);
+
+	customizationDiscoveryTest('customization discovery: a session refreshed after an instruction is added sends it to the model', async function () {
+		const workspace = createWorkspace('watch-instructions');
+		const instructionsDirectory = join(workspace, '.github', 'instructions');
+		const agentsDirectory = join(workspace, '.github', 'agents');
+		const existingInstruction = join(instructionsDirectory, 'existing.instructions.md');
+		const addedInstruction = join(instructionsDirectory, 'added.instructions.md');
+		mkdirSync(instructionsDirectory, { recursive: true });
+		mkdirSync(agentsDirectory, { recursive: true });
+		writeFileSync(existingInstruction, '---\napplyTo: "**"\n---\nEXISTING_INSTRUCTION_MARKER');
+		writeFileSync(join(agentsDirectory, 'existing.agent.md'), '---\nname: existing-agent\ndescription: Existing agent\n---\nYou are a test agent.');
+		const sessionUri = await createDiscoverySession('watch-instructions', workspace);
+		assert.deepStrictEqual(directoryChildren(await sessionCustomizations(sessionUri), instructionsDirectory), [URI.file(existingInstruction).toString()]);
+		context.client.clearReceived();
+
+		// The added agent makes the agent host refresh the SDK session before the next turn.
+		// The refresh resumes the session in the same runtime process, which builds its system
+		// prompt from the process-wide instruction cache, so the added instruction only reaches
+		// the model when the agent host cleared that cache after the watcher fired. On Windows
+		// the resumed session's working directory differs in drive-letter case, which misses the
+		// cache, so only Linux and macOS fail without the clear.
+		const addedAgent = join(agentsDirectory, 'added.agent.md');
+		writeFileSync(addedInstruction, '---\napplyTo: "**"\n---\nADDED_INSTRUCTION_MARKER');
+		writeFileSync(addedAgent, '---\nname: added-agent\ndescription: Added agent\n---\nYou are a test agent.');
+		const expectedInstructions = [URI.file(addedInstruction).toString(), URI.file(existingInstruction).toString()];
+		await context.client.waitForNotification(n => {
+			if (!isActionNotification(n, 'session/customizationsChanged') || getActionEnvelope(n).channel !== sessionUri) {
+				return false;
+			}
+			const action = getActionEnvelope(n).action as SessionCustomizationsChangedAction;
+			return JSON.stringify(directoryChildren(action.customizations, instructionsDirectory)) === JSON.stringify(expectedInstructions)
+				&& directoryChildren(action.customizations, agentsDirectory).includes(URI.file(addedAgent).toString());
+		}, 60_000);
+
+		const requestCount = context.observedModelRequestBodies.length;
+		await driveTurnToCompletion(context.client, sessionUri, 'turn-watch-instructions-refreshed', 'Reply exactly "DONE". Do not call any tools.', 2);
+		const body = context.observedModelRequestBodies[requestCount];
+		assert.ok(body, 'The refreshed session must send a model request');
+		const request: { system: string | { type: string; text: string }[] } = JSON.parse(body);
+		const systemPrompt = typeof request.system === 'string'
+			? request.system
+			: request.system.filter(block => block.type === 'text').map(block => block.text).join('\n');
+		const markers = ['EXISTING_INSTRUCTION_MARKER', 'ADDED_INSTRUCTION_MARKER'];
+		assert.deepStrictEqual(
+			markers.map(marker => ({ marker, occurrences: systemPrompt.split(marker).length - 1 })),
+			markers.map(marker => ({ marker, occurrences: 1 })),
+			'The refreshed session\'s system prompt must contain the existing and the added instruction once',
+		);
+	}, config.supportsWorkspaceInstructionWatchE2E === true);
 }

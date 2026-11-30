@@ -7,7 +7,8 @@ import assert from 'assert';
 import { Range } from '../../../../common/core/range.js';
 import { ModelDecorationOptions } from '../../../../common/model/textModel.js';
 import { ViewModelDecoration } from '../../../../common/viewModel/viewModelDecoration.js';
-import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
+import { EditorViewDecorationResolver, parseContentStrings } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
+import { createBareFontInfoFromRawSettings } from '../../../../common/config/fontInfoFromSettings.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 
 suite('EditorViewDecorationResolver', () => {
@@ -201,10 +202,45 @@ suite('EditorViewDecorationResolver', () => {
 		]);
 	});
 
+	test('resolves a marker\'s box fill and double border in DOM paint order', () => {
+		const svg = encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 3" height="3" width="6">'
+			+ '<g fill="#00ff00"><polygon points="5.5,0 2.5,3 1.1,3 4.1,0"/>'
+			+ '<polygon points="4,0 6,2 6,0.6 5.4,0"/><polygon points="0,2 1,3 2.4,3 0,0.6"/></g></svg>'
+		);
+		// `.squiggly-error` with `editorError.border` and `editorError.background`.
+		const cssResolver = resolver(`
+			.monaco-editor .marker {
+				border-bottom: 4px double rgb(255, 0, 0);
+				background: url("data:image/svg+xml,${svg}") repeat-x bottom left;
+			}
+			.monaco-editor .marker::before {
+				display: block;
+				content: '';
+				width: 100%;
+				height: 100%;
+				background: rgba(255, 0, 0, 0.2);
+			}
+		`);
+
+		const wave = { kind: 'underline', color: 0x00ff00ff, style: 'wavy', width: 3, inside: true };
+		const fill = { kind: 'background', color: 0xff000033 };
+		assert.deepStrictEqual(cssResolver.resolve(decoration('marker'), 1, ['solid', 'double'])?.map(item => item.kind), [
+			wave,
+			{ kind: 'underline', color: 0xff0000ff, style: 'double', width: 4, inside: false },
+			fill,
+		]);
+		assert.deepStrictEqual(cssResolver.resolve(decoration('marker'), 4)?.map(item => item.kind), [
+			wave,
+			{ kind: 'underline', color: 0xff0000ff, style: 'solid', width: 1, inside: false },
+			fill,
+		], 'one stripe for renderers without double strokes');
+	});
+
 	test('keeps unsupported computed paint on the DOM fallback', () => {
 		const cssResolver = resolver(`
 			.monaco-editor .mixed-border { border-top: 1px solid red; border-bottom: 2px dashed blue; }
-			.monaco-editor .double-border { background-color: #123456; border-bottom: 4px double red; }
+			.monaco-editor .double-border { background-color: #123456; border: 4px double red; box-sizing: border-box; }
 			.monaco-editor .dashed-border { border: 1px dashed red; box-sizing: border-box; }
 			.monaco-editor .content-box-border { border: 1px solid red; }
 			.monaco-editor .pseudo::before { content: ""; display: block; background-color: red; }
@@ -212,10 +248,10 @@ suite('EditorViewDecorationResolver', () => {
 		`);
 
 		assert.strictEqual(cssResolver.resolve(decoration('mixed-border'), 1), undefined, 'mixed border sides');
-		assert.strictEqual(cssResolver.resolve(decoration('double-border'), 2), undefined, 'double border');
+		assert.strictEqual(cssResolver.resolve(decoration('double-border'), 2), undefined, 'full double border');
 		assert.strictEqual(cssResolver.resolve(decoration('dashed-border'), 3), undefined, 'full dashed border');
 		assert.strictEqual(cssResolver.resolve(decoration('content-box-border'), 3), undefined, 'content-box full border');
-		assert.strictEqual(cssResolver.resolve(decoration('pseudo'), 2), undefined, 'painted pseudo-element');
+		assert.strictEqual(cssResolver.resolve(decoration('pseudo'), 2), undefined, 'painted pseudo-element smaller than the box');
 		assert.strictEqual(cssResolver.resolve(decoration('pseudo-border'), 3), undefined, 'bordered pseudo-element');
 		assert.strictEqual(cssResolver.resolve(decoration('missing-rule'), 3), undefined, 'unknown CSS');
 	});
@@ -273,12 +309,123 @@ suite('EditorViewDecorationResolver', () => {
 			.monaco-editor .small { color: red; font-size: 9px; }
 			.monaco-editor .spaced { color: red; letter-spacing: 2px; }
 			.monaco-editor .underlined { color: red; text-decoration: underline; }
+			.monaco-editor .wavy { text-decoration: underline wavy red; text-underline-position: under; }
+			.monaco-editor .overlined { text-decoration: overline; }
 			.monaco-editor .semibold { font-weight: 600; }
 			.monaco-editor .block { color: red; display: inline-block; }
 			.monaco-editor .before::before { content: 'x'; }
 		`);
-		for (const className of ['chip', 'boxed', 'padded', 'small', 'spaced', 'underlined', 'semibold', 'block', 'before']) {
+		for (const className of ['chip', 'boxed', 'padded', 'small', 'spaced', 'underlined', 'wavy', 'overlined', 'semibold', 'block', 'before']) {
 			assert.strictEqual(inlineResolver.resolveInlineStyle(className), undefined, className);
 		}
+	});
+
+	test('resolves the underlines and line-throughs of deprecated symbols and links', () => {
+		const inlineResolver = resolver(`
+			.monaco-editor .mtk1 { color: rgb(200, 200, 200); }
+			.monaco-editor.showDeprecated .deprecated { text-decoration: line-through; text-decoration-color: rgb(212, 212, 212); }
+			.monaco-editor .link { text-decoration: underline; text-underline-position: under; }
+			.monaco-editor .active-link { text-decoration: underline; text-underline-position: under; color: rgb(0, 0, 255) !important; }
+			.monaco-editor .invisible-lines { text-decoration: underline line-through; text-underline-position: under; text-decoration-color: transparent; }
+		`);
+		const style = (className: string) => {
+			const resolved = inlineResolver.resolveInlineStyle(className);
+			return resolved && { ...resolved, id: undefined };
+		};
+
+		assert.strictEqual(style('deprecated'), undefined, 'without showDeprecated');
+		editorRoot.classList.add('showDeprecated');
+		inlineResolver.clear();
+		assert.deepStrictEqual({
+			deprecated: style('deprecated'),
+			link: style('link'),
+			activeLink: style('active-link'),
+			invisibleLines: style('invisible-lines'),
+		}, {
+			deprecated: { id: undefined, lines: { underline: false, strikethrough: true, color: 0xd4d4d4ff } },
+			// `currentcolor` lines follow the text color.
+			link: { id: undefined, lines: { underline: true, strikethrough: false } },
+			activeLink: { id: undefined, foreground: 0x0000ffff, lines: { underline: true, strikethrough: false } },
+			invisibleLines: { id: undefined, lines: { underline: false, strikethrough: false } },
+		});
+	});
+
+	test('resolves before and after content to labels in the editor font', () => {
+		const labelResolver = resolver(`
+			.monaco-editor .view-lines { white-space: nowrap; }
+			.monaco-editor .folded:after { color: rgb(1, 2, 3); margin: 0.1em 0.2em 0 0.2em; content: "\\22EF"; line-height: 1em; }
+			.monaco-editor .described::after { content: ' (Current Change)'; color: rgba(255, 255, 255, 0.5); font-style: italic; font-weight: bold; opacity: 0.5; }
+			.monaco-editor .quoted::before { content: "a\\"b" 'c\\\\d'; color: rgb(0, 0, 255); }
+			.monaco-editor .boxed::after { content: 'x'; background-color: red; }
+			.monaco-editor .small::after { content: 'x'; font-size: 9px; }
+			.monaco-editor .underlined::after { content: 'x'; text-decoration: underline; }
+			.monaco-editor .absolute::after { content: 'x'; position: absolute; }
+			.monaco-editor .block::after { content: 'x'; display: inline-block; }
+			.monaco-editor .icon::after { content: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>"); }
+			.monaco-editor .empty::after { content: ''; }
+			.monaco-editor .padded-span { padding-left: 4px; }
+			.monaco-editor .padded-span::after { content: 'x'; }
+		`);
+		labelResolver.setFontInfo(createBareFontInfoFromRawSettings({ fontFamily: 'monospace', fontSize: 10, lineHeight: 20 }, 1, true));
+		const generation = labelResolver.labelGeneration;
+
+		assert.deepStrictEqual({
+			folded: labelResolver.resolveContentLabel('folded', '::after'),
+			described: labelResolver.resolveContentLabel('described', '::after'),
+			quoted: labelResolver.resolveContentLabel('quoted', '::before'),
+		}, {
+			folded: { text: '\u22ef', foreground: 0x010203ff, marginLeft: 2, marginRight: 2, collapsesWhiteSpace: true },
+			described: { text: ' (Current Change)', foreground: 0xffffff40, bold: true, italic: true, marginLeft: 0, marginRight: 0, collapsesWhiteSpace: true },
+			quoted: { text: 'a"bc\\d', foreground: 0x0000ffff, marginLeft: 0, marginRight: 0, collapsesWhiteSpace: true },
+		});
+		assert.strictEqual(labelResolver.resolveContentLabel('folded', '::before'), undefined, 'no ::before content');
+		for (const className of ['boxed', 'small', 'underlined', 'absolute', 'block', 'icon', 'empty', 'padded-span', 'missing-rule']) {
+			assert.strictEqual(labelResolver.resolveContentLabel(className, '::after'), undefined, className);
+		}
+
+		labelResolver.setFontInfo(createBareFontInfoFromRawSettings({ fontFamily: 'monospace', fontSize: 20, lineHeight: 20 }, 1, true));
+		assert.notStrictEqual(labelResolver.labelGeneration, generation);
+		assert.strictEqual(labelResolver.resolveContentLabel('folded', '::after')?.marginLeft, 4, 'em margins follow the font');
+	});
+
+	test('parses computed content strings and nothing else', () => {
+		assert.deepStrictEqual([
+			parseContentStrings('"\\22EF x"'),
+			parseContentStrings('"a" "b" / "alt"'),
+			parseContentStrings('"\\0"'),
+			parseContentStrings('"a" attr(title)'),
+			parseContentStrings('open-quote'),
+			parseContentStrings('"unterminated'),
+		], ['\u22efx', 'ab', '\ufffd', undefined, undefined, undefined]);
+	});
+
+	test('resolves inlay hint boxes and width-only space when the renderer draws inline boxes', () => {
+		const font = createBareFontInfoFromRawSettings({ fontFamily: 'Menlo', fontSize: 14, lineHeight: 19 }, 1, true);
+		// Inlay hints' CSS in the editor's font, with `editor.inlayHints.padding`:
+		// their font family list starts with the editor's.
+		const inlineResolver = resolver(`
+			.monaco-editor .hint { color: rgb(0, 0, 255); background-color: rgb(40, 40, 40); font-size: 14px; font-family: ${font.getMassagedFontFamily()}, monospace; padding: 1px 3px; border-radius: 3px; vertical-align: middle; }
+			.monaco-editor .other-font { background-color: rgb(40, 40, 40); font-family: Courier; }
+			.monaco-editor .smaller { background-color: rgb(40, 40, 40); font-size: 12px; }
+			.monaco-editor .gap { width: 4px; display: inline-block; }
+			.monaco-editor .swatch { box-sizing: border-box; width: 0.8em; margin: 0.1em 0.2em 0 0.2em; display: inline-block; border: 1px solid red; }
+		`);
+		inlineResolver.setFontInfo(font);
+		assert.strictEqual(inlineResolver.resolveInlineStyle('hint'), undefined, 'renderer without inline boxes');
+		assert.strictEqual(inlineResolver.resolveInlineWidth('gap'), undefined, 'renderer without inline boxes');
+
+		inlineResolver.inlineBoxes = true;
+		const hint = inlineResolver.resolveInlineStyle('hint');
+		assert.deepStrictEqual({ ...hint, id: undefined }, {
+			id: undefined,
+			foreground: 0x0000ffff,
+			box: { background: 0x282828ff, paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1, radii: [3, 3, 3, 3], verticalAlign: 'middle' },
+		});
+		assert.strictEqual(inlineResolver.resolveInlineStyle('other-font'), undefined);
+		assert.strictEqual(inlineResolver.resolveInlineStyle('smaller'), undefined);
+		assert.deepStrictEqual(
+			[inlineResolver.resolveInlineWidth('gap'), inlineResolver.resolveInlineWidth('swatch')?.toFixed(1)],
+			[4, (14 * 1.2).toFixed(1)],
+		);
 	});
 });
