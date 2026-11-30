@@ -25,10 +25,12 @@ import { ROOT_STATE_URI } from '../../../../../../platform/agentHost/common/stat
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
-import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import { logSettingExperimentTrigger } from '../../../../../../platform/telemetry/common/experimentTrigger.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSessionAccount } from '../../../../../services/authentication/common/authentication.js';
@@ -118,9 +120,32 @@ function areByokModelSourcesAllowed(configurationService: IConfigurationService,
 
 /** Whether this window registers its BYOK provider groups with agent hosts. Other windows may differ, by their workspace settings. */
 function areByokModelSourcesEnabled(configurationService: IConfigurationService, chatEntitlementService: IChatEntitlementService): boolean {
-	return areByokModelSourcesAllowed(configurationService, chatEntitlementService)
+	return areByokModelSourcesAllowed(configurationService, chatEntitlementService) && couldEnableByokModelSources(configurationService, chatEntitlementService);
+}
+
+/** Whether this window would register its BYOK provider groups if {@link AgentHostByokDirectEndpointsSettingId} were on. */
+function couldEnableByokModelSources(configurationService: IConfigurationService, chatEntitlementService: IChatEntitlementService): boolean {
+	return chatEntitlementService.clientByokEnabled
 		&& !chatEntitlementService.sentiment.hidden
 		&& configurationService.getValue<boolean>(AgentHostByokModelsEnabledSettingId) !== false;
+}
+
+/**
+ * Stands in for the Microsoft account when working out the groups this window could register in any arm of the
+ * setting's experiment, so a group that signs in counts whether or not an account is signed in.
+ */
+const ANY_MICROSOFT_ACCOUNT: AuthenticationSessionAccount = { id: '', label: '' };
+
+/** The sources with only the models a remote agent host can reach. */
+function getRemoteSources(sources: readonly IByokModelSource[]): IByokModelSource[] {
+	return sources.flatMap(source => {
+		const models = source.definition.models.filter(model => isReachableFromRemoteAgentHost(model.endpoint.baseUrl));
+		if (!models.length) {
+			return [];
+		}
+		const definition = { ...source.definition, models };
+		return [{ ...source, definition, definitionKey: getByokEndpointsDefinitionKey(definition) }];
+	});
 }
 
 /** Maps one vendor's provider groups to model sources. */
@@ -407,6 +432,12 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	/** The Microsoft account the Copilot extension signs in to Azure with, while a group without a key needs it. */
 	private _microsoftAccount: AuthenticationSessionAccount | undefined;
 	private _microsoftAccountRequest = 0;
+	/**
+	 * The groups this window would register if the setting were on, worked out the same way whatever the setting
+	 * says, until the setting's experiment trigger is logged.
+	 */
+	private _candidateSources: readonly IByokModelSource[] = [];
+	private _experimentTriggerLogged = false;
 
 	constructor(
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
@@ -423,6 +454,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		@IAuthenticationExtensionsService private readonly _authenticationExtensionsService: IAuthenticationExtensionsService,
 		@IAuthenticationAccessService private readonly _authenticationAccessService: IAuthenticationAccessService,
 		@IProductService private readonly _productService: IProductService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
@@ -456,6 +488,9 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		const enabled = areByokModelSourcesEnabled(this._configurationService, this._chatEntitlementService);
 		const previous = this._sources;
 		this._sources = enabled ? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, this._logService, previous, this._microsoftAccount) : [];
+		this._candidateSources = !this._experimentTriggerLogged && this._configurationReady && couldEnableByokModelSources(this._configurationService, this._chatEntitlementService)
+			? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, new NullLogService(), [], ANY_MICROSOFT_ACCOUNT)
+			: [];
 		this._trackAccountIds();
 		// A source that disappears while this window serves its group's vendor is one the user removed from the
 		// configuration: the group was deleted, or its key or models changed so none can be called directly.
@@ -538,7 +573,8 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				this._connections.set(connection, registrar);
 			}
 			const isLocal = kind === AgentHostClientConnectionKind.Local;
-			const sources = isLocal ? this._sources : this._remoteSources();
+			this._logExperimentTrigger(isLocal);
+			const sources = isLocal ? this._sources : getRemoteSources(this._sources);
 			const consent = isLocal || !sources.length ? HostConsent.Allowed : this._consentFor(info);
 			if (consent === HostConsent.Undecided) {
 				this._askConsent(info);
@@ -551,6 +587,19 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			});
 		}
 		this._publishServedModels();
+	}
+
+	/**
+	 * Logs the trigger of the setting's experiment once a connection would get some of this window's groups if the
+	 * setting were on: before it changes anything, such as asking for consent or registering, and the same way in
+	 * every arm.
+	 */
+	private _logExperimentTrigger(isLocal: boolean): void {
+		if (!this._experimentTriggerLogged && (isLocal ? this._candidateSources : getRemoteSources(this._candidateSources)).length) {
+			this._experimentTriggerLogged = true;
+			this._candidateSources = [];
+			logSettingExperimentTrigger(this._telemetryService, AgentHostByokDirectEndpointsSettingId);
+		}
 	}
 
 	private _publishServedModels(): void {
@@ -571,18 +620,6 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			}
 		}
 		this._statusService.setServedModels(locallyServed, servingAuthorities);
-	}
-
-	/** The sources with only the models a remote agent host can reach. */
-	private _remoteSources(): IByokModelSource[] {
-		return this._sources.flatMap(source => {
-			const models = source.definition.models.filter(model => isReachableFromRemoteAgentHost(model.endpoint.baseUrl));
-			if (!models.length) {
-				return [];
-			}
-			const definition = { ...source.definition, models };
-			return [{ ...source, definition, definitionKey: getByokEndpointsDefinitionKey(definition) }];
-		});
 	}
 
 	/** Identifies the machine of a remote agent host, for the user's decision. */

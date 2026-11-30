@@ -31,6 +31,7 @@ import { INotificationHandle, IPromptChoice, NotificationMessage, Severity } fro
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSession, type AuthenticationSessionsChangeEvent, type IAuthenticationGetSessionsOptions } from '../../../../../services/authentication/common/authentication.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
@@ -249,7 +250,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean } = {}) {
+	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean; readonly enabled?: boolean } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const root = disposables.add(new FakeRootSubscription({
 			agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: (options.formats ?? [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT]).map(format => ({ format })) } } }],
@@ -267,7 +268,8 @@ suite('AgentHostModelSourceRegistrar', () => {
 			failedGroups: new Set(),
 		};
 		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event);
-		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: true });
+		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: options.enabled ?? true });
+		const telemetryService = new TestExperimentTriggerTelemetryService();
 		const notificationService = new PromptRecorder();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
 		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
@@ -296,11 +298,12 @@ suite('AgentHostModelSourceRegistrar', () => {
 			authentication.authenticationExtensionsService,
 			authentication.authenticationAccessService,
 			authentication.productService,
+			telemetryService,
 			new NullLogService(),
 		));
 		const modelSources = () => root.value.modelSources ?? [];
 		return {
-			registrar, connection, root, models, notificationService, statusService, modelSources, authentication,
+			registrar, connection, root, models, notificationService, statusService, modelSources, authentication, telemetryService,
 			changeGroups(change: () => void) {
 				change();
 				onDidChangeGroups.fire(models.groups);
@@ -540,6 +543,38 @@ suite('AgentHostModelSourceRegistrar', () => {
 			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved],
 		});
 	}));
+
+	test('logs the setting\'s experiment trigger the same way in either arm, once a host would get a group', async () => {
+		const triggers = async (options: Parameters<typeof createRegistrar>[0]) => {
+			const arms = [];
+			for (const enabled of [true, false]) {
+				const { telemetryService } = createRegistrar({ ...options, enabled });
+				await timeout(0);
+				arms.push(telemetryService.triggers);
+			}
+			return arms;
+		};
+		const plainKey: IFakeLanguageModels = {
+			groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: 'sk-in-settings', models: [{ id: 'gpt-x', url: PUBLIC_URL, toolCalling: true }] }],
+			metadata: new Map([['customendpoint/Example/gpt-x', metadataOf('customendpoint', 'gpt-x')]]),
+			resolvedVendors: new Set(['customendpoint']),
+			keys: new Map(),
+		};
+		const trigger = ['config.chat.agentHost.byokModels.directEndpoints.enabled'];
+
+		assert.deepStrictEqual({
+			local: await triggers({}),
+			// Before the remote host asks for consent.
+			remote: await triggers({ kind: AgentHostClientConnectionKind.SSH }),
+			remoteWithPrivateEndpointsOnly: await triggers({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'private', url: PRIVATE_URL }] }),
+			keyNotInSecretStorage: await triggers({ languageModels: plainKey }),
+		}, {
+			local: [trigger, trigger],
+			remote: [trigger, trigger],
+			remoteWithPrivateEndpointsOnly: [[], []],
+			keyNotInSecretStorage: [[], []],
+		});
+	});
 
 	test('asks before using a remote host, and registers only the endpoints it can reach', async () => {
 		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
