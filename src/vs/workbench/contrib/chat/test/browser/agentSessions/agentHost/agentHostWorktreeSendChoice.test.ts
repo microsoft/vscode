@@ -53,6 +53,7 @@ import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { TestDialogService } from '../../../../../../../platform/dialogs/test/common/testDialogService.js';
+import { IAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 
 /** The user's answer in the callout; `abort` where it ends without one, as where it cannot show. */
 type Answer = 'useWorktree' | 'continue' | 'escape' | 'abort';
@@ -85,6 +86,7 @@ suite('Agent host Work in Parallel choice on send', () => {
 		}));
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false, remoteAuthority: undefined }));
 		instantiationService.stub(IWorkspaceFolderLocationService, upcastPartial<IWorkspaceFolderLocationService>({ getLocation: () => undefined, canSetLocation: () => true }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: false, windowFolders: [], onDidChange: Event.None }));
 		instantiationService.stub(IAgentHostWorktreeLocationsCache, upcastPartial<IAgentHostWorktreeLocationsCache>({ isActive: () => !!configuration.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree), getLocations: () => [], refresh: () => { }, onWillRefresh: Event.None, onDidChange: Event.None }));
 		const chosen = new Set<string>();
 		instantiationService.stub(IAgentHostNewSessionFolderService, upcastPartial<IAgentHostNewSessionFolderService>({ getFolder: () => undefined, isNewWorktree: () => false, isIsolationChosen: (resource: URI) => chosen.has(resource.toString()), setIsolationChosen: (resource: URI) => { chosen.add(resource.toString()); } }));

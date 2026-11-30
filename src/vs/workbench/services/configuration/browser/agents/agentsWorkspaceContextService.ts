@@ -60,6 +60,7 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	readonly onDidDropWorkspaceFoldersChange = this._onDidDropWorkspaceFoldersChange.event;
 
 	private workspace: Workspace;
+	private readonly defaultName: string | undefined;
 	private readonly mountChanges = new WeakSet<IWorkspaceFoldersWillChangeEvent>();
 	private readonly _updateFoldersQueue = this._register(new Queue<void>());
 
@@ -72,26 +73,27 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	/**
 	 * @param workspaceIdentifier the Agents window's workspace. An editor window in Agents mode
 	 * passes its own id with the Agents window's workspace file.
+	 * @param defaultName the name of the workspace while it has no name of its own for its folders. The Agents window is
+	 * named so; an editor window in Agents mode passes its own name, or `null` for none, so that it is never named the
+	 * Agents window.
 	 */
 	constructor(
 		workspaceIdentifier: IWorkspaceIdentifier | IEmptyWorkspaceIdentifier,
 		private readonly uriIdentityService: IUriIdentityService,
+		defaultName: string | null = localize('agentsWindow', "Agents Window"),
 	) {
 		super();
+		this.defaultName = defaultName ?? undefined;
 		this.primaryLocations = new ResourceMap<URI>(uri => uriIdentityService.extUri.getComparisonKey(uri));
-		this.workspace = new AgentsWorkspace(workspaceIdentifier.id, [], false, isWorkspaceIdentifier(workspaceIdentifier) ? workspaceIdentifier.configPath : null, uri => uriIdentityService.extUri.ignorePathCasing(uri), AgentsWorkspaceContextService.defaultName());
-	}
-
-	private static defaultName(): string {
-		return localize('agentsWindow', "Agents Window");
+		this.workspace = new AgentsWorkspace(workspaceIdentifier.id, [], false, isWorkspaceIdentifier(workspaceIdentifier) ? workspaceIdentifier.configPath : null, uri => uriIdentityService.extUri.ignorePathCasing(uri), this.defaultName);
 	}
 
 	/**
 	 * Names the workspace after the workspace file of the session whose folders it mounts; `undefined` gives it its
-	 * own name back.
+	 * default name back.
 	 */
 	setWorkspaceName(name: string | undefined): void {
-		const newName = name ?? AgentsWorkspaceContextService.defaultName();
+		const newName = name ?? this.defaultName;
 		if (newName === this.workspace.name) {
 			return;
 		}
@@ -101,7 +103,7 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 
 	/** The name the workspace gets from `name`, as {@link setWorkspaceName} names it; no `name` keeps the current one. */
 	private resolveName(name: IMountName | undefined): string | undefined {
-		return name ? name.value ?? AgentsWorkspaceContextService.defaultName() : this.workspace.name;
+		return name ? name.value ?? this.defaultName : this.workspace.name;
 	}
 
 	getCompleteWorkspace(): Promise<IWorkspace> {
