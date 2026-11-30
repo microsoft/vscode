@@ -3482,7 +3482,7 @@
           },
           "github.copilot.chat.recordVideoSkill.enabled": {
             "type": "boolean",
-            "default": false,
+            "default": true,
             "markdownDescription": "%github.copilot.config.recordVideoSkill.enabled%",
             "tags": [
               "experimental",
