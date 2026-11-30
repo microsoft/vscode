@@ -8,10 +8,11 @@ import { RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.
 /**
  * Runtime built-in tools the Agent Host lets the Copilot SDK register. Every
  * tool the runtime registers is sent to the model on every request unless the
- * runtime defers it, so a built-in that an SDK bump introduces stays off until
- * a change adds it here on purpose. `excludedTools` in `CopilotSessionLauncher`
- * still wins for the entries it disables conditionally. A `builtin:` pattern
- * only matches tools the runtime registered as built-in.
+ * runtime defers it, so a built-in that an SDK bump introduces normally stays
+ * off until a change adds it here on purpose. Runtime compatibility aliases can
+ * also select a built-in through another source pattern. `excludedTools` in
+ * `CopilotSessionLauncher` still wins for the entries it disables conditionally.
+ * A `builtin:` pattern only matches tools the runtime registered as built-in.
  *
  * List only what the current runtime registers for a host-enabled feature.
  * A speculative name would turn on without review if a later runtime started
@@ -31,7 +32,9 @@ export const COPILOT_ENABLED_BUILTIN_TOOL_NAMES: readonly string[] = [
 	'powershell', 'read_powershell', 'stop_powershell', 'list_powershell',
 	'local_shell',
 	// Files and search. Most GPT models get `apply_patch` and `rg` instead of `create`, `edit` and `grep`.
-	'view', 'create', 'edit', 'apply_patch', 'grep', 'rg', 'glob', 'web_fetch', 'lexical_code_search',
+	'view', 'create', 'edit', 'apply_patch', 'grep', 'rg', 'glob', 'web_fetch',
+	// The runtime also maps GitHub MCP code-search selectors to this built-in; keep the host adoption explicit.
+	'lexical_code_search',
 	// Search subagent, kept off by `excludedTools` unless its setting is on.
 	'search_code_subagent',
 	// Turn control: plan mode and autopilot (`task_complete`, `exit_plan_mode`), elicitation, image generation.
