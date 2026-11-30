@@ -119,7 +119,7 @@ suite('AccountLinks', () => {
 		// a sign out that only half landed would sign them straight back in on the next read.
 		secrets.storeError = new Error('the keychain is locked');
 		await links.unlinkGitHubAccount('mona_contoso');
-		const whileFailing = (await links.linkedAccounts()).map(link => link.gitHubAccountLabel);
+		const whileFailing = (await links.linkedAccounts())?.map(link => link.gitHubAccountLabel);
 		const stillStored = await storedAccounts();
 
 		secrets.storeError = undefined;
@@ -134,6 +134,23 @@ suite('AccountLinks', () => {
 			whileFailing: ['hubot_contoso'],
 			stillStored: ['mona_contoso', 'hubot_contoso'],
 			afterAWriteSucceeds: ['hubot_contoso']
+		});
+	});
+
+	test('a table that cannot be read gives no answer rather than no rows', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		const other = openTable();
+		const read = sinon.stub(secrets, 'get');
+		read.onFirstCall().rejects(new Error('the keychain is locked'));
+		read.callThrough();
+
+		assert.deepStrictEqual({
+			whileFailing: await other.linkedAccounts(),
+			next: (await other.linkedAccounts())?.map(link => link.gitHubAccountLabel)
+		}, {
+			// No rows would make a caller drop every session minted from them.
+			whileFailing: undefined,
+			next: ['mona_contoso']
 		});
 	});
 
@@ -175,7 +192,7 @@ suite('AccountLinks', () => {
 		const linked = await links.linkedAccounts();
 		await links.linkedAccounts();
 
-		assert.deepStrictEqual({ linked: linked.map(link => link.gitHubAccountLabel), reads: reads.callCount }, {
+		assert.deepStrictEqual({ linked: linked?.map(link => link.gitHubAccountLabel), reads: reads.callCount }, {
 			linked: ['mona_contoso'],
 			reads: 1
 		});
@@ -232,7 +249,7 @@ suite('AccountLinks', () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 
 		assert.deepStrictEqual({
-			linked: (await links.linkedAccounts()).map(link => link.gitHubAccountLabel),
+			linked: (await links.linkedAccounts())?.map(link => link.gitHubAccountLabel),
 			stored: await storedAccounts()
 		}, {
 			linked: ['hubot_contoso'],

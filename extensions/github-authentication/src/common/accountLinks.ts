@@ -99,9 +99,12 @@ export class AccountLinks {
 			: links;
 	}
 
-	/** Every mapping the user has agreed to, in the order they were agreed to. */
-	async linkedAccounts(): Promise<readonly IAccountLink[]> {
-		return await this.read() ?? [];
+	/**
+	 * Every mapping the user has agreed to, in the order they were agreed to, or `undefined` when
+	 * they could not be read, which is not the same as there being none.
+	 */
+	linkedAccounts(): Promise<readonly IAccountLink[] | undefined> {
+		return this.read();
 	}
 
 	/**
@@ -109,7 +112,7 @@ export class AccountLinks {
 	 * that is all a caller asking to sign in to a particular account gives us.
 	 */
 	async microsoftAccountFor(gitHubAccountLabel: string): Promise<string | undefined> {
-		return (await this.linkedAccounts()).find(link => link.gitHubAccountLabel === gitHubAccountLabel)?.microsoftAccountLabel;
+		return (await this.linkedAccounts())?.find(link => link.gitHubAccountLabel === gitHubAccountLabel)?.microsoftAccountLabel;
 	}
 
 	/**

@@ -235,11 +235,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 
 		this._keychain = new Keychain(this.context, serviceId, this._logger);
 
-		const linksKey = `${serviceId}.microsoftAccountLinks`;
-		// Built before the listener below subscribes, so that it has forgotten what it held of the
-		// links by the time that listener acts on a change to them.
 		const memento = new SecretStorageMemento(this.context.secrets, this._logger);
-		this._accountLinks = new AccountLinks(memento, linksKey, this._logger);
+		this._accountLinks = new AccountLinks(memento, `${serviceId}.microsoftAccountLinks`, this._logger);
 
 		this._microsoft = new MicrosoftAuthentication();
 
@@ -265,15 +262,9 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			this._logger,
 			memento,
 			this.context.secrets.onDidChange(async e => {
-				if (e.key !== linksKey) {
-					return this.checkForUpdates();
+				if (e.key === serviceId) {
+					await this.checkForUpdates();
 				}
-				// The account links moved, possibly in another window, and the memento has already
-				// forgotten what it held of them. A row the user has just agreed to makes a restore we
-				// gave up on worth another try, and a row they have just signed out of leaves the
-				// session minted from it with nothing behind it, so it goes.
-				this._restoresTried.clear();
-				await this.evictUnreachable();
 			}),
 			// The two sides of the Microsoft account list moving. Signing in makes a restore that was
 			// impossible a moment ago possible, so whatever we gave up on is worth another try.
@@ -331,8 +322,11 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		const describedScopes = sortedScopes.length ? sortedScopes.join(',') : 'all scopes';
 		this._logger.info(`Getting sessions for ${describedScopes}...`);
 
+		const rows = await this._accountLinks.linkedAccounts();
+		this.evictUnlinked(rows);
+
 		// Narrowed to what the caller asked for before anything looks at the clock, so that we only
-		// ever renew or evict a session somebody actually wants.
+		// ever renew a session, or drop one that cannot be renewed, when somebody actually wants it.
 		const candidates = [...await this._persistedSessionsPromise, ...this.transientSessions];
 		const matchesServer = (session: vscode.AuthenticationSession) => !options?.authorizationServer
 			|| !!session.authorizationServer && getEnterpriseUriKey(session.authorizationServer) === getEnterpriseUriKey(options.authorizationServer);
@@ -342,7 +336,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			&& (!sortedScopes.length || arrayEquals([...session.scopes].sort(), sortedScopes)));
 
 		const finalSessions = await this.stillGood(wanted);
-		const restored = await this.restore(sortedScopes, options?.account, finalSessions);
+		const restored = await this.restore(rows, sortedScopes, options?.account, finalSessions);
 		this._logger.info(`Got ${finalSessions.length + restored.length} sessions for ${describedScopes}...`);
 		return [...finalSessions, ...restored.filter(matchesServer)];
 	}
@@ -390,6 +384,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	 * no scopes in particular gets a session labelled with whatever GitHub grants.
 	 */
 	private async restore(
+		rows: readonly IAccountLink[] | undefined,
 		scopes: readonly string[],
 		account: vscode.AuthenticationSessionAccountInformation | undefined,
 		already: readonly vscode.AuthenticationSession[]
@@ -397,7 +392,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		// A row whose account already answered this request needs nothing minting for it. The check
 		// is per account rather than across all of them, so one account having a session does not
 		// keep a second linked account signed out.
-		const missing = (await this._accountLinks.linkedAccounts()).filter(link =>
+		const missing = (rows ?? []).filter(link =>
 			(!account || link.gitHubAccountLabel === this.accountName(account.label))
 			&& !already.some(session => this.accountName(session.account.label) === link.gitHubAccountLabel)
 			&& !this._restoresTried.has(this.restoreKey(link, scopes)));
@@ -562,6 +557,21 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	}
 
 	/**
+	 * Drops every session whose account link is gone, every one held and not only those a request
+	 * asks for. The user signed out of that GitHub account, possibly in another window, and this is
+	 * where this window catches up with it: at its next request for sessions, before the answer.
+	 * Rows that could not be read are not rows that are gone, so then nothing is dropped.
+	 */
+	private evictUnlinked(rows: readonly IAccountLink[] | undefined): void {
+		if (!rows) {
+			return;
+		}
+		this.evict(
+			this.transientSessions.filter(session => !rows.some(link => link.gitHubAccountLabel === this.accountName(session.account.label))),
+			'their account link is gone');
+	}
+
+	/**
 	 * Drops every session whose Microsoft account the user is no longer signed in to. The token
 	 * still works until it runs out, but nothing can renew it, and leaving it published shows a
 	 * GitHub account in the account menu that the user has just signed out of the only way in to.
@@ -574,7 +584,11 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	 */
 	private async evictUnreachable(): Promise<void> {
 		const reachable = new Set((await this._microsoft.getAccounts()).map(account => account.label));
-		const rows = new Map((await this._accountLinks.linkedAccounts()).map(link => [link.gitHubAccountLabel, link]));
+		const linked = await this._accountLinks.linkedAccounts();
+		if (!linked) {
+			return;
+		}
+		const rows = new Map(linked.map(link => [link.gitHubAccountLabel, link]));
 		this.evict(
 			this.transientSessions.filter(session => {
 				const microsoftAccountLabel = rows.get(this.accountName(session.account.label))?.microsoftAccountLabel;
@@ -693,7 +707,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	 * just before the mint publishes.
 	 *
 	 * The user can sign out of the GitHub account in any window while the exchange is in flight, and
-	 * {@link evictUnreachable} only removes sessions that exist when it runs, so without this the
+	 * a request only drops the sessions that exist when it checks the rows, so without this the
 	 * token would arrive afterwards and sign them straight back in.
 	 */
 	private async linkStillHolds(gitHubAccountLabel: string, microsoftAccountLabel: string, what: string): Promise<boolean> {
