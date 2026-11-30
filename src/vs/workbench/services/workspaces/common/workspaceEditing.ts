@@ -58,13 +58,6 @@ export interface IWorkspaceFoldersEditOptions {
 	 * Callers that must not ask, such as an extension or an unattended request, pass `force`. Otherwise, the user is asked.
 	 */
 	readonly force?: boolean;
-
-	/**
-	 * Checked once everything that joins the change (`IWorkspaceContextService.onWillChangeWorkspaceFolders`) is
-	 * done, right before the folders change: when it returns `false`, the change is dropped and no folders change. Only
-	 * a workspace that changes its folders in place checks it (in Agents mode).
-	 */
-	readonly isCurrent?: () => boolean;
 }
 
 export interface IWorkspaceEditingService {

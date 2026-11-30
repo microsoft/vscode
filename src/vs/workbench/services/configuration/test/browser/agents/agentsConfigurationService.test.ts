@@ -76,8 +76,8 @@ suite('AgentsConfigurationService', () => {
 	const logService = new NullLogService();
 	const nullConfigurationCache: IConfigurationCache = { needsCaching: () => false, read: async () => '', write: async () => { }, remove: async () => { } };
 
-	function createConfigurationService(policyService: IPolicyService, configurationCache = nullConfigurationCache): AgentsConfigurationService {
-		const configurationService = disposables.add(new AgentsConfigurationService(userDataProfileService, workspaceService, uriIdentityService, fileService, policyService, logService, configurationCache, TestEnvironmentService));
+	function createConfigurationService(policyService: IPolicyService, configurationCache = nullConfigurationCache, agentsMode?: boolean): AgentsConfigurationService {
+		const configurationService = disposables.add(new AgentsConfigurationService(userDataProfileService, workspaceService, uriIdentityService, fileService, policyService, logService, configurationCache, TestEnvironmentService, { agentsMode }));
 		configurationService.acquireInstantiationService(createInstantiationService(configurationService));
 		return configurationService;
 	}
@@ -531,7 +531,7 @@ suite('AgentsConfigurationService', () => {
 		let current = true;
 		const settingsLoaded = new DeferredPromise<void>();
 		const listener = workspaceService.onWillChangeWorkspaceFolders(e => e.join(settingsLoaded.p));
-		const staleAdd = workspaceService.updateFolders(0, 0, [{ uri: folder }], { isCurrent: () => current });
+		const staleAdd = workspaceService.mountFolders([{ uri: folder }], [], undefined, () => current);
 		await timeout(0);
 		current = false;
 		await settingsLoaded.complete();
@@ -552,6 +552,70 @@ suite('AgentsConfigurationService', () => {
 			fired: [['sessionsConfigurationService.testSetting']],
 		});
 	}));
+
+	suite('in Agents mode of an editor window', () => {
+
+		setup(async () => {
+			testObject.dispose();
+			testObject = createConfigurationService(new NullPolicyService(), undefined, true);
+			await testObject.initialize();
+		});
+
+		test('the settings of a folder being added are neither exported nor fired until its folders change commits, also when they change meanwhile', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const folder = joinPath(ROOT, 'pendingFolder');
+			const folderSettings = joinPath(folder, '.vscode', 'settings.json');
+			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "folderValue" }'));
+			const fired: string[][] = [];
+			disposables.add(testObject.onDidChangeConfiguration(e => fired.push([...e.affectedKeys])));
+			const exportedFolders = () => testObject.getConfigurationData().folders.map(([uri, model]) => [URI.revive(uri).path, model.contents]);
+
+			const commit = new DeferredPromise<void>();
+			const listener = workspaceService.onWillChangeWorkspaceFolders(e => e.join(commit.p));
+			const added = workspaceService.addFolders([{ uri: folder }]);
+			await timeout(10);
+			const whileLoaded = { exported: exportedFolders(), fired: [...fired] };
+			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "changedValue" }'));
+			// Past the debounce of settings changes
+			await timeout(200);
+			const whileChanged = { exported: exportedFolders(), fired: [...fired] };
+			await commit.complete();
+			await added;
+			listener.dispose();
+			await timeout(200);
+
+			assert.deepStrictEqual({ whileLoaded, whileChanged, committed: { exported: exportedFolders(), value: testObject.getValue('sessionsConfigurationService.testSetting', { resource: folder }), fired } }, {
+				whileLoaded: { exported: [], fired: [] },
+				whileChanged: { exported: [], fired: [] },
+				committed: {
+					exported: [['/tests/pendingFolder', { launch: {}, mcp: {}, sessionsConfigurationService: { testSetting: 'changedValue' }, tasks: {} }]],
+					value: 'changedValue',
+					fired: [['sessionsConfigurationService.testSetting']],
+				},
+			});
+		}));
+
+		test('a reload of folder settings that completes after the folder was removed does not bring them back', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const folder = joinPath(ROOT, 'reloadedFolder');
+			const folderSettings = joinPath(folder, '.vscode', 'settings.json');
+			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "folderValue" }'));
+			await workspaceService.addFolders([{ uri: folder }]);
+			const fired: string[][] = [];
+			disposables.add(testObject.onDidChangeConfiguration(e => fired.push([...e.affectedKeys])));
+
+			// The reload started by the settings change waits on its read while the folder is removed
+			const reads = new DeferredPromise<void>();
+			fileReadsBarrier = reads.p;
+			await fileService.writeFile(folderSettings, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "changedValue" }'));
+			// Past the debounce of settings changes, so that the reload is waiting on its read
+			await timeout(200);
+			fileReadsBarrier = undefined;
+			await workspaceService.removeFolders([folder]);
+			await reads.complete();
+			await timeout(10);
+
+			assert.deepStrictEqual({ exported: testObject.getConfigurationData().folders.length, fired }, { exported: 0, fired: [['sessionsConfigurationService.testSetting']] });
+		}));
+	});
 
 	test('moving a folder keeps its name, reads the settings of its new location and remembers where it was mounted', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const folder = joinPath(ROOT, 'repo');

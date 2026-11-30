@@ -454,12 +454,12 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 
 		// Add Folders
 		if (wantsToAdd && !wantsToDelete) {
-			return this.doAddFolders(foldersToAdd, index, options);
+			return this.doAddFolders(foldersToAdd, index, options?.donotNotifyError);
 		}
 
 		// Delete Folders
 		if (wantsToDelete && !wantsToAdd) {
-			return this.removeFolders(foldersToDelete, { force: options?.force, isCurrent: options?.isCurrent });
+			return this.removeFolders(foldersToDelete, { force: options?.force });
 		}
 
 		// Add & Delete Folders
@@ -477,7 +477,7 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 
 			// if we are not in workspace-state, we just add the folders
 			if (this.contextService.getWorkbenchState() !== WorkbenchState.WORKSPACE) {
-				return this.doAddFolders(foldersToAdd, index, options);
+				return this.doAddFolders(foldersToAdd, index, options?.donotNotifyError);
 			}
 
 			// finally, update folders within the workspace
@@ -491,7 +491,7 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 		}
 
 		try {
-			await this.contextService.updateFolders(foldersToAdd, foldersToDelete, index, { isCurrent: options?.isCurrent });
+			await this.contextService.updateFolders(foldersToAdd, foldersToDelete, index);
 		} catch (error) {
 			if (options?.donotNotifyError) {
 				throw error;
@@ -506,10 +506,10 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 		// Normalize
 		const foldersToAdd = foldersToAddCandidates.map(folderToAdd => ({ uri: removeTrailingPathSeparator(folderToAdd.uri), name: folderToAdd.name }));
 
-		return this.doAddFolders(foldersToAdd, undefined, { donotNotifyError });
+		return this.doAddFolders(foldersToAdd, undefined, donotNotifyError);
 	}
 
-	private async doAddFolders(foldersToAdd: IWorkspaceFolderCreationData[], index?: number, options?: IWorkspaceFoldersEditOptions): Promise<void> {
+	private async doAddFolders(foldersToAdd: IWorkspaceFolderCreationData[], index?: number, donotNotifyError = false): Promise<void> {
 		const state = this.contextService.getWorkbenchState();
 		const remoteAuthority = this.environmentService.remoteAuthority;
 		if (remoteAuthority) {
@@ -533,9 +533,9 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 
 		// Delegate addition of folders to workspace service otherwise
 		try {
-			await this.contextService.addFolders(foldersToAdd, index, { isCurrent: options?.isCurrent });
+			await this.contextService.addFolders(foldersToAdd, index);
 		} catch (error) {
-			if (options?.donotNotifyError) {
+			if (donotNotifyError) {
 				throw error;
 			}
 
@@ -560,7 +560,7 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 
 		// Delegate removal of folders to workspace service otherwise
 		try {
-			await this.contextService.removeFolders(foldersToRemove, { isCurrent: options?.isCurrent });
+			await this.contextService.removeFolders(foldersToRemove);
 		} catch (error) {
 			if (options?.donotNotifyError) {
 				throw error;

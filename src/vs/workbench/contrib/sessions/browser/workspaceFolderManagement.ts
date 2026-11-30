@@ -7,8 +7,9 @@ import { Queue } from '../../../../base/common/async.js';
 import { cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { autorun, IObservable, IReader, observableFromEvent, observableSignalFromEvent } from '../../../../base/common/observable.js';
-import { basename } from '../../../../base/common/resources.js';
+import { basename, isEqualAuthority } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -17,6 +18,7 @@ import { IWorkspaceContextService, WorkbenchMode, WorkspaceFolder } from '../../
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkspaceFolderCreationData } from '../../../../platform/workspaces/common/workspaces.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
+import { isAgentsModeWindowWorkspace } from '../../../services/configuration/browser/agents/agentsModeWorkspaceService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IHistoryService } from '../../../services/history/common/history.js';
 import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
@@ -80,6 +82,9 @@ class SessionWorkspaceFolderMount extends Disposable {
 	private readonly workbenchScope: IObservable<URI | undefined>;
 	private readonly trustedFoldersChanged: IObservable<void>;
 
+	/** Whether this is an editor window in Agents mode, which shows folders when no chat is shown; the Agents window always shows a session. */
+	private readonly fallBackWhenNoChat: boolean;
+
 	constructor(
 		isActive: () => boolean,
 		@IFocusedSessionHostService focusedSessionHostService: IFocusedSessionHostService,
@@ -91,14 +96,15 @@ class SessionWorkspaceFolderMount extends Disposable {
 		@IHistoryService historyService: IHistoryService,
 		@IFileService private readonly fileService: IFileService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
-		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this.workbenchScope = observableFromEvent(this, workspaceContextService.onDidChangeWorkbenchScope, () => workspaceContextService.getWorkbenchScope());
 		this.trustedFoldersChanged = observableSignalFromEvent(this, workspaceTrustManagementService.onDidChangeTrustedFolders);
-		this._register(workspaceTrustManagementService.onDidChangeTrustedFolders(() => this.trustVersion++));
-		// The Agents window always shows a session, so only an editor window in Agents mode falls back when it shows no chat
-		const fallBackWhenNoChat = !environmentService.isSessionsWindow;
+		const fallBackWhenNoChat = this.fallBackWhenNoChat = !environmentService.isSessionsWindow;
+		if (fallBackWhenNoChat) {
+			this._register(workspaceTrustManagementService.onDidChangeTrustedFolders(() => this.trustVersion++));
+		}
 		this.rememberShownFolders();
 		this._register(this.workspaceContextService.onDidChangeWorkspaceFolders(event => {
 			// Only a switch to another session's folders clears the history: entering or leaving Agents mode also changes the
@@ -226,13 +232,15 @@ class SessionWorkspaceFolderMount extends Disposable {
 		const currentFolders = this.workspaceContextService.getWorkspace().folders;
 		if (folders.length === 0) {
 			if (currentFolders.length > 0) {
-				await this.switchFolders(toShow, () => this.workspaceEditingService.removeFolders(currentFolders.map(folder => folder.uri), { donotNotifyError: true, force: true, isCurrent }));
+				await this.switchFolders(toShow, () => this.mountFolders([], currentFolders.map(folder => folder.uri), isCurrent)
+					?? this.workspaceEditingService.removeFolders(currentFolders.map(folder => folder.uri), { donotNotifyError: true, force: true }));
 			}
 			return;
 		}
 
 		if (currentFolders.length === 0) {
-			await this.withShowing(toShow, () => this.workspaceEditingService.updateFolders(0, 0, [...folders], { donotNotifyError: true, isCurrent }));
+			await this.withShowing(toShow, () => this.mountFolders(folders, [], isCurrent)
+				?? this.workspaceEditingService.addFolders([...folders], true));
 			return;
 		}
 
@@ -244,7 +252,24 @@ class SessionWorkspaceFolderMount extends Disposable {
 			return;
 		}
 
-		await this.switchFolders(toShow, () => this.workspaceEditingService.updateFolders(0, currentFolders.length, [...folders], { donotNotifyError: true, force: true, isCurrent }));
+		await this.switchFolders(toShow, () => this.mountFolders(folders, currentFolders.map(folder => folder.uri), isCurrent)
+			?? this.workspaceEditingService.updateFolders(0, currentFolders.length, [...folders], { donotNotifyError: true, force: true }));
+	}
+
+	/**
+	 * Mounts the folders of an editor window in Agents mode, whose change is dropped when no longer `isCurrent` and never
+	 * prompts to trust the folders; `undefined` elsewhere, such as in the Agents window, whose folders change as the user's.
+	 */
+	private mountFolders(foldersToAdd: readonly IWorkspaceFolderCreationData[], foldersToRemove: URI[], isCurrent: () => boolean): Promise<void> | undefined {
+		if (!this.fallBackWhenNoChat || !isAgentsModeWindowWorkspace(this.workspaceContextService)) {
+			return undefined;
+		}
+		const remoteAuthority = this.environmentService.remoteAuthority;
+		const added = remoteAuthority
+			// A remote window can't show local folders, nor those of another remote, as when the user adds them (see https://github.com/microsoft/vscode/issues/94191)
+			? foldersToAdd.filter(folder => folder.uri.scheme !== Schemas.file && (folder.uri.scheme !== Schemas.vscodeRemote || isEqualAuthority(folder.uri.authority, remoteAuthority)))
+			: foldersToAdd;
+		return this.workspaceContextService.mountWindowFolders([...added], foldersToRemove, 0, isCurrent);
 	}
 
 	private async switchFolders(toShow: IFoldersToShow, update: () => Promise<void>): Promise<void> {
