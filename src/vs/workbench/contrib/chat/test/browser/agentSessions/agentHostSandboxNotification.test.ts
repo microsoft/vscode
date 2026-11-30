@@ -15,6 +15,8 @@ import { constObservable, ISettableObservable, observableValue } from '../../../
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import { identityAgentHostResourceUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -45,7 +47,7 @@ import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../
 import { ISandboxDependencyInstallOptions, ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
 import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import type { IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../../../../../../platform/agentHost/common/agent.js';
-import { ITerminalInstance, ITerminalService } from '../../../../terminal/browser/terminal.js';
+import { ITerminalInstance, ITerminalService, type ICreateTerminalOptions } from '../../../../terminal/browser/terminal.js';
 import { IAgentHostTerminalCreateOptions, IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
@@ -2569,10 +2571,12 @@ suite('AgentHostSandboxNotification', () => {
 		let verification: IAgentSandboxRequirementsVerification;
 		let restarts: number;
 		let remoteSupported: ISettableObservable<boolean>;
+		let localResourceUris: IAgentHostResourceUriMapper;
 
 		setup(async () => {
 			assert.ok(resolution);
 			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, true);
+			localResourceUris = identityAgentHostResourceUriMapper;
 			checks = 0;
 			reports = [missingSlirp, installed];
 			verification = { passed: true, restartRequired: true, checks: [{ id: 'bwrap', passed: true }] };
@@ -2582,6 +2586,7 @@ suite('AgentHostSandboxNotification', () => {
 			localHost = new class extends mock<IAgentHostService>() {
 				override readonly initializeResult = initializeResult;
 				override readonly sandboxRequirementsSupported = supported;
+				override get resourceUris() { return localResourceUris; }
 				override async checkSandboxRequirements() {
 					checks++;
 					return reports.shift() ?? installed;
@@ -2627,43 +2632,70 @@ suite('AgentHostSandboxNotification', () => {
 			await instantiationService.invokeFunction(CommandsRegistry.getCommand(commandId)!.handler);
 		}
 
-		test('installs through an agent host terminal on a separately connected host and explains a manual restart in the notification', async () => {
-			const supported = observableValue('otherSandboxRequirementsSupported', true);
-			const otherHost = new class extends mock<IAgentConnection>() {
-				override readonly initializeResult = constObservable(undefined);
-				override readonly sandboxRequirementsSupported = supported;
-				override getSubscriptionUnmanaged(): undefined { return undefined; }
-				override async checkSandboxRequirements() {
-					checks++;
-					return reports.shift() ?? installed;
-				}
-				override async verifySandboxRequirements() { return verification; }
-			};
-			resolution = { ...resolution!, connectionAuthority: 'ubuntu', connection: otherHost };
-			const subscription = store.add(new TestSubscription());
-			subscription.setValue([unavailableReason]);
-			subscription.value = { ...subscription.verifiedValue, workingDirectories: ['file:///home/dev/project'] };
-			const service = new NotificationService();
-			createNotification(resource, subscription, service);
-			await invokeAction(service, 'Repair');
-			await invokeAction(service, 'Install');
-			assert.deepStrictEqual({
-				checks, commands: sandboxCommands, terminals: sandboxTerminals,
-				terminalOnOtherHost: agentHostTerminalConnections.length === 1 && agentHostTerminalConnections[0] === otherHost,
-				terminalCwds: agentHostTerminalCwds,
-				hostCompletionSignals,
-				notification: snapshotWarning(service), dialogs: [...confirmations, ...installationInformation, ...installationErrors],
-			}, {
-				checks: 2,
-				commands: [missingSlirp.install!.argv],
-				terminals: ['agent host'],
-				terminalOnOtherHost: true,
-				terminalCwds: ['file:///home/dev/project'],
-				hostCompletionSignals: [true],
-				notification: [{ message: 'All the dependencies are installed now', description: 'Restart the agent host on ubuntu to use them, then reconnect.', actions: [] }],
-				dialogs: [],
+		for (const kind of agentHostConnectionKinds) {
+			test(`installs through an agent host terminal started in the session folder on a separately connected host and explains a manual restart (${kind.name})`, async () => {
+				const supported = observableValue('otherSandboxRequirementsSupported', true);
+				const otherHost = new class extends mock<IAgentConnection>() {
+					override readonly initializeResult = constObservable(undefined);
+					override readonly sandboxRequirementsSupported = supported;
+					override readonly resourceUris = kind.resourceUris;
+					override getSubscriptionUnmanaged(): undefined { return undefined; }
+					override async checkSandboxRequirements() {
+						checks++;
+						return reports.shift() ?? installed;
+					}
+					override async verifySandboxRequirements() { return verification; }
+				};
+				resolution = { ...resolution!, connectionAuthority: 'ubuntu', connection: otherHost };
+				const subscription = store.add(new TestSubscription());
+				subscription.setValue([unavailableReason]);
+				subscription.value = { ...subscription.verifiedValue, workingDirectories: ['file:///home/dev/project'] };
+				const service = new NotificationService();
+				createNotification(resource, subscription, service);
+				await invokeAction(service, 'Repair');
+				await invokeAction(service, 'Install');
+				assert.deepStrictEqual({
+					checks, commands: sandboxCommands, terminals: sandboxTerminals,
+					terminalOnOtherHost: agentHostTerminalConnections.length === 1 && agentHostTerminalConnections[0] === otherHost,
+					terminalCwds: agentHostTerminalCwds,
+					hostCompletionSignals,
+					notification: snapshotWarning(service), dialogs: [...confirmations, ...installationInformation, ...installationErrors],
+				}, {
+					checks: 2,
+					commands: [missingSlirp.install!.argv],
+					terminals: ['agent host'],
+					terminalOnOtherHost: true,
+					terminalCwds: [kind.toClient(URI.parse('file:///home/dev/project')).toString()],
+					hostCompletionSignals: [true],
+					notification: [{ message: 'All the dependencies are installed now', description: 'Restart the agent host on ubuntu to use them, then reconnect.', actions: [] }],
+					dialogs: [],
+				});
 			});
-		});
+
+			(isWeb ? test.skip : test)(`starts the integrated terminal for the window's own agent host in the session folder (${kind.name})`, async () => {
+				const integratedCwds: (string | undefined)[] = [];
+				instantiationService.stub(ITerminalService, new class extends mock<ITerminalService>() {
+					override async createTerminal(options?: ICreateTerminalOptions) {
+						integratedCwds.push(options?.cwd?.toString());
+						return testTerminal('integrated');
+					}
+					override setActiveInstance() { }
+					override async revealTerminal() { }
+				});
+				localResourceUris = kind.resourceUris;
+				const subscription = store.add(new TestSubscription());
+				subscription.setValue([unavailableReason]);
+				subscription.value = { ...subscription.verifiedValue, workingDirectories: ['file:///home/dev/project.worktrees/fix'] };
+				const service = new NotificationService();
+				createNotification(resource, subscription, service);
+				await invokeAction(service, 'Repair');
+				await invokeAction(service, 'Install');
+				assert.deepStrictEqual({ integratedCwds, agentHostTerminals: agentHostTerminalConnections.length }, {
+					integratedCwds: [kind.toClient(URI.parse('file:///home/dev/project.worktrees/fix')).toString()],
+					agentHostTerminals: 0,
+				});
+			});
+		}
 
 		test('shows each step in the notification, restarts the named remote host, and closes once it is back', async () => {
 			let hostRestarts = 0;

@@ -722,20 +722,22 @@ export class AgentHostSandboxNotification extends Disposable {
 	 * or on the remote of a remote window). Any other host gets an agent host terminal.
 	 */
 	private async _createRepairTerminal(connection: IAgentConnection): Promise<ITerminalInstance> {
+		// The Agents window shows only the session's terminals: one started in its folder is the session's.
+		const cwd = this._sessionWorkingDirectory(connection);
 		if (connection === this._agentHostService && !isWeb) {
-			return this._terminalService.createTerminal({});
+			return this._terminalService.createTerminal({ cwd });
 		}
 		return this._agentHostTerminalService.createTerminal(connection, {
 			name: localize('agentHost.repairSandbox.terminalName', "Repair Sandbox"),
-			// The Agents window shows only the session's terminals: one started in its folder is the session's.
-			cwd: this._sessionWorkingDirectory(),
+			cwd,
 		});
 	}
 
-	private _sessionWorkingDirectory(): URI | undefined {
+	/** The session's primary working directory, mapped from the host's space into this window's. */
+	private _sessionWorkingDirectory(connection: IAgentConnection): URI | undefined {
 		const state = this._subscription.value;
 		const primary = state && !(state instanceof Error) ? state.workingDirectories?.[0] : undefined;
-		return primary ? URI.parse(primary) : undefined;
+		return primary ? connection.resourceUris.fromAgentHost(URI.parse(primary)) : undefined;
 	}
 
 	/**
