@@ -65,6 +65,7 @@ import { ICopilotAccountService } from './copilotAccountService.js';
 import { IAgentHostAuthenticationService } from '../agentHostAuthenticationService.js';
 import { getRemainingTimeInSeconds } from '../../../../base/common/date.js';
 import { isMicrosoftCopilotAccountContext, type CopilotAccountContext } from '../../common/copilotAccountContext.js';
+import { copilotGitHubClientId } from '../../common/copilotEntraAuthentication.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
 import { toCopilotMessageSource } from './copilotMessageSource.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
@@ -5664,6 +5665,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				}
 			}
 
+			const entra = scoped ? undefined : this._accountService.authenticationOptions;
 			const clientOptions: CopilotClientOptions = {
 				// The runtime resolves proxies and looks up Kerberos tickets and proxy credentials through this agent host,
 				// which answers from VS Code's proxy configuration, a client sharing its network or this machine, as an
@@ -5674,9 +5676,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 				github: {
 					useLoggedInUser: false,
 					token: gitHubToken,
+					// The runtime exchanges a Microsoft Entra token for a GitHub token as this app instead of its built-in one.
+					...(entra ? { clientId: copilotGitHubClientId } : {}),
 					onTelemetry: notification => { void this._routeGitHubTelemetry(notification).catch(err => this._logService.trace(`[Copilot] GitHub telemetry routing failed: ${err instanceof Error ? err.message : String(err)}`)); },
 				},
-				...(!scoped && this._accountService.authenticationOptions ? { entra: this._accountService.authenticationOptions } : {}),
+				...(entra ? { entra } : {}),
 				...(scoped?.kind === 'virtual' ? { sessionFs: createCopilotVirtualSessionFsConfig(scoped.workspace, COPILOT_VIRTUAL_SESSION_STATE_PATH) } : {}),
 				runtime: RuntimeConnection.forSpawnedStdio({
 					path: runtimePath,
