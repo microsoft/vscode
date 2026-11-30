@@ -510,6 +510,13 @@ export interface IPartVisibilityChangeEvent {
 	readonly source?: 'resize';
 }
 
+export type LockablePart = Parts.SIDEBAR_PART | Parts.PANEL_PART | Parts.AUXILIARYBAR_PART | Parts.EDITOR_PART;
+
+export interface IPartSizeLockChangeEvent {
+	readonly part: LockablePart;
+	readonly locked: boolean;
+}
+
 export interface IWorkbenchLayoutService extends ILayoutService {
 
 	readonly _serviceBrand: undefined;
@@ -543,6 +550,11 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	 * Emit when part visibility changes.
 	 */
 	readonly onDidChangePartVisibility: Event<IPartVisibilityChangeEvent>;
+
+	/**
+	 * Emits when the size lock state of a workbench part changes.
+	 */
+	readonly onDidChangePartSizeLock: Event<IPartSizeLockChangeEvent>;
 
 	/**
 	 * Emit when notifications (toasts or center) visibility changes.
@@ -798,6 +810,22 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	 * Set the provided parts size in the main window.
 	 */
 	setSize(part: Parts, size: IViewSize): void;
+
+	/**
+	 * Returns whether the size of the given part is locked across window resizes.
+	 */
+	isPartSizeLocked(part: LockablePart): boolean;
+
+	/**
+	 * Locks or unlocks the size of the given part across window resizes.
+	 * Locking captures the part's current size as the target size to preserve.
+	 */
+	setPartSizeLocked(part: LockablePart, locked: boolean): void;
+
+	/**
+	 * Toggles whether the size of the given part is locked across window resizes.
+	 */
+	togglePartSizeLocked(part: LockablePart): void;
 
 	/**
 	 * Resize the provided part in the main window.

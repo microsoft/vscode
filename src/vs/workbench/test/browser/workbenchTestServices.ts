@@ -675,6 +675,7 @@ export class TestLayoutService implements IWorkbenchLayoutService {
 	readonly onDidChangePanelPosition: Event<string> = Event.None;
 	readonly onDidChangePanelAlignment: Event<PanelAlignment> = Event.None;
 	readonly onDidChangePartVisibility: Event<IPartVisibilityChangeEvent> = Event.None;
+	readonly onDidChangePartSizeLock = Event.None;
 	readonly onDidChangeChatPartVisibility: Event<boolean> = Event.None;
 	onDidLayoutMainContainer = Event.None;
 	onDidLayoutActiveContainer = Event.None;
@@ -715,6 +716,9 @@ export class TestLayoutService implements IWorkbenchLayoutService {
 	async setPanelHidden(_hidden: boolean): Promise<void> { }
 	toggleMaximizedPanel(): void { }
 	isPanelMaximized(): boolean { return false; }
+	isPartSizeLocked(): boolean { return false; }
+	setPartSizeLocked(): void { }
+	togglePartSizeLocked(): void { }
 	hasChatPart(): boolean { return false; }
 	isEditorHiddenByChat(): boolean { return false; }
 	setEditorHiddenByChat(_hidden: boolean): void { }

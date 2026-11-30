@@ -5,7 +5,7 @@
 
 import { IBoundarySashes, Orientation } from '../sash/sash.js';
 import { equals, tail } from '../../../common/arrays.js';
-import { Event } from '../../../common/event.js';
+import { Emitter, Event } from '../../../common/event.js';
 import { Disposable } from '../../../common/lifecycle.js';
 import './gridview.css';
 import { Box, GridView, IGridViewOptions, IGridViewStyles, IView as IGridViewView, IViewSize, orthogonal, Sizing as GridViewSizing, GridLocation } from './gridview.js';
@@ -212,6 +212,11 @@ export namespace Sizing {
 export interface IGridStyles extends IGridViewStyles { }
 export interface IGridOptions extends IGridViewOptions { }
 
+export interface IGridSashChangeEvent<T extends IView> {
+	readonly orientation: Orientation;
+	readonly views: readonly T[];
+}
+
 /**
  * The {@link Grid} exposes a Grid widget in a friendlier API than the underlying
  * {@link GridView} widget. Namely, all mutation operations are addressed by the
@@ -273,6 +278,13 @@ export class Grid<T extends IView = IView> extends Disposable {
 	readonly onDidScroll: Event<void>;
 
 	/**
+	 * Fires whenever the user ends dragging or resets a sash, with the resize
+	 * orientation and the views bordering the sash.
+	 */
+	private readonly _onDidSashChange = this._register(new Emitter<IGridSashChangeEvent<T>>());
+	readonly onDidSashChange: Event<IGridSashChangeEvent<T>> = this._onDidSashChange.event;
+
+	/**
 	 * A collection of sashes perpendicular to each edge of the grid.
 	 * Corner sashes will be created for each intersection.
 	 */
@@ -317,6 +329,7 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 		this.onDidChange = this.gridview.onDidChange;
 		this.onDidScroll = this.gridview.onDidScroll;
+		this._register(this.gridview.onDidSashChange(location => this._onDidSashChange.fire(this.getSashChangeEvent(location))));
 		this.onDidChangeViewMaximized = this.gridview.onDidChangeViewMaximized;
 	}
 
@@ -732,16 +745,53 @@ export class Grid<T extends IView = IView> extends Disposable {
 		};
 
 		if (resizeToPreferredSize(location)) {
+			this._onDidSashChange.fire(this.getSashChangeEvent(location));
 			return;
 		}
 
 		const [parentLocation, index] = tail(location);
 
 		if (resizeToPreferredSize([...parentLocation, index + 1])) {
+			this._onDidSashChange.fire(this.getSashChangeEvent(location));
 			return;
 		}
 
 		this.gridview.distributeViewSizes(parentLocation);
+		this._onDidSashChange.fire(this.getSashChangeEvent(location));
+	}
+
+	/**
+	 * Returns the resize orientation and views bordering the sash that follows the node at the given location.
+	 */
+	private getSashChangeEvent(location: GridLocation): IGridSashChangeEvent<T> {
+		const orientation = getLocationOrientation(this.orientation, location);
+		const [parentLocation, index] = tail(location);
+		const views: T[] = [];
+
+		this.collectViewsTouchingEdge(this.gridview.getView(location) as GridNode<T>, true, false, views);
+		this.collectViewsTouchingEdge(this.gridview.getView([...parentLocation, index + 1]) as GridNode<T>, false, false, views);
+
+		return { orientation, views };
+	}
+
+	private collectViewsTouchingEdge(node: GridNode<T>, fromEnd: boolean, parallel: boolean, out: T[]): void {
+		if (!isGridBranchNode(node)) {
+			out.push(node.view);
+			return;
+		}
+
+		if (node.children.length === 0) {
+			return;
+		}
+
+		if (parallel) {
+			const edgeChild = fromEnd ? node.children[node.children.length - 1] : node.children[0];
+			this.collectViewsTouchingEdge(edgeChild, fromEnd, false, out);
+		} else {
+			for (const child of node.children) {
+				this.collectViewsTouchingEdge(child, fromEnd, true, out);
+			}
+		}
 	}
 }
 

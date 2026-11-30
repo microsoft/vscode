@@ -366,6 +366,9 @@ export abstract class Part<MementoType extends object = object> extends Componen
 	abstract minimumHeight: number;
 	abstract maximumHeight: number;
 
+	lockedWidth: number | undefined;
+	lockedHeight: number | undefined;
+
 	layout(width: number, height: number, top: number, left: number): void {
 		this._dimension = new Dimension(width, height);
 		this._contentPosition = { top, left };

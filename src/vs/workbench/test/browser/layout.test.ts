@@ -1919,4 +1919,161 @@ suite('Workbench layout chat part', () => {
 			assert.deepStrictEqual({ stateApplied: await restore(true), noState: await restore(false) }, { stateApplied: 'workbench.view.search', noState: 'extensionViewContainer' });
 		});
 	});
+
+	suite('part size locks', () => {
+
+		function createResizableLayout(options?: {
+			readonly panelPosition?: Position;
+			readonly panelAlignment?: PanelAlignment;
+			readonly widths?: { readonly window?: number; readonly sideBar?: number; readonly auxiliaryBar?: number };
+			readonly saved?: ISavedLayout;
+		}) {
+			let currentWidth = options?.widths?.window ?? 1600;
+			let currentHeight = 900;
+			const result = createLayout({
+				sideBar: Position.LEFT,
+				panel: options?.panelPosition ?? Position.BOTTOM,
+				alignment: options?.panelAlignment ?? 'center',
+				widths: options?.widths,
+			}, options?.saved);
+
+			const grid = (Reflect.get(result.layout, 'createWorkbenchGrid') as () => SerializableGrid<ISerializableView>).call(result.layout);
+			Reflect.set(result.layout, 'workbenchGrid', grid);
+			store.add(grid);
+
+			const resizeWindow = (width: number, height = currentHeight) => {
+				currentWidth = width;
+				currentHeight = height;
+				Reflect.set(result.layout, '_mainContainerDimension', { width, height });
+				grid.layout(width, height);
+			};
+
+			resizeWindow(currentWidth, currentHeight);
+			return { ...result, grid, resizeWindow };
+		}
+
+		test('locking primary and secondary side bars restores their widths after window shrink and restore', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 }
+			});
+
+			assert.strictEqual(layout.getSize(Parts.SIDEBAR_PART).width, 300);
+			assert.strictEqual(layout.getSize(Parts.AUXILIARYBAR_PART).width, 350);
+
+			layout.setPartSizeLocked(Parts.SIDEBAR_PART, true);
+			layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+
+			// Simulate tiling WM squeezing the window down so both side bars hit minimum width
+			resizeWindow(650);
+			assert.ok(layout.getSize(Parts.SIDEBAR_PART).width < 300);
+			assert.ok(layout.getSize(Parts.AUXILIARYBAR_PART).width < 350);
+
+			// Restore window width: both locked side bars return to their exact locked widths
+			resizeWindow(1600);
+			assert.strictEqual(layout.getSize(Parts.SIDEBAR_PART).width, 300);
+			assert.strictEqual(layout.getSize(Parts.AUXILIARYBAR_PART).width, 350);
+		});
+
+		test('locking editor area (center) width preserves its width in default center-panel layout', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 }
+			});
+
+			const initialEditorWidth = layout.getSize(Parts.EDITOR_PART).width;
+			layout.setPartSizeLocked(Parts.EDITOR_PART, true);
+
+			// Moderate shrink: unlocked side bars absorb before locked center editor area
+			resizeWindow(1350);
+			assert.strictEqual(layout.getSize(Parts.EDITOR_PART).width, initialEditorWidth);
+
+			// Extreme shrink squeezes editor area, restoring window brings it right back to its locked width
+			resizeWindow(650);
+			assert.ok(layout.getSize(Parts.EDITOR_PART).width < initialEditorWidth);
+
+			resizeWindow(1600);
+			assert.strictEqual(layout.getSize(Parts.EDITOR_PART).width, initialEditorWidth);
+		});
+
+		test('locking panel preserves height when bottom and width when right', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				panelPosition: Position.BOTTOM,
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+			});
+
+			const initialHeight = layout.getSize(Parts.PANEL_PART).height;
+			layout.setPartSizeLocked(Parts.PANEL_PART, true);
+
+			// Shrink window height so bottom panel gets squeezed, then restore
+			resizeWindow(1600, 200);
+			assert.ok(layout.getSize(Parts.PANEL_PART).height < initialHeight);
+
+			resizeWindow(1600, 900);
+			assert.strictEqual(layout.getSize(Parts.PANEL_PART).height, initialHeight);
+
+			// Now test vertical panel (right)
+			const vertical = createResizableLayout({
+				panelPosition: Position.RIGHT,
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+			});
+			const initialWidth = vertical.layout.getSize(Parts.PANEL_PART).width;
+			vertical.layout.setPartSizeLocked(Parts.PANEL_PART, true);
+
+			vertical.resizeWindow(900);
+			vertical.resizeWindow(1600);
+			assert.strictEqual(vertical.layout.getSize(Parts.PANEL_PART).width, initialWidth);
+		});
+
+		test('manual setSize updates the locked target size and onDidChangePartSizeLock fires on toggle', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+			});
+
+			const events: { part: Parts; locked: boolean }[] = [];
+			store.add(layout.onDidChangePartSizeLock(e => events.push({ part: e.part, locked: e.locked })));
+
+			layout.togglePartSizeLocked(Parts.SIDEBAR_PART);
+			assert.strictEqual(layout.isPartSizeLocked(Parts.SIDEBAR_PART), true);
+
+			// User explicitly resizes the locked side bar to 400
+			layout.setSize(Parts.SIDEBAR_PART, { width: 400, height: layout.getSize(Parts.SIDEBAR_PART).height });
+			assert.strictEqual(layout.getSize(Parts.SIDEBAR_PART).width, 400);
+
+			// Shrink and restore should now restore to the updated 400px target
+			resizeWindow(650);
+			resizeWindow(1600);
+			assert.strictEqual(layout.getSize(Parts.SIDEBAR_PART).width, 400);
+
+			layout.togglePartSizeLocked(Parts.SIDEBAR_PART);
+			assert.strictEqual(layout.isPartSizeLocked(Parts.SIDEBAR_PART), false);
+			assert.deepStrictEqual(events, [
+				{ part: Parts.SIDEBAR_PART, locked: true },
+				{ part: Parts.SIDEBAR_PART, locked: false },
+			]);
+		});
+
+		test('lock state and locked size persist across reload even if saved while squeezed', () => {
+			const first = createResizableLayout({
+				widths: { window: 1600, sideBar: 320, auxiliaryBar: 340 }
+			});
+			first.layout.setPartSizeLocked(Parts.SIDEBAR_PART, true);
+			first.layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+
+			// Squeeze narrow before reload, and simulate squeezed persisted init sizes as well
+			first.resizeWindow(650);
+			const saved = first.save();
+			const squeezedInit = new Map(saved.initialization);
+			squeezedInit.set('sideBar.size', 170);
+			squeezedInit.set('auxiliaryBar.size', 170);
+
+			// Reload into full-width window: locked sizes are restored from saved runtime state
+			const reloaded = createResizableLayout({
+				widths: { window: 1600 },
+				saved: { ...saved, initialization: squeezedInit }
+			});
+			assert.strictEqual(reloaded.layout.isPartSizeLocked(Parts.SIDEBAR_PART), true);
+			assert.strictEqual(reloaded.layout.isPartSizeLocked(Parts.AUXILIARYBAR_PART), true);
+			assert.strictEqual(reloaded.layout.getSize(Parts.SIDEBAR_PART).width, 320);
+			assert.strictEqual(reloaded.layout.getSize(Parts.AUXILIARYBAR_PART).width, 340);
+		});
+	});
 });

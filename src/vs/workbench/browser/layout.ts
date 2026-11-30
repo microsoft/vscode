@@ -14,7 +14,7 @@ import { EditorInputCapabilities, GroupIdentifier, isResourceEditorInput, IUntyp
 import { SidebarPart } from './parts/sidebar/sidebarPart.js';
 import type { ChatHostPart } from './parts/chat/chatHostPart.js';
 import { PanelPart } from './parts/panel/panelPart.js';
-import { Position, Parts, PartOpensMaximizedOptions, IWorkbenchLayoutService, positionFromString, positionToString, partOpensMaximizedFromString, PanelAlignment, ActivityBarPosition, LayoutSettings, MULTI_WINDOW_PARTS, SINGLE_WINDOW_PARTS, ZenModeSettings, EditorTabsMode, EditorActionsLocation, shouldShowCustomTitleBar, isHorizontal, isMultiWindowPart, IPartVisibilityChangeEvent, isFloatingTopEdgeExposed, ModernUIDensity, IPartsLayoutState } from '../services/layout/browser/layoutService.js';
+import { Position, Parts, PartOpensMaximizedOptions, IWorkbenchLayoutService, positionFromString, positionToString, partOpensMaximizedFromString, PanelAlignment, ActivityBarPosition, LayoutSettings, MULTI_WINDOW_PARTS, SINGLE_WINDOW_PARTS, ZenModeSettings, EditorTabsMode, EditorActionsLocation, shouldShowCustomTitleBar, isHorizontal, isMultiWindowPart, IPartVisibilityChangeEvent, IPartSizeLockChangeEvent, LockablePart, isFloatingTopEdgeExposed, ModernUIDensity, IPartsLayoutState } from '../services/layout/browser/layoutService.js';
 import { isTemporaryWorkspace, IWorkspaceContextService, WorkbenchState } from '../../platform/workspace/common/workspace.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../platform/storage/common/storage.js';
 import { IConfigurationChangeEvent, IConfigurationService, isConfigured } from '../../platform/configuration/common/configuration.js';
@@ -27,7 +27,7 @@ import { IHostService } from '../services/host/browser/host.js';
 import { IBrowserWorkbenchEnvironmentService } from '../services/environment/browser/environmentService.js';
 import { IEditorService } from '../services/editor/common/editorService.js';
 import { EditorGroupLayout, GroupActivationReason, GroupOrientation, GroupsOrder, IEditorGroupsService } from '../services/editor/common/editorGroupsService.js';
-import { SerializableGrid, ISerializableView, ISerializedGrid, Orientation, ISerializedNode, ISerializedLeafNode, Direction, IViewSize, Sizing, GridBranchNode, GridNode, isGridBranchNode } from '../../base/browser/ui/grid/grid.js';
+import { SerializableGrid, ISerializableView, ISerializedGrid, Orientation, ISerializedNode, ISerializedLeafNode, Direction, IViewSize, Sizing, GridBranchNode, GridNode, isGridBranchNode, IGridSashChangeEvent } from '../../base/browser/ui/grid/grid.js';
 import { Part, relayoutWorkbenchParts, updateSashEndpoints } from './part.js';
 import { IStatusbarService } from '../services/statusbar/browser/statusbar.js';
 import { IFileService } from '../../platform/files/common/files.js';
@@ -209,6 +209,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	private readonly _onDidChangePartVisibility = this._register(new Emitter<IPartVisibilityChangeEvent>());
 	readonly onDidChangePartVisibility = this._onDidChangePartVisibility.event;
 
+	private readonly _onDidChangePartSizeLock = this._register(new Emitter<IPartSizeLockChangeEvent>());
+	readonly onDidChangePartSizeLock = this._onDidChangePartSizeLock.event;
+
 	private readonly _onDidChangeChatPartVisibility = this._register(new Emitter<boolean>());
 	readonly onDidChangeChatPartVisibility = this._onDidChangeChatPartVisibility.event;
 
@@ -321,6 +324,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 	private initialized = false;
 	private workbenchGrid!: SerializableGrid<ISerializableView>;
+	private readonly workbenchGridSashChangeDisposable = this._register(new MutableDisposable());
 
 	private titleBarPartView!: ISerializableView;
 	private bannerPartView!: ISerializableView;
@@ -1827,23 +1831,32 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this._register(this.storageService.onWillSaveState(() => {
 
 			// Side Bar Size
-			const sideBarSize = this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_HIDDEN)
-				? this.workbenchGrid.getViewCachedVisibleSize(this.sideBarPartView)
-				: this.workbenchGrid.getViewSize(this.sideBarPartView).width;
+			const sideBarSize = this.getPersistedPartSize(
+				Parts.SIDEBAR_PART,
+				this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_HIDDEN)
+					? this.workbenchGrid.getViewCachedVisibleSize(this.sideBarPartView)
+					: this.workbenchGrid.getViewSize(this.sideBarPartView).width
+			);
 			this.stateModel.setInitializationValue(LayoutStateKeys.SIDEBAR_SIZE, sideBarSize as number);
 
 			// Panel Size
-			const panelSize = this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_HIDDEN)
-				? this.workbenchGrid.getViewCachedVisibleSize(this.panelPartView)
-				: isHorizontal(this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_POSITION))
-					? this.workbenchGrid.getViewSize(this.panelPartView).height
-					: this.workbenchGrid.getViewSize(this.panelPartView).width;
+			const panelSize = this.getPersistedPartSize(
+				Parts.PANEL_PART,
+				this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_HIDDEN)
+					? this.workbenchGrid.getViewCachedVisibleSize(this.panelPartView)
+					: isHorizontal(this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_POSITION))
+						? this.workbenchGrid.getViewSize(this.panelPartView).height
+						: this.workbenchGrid.getViewSize(this.panelPartView).width
+			);
 			this.stateModel.setInitializationValue(LayoutStateKeys.PANEL_SIZE, panelSize as number);
 
 			// Auxiliary Bar Size
-			const auxiliaryBarSize = this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN)
-				? this.workbenchGrid.getViewCachedVisibleSize(this.auxiliaryBarPartView)
-				: this.workbenchGrid.getViewSize(this.auxiliaryBarPartView).width;
+			const auxiliaryBarSize = this.getPersistedPartSize(
+				Parts.AUXILIARYBAR_PART,
+				this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN)
+					? this.workbenchGrid.getViewCachedVisibleSize(this.auxiliaryBarPartView)
+					: this.workbenchGrid.getViewSize(this.auxiliaryBarPartView).width
+			);
 			this.stateModel.setInitializationValue(LayoutStateKeys.AUXILIARYBAR_SIZE, auxiliaryBarSize as number);
 
 			this.stateModel.save(true, true);
@@ -1880,6 +1893,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			{ proportionalLayout: false }
 		);
 		workbenchGrid.edgeSnapping = this.state.runtime.mainWindowFullscreen;
+
+		this.workbenchGridSashChangeDisposable.value = workbenchGrid.onDidSashChange(e => this.onDidSashChange(e));
+		this.syncAllPartLockedSizes(workbenchGrid);
 
 		return workbenchGrid;
 	}
@@ -2289,6 +2305,182 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 	setSize(part: Parts, size: IViewSize): void {
 		this.workbenchGrid.resizeView(this.getPart(part), size);
+		if (this.isLockablePart(part) && this.isPartSizeLocked(part) && !this.isPartMaximizedForLock(part) && this.isVisible(part, mainWindow)) {
+			this.captureLockedSize(part);
+		}
+	}
+
+	isPartSizeLocked(part: LockablePart): boolean {
+		return this.stateModel.getRuntimeValue(this.getPartSizeLockKeys(part).locked);
+	}
+
+	setPartSizeLocked(part: LockablePart, locked: boolean): void {
+		if (this.isPartSizeLocked(part) === locked) {
+			return;
+		}
+
+		const keys = this.getPartSizeLockKeys(part);
+		this.stateModel.setRuntimeValue(keys.locked, locked);
+
+		if (locked) {
+			this.captureLockedSize(part);
+		} else {
+			this.stateModel.setRuntimeValue(keys.size, 0);
+			this.syncPartLockedSize(part);
+		}
+
+		this._onDidChangePartSizeLock.fire({ part, locked });
+	}
+
+	togglePartSizeLocked(part: LockablePart): void {
+		this.setPartSizeLocked(part, !this.isPartSizeLocked(part));
+	}
+
+	private isLockablePart(part: Parts): part is LockablePart {
+		return part === Parts.SIDEBAR_PART || part === Parts.PANEL_PART || part === Parts.AUXILIARYBAR_PART || part === Parts.EDITOR_PART;
+	}
+
+	private getPartSizeLockKeys(part: LockablePart): { readonly locked: RuntimeStateKey<boolean>; readonly size: RuntimeStateKey<number> } {
+		switch (part) {
+			case Parts.SIDEBAR_PART:
+				return { locked: LayoutStateKeys.SIDEBAR_SIZE_LOCKED, size: LayoutStateKeys.SIDEBAR_LOCKED_SIZE };
+			case Parts.PANEL_PART:
+				return { locked: LayoutStateKeys.PANEL_SIZE_LOCKED, size: LayoutStateKeys.PANEL_LOCKED_SIZE };
+			case Parts.AUXILIARYBAR_PART:
+				return { locked: LayoutStateKeys.AUXILIARYBAR_SIZE_LOCKED, size: LayoutStateKeys.AUXILIARYBAR_LOCKED_SIZE };
+			case Parts.EDITOR_PART:
+				return { locked: LayoutStateKeys.EDITOR_SIZE_LOCKED, size: LayoutStateKeys.EDITOR_LOCKED_SIZE };
+		}
+	}
+
+	private getPartViewForLock(part: LockablePart): ISerializableView & { lockedWidth?: number; lockedHeight?: number } {
+		switch (part) {
+			case Parts.SIDEBAR_PART:
+				return this.sideBarPartView as ISerializableView & { lockedWidth?: number; lockedHeight?: number };
+			case Parts.PANEL_PART:
+				return this.panelPartView as ISerializableView & { lockedWidth?: number; lockedHeight?: number };
+			case Parts.AUXILIARYBAR_PART:
+				return this.auxiliaryBarPartView as ISerializableView & { lockedWidth?: number; lockedHeight?: number };
+			case Parts.EDITOR_PART:
+				return this.editorPartView as ISerializableView & { lockedWidth?: number; lockedHeight?: number };
+		}
+	}
+
+	private getPartLockOrientation(part: LockablePart): Orientation {
+		return part === Parts.PANEL_PART && isHorizontal(this.getPanelPosition()) ? Orientation.VERTICAL : Orientation.HORIZONTAL;
+	}
+
+	private isPartMaximizedForLock(part: LockablePart): boolean {
+		return (part === Parts.PANEL_PART && this.isPanelMaximized()) ||
+			(part === Parts.AUXILIARYBAR_PART && this.isAuxiliaryBarMaximized());
+	}
+
+	private getCurrentPartSizeForLock(part: LockablePart, grid: SerializableGrid<ISerializableView> | undefined = this.workbenchGrid): number {
+		if (part === Parts.PANEL_PART && this.isPanelMaximized()) {
+			return Math.round(this.stateModel.getRuntimeValue(
+				isHorizontal(this.getPanelPosition()) ? LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_HEIGHT : LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_WIDTH
+			));
+		}
+
+		if (part === Parts.AUXILIARYBAR_PART && this.isAuxiliaryBarMaximized()) {
+			return Math.round(this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_LAST_NON_MAXIMIZED_SIZE));
+		}
+
+		const view = this.getPartViewForLock(part);
+		const isVertical = this.getPartLockOrientation(part) === Orientation.VERTICAL;
+
+		if (grid) {
+			if (this.isVisible(part, mainWindow)) {
+				const viewSize = grid.getViewSize(view);
+				return Math.round(isVertical ? viewSize.height : viewSize.width);
+			}
+
+			const cached = grid.getViewCachedVisibleSize(view);
+			if (typeof cached === 'number' && cached > 0) {
+				return Math.round(cached);
+			}
+		}
+
+		switch (part) {
+			case Parts.SIDEBAR_PART:
+				return Math.round(this.stateModel.getInitializationValue(LayoutStateKeys.SIDEBAR_SIZE));
+			case Parts.PANEL_PART:
+				return Math.round(this.stateModel.getInitializationValue(LayoutStateKeys.PANEL_SIZE));
+			case Parts.AUXILIARYBAR_PART:
+				return Math.round(this.stateModel.getInitializationValue(LayoutStateKeys.AUXILIARYBAR_SIZE));
+			case Parts.EDITOR_PART:
+				return Math.round(view.minimumWidth);
+		}
+	}
+
+	private captureLockedSize(part: LockablePart, grid: SerializableGrid<ISerializableView> | undefined = this.workbenchGrid): void {
+		const size = this.getCurrentPartSizeForLock(part, grid);
+		this.stateModel.setRuntimeValue(this.getPartSizeLockKeys(part).size, size);
+		this.syncPartLockedSize(part, grid);
+	}
+
+	private syncPartLockedSize(part: LockablePart, grid: SerializableGrid<ISerializableView> | undefined = this.workbenchGrid): void {
+		const view = this.getPartViewForLock(part);
+		if (!view) {
+			return;
+		}
+
+		if (!this.isPartSizeLocked(part)) {
+			view.lockedWidth = undefined;
+			view.lockedHeight = undefined;
+			return;
+		}
+
+		const keys = this.getPartSizeLockKeys(part);
+		let lockedSize = this.stateModel.getRuntimeValue(keys.size);
+		if (lockedSize <= 0) {
+			lockedSize = this.getCurrentPartSizeForLock(part, grid);
+			this.stateModel.setRuntimeValue(keys.size, lockedSize);
+		}
+
+		if (this.getPartLockOrientation(part) === Orientation.VERTICAL) {
+			view.lockedWidth = undefined;
+			view.lockedHeight = lockedSize;
+		} else {
+			view.lockedWidth = lockedSize;
+			view.lockedHeight = undefined;
+		}
+	}
+
+	private syncAllPartLockedSizes(grid: SerializableGrid<ISerializableView> | undefined = this.workbenchGrid): void {
+		this.syncPartLockedSize(Parts.SIDEBAR_PART, grid);
+		this.syncPartLockedSize(Parts.PANEL_PART, grid);
+		this.syncPartLockedSize(Parts.AUXILIARYBAR_PART, grid);
+		this.syncPartLockedSize(Parts.EDITOR_PART, grid);
+	}
+
+	private getPersistedPartSize(part: LockablePart, fallback: number | undefined): number | undefined {
+		if (this.isPartSizeLocked(part)) {
+			const lockedSize = this.stateModel.getRuntimeValue(this.getPartSizeLockKeys(part).size);
+			if (lockedSize > 0) {
+				return lockedSize;
+			}
+		}
+
+		return fallback;
+	}
+
+	private onDidSashChange(e: IGridSashChangeEvent<ISerializableView>): void {
+		const lockableParts: readonly LockablePart[] = [Parts.SIDEBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART, Parts.EDITOR_PART];
+
+		for (const part of lockableParts) {
+			if (!this.isPartSizeLocked(part) || this.isPartMaximizedForLock(part) || !this.isVisible(part, mainWindow)) {
+				continue;
+			}
+
+			if (this.getPartLockOrientation(part) !== e.orientation) {
+				continue;
+			}
+
+			if (e.views.includes(this.getPartViewForLock(part))) {
+				this.captureLockedSize(part);
+			}
+		}
 	}
 
 	resizePart(part: Parts, sizeChangeWidth: number, sizeChangeHeight: number): void {
@@ -2352,6 +2544,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				break;
 			default:
 				return; // Cannot resize other parts
+		}
+
+		if (this.isLockablePart(part) && this.isPartSizeLocked(part) && !this.isPartMaximizedForLock(part) && this.isVisible(part, mainWindow)) {
+			this.captureLockedSize(part);
 		}
 	}
 
@@ -3487,6 +3683,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			editorHidden = false;
 		}
 
+		const panelAxisChanged = isHorizontal(positionFromString(oldPositionValue)) !== isHorizontal(position);
+		if (panelAxisChanged && this.isPartSizeLocked(Parts.PANEL_PART)) {
+			const panelView = this.getPartViewForLock(Parts.PANEL_PART);
+			panelView.lockedWidth = undefined;
+			panelView.lockedHeight = undefined;
+		}
+
 		this.stateModel.setRuntimeValue(LayoutStateKeys.PANEL_POSITION, position);
 
 		const sideBarVisible = this.isVisible(Parts.SIDEBAR_PART);
@@ -3524,6 +3727,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		if (isHorizontal(position)) {
 			this.adjustPartPositions(this.getSideBarPosition(), this.getPanelAlignment(), position);
+		}
+
+		if (panelAxisChanged && this.isPartSizeLocked(Parts.PANEL_PART)) {
+			this.captureLockedSize(Parts.PANEL_PART);
 		}
 
 		this.updateSashEndpoints();
@@ -3978,6 +4185,16 @@ const LayoutStateKeys = {
 	SIDEBAR_SIZE: new InitializationStateKey<number>('sideBar.size', StorageScope.PROFILE, StorageTarget.MACHINE, 300),
 	AUXILIARYBAR_SIZE: new InitializationStateKey<number>('auxiliaryBar.size', StorageScope.PROFILE, StorageTarget.MACHINE, 300),
 	PANEL_SIZE: new InitializationStateKey<number>('panel.size', StorageScope.PROFILE, StorageTarget.MACHINE, 300),
+
+	// Part Size Locks
+	SIDEBAR_SIZE_LOCKED: new RuntimeStateKey<boolean>('sideBar.sizeLocked', StorageScope.PROFILE, StorageTarget.MACHINE, false),
+	SIDEBAR_LOCKED_SIZE: new RuntimeStateKey<number>('sideBar.lockedSize', StorageScope.PROFILE, StorageTarget.MACHINE, 0),
+	PANEL_SIZE_LOCKED: new RuntimeStateKey<boolean>('panel.sizeLocked', StorageScope.PROFILE, StorageTarget.MACHINE, false),
+	PANEL_LOCKED_SIZE: new RuntimeStateKey<number>('panel.lockedSize', StorageScope.PROFILE, StorageTarget.MACHINE, 0),
+	AUXILIARYBAR_SIZE_LOCKED: new RuntimeStateKey<boolean>('auxiliaryBar.sizeLocked', StorageScope.PROFILE, StorageTarget.MACHINE, false),
+	AUXILIARYBAR_LOCKED_SIZE: new RuntimeStateKey<number>('auxiliaryBar.lockedSize', StorageScope.PROFILE, StorageTarget.MACHINE, 0),
+	EDITOR_SIZE_LOCKED: new RuntimeStateKey<boolean>('editor.sizeLocked', StorageScope.PROFILE, StorageTarget.MACHINE, false),
+	EDITOR_LOCKED_SIZE: new RuntimeStateKey<number>('editor.lockedSize', StorageScope.PROFILE, StorageTarget.MACHINE, 0),
 
 	// Part State
 	PANEL_LAST_NON_MAXIMIZED_HEIGHT: new RuntimeStateKey<number>('panel.lastNonMaximizedHeight', StorageScope.PROFILE, StorageTarget.MACHINE, 300),

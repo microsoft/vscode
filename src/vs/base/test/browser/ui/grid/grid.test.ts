@@ -814,6 +814,81 @@ suite('Grid', function () {
 			view3: { width: 400, height: 150 },
 		});
 	});
+
+	test('lockedWidth preserves view width across grid shrink and restore', () => {
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		const grid = store.add(new Grid(editor, { proportionalLayout: false }));
+		container.appendChild(grid.element);
+		grid.layout(400, 300);
+
+		const sideBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		grid.addView(sideBar, 100, editor, Direction.Left);
+		assert.deepStrictEqual([sideBar.width, editor.width], [100, 300]);
+
+		sideBar.lockedWidth = 100;
+
+		grid.layout(100, 300);
+		assert.deepStrictEqual([sideBar.width, editor.width], [50, 50]);
+
+		grid.layout(400, 300);
+		assert.deepStrictEqual([sideBar.width, editor.width], [100, 300]);
+	});
+
+	test('lockedHeight in a nested branch and lockedWidth on its sibling propagate cleanly', () => {
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, 50, Number.POSITIVE_INFINITY));
+		const grid = store.add(new Grid(editor, { proportionalLayout: false }));
+		container.appendChild(grid.element);
+		grid.layout(400, 300);
+
+		const sideBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		grid.addView(sideBar, 100, editor, Direction.Left);
+
+		const panel = store.add(new TestView(0, Number.POSITIVE_INFINITY, 20, Number.POSITIVE_INFINITY));
+		grid.addView(panel, 100, editor, Direction.Down);
+		assert.deepStrictEqual([editor.height, panel.height], [200, 100]);
+
+		panel.lockedHeight = 100;
+		sideBar.lockedWidth = 100;
+
+		grid.layout(400, 100);
+		assert.deepStrictEqual([editor.height, panel.height], [50, 50]);
+
+		grid.layout(400, 300);
+		assert.deepStrictEqual([editor.height, panel.height], [200, 100]);
+		assert.deepStrictEqual([sideBar.width, editor.width], [100, 300]);
+	});
+
+	test('lockedWidth on a view inside a vertical branch locks the branch width', () => {
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, 50, Number.POSITIVE_INFINITY));
+		const grid = store.add(new Grid(editor, { proportionalLayout: false }));
+		container.appendChild(grid.element);
+		grid.layout(400, 300);
+
+		const sideBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		grid.addView(sideBar, 100, editor, Direction.Left);
+
+		const auxiliaryBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		grid.addView(auxiliaryBar, 100, editor, Direction.Right);
+
+		const panel = store.add(new TestView(0, Number.POSITIVE_INFINITY, 20, Number.POSITIVE_INFINITY));
+		grid.addView(panel, 100, editor, Direction.Down);
+		assert.deepStrictEqual([sideBar.width, editor.width, auxiliaryBar.width], [100, 200, 100]);
+
+		editor.lockedWidth = 200;
+
+		// Shrinking shrinks unlocked sideBar/auxiliaryBar before locked center branch (editor + panel)
+		grid.layout(300, 300);
+		assert.strictEqual(editor.width, 200);
+		assert.strictEqual(panel.width, 200);
+
+		// Shrinking past minimums squeezes center branch, restoring brings editor width back to 200
+		grid.layout(150, 300);
+		assert.strictEqual(editor.width, 110);
+
+		grid.layout(400, 300);
+		assert.strictEqual(editor.width, 200);
+		assert.strictEqual(panel.width, 200);
+	});
 });
 
 class TestSerializableView extends TestView implements ISerializableView {
