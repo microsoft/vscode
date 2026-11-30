@@ -49,7 +49,7 @@ A horizontal pill needs a radius at least half its height. A circle also needs e
 
 Name the two reference edges and measure their inset, including any border between them. For equal horizontal and vertical inset `d`, circular radii are concentric when `r = R - d` while `d < R`: their centers coincide because `d + r = R`.
 
-A uniform CSS border of thickness `s` therefore has inner radius `max(0, R - s)`. Use exact expressions such as `max(0px, calc(var(--vscode-cornerRadius-medium) - var(--vscode-strokeThickness)))`; derive the outer radius instead when the inner curve is the design anchor.
+A uniform CSS border of effective thickness `s` therefore has inner radius `max(0, R - s)`. Use exact expressions such as `max(0px, calc(var(--vscode-cornerRadius-medium) - var(--vscode-strokeThickness)))`; derive the outer radius instead when the inner curve is the design anchor. If the frame snaps its stroke to device pixels, use that same snapped width for `s` and the frame border, not the nominal token. At fractional zoom, the [floating editor frame](../../../../src/vs/workbench/contrib/modernUI/browser/media/editorBorder.css) and [inner corner](../../../../src/vs/workbench/browser/media/floatingPanels.css) share the snapped width.
 
 Unequal horizontal and vertical insets cannot produce concentric circles with one scalar child radius. Taking the larger inset does not solve that geometry.
 
