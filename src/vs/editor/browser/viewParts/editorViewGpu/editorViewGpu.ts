@@ -614,6 +614,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			letterSpacing: options.get(EditorOption.letterSpacing),
 			fontLigatures,
 			monospaceWidth: !fontLigatures && hasVerifiedAsciiCellWidth ? fontInfo.spaceWidth : undefined,
+			// `IndentGuidesOverlay` places guides by this width for every font.
+			spaceWidth: fontInfo.spaceWidth,
 			glyphCache: this._glyphCache,
 			incrementalRendering: this._incrementalRendering,
 			// Match the DOM editor's geometry so text/line-numbers land at the

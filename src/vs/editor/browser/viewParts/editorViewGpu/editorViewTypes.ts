@@ -17,6 +17,8 @@ export interface EditorViewConfig {
 	letterSpacing?: number;
 	fontLigatures?: boolean;
 	monospaceWidth?: number;
+	/** `fontInfo.spaceWidth`, which indentation and bracket guides at a visible column step by, as `IndentGuidesOverlay` places them. */
+	spaceWidth?: number;
 	/** Newer than 0.0.1, which ignores it. */
 	glyphCache?: 'runs' | 'characters';
 	/** Newer than 0.0.1, which always redraws in full. */
