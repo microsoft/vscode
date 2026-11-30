@@ -89,6 +89,7 @@ export const enum AccessibilityVerbositySettingId {
 	Automations = 'accessibility.verbosity.automations',
 	AgentsWindowExtensions = 'accessibility.verbosity.agentsWindowExtensions',
 	ConnectionDiagnostics = 'accessibility.verbosity.connectionDiagnostics',
+	CloudSandboxPorts = 'accessibility.verbosity.cloudSandboxPorts',
 	BrowserElementCommenting = 'accessibility.verbosity.browserElementCommenting',
 	ScreenshotTool = 'accessibility.verbosity.screenshotTool',
 	ChatPetAchievements = 'accessibility.verbosity.chatPetAchievements',
@@ -313,6 +314,10 @@ const configuration: IConfigurationNode = {
 		},
 		[AccessibilityVerbositySettingId.ConnectionDiagnostics]: {
 			description: localize('verbosity.connectionDiagnostics', "Provide information about how to access connection diagnostics accessibility help when the report is focused."),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.CloudSandboxPorts]: {
+			description: localize('verbosity.cloudSandboxPorts', "Provide information about how to access the cloud sandbox Ports accessibility help when the Ports view is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.BrowserElementCommenting]: {

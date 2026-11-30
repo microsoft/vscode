@@ -273,6 +273,8 @@ import './contrib/providers/remoteAgentHost/electron-browser/remoteAgentHostLoca
 import './contrib/providers/remoteAgentHost/electron-browser/forgetSSHHostKeyCommand.js';
 // Copilot cloud sandbox connections (copilot-developer-cli) over a Web PubSub AHP relay
 import './contrib/providers/remoteAgentHost/browser/cloudSandboxAgentHost.contribution.js';
+// Ports panel of a cloud sandbox
+import './contrib/providers/remoteAgentHost/browser/cloudSandboxPorts.contribution.js';
 // Chat
 import './contrib/agentFeedback/browser/agentFeedback.contribution.js';
 import './contrib/chat/electron-browser/chat.contribution.js';

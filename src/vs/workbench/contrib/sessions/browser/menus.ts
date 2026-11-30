@@ -111,8 +111,9 @@ export const Menus = {
 	 * The Session Activity Bar, docked at the right edge of the active chat view, grouped by
 	 * {@link SessionActivityBarGroup}. Each tab entry opens or activates its side pane tab, revealing
 	 * the side pane when it is closed; these entries are gated on availability only. The terminal
-	 * entry reveals the terminal in the panel. The side panel toggle before the tab entries and the
-	 * panel toggle after the terminal leave the title bar while the activity bar shows its layout actions.
+	 * entry reveals the terminal in the panel, and the Ports entry the forwarded ports of a cloud
+	 * sandbox. The side panel toggle before the tab entries and the panel toggle after the panel's
+	 * entries leave the title bar while the activity bar shows its layout actions.
 	 */
 	SessionActivityBar: new MenuId('SessionActivityBar'),
 	/** The Session Activity Bar's context menu, shown after the activity bar's own entry actions. */
@@ -135,6 +136,8 @@ export const Menus = {
 	ChangesAgentMergeConfigure: new MenuId('SessionsChangesAgentMergeConfigure'),
 	/** Choices for when Agent Merge may merge the pull request. */
 	ChangesAgentMergeMergePullRequest: new MenuId('SessionsChangesAgentMergeMergePullRequest'),
+	/** The actions of a forwarded port of a cloud sandbox: its row's toolbar in the Ports panel and its context menu. */
+	CloudSandboxPortItem: new MenuId('SessionsCloudSandboxPortItem'),
 
 	SessionHeaderContext: MenuId.SessionHeaderContext,
 	SessionItemContextMenu: MenuId.SessionItemContextMenu,
@@ -156,7 +159,7 @@ export const SessionActivityBarGroup = {
 	WindowLayout: '0_windowLayout',
 	/** The side panel toggle, followed by the entries that open its tabs. */
 	SidePanel: '1_sidePanel',
-	/** The terminal, followed by the panel toggle. */
+	/** The terminal and the Ports of a cloud sandbox, followed by the panel toggle. */
 	Panel: '2_panel',
 	/** Links to the active chat's pull requests and issues. */
 	GitHub: '3_github',
