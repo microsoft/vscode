@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ISessionAgentMergeService, SessionAgentMergeService } from '../sessionAgentMerge.js';
 import { InstantiationType } from '../../../../../platform/instantiation/common/extensions.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { EditorWindowWorktreeCleanup } from './editorWindowWorktreeCleanup.js';
@@ -85,10 +86,19 @@ import { AgentsChatPartFrame, IAgentsChatPartFrame } from '../agentsView/agentsC
 import { AgentsChatPartService, IAgentsChatPartService } from '../agentsView/agentsChatPart.js';
 import { EditorWindowChatPartService, IEditorWindowChatPartService } from '../agentsView/agentsChatPartContribution.js';
 import { EditorWindowComposerFoldersService, IEditorWindowComposerFoldersService } from './editorWindowComposerFolders.js';
+import { WorkspaceFolderManagementContribution } from '../workspaceFolderManagement.js';
+import { AgentsModeEditorHistoryContribution } from './agentsModeEditorHistory.js';
+import { SessionsWorkspaceFolderLabelService } from '../sessionsWorkspaceFolderLabelService.js';
+import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
 
 // The sessions services of an editor window, for the sessions features it can host. Every one is created only as it is
 // first used, and nothing in the window uses them until such a feature does.
 registerWorkbenchContribution2(EditorWindowWorktreeCleanup.ID, EditorWindowWorktreeCleanup, { editorTypeId: SessionWorktreeCleanupEditor.ID });
+// Mounts the focused chat's folders while the window is in Agents mode; does nothing in other editor windows
+registerWorkbenchContribution2(WorkspaceFolderManagementContribution.ID, WorkspaceFolderManagementContribution, WorkbenchPhase.AfterRestored);
+// Saves the editor history when the window enters Agents mode and restores it when it leaves; starts with the workbench,
+// before anything can switch the mode
+registerWorkbenchContribution2(AgentsModeEditorHistoryContribution.ID, AgentsModeEditorHistoryContribution, WorkbenchPhase.BlockStartup);
 registerEditorWindowSessionsSingleton(ISessionsHostLayoutService, EditorWindowSessionsHostLayout, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsProvidersService, EditorWindowSessionsProvidersService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IWorkspaceFolderRepositories, WorkspaceFolderRepositories, InstantiationType.Delayed);
@@ -98,6 +108,7 @@ registerEditorWindowSessionsSingleton(ISessionChangesStatsCache, SessionChangesS
 registerEditorWindowSessionsSingleton(ISessionOpenTelemetryService, SessionOpenTelemetryService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionSectionOrderService, SessionSectionOrderService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionGroupsService, SessionGroupsService, InstantiationType.Delayed);
+registerEditorWindowSessionsSingleton(ISessionAgentMergeService, SessionAgentMergeService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionWorkspacesService, SessionWorkspacesService, InstantiationType.Delayed);
 registerWorkbenchContribution2(SessionWorkspacesContextKeys.ID, SessionWorkspacesContextKeys, WorkbenchPhase.AfterRestored);
@@ -120,6 +131,8 @@ registerEditorWindowSessionsSingleton(ISessionsChatBackgroundService, SessionsCh
 registerEditorWindowSessionsSingleton(INewSessionComposerService, NewSessionComposerService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionActivityBarActivityService, SessionActivityBarActivityService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IDiffEditorOptionsService, DiffEditorOptionsService, InstantiationType.Delayed);
+// Labels the folders that Agents mode mounts as the Agents window does; other editor windows keep the default labels
+registerEditorWindowSessionsSingleton(IWorkspaceFolderLabelService, SessionsWorkspaceFolderLabelService, InstantiationType.Delayed);
 
 // The sessions UI that a feature hosts in an editor window, such as a sessions list or the chat part: its hosts, its
 // composers' drafts and scheduled requests, and the changes of its sessions, as the Agents window has them

@@ -34,18 +34,29 @@ export interface IAgentHostPtyOptions {
 	readonly attachOnly?: boolean;
 }
 
+/**
+ * Where a command event replayed from the host's terminal snapshot comes from: `attach` when the pty first attaches,
+ * so the command ran before this client followed the terminal, or `reconnect` after a lost connection, so it may
+ * have started or finished while the client was away.
+ */
+export type AgentHostPtyCommandReplay = 'attach' | 'reconnect';
+
 export interface IAgentHostPtyCommandExecutedEvent {
 	readonly commandId: string;
 	readonly commandLine: string;
 	readonly timestamp: number;
 	/** The stored VT output for this command (present during content replay). */
 	readonly storedOutput?: string;
+	/** Set when the event was replayed from the host's snapshot rather than reported live. */
+	readonly replay?: AgentHostPtyCommandReplay;
 }
 
 export interface IAgentHostPtyCommandFinishedEvent {
 	readonly commandId: string;
 	readonly exitCode?: number;
 	readonly durationMs?: number;
+	/** Set when the event was replayed from the host's snapshot rather than reported live. */
+	readonly replay?: AgentHostPtyCommandReplay;
 }
 
 export const enum AhpCommandMarkKind {
@@ -232,7 +243,7 @@ export class AgentHostPty extends BasePty implements ITerminalChildProcess {
 			if (this._supportsCommandDetection) {
 				this._onSupportsCommandDetection.fire();
 			}
-			this._replayContent(state.content);
+			this._replayContent(state.content, 'attach');
 			this._isCommandStateKnown = true;
 
 			// 5. Track initial cwd and title
@@ -352,7 +363,7 @@ export class AgentHostPty extends BasePty implements ITerminalChildProcess {
 	 * Emits command lifecycle events for command parts so that consumers
 	 * (e.g. {@link AhpTerminalCommandSource}) can reconstruct command history.
 	 */
-	private _replayContent(content: TerminalContentPart[]): void {
+	private _replayContent(content: TerminalContentPart[], replay: AgentHostPtyCommandReplay): void {
 		this._pendingCommandCount = 0;
 		this._executingCommandIds.clear();
 		for (const part of content) {
@@ -373,6 +384,7 @@ export class AgentHostPty extends BasePty implements ITerminalChildProcess {
 					commandLine: part.commandLine,
 					timestamp: part.timestamp,
 					storedOutput: part.output,
+					replay,
 				});
 				if (part.output) {
 					this.handleData(part.output);
@@ -385,6 +397,7 @@ export class AgentHostPty extends BasePty implements ITerminalChildProcess {
 						commandId: part.commandId,
 						exitCode: part.exitCode,
 						durationMs: part.durationMs,
+						replay,
 					});
 				}
 			}
@@ -606,7 +619,7 @@ export class AgentHostPty extends BasePty implements ITerminalChildProcess {
 			// content. ESC[2J clears the screen, ESC[3J clears scrollback,
 			// ESC[H moves cursor to home position.
 			this.handleData('\x1b[2J\x1b[3J\x1b[H');
-			this._replayContent(state.content);
+			this._replayContent(state.content, 'reconnect');
 			this._isCommandStateKnown = true;
 
 			// Update cwd/title if they changed

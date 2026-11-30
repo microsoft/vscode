@@ -261,8 +261,9 @@ export class ModalEditorPart {
 		});
 		shadowElement.appendChild(editorPartContainer);
 
-		// Header
-		const headerElement = editorPartContainer.appendChild($('.modal-editor-header'));
+		// Header. It is the tab group of the editor tabs it can show, so that the
+		// line below it can take the color of the line below editor group tabs.
+		const headerElement = editorPartContainer.appendChild($('.modal-editor-header.modern-ui-editor-tab-group.modern-ui-editor-tab-group-active'));
 
 		// Sidebar toggle button (only when sidebar is configured)
 		const sidebarToggleContainer = append(headerElement, $('div.modal-editor-sidebar-toggle'));
@@ -282,7 +283,7 @@ export class ModalEditorPart {
 		// Editor tabs, shown in place of the title when an editor asks for them.
 		// They take the look of the tabs of an editor group from the classes
 		// the two share.
-		const editorTabsContainer = append(headerElement, $('div.modal-editor-tabs.modern-ui-editor-tab-group.modern-ui-editor-tab-group-active'));
+		const editorTabsContainer = append(headerElement, $('div.modal-editor-tabs'));
 		hide(editorTabsContainer);
 		const editorTabsList = append(editorTabsContainer, $('div.modal-editor-tab-list.modern-ui-editor-tab-strip.modern-ui-editor-tab-list.show-file-icons', {
 			role: 'tablist',

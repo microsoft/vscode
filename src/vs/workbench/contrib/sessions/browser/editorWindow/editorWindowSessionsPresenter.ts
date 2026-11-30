@@ -28,6 +28,8 @@ export interface IEditorWindowPresenterOpenOptions {
 	readonly sideBySide?: boolean;
 	/** Opens a new composer, also while the active one has not sent its session yet. */
 	readonly newComposer?: boolean;
+	/** The target folder was inferred from the window and can be ignored if the editor cannot use it. */
+	readonly implicitFolder?: boolean;
 }
 
 /**

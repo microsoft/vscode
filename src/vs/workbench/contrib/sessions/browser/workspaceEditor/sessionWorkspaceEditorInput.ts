@@ -14,11 +14,17 @@ import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/com
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IRecentSessionWorkspace } from '../../common/sessionWorkspaces.js';
+import { ISessionGroup } from '../sessionGroupsService.js';
 
-/** What the Workspace editor edits: an existing workspace, or a new one that it creates. */
+/**
+ * What the Workspace editor edits: an existing workspace, a new one that it creates, a custom group of sessions, or a
+ * new group that it creates.
+ */
 export type SessionWorkspaceEditorTarget =
 	| { readonly kind: 'edit'; readonly workspace: IRecentSessionWorkspace }
-	| { readonly kind: 'new' };
+	| { readonly kind: 'new' }
+	| { readonly kind: 'group'; readonly group: ISessionGroup }
+	| { readonly kind: 'newGroup' };
 
 /**
  * The input of the Workspace editor, which always opens in a modal that fits its content. Its name is the workspace's
@@ -41,7 +47,7 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	constructor(target: SessionWorkspaceEditorTarget, private readonly extUri: IExtUri) {
 		super();
 		this._target = target;
-		this._name = target.kind === 'edit' ? target.workspace.name : '';
+		this._name = target.kind === 'edit' ? target.workspace.name : target.kind === 'group' ? target.group.name : '';
 	}
 
 	get target(): SessionWorkspaceEditorTarget { return this._target; }
@@ -58,7 +64,7 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	}
 
 	override getName(): string {
-		return this._name || localize('workspaceEditor.newTitle', "New Workspace");
+		return this._name || (this._target.kind === 'newGroup' || this._target.kind === 'group' ? localize('workspaceEditor.newGroupTitle', "New Group") : localize('workspaceEditor.newTitle', "New Workspace"));
 	}
 
 	override getIcon(): ThemeIcon {
@@ -77,6 +83,12 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	didApply(workspace: IRecentSessionWorkspace): void {
 		this._target = { kind: 'edit', workspace };
 		this.setName(workspace.name);
+	}
+
+	/** Records the group that the editor created. */
+	didCreateGroup(group: ISessionGroup): void {
+		this._target = { kind: 'group', group };
+		this.setName(group.name);
 	}
 
 	/** Resolves once the editor closed and saved pending changes, with the workspace, or `undefined` if none was created. */
@@ -108,6 +120,11 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 		}
 		if (!(otherInput instanceof SessionWorkspaceEditorInput)) {
 			return false;
+		}
+		const isGroup = (target: SessionWorkspaceEditorTarget) => target.kind === 'group' || target.kind === 'newGroup';
+		if (isGroup(this._target) || isGroup(otherInput._target)) {
+			// A new group is only edited by the editor that creates it
+			return this._target.kind === 'group' && otherInput._target.kind === 'group' && this._target.group.id === otherInput._target.group.id;
 		}
 		// A new workspace is only edited by the editor that creates it
 		const other = otherInput.workspace;

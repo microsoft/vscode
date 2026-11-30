@@ -1151,6 +1151,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		}
 	}
 
+	protected override unregisterBackendSession(backendSession: URI): void {
+		this._sessionResourceAliases.deleteAndDispose(backendSession.toString());
+		this.agentHostConnectionsService.unregisterSessionResource(backendSession, this._connectionAuthority);
+	}
+
 	protected override _mapBackendSessionResource(resource: URI): URI | undefined {
 		return this._mapSessionResource?.(resource) ?? super._mapBackendSessionResource(resource);
 	}
@@ -1445,6 +1450,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 
 	resolveWorkspace(repositoryUri: URI): ISessionWorkspace | undefined {
 		return this._isOnThisHost(repositoryUri) ? this._buildWorkspaceFromUri(repositoryUri) : undefined;
+	}
+
+	protected override _isResourceOfThisHost(resource: URI): boolean {
+		return this._isOnThisHost(resource);
 	}
 
 	/**

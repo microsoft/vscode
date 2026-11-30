@@ -15,7 +15,7 @@ import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestEndedEvent, ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { IChatMovedEvent } from '../../common/sessionsProvider.js';
-import { getSessionGroupSectionId, SessionGroupsService, SessionGroupTree } from '../../browser/sessionGroupsService.js';
+import { getSessionGroupSectionId, SessionGroupsService, SessionGroupTree, ISessionGroupsChangeEvent } from '../../browser/sessionGroupsService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../services/sessions/browser/sessionSectionOrderService.js';
 
 function createSession(id: string, isArchived = false, creatorSession?: URI): ISession {
@@ -987,6 +987,33 @@ suite('SessionGroupsService', () => {
 		assert.deepStrictEqual({ current: state(service), reloaded: state(reloaded) }, { current: expected, reloaded: expected });
 	});
 
+	test('a renamed grouping section keeps its group and its place in one change that changes no group, and a placement its new id has stays', () => {
+		const parent = service.createGroup('Parent');
+		const other = service.createGroup('Other');
+		service.moveSection('workspace:a', parent.id);
+		service.moveSection('workspace:old', parent.id);
+		service.moveSection('workspace:z', parent.id);
+		service.moveSection('workspace:placed', other.id);
+		service.moveSection('workspace:former', parent.id);
+		const events: ISessionGroupsChangeEvent[] = [];
+		disposables.add(service.onDidChange(e => events.push(e)));
+		service.renameSection('workspace:old', 'workspace:new');
+		service.renameSection('workspace:former', 'workspace:placed');
+		service.renameSection('workspace:unplaced', 'workspace:other');
+		const reloaded = disposables.add(instantiationService.createInstance(SessionGroupsService));
+
+		assert.deepStrictEqual({
+			children: reloaded.getChildIds(parent.id),
+			parents: ['workspace:old', 'workspace:new', 'workspace:former', 'workspace:placed'].map(id => reloaded.getGroupOfSection(id)),
+			events: events.map(e => e.groupsChanged),
+		}, {
+			// In the place the former id had
+			children: ['workspace:z', 'workspace:new', 'workspace:a'],
+			parents: [undefined, parent.id, undefined, other.id],
+			events: [false, false],
+		});
+	});
+
 	test('refreshes indexed child lookups after group and section changes', () => {
 		loadGroups([
 			{ id: 'first', name: 'First', createdAt: 1 },
@@ -1517,6 +1544,46 @@ suite('SessionGroupsService', () => {
 			}, {
 				fromUngrouped: undefined,
 				fromDeletedGroup: undefined,
+			});
+		});
+
+		test('a chat promoted into a group joins it instead of its source session\'s group, once, while the group and the record exist, also after reload', () => {
+			const source = createSessionWithMainChat('source');
+			const [intoGroup, alreadyGrouped, afterUse, afterDispose, intoDeletedGroup] = ['into-group', 'already-grouped', 'after-use', 'after-dispose', 'into-deleted-group'].map(id => createSessionWithMainChat(id));
+			const sourceGroup = service.createGroup('Source group', [source.sessionId]);
+			const target = service.createGroup('Target');
+			const deleted = service.createGroup('Deleted');
+			service.createGroup('Own group', [alreadyGrouped.sessionId]);
+			const chat = URI.parse(`chat://${source.sessionId}-nested`);
+			sessions = [source, intoGroup, alreadyGrouped, afterUse, afterDispose, intoDeletedGroup];
+
+			disposables.add(service.setPromotedChatGroup(source.sessionId, chat, target.id));
+			promote(source, intoGroup);
+			promote(source, afterUse);
+			disposables.add(service.setPromotedChatGroup(source.sessionId, chat, target.id));
+			promote(source, alreadyGrouped);
+			service.setPromotedChatGroup(source.sessionId, chat, target.id).dispose();
+			promote(source, afterDispose);
+			disposables.add(service.setPromotedChatGroup(source.sessionId, chat, deleted.id));
+			service.deleteGroup(deleted.id);
+			promote(source, intoDeletedGroup);
+			const reloaded = disposables.add(instantiationService.createInstance(SessionGroupsService));
+
+			assert.deepStrictEqual({
+				intoGroup: service.getGroupOfSession(intoGroup.sessionId),
+				afterUse: service.getGroupOfSession(afterUse.sessionId),
+				alreadyGrouped: service.getGroupOfSession(alreadyGrouped.sessionId),
+				afterDispose: service.getGroupOfSession(afterDispose.sessionId),
+				intoDeletedGroup: service.getGroupOfSession(intoDeletedGroup.sessionId),
+				afterReload: reloaded.getGroupOfSession(intoGroup.sessionId),
+			}, {
+				intoGroup: target.id,
+				afterUse: sourceGroup.id,
+				// The user chose the group, so it wins over a placement the session already has.
+				alreadyGrouped: target.id,
+				afterDispose: sourceGroup.id,
+				intoDeletedGroup: sourceGroup.id,
+				afterReload: target.id,
 			});
 		});
 

@@ -8,6 +8,27 @@
 	max-width: 100%;
 }
 
+/* A model router's pill is a response part of its own, spaced like the routing line it replaces. */
+.interactive-item-container > .value .chat-model-router-decision {
+	margin-bottom: var(--vscode-spacing-size160);
+}
+
+/* Its title is a sentence that ends with the model, so it wraps rather than truncating the model away. */
+.chat-model-router-decision.chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget {
+	.chat-subagent-pill-content {
+		align-items: flex-start;
+	}
+
+	.chat-subagent-pill-icon {
+		height: 1.4em;
+	}
+
+	.chat-subagent-pill-label {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
 .chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline {
 	display: inline-flex;
 	width: auto;
