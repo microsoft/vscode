@@ -694,12 +694,12 @@ export class SessionsView extends ViewPane {
 	}
 
 	private createControls(parent: HTMLElement): void {
-		const scopesWindow = this.windowScope.scopesWindow;
+		const scopePickFixed = this.windowScope.scopePickFixed;
 		const phoneLayout = isPhoneLayout(this.layoutService);
 		const inboxScopeBar = this.windowScope.inboxBarEnabled;
 		const repositories = this.workspaceFolderRepositories;
 		const scope = new SessionsInScope(
-			derived(this, reader => this.scoped?.read(reader) && !scopesWindow.read(reader) ? repositories.folders.read(reader) : undefined),
+			derived(this, reader => this.scoped?.read(reader) && !scopePickFixed.read(reader) ? repositories.folders.read(reader) : undefined),
 			repositories.gitHubRepositories,
 			() => this.sessionsManagementService.getSessions(),
 			this.sessionsManagementService.onDidChangeSessions,
@@ -790,8 +790,8 @@ export class SessionsView extends ViewPane {
 			scoped: this.scoped,
 			sessionScope,
 			pendingSessionScope,
-			scopeBar: scopesWindow,
-			scopePickFixed: this.windowScope.scopePickFixed,
+			scopeBar: scopePickFixed,
+			scopePickFixed,
 			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,
@@ -812,7 +812,7 @@ export class SessionsView extends ViewPane {
 			canOpenSession: session => this.sessionsService.canOpenSession(session),
 			offersWorktreeFilter: this.offersWorktreeFilter,
 			// A window about its own folders shows no chats without a workspace while it has a folder, outside Agents mode
-			listsQuickChats: derived(reader => scopesWindow.read(reader) || listsQuickChats.read(reader)),
+			listsQuickChats: derived(reader => scopePickFixed.read(reader) || listsQuickChats.read(reader)),
 			onChatOpen: (session, chat, preserveFocus, sideBySide) => {
 				const onOpened = () => {
 					if (isWeb && isPhoneLayout(this.layoutService)) {
@@ -847,7 +847,7 @@ export class SessionsView extends ViewPane {
 		const inboxScope = this._register(this.instantiationService.createInstance(SessionsInboxScope, inboxScopeContainer, sessionsControl.filters, scopeSessions,
 			derived(reader => scopeEnvironments.read(reader).environments),
 			derived(reader => scopeEnvironments.read(reader).localEnvironmentIds),
-			inInbox, this.windowScope.windowWorkspaces, this.windowScope.scopePickFixed));
+			inInbox, this.windowScope.windowWorkspaces, scopePickFixed));
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
 		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;

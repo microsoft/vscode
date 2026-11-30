@@ -87,7 +87,7 @@ suite('Sessions - View Menu', () => {
 		environments: readonly ISessionEnvironment[] = [],
 		wording = ChatSessionArchiveActionWording.MarkAsDone,
 		providers?: readonly ISessionsProvider[],
-		windowOptions?: { readonly sessionsWindow?: boolean; readonly emptyWindow?: boolean; readonly offersWorktreeFilter?: IObservable<boolean>; readonly scopesWindow?: IObservable<boolean> },
+		windowOptions?: { readonly sessionsWindow?: boolean; readonly emptyWindow?: boolean; readonly offersWorktreeFilter?: IObservable<boolean>; readonly scopePickFixed?: IObservable<boolean> },
 	) {
 		const configurationService = new class extends TestConfigurationService {
 			readonly updates: unknown[][] = [];
@@ -127,7 +127,7 @@ suite('Sessions - View Menu', () => {
 			onDidUpdate: sessionsChanged.event,
 			isSessionInScope: (session, reader) => !session.isAutomation?.read(reader),
 			ignoresEnvironmentExclusions: () => grouping.get() === SessionsGrouping.Inbox,
-			appliesScopeBarPick: reader => grouping.get() === SessionsGrouping.Inbox || windowOptions?.scopesWindow?.read(reader) === true,
+			appliesScopeBarPick: reader => grouping.get() === SessionsGrouping.Inbox || windowOptions?.scopePickFixed?.read(reader) === true,
 			isExcludeArchived: () => excludeArchived,
 			setExcludeArchived: excluded => { excludeArchived = excluded; },
 			isWorkspaceGroupCapped: () => workspaceGroupCapped,
@@ -165,7 +165,7 @@ suite('Sessions - View Menu', () => {
 			get grouping() { return contextKeyService.getContextKeyValue<string>(SessionsViewGroupingContext.key); },
 			scopedContextKeyService: contextKeyService,
 			configurationService,
-			windowScope: { isScopeBarWindow: constObservable(true), scopesWindow: windowOptions?.scopesWindow ?? constObservable(false) },
+			windowScope: { isScopeBarWindow: constObservable(true), scopePickFixed: windowOptions?.scopePickFixed ?? constObservable(false) },
 			instantiationService: viewInstantiationService,
 			uriIdentityService,
 			workspaceContextService: { getWorkbenchScope: () => windowOptions?.sessionsWindow || windowOptions?.emptyWindow ? undefined : URI.file('/workspace'), getWorkbenchMode: () => windowOptions?.sessionsWindow ? WorkbenchMode.Agents : WorkbenchMode.Editor },
@@ -673,7 +673,7 @@ suite('Sessions - View Menu', () => {
 
 	test('a window scoped to a fixed pick keeps the environment submenu and its environment filtering', () => {
 		const sessions = [buildTestSession({ id: 'remote', title: 'Remote', environment: 'ssh:work' }).session];
-		const menu = createMenu(sessions, [{ id: 'ssh:work', label: 'Workstation' }], undefined, undefined, { scopesWindow: constObservable(true) });
+		const menu = createMenu(sessions, [{ id: 'ssh:work', label: 'Workstation' }], undefined, undefined, { scopePickFixed: constObservable(true) });
 		menu.grouping.set(SessionsGrouping.Workspace);
 		menu.filters.setInboxEnvironment({ id: 'local', label: 'This Computer' });
 		assert.deepStrictEqual({
@@ -2237,7 +2237,7 @@ suite('Sessions - View Menu', () => {
 			buildTestSession({ id: 'local', title: 'Local' }).session,
 			buildTestSession({ id: 'cloud', title: 'Cloud', environment: 'cloud' }).session,
 		];
-		const { snapshot, filters } = createMenu(sessions, [], undefined, undefined, { scopesWindow: constObservable(false) });
+		const { snapshot, filters } = createMenu(sessions, [], undefined, undefined, { scopePickFixed: constObservable(false) });
 		filters.setExcluded({ kind: 'environment', id: 'cloud' }, true);
 		assert.deepStrictEqual({
 			environment: snapshot(Menus.SessionsViewFilter).find(item => item.submenu === Menus.SessionsViewEnvironment.id)?.title,

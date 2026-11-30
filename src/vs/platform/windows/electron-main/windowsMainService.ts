@@ -90,7 +90,6 @@ interface IOpenBrowserWindowOptions {
 	readonly forceTempProfile?: boolean;
 
 	readonly agentsMode?: boolean;
-	readonly agentsModeScope?: URI;
 }
 
 interface IEmptyWindowToRestore extends IEmptyWindowBackupInfo {
@@ -302,7 +301,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 		const forceReuseWindow = options?.forceReuseWindow;
 		const forceNewWindow = !forceReuseWindow;
 
-		return this.open({ ...openConfig, cli, forceEmpty, forceNewWindow, forceReuseWindow, remoteAuthority, forceTempProfile: options?.forceTempProfile, forceProfile: options?.forceProfile, agentsModeScope: options?.agentsModeScope });
+		return this.open({ ...openConfig, cli, forceEmpty, forceNewWindow, forceReuseWindow, remoteAuthority, forceTempProfile: options?.forceTempProfile, forceProfile: options?.forceProfile });
 	}
 
 	openExistingWindow(window: ICodeWindow, openConfig: IOpenConfiguration): void {
@@ -851,8 +850,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			emptyWindowBackupInfo,
 			forceProfile: openConfig.forceProfile,
 			forceTempProfile: openConfig.forceTempProfile,
-			agentsMode: emptyWindowBackupInfo ? emptyWindowBackupInfo.agentsMode : !!openConfig.agentsModeScope,
-			agentsModeScope: emptyWindowBackupInfo ? undefined : openConfig.agentsModeScope
+			agentsMode: emptyWindowBackupInfo?.agentsMode
 		});
 	}
 
@@ -1691,7 +1689,6 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 
 			isSessionsWindow: isWorkspaceIdentifier(options.workspace) && isEqual(options.workspace.configPath, this.environmentMainService.agentSessionsWorkspace),
 			agentsMode: options.agentsMode || undefined,
-			agentsModeScope: options.agentsModeScope,
 		};
 
 		// New window
