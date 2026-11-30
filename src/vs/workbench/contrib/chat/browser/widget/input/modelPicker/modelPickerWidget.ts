@@ -39,6 +39,7 @@ import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../../c
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../services/chat/common/chatEntitlementService.js';
 import { IModelPickerDelegate } from './modelPickerActionItem.js';
 import { CHAT_SETUP_ACTION_ID } from '../../../actions/chatActions.js';
+import { hasModelRoutersEditor } from '../../../chatManagement/modelRoutersEditorInput.js';
 import { IUriIdentityService } from '../../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { GitHubPaths, IDefaultAccountService } from '../../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IUpdateService } from '../../../../../../../platform/update/common/update.js';
@@ -871,7 +872,8 @@ export class ModelPickerWidget extends Disposable {
 			onTogglePin,
 			onManageModels: () => manageModelsAction?.run(),
 			onCreateModelRouter: openModelRouters && (() => openModelRouters()),
-			onEditModelRouter: openModelRouters,
+			// Without that editor in this window, a router's details link to its file.
+			onEditModelRouter: openModelRouters && hasModelRoutersEditor() ? openModelRouters : undefined,
 			onDidToggleOtherModels,
 			onDidSearch: () => telemetrySession.logSearch(),
 			onConfigurationChanged: (model, group, key, fromValue, toValue, requestedAt) => {
