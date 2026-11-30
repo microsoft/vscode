@@ -17,6 +17,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { ConnectedTabOutline } from '../../../browser/parts/connectedTabOutline.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
@@ -81,6 +82,7 @@ export class ChatPetAchievementsEditor extends EditorPane {
 			role: 'tablist',
 			'aria-label': localize('chatPet.customization.tabs', "Blobby customization"),
 		}));
+		this.editorDisposables.add(this.instantiationService.createInstance(ConnectedTabOutline, this.tabBar));
 		const tabIds: readonly ChatPetCustomizationTab[] = ['achievements', 'color'];
 		const prefix = generateUuid();
 		for (const [index, tab] of tabIds.entries()) {

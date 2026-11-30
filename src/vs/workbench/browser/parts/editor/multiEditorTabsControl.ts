@@ -22,6 +22,7 @@ import { IMenuService, MenuId } from '../../../../platform/actions/common/action
 import { EditorCommandsContextActionRunner, EditorTabsControl } from './editorTabsControl.js';
 import { EditorAddTabControl } from './editorAddTabControl.js';
 import { clearConnectedTabClipping, IConnectedTabBounds, updateConnectedTabClipping } from './connectedTabClipping.js';
+import { ConnectedTabOutline } from '../connectedTabOutline.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IDisposable, dispose, DisposableStore, combinedDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
@@ -267,6 +268,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		// Tabs and Actions Container (are on a single row with flex side-by-side)
 		this.tabsAndActionsContainer = $(`.tabs-and-actions-container.${PART_GRID_TOP_STRIP_CLASS}`);
 		this.titleContainer.appendChild(this.tabsAndActionsContainer);
+		this._register(this.instantiationService.createInstance(ConnectedTabOutline, this.tabsAndActionsContainer));
 
 		this.stickyTabsBackground = $('.sticky-tabs-background', { 'aria-hidden': true });
 

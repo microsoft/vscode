@@ -504,7 +504,7 @@ suite('Sessions - Panel Part', () => {
 				badgeZIndex: '2',
 				badgeText: '1',
 				top: '-1px',
-				bottom: '-1px',
+				bottom: '0px',
 				borderTopColor: 'rgba(0, 0, 0, 0)',
 				radius: '0px 7px 0px 0px',
 				edgeTopColor: 'rgb(52, 86, 120)',

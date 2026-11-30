@@ -29,6 +29,7 @@ import { ResultKind } from '../../../../platform/keybinding/common/keybindingRes
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IEditorGroupView, IEditorPartsView } from './editor.js';
+import { ConnectedTabOutline } from '../connectedTabOutline.js';
 import { EditorPart } from './editorPart.js';
 import { IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, USE_MODAL_EDITOR_SETTING, UseModalEditorMode } from '../../../services/editor/common/editorService.js';
@@ -288,6 +289,7 @@ export class ModalEditorPart {
 			role: 'tablist',
 			'aria-label': localize('modalEditorTabs', "Editors"),
 		}));
+		disposables.add(this.instantiationService.createInstance(ConnectedTabOutline, editorTabsList));
 		// The gestures of the header, such as moving the modal, are not for its tabs
 		for (const eventType of [EventType.POINTER_DOWN, EventType.CLICK, EventType.DBLCLICK, EventType.CONTEXT_MENU]) {
 			disposables.add(addDisposableListener(editorTabsContainer, eventType, e => e.stopPropagation()));

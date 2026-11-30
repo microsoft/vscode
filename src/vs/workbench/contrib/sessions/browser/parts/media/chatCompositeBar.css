@@ -790,10 +790,10 @@
 .modern-ui-connected-editor-tabs.monaco-workbench .session-chat-tabs-bar:dir(rtl) .chat-composite-bar-tab.active.connected-tab-right-edge > .tab-connected-edge {
 	/* Clip the left stroke above its shoulder, but retain the complete terminal right stroke. */
 	clip-path: polygon(
-		0 0, 100% 0, 100% 100%,
+		0 var(--connected-tab-outline-clip-top, 0px), 100% var(--connected-tab-outline-clip-top, 0px), 100% 100%,
 		calc(100% - var(--vscode-strokeThickness)) 100%,
-		calc(100% - var(--vscode-strokeThickness)) calc(100% - var(--modern-ui-connected-tab-shoulder-radius)),
-		0 calc(100% - var(--modern-ui-connected-tab-shoulder-radius))
+		calc(100% - var(--vscode-strokeThickness)) calc(100% - var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius))),
+		0 calc(100% - var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius)))
 	);
 }
 

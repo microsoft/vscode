@@ -147,11 +147,18 @@
 .modern-ui.modern-ui-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > :is(.title.has-composite-bar, .header-or-footer) {
 	padding-left: 0;
 	background-image: linear-gradient(var(--modern-ui-connected-tab-strip-background), var(--modern-ui-connected-tab-strip-background));
+	box-shadow: none;
+}
+
+.modern-ui.modern-ui-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > :is(.title.has-composite-bar, .header-or-footer):not(.connected-tab-outline-enabled) {
 	box-shadow: inset 0 calc(-1 * var(--vscode-strokeThickness)) var(--modern-ui-connected-tab-border);
 }
 
 .modern-ui.modern-ui-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > .header-or-footer.footer {
 	overflow: visible;
+}
+
+.modern-ui.modern-ui-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > .header-or-footer.footer:not(.connected-tab-outline-enabled) {
 	box-shadow: inset 0 var(--vscode-strokeThickness) var(--modern-ui-connected-tab-border);
 }
 
@@ -231,7 +238,7 @@
 	border: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
 	border-bottom: 0;
 	border-radius: inherit;
-	clip-path: inset(0 0 var(--modern-ui-connected-tab-shoulder-radius));
+	clip-path: inset(var(--connected-tab-outline-clip-top, 0px) 0 var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius)));
 	pointer-events: none;
 }
 
@@ -241,7 +248,7 @@
 }
 
 .modern-ui.modern-ui-connected-editor-tabs.monaco-workbench.floating-panels:not(.agent-sessions-workbench):not(.modern-ui-compact) .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar:first-child > .monaco-action-bar .action-item.checked:first-child > .active-item-indicator > .tab-connected-edge {
-	clip-path: inset(0 0 var(--modern-ui-connected-tab-shoulder-radius) max(0px, calc(var(--modern-ui-connected-pane-frame-radius, var(--modern-ui-connected-pane-radius)) - var(--modern-ui-floating-card-stroke-width))));
+	clip-path: inset(var(--connected-tab-outline-clip-top, 0px) 0 var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius)) max(0px, calc(var(--modern-ui-connected-pane-frame-radius, var(--modern-ui-connected-pane-radius)) - var(--modern-ui-floating-card-stroke-width))));
 }
 
 .modern-ui.modern-ui-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked > .active-item-indicator::before,
@@ -289,5 +296,5 @@
 
 .modern-ui.modern-ui-connected-editor-tabs.monaco-workbench.floating-panels:not(.agent-sessions-workbench) .pane-composite-part > .footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked > .active-item-indicator {
 	top: 0;
-	bottom: calc(-1 * var(--modern-ui-floating-card-stroke-width));
+	bottom: 0;
 }

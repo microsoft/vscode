@@ -14,6 +14,7 @@ import { IColorTheme } from '../../../platform/theme/common/themeService.js';
 import { NumberBadge } from '../../../workbench/services/activity/common/activity.js';
 import { ICompositeDragAndDrop } from '../../../workbench/browser/dnd.js';
 import { CompositeActionViewItem, CompositeBarAction, ICompositeBar, ICompositeBarColors } from '../../../workbench/browser/parts/compositeBarActions.js';
+import { ConnectedTabOutline } from '../../../workbench/browser/parts/connectedTabOutline.js';
 import { PANEL_ACTIVE_TITLE_BORDER, PANEL_ACTIVE_TITLE_FOREGROUND, PANEL_DRAG_AND_DROP_BORDER, PANEL_INACTIVE_TITLE_FOREGROUND } from '../../../workbench/common/theme.js';
 import { agentsBadgeBackground, agentsBadgeForeground, agentsPanelBackground } from '../../../workbench/contrib/sessions/common/theme.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
@@ -27,6 +28,8 @@ import '../../../workbench/contrib/modernUI/browser/media/padding.css';
 import '../../../workbench/contrib/modernUI/browser/media/fontRamp.css';
 // eslint-disable-next-line local/code-import-patterns
 import '../../../workbench/contrib/modernUI/browser/media/tabs.css';
+// eslint-disable-next-line local/code-import-patterns
+import '../../../workbench/contrib/modernUI/browser/media/connectedPaneTabs.css';
 import '../../browser/parts/media/panelPart.css';
 
 type PanelTabPresentation = 'pill' | 'connected';
@@ -36,6 +39,7 @@ interface IPanelTabsFixtureOptions {
 	readonly presentation: PanelTabPresentation;
 	readonly density: PanelTabDensity;
 	readonly showLabels: boolean;
+	readonly host?: 'header' | 'footer';
 }
 
 const fixtureCompositeBar = new class extends mock<ICompositeBar>() {
@@ -63,7 +67,8 @@ function renderPanelTabs(context: ComponentFixtureContext, options: IPanelTabsFi
 		colorTheme: theme,
 		additionalServices: registerWorkbenchServices,
 	});
-	const root = append(container, $('.monaco-workbench.agent-sessions-workbench.modern-ui-tabs'));
+	const root = append(container, $('.monaco-workbench.modern-ui-tabs'));
+	root.classList.add(options.host ? 'modern-ui' : 'agent-sessions-workbench');
 	root.classList.add(...theme.classNames);
 	root.classList.toggle('modern-ui-connected-editor-tabs', options.presentation === 'connected');
 	root.classList.toggle('modern-ui-compact', options.density === 'compact');
@@ -78,7 +83,8 @@ function renderPanelTabs(context: ComponentFixtureContext, options: IPanelTabsFi
 	panel.style.backgroundColor = 'var(--vscode-agentsPanel-background)';
 	panel.style.setProperty('--part-border-color', 'var(--vscode-agentsBottomPanel-border, var(--vscode-agentsPanel-border))');
 
-	const title = append(panel, $('.composite.title.has-composite-bar'));
+	const title = append(panel, $(options.host ? `.header-or-footer.${options.host}` : '.composite.title.has-composite-bar'));
+	disposableStore.add(instantiationService.createInstance(ConnectedTabOutline, title));
 	title.style.height = options.showLabels ? options.density === 'compact' ? '28px' : '32px' : '35px';
 
 	const compositeBarContainer = append(title, $('.composite-bar-container'));
@@ -160,10 +166,14 @@ function renderPanelTabs(context: ComponentFixtureContext, options: IPanelTabsFi
 	content.style.fontFamily = 'var(--vscode-editor-font-family)';
 	content.style.fontSize = 'var(--vscode-editor-font-size)';
 	content.textContent = '$ npm run watch';
+	if (options.host === 'footer') {
+		panel.insertBefore(content, title);
+	}
 }
 
 function panelTabsFixture(options: IPanelTabsFixtureOptions) {
 	return defineComponentFixture({
+		virtualTime: { enabled: false },
 		additionalThemes: ['darkHighContrast'],
 		expectedVisualDescriptions: [
 			options.showLabels
@@ -184,4 +194,6 @@ export default defineThemedFixtureGroup({ path: 'sessions/panel-tabs/' }, {
 	PillCompactIcons: panelTabsFixture({ presentation: 'pill', density: 'compact', showLabels: false }),
 	ConnectedDefaultIcons: panelTabsFixture({ presentation: 'connected', density: 'default', showLabels: false }),
 	ConnectedCompactIcons: panelTabsFixture({ presentation: 'connected', density: 'compact', showLabels: false }),
+	WorkbenchHeader: panelTabsFixture({ presentation: 'connected', density: 'default', showLabels: true, host: 'header' }),
+	WorkbenchFooter: panelTabsFixture({ presentation: 'connected', density: 'default', showLabels: true, host: 'footer' }),
 });

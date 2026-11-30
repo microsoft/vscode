@@ -1133,6 +1133,8 @@
 		"--chat-response-height-rounding",
 		"--chat-smooth-delay",
 		"--chat-smooth-duration",
+		"--connected-tab-outline-clip-top",
+		"--connected-tab-outline-clip-bottom",
 		"--connected-tab-min-name-width",
 		"--connected-tab-min-width",
 		"--inline-chat-frame-progress",

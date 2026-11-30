@@ -46,6 +46,7 @@ import { getSessionConversationStatusAriaLabel } from '../sessionConversationGro
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { clearConnectedTabClipping, updateConnectedTabClipping } from '../../../../browser/parts/editor/connectedTabClipping.js';
+import { ConnectedTabOutline } from '../../../../browser/parts/connectedTabOutline.js';
 import { CONNECTED_EDITOR_TABS_SELECTOR } from '../../../../browser/parts/editor/editor.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { getChatSessionArchiveActionPresentation, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
@@ -193,6 +194,7 @@ export class ChatCompositeBar extends Disposable {
 		// Tabs row — only shown when the group has multiple chats or is split out.
 		this._tabsRow = $('.chat-composite-bar-tabs-row.modern-ui-editor-tab-strip');
 		this._container.appendChild(this._tabsRow);
+		this._register(this._instantiationService.createInstance(ConnectedTabOutline, this._tabsRow));
 
 		this._tabsContainer = $('.chat-composite-bar-tabs.modern-ui-editor-tab-list');
 		this._tabsContainer.setAttribute('role', 'tablist');

@@ -66,7 +66,7 @@
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon) > .active-item-indicator {
 	top: calc(-1 * var(--vscode-strokeThickness));
 	right: 0;
-	bottom: calc(-1 * var(--vscode-strokeThickness));
+	bottom: 0;
 	left: 0;
 	height: auto;
 	border-radius: var(--vscode-cornerRadius-small);
@@ -91,7 +91,7 @@
 	border: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
 	border-bottom: 0;
 	border-radius: inherit;
-	clip-path: inset(0 0 var(--modern-ui-connected-tab-shoulder-radius));
+	clip-path: inset(var(--connected-tab-outline-clip-top, 0px) 0 var(--connected-tab-outline-clip-bottom, var(--modern-ui-connected-tab-shoulder-radius)));
 	pointer-events: none;
 }
 
