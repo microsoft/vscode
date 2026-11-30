@@ -42,6 +42,21 @@ export interface IInlineTextStyle {
 	 * rank below decoration rules on the DOM span.
 	 */
 	readonly lines?: ITextDecorationLines;
+	/** The background and padding the class draws around the text, as the renderer's inline box. */
+	readonly box?: IInlineBoxStyle;
+}
+
+/** A background and padding around inline text, like a padded CSS inline element. */
+export interface IInlineBoxStyle {
+	/** Packed `0xRRGGBBAA`; absent paints no background. */
+	readonly background?: number;
+	readonly paddingLeft: number;
+	readonly paddingRight: number;
+	readonly paddingTop: number;
+	readonly paddingBottom: number;
+	/** CSS px: top-left, top-right, bottom-right, bottom-left. */
+	readonly radii: [number, number, number, number];
+	readonly verticalAlign?: 'middle';
 }
 
 /** Sentinel parent color: a decoration that sets `color` computes to something else. */
@@ -125,11 +140,13 @@ export class EditorViewDecorationResolver {
 	private _nextStyleId = 1;
 
 	private readonly _inlineCache = new Map<string, IInlineTextStyle | null>();
+	private readonly _inlineWidthCache = new Map<string, number | null>();
 	private readonly _inlineContainer: HTMLElement;
 	private readonly _inlineBaseline: HTMLElement;
 	private readonly _inlineProbe: HTMLElement;
 	private readonly _inlineTokenProbe: HTMLElement;
 	private _nextInlineStyleId = 1;
+	private _inlineBoxes = false;
 
 	private readonly _labelCache = new Map<string, IContentLabel | null>();
 	private readonly _labelContainer: HTMLElement;
@@ -202,6 +219,7 @@ export class EditorViewDecorationResolver {
 		this._cache.clear();
 		this._nextStyleId = 1;
 		this._inlineCache.clear();
+		this._inlineWidthCache.clear();
 		this._nextInlineStyleId = 1;
 		this._labelCache.clear();
 		this._labelGeneration++;
@@ -212,7 +230,11 @@ export class EditorViewDecorationResolver {
 		return this._labelGeneration;
 	}
 
-	/** Resolve content labels in the editor's font, as `ViewLines` renders lines. */
+	/**
+	 * Resolve content labels in the editor's font, as `ViewLines` renders
+	 * lines, and inline styles in its family and size, so that a class setting
+	 * them to the editor's counts as unchanged.
+	 */
 	public setFontInfo(fontInfo: BareFontInfo): void {
 		const id = fontInfo.getId();
 		if (id === this._labelFontId) {
@@ -222,6 +244,11 @@ export class EditorViewDecorationResolver {
 		applyFontInfo(this._labelContainer, fontInfo);
 		this._labelCache.clear();
 		this._labelGeneration++;
+		// Not its weight: the bold check compares with a regular token.
+		this._inlineContainer.style.fontFamily = fontInfo.getMassagedFontFamily();
+		this._inlineContainer.style.fontSize = `${fontInfo.fontSize}px`;
+		this._inlineCache.clear();
+		this._inlineWidthCache.clear();
 	}
 
 	/**
@@ -335,11 +362,85 @@ export class EditorViewDecorationResolver {
 	}
 
 	/**
+	 * Whether the renderer draws inline boxes (`LineInput.inlineBoxes`), so
+	 * inline classes with a background or padding resolve, and width-only
+	 * injected text takes its space.
+	 */
+	public get inlineBoxes(): boolean {
+		return this._inlineBoxes;
+	}
+
+	public set inlineBoxes(supported: boolean) {
+		if (this._inlineBoxes !== supported) {
+			this._inlineBoxes = supported;
+			this._inlineCache.clear();
+			this._inlineWidthCache.clear();
+		}
+	}
+
+	/**
+	 * The horizontal space of an empty element carrying `className`, as the
+	 * DOM renders width-only injected text (`{ content: '', widthInEm }`), or
+	 * `undefined` when the renderer can't draw inline boxes or the class's
+	 * size depends on layout. Its paint, such as a color swatch, is not drawn.
+	 */
+	public resolveInlineWidth(className: string): number | undefined {
+		if (!this._inlineBoxes) {
+			return undefined;
+		}
+		const cached = this._inlineWidthCache.get(className);
+		if (cached !== undefined) {
+			return cached ?? undefined;
+		}
+		const resolved = this._readInlineWidth(className);
+		this._inlineWidthCache.set(className, resolved ?? null);
+		return resolved;
+	}
+
+	private _readInlineWidth(className: string): number | undefined {
+		const window = this._editorRoot.ownerDocument.defaultView;
+		if (!window) {
+			return undefined;
+		}
+		this._inlineProbe.className = className;
+		this._editorRoot.append(this._inlineContainer);
+		try {
+			const display = window.getComputedStyle(this._inlineProbe).display;
+			// Without a box, sizes read as computed values, which need no layout.
+			this._inlineProbe.style.display = 'none';
+			const style = window.getComputedStyle(this._inlineProbe);
+			const length = (property: string) => {
+				const value = style.getPropertyValue(property);
+				return value === 'auto' ? 0 : value.endsWith('px') ? Number.parseFloat(value) : Number.NaN;
+			};
+			const sum = (properties: string[]) => properties.reduce((total, property) => total + length(property), 0);
+			const margins = sum(['margin-left', 'margin-right']);
+			const insets = sum(['padding-left', 'padding-right', 'border-left-width', 'border-right-width']);
+			let width: number;
+			if (display === 'none') {
+				width = 0;
+			} else if (display === 'inline') {
+				width = margins + insets;
+			} else if (display === 'inline-block') {
+				const contentWidth = length('width');
+				width = margins + (style.boxSizing === 'border-box' ? Math.max(contentWidth, insets) : contentWidth + insets);
+			} else {
+				return undefined;
+			}
+			return Number.isFinite(width) ? Math.max(0, width) : undefined;
+		} finally {
+			this._inlineProbe.style.display = '';
+			this._inlineContainer.remove();
+		}
+	}
+
+	/**
 	 * Resolve the text paint of a span carrying `className` (one or more inline
 	 * decoration classes) on top of its token classes. Returns `undefined` when
-	 * the classes paint something the renderer can't draw in place yet (boxes,
-	 * other text decoration lines, pseudo-element content) or change the
-	 * text's width.
+	 * the classes paint something the renderer can't draw in place yet
+	 * (borders, other text decoration lines, pseudo-element content, and
+	 * backgrounds and padding unless it draws {@link inlineBoxes}) or change
+	 * the text's font or width.
 	 */
 	public resolveInlineStyle(className: string): IInlineTextStyle | undefined {
 		const cached = this._inlineCache.get(className);
@@ -388,7 +489,8 @@ export class EditorViewDecorationResolver {
 			}
 			const italic = style.fontStyle !== 'normal' && baseline.fontStyle === 'normal';
 			const bold = Number.parseInt(style.fontWeight, 10) >= 600 && Number.parseInt(baseline.fontWeight, 10) < 600;
-			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines) {
+			const box = this._inlineBoxes ? this._readInlineBox(style) : undefined;
+			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box) {
 				return undefined;
 			}
 			return {
@@ -398,6 +500,7 @@ export class EditorViewDecorationResolver {
 				...(bold ? { bold: true } : {}),
 				...(italic ? { italic: true } : {}),
 				...(lines ? { lines } : {}),
+				...(box ? { box } : {}),
 			};
 		} finally {
 			this._inlineContainer.remove();
@@ -437,9 +540,46 @@ export class EditorViewDecorationResolver {
 			: { underline: false, strikethrough: false };
 	}
 
+	/** The background, padding and alignment `style` gives inline text, if any. */
+	private _readInlineBox(style: CSSStyleDeclaration): IInlineBoxStyle | undefined {
+		const length = (property: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(property)) || 0);
+		const background = this._visibleColor(style.backgroundColor);
+		const paddingLeft = length('padding-left');
+		const paddingRight = length('padding-right');
+		const middle = style.verticalAlign === 'middle';
+		if (!background && !paddingLeft && !paddingRight && !middle) {
+			return undefined;
+		}
+		return {
+			...(background ? { background: this._packColor(background) } : {}),
+			paddingLeft,
+			paddingRight,
+			paddingTop: length('padding-top'),
+			paddingBottom: length('padding-bottom'),
+			radii: [
+				length('border-top-left-radius'),
+				length('border-top-right-radius'),
+				length('border-bottom-right-radius'),
+				length('border-bottom-left-radius'),
+			],
+			...(middle ? { verticalAlign: 'middle' } : {}),
+		};
+	}
+
+	/**
+	 * Whether `style` draws its text in the editor's font: the same size, and
+	 * the editor's font families first. Families after the editor's only serve
+	 * characters none of the editor's fonts has.
+	 */
+	private _hasEditorFont(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		return style.fontSize === baseline.fontSize
+			&& (style.fontFamily === baseline.fontFamily || style.fontFamily.startsWith(`${baseline.fontFamily},`));
+	}
+
 	/** Paint or geometry the renderer cannot draw in place of DOM text yet. */
 	private _hasUnsupportedInlinePaint(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
-		if (this._visibleColor(style.backgroundColor)
+		const boxes = this._inlineBoxes;
+		if ((!boxes && this._visibleColor(style.backgroundColor))
 			|| style.backgroundImage !== 'none'
 			|| this._hasVisibleBorder(style)
 			|| this._hasVisibleOutline(style)) {
@@ -449,11 +589,20 @@ export class EditorViewDecorationResolver {
 		if (fontWeight !== 400 && fontWeight !== 700) {
 			return true;
 		}
+		if (!this._hasEditorFont(style, baseline)) {
+			return true;
+		}
 		const sides = ['top', 'right', 'bottom', 'left'];
+		if (boxes) {
+			if (style.verticalAlign !== baseline.verticalAlign && style.verticalAlign !== 'middle') {
+				return true;
+			}
+			if (sides.some(side => !style.getPropertyValue(`padding-${side}`).endsWith('px'))) {
+				return true;
+			}
+		}
 		return [
 			'display',
-			'font-size',
-			'font-family',
 			'font-variant',
 			'font-stretch',
 			'letter-spacing',
@@ -463,9 +612,8 @@ export class EditorViewDecorationResolver {
 			'box-shadow',
 			'filter',
 			'mix-blend-mode',
-			'vertical-align',
 			'transform',
-			...sides.map(side => `padding-${side}`),
+			...(boxes ? [] : ['vertical-align', ...sides.map(side => `padding-${side}`)]),
 			...sides.map(side => `margin-${side}`),
 		].some(property => style.getPropertyValue(property) !== baseline.getPropertyValue(property));
 	}

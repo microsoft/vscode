@@ -398,4 +398,34 @@ suite('EditorViewDecorationResolver', () => {
 			parseContentStrings('"unterminated'),
 		], ['\u22efx', 'ab', '\ufffd', undefined, undefined, undefined]);
 	});
+
+	test('resolves inlay hint boxes and width-only space when the renderer draws inline boxes', () => {
+		const font = createBareFontInfoFromRawSettings({ fontFamily: 'Menlo', fontSize: 14, lineHeight: 19 }, 1, true);
+		// Inlay hints' CSS in the editor's font, with `editor.inlayHints.padding`:
+		// their font family list starts with the editor's.
+		const inlineResolver = resolver(`
+			.monaco-editor .hint { color: rgb(0, 0, 255); background-color: rgb(40, 40, 40); font-size: 14px; font-family: ${font.getMassagedFontFamily()}, monospace; padding: 1px 3px; border-radius: 3px; vertical-align: middle; }
+			.monaco-editor .other-font { background-color: rgb(40, 40, 40); font-family: Courier; }
+			.monaco-editor .smaller { background-color: rgb(40, 40, 40); font-size: 12px; }
+			.monaco-editor .gap { width: 4px; display: inline-block; }
+			.monaco-editor .swatch { box-sizing: border-box; width: 0.8em; margin: 0.1em 0.2em 0 0.2em; display: inline-block; border: 1px solid red; }
+		`);
+		inlineResolver.setFontInfo(font);
+		assert.strictEqual(inlineResolver.resolveInlineStyle('hint'), undefined, 'renderer without inline boxes');
+		assert.strictEqual(inlineResolver.resolveInlineWidth('gap'), undefined, 'renderer without inline boxes');
+
+		inlineResolver.inlineBoxes = true;
+		const hint = inlineResolver.resolveInlineStyle('hint');
+		assert.deepStrictEqual({ ...hint, id: undefined }, {
+			id: undefined,
+			foreground: 0x0000ffff,
+			box: { background: 0x282828ff, paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1, radii: [3, 3, 3, 3], verticalAlign: 'middle' },
+		});
+		assert.strictEqual(inlineResolver.resolveInlineStyle('other-font'), undefined);
+		assert.strictEqual(inlineResolver.resolveInlineStyle('smaller'), undefined);
+		assert.deepStrictEqual(
+			[inlineResolver.resolveInlineWidth('gap'), inlineResolver.resolveInlineWidth('swatch')?.toFixed(1)],
+			[4, (14 * 1.2).toFixed(1)],
+		);
+	});
 });

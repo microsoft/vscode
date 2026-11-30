@@ -115,6 +115,25 @@ export interface LineInput {
 	foldingControl?: FoldingControlInput;
 	/** Newer than 0.0.3, which ignores it. */
 	endLabels?: LineLabelInput[];
+	/** Ignored unless {@link EditorView.supportsInlineBoxes}. */
+	inlineBoxes?: InlineBoxInput[];
+}
+
+/**
+ * Space and a background around columns `[startColumn, endColumn)`, like a
+ * padded CSS inline element; with equal columns, only space (`width`).
+ */
+export interface InlineBoxInput {
+	startColumn: number;
+	endColumn: number;
+	paddingLeft?: number;
+	paddingRight?: number;
+	width?: number;
+	background?: number;
+	paddingTop?: number;
+	paddingBottom?: number;
+	radii?: [number, number, number, number];
+	verticalAlign?: 'baseline' | 'middle';
 }
 
 /** Text drawn after a line's last character; not part of its columns. */
@@ -273,6 +292,8 @@ export interface EditorView {
 	 * another. Absent in npm 0.0.3 and older, which lack `'double'`.
 	 */
 	readonly decorationStrokeStyles?: readonly DecorationStrokeStyle[];
+	/** Lines' `inlineBoxes` take space and paint. Absent in npm 0.0.3 and older, which ignore them. */
+	readonly supportsInlineBoxes?: boolean;
 	attachSurface?(id: string, canvas: HTMLCanvasElement, width: number, height: number): void;
 	resizeSurface?(id: string, width: number, height: number): void;
 	detachSurface?(id: string): void;
