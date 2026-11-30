@@ -134,6 +134,10 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 	private folderLocationRequest = 0;
 	private pendingFolderLocationRequests = 0;
 
+	setWorkspaceName(name: string | undefined): void {
+		this.contextService.setWorkspaceName?.(name);
+	}
+
 	async setFolderLocation(location: URI, options?: { readonly ifIdle?: boolean; readonly reason?: FolderLocationChangeReason; readonly folder?: URI; readonly force?: boolean }): Promise<void> {
 		if (options?.ifIdle && this.pendingFolderLocationRequests > 0) {
 			return;

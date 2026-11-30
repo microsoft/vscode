@@ -9,6 +9,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationData, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOptions, IConfigurationUpdateOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, IConfigurationNode, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
@@ -222,8 +223,9 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 				return;
 			}
 			if (enabled) {
-				// The mode's workspace is empty, with the window's current id (it changes when the window enters a workspace), so its configuration and files never change
-				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id }, this.services.uriIdentityService);
+				// The mode's workspace keeps the window's current id (it changes when the window enters a workspace), so its storage doesn't move.
+				// Its workspace file is the Agents window's, so consumers that expect a workspace to have one keep working; its settings are never read or written here.
+				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id, configPath: this.services.environmentService.agentSessionsWorkspace }, this.services.uriIdentityService);
 				this.agents.value = await this.createAgentsDelegates(workspace);
 			}
 			this._onWillChangeAgentsMode.fire(enabled);
@@ -279,7 +281,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 			this._onDidChangeWorkbenchMode.fire(to.getWorkbenchMode());
 		}
 		// A folder window and the mode both have no workspace file, but their names differ by the workbench state and id
-		if (fromState !== to.getWorkbenchState() || fromWorkspace.id !== toWorkspace.id || fromWorkspace.configuration?.toString() !== toWorkspace.configuration?.toString()) {
+		if (fromState !== to.getWorkbenchState() || fromWorkspace.id !== toWorkspace.id || fromWorkspace.configuration?.toString() !== toWorkspace.configuration?.toString() || fromWorkspace.name !== toWorkspace.name) {
 			this._onDidChangeWorkspaceName.fire();
 		}
 		if (folderChanges) {
@@ -295,9 +297,23 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 
 	private compareFolders(from: IWorkspace, to: IWorkspace): IWorkspaceFoldersChangeEvent | undefined {
 		const extUri = this.services.uriIdentityService.extUri;
-		const added = to.folders.filter(folder => !from.folders.some(existing => extUri.isEqual(existing.uri, folder.uri)));
-		const removed = from.folders.filter(folder => !to.folders.some(existing => extUri.isEqual(existing.uri, folder.uri)));
-		return added.length || removed.length ? { added, removed, changed: [] } : undefined;
+		const notKept = new ResourceMap<IWorkspaceFolder>(from.folders.map(folder => [folder.uri, folder] as const), uri => extUri.getComparisonKey(uri));
+		const added: IWorkspaceFolder[] = [];
+		// A kept folder changes when the other side names it differently or has it at another index
+		const changed: IWorkspaceFolder[] = [];
+		for (const folder of to.folders) {
+			const current = notKept.get(folder.uri);
+			if (!current) {
+				added.push(folder);
+				continue;
+			}
+			notKept.delete(folder.uri);
+			if (folder.name !== current.name || folder.index !== current.index) {
+				changed.push(current);
+			}
+		}
+		const removed = [...notKept.values()];
+		return added.length || removed.length || changed.length ? { added, removed, changed } : undefined;
 	}
 
 	/** The keys each language identifier sets in a `[lang]` block, across all configuration models of the given configurations. */
@@ -401,6 +417,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	setFolderLocation(location: URI, options?: { readonly trusted?: boolean; readonly isCurrent?: () => boolean; readonly onApplied?: () => void; readonly folder?: URI }): Promise<boolean> { return this.active.setFolderLocation(location, options); }
 	getFolderPrimaryLocation(folder: URI): URI | undefined { return this.active.getFolderPrimaryLocation?.(folder); }
 	setFolderPrimaryLocation(folder: URI, primary: URI | undefined): void { this.active.setFolderPrimaryLocation?.(folder, primary); }
+	setWorkspaceName(name: string | undefined): void { this.active.setWorkspaceName?.(name); }
 	setWorkbenchScope(scope: URI | undefined): void { this.active.setWorkbenchScope(scope); }
 	resetWorkbenchScope(): void { this.active.resetWorkbenchScope(); }
 
@@ -505,6 +522,7 @@ class ActiveAgentsWorkspace implements ActiveWorkspace {
 	}
 	getFolderPrimaryLocation(folder: URI) { return this.workspace.getPrimaryLocation(folder); }
 	setFolderPrimaryLocation(folder: URI, primary: URI | undefined) { this.workspace.setPrimaryLocation(folder, primary); }
+	setWorkspaceName(name: string | undefined) { this.workspace.setWorkspaceName(name); }
 	setWorkbenchScope(scope: URI | undefined) { this.workspace.setWorkbenchScope(scope); }
 	resetWorkbenchScope() { this.workspace.resetWorkbenchScope(); }
 

@@ -35,7 +35,8 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	private readonly _onDidChangeWorkbenchScope = this._register(new Emitter<URI | undefined>());
 	readonly onDidChangeWorkbenchScope = this._onDidChangeWorkbenchScope.event;
 	readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = Event.None;
-	readonly onDidChangeWorkspaceName = Event.None;
+	private readonly _onDidChangeWorkspaceName = this._register(new Emitter<void>());
+	readonly onDidChangeWorkspaceName = this._onDidChangeWorkspaceName.event;
 	readonly onDidEnterWorkspace = Event.None;
 	readonly onWillRemoveFolders = Event.None;
 
@@ -55,8 +56,8 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	private readonly primaryLocations: ResourceMap<URI>;
 
 	/**
-	 * @param workspaceIdentifier the Agents window's workspace, or the empty
-	 * identifier of an editor window in Agents mode.
+	 * @param workspaceIdentifier the Agents window's workspace. An editor window in Agents mode
+	 * passes its own id with the Agents window's workspace file.
 	 */
 	constructor(
 		workspaceIdentifier: IWorkspaceIdentifier | IEmptyWorkspaceIdentifier,
@@ -64,7 +65,24 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	) {
 		super();
 		this.primaryLocations = new ResourceMap<URI>(uri => uriIdentityService.extUri.getComparisonKey(uri));
-		this.workspace = new AgentsWorkspace(workspaceIdentifier.id, [], false, isWorkspaceIdentifier(workspaceIdentifier) ? workspaceIdentifier.configPath : null, uri => uriIdentityService.extUri.ignorePathCasing(uri), localize('agentsWindow', "Agents Window"));
+		this.workspace = new AgentsWorkspace(workspaceIdentifier.id, [], false, isWorkspaceIdentifier(workspaceIdentifier) ? workspaceIdentifier.configPath : null, uri => uriIdentityService.extUri.ignorePathCasing(uri), AgentsWorkspaceContextService.defaultName());
+	}
+
+	private static defaultName(): string {
+		return localize('agentsWindow', "Agents Window");
+	}
+
+	/**
+	 * Names the workspace after the workspace file of the session whose folders it mounts; `undefined` gives it its
+	 * own name back.
+	 */
+	setWorkspaceName(name: string | undefined): void {
+		const newName = name ?? AgentsWorkspaceContextService.defaultName();
+		if (newName === this.workspace.name) {
+			return;
+		}
+		this.workspace.update(new AgentsWorkspace(this.workspace.id, this.workspace.folders, false, this.workspace.configuration, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), newName));
+		this._onDidChangeWorkspaceName.fire();
 	}
 
 	getCompleteWorkspace(): Promise<IWorkspace> {
@@ -273,12 +291,25 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 		newFolders = newFolders.map((f, i) => new WorkspaceFolder({ uri: f.uri, name: f.name, index: i }, f.raw));
 
 		// Compute change event
-		const added = newFolders.filter(folder => !currentFolders.some(existing => this.uriIdentityService.extUri.isEqual(existing.uri, folder.uri)));
-		const removed = currentFolders.filter(folder => !newFolders.some(existing => this.uriIdentityService.extUri.isEqual(existing.uri, folder.uri)));
+		const notKept = new ResourceMap<IWorkspaceFolder>(currentFolders.map(folder => [folder.uri, folder] as const), uri => this.uriIdentityService.extUri.getComparisonKey(uri));
+		const added: IWorkspaceFolder[] = [];
+		// A kept folder changes when it is re-mounted with another name or at another index, as in an editor window
 		const changed: IWorkspaceFolder[] = [];
+		for (const folder of newFolders) {
+			const current = notKept.get(folder.uri);
+			if (!current) {
+				added.push(folder);
+				continue;
+			}
+			notKept.delete(folder.uri);
+			if (folder.name !== current.name || folder.index !== current.index) {
+				changed.push(current);
+			}
+		}
+		const removed = [...notKept.values()];
 		const changes: IWorkspaceFoldersChangeEvent = { added, removed, changed };
 
-		if (added.length === 0 && removed.length === 0) {
+		if (added.length === 0 && removed.length === 0 && changed.length === 0) {
 			return;
 		}
 
