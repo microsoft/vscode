@@ -3,40 +3,71 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { spawn } from 'child_process';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Event } from '../../../base/common/event.js';
-import { Disposable, IDisposable, MutableDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { isMacintosh, isWindows } from '../../../base/common/platform.js';
 import { createPowerSaveBlocker, isOnBatteryPower, onDidChangeOnBatteryPower } from '../../native/electron-main/power.js';
 import { ILogService } from '../../log/common/log.js';
 import { parseAgentHostPowerSaveBlockerMessage } from '../common/agentHostPowerSaveBlocker.js';
+import { isOnBatteryPower as isOnBatteryPowerNative } from '../node/agentHostPowerSaveBlocker.js';
 
 interface IAgentHostPowerRuntime {
 	readonly supportsBatteryPower: boolean;
+	readonly pollInterval: number;
 	readonly onDidChangeOnBatteryPower: Event<boolean>;
-	isOnBatteryPower(): boolean;
+	isOnBatteryPower(): boolean | Promise<boolean>;
+	watchPowerChanges?(onChange: () => void, onError: (error: Error) => void): IDisposable;
 	createPowerSaveBlocker(): IDisposable;
+}
+
+function watchMacPowerChanges(onChange: () => void, onError: (error: Error) => void): IDisposable {
+	const child = spawn('/usr/bin/pmset', ['-g', 'pslog'], { stdio: ['ignore', 'pipe', 'pipe'] });
+	let disposed = false;
+	let stderr = '';
+	child.stdout.on('data', onChange);
+	child.stderr.on('data', (data: Buffer) => stderr = (stderr + data.toString()).slice(-4096));
+	child.on('error', error => {
+		if (!disposed) {
+			onError(error);
+		}
+	});
+	child.on('close', (code, signal) => {
+		if (!disposed) {
+			onError(new Error(`Power source monitor exited (${code ?? signal}): ${stderr}`));
+		}
+	});
+	return toDisposable(() => {
+		disposed = true;
+		child.kill();
+	});
 }
 
 const electronPowerRuntime: IAgentHostPowerRuntime = {
 	supportsBatteryPower: isMacintosh || isWindows,
+	pollInterval: isMacintosh ? 5_000 : 30_000,
 	onDidChangeOnBatteryPower,
-	isOnBatteryPower,
+	isOnBatteryPower: isMacintosh ? isOnBatteryPowerNative : isOnBatteryPower,
+	watchPowerChanges: isMacintosh ? watchMacPowerChanges : undefined,
 	createPowerSaveBlocker: () => createPowerSaveBlocker('prevent-app-suspension'),
 };
 
 export class AgentHostElectronPowerSaveBlocker extends Disposable {
 	private readonly _blocker = this._register(new MutableDisposable<IDisposable>());
-	private readonly _poll = this._register(new RunOnceScheduler(() => this._update(), 30_000));
+	private readonly _powerWatcher = this._register(new MutableDisposable<IDisposable>());
+	private readonly _poll: RunOnceScheduler;
 	private _allowOnBattery: boolean | undefined;
+	private _updateId = 0;
 
 	constructor(
 		private readonly _logService: ILogService,
 		private readonly _powerRuntime: IAgentHostPowerRuntime = electronPowerRuntime,
 	) {
 		super();
+		this._poll = this._register(new RunOnceScheduler(() => void this._update(), _powerRuntime.pollInterval));
 		if (_powerRuntime.supportsBatteryPower) {
-			this._register(_powerRuntime.onDidChangeOnBatteryPower(() => this._update()));
+			this._register(_powerRuntime.onDidChangeOnBatteryPower(() => void this._update()));
 		}
 	}
 
@@ -48,32 +79,55 @@ export class AgentHostElectronPowerSaveBlocker extends Disposable {
 
 		if (request.kind === 'release' || (!request.allowOnBattery && !this._powerRuntime.supportsBatteryPower)) {
 			this._allowOnBattery = undefined;
+			this._updateId++;
 			this._poll.cancel();
+			this._powerWatcher.clear();
 			this._blocker.clear();
 			return;
 		}
 
+		if (request.allowOnBattery) {
+			this._powerWatcher.clear();
+		}
+		if (!request.allowOnBattery && this._allowOnBattery) {
+			this._blocker.clear();
+		}
 		this._allowOnBattery = request.allowOnBattery;
-		this._update();
+		void this._update();
 	}
 
-	private _update(): void {
-		if (this._allowOnBattery === undefined) {
+	private async _update(): Promise<void> {
+		if (this._allowOnBattery === undefined || this._store.isDisposed) {
 			return;
 		}
 
+		const updateId = ++this._updateId;
+		this._poll.cancel();
 		try {
-			if (this._allowOnBattery || !this._powerRuntime.isOnBatteryPower()) {
+			if (!this._allowOnBattery && !this._powerWatcher.value && this._powerRuntime.watchPowerChanges) {
+				this._powerWatcher.value = this._powerRuntime.watchPowerChanges(() => void this._update(), error => {
+					this._powerWatcher.clear();
+					this._logService.warn('[AgentHostKeepAwake] Cannot monitor power source changes', error);
+				});
+			}
+			const allowed = this._allowOnBattery || !await this._powerRuntime.isOnBatteryPower();
+			if (this._store.isDisposed || updateId !== this._updateId) {
+				return;
+			}
+			if (allowed) {
 				this._blocker.value ??= this._powerRuntime.createPowerSaveBlocker();
 			} else {
 				this._blocker.clear();
 			}
 		} catch (error) {
+			if (this._store.isDisposed || updateId !== this._updateId) {
+				return;
+			}
 			this._blocker.clear();
 			this._logService.warn('[AgentHostKeepAwake] Cannot inhibit idle sleep on this host', error);
 		}
 
-		if (this._allowOnBattery !== undefined) {
+		if (!this._store.isDisposed && updateId === this._updateId) {
 			this._poll.schedule();
 		}
 	}

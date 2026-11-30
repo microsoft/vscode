@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { toAgentHostPowerSaveBlockerMessage } from '../../common/agentHostPowerSaveBlocker.js';
@@ -17,15 +19,27 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 	let probes: number;
 	let starts: number;
 	let stops: number;
+	let warnings: string[];
 	let batteryChanged: Emitter<boolean>;
 
-	function createBlocker(supportsBatteryPower = true): AgentHostElectronPowerSaveBlocker {
-		return disposables.add(new AgentHostElectronPowerSaveBlocker(new NullLogService(), {
+	function createBlocker(
+		supportsBatteryPower = true,
+		powerSource: () => boolean | Promise<boolean> = () => onBattery,
+		watchPowerChanges?: (onChange: () => void, onError: (error: Error) => void) => IDisposable,
+	): AgentHostElectronPowerSaveBlocker {
+		const log = new class extends NullLogService {
+			override warn(message: string): void {
+				warnings.push(message);
+			}
+		}();
+		return disposables.add(new AgentHostElectronPowerSaveBlocker(log, {
 			supportsBatteryPower,
+			pollInterval: 5_000,
 			onDidChangeOnBatteryPower: batteryChanged.event,
+			watchPowerChanges,
 			isOnBatteryPower: () => {
 				probes++;
-				return onBattery;
+				return powerSource();
 			},
 			createPowerSaveBlocker: () => {
 				starts++;
@@ -39,16 +53,20 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 		probes = 0;
 		starts = 0;
 		stops = 0;
+		warnings = [];
 		batteryChanged = disposables.add(new Emitter<boolean>());
 	});
 
-	test('acquires on AC, follows battery changes, and releases on request', () => {
+	test('acquires on AC, follows battery changes, and releases on request', async () => {
 		const blocker = createBlocker();
 		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		await Promise.resolve();
 		onBattery = true;
 		batteryChanged.fire(true);
+		await Promise.resolve();
 		onBattery = false;
 		batteryChanged.fire(false);
+		await Promise.resolve();
 		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'release' }));
 		batteryChanged.fire(true);
 		assert.deepStrictEqual({ probes, starts, stops }, { probes: 3, starts: 2, stops: 2 });
@@ -68,5 +86,114 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
 		batteryChanged.fire(false);
 		assert.deepStrictEqual({ probes, starts, stops }, { probes: 0, starts: 1, stops: 1 });
+	});
+
+	test('polls for power changes without relying on Electron events and retries failures', async () => {
+		await runWithFakedTimers({}, async () => {
+			let failed = false;
+			const blocker = createBlocker(true, async () => {
+				if (failed) {
+					throw new Error('Unavailable');
+				}
+				return onBattery;
+			});
+			onBattery = true;
+			blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+			await timeout(0);
+			onBattery = false;
+			await timeout(5_000);
+			onBattery = true;
+			await timeout(5_000);
+			onBattery = false;
+			await timeout(5_000);
+			failed = true;
+			await timeout(5_000);
+			failed = false;
+			await timeout(5_000);
+			blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'release' }));
+			await timeout(10_000);
+			assert.deepStrictEqual({ probes, starts, stops, warnings: warnings.length }, { probes: 6, starts: 3, stops: 3, warnings: 1 });
+		});
+	});
+
+	test('responds to native power changes and restarts a failed monitor', async () => {
+		await runWithFakedTimers({}, async () => {
+			let onChange: () => void = () => { throw new Error('No monitor'); };
+			let onError: (error: Error) => void = () => { throw new Error('No monitor'); };
+			let watches = 0;
+			let unwatches = 0;
+			const blocker = createBlocker(true, () => onBattery, (change, error) => {
+				watches++;
+				onChange = change;
+				onError = error;
+				return toDisposable(() => unwatches++);
+			});
+			blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+			await timeout(0);
+			onBattery = true;
+			onChange();
+			await timeout(0);
+			onError(new Error('Monitor exited'));
+			onBattery = false;
+			await timeout(5_000);
+			blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'release' }));
+			await timeout(5_000);
+			assert.deepStrictEqual({ probes, starts, stops, watches, unwatches, warnings: warnings.length }, {
+				probes: 3, starts: 2, stops: 2, watches: 2, unwatches: 2, warnings: 1
+			});
+		});
+	});
+
+	test('ignores a late power monitor event after disposal', async () => {
+		let onChange: () => void = () => { throw new Error('No monitor'); };
+		let watches = 0;
+		const blocker = createBlocker(true, () => onBattery, change => {
+			watches++;
+			onChange = change;
+			return toDisposable(() => { });
+		});
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		await Promise.resolve();
+		blocker.dispose();
+		onChange();
+		assert.deepStrictEqual({ probes, starts, stops, watches }, { probes: 1, starts: 1, stops: 1, watches: 1 });
+	});
+
+	test('ignores stale power results after newer updates, release, or disposal', async () => {
+		const pending = [new DeferredPromise<boolean>(), new DeferredPromise<boolean>(), new DeferredPromise<boolean>()];
+		let next = 0;
+		const blocker = createBlocker(true, () => pending[next++].p);
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		batteryChanged.fire(true);
+		await pending[1].complete(true);
+		await pending[0].complete(false);
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'release' }));
+		await pending[2].complete(false);
+		const afterRelease = new DeferredPromise<boolean>();
+		const disposedBlocker = createBlocker(true, () => afterRelease.p);
+		disposedBlocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		disposedBlocker.dispose();
+		await afterRelease.complete(false);
+		assert.deepStrictEqual({ probes, starts, stops, warnings }, { probes: 4, starts: 0, stops: 0, warnings: [] });
+	});
+
+	test('switching from always to plugged-in only releases until power is confirmed', async () => {
+		const pending = new DeferredPromise<boolean>();
+		const blocker = createBlocker(true, () => pending.p);
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: true }));
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		await pending.complete(true);
+		assert.deepStrictEqual({ probes, starts, stops }, { probes: 1, starts: 1, stops: 1 });
+	});
+
+	test('switching to always ignores an earlier failed probe and stops monitoring', async () => {
+		const pending = new DeferredPromise<boolean>();
+		let unwatches = 0;
+		const blocker = createBlocker(true, () => pending.p, () => toDisposable(() => unwatches++));
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: true }));
+		await pending.error(new Error('Unavailable'));
+		assert.deepStrictEqual({ probes, starts, stops, unwatches, warnings }, { probes: 1, starts: 1, stops: 0, unwatches: 1, warnings: [] });
 	});
 });
