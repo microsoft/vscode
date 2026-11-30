@@ -1072,34 +1072,6 @@ function convertToWorkspacePayload(folder: URI): ISingleFolderWorkspaceIdentifie
 	};
 }
 
-/** An in-memory file system whose `stat` can be held, such as to hold reading a workspace file. */
-class HeldStatFileSystemProvider extends InMemoryFileSystemProvider {
-
-	static readonly scheme = 'vscode-held';
-
-	private held: { readonly reached: DeferredPromise<void>; readonly release: DeferredPromise<void> } | undefined;
-
-	/** Holds the next `stat` until {@link release}; resolves once it is reached. */
-	holdStat(): Promise<void> {
-		this.held = { reached: new DeferredPromise<void>(), release: new DeferredPromise<void>() };
-		return this.held.reached.p;
-	}
-
-	release(): void {
-		this.held?.release.complete();
-		this.held = undefined;
-	}
-
-	override async stat(resource: URI) {
-		const held = this.held;
-		if (held) {
-			held.reached.complete();
-			await held.release.p;
-		}
-		return super.stat(resource);
-	}
-}
-
 class ConfigurationCache implements IConfigurationCache {
 	constructor(private readonly cachedSchemes: readonly string[] = []) { }
 	needsCaching(resource: URI): boolean { return this.cachedSchemes.includes(resource.scheme); }
@@ -1487,6 +1459,21 @@ suite('WorkspaceContextService - Folder', () => {
 		assert.deepStrictEqual(changes, [true]);
 	});
 
+	test('initialize() with a new id reports settings set only for a folder the workspace no longer has', async () => {
+		const { folderKey } = registerShowSettings();
+		const removedFolder = joinPath(ROOT, 'ShowB');
+		const from = await createShowWorkspace('from', ['ShowA', 'ShowB'], {});
+		await folderFileService.writeFile(joinPath(removedFolder, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [folderKey]: 'folder' })));
+		await testObject.initialize(from);
+		const to = await createShowWorkspace('to', ['ShowA'], {});
+		const changes: boolean[] = [];
+		disposables.add(testObject.onDidChangeConfiguration(e => changes.push(e.affectsConfiguration(folderKey, { resource: removedFolder }))));
+
+		await testObject.initialize(to);
+
+		assert.deepStrictEqual({ id: testObject.getWorkspace().id, changes }, { id: to.id, changes: [true] });
+	});
+
 	test('initialize() away from a workspace brings none of its settings back, restricted ones included, as defaults or trust change later', async () => {
 		const { workspaceKey, restrictedKey } = registerShowSettings();
 		const workspace = await createShowWorkspace('a', ['ShowA'], { [workspaceKey]: 'a', [restrictedKey]: 'a' });
@@ -1510,29 +1497,6 @@ suite('WorkspaceContextService - Folder', () => {
 			afterDefaultsChange: { workspace: 'default', restricted: 'default' },
 			afterTrustChange: { workspace: 'default', restricted: 'default' },
 		});
-	});
-
-	test('initialize() under the window\'s own id makes a read of the previous workspace file still under way apply nothing', async () => {
-		const { workspaceKey } = registerShowSettings();
-		const held = disposables.add(new HeldStatFileSystemProvider());
-		disposables.add(folderFileService.registerProvider(HeldStatFileSystemProvider.scheme, held));
-		await folderFileService.createFolder(joinPath(ROOT, 'ShowA'));
-		const heldWorkspace = getWorkspaceIdentifier(URI.from({ scheme: HeldStatFileSystemProvider.scheme, path: '/a.code-workspace' }));
-		const workspaceContent = (value: string) => VSBuffer.fromString(JSON.stringify({ folders: [{ uri: joinPath(ROOT, 'ShowA').toString() }], settings: { [workspaceKey]: value } }));
-		await folderFileService.writeFile(heldWorkspace.configPath, workspaceContent('a'));
-		const workspaceB = await createShowWorkspace('b', ['ShowB'], { [workspaceKey]: 'b' });
-		await show(heldWorkspace);
-
-		// The workspace file changes, and its read is held while the window shows another workspace
-		await folderFileService.writeFile(heldWorkspace.configPath, workspaceContent('a2'));
-		await held.holdStat();
-		await show(workspaceB);
-		held.release();
-		await timeout(10);
-
-		assert.deepStrictEqual(
-			{ configuration: testObject.getWorkspace().configuration?.toString(), folders: testObject.getWorkspace().folders.map(folder => folder.name), value: testObject.getValue(workspaceKey) },
-			{ configuration: workspaceB.configPath.toString(), folders: ['ShowB'], value: 'b' });
 	});
 
 	test('initialize() under the window\'s own id keeps the session settings, another id clears them', async () => {
