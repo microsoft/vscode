@@ -3,36 +3,71 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { parentPort } from 'worker_threads';
+import { parentPort, workerData } from 'worker_threads';
 import { IArcTextReplacement } from '../../../base/common/editArcTracker.js';
+import { BugIndicatingError, setUnexpectedErrorHandler } from '../../../base/common/errors.js';
+import { FileAccess, nodeModulesPath } from '../../../base/common/network.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
-import { DefaultLinesDiffComputer } from '../../../editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
-import type { ILinesDiffComputerOptions } from '../../../editor/common/diff/linesDiffComputer.js';
+import { createExternalLinesDiffComputer } from '../../../editor/common/diff/externalLinesDiffComputer.js';
+import type { ILinesDiffComputerOptions, LinesDiff } from '../../../editor/common/diff/linesDiffComputer.js';
+import { LinesDiffWithFallbackComputer, resolveLinesDiffComputerWithFallback } from '../../../editor/common/diff/linesDiffWithFallback.js';
 import type { RangeMapping } from '../../../editor/common/diff/rangeMapping.js';
 import type { IDetailedDiffResult, IDiffCountResult, IDiffHunk, IDiffHunksResult } from '../common/diffComputeService.js';
+
+/** The data the agent host passes to this worker. */
+export interface IDiffWorkerData {
+	/**
+	 * The URL of `@vscode/diff`, resolved by the agent host: worker threads don't get its module resolution hooks,
+	 * which find packages in `node_modules.asar`.
+	 */
+	readonly diffModuleUrl: string;
+}
+
+let diffPackage: Promise<LinesDiffWithFallbackComputer> | undefined;
+let loadedDiffPackage: LinesDiffWithFallbackComputer | undefined;
+
+/**
+ * Loads `@vscode/diff` (wasm, with its TypeScript backend as fallback). The compute functions below need it to be loaded.
+ * Defaults to the `node_modules` folder next to the sources, as in tests.
+ */
+export function loadDiffPackage(diffModuleUrl = FileAccess.asFileUri(`${nodeModulesPath}/@vscode/diff/dist/index.js`).toString(true)): Promise<LinesDiffWithFallbackComputer> {
+	if (!diffPackage) {
+		diffPackage = (async () => {
+			const diffModule: typeof import('@vscode/diff') = await import(diffModuleUrl);
+			return loadedDiffPackage = await resolveLinesDiffComputerWithFallback('advanced', backend => createExternalLinesDiffComputer(diffModule, backend === 'wasm'));
+		})();
+	}
+	return diffPackage;
+}
+
+function computeDiff(originalLines: string[], modifiedLines: string[], options: ILinesDiffComputerOptions): LinesDiff {
+	if (!loadedDiffPackage) {
+		throw new BugIndicatingError('@vscode/diff is not loaded yet, see loadDiffPackage');
+	}
+	return loadedDiffPackage(originalLines, modifiedLines, options, false).result;
+}
 
 export function computeDiffCounts(originalText: string, modifiedText: string, timeoutMs: number): IDiffCountResult {
 	const stopwatch = StopWatch.create();
 	const originalLines = originalText.split(/\r\n|\r|\n/);
 	const modifiedLines = modifiedText.split(/\r\n|\r|\n/);
-	const diffComputer = new DefaultLinesDiffComputer();
 	const options: ILinesDiffComputerOptions = {
 		ignoreTrimWhitespace: true,
 		maxComputationTimeMs: timeoutMs,
 		computeMoves: false,
 	};
-	const result = diffComputer.computeDiffWithRawChanges(originalLines, modifiedLines, options);
+	const result = computeDiff(originalLines, modifiedLines, options);
 
 	let added = 0;
 	let removed = 0;
-	for (const change of result.diff.changes) {
+	for (const change of result.changes) {
 		removed += change.original.length;
 		added += change.modified.length;
 	}
 
 	const originalLineStarts = getLineStarts(originalText);
 	const modifiedLineStarts = getLineStarts(modifiedText);
-	const toChanges = (diff: typeof result) => diff.rawChanges.map(mapping => ({
+	const toChanges = (diff: LinesDiff) => diff.changes.flatMap(change => change.innerChanges ?? []).map(mapping => ({
 		startOffset: getOffset(mapping.originalRange, originalLineStarts, false),
 		endOffsetExclusive: getOffset(mapping.originalRange, originalLineStarts, true),
 		newText: modifiedText.substring(
@@ -41,7 +76,7 @@ export function computeDiffCounts(originalText: string, modifiedText: string, ti
 		),
 	}));
 	let changes = toChanges(result);
-	let hitTimeout = result.diff.hitTimeout;
+	let hitTimeout = result.hitTimeout;
 	let offset = 0;
 	const reconstructed: string[] = [];
 	for (const change of changes) {
@@ -51,13 +86,13 @@ export function computeDiffCounts(originalText: string, modifiedText: string, ti
 	reconstructed.push(originalText.substring(offset));
 	if (reconstructed.join('') !== modifiedText) {
 		// Only repeat the diff when whitespace ignored by the line counts is needed for attribution.
-		const characterResult = diffComputer.computeDiffWithRawChanges(originalLines, modifiedLines, {
+		const characterResult = computeDiff(originalLines, modifiedLines, {
 			...options,
 			ignoreTrimWhitespace: false,
 			maxComputationTimeMs: timeoutMs === 0 ? 0 : Math.max(1, timeoutMs - stopwatch.elapsed()),
 		});
 		changes = toChanges(characterResult);
-		hitTimeout = characterResult.diff.hitTimeout;
+		hitTimeout = characterResult.hitTimeout;
 	}
 	return { added, removed, changes, hitTimeout };
 }
@@ -103,8 +138,7 @@ export function computeDiffHunks(originalText: string, modifiedText: string, tim
 function computeHunks(originalText: string, modifiedText: string, timeoutMs: number): IDiffHunksResult & { readonly added: number; readonly removed: number } {
 	const originalLines = originalText.split(/\r\n|\r|\n/);
 	const modifiedLines = modifiedText.split(/\r\n|\r|\n/);
-	const diffComputer = new DefaultLinesDiffComputer();
-	const result = diffComputer.computeDiff(originalLines, modifiedLines, {
+	const result = computeDiff(originalLines, modifiedLines, {
 		ignoreTrimWhitespace: false,
 		maxComputationTimeMs: timeoutMs,
 		computeMoves: false,
@@ -180,8 +214,12 @@ function main() {
 		throw new Error('This module should only be used in a worker thread.');
 	}
 
-	port.on('message', ({ id, fn, args }: { id: number; fn: string; args: unknown[] }) => {
+	// The default handler rethrows, which would terminate this worker when wasm fails and the TypeScript backend takes over.
+	setUnexpectedErrorHandler(e => console.error(e));
+	const { diffModuleUrl } = workerData as IDiffWorkerData;
+	port.on('message', async ({ id, fn, args }: { id: number; fn: string; args: unknown[] }) => {
 		try {
+			await loadDiffPackage(diffModuleUrl);
 			if (fn === 'computeDiffCounts') {
 				const res = computeDiffCounts(args[0] as string, args[1] as string, args[2] as number);
 				port.postMessage({ id, res });

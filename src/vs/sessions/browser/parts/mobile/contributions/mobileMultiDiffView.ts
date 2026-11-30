@@ -721,7 +721,7 @@ export class MobileMultiDiffView extends Disposable {
 			return;
 		}
 
-		const hunks = await (this.data.computeDiff?.(originalText, modifiedText) ?? Promise.resolve(computeUnifiedDiff(originalText, modifiedText)));
+		const hunks = await (this.data.computeDiff?.(originalText, modifiedText) ?? computeUnifiedDiff(originalText, modifiedText));
 		if (!this.isActiveFileLoad(state, generation, loadRequestId)) {
 			return;
 		}

@@ -10,7 +10,7 @@ import { autorun, derivedOpts, IObservable, ISettableObservable, observableValue
 import { isEqual, isEqualOrParent, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IRange, Range } from '../../../../editor/common/core/range.js';
-import { linesDiffComputers } from '../../../../editor/common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../editor/common/diff/linesDiffComputers.js';
 import { LineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IGitHubService } from '../../../../workbench/contrib/sessions/browser/github/githubService.js';
@@ -100,21 +100,21 @@ export function commentableRightLines(patch: string): ReadonlySet<number> {
 	return lines;
 }
 
-export function mapCurrentLineToPullRequestLine(pullRequestContent: string, currentContent: string, currentLine: number): number | undefined {
-	return mapCurrentRangeToPullRequestRange(pullRequestContent, currentContent, {
+export async function mapCurrentLineToPullRequestLine(pullRequestContent: string, currentContent: string, currentLine: number): Promise<number | undefined> {
+	return (await mapCurrentRangeToPullRequestRange(pullRequestContent, currentContent, {
 		startLineNumber: currentLine,
 		endLineNumber: currentLine,
-	})?.startLineNumber;
+	}))?.startLineNumber;
 }
 
-export function mapCurrentRangeToPullRequestRange(
+export async function mapCurrentRangeToPullRequestRange(
 	pullRequestContent: string,
 	currentContent: string,
 	currentRange: Pick<IRange, 'startLineNumber' | 'endLineNumber'>,
-): Pick<IRange, 'startLineNumber' | 'endLineNumber'> | undefined {
+): Promise<Pick<IRange, 'startLineNumber' | 'endLineNumber'> | undefined> {
 	const pullRequestLines = splitLines(pullRequestContent);
 	const currentLines = splitLines(currentContent);
-	const diff = linesDiffComputers.getDefault().computeDiff(pullRequestLines, currentLines, {
+	const diff = await computeLinesDiff(pullRequestLines, currentLines, {
 		ignoreTrimWhitespace: false,
 		maxComputationTimeMs: 1000,
 		computeMoves: false,
@@ -335,7 +335,7 @@ export class CodeReviewService extends Disposable implements ICodeReviewService 
 					return undefined;
 				}
 				const headContent = await this._gitHubService.getFileContent(pullRequest.owner, pullRequest.repo, context.path, details.headSha);
-				const pullRequestRange = mapCurrentRangeToPullRequestRange(headContent, currentContent, range);
+				const pullRequestRange = await mapCurrentRangeToPullRequestRange(headContent, currentContent, range);
 				if (!pullRequestRange) {
 					return undefined;
 				}

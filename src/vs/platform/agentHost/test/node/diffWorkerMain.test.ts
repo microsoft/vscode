@@ -6,10 +6,11 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IArcTextReplacement } from '../../../../base/common/editArcTracker.js';
-import { computeDetailedDiff, computeDiffCounts, computeDiffHunks } from '../../node/diffWorkerMain.js';
+import { computeDetailedDiff, computeDiffCounts, computeDiffHunks, loadDiffPackage } from '../../node/diffWorkerMain.js';
 
 suite('Agent Host Diff Worker', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+	suiteSetup(() => loadDiffPackage());
 
 	test('returns line counts and character edits', () => {
 		const result = computeDiffCounts('alpha\nbeta\ngamma', 'alpha\nBETA\ngamma\nomega', 5_000);

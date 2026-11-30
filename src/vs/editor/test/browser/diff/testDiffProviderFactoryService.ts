@@ -6,7 +6,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { IDocumentDiff, IDocumentDiffProvider, IDocumentDiffProviderOptions } from '../../../common/diff/documentDiffProvider.js';
-import { linesDiffComputers } from '../../../common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../common/diff/linesDiffComputers.js';
 import { ITextModel } from '../../../common/model.js';
 import { Event } from '../../../../base/common/event.js';
 import { IDiffProviderFactoryService } from '../../../browser/widget/diffEditor/diffProviderFactoryService.js';
@@ -19,14 +19,14 @@ export class TestDiffProviderFactoryService implements IDiffProviderFactoryServi
 }
 
 class SyncDocumentDiffProvider implements IDocumentDiffProvider {
-	computeDiff(original: ITextModel, modified: ITextModel, options: IDocumentDiffProviderOptions, cancellationToken: CancellationToken): Promise<IDocumentDiff> {
-		const result = linesDiffComputers.getDefault().computeDiff(original.getLinesContent(), modified.getLinesContent(), options);
-		return Promise.resolve({
+	async computeDiff(original: ITextModel, modified: ITextModel, options: IDocumentDiffProviderOptions, cancellationToken: CancellationToken): Promise<IDocumentDiff> {
+		const result = await computeLinesDiff(original.getLinesContent(), modified.getLinesContent(), options);
+		return {
 			changes: result.changes,
 			quitEarly: result.hitTimeout,
 			identical: original.getValue() === modified.getValue(),
 			moves: result.moves,
-		});
+		};
 	}
 
 	readonly onDidChange: Event<void> = () => toDisposable(() => { });

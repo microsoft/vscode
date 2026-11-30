@@ -8,10 +8,11 @@ import { Disposable } from '../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../base/common/network.js';
 import { ILogService } from '../../log/common/log.js';
 import { DEFAULT_DIFF_TIMEOUT_MS, IDiffComputeService, type IDetailedDiffResult, type IDiffCountResult, type IDiffHunksResult } from '../common/diffComputeService.js';
+import type { IDiffWorkerData } from './diffWorkerMain.js';
 
 /**
  * Node.js implementation of {@link IDiffComputeService} that runs
- * {@link DefaultLinesDiffComputer} in a worker thread to avoid blocking
+ * `@vscode/diff` in a worker thread to avoid blocking
  * the main thread.
  */
 export class NodeWorkerDiffComputeService extends Disposable implements IDiffComputeService {
@@ -61,7 +62,8 @@ export class NodeWorkerDiffComputeService extends Disposable implements IDiffCom
 		}
 		if (!this._worker) {
 			const workerPath = FileAccess.asFileUri('vs/platform/agentHost/node/diffWorkerMain.js').fsPath;
-			const w = new Worker(workerPath, { name: 'Diff compute worker' });
+			const workerData: IDiffWorkerData = { diffModuleUrl: import.meta.resolve('@vscode/diff') };
+			const w = new Worker(workerPath, { name: 'Diff compute worker', workerData });
 			w.on('message', (msg: { id: number; res?: IDiffCountResult | IDetailedDiffResult | IDiffHunksResult; err?: { message: string; stack?: string } }) => {
 				const handler = this._pending.get(msg.id);
 				if (!handler) {

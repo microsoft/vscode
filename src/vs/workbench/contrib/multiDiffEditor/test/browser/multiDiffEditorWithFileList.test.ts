@@ -25,7 +25,7 @@ import { MultiDiffEditorViewModel } from '../../../../../editor/browser/widget/m
 import { IWorkbenchUIElementFactory } from '../../../../../editor/browser/widget/multiDiffEditor/workbenchUIElementFactory.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { IDocumentDiff, IDocumentDiffProviderOptions } from '../../../../../editor/common/diff/documentDiffProvider.js';
-import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { StructuralDiff, StructuralDiffClassification, StructuralDiffProvider, SymbolKind } from '../../../../../editor/common/languages.js';
 import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
 import { InMemoryTextModelService } from '../../../../../editor/common/services/inMemoryTextModelService.js';
@@ -157,7 +157,7 @@ suite('MultiDiffEditorWithFileListWidget', () => {
 		const others = otherFiles.map(([path, original, modified]) => createModels(path, original, modified));
 		instantiationService.stub(IEditorWorkerService, new class extends TestEditorWorkerService {
 			override async computeDiff(originalUri: URI, modifiedUri: URI, options: IDocumentDiffProviderOptions): Promise<IDocumentDiff> {
-				const result = linesDiffComputers.getDefault().computeDiff(modelService.getModel(originalUri)!.getLinesContent(), modelService.getModel(modifiedUri)!.getLinesContent(), options);
+				const result = await computeLinesDiff(modelService.getModel(originalUri)!.getLinesContent(), modelService.getModel(modifiedUri)!.getLinesContent(), options);
 				return { identical: result.changes.length === 0, quitEarly: result.hitTimeout, changes: result.changes, moves: result.moves };
 			}
 		}());

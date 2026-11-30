@@ -11,10 +11,11 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { Position } from '../../../common/core/position.js';
 import { IRange, Range } from '../../../common/core/range.js';
 import { TextEdit } from '../../../common/languages.js';
-import { DefaultLinesDiffComputer } from '../../../common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
+import { LegacyLinesDiffComputer } from '../../../common/diff/legacyLinesDiffComputer.js';
 import { StringEdit } from '../../../common/core/edits/stringEdit.js';
 import { ILinesDiffComputer, LinesDiff } from '../../../common/diff/linesDiffComputer.js';
-import { ResolvableDiffBackend, resolveLinesDiffComputerWithFallback } from '../../../common/diff/linesDiffWithFallback.js';
+import { DiffBackend } from '../../../common/diff/documentDiffProvider.js';
+import { resolveLinesDiffComputerWithFallback } from '../../../common/diff/linesDiffWithFallback.js';
 import { EditorWorker } from '../../../common/services/editorWebWorker.js';
 import { DiffAlgorithmName } from '../../../common/services/editorWorker.js';
 import { ICommonModel } from '../../../common/services/textModelSync/textModelSync.impl.js';
@@ -31,8 +32,8 @@ suite('EditorWebWorker', () => {
 		}
 
 		// These tests cover the worker's plumbing; the `@vscode/diff` backends are covered by the fixture tests.
-		protected override _resolveLinesDiffComputer(backend: ResolvableDiffBackend): ILinesDiffComputer | Promise<ILinesDiffComputer> {
-			return backend === 'legacy' ? super._resolveLinesDiffComputer(backend) : new DefaultLinesDiffComputer();
+		protected override _resolveLinesDiffComputer(backend: DiffBackend): ILinesDiffComputer | Promise<ILinesDiffComputer> {
+			return new LegacyLinesDiffComputer();
 		}
 
 		private _modelCount = 0;
@@ -54,10 +55,10 @@ suite('EditorWebWorker', () => {
 
 	for (const hitTimeout of [false, true]) {
 		test(`string diff metadata preserves timeout status (${hitTimeout})`, async () => {
-			const diff = new DefaultLinesDiffComputer().computeDiff(['aaa', 'zzz'], ['AAA', 'zzz'], {
+			const diff = new LegacyLinesDiffComputer().computeDiff(['aaa', 'zzz'], ['AAA', 'zzz'], {
 				ignoreTrimWhitespace: false, maxComputationTimeMs: 500, computeMoves: false,
 			});
-			const stub = sinon.stub(DefaultLinesDiffComputer.prototype, 'computeDiff').returns({ ...diff, hitTimeout });
+			const stub = sinon.stub(LegacyLinesDiffComputer.prototype, 'computeDiff').returns({ ...diff, hitTimeout });
 			store.add(toDisposable(() => stub.restore()));
 			const result = await worker.$computeStringDiff('aaa\nzzz', 'AAA\nzzz', { maxComputationTimeMs: 500 }, 'advanced');
 			assert.deepStrictEqual({
@@ -67,34 +68,15 @@ suite('EditorWebWorker', () => {
 		});
 	}
 
-	for (const hitTimeout of [false, true]) {
-		test(`raw string diffs preserve unchanged inline text and timeout status (${hitTimeout})`, async () => {
-			const original = 'beforezafter';
-			const modified = 'BEFOREzAFTER';
-			const options = { ignoreTrimWhitespace: false, maxComputationTimeMs: 500, computeMoves: false };
-			const raw = new DefaultLinesDiffComputer().computeDiffWithRawChanges([original], [modified], options);
-			const stub = sinon.stub(DefaultLinesDiffComputer.prototype, 'computeDiffWithRawChanges').returns({ ...raw, diff: { ...raw.diff, hitTimeout } });
-			store.add(toDisposable(() => stub.restore()));
-
-			const result = await worker.$computeStringDiff(original, modified, { maxComputationTimeMs: 500, computeRawChanges: true }, 'advanced');
-
-			assert.deepStrictEqual({ ...result, after: StringEdit.fromJson(result.edit).apply(original) }, {
-				edit: [{ pos: 0, len: 6, txt: 'BEFORE' }, { pos: 7, len: 5, txt: 'AFTER' }],
-				isCoarse: hitTimeout,
-				after: modified,
-			});
-		});
-	}
-
 	suite('diff backend fallback', () => {
 		const original = ['a', 'b', 'c'];
 		const modified = ['a', 'B', 'c'];
 		const options = { ignoreTrimWhitespace: false, maxComputationTimeMs: 0, computeMoves: false };
-		const validDiff = new DefaultLinesDiffComputer().computeDiff(original, modified, options);
+		const validDiff = new LegacyLinesDiffComputer().computeDiff(original, modified, options);
 		const invalidDiff = new LinesDiff([], [], false);
 
 		type FakeBackend = LinesDiff | 'throws' | 'failsToLoad';
-		const run = async (algorithm: DiffAlgorithmName, backends: Partial<Record<ResolvableDiffBackend, FakeBackend>>, verify: boolean) => {
+		const run = async (algorithm: DiffAlgorithmName, backends: Partial<Record<DiffBackend, FakeBackend>>, verify: boolean) => {
 			const errors: string[] = [];
 			const previousHandler = errorHandler.getUnexpectedErrorHandler();
 			setUnexpectedErrorHandler(e => errors.push((e as Error).message));
@@ -116,14 +98,13 @@ suite('EditorWebWorker', () => {
 			}
 		};
 
-		test('advanced prefers wasm, then the TypeScript backend, and uses the built-in algorithm only if the package cannot be loaded', async () => {
+		test('advanced prefers wasm, then the TypeScript backend', async () => {
 			assert.deepStrictEqual({
 				wasm: await run('advanced', { wasm: validDiff, ts: invalidDiff }, true),
 				wasmThrows: await run('advanced', { wasm: 'throws', ts: validDiff }, false),
 				wasmInvalid: await run('advanced', { wasm: invalidDiff, ts: validDiff }, true),
 				wasmInvalidUnverified: await run('advanced', { wasm: invalidDiff, ts: validDiff }, false),
 				wasmFailsToLoad: await run('advanced', { wasm: 'failsToLoad', ts: validDiff }, false),
-				packageFailsToLoad: await run('advanced', { wasm: 'failsToLoad', ts: 'failsToLoad' }, true),
 				advancedWasm: await run('advanced-wasm', { wasm: 'throws', ts: validDiff }, false),
 				advancedExternal: await run('advanced-external', { ts: validDiff }, false),
 			}, {
@@ -132,7 +113,6 @@ suite('EditorWebWorker', () => {
 				wasmInvalid: { backend: 'ts', fallback: 'invalid', validity: 'valid', valid: true, errors: [] },
 				wasmInvalidUnverified: { backend: 'wasm', fallback: undefined, validity: undefined, valid: false, errors: [] },
 				wasmFailsToLoad: { backend: 'ts', fallback: 'error', validity: undefined, valid: true, errors: ['wasm load failed'] },
-				packageFailsToLoad: { backend: 'builtin', fallback: 'error', validity: 'valid', valid: true, errors: ['wasm load failed', 'ts load failed'] },
 				advancedWasm: { backend: 'ts', fallback: 'error', validity: undefined, valid: true, errors: ['wasm failed'] },
 				advancedExternal: { backend: 'ts', fallback: undefined, validity: undefined, valid: true, errors: [] },
 			});
@@ -144,13 +124,17 @@ suite('EditorWebWorker', () => {
 			await assert.rejects(run('advanced', { wasm: 'throws', ts: 'throws' }, false), /ts failed/);
 		});
 
+		test('fails if the package cannot be loaded at all', async () => {
+			await assert.rejects(run('advanced', { wasm: 'failsToLoad', ts: 'failsToLoad' }, true), /wasm load failed/);
+		});
+
 		test('diffs the model state after the backend has loaded', async () => {
 			let finishLoading!: () => void;
 			const loaded = new Promise<void>(resolve => finishLoading = resolve);
 			class SlowBackendWorker extends WorkerWithModels {
 				protected override async _resolveLinesDiffComputer() {
 					await loaded;
-					return new DefaultLinesDiffComputer();
+					return new LegacyLinesDiffComputer();
 				}
 			}
 			const slowWorker = new SlowBackendWorker();

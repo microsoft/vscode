@@ -581,11 +581,11 @@ suite('CodeReviewService', () => {
 		});
 	});
 
-	test('maps unchanged current lines back to the pull request head', () => {
+	test('maps unchanged current lines back to the pull request head', async () => {
 		assert.deepStrictEqual({
-			shiftedLine: mapCurrentLineToPullRequestLine('one\ntwo\nthree', 'inserted\none\ntwo\nthree', 3),
-			localOnlyLine: mapCurrentLineToPullRequestLine('one\ntwo\nthree', 'inserted\none\ntwo\nthree', 1),
-			rangeAcrossLocalEdit: mapCurrentRangeToPullRequestRange('one\ntwo\nthree', 'one\ninserted\ntwo\nthree', {
+			shiftedLine: await mapCurrentLineToPullRequestLine('one\ntwo\nthree', 'inserted\none\ntwo\nthree', 3),
+			localOnlyLine: await mapCurrentLineToPullRequestLine('one\ntwo\nthree', 'inserted\none\ntwo\nthree', 1),
+			rangeAcrossLocalEdit: await mapCurrentRangeToPullRequestRange('one\ntwo\nthree', 'one\ninserted\ntwo\nthree', {
 				startLineNumber: 1,
 				endLineNumber: 3,
 			}),

@@ -22,16 +22,15 @@ import { UnicodeTextModelHighlighter, UnicodeHighlighterOptions } from './unicod
 import { DiffComputer, IChange } from '../diff/legacyLinesDiffComputer.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions } from '../diff/linesDiffComputer.js';
 import { DetailedLineRangeMapping } from '../diff/rangeMapping.js';
-import { linesDiffComputers } from '../diff/linesDiffComputers.js';
-import { IDocumentDiffProviderOptions } from '../diff/documentDiffProvider.js';
-import { ILinesDiffWithFallback, ResolvableDiffBackend, resolveLinesDiffComputerWithFallback } from '../diff/linesDiffWithFallback.js';
+import { computeLinesDiff, resolveLinesDiffBackend } from '../diff/linesDiffComputers.js';
+import { DiffBackend, IDocumentDiffProviderOptions } from '../diff/documentDiffProvider.js';
+import { ILinesDiffWithFallback, resolveLinesDiffComputerWithFallback } from '../diff/linesDiffWithFallback.js';
 import { BugIndicatingError } from '../../../base/common/errors.js';
 import { computeDefaultDocumentColors } from '../languages/defaultDocumentColorsComputer.js';
 import { FindSectionHeaderOptions, SectionHeader, findSectionHeaders } from './findSectionHeaders.js';
 import { IRawModelData, IWorkerTextModelSyncChannelServer } from './textModelSync/textModelSync.protocol.js';
 import { ICommonModel, WorkerTextModelSyncServer } from './textModelSync/textModelSync.impl.js';
 import { ISerializedStringEdit, StringEdit } from '../core/edits/stringEdit.js';
-import { TextEdit as CoreTextEdit } from '../core/edits/textEdit.js';
 import { StringText } from '../core/text/abstractText.js';
 import { ensureDependenciesAreSet } from '../core/text/positionToOffset.js';
 
@@ -138,8 +137,8 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 	}
 
 	/** Overridden in tests. */
-	protected _resolveLinesDiffComputer(backend: ResolvableDiffBackend): ILinesDiffComputer | Promise<ILinesDiffComputer> {
-		return resolveLinesDiffComputer(backend);
+	protected _resolveLinesDiffComputer(backend: DiffBackend): ILinesDiffComputer | Promise<ILinesDiffComputer> {
+		return resolveLinesDiffBackend(backend);
 	}
 
 	private static toDiffComputationResult(originalTextModel: ICommonModel | ITextModel, modifiedTextModel: ICommonModel | ITextModel, computed: ILinesDiffWithFallback): IDiffComputationResult {
@@ -324,7 +323,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 		return result;
 	}
 
-	public $computeHumanReadableDiff(modelUrl: string, edits: TextEdit[], options: ILinesDiffComputerOptions): TextEdit[] {
+	public async $computeHumanReadableDiff(modelUrl: string, edits: TextEdit[], options: ILinesDiffComputerOptions): Promise<TextEdit[]> {
 		const model = this._getModel(modelUrl);
 		if (!model) {
 			return edits;
@@ -373,7 +372,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 			const originalLines = original.split(/\r\n|\n|\r/);
 			const modifiedLines = text.split(/\r\n|\n|\r/);
 
-			const diff = linesDiffComputers.getDefault().computeDiff(originalLines, modifiedLines, options);
+			const diff = await computeLinesDiff(originalLines, modifiedLines, options);
 
 			const start = Range.lift(range).getStartPosition();
 
@@ -563,14 +562,6 @@ if (typeof importScripts === 'function') {
 	globalThis.monaco = createMonacoBaseAPI();
 }
 
-function resolveLinesDiffComputer(backend: ResolvableDiffBackend): ILinesDiffComputer | Promise<ILinesDiffComputer> {
-	switch (backend) {
-		case 'legacy': return linesDiffComputers.getLegacy();
-		case 'ts': return linesDiffComputers.getPackageTs();
-		case 'wasm': return linesDiffComputers.getPackageWasm();
-	}
-}
-
 /**
  * @internal
 */
@@ -579,7 +570,7 @@ export async function computeStringDiff(original: string, modified: string, opti
 }
 
 /** @internal */
-export async function computeStringDiffWithMetadata(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName, resolve: (backend: ResolvableDiffBackend) => ILinesDiffComputer | Promise<ILinesDiffComputer> = resolveLinesDiffComputer): Promise<IStringEditFromDiff> {
+export async function computeStringDiffWithMetadata(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName, resolve: (backend: DiffBackend) => ILinesDiffComputer | Promise<ILinesDiffComputer> = resolveLinesDiffBackend): Promise<IStringEditFromDiff> {
 	ensureDependenciesAreSet();
 
 	const originalText = new StringText(original);
@@ -588,15 +579,6 @@ export async function computeStringDiffWithMetadata(original: string, modified: 
 	const modifiedLines = modifiedText.getLines();
 
 	const diffOptions: ILinesDiffComputerOptions = { ignoreTrimWhitespace: false, maxComputationTimeMs: options.maxComputationTimeMs, computeMoves: false, extendToSubwords: false };
-	if (options.computeRawChanges) {
-		if (algorithm !== 'advanced') {
-			throw new BugIndicatingError('Raw character changes are only available for the advanced diff algorithm.');
-		}
-		const result = linesDiffComputers.getDefault().computeDiffWithRawChanges(originalLines, modifiedLines, diffOptions);
-		const edit = originalText.getTransformer().getStringEdit(new CoreTextEdit(result.rawChanges.map(change => change.toTextEdit(modifiedText))));
-		return { edit, isCoarse: result.diff.hitTimeout };
-	}
-
 	const computeDiff = await resolveLinesDiffComputerWithFallback(algorithm, resolve);
 	const { result } = computeDiff(originalLines, modifiedLines, diffOptions, false);
 
