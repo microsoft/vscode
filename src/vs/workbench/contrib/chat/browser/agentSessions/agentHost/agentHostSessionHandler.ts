@@ -5353,7 +5353,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 		}));
 		this._refreshToolAuthenticationServerName(invocation, opts.sessionResource);
-		store.add(this._customizationService.onDidChangeCustomizations(() => this._refreshToolAuthenticationServerName(invocation, opts.sessionResource)));
+		// Server names matter only while the tool waits for authentication. Listening for every
+		// tool call would keep one listener per call on the shared emitter until the turn ends.
+		const waitingForAuthentication = derived(reader => invocation.state.read(reader).type === IChatToolInvocation.StateKind.WaitingForAuthentication);
+		store.add(autorun(reader => {
+			if (waitingForAuthentication.read(reader)) {
+				reader.store.add(this._customizationService.onDidChangeCustomizations(() => this._refreshToolAuthenticationServerName(invocation, opts.sessionResource)));
+			}
+		}));
 	}
 
 	private _refreshToolAuthenticationServerName(invocation: ChatToolInvocation, sessionResource: URI): void {
