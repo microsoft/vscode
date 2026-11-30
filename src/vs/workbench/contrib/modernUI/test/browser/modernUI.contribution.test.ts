@@ -30,7 +30,7 @@ import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { activeContrastBorder, editorBackground, Extensions as ColorRegistryExtensions, IColorRegistry, listHoverBackground, listHoverForeground, listInactiveSelectionBackground, listInactiveSelectionForeground, oneOf, opaque, transparent } from '../../../../../platform/theme/common/colorRegistry.js';
 import { foreground } from '../../../../../platform/theme/common/colors/baseColors.js';
 import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
-import { EDITOR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_BORDER, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_FOREGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_FOREGROUND, MODERN_EDITOR_TAB_INACTIVE_BACKGROUND, MODERN_EDITOR_TAB_SELECTED_ACTION_BACKGROUND, MODERN_PANEL_BORDER, MODERN_SASH_GRIP_FOREGROUND, MODERN_SIDE_BAR_BACKGROUND, MODERN_SIDE_BAR_BORDER, MODERN_SIDE_BAR_FOREGROUND, MODERN_TAB_ACTIVE_BACKGROUND, MODERN_TAB_ACTIVE_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND, MODERN_TAB_HOVER_FOREGROUND, MODERN_UI_INACTIVE_SHELL_BACKGROUND, MODERN_UI_SHELL_BACKGROUND, PANEL_SECTION_BORDER, PANEL_SECTION_HEADER_BORDER, SIDE_BAR_SECTION_HEADER_BORDER, SURFACE_BORDER, TAB_ACTIVE_BACKGROUND, TAB_ACTIVE_BORDER, TAB_ACTIVE_BORDER_TOP, TAB_ACTIVE_FOREGROUND, TAB_BORDER, TAB_DIVIDER, TAB_HOVER_BACKGROUND, TAB_HOVER_BORDER, TAB_HOVER_FOREGROUND, TAB_INACTIVE_BACKGROUND, TAB_INACTIVE_FOREGROUND, TAB_LAST_PINNED_BORDER, TAB_SELECTED_BACKGROUND, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_UNFOCUSED_HOVER_BACKGROUND, TAB_UNFOCUSED_INACTIVE_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../../common/theme.js';
+import { EDITOR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_BORDER, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_FOREGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_FOREGROUND, MODERN_EDITOR_TAB_INACTIVE_BACKGROUND, MODERN_EDITOR_TAB_SELECTED_ACTION_BACKGROUND, MODERN_PANEL_BORDER, MODERN_SASH_GRIP_FOREGROUND, MODERN_SIDE_BAR_BACKGROUND, MODERN_SIDE_BAR_BORDER, MODERN_SIDE_BAR_FOREGROUND, MODERN_TAB_ACTIVE_BACKGROUND, MODERN_TAB_ACTIVE_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND, MODERN_TAB_HOVER_FOREGROUND, MODERN_UI_INACTIVE_SHELL_BACKGROUND, MODERN_UI_SHELL_BACKGROUND, PANEL_SECTION_BORDER, PANEL_SECTION_HEADER_BORDER, PANEL_TITLE_CONNECTED_TABS_BORDER, SIDE_BAR_SECTION_HEADER_BORDER, SURFACE_BORDER, TAB_ACTIVE_BACKGROUND, TAB_ACTIVE_BORDER, TAB_ACTIVE_BORDER_TOP, TAB_ACTIVE_FOREGROUND, TAB_BORDER, TAB_DIVIDER, TAB_HOVER_BACKGROUND, TAB_HOVER_BORDER, TAB_HOVER_FOREGROUND, TAB_INACTIVE_BACKGROUND, TAB_INACTIVE_FOREGROUND, TAB_LAST_PINNED_BORDER, TAB_SELECTED_BACKGROUND, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_UNFOCUSED_HOVER_BACKGROUND, TAB_UNFOCUSED_INACTIVE_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../../common/theme.js';
 import { TestEnvironmentService, TestLayoutService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ActivityBarPosition, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle } from '../../../../services/layout/browser/layoutService.js';
 import { MainStatusbarPart } from '../../../../browser/parts/statusbar/statusbarPart.js';
@@ -3409,6 +3409,7 @@ suite('ModernUIContribution', () => {
 		const normal = 'rgb(34, 51, 68)';
 		const contrast = 'rgb(170, 187, 204)';
 		const custom = 'rgb(52, 86, 120)';
+		const tabOutline = 'rgb(120, 86, 52)';
 		for (const theme of ['', 'vs', 'hc-black', 'hc-light']) {
 			root.classList.remove('vs', 'hc-black', 'hc-light');
 			if (theme) {
@@ -3418,7 +3419,11 @@ suite('ModernUIContribution', () => {
 			assert.deepStrictEqual(colors(), expected(legacy, legacy, normal, normal), `${theme}: defaults`);
 			root.style.setProperty('--vscode-modernSideBar-border', '#345678');
 			assert.deepStrictEqual(colors(), expected(custom, legacy, custom, normal), `${theme}: customized`);
+			root.style.setProperty('--vscode-sideBarTitle-connectedTabsBorder', '#785634');
+			assert.deepStrictEqual(colors(), expected(tabOutline, legacy, custom, normal), `${theme}: independent tab outline`);
 			root.style.removeProperty('--vscode-modernSideBar-border');
+			assert.deepStrictEqual(colors(), expected(tabOutline, legacy, normal, normal), `${theme}: restored frame`);
+			root.style.removeProperty('--vscode-sideBarTitle-connectedTabsBorder');
 			assert.deepStrictEqual(colors(), expected(legacy, legacy, normal, normal), `${theme}: restored`);
 		}
 	});
@@ -3459,6 +3464,107 @@ suite('ModernUIContribution', () => {
 			customized: ['#555555', '#222222', '#222222', '#222222'],
 			highContrast: ['#333333', '#333333', '#333333', '#333333'],
 		});
+	});
+
+	test('connected pane tab outlines can be customized independently of their frames and each other', () => {
+		const root = appendElement(document.body, 'panel-outline-theme monaco-workbench modern-ui modern-ui-tabs modern-ui-connected-editor-tabs floating-panels noactivitybar');
+		root.style.setProperty('--vscode-strokeThickness', '1px');
+		store.add(toDisposable(() => root.remove()));
+		const style = document.createElement('style');
+		document.head.appendChild(style);
+		store.add(toDisposable(() => style.remove()));
+		const group = appendElement(appendElement(appendElement(root, 'part editor'), 'content'), 'editor-group-container');
+		const tabs = ['panel', 'sidebar', 'auxiliarybar'].flatMap(partClass => ['header', 'footer'].map(position => {
+			const { actionItem, indicator } = createCompositeAction(root, 32, true);
+			const part = actionItem.closest<HTMLElement>('.part')!;
+			part.classList.add(partClass);
+			const title = actionItem.closest<HTMLElement>('.title')!;
+			title.className = `header-or-footer ${position}`;
+			actionItem.before(appendElement(actionItem.parentElement!, 'action-item'));
+			return { part, title, indicator, edge: indicator.querySelector<HTMLElement>('.tab-connected-edge')! };
+		}));
+		const targetWindow = getWindow(root);
+		const read = () => ({
+			editor: targetWindow.getComputedStyle(group).getPropertyValue('--modern-ui-connected-tab-border').trim(),
+			tabs: tabs.map(({ part, title, indicator, edge }) => ({
+				frame: targetWindow.getComputedStyle(part).borderTopColor,
+				edge: targetWindow.getComputedStyle(edge).borderTopColor,
+				shoulder: targetWindow.getComputedStyle(indicator, '::after').borderBottomColor,
+				seam: targetWindow.getComputedStyle(title).boxShadow,
+			})),
+		});
+		const snapshot = (editor: string, panel: string, side: string, frame: string) => ({
+			editor,
+			tabs: tabs.map(({ part, title }) => {
+				const isPanel = part.classList.contains('panel');
+				const color = isPanel ? panel : side;
+				const offset = title.classList.contains('footer') ? '1px' : '-1px';
+				return { frame: isPanel ? frame : 'rgb(34, 34, 34)', edge: color, shoulder: color, seam: `${color} 0px ${offset} 0px 0px inset` };
+			}),
+		});
+		const normal = 'rgb(34, 34, 34)';
+		const changedFrame = 'rgb(68, 68, 68)';
+		const contrast = 'rgb(51, 51, 51)';
+		const custom = 'rgb(85, 85, 85)';
+		const themed = 'rgb(102, 102, 102)';
+		const sideCustom = 'rgb(119, 119, 119)';
+		const sideThemed = 'rgb(136, 136, 136)';
+		for (const themeId of ['vs', 'vs-dark', 'hc-black', 'hc-light']) {
+			root.classList.remove('vs', 'vs-dark', 'hc-black', 'hc-light');
+			root.classList.add(themeId);
+			const hc = themeId.startsWith('hc-');
+			const theme = ColorThemeData.createUnloadedTheme(themeId, {
+				[MODERN_PANEL_BORDER]: '#222222',
+				[SURFACE_BORDER]: '#222222',
+				'contrastBorder': '#333333',
+				'editorGroupHeader.tabsBorder': '#111111',
+			});
+			const colors = (customizations: Record<string, string>) => {
+				theme.setCustomColors(customizations);
+				style.textContent = generateColorThemeCSS(theme, '.panel-outline-theme', themingRegistry.getThemingParticipants(), TestEnvironmentService).code;
+				return read();
+			};
+			const defaultOutline = hc ? contrast : normal;
+			const editor = hc ? '#333333' : '#222222';
+			assert.deepStrictEqual([
+				colors({}),
+				colors({ [PANEL_TITLE_CONNECTED_TABS_BORDER]: '#555555' }),
+				colors({ 'sideBarTitle.connectedTabsBorder': '#777777' }),
+				colors({ [PANEL_TITLE_CONNECTED_TABS_BORDER]: '#555555', 'sideBarTitle.connectedTabsBorder': '#777777' }),
+				colors({ [PANEL_TITLE_CONNECTED_TABS_BORDER]: '#555555', [MODERN_PANEL_BORDER]: '#444444' }),
+				colors({}),
+			], [
+				snapshot(editor, defaultOutline, defaultOutline, normal),
+				snapshot(editor, custom, defaultOutline, normal),
+				snapshot(editor, defaultOutline, sideCustom, normal),
+				snapshot(editor, custom, sideCustom, normal),
+				snapshot(hc ? '#333333' : '#444444', custom, hc ? contrast : changedFrame, changedFrame),
+				snapshot(editor, defaultOutline, defaultOutline, normal),
+			], themeId);
+
+			const themedColor = ColorThemeData.createUnloadedTheme(themeId, {
+				[MODERN_PANEL_BORDER]: '#222222',
+				[SURFACE_BORDER]: '#222222',
+				'contrastBorder': '#333333',
+				'editorGroupHeader.tabsBorder': '#111111',
+				[PANEL_TITLE_CONNECTED_TABS_BORDER]: '#666666',
+				'sideBarTitle.connectedTabsBorder': '#888888',
+			});
+			const themedColors = (customizations: Record<string, string>) => {
+				themedColor.setCustomColors(customizations);
+				style.textContent = generateColorThemeCSS(themedColor, '.panel-outline-theme', themingRegistry.getThemingParticipants(), TestEnvironmentService).code;
+				return read();
+			};
+			assert.deepStrictEqual([
+				themedColors({}),
+				themedColors({ [PANEL_TITLE_CONNECTED_TABS_BORDER]: '#555555', 'sideBarTitle.connectedTabsBorder': '#777777' }),
+				themedColors({}),
+			], [
+				snapshot(editor, themed, sideThemed, normal),
+				snapshot(editor, custom, sideCustom, normal),
+				snapshot(editor, themed, sideThemed, normal),
+			], themeId);
+		}
 	});
 
 	test('connected editor tab borders respect explicit color customizations', () => {
