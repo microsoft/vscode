@@ -473,11 +473,6 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 
 	/** Moves the folder to where the shown chat works: on the user's behalf, or on its own (`automatic`). */
 	private _follow(shown: IShownChat, automatic: boolean): void {
-		// In Agents mode the window mounts the folder of the chat shown itself
-		if (this._agentsModeService.isActive) {
-			this._trace(`not followed: the window is in Agents mode`);
-			return;
-		}
 		const folder = this._workspaceContextService.getWorkspace().folders[0];
 		const primary = this._workspaceContextService.getWorkspace().uri;
 		if (!folder || !primary || !this._folderLocationService.canSetLocation(folder)) {

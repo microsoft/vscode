@@ -85,6 +85,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	private readonly workspaceConfiguration: WorkspaceConfiguration;
 	private cachedFolderConfigs: DisposableMap<URI, FolderConfiguration> = this._register(new DisposableMap(new ResourceMap()));
 	private readonly workspaceEditingQueue: Queue<void>;
+	/** Whether {@link showWorkspace} is showing a workspace, which runs alone in {@link workspaceEditingQueue}. */
+	private showingWorkspace = false;
 
 	private readonly _onDidChangeConfiguration: Emitter<IConfigurationChangeEvent> = this._register(new Emitter<IConfigurationChangeEvent>());
 	public readonly onDidChangeConfiguration: Event<IConfigurationChangeEvent> = this._onDidChangeConfiguration.event;
@@ -156,11 +158,14 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		}
 
 		this.workspaceConfiguration = this._register(new WorkspaceConfiguration(configurationCache, fileService, uriIdentityService, logService));
+		// Changes of the workspace file are queued with the workspace edits and the workspaces the window shows, so that a
+		// change of a workspace file the window no longer shows never applies to the workspace it shows
 		this._register(this.workspaceConfiguration.onDidUpdateConfiguration(fromCache => {
-			this.onWorkspaceConfigurationChanged(fromCache).then(() => {
+			this.workspaceEditingQueue.queue(async () => {
+				await this.onWorkspaceConfigurationChanged(fromCache);
 				this.workspace.initialized = this.workspaceConfiguration.initialized;
 				this.checkAndMarkWorkspaceComplete(fromCache);
-			});
+			}).catch(onUnexpectedError);
 		}));
 
 		this._register(this.defaultConfiguration.onDidChangeConfiguration(({ properties, defaults }) => this.onDefaultConfigurationChanged(defaults, properties)));
@@ -567,6 +572,25 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		mark('code/didInitWorkspaceService');
 	}
 
+	/**
+	 * Shows another workspace in the window, as {@link initialize} does, queued with the workspace edits and the changes
+	 * of the workspace file: a change of the workspace file shown before is applied before, and never to the workspace
+	 * shown. A window shows a workspace under its own workspace id this way, such as an editor window in Agents mode.
+	 * Must not be awaited from inside a task of that queue or from a participant of one, such as a participant of
+	 * {@link onWillChangeWorkspaceFolders}, which would never complete.
+	 */
+	showWorkspace(identifier: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
+		return this.workspaceEditingQueue.queue(async () => {
+			// Its folders change event tells that the window shows them, not that the user added them
+			this.showingWorkspace = true;
+			try {
+				await this.initialize(identifier, folderLocation);
+			} finally {
+				this.showingWorkspace = false;
+			}
+		});
+	}
+
 	updateWorkspaceTrust(trusted: boolean): void {
 		if (this.isWorkspaceTrusted !== trusted) {
 			this.isWorkspaceTrusted = trusted;
@@ -817,7 +841,15 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		return ConfigurationModel.createEmptyModel(this.logService);
 	}
 
-	private async reloadWorkspaceConfiguration(): Promise<void> {
+	/**
+	 * Reloads the settings of the workspace shown, queued with the workspace edits and the workspaces the window shows.
+	 * Must not be awaited from inside a task of that queue or from a participant of one, which would never complete.
+	 */
+	private reloadWorkspaceConfiguration(): Promise<void> {
+		return this.workspaceEditingQueue.queue(() => this.doReloadWorkspaceConfiguration());
+	}
+
+	private async doReloadWorkspaceConfiguration(): Promise<void> {
 		const workbenchState = this.getWorkbenchState();
 		if (workbenchState === WorkbenchState.FOLDER) {
 			return this.onWorkspaceFolderConfigurationChanged(this.workspace.folders[0]);
@@ -1071,7 +1103,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			},
 			changes,
 			fromCache,
-			isFolderLocationChange
+			isFolderLocationChange,
+			isWorkspaceShown: this.showingWorkspace || undefined
 		});
 		try { await Promises.settled(joiners); } catch (error) { /* Ignore */ }
 	}
@@ -1122,7 +1155,11 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		})]);
 	}
 
-	private async validateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
+	private validateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
+		return this.workspaceEditingQueue.queue(() => this.doValidateWorkspaceFoldersAndReload(fromCache));
+	}
+
+	private async doValidateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
 		const folders = this.workspace.folders;
 		const validWorkspaceFolders = await this.toValidWorkspaceFolders(folders);
 		if (folders !== this.workspace.folders) {

@@ -9,7 +9,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IChatEntitlementService } from '../../chat/common/chatEntitlementService.js';
 import { IWorkspaceEditingService } from '../../workspaces/common/workspaceEditing.js';
-import { AGENT_FIRST_ENABLED_SETTING } from '../../configuration/browser/agents/agentsModeWorkspaceService.js';
+import { AGENT_FIRST_ENABLED_SETTING } from '../common/agentsModeEnablement.js';
 import { IAgentsModeService } from '../common/agentsMode.js';
 
 /**

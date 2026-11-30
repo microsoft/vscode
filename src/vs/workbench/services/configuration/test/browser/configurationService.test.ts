@@ -1512,6 +1512,30 @@ suite('WorkspaceContextService - Folder', () => {
 		});
 	});
 
+	test('showWorkspace() under the window\'s own id waits for a change of the previous workspace file still under way, which then never applies to the workspace shown', async () => {
+		const { workspaceKey } = registerShowSettings();
+		const held = disposables.add(new HeldStatFileSystemProvider());
+		disposables.add(folderFileService.registerProvider(HeldStatFileSystemProvider.scheme, held));
+		const heldFolder = URI.from({ scheme: HeldStatFileSystemProvider.scheme, path: '/held' });
+		await folderFileService.createFolder(heldFolder);
+		const workspace = await createShowWorkspace('a', ['ShowA'], { [workspaceKey]: 'a' });
+		await show(workspace);
+
+		// The workspace file gains a folder, whose validation is held while the window shows an empty workspace
+		await folderFileService.writeFile(workspace.configPath, VSBuffer.fromString(JSON.stringify({ folders: [{ path: 'ShowA' }, { uri: heldFolder.toString() }], settings: { [workspaceKey]: 'b' } })));
+		const validating = held.holdStat();
+		const reload = testObject.reloadConfiguration(ConfigurationTarget.WORKSPACE);
+		await validating;
+		// Shows another workspace under the window's own id while the change is still being validated: queued after it
+		const showing = testObject.showWorkspace({ id: convertToWorkspacePayload(folder).id });
+		held.release();
+		await Promise.all([reload, showing]);
+
+		assert.deepStrictEqual(
+			{ state: testObject.getWorkbenchState(), folders: testObject.getWorkspace().folders.map(folder => folder.uri.toString()), value: testObject.getValue(workspaceKey) },
+			{ state: WorkbenchState.EMPTY, folders: [], value: 'default' });
+	});
+
 	test('initialize() under the window\'s own id makes a read of the previous workspace file still under way apply nothing', async () => {
 		const { workspaceKey } = registerShowSettings();
 		const held = disposables.add(new HeldStatFileSystemProvider());

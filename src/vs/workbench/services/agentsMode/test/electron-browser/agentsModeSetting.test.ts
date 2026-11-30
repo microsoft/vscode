@@ -12,7 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ConfigurationTarget, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IChatEntitlementService, IChatSentiment } from '../../../chat/common/chatEntitlementService.js';
-import { AGENT_FIRST_ENABLED_SETTING } from '../../../configuration/browser/agents/agentsModeWorkspaceService.js';
+import { AGENT_FIRST_ENABLED_SETTING } from '../../common/agentsModeEnablement.js';
 import { IDidEnterWorkspaceEvent, IWorkspaceEditingService } from '../../../workspaces/common/workspaceEditing.js';
 import { IAgentsModeService } from '../../common/agentsMode.js';
 import { AgentsModeSettingContribution } from '../../electron-browser/agentsMode.contribution.js';

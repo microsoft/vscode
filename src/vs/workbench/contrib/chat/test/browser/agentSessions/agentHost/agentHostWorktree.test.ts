@@ -299,7 +299,7 @@ suite('AgentHostWorktree', () => {
 		});
 	});
 
-	test('follows in a window showing all sessions, but not in Agents mode, which mounts the folder of the chat shown itself', async () => {
+	test('follows in a window showing all sessions, also in Agents mode, where the window shows a real folder workspace', async () => {
 		const moves = async (options: { allSessions: boolean; agentsMode: boolean }) => {
 			const feature = createWorktree({ enabled: true, ...options });
 			feature.workingDirectories.set(agentSession('a').toString(), worktree.fsPath);
@@ -313,7 +313,7 @@ suite('AgentHostWorktree', () => {
 			agentsMode: await moves({ allSessions: true, agentsMode: true }),
 		}, {
 			allSessions: ['/work/vscode.worktrees/feature'],
-			agentsMode: [],
+			agentsMode: ['/work/vscode.worktrees/feature'],
 		});
 	});
 
