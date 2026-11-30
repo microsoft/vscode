@@ -295,7 +295,7 @@ export interface ICustomAgent {
 	readonly description?: string;
 
 	/**
-	 * Tools metadata in the prompt header.
+	 * Tools metadata in the prompt header. Omitted tools or `['*']` enable all available tools; `[]` enables none.
 	 */
 	readonly tools?: readonly string[];
 

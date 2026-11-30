@@ -814,7 +814,7 @@ export class PromptValidator {
 			for (const item of valueItem.items) {
 				if (item.type !== 'scalar') {
 					report(toMarker(localize('promptValidator.eachToolMustBeString', "Each tool name in the 'tools' attribute must be a string."), item.range, MarkerSeverity.Error));
-				} else if (item.value) {
+				} else if (item.value && item.value !== '*') {
 					if (!available.has(item.value)) {
 						const currentNames = deprecatedNames.get(item.value);
 						if (currentNames) {
@@ -1445,7 +1445,7 @@ export class PromptValidator {
 		// If not wildcard and not empty, check that 'agent' tool is available
 		if (agentNames.length > 0) {
 			const tools = header.tools;
-			if (tools && !tools.includes(SpecedToolAliases.agent)) {
+			if (tools && !tools.includes(SpecedToolAliases.agent) && !tools.includes('*')) {
 				report(toMarker(localize('promptValidator.agentsRequiresAgentTool', "When 'agents' and 'tools' are specified, the 'agent' tool must be included in the 'tools' attribute."), attribute.value.range, MarkerSeverity.Warning));
 			}
 		}

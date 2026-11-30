@@ -26,6 +26,23 @@
 	--vscode-panelTitle-activeForeground: var(--modern-ui-editor-tab-hover-foreground);
 }
 
+.agent-sessions-workbench.modern-ui-tabs:not(.modern-ui-connected-editor-tabs):not(.phone-layout) .part.panel.bottom.panel-labels > .title {
+	background-image: linear-gradient(var(--vscode-editorGroupHeader-tabsBackground), var(--vscode-editorGroupHeader-tabsBackground));
+}
+
+.agent-sessions-workbench.modern-ui-tabs:not(.modern-ui-connected-editor-tabs):not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container:not(.dragged-over):not(.dragged-over-head):not(.dragged-over-tail) > .composite-bar > .monaco-action-bar .action-item:not(.icon) + .action-item:not(.icon) > .tab-divider {
+	display: block;
+	position: absolute;
+	top: 50%;
+	inset-inline-start: 0;
+	z-index: 9;
+	width: var(--vscode-strokeThickness);
+	height: var(--vscode-spacing-size160);
+	background-color: var(--vscode-tab-divider, transparent);
+	transform: translateY(-50%);
+	pointer-events: none;
+}
+
 .agent-sessions-workbench.modern-ui-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon) {
 	padding-inline: var(--vscode-spacing-size80);
 	border-block: 0;
@@ -37,13 +54,51 @@
 	box-sizing: border-box;
 }
 
+.agent-sessions-workbench.modern-ui-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked {
+	--vscode-panelTitle-activeForeground: var(--modern-ui-editor-tab-active-foreground);
+}
+
+.agent-sessions-workbench.modern-ui-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked) {
+	--vscode-modernTab-activeForeground: var(--modern-ui-editor-tab-inactive-foreground);
+}
+
+.agent-sessions-workbench.modern-ui-tabs:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked) > .active-item-indicator {
+	background-color: var(--modern-ui-editor-tab-inactive-background);
+}
+
+.agent-sessions-workbench.modern-ui-tabs:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked):hover > .active-item-indicator {
+	background-color: var(--modern-ui-tab-hover-background);
+	border-bottom-color: var(--modern-ui-editor-tab-hover-border);
+}
+
+.agent-sessions-workbench.modern-ui-tabs:not(.modern-ui-connected-editor-tabs):not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .active-item-indicator {
+	border-top-color: var(--modern-ui-editor-tab-active-border-top);
+	border-bottom-color: var(--modern-ui-editor-tab-active-border);
+}
+
+.agent-sessions-workbench.modern-ui-tabs:not(.modern-ui-connected-editor-tabs):not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked:hover {
+	--modern-ui-tab-active-background: var(--modern-ui-editor-tab-active-hover-background);
+}
+
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels {
-	--modern-ui-tab-active-background: var(--modern-ui-connected-tab-surface);
+	--modern-ui-tab-active-background: var(--modern-ui-connected-tab-active-background);
 	--modern-ui-connected-tab-surface: var(--vscode-agentsPanel-background);
+	--modern-ui-connected-tab-active-background: var(--modern-ui-editor-tab-custom-active-background, var(--modern-ui-connected-tab-surface));
+	--modern-ui-connected-tab-active-hover-background: var(--modern-ui-editor-tab-custom-active-hover-background, var(--modern-ui-connected-tab-active-background));
+	--modern-ui-editor-tab-inactive-background: var(--modern-ui-editor-tab-custom-inactive-background, var(--modern-ui-connected-tab-strip-background, var(--vscode-editorGroupHeader-tabsBackground)));
+	--modern-ui-tab-hover-background: var(--modern-ui-editor-tab-custom-hover-background, color-mix(in srgb, var(--vscode-foreground) 6%, var(--modern-ui-connected-tab-strip-background, var(--vscode-editorGroupHeader-tabsBackground))));
 	--modern-ui-connected-tab-border: var(--part-border-color, var(--vscode-agentsBottomPanel-border, var(--vscode-agentsPanel-border)));
 	--modern-ui-connected-tab-radius: var(--vscode-cornerRadius-medium, var(--vscode-cornerRadius-small));
 	--modern-ui-connected-tab-cap-radius: calc(var(--modern-ui-connected-tab-radius) + var(--vscode-strokeThickness));
 	--modern-ui-connected-tab-shoulder-radius: calc(var(--modern-ui-connected-tab-radius) + var(--vscode-strokeThickness));
+}
+
+.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels {
+	--modern-ui-connected-tab-border: var(--modern-ui-editor-tab-custom-border, var(--vscode-editorGroupHeader-tabsBorder, var(--vscode-tab-border, var(--part-border-color, var(--vscode-agentsBottomPanel-border, var(--vscode-agentsPanel-border))))));
+}
+
+.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked:hover {
+	--modern-ui-tab-active-background: var(--modern-ui-connected-tab-active-hover-background);
 }
 
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title {
@@ -73,13 +128,26 @@
 	transform: none;
 }
 
+.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked) > .active-item-indicator {
+	border-color: transparent;
+}
+
+.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked):hover > .active-item-indicator {
+	border-bottom-color: var(--modern-ui-editor-tab-hover-border);
+}
+
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .active-item-indicator {
 	z-index: 1;
 	overflow: visible;
-	background-color: var(--modern-ui-connected-tab-surface);
+	background-color: var(--modern-ui-tab-active-background);
 	border: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
 	border-bottom: 0;
 	border-radius: var(--modern-ui-connected-tab-cap-radius) var(--modern-ui-connected-tab-cap-radius) 0 0;
+}
+
+.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .active-item-indicator {
+	border-top-color: var(--modern-ui-editor-tab-custom-active-border-top, var(--modern-ui-connected-tab-border));
+	box-shadow: inset 0 calc(-1 * var(--vscode-strokeThickness)) var(--modern-ui-editor-tab-active-border);
 }
 
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon) > :is(.action-label, .badge) {
@@ -105,14 +173,14 @@
 	border-right: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
 	border-bottom: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border) !important;
 	border-bottom-right-radius: var(--modern-ui-connected-tab-shoulder-radius);
-	box-shadow: calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) 0 calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) var(--modern-ui-connected-tab-surface);
+	box-shadow: calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) 0 calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) var(--modern-ui-tab-active-background);
 }
 
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .active-item-indicator::after {
 	left: 100%;
 	border-left: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
 	border-bottom-left-radius: var(--modern-ui-connected-tab-shoulder-radius);
-	box-shadow: calc(var(--modern-ui-connected-tab-shoulder-radius) / -2) calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) 0 calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) var(--modern-ui-connected-tab-surface);
+	box-shadow: calc(var(--modern-ui-connected-tab-shoulder-radius) / -2) calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) 0 calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) var(--modern-ui-tab-active-background);
 }
 
 /* The panel frame owns the leading edge of the first connected tab. */
@@ -133,7 +201,7 @@
 	border-left: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
 	border-bottom-right-radius: 0;
 	border-bottom-left-radius: var(--modern-ui-connected-tab-shoulder-radius);
-	box-shadow: calc(var(--modern-ui-connected-tab-shoulder-radius) / -2) calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) 0 calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) var(--modern-ui-connected-tab-surface);
+	box-shadow: calc(var(--modern-ui-connected-tab-shoulder-radius) / -2) calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) 0 calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) var(--modern-ui-tab-active-background);
 }
 
 .agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs:not(.phone-layout) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar:dir(rtl) .action-item:not(.icon).checked > .active-item-indicator::after {
@@ -143,7 +211,7 @@
 	border-left: 0;
 	border-bottom-right-radius: var(--modern-ui-connected-tab-shoulder-radius);
 	border-bottom-left-radius: 0;
-	box-shadow: calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) 0 calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) var(--modern-ui-connected-tab-surface);
+	box-shadow: calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) 0 calc(var(--modern-ui-connected-tab-shoulder-radius) / 2) var(--modern-ui-tab-active-background);
 }
 
 /* Override base workbench panel content background for terminal */

@@ -757,19 +757,18 @@ A client can request arbitrary file bytes from the Agent Host in base64 so binar
     --grep "chat action is broadcast|unsubscribed client|terminal output is streamed|root session summaries"
   ```
 
-### Checkpoint-backed per-turn changesets omit host-local filesystem edits
+### Per-turn and compare-turns changesets omit host-local filesystem edits
 
 - Tests:
   - `a per-turn changeset reports a file created in that turn`
   - `a per-turn changeset reports an edit to a committed file`
   - `a per-turn changeset reports a file deleted in that turn`
   - `a per-turn changeset for an unknown turn reports an error`
-  - `comparing a turn with itself produces an empty ready changeset`
   - `comparing two turns reports the changes between their checkpoints`
   - `a materialized git session advertises changesets only on its chat`
 - Scope: conformance reference provider, real worktree-isolated sessions.
-- Expected: host-local bang-command edits are represented by checkpoint-backed per-turn/compare changesets, unknown turns report an error, and materialized sessions advertise selectable changesets only on the default chat.
-- Observed: create/edit/delete turn changesets are empty and Ready, unknown turns are empty and Ready, compare operations cannot find usable checkpoints, and the host-local command used by the catalogue test does not materialize the provisional provider session.
+- Expected: host-local bang-command edits are represented by per-turn and compare-turns changesets, unknown turns report an error, and materialized sessions advertise selectable changesets only on the default chat.
+- Observed: per-turn and compare-turns changesets come from tracked file edits, which bang commands do not record, so create/edit/delete turn changesets are empty and Ready and compared turns report no changes; unknown turns are empty and Ready, and the host-local command used by the catalogue test does not materialize the provisional provider session.
 - Gate: each affected `conformanceTest` is disabled at its declaration in `changesetSuite.ts`.
 - Reproduce:
 
@@ -1049,6 +1048,7 @@ A test that checks only its final dispatch can miss an earlier action that was e
 | Freeform input | `textInputPrompt` | Codex | Codex `request_user_input` requires non-empty options, so a freeform answer cannot be requested through that tool. |
 | Multi-select input | `multiSelectInputPrompt` | Codex | Codex `request_user_input` exposes mutually exclusive choices and maps the answer to one selected option. |
 | Workspace-agent watching | `supportsWorkspaceAgentWatchE2E` | Codex | Initial workspace customization discovery runs, but adding, editing, or deleting an agent is not published live. |
+| Workspace-instruction watching | `supportsWorkspaceInstructionWatchE2E` | Codex | Codex discovers only fixed instruction files such as `AGENTS.md`, so it has no `.github/instructions` folder to watch. |
 | Plan mode | `planModeStyle` | Claude | Claude's plan-mode scenario remains disabled for the prompt limitation above; Codex uses the input-request style. |
 
 The entire Claude or Codex suite also skips when its bundled SDK package is unavailable; that is an environment prerequisite, not a product gap.

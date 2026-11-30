@@ -5,6 +5,7 @@
 
 import * as DOM from '../../../../../base/browser/dom.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -87,6 +88,7 @@ function renderAutomationForm({ container, disposableStore, theme }: ComponentFi
 				override readonly onDidChangeRecentWorkspaces = Event.None;
 				override readonly historyLoadState = constObservable('loaded' as const);
 				override getRecentWorkspaces() { return []; }
+				override watchWorkspaceFile(): IDisposable { return Disposable.None; }
 				override isNoWorkspaceChecked() { return false; }
 				override clearCheckedWorkspace() { }
 			}());

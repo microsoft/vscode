@@ -524,8 +524,20 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 	}
 
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult {
+		// A selection for the new chat the user saw is not made once it is hidden, such as behind a custom view
+		if (options?.expectedSelectionId !== undefined && !this._isVisible) {
+			return 'notReady';
+		}
 		const standaloneView = this._visibleStandaloneView;
 		return standaloneView ? standaloneView.selectWorkspace(folderUri, options) : this._groupsView.selectWorkspace(folderUri, options);
+	}
+
+	getWorkspaceSelectionId(): number | undefined {
+		if (!this._isVisible) {
+			return undefined;
+		}
+		const standaloneView = this._visibleStandaloneView;
+		return standaloneView ? standaloneView.getWorkspaceSelectionId() : this._groupsView.getWorkspaceSelectionId();
 	}
 
 	applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult> {

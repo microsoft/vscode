@@ -8,7 +8,7 @@ import type { ISettableObservable } from '../../../base/common/observable.js';
 import type { StopWatch } from '../../../base/common/stopwatch.js';
 import type { URI } from '../../../base/common/uri.js';
 import { createDecorator, type BrandedService } from '../../instantiation/common/instantiation.js';
-import type { IAgent, IAgentChatUsageSignal } from './agent.js';
+import type { IAgent, IAgentChatUsageSignal, IAgentTurnModelDecision } from './agent.js';
 import type { IAgentHostCredentialSource } from './agentHostCredentials.js';
 import type { AgentHostLaunchKind, AgentHostTurnFailureStage, IAgentHostClientTelemetryContext } from './agentHostTelemetry.js';
 import type { ActionOrigin, StateAction } from './state/sessionActions.js';
@@ -63,6 +63,8 @@ export interface IOutgoingTurn {
 	 * `undefined` for workspace-less turns.
 	 */
 	readonly workingDirectories?: readonly URI[];
+	/** The decisions a model was asked to pick this turn's model, once the turn is on that model. */
+	readonly modelDecisions?: readonly IAgentTurnModelDecision[];
 }
 
 /**

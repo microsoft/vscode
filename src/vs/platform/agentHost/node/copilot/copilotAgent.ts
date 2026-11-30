@@ -5,7 +5,7 @@
 
 import type { IOtlpLogRecord, OtlpLogLevelName } from '../../common/otlp/otlpLogEmitter.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../../common/agentHostSessionStateStore.js';
-import { CopilotClient, RuntimeConnection, type CopilotClientOptions, type CopilotSession, type GitHubTelemetryNotification, type NetworkAuthenticateBasicRequest, type NetworkAuthenticateBasicResult, type NetworkConfig, type SessionMetadata, type SessionMode as CopilotSdkMode } from '@microsoft/copilot-sdk';
+import { CopilotClient, RuntimeConnection, type CopilotClientOptions, type CopilotSession, type ExtensionLaunchProviderResolveRequest, type GitHubTelemetryNotification, type NetworkAuthenticateBasicRequest, type NetworkAuthenticateBasicResult, type NetworkConfig, type SessionMetadata, type SessionMode as CopilotSdkMode } from '@microsoft/copilot-sdk';
 import { constants as fsConstants } from 'fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -16,7 +16,7 @@ import { CancellationError, getErrorCode, getErrorMessage, isCancellationError }
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { combinedDisposable, Disposable, DisposableMap, DisposableResourceMap, DisposableSet, DisposableStore, type IDisposable, type IReference, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { LinkedMap, LRUCache, ResourceMap, ResourceSet, Touch } from '../../../../base/common/map.js';
-import { Schemas } from '../../../../base/common/network.js';
+import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { equals } from '../../../../base/common/objects.js';
 import { autorun, derived, observableValue, observableValueOpts, type IObservable, type IReader, type ISettableObservable } from '../../../../base/common/observable.js';
 import { delimiter, dirname, isAbsolute, join } from '../../../../base/common/path.js';
@@ -130,6 +130,8 @@ import { CustomizationEnablementKind, McpServerStatus, type McpServerCustomizati
 import { IAgentHostSessionTitleSignal } from '../agentHostSessionTitleSignal.js';
 import { ISessionPathRoot } from '../../common/sessionPathDisplay.js';
 import { IByokLmBridgeRegistry } from '../byokLmBridgeRegistry.js';
+import { IAgentHostClientCommandsRegistry } from '../agentHostClientCommandsRegistry.js';
+import { AgentHostExtensionApiServer, IAgentHostExtensionApiCaller, IAgentHostExtensionApiResolvedCaller } from './extensionHost/agentHostExtensionApiServer.js';
 import { IByokLmProxyService } from './byokLmProxyService.js';
 import { detachedWorktreeRecordUri, IAgentHostWorktreeIsolation, type IAgentHostWorktreeResumeService, SessionWorkingDirectoryMissingError } from '../shared/worktreeIsolation.js';
 import { buildSessionEventLogFromTurns, IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, serializeImportedToolCalls, serializeImportedTurnDurations } from './buildSessionEvents.js';
@@ -1612,6 +1614,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	readonly onDidCustomizationsChange: Event<void>;
 	/** Per-session active client state for tools + plugin snapshot tracking. */
 	private readonly _activeClients = new ResourceMap<ActiveClient>();
+	private _extensionApiServer: AgentHostExtensionApiServer | undefined;
 	/** Chats whose history was recovered read-only from persisted events after a resume failure. */
 	private readonly _readOnlyChatInputErrors = new Map<string, ErrorInfo>();
 	/** Live session -> the turn whose `prepareTurn` launched it; dropped with the session. */
@@ -1666,6 +1669,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		@IRequestService requestService: IRequestService,
 		@ICopilotAccountService private readonly _accountService: ICopilotAccountService,
 		@IAgentHostAuthenticationService private readonly _authenticationService: IAgentHostAuthenticationService,
+		@IAgentHostClientCommandsRegistry private readonly _clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
 		super();
 		this._managedSettingsResolver = this._register(new CopilotManagedSettingsResolver(this._logService));
@@ -2808,6 +2812,37 @@ export class CopilotAgent extends Disposable implements IAgent {
 			scratchFolder ? { folder: scratchFolder, root: workspacelessChatsRoot(this._environmentService.userHome) } : undefined,
 			session.createdWorktree,
 		);
+	}
+
+	private async _resolveExtensionLaunch(extensionId: string, modulePath: string, source: ExtensionLaunchProviderResolveRequest['source'], extensionBootstrapPath: string) {
+		const resolved = await this._projectExtensionLaunchPolicy.resolveLaunch(modulePath, source, extensionBootstrapPath);
+		if (!resolved.launch || !this._clientCommandsRegistry.isAvailable) {
+			return resolved;
+		}
+		this._extensionApiServer ??= this._register(new AgentHostExtensionApiServer(caller => this._resolveExtensionCaller(caller), this._logService));
+		return {
+			launch: {
+				...resolved.launch,
+				args: [FileAccess.asFileUri('vs/platform/agentHost/node/copilot/extensionHost/agentHostExtensionBootstrap.js').fsPath, ...resolved.launch.args],
+				env: { ...resolved.launch.env, ...await this._extensionApiServer.createLaunchEnv(extensionId) },
+			},
+		};
+	}
+
+	/** Verifies an extension process and resolves its owning session and explicitly-joined window. */
+	private async _resolveExtensionCaller(caller: IAgentHostExtensionApiCaller): Promise<IAgentHostExtensionApiResolvedCaller> {
+		const session = this._findLiveOrPendingSessionBySdkId(caller.sessionId);
+		if (!session || session.isDisposed || await session.getExtensionProcessId(caller.extensionId) !== caller.pid) {
+			throw new Error(`Extension '${caller.extensionId}' is no longer running in session '${caller.sessionId}'`);
+		}
+		if (session.isDisposed || this._findLiveOrPendingSessionBySdkId(caller.sessionId) !== session) {
+			throw new Error(`Extension '${caller.extensionId}' is no longer running in session '${caller.sessionId}'`);
+		}
+		const clientId = this._activeClients.get(session.ownerSessionUri)?.explicitClientIdForChat(session.chatChannelUri.toString());
+		return {
+			sessionUri: session.ownerSessionUri.toString(),
+			commands: clientId ? this._clientCommandsRegistry.get(clientId) : undefined,
+		};
 	}
 
 	// ---- auth ---------------------------------------------------------------
@@ -5477,7 +5512,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				...(extensionBootstrapPath && extensionSdkPath ? {
 					extensions: {
 						launchProvider: {
-							resolve: request => this._projectExtensionLaunchPolicy.resolveLaunch(request.modulePath, request.source, extensionBootstrapPath),
+							resolve: request => this._resolveExtensionLaunch(request.id, request.modulePath, request.source, extensionBootstrapPath),
 						},
 					},
 				} : {}),
@@ -6840,6 +6875,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** Exact Copilot SDK session-id lookup; use chat-based helpers for routing. */
 	private _findSessionBySdkId(sdkSessionId: string): CopilotAgentSession | undefined {
 		return this._chatEntriesBySdkId.get(sdkSessionId)?.chatSession;
+	}
+
+	/** Includes sessions still running initialization so extensions starting during init can authenticate. */
+	private _findLiveOrPendingSessionBySdkId(sdkSessionId: string): CopilotAgentSession | undefined {
+		const live = this._findSessionBySdkId(sdkSessionId);
+		if (live) {
+			return live;
+		}
+		for (const pending of this._sessionsPendingRegistration) {
+			if (pending.sessionId === sdkSessionId) {
+				return pending;
+			}
+		}
+		return undefined;
 	}
 
 	private _getSessionPathRoots(): readonly ISessionPathRoot[] {
@@ -14048,6 +14097,22 @@ class ActiveClient extends Disposable {
 			return preferred;
 		}
 		return [...this._handles.keys()].find(clientId => this.contributesTo(clientId, chatKey));
+	}
+
+	/**
+	 * Resolve a window that explicitly contributes to `chatKey`. Unlike
+	 * {@link clientIdForChat}, returns `undefined` when `chatKey` has no live
+	 * contributors instead of falling back to another peer chat's window.
+	 */
+	explicitClientIdForChat(chatKey: string): string | undefined {
+		if (!this._knownChats.has(chatKey)) {
+			return undefined;
+		}
+		const preferred = this._preferredClientByChat.get(chatKey);
+		if (preferred && this._handles.has(preferred) && this._chatsByClient.get(preferred)?.has(chatKey)) {
+			return preferred;
+		}
+		return [...this._handles.keys()].find(clientId => this._chatsByClient.get(clientId)?.has(chatKey));
 	}
 
 	/** Client collisions prefer the chat's message sender; launch wiring resolves host collisions. */

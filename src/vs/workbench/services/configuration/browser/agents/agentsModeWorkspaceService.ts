@@ -9,6 +9,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationData, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOptions, IConfigurationUpdateOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, IConfigurationNode, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
@@ -29,7 +30,8 @@ import { IUserDataProfileService } from '../../../userDataProfile/common/userDat
 import { IConfigurationCache, IEditableWorkspaceContextService, IWorkbenchConfigurationService, RestrictedSettings } from '../../common/configuration.js';
 import { WorkspaceService } from '../configurationService.js';
 import { AgentsConfigurationService } from './agentsConfigurationService.js';
-import { AgentsWorkspaceContextService } from './agentsWorkspaceContextService.js';
+import { AgentsWorkspaceContextService, IMountName } from './agentsWorkspaceContextService.js';
+import { IAgentsModeWillChangeEvent } from '../../../agentsMode/common/agentsMode.js';
 
 /**
  * Setting that opts local editor windows into Agents mode. Turning it on or off
@@ -158,7 +160,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	private readonly _onDidChangeWorkspaceFolders = this._register(new Emitter<IWorkspaceFoldersChangeEvent>());
 	readonly onDidChangeWorkspaceFolders = this._onDidChangeWorkspaceFolders.event;
 
-	private readonly _onWillChangeAgentsMode = this._register(new Emitter<boolean>());
+	private readonly _onWillChangeAgentsMode = this._register(new Emitter<IAgentsModeWillChangeEvent>());
 	/**
 	 * Fires as the window is about to enter or leave Agents mode, before
 	 * the switch changes anything.
@@ -182,8 +184,17 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	private _isAgentsMode = false;
 	get isAgentsMode(): boolean { return this._isAgentsMode; }
 
-	/** The folders of the window's own workspace, which it shows outside the mode. */
-	get windowFolders(): readonly URI[] { return this.editor.getWorkspace().folders.map(folder => folder.uri); }
+	/**
+	 * The folders of the window's own workspace, which it shows outside the mode. A single folder is named by its own location,
+	 * also while it is at another one, such as a worktree it followed a chat into.
+	 */
+	get windowFolders(): readonly URI[] {
+		const workspace = this.editor.getWorkspace();
+		if (this.editor.getWorkbenchState() === WorkbenchState.FOLDER && workspace.uri) {
+			return [workspace.uri];
+		}
+		return workspace.folders.map(folder => folder.uri);
+	}
 
 	constructor(
 		private readonly editor: WorkspaceService,
@@ -206,6 +217,8 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	 * Enters or leaves Agents mode in place. Resolves once the switch
 	 * was applied and its change events were fired. When entering, the mode's
 	 * workspace takes `workspaceId`, by default the editor workspace's current id.
+	 * Passing `workspaceId` goes back into the mode the window just left, which
+	 * the will-change event reports as resumed.
 	 */
 	setAgentsMode(enabled: boolean, workspaceId?: string): Promise<void> {
 		return this.switchQueue.queue(async () => {
@@ -213,11 +226,12 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 				return;
 			}
 			if (enabled) {
-				// The mode's workspace is empty, with the window's current id (it changes when the window enters a workspace), so its configuration and files never change
-				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id }, this.services.uriIdentityService);
+				// The mode's workspace keeps the window's current id (it changes when the window enters a workspace), so its storage doesn't move.
+				// Its workspace file is the Agents window's, so consumers that expect a workspace to have one keep working; its settings are never read or written here.
+				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id, configPath: this.services.environmentService.agentSessionsWorkspace }, this.services.uriIdentityService);
 				this.agents.value = await this.createAgentsDelegates(workspace);
 			}
-			this._onWillChangeAgentsMode.fire(enabled);
+			this._onWillChangeAgentsMode.fire({ active: enabled, resumed: enabled && workspaceId !== undefined });
 			this.switchDelegates(enabled);
 			if (!enabled) {
 				this.agents.clear();
@@ -269,7 +283,8 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 		if (fromMode !== to.getWorkbenchMode()) {
 			this._onDidChangeWorkbenchMode.fire(to.getWorkbenchMode());
 		}
-		if (fromWorkspace.configuration?.toString() !== toWorkspace.configuration?.toString()) {
+		// A folder window and the mode both have no workspace file, but their names differ by the workbench state and id
+		if (fromState !== to.getWorkbenchState() || fromWorkspace.id !== toWorkspace.id || fromWorkspace.configuration?.toString() !== toWorkspace.configuration?.toString() || fromWorkspace.name !== toWorkspace.name) {
 			this._onDidChangeWorkspaceName.fire();
 		}
 		if (folderChanges) {
@@ -285,9 +300,23 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 
 	private compareFolders(from: IWorkspace, to: IWorkspace): IWorkspaceFoldersChangeEvent | undefined {
 		const extUri = this.services.uriIdentityService.extUri;
-		const added = to.folders.filter(folder => !from.folders.some(existing => extUri.isEqual(existing.uri, folder.uri)));
-		const removed = from.folders.filter(folder => !to.folders.some(existing => extUri.isEqual(existing.uri, folder.uri)));
-		return added.length || removed.length ? { added, removed, changed: [] } : undefined;
+		const notKept = new ResourceMap<IWorkspaceFolder>(from.folders.map(folder => [folder.uri, folder] as const), uri => extUri.getComparisonKey(uri));
+		const added: IWorkspaceFolder[] = [];
+		// A kept folder changes when the other side names it differently or has it at another index
+		const changed: IWorkspaceFolder[] = [];
+		for (const folder of to.folders) {
+			const current = notKept.get(folder.uri);
+			if (!current) {
+				added.push(folder);
+				continue;
+			}
+			notKept.delete(folder.uri);
+			if (folder.name !== current.name || folder.index !== current.index) {
+				changed.push(current);
+			}
+		}
+		const removed = [...notKept.values()];
+		return added.length || removed.length || changed.length ? { added, removed, changed } : undefined;
 	}
 
 	/** The keys each language identifier sets in a `[lang]` block, across all configuration models of the given configurations. */
@@ -391,8 +420,20 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	setFolderLocation(location: URI, options?: { readonly trusted?: boolean; readonly isCurrent?: () => boolean; readonly onApplied?: () => void; readonly folder?: URI }): Promise<boolean> { return this.active.setFolderLocation(location, options); }
 	getFolderPrimaryLocation(folder: URI): URI | undefined { return this.active.getFolderPrimaryLocation?.(folder); }
 	setFolderPrimaryLocation(folder: URI, primary: URI | undefined): void { this.active.setFolderPrimaryLocation?.(folder, primary); }
+	setWorkspaceName(name: string | undefined): void { this.active.setWorkspaceName?.(name); }
 	setWorkbenchScope(scope: URI | undefined): void { this.active.setWorkbenchScope(scope); }
 	resetWorkbenchScope(): void { this.active.resetWorkbenchScope(); }
+
+	/**
+	 * Shows folders in the window while in Agents mode, rather than at the user's request: participants of the change
+	 * that act on the user's behalf, such as the prompt to trust added folders, don't take part, and a change that is
+	 * no longer `isCurrent` once its participants are done changes no folders. A `name` names the workspace in the same
+	 * change as its folders. Does nothing outside Agents mode.
+	 */
+	mountWindowFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean, name?: IMountName): Promise<void> {
+		const workspace = this._isAgentsMode ? this.agentsWorkspace.value : undefined;
+		return workspace ? workspace.mountFolders(foldersToAdd, foldersToRemove, index, () => isCurrent() && this.agentsWorkspace.value === workspace, name) : Promise.resolve();
+	}
 
 	// #endregion
 
@@ -458,10 +499,15 @@ class ActiveAgentsWorkspace implements ActiveWorkspace {
 
 	declare readonly _serviceBrand: undefined;
 
+	// The window's own folder mounts are not the user's: the window's participants, such as its prompt to trust added folders, don't take part
+	readonly onWillChangeWorkspaceFolders: Event<IWorkspaceFoldersWillChangeEvent>;
+
 	constructor(
 		private readonly workspace: AgentsWorkspaceContextService,
 		private readonly configuration: AgentsConfigurationService,
-	) { }
+	) {
+		this.onWillChangeWorkspaceFolders = Event.filter(workspace.onWillChangeWorkspaceFolders, e => !workspace.isMountChange(e));
+	}
 
 	get onDidChangeConfiguration() { return this.configuration.onDidChangeConfiguration; }
 	get onDidChangeRestrictedSettings() { return this.configuration.onDidChangeRestrictedSettings; }
@@ -469,7 +515,6 @@ class ActiveAgentsWorkspace implements ActiveWorkspace {
 	get onDidChangeWorkbenchScope() { return this.workspace.onDidChangeWorkbenchScope; }
 	get onDidChangeWorkbenchMode() { return this.workspace.onDidChangeWorkbenchMode; }
 	get onDidChangeWorkspaceName() { return this.workspace.onDidChangeWorkspaceName; }
-	get onWillChangeWorkspaceFolders() { return this.workspace.onWillChangeWorkspaceFolders; }
 	get onDidChangeWorkspaceFolders() { return this.workspace.onDidChangeWorkspaceFolders; }
 	get restrictedSettings() { return this.configuration.restrictedSettings; }
 
@@ -495,6 +540,7 @@ class ActiveAgentsWorkspace implements ActiveWorkspace {
 	}
 	getFolderPrimaryLocation(folder: URI) { return this.workspace.getPrimaryLocation(folder); }
 	setFolderPrimaryLocation(folder: URI, primary: URI | undefined) { this.workspace.setPrimaryLocation(folder, primary); }
+	setWorkspaceName(name: string | undefined) { this.workspace.setWorkspaceName(name); }
 	setWorkbenchScope(scope: URI | undefined) { this.workspace.setWorkbenchScope(scope); }
 	resetWorkbenchScope() { this.workspace.resetWorkbenchScope(); }
 

@@ -7,7 +7,7 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { getContextMenuAutoSelectItem, IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { getAnchorRect } from '../../../../../base/browser/ui/contextview/contextview.js';
 import { Menu } from '../../../../../base/browser/ui/menu/menu.js';
-import { ActionRunner } from '../../../../../base/common/actions.js';
+import { ActionRunner, Separator } from '../../../../../base/common/actions.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
@@ -24,7 +24,7 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { ICommandAction } from '../../../../../platform/action/common/action.js';
 import { IActionViewItemFactory, IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
-import { IMenu, IMenuActionOptions, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { getMenuActionGroupTitle, IMenu, IMenuActionOptions, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
@@ -104,7 +104,8 @@ import { SessionInboxAction } from '../../../../../workbench/contrib/sessions/co
 import { NEW_SESSION_BUTTON_STYLE_SETTING, NEW_SESSION_BUTTON_STYLE_TREATMENT, NewSessionActionViewItemContribution, type NewSessionButtonStyle } from '../../browser/sessionsActions.js';
 import { SessionsList, SessionsListItemReference } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { SessionChatItem, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
-import { ISessionsHeaderElements, ISessionsViewLocator, ISessionsViewOptions, renderSessionsHeader, SessionsView, SessionsViewGroupingContext, SessionsViewId, SessionsViewLocator } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { ISessionsHeaderElements, ISessionsViewLocator, ISessionsViewOptions, renderSessionsHeader, SessionsView, SessionsViewGroupingContext, SessionsViewId, SessionsViewLocator, SessionsViewSeparateGroupsAndWorkspacesContext, SessionsViewSortingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { IAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
 import { SessionsArchiveActionsContribution, getSessionsArchiveActionConstructors } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import '../../browser/views/sessionsViewActions.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
@@ -125,7 +126,7 @@ import { ISessionWorktreeCleanupService } from '../../../../../workbench/contrib
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { localize2 } from '../../../../../nls.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../../../workbench/services/lifecycle/common/lifecycle.js';
-import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 
 //#region State
 
@@ -236,6 +237,8 @@ export interface ISessionsListFixtureHeader {
 	readonly customizationMigrationsAvailable?: boolean;
 	/** Describes the Customizations navigation row's badge, which shows none unless given. */
 	readonly customizationsBadge?: string;
+	/** Opens the New split button's menu. */
+	readonly newMenuOpen?: boolean;
 }
 
 /** Everything a sessions list fixture renders. */
@@ -374,7 +377,13 @@ export class FixtureContextMenuService extends Disposable implements IContextMen
 			context: delegate.getActionsContext?.() ?? null,
 			actionRunner,
 			getKeyBinding: delegate.getKeyBinding ?? (action => this.keybindingService.lookupKeybinding(action.id)),
+			getGroupTitle: getMenuActionGroupTitle,
 		}, defaultMenuStyles));
+		// Like the product context view, moved left as far as it needs to fit, as a menu opened near the right edge would not
+		const overflow = view.offsetLeft + view.offsetWidth - this.container.clientWidth;
+		if (overflow > 0) {
+			view.style.left = `${Math.max(0, view.offsetLeft - overflow)}px`;
+		}
 		store.add(menu.onDidCancel(() => this.shownMenu.clear()));
 		store.add(actionRunner.onDidRun(event => {
 			this.shownMenu.clear();
@@ -420,11 +429,31 @@ class SessionsListFixtureMenuService extends MenuService {
 
 	override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
 		if (id === Menus.SidebarSessionsHeader) {
-			const newSession = new MenuItemAction({ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add }, undefined, undefined, undefined, undefined, contextKeyService, this.commandService);
+			const newMenuActions = [
+				{ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add },
+				{ id: 'sessionsView.newQuickChat', title: 'New Quick Chat' },
+				{ id: 'workbench.action.sessions.newSession.pickFolderQuickPick', title: 'New Session in Folder...' },
+			].map(command => new MenuItemAction(command, undefined, undefined, undefined, undefined, contextKeyService, this.commandService));
+			// As the Workspace editor contributes it, apart from the ways to start a session, while workspaces are on
+			const newWorkspaceActions = SessionWorkspacesEnabledContext.getValue(contextKeyService) && SessionWorkspaceEditorAvailableContext.getValue(contextKeyService)
+				? [new Separator(), new MenuItemAction({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, title: 'New Workspace...' }, undefined, undefined, undefined, undefined, contextKeyService, this.commandService)]
+				: [];
+			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New', icon: Codicon.add }, undefined, [...newMenuActions, ...newWorkspaceActions]);
+			const menu = super.createMenu(id, contextKeyService, options);
 			return {
-				onDidChange: Event.None,
-				getActions: () => SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [['navigation', [newSession]]],
-				dispose: () => { },
+				onDidChange: menu.onDidChange,
+				getActions: actionOptions => {
+					const actions: SubmenuItemAction[] = SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [newMenu];
+					for (const [, entries] of menu.getActions(actionOptions)) {
+						for (const entry of entries) {
+							if (entry instanceof SubmenuItemAction && entry.item.submenu === Menus.SessionsViewGrouping) {
+								actions.push(entry);
+							}
+						}
+					}
+					return actions.length ? [['navigation', actions]] : [];
+				},
+				dispose: () => menu.dispose(),
 			};
 		}
 		const menu = super.createMenu(id, contextKeyService, options);
@@ -798,6 +827,12 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 				override readonly claimedDraftIds = constObservable(new Set<string>());
 			}());
 			reg.define(ISessionsViewLocator, SessionsViewLocator);
+			reg.defineInstance(IAgentsModeService, new class extends mock<IAgentsModeService>() {
+				override readonly windowFolders = [];
+				override readonly isActive = false;
+				override readonly onWillChange = Event.None;
+				override readonly onDidChange = Event.None;
+			}());
 			reg.defineInstance(ISessionDraftsService, new class extends mock<ISessionDraftsService>() {
 				override readonly enabled = constObservable(false);
 				override readonly sections = constObservable([]);
@@ -831,6 +866,12 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 	SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(!!state.workspaces);
 	SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(!!state.workspaces);
 	SessionsViewGroupingContext.bindTo(contextKeyService).set(view.grouping ?? SessionsGrouping.Workspace);
+	if (view.sorting !== undefined) {
+		SessionsViewSortingContext.bindTo(contextKeyService).set(view.sorting);
+	}
+	if (view.separateGroupsAndWorkspaces !== undefined) {
+		SessionsViewSeparateGroupsAndWorkspacesContext.bindTo(contextKeyService).set(view.separateGroupsAndWorkspaces);
+	}
 	SessionsListRearrangeContext.bindTo(contextKeyService).set(header?.navigationShortcuts ?? false);
 	// Phone layout drives both the visual CSS class and the tree delegate's row heights.
 	if (view.phone) {
@@ -914,7 +955,7 @@ export async function renderSessionsListFixture(context: ComponentFixtureContext
 		navigationContainer = DOM.append(content, DOM.$('.agent-sessions-navigation-container'));
 		const sessionsHeaderContainer = DOM.append(content, DOM.$('.agent-sessions-header-container'));
 		disposableStore.add(instantiationService.createInstance(NewSessionActionViewItemContribution));
-		renderedHeader = renderSessionsHeader(sessionsHeaderContainer, false, instantiationService, contextKeyService, disposableStore, undefined, () => view.grouping ?? SessionsGrouping.Workspace);
+		renderedHeader = renderSessionsHeader(sessionsHeaderContainer, false, instantiationService, contextKeyService, disposableStore, () => view.grouping ?? SessionsGrouping.Workspace);
 		renderedHeader.toolbar?.refresh();
 		findWidgetContainer = DOM.append(renderedHeader.row, DOM.$('.agent-sessions-find-widget-container'));
 		findWidgetContainer.style.display = 'none';
@@ -1048,7 +1089,7 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 			affectsConfiguration: configuration => configuration === NEW_SESSION_BUTTON_STYLE_SETTING,
 		});
 	}
-	const newSessionButton = container.querySelector('.agent-sessions-compact-new-button, .agent-sessions-header-row.inbox-layout .action-label.codicon-add');
+	const newSessionButton = container.querySelector('.agent-sessions-header-row .action-item.new-split-button, .agent-sessions-header-row.inbox-layout .action-label.codicon-add');
 	if (header.navigationShortcuts && newSessionButton) {
 		throw new Error('Expected the experimental navigation to replace the Sessions header New Session action.');
 	}
@@ -1056,11 +1097,21 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 		throw new Error('Expected the production New Session action in the Sessions header.');
 	}
 	const style = header.newSessionButtonStyle ?? header.newSessionButtonTreatment;
-	if (style === 'lightweight' && !container.querySelector('.agent-sessions-compact-new-button.lightweight:not(.lightweight-keybinding-background)')) {
+	if (style === 'lightweight' && !container.querySelector('.agent-sessions-header-row .action-item.new-split-button.lightweight:not(.lightweight-keybinding-background)')) {
 		throw new Error('Expected the New Session action to render the lightweight style.');
 	}
-	if (style === 'lightweightWithKeybindingBackground' && !container.querySelector('.agent-sessions-compact-new-button.lightweight.lightweight-keybinding-background')) {
+	if (style === 'lightweightWithKeybindingBackground' && !container.querySelector('.agent-sessions-header-row .action-item.new-split-button.lightweight.lightweight-keybinding-background')) {
 		throw new Error('Expected the New Session action to render the lightweight keybinding-background style.');
+	}
+	if (header.newMenuOpen) {
+		const chevron = container.querySelector<HTMLElement>('.agent-sessions-header-row .action-item.new-split-button .codicon-drop-down-button');
+		if (!chevron) {
+			throw new Error('Expected the New split button\'s menu chevron.');
+		}
+		chevron.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+		if (!container.querySelector('.context-view')) {
+			throw new Error('Expected the New split button\'s menu to open.');
+		}
 	}
 }
 

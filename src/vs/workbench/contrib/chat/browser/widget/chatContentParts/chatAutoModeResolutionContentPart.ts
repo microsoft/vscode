@@ -91,6 +91,7 @@ export class ChatAutoModeResolutionContentPart extends ChatThinkingStyleContentP
 			&& other.preference === this.content.preference
 			&& other.effort === this.content.effort
 			&& other.contextSize === this.content.contextSize
-			&& other.switchedFrom === this.content.switchedFrom;
+			&& other.switchedFrom === this.content.switchedFrom
+			&& other.decisionChat === this.content.decisionChat;
 	}
 }

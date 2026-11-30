@@ -729,6 +729,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				override readonly historyLoadState = constObservable('loaded' as const);
 				override getRecentWorkspaces(): IRecentWorkspace[] { return activeSession ? [{ workspace, providerId: provider.id, checked: true, source: 'agents' }] : []; }
 				override getWorkspaceCatalog(): IRecentWorkspace[] { return this.getRecentWorkspaces(); }
+				override watchWorkspaceFile(): IDisposable { return Disposable.None; }
 				override addRecentWorkspace(): void { }
 				override removeRecentWorkspace(): void { }
 				override clearCheckedWorkspace(): void { }

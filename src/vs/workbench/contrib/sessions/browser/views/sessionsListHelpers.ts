@@ -11,7 +11,7 @@ import { localize } from '../../../../../nls.js';
 import { isSideChat } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ChatSessionArchiveActionWording, getChatSessionArchivedSectionLabel } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { ChatInteractivity, ChatOriginKind, getGitHubRepositoryOfUrl, getSessionFolderGitHubRepository, getSessionPresentationWorkspace, getUntitledSessionTitle, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionEnvironment, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { ChatInteractivity, ChatOriginKind, getGitHubRepositoryOfUrl, getSessionFolderGitHubRepository, getSessionPresentationWorkspace, getUntitledSessionTitle, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionEnvironment, ISessionWorkspace, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { AgentSessionApprovalModel, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { inheritableSessionTarget, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { getSessionComparisonChat, getSessionComparisonHarnessDisplayLabel, getSessionComparisonParticipantsInDisplayOrder, ISessionComparison, SessionComparisonParticipantRole } from '../../common/sessionComparison.js';
@@ -451,6 +451,7 @@ export function groupSessionsForList(
 	quickChatsSection = true,
 	workspaces?: ISessionListWorkspaces,
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
+	listedWorkspaceLabels: readonly string[] = [],
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -492,7 +493,7 @@ export function groupSessionsForList(
 		} else if (grouping === SessionsGrouping.Inbox) {
 			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
 		} else if (grouping === SessionsGrouping.Workspace) {
-			return groupByWorkspace(regular);
+			return groupByWorkspace(regular, listedWorkspaceLabels);
 		} else if (grouping === SessionsGrouping.Repository) {
 			return groupByRepository(regular);
 		} else if (grouping === SessionsGrouping.Environment) {
@@ -589,13 +590,26 @@ function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number
 	}
 }
 
-/** The workspace group label a session belongs to (matches {@link groupByWorkspace}). */
+/**
+ * The workspace group label a session belongs to (matches {@link groupByWorkspace}): the name of the `.code-workspace` file it
+ * was created in, else its workspace's label, which a provider can keep as its default folder's.
+ */
 export function sessionWorkspaceLabel(session: ISession): string {
-	return session.workspace.get()?.label || localize('unknown', "Unknown");
+	return sessionWorkspaceGroupLabel(session.workspace.get());
 }
 
-export function groupByWorkspace(sessions: ISession[]): ISessionSection[] {
-	const groups = new Map<string, ISession[]>();
+/**
+ * The workspace group label of a session's workspace (see {@link sessionWorkspaceLabel}).
+ */
+export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined): string {
+	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
+}
+
+/**
+ * @param listedLabels The labels of workspaces that list even without sessions, as the user's own workspaces do.
+ */
+export function groupByWorkspace(sessions: ISession[], listedLabels: readonly string[] = []): ISessionSection[] {
+	const groups = new Map<string, ISession[]>(listedLabels.map(label => [label, []]));
 	for (const session of sessions) {
 		const label = sessionWorkspaceLabel(session);
 		let group = groups.get(label);
@@ -722,6 +736,11 @@ export function isGroupingSpecificCollapseStateId(id: string): boolean {
 }
 
 function workspaceCollapseStateId(sessions: readonly ISession[]): string | undefined {
+	// Sessions created in a workspace file list under the name they recorded, and keep their state under their section's id: their
+	// workspace's resource can be their default folder's, and one file can have sections of several names
+	if (sessions.some(session => session.workspace.get()?.workspaceConfig)) {
+		return undefined;
+	}
 	const resource = sessions[0]?.workspace.get()?.uri.toString();
 	return resource && sessions.every(session => session.workspace.get()?.uri.toString() === resource)
 		? `workspace:${resource}`

@@ -191,6 +191,8 @@ export interface ITestSessionOptions {
 	readonly folders?: readonly URI[];
 	/** The `.code-workspace` file the session was created in. */
 	readonly workspaceFile?: URI;
+	/** The name of {@link workspaceFile} the session records, as it was when the session was created. Defaults to {@link workspaceLabel}. */
+	readonly recordedWorkspaceName?: string;
 	readonly status?: SessionStatus;
 	readonly isArchived?: boolean;
 	readonly isRead?: boolean;
@@ -252,8 +254,8 @@ export function createTestSession(title: string, options: ITestSessionOptions = 
 					gitHubInfo: constObservable({ owner: repositoryOwner, repo: repositoryName }),
 				},
 			}] : options.folders?.map(root => ({ root, workingDirectory: root, name: basename(root), description: undefined })) ?? [],
-			// The name and folders a session records are not what lists show: they come from the workspace file
-			workspaceConfig: options.workspaceFile ? { uri: options.workspaceFile, name: 'recorded name', folders: options.folders ?? [workspaceUri] } : undefined,
+			// The name and folders a session records are as the workspace file had them when it was created
+			workspaceConfig: options.workspaceFile ? { uri: options.workspaceFile, name: options.recordedWorkspaceName ?? workspaceLabel, folders: options.folders ?? [workspaceUri] } : undefined,
 			requiresWorkspaceTrust: false,
 			isVirtualWorkspace: false,
 		}),
