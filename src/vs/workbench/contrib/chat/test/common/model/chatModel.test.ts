@@ -1580,6 +1580,20 @@ suite('Response', () => {
 		]);
 	});
 
+	test('what a model router reports later updates its row', () => {
+		const response = store.add(new Response([]));
+		const picked = { kind: 'autoModeResolution' as const, router: 'Daily Driver', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' } };
+		response.updateContent({ kind: 'autoModeResolution', router: 'Daily Driver' });
+		response.updateContent(picked);
+		response.updateContent({ kind: 'markdownContent', content: new MarkdownString('Working on it.') });
+		response.updateContent({ ...picked, decisionChat: 'ahp-chat:/decisions' });
+
+		assert.deepStrictEqual(response.value.map(part => part.kind === 'autoModeResolution' ? part : { kind: part.kind }), [
+			{ ...picked, decisionChat: 'ahp-chat:/decisions' },
+			{ kind: 'markdownContent' },
+		]);
+	});
+
 	test('a routing row with an id is updated and taken back by that id, leaving the other rows in place', () => {
 		const response = store.add(new Response([]));
 		const pass = (id: string, name: string) => ({ kind: 'autoModeResolution' as const, id, resolved: { id: name, name } });

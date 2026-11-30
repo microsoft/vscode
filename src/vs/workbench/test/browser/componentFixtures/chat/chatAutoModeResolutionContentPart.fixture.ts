@@ -135,7 +135,7 @@ const routedWithReason: IChatAutoModeResolutionPart = {
 	},
 };
 
-/** One row per way of naming the routed model: each provider with a logo, the routing sentences, and a provider that has none. */
+/** One row per way of naming the routed model: each provider with a logo, the routing sentences, a model router's line, which keeps the router's icon, and a provider that has none. */
 const routedWithLogos: IChatAutoModeResolutionPart[] = [
 	{ kind: 'autoModeResolution', resolved: { id: 'claude-opus-5.5', name: 'Claude Opus 5.5' }, fusion: true },
 	{ kind: 'autoModeResolution', resolved: { id: 'claude-opus-5.5', name: 'Claude Opus 5.5', reason: 'Auto selected claude-opus-5.5 for its fit to your request because of high reasoning needs.' }, fusion: true },

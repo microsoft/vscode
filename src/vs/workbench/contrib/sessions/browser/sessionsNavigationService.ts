@@ -45,6 +45,21 @@ export interface ISessionsNavigationService {
 	/** Moves focus into what the window shows of its active session. */
 	focusActiveSession(): void;
 
-	/** Stops showing `chat` of `session`, which was archived, where the window shows it as an open chat. */
+	/**
+	 * Opens a new session that starts like `like`: in the workspace and with the agent of `like`, or, with `environmentOnly`,
+	 * with its agent only. Without `like`, the new session keeps the window's own choice of workspace and agent.
+	 */
+	openNewSessionLike(like: ISession | undefined, environmentOnly: boolean): Promise<void>;
+
+	/**
+	 * Stops showing `chat` of `session`, which was archived, where the window shows it as an open chat. Where it is the
+	 * chat the window shows, the window shows the new-session view instead, as it does for an archived session.
+	 */
 	closeArchivedChat(session: ISession, chat: IChat): Promise<void>;
+
+	/**
+	 * Stops showing `session` where the window shows it, such as while deleting it can still be undone. Reopen Closed Chat
+	 * or Session then does not bring it back.
+	 */
+	closeSession(session: ISession): Promise<void>;
 }

@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, IManagedSettingsService, NullManagedSettingsService, TemporaryDefaultToLocalHarnessSettingId } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { AccountPolicyGateState, IAccountPolicyGateService } from '../../../../../services/policies/common/accountPolicyService.js';
 import { spy, stub, useFakeTimers } from 'sinon';
 import { DeferredPromise, disposableTimeout, installFakeRunWhenIdle, raceTimeout, timeout } from '../../../../../../base/common/async.js';
@@ -221,6 +222,7 @@ suite('ChatService', () => {
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IViewsService, new TestExtensionService());
 		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		slashCommandService = testDisposables.add(instantiationService.createInstance(ChatSlashCommandService));
 		instantiationService.stub(IChatSlashCommandService, slashCommandService);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
@@ -903,7 +905,7 @@ suite('ChatService', () => {
 			await gate.p;
 		}));
 
-		const sending = service.sendRequest(model.sessionResource, '/fork prompt source draft', {
+		const sending = service.sendRequest(model.sessionResource, '/fork source draft', {
 			onDidExecuteSlashCommand: () => completed++,
 		});
 		await started.p;
@@ -932,7 +934,7 @@ suite('ChatService', () => {
 			await gate.p;
 		}));
 
-		const sending = service.sendRequest(model.sessionResource, '/fork prompt source draft', {
+		const sending = service.sendRequest(model.sessionResource, '/fork source draft', {
 			onDidExecuteSlashCommand: () => completed++,
 		});
 		await started.p;
