@@ -22,7 +22,7 @@ tokenDomain: true
 
 Choose corners by surface role, then identify whether adjacent curves are independent, nested offsets, or one connected boundary. Consistency requires compatible geometry and paint, not identical radii.
 
-Sources: [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts), [design-token CSS guidance](../../../instructions/design-tokens.instructions.md), [rounded-surface geometry](../../ux-css-layout/SKILL.md#rounded-surface-geometry).
+This topic owns shape relationships and their geometry. [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts) owns values, [design-token CSS guidance](../../../instructions/design-tokens.instructions.md) owns token usage, and [rounded-surface geometry](../../ux-css-layout/SKILL.md#rounded-surface-geometry) owns CSS clipping and overlay mechanics.
 
 <a id="shape-roles"></a>
 <a id="shape-guidance"></a>
@@ -59,7 +59,7 @@ Let an ancestor clip supply the intended visible curve; do not remove additional
 
 ### Product counterexamples
 
-Dark 2026 product fixtures demonstrate the limits of blanket nesting rules:
+Product fixtures demonstrate the limits of blanket nesting rules:
 
 - The [composer](../../../../src/vs/workbench/contrib/chat/browser/widget/media/chat.css) clips square editor paint at unequal insets. A second child clip adds notches; its independent circular send control does not need a derived radius.
 - A [dialog's](../../../../src/vs/base/browser/ui/dialog/dialog.css) button lies beyond its corner zone. Inheriting the dialog radius changes an unrelated [control silhouette](../../../../src/vs/base/browser/ui/button/button.css).
@@ -104,7 +104,7 @@ If `L < 0`, change the available height, insets, or component-owned fit policy. 
 4. Assign the enclosing frame only its part of the exterior. A flush first tab may omit its leading shoulder; an inset tab may need a concentric cap.
 5. Keep the same construction when selection, density, direction, wrapping, sticky regions, or overflow changes the visible boundary.
 
-Share this construction across editor, pane, panel, chat, and modal strips. Keep host layout and theme colors as inputs, not separate radius patches.
+Implement this construction once and reuse it for every connected-tab strip. Hosts supply layout and theme colors as inputs, not separate radius or overlap patches.
 
 Use the [editor tab fixtures](../../../../src/vs/workbench/test/browser/componentFixtures/editor/tabs.fixture.ts) to check density, wrapping, sticky regions, accents, and clipping.
 
