@@ -7,6 +7,7 @@
   * [Requirements](#requirements)
     * [First-time setup](#first-time-setup)
     * [Testing](#testing)
+    * [Local inference servers](#local-inference-servers)
     * [Use base/common utils](#use-basecommon-utils)
   * [Developing Prompts](#developing-prompts)
     * [Motivations for TSX prompt crafting](#motivations-for-tsx-prompt-crafting)
@@ -122,6 +123,54 @@ Finally, the PR will also fail with any uncommitted baseline changes. If you do 
 ```
 pnpm run simulate-update-baseline
 ```
+
+### Local inference servers
+
+The native **Custom Endpoint** language model provider can connect chat to SGLang, KTransformers, vLLM, TGI, TensorRT-LLM (`trtllm-serve`), and NVIDIA NIM when the deployment exposes the OpenAI-compatible Chat Completions API. No Continue extension or separate credential-manager integration is needed. This does not redirect inline code completions or every auxiliary Copilot request to the server.
+
+Open **Chat: Manage Language Models**, add a **Custom Endpoint** provider, and configure its models in the JSON configuration opened by the model-management UI. The provider group has this shape; merge it with existing groups instead of overwriting them:
+
+```json
+{
+	"name": "Local coding",
+	"vendor": "customendpoint",
+	"models": [
+		{
+			"id": "YOUR_SERVED_MODEL_ID",
+			"name": "Local coding model",
+			"url": "http://127.0.0.1:30000/v1",
+			"apiType": "chat-completions",
+			"toolCalling": false,
+			"vision": false,
+			"contextWindow": 16384,
+			"maxOutputTokens": 4096
+		}
+	]
+}
+```
+
+Replace the model ID, URL and token budgets with values supported by your actual deployment. The budgets above are illustrative, not detected limits. A server's served model ID can differ from its weight path. Base URLs accept a version suffix, path prefixes and query parameters; fully qualified API paths are preserved. API inference uses the terminal URL path, not a gateway prefix or query value containing `responses` or `messages`.
+
+| Server | Example base URL | Requirements |
+| --- | --- | --- |
+| SGLang | `http://127.0.0.1:30000/v1` | Supported model, hardware and chat template. |
+| KTransformers | `http://127.0.0.1:30000/v1` | Current KT-Kernel uses SGLang serving with CPU expert offload; verify CPU ISA, RAM, GPU and weight format. Older standalone deployments may use port 10002. |
+| vLLM | `http://127.0.0.1:8000/v1` | Supported runtime and model with a chat template. |
+| TGI | `http://127.0.0.1:8080/v1` | Messages API (TGI 1.4+) and a compatible chat template. |
+| TensorRT-LLM | `http://127.0.0.1:8000/v1` | `trtllm-serve` OpenAI endpoint, not a native Triton endpoint. |
+| NVIDIA NIM | `http://127.0.0.1:8000/v1` | An LLM container with an OpenAI endpoint and supported hardware. |
+
+These are example ports, not runtime discovery or automatic server startup. For authenticated endpoints, use the provider's API Key input so VS Code stores the credential as a secret; do not put real keys in documentation or URLs. Existing BYOK organization policies still apply. Keep unauthenticated servers on loopback; a remote deployment should use authenticated TLS or a separately authorized SSH tunnel. Do not send private source to an untrusted endpoint. This configuration does not provision Azure resources, download models, or guarantee that all Copilot traffic stays local.
+
+First select the model and try a small chat request. Leave `toolCalling` and `vision` disabled unless both the model and server support them. Agent workflows require verified tool calling, the server's model-specific tool parser/template, and appropriate permissions. Streaming is enabled by default; set `"streaming": false` on a model only if its server does not support SSE. Local-model speed and coding quality depend on the chosen model, quantization and hardware; mock tests are not inference benchmarks.
+
+Focused routing and provider tests:
+
+```powershell
+pnpm -C extensions\copilot run test:unit src/extension/byok/common/test/customEndpointUrl.spec.ts src/extension/byok/vscode-node/test/customEndpointProvider.spec.ts
+```
+
+Consult the upstream [SGLang](https://docs.sglang.ai/basic_usage/send_request.html), [KTransformers](https://github.com/kvcache-ai/ktransformers/tree/main/kt-kernel), [vLLM](https://docs.vllm.ai/en/latest/serving/online_serving/), [TGI](https://huggingface.co/docs/text-generation-inference/en/messages_api), [TensorRT-LLM](https://nvidia.github.io/TensorRT-LLM/commands/trtllm-serve.html), and [NIM](https://docs.nvidia.com/nim/large-language-models/reference/api-reference) documentation for model, platform, licensing and launch requirements.
 
 ### Use `base/common` utils
 

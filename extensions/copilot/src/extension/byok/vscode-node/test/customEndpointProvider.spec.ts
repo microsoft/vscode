@@ -175,6 +175,49 @@ describe('CustomEndpointBYOKModelProvider', () => {
 		});
 	});
 
+	describe('local inference servers', () => {
+		it.each([
+			['SGLang', 'http://127.0.0.1:30000/v1/?deployment=coder'],
+			['KTransformers', 'http://127.0.0.1:10002/v1/?deployment=coder'],
+			['vLLM', 'http://127.0.0.1:8000/responses-proxy/v1'],
+			['TGI', 'http://127.0.0.1:8080/messages/coder/v1'],
+			['TensorRT-LLM', 'http://[::1]:8000/v1?route=/responses'],
+			['NVIDIA NIM', 'http://localhost:8000/v1?route=/messages'],
+		])('creates a native Chat Completions endpoint for %s', async (name, url) => {
+			const provider = instaService.createInstance(TestCustomEndpointBYOKModelProvider, createStorageService());
+			const configuration: CustomEndpointModelConfig = {
+				id: 'served-coder',
+				name,
+				url,
+				maxInputTokens: 12288,
+				maxOutputTokens: 4096,
+				toolCalling: false,
+				vision: false,
+			};
+			const [model] = await provider.provideLanguageModelChatInformation({
+				silent: true,
+				configuration: { models: [configuration] },
+			}, vscode.CancellationToken.None);
+			const endpoint = await provider.createEndpoint(model);
+			const resolved = new URL(resolveCustomEndpointUrl(model.id, url));
+			expect({
+				model: model.id,
+				apiType: endpoint.apiType,
+				url: endpoint.urlOrRequestMetadata,
+				ownsAuthorization: endpoint.ownsAuthorization,
+				toolCalling: model.capabilities?.toolCalling,
+				vision: model.capabilities?.imageInput,
+			}).toEqual({
+				model: 'served-coder',
+				apiType: 'chatCompletions',
+				url: resolved.toString(),
+				ownsAuthorization: true,
+				toolCalling: false,
+				vision: false,
+			});
+		});
+	});
+
 	describe('CustomEndpointOAIEndpoint', () => {
 		async function createConfiguredResponsesEndpoint(zeroDataRetentionEnabled?: boolean, statefulResponses?: boolean): Promise<IChatEndpoint> {
 			const provider = instaService.createInstance(TestCustomEndpointBYOKModelProvider, createStorageService());
