@@ -6,7 +6,7 @@ description: Upgrade the bundled `@microsoft/copilot-sdk` and the Copilot runtim
 <!--
 Maintaining this skill:
 
-Keep this file a short outline of what an agent needs on every SDK bump: the steps, the commands, and the few non-obvious facts that would otherwise cost a run time or produce a wrong result. Aim to keep it under about 10KB.
+Keep this file a short outline of what an agent needs on every SDK bump: the steps, the commands, and the few non-obvious facts that would otherwise cost a run time or produce a wrong result. Aim to keep it under about 12KB.
 
 Update it when the bump process itself changes, for example a new required step, a renamed command or pipeline, or a check that moved. Remove anything that stops being true.
 
