@@ -552,6 +552,147 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 	});
 
+	/** The account links as another window has them: its own memento over the same storage. */
+	function anotherWindowsLinks(harness: IHarness): AccountLinks {
+		return new AccountLinks(new SecretStorageMemento(harness.secrets, logger), STORAGE_KEY, logger);
+	}
+
+	const HUBOT_MICROSOFT_ACCOUNT = { id: 'hubot-oid', label: 'hubot@contoso.com' };
+	const HUBOT: IGitHubUserInfo = { id: '7', accountName: 'hubot_contoso', avatarUrl: undefined };
+
+	/** Mona's session, usable for longer than the renewal window, and a row for hubot with no session, so a request restores hubot. */
+	async function monaHeldWhileHubotRestores(renew: (harness: IHarness) => Promise<void>): Promise<IHarness> {
+		const harness: IHarness = createHarness({
+			microsoftAccounts: () => [MICROSOFT_ACCOUNT, HUBOT_MICROSOFT_ACCOUNT],
+			transient: [[sessionFor(GITHUB_ACCOUNT.accountName, 'usable', 'gho_usable'), 2 * 60 * 60 * 1000]],
+			renew: async (_call, renewal) => {
+				await renew(harness);
+				return { token: 'gho_hubot', expiresAfter: 7_200_000, account: HUBOT, scopes: renewal.scopes ?? SCOPES };
+			}
+		});
+		await harness.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
+		return withLink(harness);
+	}
+
+	test('a session whose renewal was refused because another window removed its link is not answered, even with time left', async () => {
+		const harness: IHarness = await withLink(createHarness({
+			// Inside the renewal window, and not run out.
+			transient: [[sessionFor(GITHUB_ACCOUNT.accountName, 'expiring', 'gho_expiring'), 30 * 60 * 1000]],
+			renew: async (_call, renewal) => {
+				await anotherWindowsLinks(harness).unlinkGitHubAccount(GITHUB_ACCOUNT.accountName);
+				return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
+			}
+		}));
+
+		const sessions = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			sessions: sessions.map(session => session.accessToken),
+			announced: harness.announced,
+			held: harness.heldSessions()
+		}, {
+			sessions: [],
+			announced: [`removed ${GITHUB_ACCOUNT_LABEL}`],
+			held: []
+		});
+	});
+
+	test('a usable session whose link another window removes while a restore for another account is under way is not answered', async () => {
+		const harness = await monaHeldWhileHubotRestores(async harness => {
+			await anotherWindowsLinks(harness).unlinkGitHubAccount(GITHUB_ACCOUNT.accountName);
+		});
+
+		const sessions = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			sessions: sessions.map(session => session.accessToken),
+			announced: harness.announced,
+			held: harness.heldSessions()
+		}, {
+			sessions: ['gho_hubot'],
+			announced: [`added hubot_contoso${ACCOUNT_LABEL_SUFFIX}`, `removed ${GITHUB_ACCOUNT_LABEL}`],
+			held: [`hubot_contoso${ACCOUNT_LABEL_SUFFIX} live`]
+		});
+	});
+
+	test('account links that cannot be read once a request has done its work drop nothing from the answer', async () => {
+		const harness = await monaHeldWhileHubotRestores(async harness => {
+			// Another window writes the same rows, so they are read again, and from now on that read fails.
+			await harness.secrets.store(STORAGE_KEY, JSON.stringify(JSON.parse((await harness.secrets.get(STORAGE_KEY))!), undefined, 1));
+			sinon.stub(harness.secrets, 'get').withArgs(STORAGE_KEY).rejects(new Error('the keychain is locked'));
+		});
+
+		const sessions = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			sessions: sessions.map(session => session.accessToken),
+			announced: harness.announced,
+			held: harness.heldSessions()
+		}, {
+			// The restore cannot show its link still holds, so it is not published; mona's session stays.
+			sessions: ['gho_usable'],
+			announced: [],
+			held: [`${GITHUB_ACCOUNT_LABEL} live`]
+		});
+	});
+
+	test('account links that cannot be read once a request has done its work filter nothing out of the answer, even a session dropped meanwhile', async () => {
+		const signedIn = [MICROSOFT_ACCOUNT, HUBOT_MICROSOFT_ACCOUNT];
+		const harness: IHarness = createHarness({
+			microsoftAccounts: () => [...signedIn],
+			transient: [[sessionFor(GITHUB_ACCOUNT.accountName, 'usable', 'gho_usable'), 2 * 60 * 60 * 1000]],
+			renew: async (_call, renewal) => {
+				// Mona's Microsoft account is signed out while hubot is restored, the way the
+				// provider's own event does it, which drops her session; from then on the links cannot be read.
+				signedIn.splice(signedIn.indexOf(MICROSOFT_ACCOUNT), 1);
+				harness.state._microsoftGeneration++;
+				await harness.state.evictUnreachable();
+				await harness.secrets.store(STORAGE_KEY, JSON.stringify(JSON.parse((await harness.secrets.get(STORAGE_KEY))!), undefined, 1));
+				sinon.stub(harness.secrets, 'get').withArgs(STORAGE_KEY).rejects(new Error('the keychain is locked'));
+				return { token: 'gho_hubot', expiresAfter: 7_200_000, account: HUBOT, scopes: renewal.scopes ?? SCOPES };
+			}
+		});
+		await harness.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
+		await withLink(harness);
+
+		const sessions = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			sessions: sessions.map(session => session.accessToken),
+			announced: harness.announced,
+			held: harness.heldSessions()
+		}, {
+			// Rows that cannot be read say nothing about what is still held, so the answer is not filtered.
+			sessions: ['gho_usable'],
+			announced: [`removed ${GITHUB_ACCOUNT_LABEL}`],
+			held: []
+		});
+	});
+
+	test('a session from an ordinary sign in is answered whether or not the account links change during the request', async () => {
+		const persisted = sessionFor('octocat', 'persisted', 'gho_persisted');
+		const quiet = createHarness({ persisted: [persisted] });
+		const changing: IHarness = await withLink(createHarness({
+			persisted: [persisted],
+			renew: async (_call, renewal) => {
+				await anotherWindowsLinks(changing).unlinkGitHubAccount(GITHUB_ACCOUNT.accountName);
+				return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
+			}
+		}));
+
+		const answered = {
+			quiet: (await quiet.provider.getSessions(SCOPES)).map(session => session.accessToken),
+			changing: (await changing.provider.getSessions(SCOPES)).map(session => session.accessToken)
+		};
+
+		assert.deepStrictEqual({ answered, renewals: changing.renewals.length, announced: changing.announced }, {
+			answered: { quiet: ['gho_persisted'], changing: ['gho_persisted'] },
+			// The restore for mona was made, and refused because her link went while it was under way.
+			renewals: 1,
+			announced: []
+		});
+	});
+
 	/**
 	 * Holds the next read of the account links open and, while it is, signs out of the Microsoft
 	 * account the way the provider's own event does. The read then answers with the row still

@@ -327,7 +327,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 
 		// Narrowed to what the caller asked for before anything looks at the clock, so that we only
 		// ever renew a session, or drop one that cannot be renewed, when somebody actually wants it.
-		const candidates = [...await this._persistedSessionsPromise, ...this.transientSessions];
+		const persisted = await this._persistedSessionsPromise;
+		const candidates = [...persisted, ...this.transientSessions];
 		const matchesServer = (session: vscode.AuthenticationSession) => !options?.authorizationServer
 			|| !!session.authorizationServer && getEnterpriseUriKey(session.authorizationServer) === getEnterpriseUriKey(options.authorizationServer);
 		const wanted = candidates.filter(session =>
@@ -337,8 +338,17 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 
 		const finalSessions = await this.stillGood(wanted);
 		const restored = await this.restore(rows, sortedScopes, options?.account, finalSessions);
-		this._logger.info(`Got ${finalSessions.length + restored.length} sessions for ${describedScopes}...`);
-		return [...finalSessions, ...restored.filter(matchesServer)];
+		const answer = [...finalSessions, ...restored.filter(matchesServer)];
+
+		// Another window may have removed a link while renewals and restores were awaited, so the
+		// rows are read once more; nothing is awaited between their answer and the return.
+		const current = await this._accountLinks.linkedAccounts();
+		this.evictUnlinked(current);
+		const answered = current
+			? answer.filter(session => persisted.includes(session) || this._transientSessions.has(session.id))
+			: answer;
+		this._logger.info(`Got ${answered.length} sessions for ${describedScopes}...`);
+		return answered;
 	}
 
 	/**
