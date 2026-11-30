@@ -1530,11 +1530,9 @@ suite('AgentHostChangesetStrategy', () => {
 		});
 	});
 
-	test('branch and uncommitted computations remain Git-backed, and compare-turns uses tracked edits', async () => {
+	test('branch, uncommitted, and compare-turns computations remain Git-backed', async () => {
 		const fixture = createFixture();
-		addTurn(fixture.state, turnId);
-		addTurn(fixture.state, 'turn-2');
-		addEdit(fixture.db, trackedPath, 'turn-2', 'edit-2');
+		addEdit(fixture.db);
 		const workingTreeCalls: string[] = [];
 		fixture.git.computeSessionFileDiffs = async directory => {
 			workingTreeCalls.push(directory.toString());
@@ -1552,10 +1550,12 @@ suite('AgentHostChangesetStrategy', () => {
 			states: [branchUri, uncommittedUri, compareUri].map(uri => snapshot(fixture.state, uri)),
 			workingTreeCalls,
 			checkpointDiffs: fixture.gitCalls,
+			trackedReads: [fixture.db.getAllFileEditsCalls, fixture.db.getFileEditsByTurnCalls],
 		}, {
-			states: [ready([gitOnlyDiff]), ready([gitOnlyDiff]), ready([trackedDiff(trackedPath, session, 'edit-2')])],
+			states: [ready([gitOnlyDiff]), ready([gitOnlyDiff]), ready([gitOnlyDiff])],
 			workingTreeCalls: ['file:///repo', 'file:///repo'],
-			checkpointDiffs: [],
+			checkpointDiffs: [{ directory: 'file:///repo', fromRef: turnId, toRef: 'turn-2' }],
+			trackedReads: [0, 0],
 		});
 	});
 

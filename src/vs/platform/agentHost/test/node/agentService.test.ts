@@ -131,7 +131,7 @@ import { readSessionInitiator, SESSION_INITIATOR_METADATA_KEY, withSessionInitia
 import { buildGitBlobUri } from '../../node/gitDiffContent.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../common/agentHostWorkingDirectories.js';
 import { withSessionRepositories } from '../../common/meta/agentSessionRepositoriesMeta.js';
-import { AGENT_MERGE_CHANGESET_ID, buildBranchChangesetUri, buildCompareTurnsChangesetUri, buildSessionChangesetUri, buildTurnChangesetUri, buildUncommittedChangesetUri, buildFolderChangesetOwnerUri } from '../../common/changesetUri.js';
+import { AGENT_MERGE_CHANGESET_ID, buildBranchChangesetUri, buildSessionChangesetUri, buildTurnChangesetUri, buildUncommittedChangesetUri, buildFolderChangesetOwnerUri } from '../../common/changesetUri.js';
 import { type ICopilotApiService, type ICopilotApiServiceRequestOptions, type ICopilotUtilityChatCompletionRequest } from '../../node/shared/copilotApiService.js';
 import { getWorktreesRoot, type IWorktreeMetadata, SessionWorkingDirectoryMissingError, WorktreeIsolation, WORKTREE_META_PATH, WORKTREE_META_REPOSITORY_ROOT } from '../../node/shared/worktreeIsolation.js';
 import { OLDER_BUILD_WORKTREE_WITHHELD_KEY } from '../../node/agentHostSessionStateMirror.js';
@@ -1677,45 +1677,6 @@ suite('AgentService (node dispatcher)', () => {
 			await scopedService.subscribe(peer, 'observer', undefined, observer);
 			assert.deepStrictEqual(reads.filter(read => read.chat === peer.toString()).map(read => read.token), ['observer']);
 			assert.throws(() => authentication.getAuthToken({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, session: peer.toString() }), { code: AhpErrorCodes.AuthRequired });
-		});
-
-		test('a cold compare-turns subscription resolves its restored peer chat with the observing credential', async () => {
-			const reads: (string | undefined)[] = [];
-			const turn = (id: string): Turn => ({ id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined });
-			class ScopedAgent extends MockAgent {
-				readonly supportsScopedCredentials = true;
-				override async createChat(_session: URI, chat: URI): Promise<IAgentCreateChatResult> {
-					return { providerData: `backing:${chat.path}` };
-				}
-				override async materializeChat(): Promise<void> { }
-				override readonly chats: IAgentChats = withChatOverrides(getChatSurface(this), base => ({
-					getMessages: async (chat, context) => {
-						if (!chat.toString().includes('compare-peer')) {
-							return base.getMessages(chat, context);
-						}
-						reads.push(resolveAgentChatContext(context, chat).credentials?.getCredential({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource })?.token);
-						return [turn('turn-a'), turn('turn-b')];
-					},
-				}));
-			}
-			const data = createPerSessionDataService();
-			const scopedService = disposables.add(createTestAgentService(
-				new NullLogService(), fileService, data.service, { _serviceBrand: undefined } as IProductService, createNoopGitService(),
-			));
-			registerTestAgentProvider(scopedService, disposables.add(new ScopedAgent('copilot')));
-			const original = source();
-			await scopedService.authenticate({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, token: 'original' }, original);
-			const session = await scopedService.createSession({ legacyChatUris: false, provider: 'copilot', credentials: original });
-			const peer = URI.parse(buildChatUri(session, 'compare-peer'));
-			await scopedService.createChat(session, peer, undefined, original);
-			getStateManager(scopedService).removeSession(session.toString());
-			getTestAgentServiceComposition(scopedService).authenticationService.releaseSessionCredentials(session.toString());
-			original.dispose();
-			const observer = source();
-			await scopedService.authenticate({ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, token: 'observer' }, observer);
-			const compare = buildCompareTurnsChangesetUri(peer.toString(), 'turn-a', 'turn-b');
-			await scopedService.subscribe(URI.parse(compare), 'observer', undefined, observer);
-			assert.deepStrictEqual({ reads, status: getStateManager(scopedService).getChangesetState(compare)?.status }, { reads: ['observer'], status: ChangesetStatus.Ready });
 		});
 
 		test('native scoped admission persists isolation independently of any repair turn', async () => {

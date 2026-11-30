@@ -26,13 +26,13 @@ import { AhpJsonlLogger } from '../../../../../platform/agentHost/common/ahpJson
 import { AgentHostClientProxy } from '../../../../../platform/agentHost/browser/agentHostClientProxy.js';
 import { AgentHostClientForwarding } from '../../../../../platform/agentHost/browser/agentHostClientForwarding.js';
 import { AGENT_HOST_CLIENT_FORWARDING_CHANNEL, IAgentHostClientForwardingMainService } from '../../../../../platform/agentHost/common/agentHostClientForwardingMainService.js';
-import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { findDevContainerSample } from '../../../../../platform/agentHost/common/devContainerSamples.js';
 import { devContainerEnvironmentImage, findDevContainerEnvironment, isLocalDevContainerEnvironment } from '../../../../../platform/agentHost/common/devContainerEnvironments.js';
 import { areDevContainerEnvironmentsEnabled, areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerEngineOptions } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { ReconnectingRelayTransport, type IRelayConnectionHandle, type IRelayMessage } from '../../../../../platform/agentHost/common/relayTransport.js';
 import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { AgentHostTransportFailureReason, NonReconnectableTransportError } from '../../../../../platform/agentHost/common/state/sessionTransport.js';
+import { NonReconnectableTransportError } from '../../../../../platform/agentHost/common/state/sessionTransport.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ISharedProcessService } from '../../../../../platform/ipc/electron-browser/services.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
@@ -185,7 +185,6 @@ type DevContainerConnectEvent = {
 	remote: boolean;
 	engine: DevContainerEngine;
 	failureStage: DevContainerConnectStage | 'other' | undefined;
-	failureCause: DevContainerConnectFailureCause | undefined;
 	durationMs: number;
 };
 
@@ -200,10 +199,9 @@ type DevContainerConnectClassification = {
 	sandboxed: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the connection is for sandboxed sessions, which get only the Git identity forwarded.' };
 	sample: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container is for a Dev Container sample.' };
 	remote: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container runs on a remote Docker host through SSH, Tunnel or WSL.' };
-	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine that runs the Dev Container: docker or wslc (WSL containers). The requested engine when it is not available.' };
-	failureStage: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of the stage a failed attempt that was not cancelled failed in: readConfig, prepare, mount, up, link, userCommands, agentHostStart, connect, timeout, host (connecting to the SSH, Tunnel or WSL host) or other.' };
-	failureCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of why a failed attempt that was not cancelled failed, not the error message: duplicateMount, volume, mount, daemon, config, lifecycle or feature (recognized in the Dev Container CLI or container engine output), stopped, removed or notRunning (container state), engineUnavailable, spawn or system (host system errors), containerCommand or shellExited (commands in the container), unsupportedPlatform, cliInstall, agentHostExit, timeout, relayClosed, relayError, hostConnection, hostNotRunning, hostAuthentication or hostUnsupported (the SSH, Tunnel or WSL host) or other.' };
-	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Duration of the attempt in milliseconds. For the initial connection, reaching the host and selecting the container engine only count when they failed.' };
+	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine that runs the Dev Container: docker or wslc (WSL containers).' };
+	failureStage: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of the stage a failed attempt that was not cancelled failed in: readConfig, prepare, mount, up, link, userCommands, agentHostStart, connect, timeout or other.' };
+	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Duration of the attempt in milliseconds.' };
 };
 
 async function hasDevContainerConfiguration(workspaceUri: URI, fileService: IFileService): Promise<boolean> {
@@ -299,15 +297,6 @@ export async function isDevContainerWorkspaceAvailable(
 	return await hasDevContainerConfiguration(workspaceUri, fileService) && await isDevContainerEngineAvailable(mainService);
 }
 
-/** The engine requested for a new Dev Container is not available. */
-class UnavailableDevContainerEngineError extends Error {
-	constructor(readonly engine: DevContainerEngine) {
-		super(engine === 'wslc'
-			? localize('devContainerEngine.wslcUnavailable', "WSL containers (wslc) are not available on the machine that runs this Dev Container.")
-			: localize('devContainerEngine.dockerUnavailable', "Docker is not available on the machine that runs this Dev Container."));
-	}
-}
-
 /**
  * Selects the container engine of a Dev Container. Its existing container keeps its engine. A new one gets the
  * `requested` engine, which must be available, or else the engine of {@link DevContainerEngineSettingId}, or the other
@@ -320,7 +309,9 @@ export async function resolveDevContainerEngine(engines: IDevContainerEngines, s
 	}
 	if (requested) {
 		if (!engines.available.includes(requested)) {
-			throw new UnavailableDevContainerEngineError(requested);
+			throw new Error(requested === 'wslc'
+				? localize('devContainerEngine.wslcUnavailable', "WSL containers (wslc) are not available on the machine that runs this Dev Container.")
+				: localize('devContainerEngine.dockerUnavailable', "Docker is not available on the machine that runs this Dev Container."));
 		}
 		return requested;
 	}
@@ -338,25 +329,6 @@ export async function resolveDevContainerEngine(engines: IDevContainerEngines, s
 	}
 	const preferred: DevContainerEngine = setting === 'wslc' ? 'wslc' : 'docker';
 	return engines.available.includes(preferred) ? preferred : first;
-}
-
-/** The remote host is too old for Dev Containers. */
-class UnsupportedDevContainerHostError extends NonReconnectableTransportError { }
-
-function getHostConnectFailureCause(error: unknown): DevContainerConnectFailureCause {
-	if (error instanceof UnsupportedDevContainerHostError) {
-		return 'hostUnsupported';
-	}
-	if (error instanceof NonReconnectableTransportError) {
-		switch (error.reason) {
-			case AgentHostTransportFailureReason.AuthenticationFailed:
-			case AgentHostTransportFailureReason.SSHAuthenticationFailed:
-				return 'hostAuthentication';
-			case AgentHostTransportFailureReason.HostNotRunning:
-				return 'hostNotRunning';
-		}
-	}
-	return 'hostConnection';
 }
 
 export class RemoteDevContainerService extends Disposable implements IDevContainerAgentHostMainService {
@@ -395,18 +367,6 @@ export class RemoteDevContainerService extends Disposable implements IDevContain
 		return getDevContainerEngines(await this._resolveService(CancellationToken.None), source);
 	}
 
-	/** Resolves the host's service, reporting a failure to reach it, other than cancellation, for the connection. */
-	async resolveHost(connectionId: string, token: CancellationToken): Promise<IDevContainerAgentHostMainService> {
-		try {
-			return await this._resolveService(token);
-		} catch (error) {
-			if (!isCancellationError(error) && !token.isCancellationRequested) {
-				this._connectFailure.fire({ connectionId, stage: 'host', cause: getHostConnectFailureCause(error) });
-			}
-			throw error;
-		}
-	}
-
 	async connect(config: IDevContainerAgentHostConfig) {
 		if (this._connections.has(config.connectionId)) {
 			await this.disconnect(config.connectionId);
@@ -421,7 +381,7 @@ export class RemoteDevContainerService extends Disposable implements IDevContain
 		};
 		this._connections.set(config.connectionId, entry);
 		try {
-			const service = await this.resolveHost(config.connectionId, entry.tokenSource.token);
+			const service = await this._resolveService(entry.tokenSource.token);
 			if (entry.tokenSource.token.isCancellationRequested) {
 				throw new CancellationError();
 			}
@@ -689,12 +649,12 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 	private _getHostService(workspaceUri: URI, connection: IAgentConnection): IDevContainerAgentHostMainService {
 		if (findDevContainerEnvironment(workspaceUri)) {
 			if (!supportsAgentHostDevContainerEnvironments(connection.initializeResult.get()) || !connection.devContainerService) {
-				throw new UnsupportedDevContainerHostError(localize('devContainerEnvironment.unsupportedHost', "This remote Agent Host does not support Dev Container environments. Update VS Code on the remote machine."));
+				throw new NonReconnectableTransportError(localize('devContainerEnvironment.unsupportedHost', "This remote Agent Host does not support Dev Container environments. Update VS Code on the remote machine."));
 			}
 			return connection.devContainerService;
 		}
 		if (!supportsAgentHostDevContainers(connection.initializeResult.get()) || !connection.devContainerService) {
-			throw new UnsupportedDevContainerHostError(localize('devContainerAgentHost.unsupportedHost', "This remote Agent Host does not support Dev Container sessions. Update VS Code on the remote machine."));
+			throw new NonReconnectableTransportError(localize('devContainerAgentHost.unsupportedHost', "This remote Agent Host does not support Dev Container sessions. Update VS Code on the remote machine."));
 		}
 		return connection.devContainerService;
 	}
@@ -762,7 +722,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		const outputWriter = connectionStore.add(new DevContainerOutputWriter(mainService, connectionId, workspaceUri, this._getOutputLabel(workspaceUri), heading, this._outputService));
 		// Whether each connection keeps user state on a volume.
 		const connectionIds = new Map<string, boolean>();
-		const failures = new Map<string, IDevContainerAgentHostConnectFailure>();
+		const failureStages = new Map<string, DevContainerConnectStage>();
 		const cancellationListener = token.onCancellationRequested(() => {
 			void mainService.disconnect(connectionId).catch(error => {
 				this._logService.warn('[DevContainerAgentHostConnector] Failed to cancel connection', error);
@@ -770,7 +730,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		});
 		// The engine of the first connection, which reconnections keep, since the container holds the Agent Host's sessions.
 		let engine: DevContainerEngine = 'docker';
-		const connect = async (config: IDevContainerAgentHostConfig, reconnect: boolean, prepare?: () => Promise<void>) => {
+		const connect = async (config: IDevContainerAgentHostConfig, reconnect: boolean) => {
 			// Read on every connect, so a container created on reconnect follows the current setting.
 			const persistUserState = this._configurationService.getValue<boolean>(DevContainerStateVolumeEnabledSettingId) === true;
 			connectionIds.set(config.connectionId, persistUserState);
@@ -786,20 +746,10 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				remote: !!sourceEntry,
 				engine,
 				// Hosts without the failure event, e.g., older remote hosts, and failures before the attempt starts report other.
-				failureStage: success || cancelled ? undefined : failures.get(config.connectionId)?.stage ?? 'other',
-				failureCause: success || cancelled ? undefined : failures.get(config.connectionId)?.cause ?? 'other',
+				failureStage: success || cancelled ? undefined : failureStages.get(config.connectionId) ?? 'other',
 				durationMs: stopWatch.elapsed(),
 			});
 			try {
-				if (prepare) {
-					await prepare();
-					// Cancelling during the preparation must not start the connection, which the cancellation could no longer stop.
-					if (token.isCancellationRequested) {
-						throw new CancellationError();
-					}
-					// The duration of a successful preparation, which can include the user selecting the engine, does not count.
-					stopWatch.reset();
-				}
 				// Docker is omitted for hosts that predate other engines.
 				const connected = await mainService.connect({ ...config, ...(persistUserState ? { persistUserState } : {}), ...(engine !== 'docker' ? { engine } : {}) });
 				report(true, false);
@@ -808,7 +758,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				report(false, isCancellationError(error) || (!reconnect && token.isCancellationRequested));
 				throw error;
 			} finally {
-				failures.delete(config.connectionId);
+				failureStages.delete(config.connectionId);
 			}
 		};
 		try {
@@ -822,7 +772,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 			if (mainService.onDidFailConnect) {
 				connectionStore.add(mainService.onDidFailConnect(event => {
 					if (connectionIds.has(event.connectionId)) {
-						failures.set(event.connectionId, event);
+						failureStages.set(event.connectionId, event.stage);
 					}
 				}));
 			}
@@ -834,26 +784,15 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 					}
 				}));
 			}
+			// Connections without user action use the engine of the running container that discovery found, and never ask.
+			engine = runningEngine ?? await this._resolveEngine(mainService, this._getSource(workspaceUri), hostName(), token, options);
 			let result = await connect({
 				connectionId,
 				...source,
 				name: hostName(),
 				resume: options?.resume ?? true,
 				...(options?.sandboxEnabled !== undefined ? { sandboxEnabled: options.sandboxEnabled } : {}),
-			}, false, async () => {
-				// Getting the engines of a remote container reaches its host, which the first attempt reports failing.
-				await remoteService?.resolveHost(connectionId, token);
-				try {
-					// Connections without user action use the engine of the running container that discovery found, and never ask.
-					engine = runningEngine ?? await this._resolveEngine(mainService, this._getSource(workspaceUri), hostName(), token, options);
-				} catch (error) {
-					if (error instanceof UnavailableDevContainerEngineError) {
-						engine = error.engine;
-						failures.set(connectionId, { connectionId, stage: 'prepare', cause: 'engineUnavailable' });
-					}
-					throw error;
-				}
-			});
+			}, false);
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}

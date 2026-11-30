@@ -28085,50 +28085,6 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
-		test('listens for server name changes only while a tool call waits for authentication', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			let listeners = 0;
-			const changed = disposables.add(new Emitter<void>({ onDidAddListener: () => listeners++, onWillRemoveListener: () => listeners-- }));
-			const customizationService = new NullAgentHostCustomizationService();
-			sinon.stub(customizationService, 'onDidChangeCustomizations').value(changed.event);
-			const getServers = sinon.stub(customizationService, 'getMcpServers').returns([]);
-			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, { customizationServiceOverride: customizationService });
-			const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
-			const baseline = listeners;
-
-			fire({ type: ActionType.ChatToolCallStart, turnId, toolCallId: 'read', toolName: 'view', displayName: 'Read File' });
-			fire({ type: ActionType.ChatToolCallReady, turnId, toolCallId: 'read', invocationMessage: 'Reading file', confirmed: ToolCallConfirmationReason.NotNeeded });
-			fire({ type: ActionType.ChatToolCallComplete, turnId, toolCallId: 'read', result: { success: true, pastTenseMessage: 'Read file', content: [] } });
-			fire({ type: ActionType.ChatToolCallStart, turnId, toolCallId: 'search', toolName: 'search', displayName: 'Search', contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp-1' } });
-			fire({ type: ActionType.ChatToolCallReady, turnId, toolCallId: 'search', invocationMessage: 'Searching', confirmed: ToolCallConfirmationReason.NotNeeded });
-			const running = listeners - baseline;
-			fire({
-				type: ActionType.ChatToolCallAuthRequired, turnId, toolCallId: 'search',
-				auth: { reason: McpAuthRequiredReason.Required, resource: { resource: 'https://mcp.example.com', resource_name: 'Example MCP', authorization_servers: [] } },
-			});
-			await timeout(10);
-			const waiting = listeners - baseline;
-			getServers.returns([upcastPartial<ReturnType<IAgentHostCustomizationService['getMcpServers']>[number]>({ id: '/mcp-1', name: 'Example MCP', displayName: 'Example' })]);
-			changed.fire();
-			const state = collected.flat().find((part): part is IChatToolInvocation => part.kind === 'toolInvocation' && part.toolCallId === 'search')?.state.get();
-			fire({ type: ActionType.ChatToolCallAuthResolved, turnId, toolCallId: 'search' });
-			const resolved = listeners - baseline;
-			fire({ type: ActionType.ChatToolCallComplete, turnId, toolCallId: 'search', result: { success: true, pastTenseMessage: 'Searched', content: [] } });
-			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
-			await turnPromise;
-
-			assert.deepStrictEqual({
-				running,
-				waiting,
-				serverName: state?.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.server.name : undefined,
-				resolved,
-			}, {
-				running: 0,
-				waiting: 1,
-				serverName: 'Example (Connector)',
-				resolved: 0,
-			});
-		}));
-
 		test('surfaces an authentication prompt when MCP tool routing is disabled by default', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
 			const resource = URI.from({ scheme: 'agent-host-copilot', path: '/mcp-auth-1' });

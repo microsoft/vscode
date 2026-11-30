@@ -112,9 +112,7 @@ export const devContainerUserStateValidator = vObj({
 });
 export const devContainerConnectFailureValidator = vObj({
 	connectionId: vString(),
-	stage: vEnum('readConfig', 'prepare', 'mount', 'up', 'link', 'userCommands', 'agentHostStart', 'connect', 'timeout', 'host'),
-	// Unknown causes from newer hosts are reported as `other` rather than dropping the stage.
-	cause: vOptionalProp(vString()),
+	stage: vEnum('readConfig', 'prepare', 'mount', 'up', 'link', 'userCommands', 'agentHostStart', 'connect', 'timeout'),
 });
 export const devContainerConnectResultValidator = vObj({
 	connectionId: vString(),

@@ -138,7 +138,7 @@ suite('DevContainerAgentHostProtocol', () => {
 		await Promise.resolve();
 		service.sandboxSupport.fire({ connectionId: service.connects[0].connectionId, supported: false });
 		service.userState.fire({ connectionId: service.connects[0].connectionId, stage: 'link', outcome: 'failed', reason: 'script', exitCode: 1 });
-		service.connectFailure.fire({ connectionId: service.connects[0].connectionId, stage: 'link', cause: 'containerCommand' });
+		service.connectFailure.fire({ connectionId: service.connects[0].connectionId, stage: 'link' });
 		await result.error(new Error('Unsupported sandbox startup'));
 		await rejected;
 		service.userState.fire({ connectionId: service.connects[0].connectionId, stage: 'userCommands', outcome: 'succeeded' });
@@ -151,7 +151,7 @@ suite('DevContainerAgentHostProtocol', () => {
 			params: { connectionId: config.connectionId, stage: 'link', outcome: 'failed', reason: 'script', exitCode: 1 },
 		}, {
 			method: DevContainerConnectFailureNotification,
-			params: { connectionId: config.connectionId, stage: 'link', cause: 'containerCommand' },
+			params: { connectionId: config.connectionId, stage: 'link' },
 		}]);
 	});
 
@@ -171,16 +171,14 @@ suite('DevContainerAgentHostProtocol', () => {
 		client.handleNotification(DevContainerUserStateNotification, { connectionId: config.connectionId, stage: 'mount', outcome: 'failed', reason: 'volume', target: 'workspaces' });
 		client.handleNotification(DevContainerUserStateNotification, { connectionId: config.connectionId, stage: 'link', outcome: 'failed', reason: 'script', scriptUser: 'root', capChown: false, capDacReadSearch: true, stateOwner: 'user', privileged: false, runtime: 'gvisor' });
 		client.handleNotification(DevContainerUserStateNotification, { connectionId: config.connectionId, stage: 'unknown', outcome: 'failed' });
-		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'agentHostStart', cause: 'agentHostExit' });
-		// Causes of newer hosts are other, while their unknown stages are dropped.
-		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'up', cause: 'unknown' });
+		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'agentHostStart' });
 		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'unknown' });
 		await pending.complete();
 		await rejected;
 		client.handleNotification(DevContainerSandboxSupportNotification, { connectionId: config.connectionId, supported: true });
 		client.handleNotification(DevContainerUserStateNotification, { connectionId: config.connectionId, stage: 'userCommands', outcome: 'succeeded' });
 		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'connect' });
-		assert.deepStrictEqual(observed, [false, { connectionId: config.connectionId, stage: 'mount', outcome: 'failed', reason: 'volume', target: 'workspaces' }, { connectionId: config.connectionId, stage: 'link', outcome: 'failed', reason: 'script', scriptUser: 'root', capChown: false, capDacReadSearch: true, stateOwner: 'user', privileged: false, runtime: 'gvisor' }, { connectionId: config.connectionId, stage: 'agentHostStart', cause: 'agentHostExit' }, { connectionId: config.connectionId, stage: 'up', cause: 'other' }]);
+		assert.deepStrictEqual(observed, [false, { connectionId: config.connectionId, stage: 'mount', outcome: 'failed', reason: 'volume', target: 'workspaces' }, { connectionId: config.connectionId, stage: 'link', outcome: 'failed', reason: 'script', scriptUser: 'root', capChown: false, capDacReadSearch: true, stateOwner: 'user', privileged: false, runtime: 'gvisor' }, { connectionId: config.connectionId, stage: 'agentHostStart' }]);
 	});
 
 	test('isolates IDs and notifications between transports', async () => {

@@ -1781,53 +1781,36 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
-	test('reports the stage and cause of failed connections', async () => {
-		const relayChildError = (error: Error): Promise<IDevContainerRelay> => {
-			const child = new NodeEventEmitter();
-			const connecting = waitForDevContainerRelayConnection(new NodeEventEmitter(), child, CancellationToken.None);
-			child.emit('error', error);
-			return connecting.then(() => { throw new Error('Unexpectedly connected'); });
-		};
-		const scenarios: { name: string; persistUserState?: boolean; setup: (service: TestDevContainerAgentHostMainService) => void | Promise<void> }[] = [
+	test('reports the stage of failed connections', async () => {
+		const scenarios: { name: string; persistUserState?: boolean; setup: (service: TestDevContainerAgentHostMainService) => void }[] = [
 			{ name: 'connected', setup: () => { } },
-			{ name: 'up', setup: service => { service.upExitCode = 1; } },
-			{ name: 'upWithState', persistUserState: true, setup: service => { service.failDevContainerUp = true; } },
-			{ name: 'userCommands', persistUserState: true, setup: service => { service.userCommandsExitCode = 1; } },
-			{ name: 'agentHostStart', setup: service => { service.unameM = 'sparc64'; } },
-			{ name: 'connect', setup: service => { service.relayResult = Promise.reject(new Error('relay failed')); } },
-			{ name: 'relaySpawn', setup: service => { service.relayResult = relayChildError(Object.assign(new Error('spawn /usr/bin/node EAGAIN'), { code: 'EAGAIN', syscall: 'spawn /usr/bin/node' })); } },
-			{ name: 'relayError', setup: service => { service.relayResult = relayChildError(new Error('relay process failed')); } },
-			{ name: 'timeout', setup: service => { service.relayResult = Promise.reject(new Error('Timed out waiting for Dev Container relay to connect after 30s')); } },
-			{
-				name: 'stopped', setup: async service => {
-					await service.connect({ connectionId: 'initial', workspaceFolder: '/workspace', name: 'Project' });
-					await service.stopContainer('/workspace');
-				}
-			},
+			{ name: 'up', setup: service => service.upExitCode = 1 },
+			{ name: 'upWithState', persistUserState: true, setup: service => service.failDevContainerUp = true },
+			{ name: 'userCommands', persistUserState: true, setup: service => service.userCommandsExitCode = 1 },
+			{ name: 'agentHostStart', setup: service => service.unameM = 'sparc64' },
+			{ name: 'connect', setup: service => service.relayResult = Promise.reject(new Error('relay failed')) },
+			{ name: 'timeout', setup: service => service.relayResult = Promise.reject(new Error('Timed out waiting for Dev Container relay to connect after 30s')) },
 		];
-		const results: Record<string, { failures: string[]; up: string[] }> = {};
+		const results: Record<string, { stages: string[]; up: string[] }> = {};
 		for (const { name, persistUserState, setup } of scenarios) {
 			const service = store.add(new TestDevContainerAgentHostMainService());
 			service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: { scheme: 'file', path: '/workspace/.devcontainer/devcontainer.json' } }, mergedConfiguration: { mounts: [] } });
-			await setup(service);
-			const failures: string[] = [];
+			setup(service);
+			const stages: string[] = [];
 			const up: string[] = [];
-			store.add(service.onDidFailConnect(failure => failures.push(`${failure.connectionId}:${failure.stage}:${failure.cause}`)));
+			store.add(service.onDidFailConnect(failure => stages.push(`${failure.connectionId}:${failure.stage}`)));
 			store.add(service.onDidReportUserState(report => report.stage === 'up' && up.push(`${report.outcome}:${report.errorCause}`)));
 			await service.connect({ connectionId: name, workspaceFolder: '/workspace', name: 'Project', persistUserState }).catch(() => { });
-			results[name] = { failures, up };
+			results[name] = { stages, up };
 		}
 		assert.deepStrictEqual(results, {
-			connected: { failures: [], up: ['succeeded:undefined'] },
-			up: { failures: ['up:up:mount'], up: ['failed:mount'] },
-			upWithState: { failures: ['upWithState:up:other'], up: ['failed:other'] },
-			userCommands: { failures: ['userCommands:userCommands:lifecycle'], up: ['succeeded:undefined'] },
-			agentHostStart: { failures: ['agentHostStart:agentHostStart:unsupportedPlatform'], up: ['succeeded:undefined'] },
-			connect: { failures: ['connect:connect:other'], up: ['succeeded:undefined'] },
-			relaySpawn: { failures: ['relaySpawn:connect:spawn'], up: ['succeeded:undefined'] },
-			relayError: { failures: ['relayError:connect:relayError'], up: ['succeeded:undefined'] },
-			timeout: { failures: ['timeout:timeout:timeout'], up: ['succeeded:undefined'] },
-			stopped: { failures: ['stopped:readConfig:stopped'], up: [] },
+			connected: { stages: [], up: ['succeeded:undefined'] },
+			up: { stages: ['up:up'], up: ['failed:mount'] },
+			upWithState: { stages: ['upWithState:up'], up: ['failed:other'] },
+			userCommands: { stages: ['userCommands:userCommands'], up: ['succeeded:undefined'] },
+			agentHostStart: { stages: ['agentHostStart:agentHostStart'], up: ['succeeded:undefined'] },
+			connect: { stages: ['connect:connect'], up: ['succeeded:undefined'] },
+			timeout: { stages: ['timeout:timeout'], up: ['succeeded:undefined'] },
 		});
 	});
 
@@ -1923,10 +1906,10 @@ suite('Dev Container Agent Host Main Service', () => {
 		const service = store.add(new TestDevContainerAgentHostMainService());
 		service.endpoints = [{ ...service.endpoints[0], quality: 'stable' }];
 		service.startFailure = () => ({ code: 1, stderr: 'error: No space left on device\n' });
-		const failures: string[] = [];
-		store.add(service.onDidFailConnect(failure => failures.push(`${failure.stage}:${failure.cause}`)));
+		const stages: string[] = [];
+		store.add(service.onDidFailConnect(failure => stages.push(failure.stage)));
 		await assert.rejects(service.connect({ connectionId: 'failing', workspaceFolder: '/workspace', name: 'Project' }), /exit code 1\): error: No space left on device$/);
-		assert.deepStrictEqual({ failures, starts: service.separateExecs.length }, { failures: ['agentHostStart:agentHostExit'], starts: 1 });
+		assert.deepStrictEqual({ stages, starts: service.separateExecs.length }, { stages: ['agentHostStart'], starts: 1 });
 	});
 
 	test('adds the exact bind-mounted repository root to Git safe.directory only when host-owned', async () => {

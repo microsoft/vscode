@@ -120,6 +120,24 @@ suite('EditorWebWorker', () => {
 			]);
 		});
 
+		test('the fallback only gets the time that the package left', async () => {
+			const stub = sinon.stub(DefaultLinesDiffComputer.prototype, 'computeDiff').returns(builtinDiff);
+			try {
+				const slowInvalidComputer = fakeComputer(() => {
+					const start = Date.now();
+					while (Date.now() - start < 50) { }
+					return invalidDiff;
+				});
+				const computeDiff = await resolveLinesDiffComputerWithFallback('advanced-external', () => slowInvalidComputer);
+				computeDiff(original, modified, { ...options, maxComputationTimeMs: 1000 }, true);
+				computeDiff(original, modified, options, true);
+				const budgets = stub.getCalls().map(c => c.args[2].maxComputationTimeMs);
+				assert.deepStrictEqual(budgets.map(b => b === 0 ? 'no limit' : 0 < b && b <= 950 ? 'remaining time' : b), ['remaining time', 'no limit']);
+			} finally {
+				stub.restore();
+			}
+		});
+
 		test('falls back when the package fails to load', async () => {
 			const previousHandler = errorHandler.getUnexpectedErrorHandler();
 			setUnexpectedErrorHandler(() => { });

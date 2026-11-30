@@ -63,7 +63,7 @@ export class AgentsModeAuxiliaryBar extends Disposable {
 
 		// Switching moves the side bars and can hide the editor area, so the width is taken before: as the window leaves
 		// the mode, and the first time it enters, where the secondary side bar is visible
-		this._register(this.agentsModeService.onWillChange(({ active: entering }) => {
+		this._register(this.agentsModeService.onWillChange(entering => {
 			const width = this.getWidth();
 			if (width !== undefined && (!entering || this.storageService.getNumber(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, StorageScope.PROFILE) === undefined)) {
 				this.storageService.store(AgentsModeAuxiliaryBar.WIDTH_STORAGE_KEY, width, StorageScope.PROFILE, StorageTarget.MACHINE);

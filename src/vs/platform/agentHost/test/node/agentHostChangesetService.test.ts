@@ -1082,6 +1082,151 @@ suite.skip('AgentHostChangesetService', () => {
 			);
 		});
 	});
+
+	suite('computeCompareTurnsChangeset', () => {
+
+		function makeCheckpointService(pairs: Record<string, { parent: string; current: string } | undefined>, baselineRef?: string) {
+			return {
+				...NULL_CHECKPOINT_SERVICE,
+				getTurnCheckpointPair: async (_session: URI, _chat: URI | undefined, turnId: string) => pairs[turnId],
+				getBaselineCheckpointRef: async () => baselineRef,
+			};
+		}
+
+		test('publishes diffs as Ready when both checkpoints resolve and git returns diffs', async () => {
+			const sessionStr = sessionUri.toString();
+			setupSession('file:///wd');
+
+			const expectedDiffs = [
+				{ after: { uri: 'file:///wd/a.ts', content: { uri: 'file:///wd/a.ts' } }, diff: { added: 4, removed: 1 } },
+			];
+			const calls: Array<{ fromRef: string; toRef: string }> = [];
+			const gitService = createNoopGitService();
+			gitService.computeFileDiffsBetweenRefs = async (_wd, opts) => {
+				calls.push({ fromRef: opts.fromRef, toRef: opts.toRef });
+				return expectedDiffs;
+			};
+			const svc = disposables.add(new TestAgentHostChangesetService(
+				stateManager,
+				new NullLogService(),
+				createSessionDataService(new TestSessionDatabase()),
+				gitService,
+				makeCheckpointService({
+					'orig': { parent: 'ref-orig-parent', current: 'ref-orig' },
+					'mod': { parent: 'ref-orig', current: 'ref-mod' },
+				}),
+				disposables.add(new AgentConfigurationService(stateManager, new NullLogService())),
+				createOperationService(),
+				createSubscriptionService(),
+				NULL_REVIEW_SERVICE,
+				NullTelemetryService,
+			));
+
+			const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'orig', 'mod');
+
+			assert.strictEqual(compareUri, `${sessionStr}/changeset/compare/orig/mod`);
+			assert.deepStrictEqual(calls, [{ fromRef: 'ref-orig', toRef: 'ref-mod' }]);
+			const snapshot = stateManager.getSnapshot(compareUri);
+			const state = snapshot?.state as { status: string; files: Array<{ id: string }> } | undefined;
+			assert.deepStrictEqual({ status: state?.status, ids: state?.files.map(f => f.id) }, {
+				status: 'ready',
+				ids: ['file:///wd/a.ts'],
+			});
+		});
+
+		test('transitions to Error when either checkpoint is missing', async () => {
+			const sessionStr = sessionUri.toString();
+			setupSession('file:///wd');
+
+			const gitService = createNoopGitService();
+			let gitCalls = 0;
+			gitService.computeFileDiffsBetweenRefs = async () => { gitCalls++; return undefined; };
+			const svc = disposables.add(new TestAgentHostChangesetService(
+				stateManager,
+				new NullLogService(),
+				createSessionDataService(new TestSessionDatabase()),
+				gitService,
+				makeCheckpointService({
+					'orig': { parent: 'ref-orig-parent', current: 'ref-orig' },
+					// 'mod' is intentionally absent
+				}),
+				disposables.add(new AgentConfigurationService(stateManager, new NullLogService())),
+				createOperationService(),
+				createSubscriptionService(),
+				NULL_REVIEW_SERVICE,
+				NullTelemetryService,
+			));
+
+			const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'orig', 'mod');
+
+			const snapshot = stateManager.getSnapshot(compareUri);
+			const state = snapshot?.state as { status: string; error?: { message: string } } | undefined;
+			assert.strictEqual(state?.status, 'error');
+			assert.ok(state?.error?.message.includes('modified turn'), `expected error to name the missing side, got ${state?.error?.message}`);
+			assert.strictEqual(gitCalls, 0, 'git must not be invoked when a checkpoint is missing');
+		});
+
+		test('returns empty Ready snapshot when both checkpoints point at the same ref', async () => {
+			const sessionStr = sessionUri.toString();
+			setupSession('file:///wd');
+
+			const gitService = createNoopGitService();
+			let gitCalls = 0;
+			gitService.computeFileDiffsBetweenRefs = async () => { gitCalls++; return undefined; };
+			const svc = disposables.add(new TestAgentHostChangesetService(
+				stateManager,
+				new NullLogService(),
+				createSessionDataService(new TestSessionDatabase()),
+				gitService,
+				makeCheckpointService({
+					'orig': { parent: 'p1', current: 'same-ref' },
+					'mod': { parent: 'same-ref', current: 'same-ref' },
+				}),
+				disposables.add(new AgentConfigurationService(stateManager, new NullLogService())),
+				createOperationService(),
+				createSubscriptionService(),
+				NULL_REVIEW_SERVICE,
+				NullTelemetryService,
+			));
+
+			const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'orig', 'mod');
+
+			const snapshot = stateManager.getSnapshot(compareUri);
+			const state = snapshot?.state as { status: string; files: Array<unknown> } | undefined;
+			assert.deepStrictEqual({ status: state?.status, files: state?.files }, { status: 'ready', files: [] });
+			assert.strictEqual(gitCalls, 0, 'git diff must be short-circuited when both refs match');
+		});
+
+		test('transitions to Error when the git diff returns undefined (git failure, not empty)', async () => {
+			const sessionStr = sessionUri.toString();
+			setupSession('file:///wd');
+
+			const gitService = createNoopGitService();
+			gitService.computeFileDiffsBetweenRefs = async () => undefined;
+			const svc = disposables.add(new TestAgentHostChangesetService(
+				stateManager,
+				new NullLogService(),
+				createSessionDataService(new TestSessionDatabase()),
+				gitService,
+				makeCheckpointService({
+					'orig': { parent: 'p', current: 'ref-orig' },
+					'mod': { parent: 'ref-orig', current: 'ref-mod' },
+				}),
+				disposables.add(new AgentConfigurationService(stateManager, new NullLogService())),
+				createOperationService(),
+				createSubscriptionService(),
+				NULL_REVIEW_SERVICE,
+				NullTelemetryService,
+			));
+
+			const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'orig', 'mod');
+
+			const snapshot = stateManager.getSnapshot(compareUri);
+			const state = snapshot?.state as { status: string; error?: { message: string } } | undefined;
+			assert.strictEqual(state?.status, 'error');
+			assert.ok(state?.error?.message.includes('git'), `expected git-failure error message, got ${state?.error?.message}`);
+		});
+	});
 });
 
 /** Keys that held diff blobs in older builds; nothing reads or writes them any more. */
@@ -2673,42 +2818,42 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		});
 	});
 
-	test('compare turns shows the tracked edits of the turns after the original up to the modified, even with checkpoints', async () => {
-		const db = new TestSessionDatabase();
+	test('compare turns checks every multi-root repository explicitly', async () => {
+		const checkpointCalls: { root: string | undefined; turnId: string }[] = [];
+		const gitCalls: { root: string; fromRef: string; toRef: string }[] = [];
 		const git = createNoopGitService();
-		git.computeFileDiffsBetweenRefs = async () => [gitDiff('/repo/terminal.txt')];
-		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: makeCheckpoint(() => ({ parent: 'parent', current: 'current' })), db });
-		const chat = buildDefaultChatUri(sessionStr);
-		const edit = (turnId: string, file: string, before: string | undefined, after: string) => db.addEdit({
-			turnId, toolCallId: `${turnId}-${file}`, filePath: `/repo/${file}`, kind: before === undefined ? FileEditKind.Create : FileEditKind.Edit,
-			beforeContent: encodeString(before ?? ''), afterContent: encodeString(after), addedLines: 1, removedLines: before === undefined ? 0 : 1,
-		});
-		for (const turnId of ['user', 'repair-1', 'repair-2', 'later']) {
-			stateManager.dispatchServerAction(chat, chatTurnStarted(turnId, turnId));
-			stateManager.dispatchServerAction(chat, chatTurnComplete(turnId, 1));
-		}
-		edit('user', 'user.ts', 'a\n', 'b\n');
-		// The test diff service counts lines: two added lines prove the diff spans both repair turns.
-		edit('repair-1', 'fixed.ts', 'a\n', 'a\nb\n');
-		edit('repair-2', 'fixed.ts', 'a\nb\n', 'a\nb\nc\n');
-		edit('repair-2', 'added.ts', undefined, 'new');
-		edit('later', 'later.ts', 'a\n', 'b\n');
+		git.getRepositoryRoot = async wd => wd;
+		git.computeFileDiffsBetweenRefs = async (root, options) => {
+			gitCalls.push({ root: root.toString(), fromRef: options.fromRef, toRef: options.toRef });
+			return [gitDiff(`${root.path}/terminal.txt`)];
+		};
+		const checkpoint: IAgentHostCheckpointService = {
+			...NULL_CHECKPOINT_SERVICE,
+			getTurnCheckpointPair: async (_session, _chat, turnId, root) => {
+				checkpointCalls.push({ root: root?.toString(), turnId });
+				return { parent: `${root?.path}-${turnId}-parent`, current: `${root?.path}-${turnId}-current` };
+			},
+		};
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repoA', 'file:///repoB'], git, checkpoint });
 
-		const changesetUri = await svc.computeCompareTurnsChangeset(chat, 'user', 'repair-2');
-		const unknownUri = await svc.computeCompareTurnsChangeset(chat, 'missing', 'repair-2');
+		const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'turn-a', 'turn-b');
 
-		const state = stateManager.getChangesetState(changesetUri);
 		assert.deepStrictEqual({
-			status: state?.status,
-			files: state?.files.map(file => ({ id: file.id, diff: file.edit.diff })).sort((a, b) => a.id.localeCompare(b.id)),
-			unknown: stateManager.getChangesetState(unknownUri)?.status,
+			checkpointCalls,
+			gitCalls,
+			files: stateManager.getChangesetState(compareUri)?.files.map(file => file.id).sort(),
 		}, {
-			status: ChangesetStatus.Ready,
-			files: [
-				{ id: 'file:///repo/added.ts', diff: { added: 1, removed: 0 } },
-				{ id: 'file:///repo/fixed.ts', diff: { added: 2, removed: 0 } },
+			checkpointCalls: [
+				{ root: 'file:///repoA', turnId: 'turn-a' },
+				{ root: 'file:///repoA', turnId: 'turn-b' },
+				{ root: 'file:///repoB', turnId: 'turn-a' },
+				{ root: 'file:///repoB', turnId: 'turn-b' },
 			],
-			unknown: ChangesetStatus.Error,
+			gitCalls: [
+				{ root: 'file:///repoA', fromRef: '/repoA-turn-a-current', toRef: '/repoA-turn-b-current' },
+				{ root: 'file:///repoB', fromRef: '/repoB-turn-a-current', toRef: '/repoB-turn-b-current' },
+			],
+			files: ['/repoA/terminal.txt', '/repoB/terminal.txt'].map(path => URI.file(path).toString()).sort(),
 		});
 	});
 

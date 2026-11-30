@@ -12,7 +12,7 @@ import { Range } from '../../core/range.js';
 import { ArrayText } from '../../core/text/abstractText.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions, LinesDiff, MovedText } from '../linesDiffComputer.js';
 import { DetailedLineRangeMapping, LineRangeMapping, lineRangeMappingFromRangeMappings, RangeMapping } from '../rangeMapping.js';
-import { DateTimeout, InfiniteTimeout, ITimeout, SequenceDiff } from './algorithms/diffAlgorithm.js';
+import { DateTimeout, DiffAlgorithmResult, InfiniteTimeout, ITimeout, SequenceDiff } from './algorithms/diffAlgorithm.js';
 import { DynamicProgrammingDiffing } from './algorithms/dynamicProgrammingDiffing.js';
 import { MyersDiffAlgorithm } from './algorithms/myersDiffAlgorithm.js';
 import { computeMovedLines } from './computeMovedLines.js';
@@ -233,9 +233,13 @@ export class DefaultLinesDiffComputer implements ILinesDiffComputer {
 		const slice2 = new LinesSliceCharSequence(modifiedLines, rangeMapping.modifiedRange, considerWhitespaceChanges);
 
 		const useDynamicProgramming = slice1.length + slice2.length < 500;
-		const diffResult = useDynamicProgramming
-			? this.dynamicProgrammingDiffing.compute(slice1, slice2, timeout)
-			: this.myersDiffingAlgorithm.compute(slice1, slice2, timeout);
+		// Once out of time, every remaining region is replaced as a whole. This is what the
+		// algorithms return when they run out of time, without allocating their tables.
+		const diffResult = !timeout.isValid()
+			? DiffAlgorithmResult.trivialTimedOut(slice1, slice2)
+			: useDynamicProgramming
+				? this.dynamicProgrammingDiffing.compute(slice1, slice2, timeout)
+				: this.myersDiffingAlgorithm.compute(slice1, slice2, timeout);
 
 		let hitTimeout = diffResult.hitTimeout;
 		if (rawChanges) {
@@ -250,21 +254,27 @@ export class DefaultLinesDiffComputer implements ILinesDiffComputer {
 		const check = false;
 
 		let diffs = diffResult.diffs;
-		if (check) { SequenceDiff.assertSorted(diffs); }
-		diffs = optimizeSequenceDiffs(slice1, slice2, diffs);
-		if (check) { SequenceDiff.assertSorted(diffs); }
-		diffs = extendDiffsToEntireWordIfAppropriate(slice1, slice2, diffs, (seq, idx) => seq.findWordContaining(idx));
-		if (check) { SequenceDiff.assertSorted(diffs); }
-
-		if (options.extendToSubwords) {
-			diffs = extendDiffsToEntireWordIfAppropriate(slice1, slice2, diffs, (seq, idx) => seq.findSubWordContaining(idx), true);
+		// The heuristics do not change a diff that replaces the whole region.
+		if (!diffResult.hitTimeout) {
 			if (check) { SequenceDiff.assertSorted(diffs); }
-		}
+			diffs = optimizeSequenceDiffs(slice1, slice2, diffs);
+			if (check) { SequenceDiff.assertSorted(diffs); }
+			diffs = extendDiffsToEntireWordIfAppropriate(slice1, slice2, diffs, (seq, idx) => seq.findWordContaining(idx), false, timeout);
+			if (check) { SequenceDiff.assertSorted(diffs); }
 
-		diffs = removeShortMatches(slice1, slice2, diffs);
-		if (check) { SequenceDiff.assertSorted(diffs); }
-		diffs = removeVeryShortMatchingTextBetweenLongDiffs(slice1, slice2, diffs);
-		if (check) { SequenceDiff.assertSorted(diffs); }
+			if (options.extendToSubwords) {
+				diffs = extendDiffsToEntireWordIfAppropriate(slice1, slice2, diffs, (seq, idx) => seq.findSubWordContaining(idx), true, timeout);
+				if (check) { SequenceDiff.assertSorted(diffs); }
+			}
+
+			diffs = removeShortMatches(slice1, slice2, diffs);
+			if (check) { SequenceDiff.assertSorted(diffs); }
+			diffs = removeVeryShortMatchingTextBetweenLongDiffs(slice1, slice2, diffs, timeout);
+			if (check) { SequenceDiff.assertSorted(diffs); }
+
+			// The heuristics skip work once out of time.
+			hitTimeout ||= !timeout.isValid();
+		}
 
 		const result = diffs.map(
 			(d) =>

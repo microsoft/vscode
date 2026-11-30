@@ -5,7 +5,7 @@
 
 import { forEachWithNeighbors } from '../../../../base/common/arrays.js';
 import { OffsetRange } from '../../core/ranges/offsetRange.js';
-import { ISequence, OffsetPair, SequenceDiff } from './algorithms/diffAlgorithm.js';
+import { InfiniteTimeout, ISequence, ITimeout, OffsetPair, SequenceDiff } from './algorithms/diffAlgorithm.js';
 import { LineSequence } from './lineSequence.js';
 import { LinesSliceCharSequence } from './linesSliceCharSequence.js';
 
@@ -225,6 +225,7 @@ export function extendDiffsToEntireWordIfAppropriate(
 	sequenceDiffs: SequenceDiff[],
 	findParent: (seq: LinesSliceCharSequence, idx: number) => OffsetRange | undefined,
 	force: boolean = false,
+	timeout: ITimeout = InfiniteTimeout.instance,
 ): SequenceDiff[] {
 	const equalMappings = SequenceDiff.invert(sequenceDiffs, sequence1.length);
 
@@ -232,13 +233,35 @@ export function extendDiffsToEntireWordIfAppropriate(
 
 	let lastPoint = new OffsetPair(0, 0);
 
+	// Finding a word scans all of it, and consecutive lookups are mostly in the same word, which
+	// would make long words quadratic. `findParent` returns the same word for every index strictly
+	// inside it (at its start, a sub-word finder may return an empty range instead).
+	let lastWord1: OffsetRange | undefined;
+	let lastWord2: OffsetRange | undefined;
+	function findParent1(idx: number): OffsetRange | undefined {
+		if (lastWord1 && lastWord1.start < idx && idx < lastWord1.endExclusive) {
+			return lastWord1;
+		}
+		const word = findParent(sequence1, idx);
+		lastWord1 = word ?? lastWord1;
+		return word;
+	}
+	function findParent2(idx: number): OffsetRange | undefined {
+		if (lastWord2 && lastWord2.start < idx && idx < lastWord2.endExclusive) {
+			return lastWord2;
+		}
+		const word = findParent(sequence2, idx);
+		lastWord2 = word ?? lastWord2;
+		return word;
+	}
+
 	function scanWord(pair: OffsetPair, equalMapping: SequenceDiff) {
 		if (pair.offset1 < lastPoint.offset1 || pair.offset2 < lastPoint.offset2) {
 			return;
 		}
 
-		const w1 = findParent(sequence1, pair.offset1);
-		const w2 = findParent(sequence2, pair.offset2);
+		const w1 = findParent1(pair.offset1);
+		const w2 = findParent2(pair.offset2);
 		if (!w1 || !w2) {
 			return;
 		}
@@ -258,8 +281,8 @@ export function extendDiffsToEntireWordIfAppropriate(
 				break;
 			}
 
-			const v1 = findParent(sequence1, next.seq1Range.start);
-			const v2 = findParent(sequence2, next.seq2Range.start);
+			const v1 = findParent1(next.seq1Range.start);
+			const v2 = findParent2(next.seq2Range.start);
 			// Because there is an intersection, we know that the words are not empty.
 			const v = new SequenceDiff(v1!, v2!);
 			const equalPart = v.intersect(next)!;
@@ -285,6 +308,9 @@ export function extendDiffsToEntireWordIfAppropriate(
 	}
 
 	while (equalMappings.length > 0) {
+		if (!timeout.isValid()) {
+			break;
+		}
 		const next = equalMappings.shift()!;
 		if (next.seq1Range.isEmpty) {
 			continue;
@@ -369,7 +395,7 @@ export function removeVeryShortMatchingLinesBetweenDiffs(sequence1: LineSequence
 	return diffs;
 }
 
-export function removeVeryShortMatchingTextBetweenLongDiffs(sequence1: LinesSliceCharSequence, sequence2: LinesSliceCharSequence, sequenceDiffs: SequenceDiff[]): SequenceDiff[] {
+export function removeVeryShortMatchingTextBetweenLongDiffs(sequence1: LinesSliceCharSequence, sequence2: LinesSliceCharSequence, sequenceDiffs: SequenceDiff[], timeout: ITimeout = InfiniteTimeout.instance): SequenceDiff[] {
 	let diffs = sequenceDiffs;
 	if (diffs.length === 0) {
 		return diffs;
@@ -447,14 +473,18 @@ export function removeVeryShortMatchingTextBetweenLongDiffs(sequence1: LinesSlic
 			return text.length > 0 && text.trim().length <= 3 && cur.seq1Range.length + cur.seq2Range.length > 100;
 		}
 
-		const fullRange1 = sequence1.extendToFullLines(cur.seq1Range);
-		const prefix = sequence1.getText(new OffsetRange(fullRange1.start, cur.seq1Range.start));
-		if (shouldMarkAsChanged(prefix)) {
-			newDiff = newDiff.deltaStart(-prefix.length);
-		}
-		const suffix = sequence1.getText(new OffsetRange(cur.seq1Range.endExclusive, fullRange1.endExclusive));
-		if (shouldMarkAsChanged(suffix)) {
-			newDiff = newDiff.deltaEnd(suffix.length);
+		// Only long diffs are extended. Testing that first avoids creating the text up to the line
+		// boundaries for every diff, which is quadratic for long lines with many diffs.
+		if (cur.seq1Range.length + cur.seq2Range.length > 100 && timeout.isValid()) {
+			const fullRange1 = sequence1.extendToFullLines(cur.seq1Range);
+			const prefix = sequence1.getText(new OffsetRange(fullRange1.start, cur.seq1Range.start));
+			if (shouldMarkAsChanged(prefix)) {
+				newDiff = newDiff.deltaStart(-prefix.length);
+			}
+			const suffix = sequence1.getText(new OffsetRange(cur.seq1Range.endExclusive, fullRange1.endExclusive));
+			if (shouldMarkAsChanged(suffix)) {
+				newDiff = newDiff.deltaEnd(suffix.length);
+			}
 		}
 
 		const availableSpace = SequenceDiff.fromOffsetPairs(

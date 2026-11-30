@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { onUnexpectedError } from '../../../base/common/errors.js';
+import { StopWatch } from '../../../base/common/stopwatch.js';
 import type { DiffAlgorithmName } from '../services/editorWorker.js';
 import { DiffFallbackReason } from './documentDiffProvider.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions, LinesDiff } from './linesDiffComputer.js';
@@ -42,9 +43,12 @@ export async function resolveLinesDiffComputerWithFallback(
 	}
 
 	return (originalLines, modifiedLines, options, verify) => {
+		const stopWatch = StopWatch.create();
 		const verifyDiff = (diff: LinesDiff) => verify ? verifyLinesDiff(diff, originalLines, modifiedLines, options.ignoreTrimWhitespace) : undefined;
 		const computeBuiltin = (fallback: DiffFallbackReason): ILinesDiffWithFallback => {
-			const result = linesDiffComputers.getDefault().computeDiff(originalLines, modifiedLines, options);
+			// The fallback only gets the time that the package left (0 means no limit).
+			const maxComputationTimeMs = options.maxComputationTimeMs === 0 ? 0 : Math.max(1, options.maxComputationTimeMs - stopWatch.elapsed());
+			const result = linesDiffComputers.getDefault().computeDiff(originalLines, modifiedLines, { ...options, maxComputationTimeMs });
 			return { result, validity: verifyDiff(result), fallback };
 		};
 

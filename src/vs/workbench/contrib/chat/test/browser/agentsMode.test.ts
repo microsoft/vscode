@@ -22,7 +22,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { InMemoryStorageService, IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
-import { IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../services/agentsMode/common/agentsMode.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IEditorIdentifier } from '../../../../common/editor.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
@@ -105,10 +105,10 @@ suite('Agents mode actions', () => {
 			stubViews(instantiation);
 			// Any switch, such as entering another workspace, not only the toggle: the mode reports it will change, then
 			// moves the side bars and hides the editor area, which squeezes the secondary side bar
-			const onWillChange = disposables.add(new Emitter<IAgentsModeWillChangeEvent>());
+			const onWillChange = disposables.add(new Emitter<boolean>());
 			const agentsMode = {
 				isSupported: true, isActive: active, onWillChange: onWillChange.event,
-				setActive: async (enabled: boolean) => { onWillChange.fire({ active: enabled, resumed: false }); agentsMode.isActive = enabled; width = maximized ? 573 : 162; maximized = false; },
+				setActive: async (enabled: boolean) => { onWillChange.fire(enabled); agentsMode.isActive = enabled; width = maximized ? 573 : 162; maximized = false; },
 			};
 			instantiation.stub(IAgentsModeService, agentsMode);
 			instantiation.stub(IWorkbenchLayoutService, {
@@ -216,7 +216,7 @@ suite('Agents mode actions', () => {
 			const storage = disposables.add(new InMemoryStorageService());
 			const visibleEditorsChange = disposables.add(new Emitter<IVisibleEditorsChangeEvent>());
 			const partVisibilityChange = disposables.add(new Emitter<IPartVisibilityChangeEvent>());
-			const willChange = disposables.add(new Emitter<IAgentsModeWillChangeEvent>());
+			const willChange = disposables.add(new Emitter<boolean>());
 			const agentsMode = { isSupported: true, isActive: false, onWillChange: willChange.event };
 			const calls: string[] = [];
 			let chatPartFocused = false;
@@ -327,7 +327,7 @@ suite('Agents mode actions', () => {
 			}
 
 			chatPartFocused = !!scenario.chatPartFocusedOnLeave;
-			willChange.fire({ active: false, resumed: false });
+			willChange.fire(false);
 			agentsMode.isActive = false;
 			// Like the window: the chat surface still has focus as the editor area leaves the mode, it only hides afterwards
 			editorArea.leave();
@@ -407,7 +407,7 @@ suite('Agents mode actions', () => {
 		async function run(scenario: IScenario) {
 			const instantiation = disposables.add(new TestInstantiationService());
 			const storage = disposables.add(new InMemoryStorageService());
-			const willChange = disposables.add(new Emitter<IAgentsModeWillChangeEvent>());
+			const willChange = disposables.add(new Emitter<boolean>());
 			const partVisibilityChange = disposables.add(new Emitter<IPartVisibilityChangeEvent>());
 			const agentsMode = { isSupported: true, isActive: false, onWillChange: willChange.event };
 			let visible = !!scenario.visibleBefore;
@@ -485,7 +485,7 @@ suite('Agents mode actions', () => {
 			}
 
 			let auxiliaryBar = instantiation.createInstance(AgentsModeAuxiliaryBar);
-			willChange.fire({ active: true, resumed: false });
+			willChange.fire(true);
 			if (scenario.focusedOutsideChatView !== 'overlayStillShown') {
 				overlay.remove();
 			}
@@ -582,7 +582,7 @@ suite('Agents mode actions', () => {
 		test('leaving while the Chat view opens on entering keeps the secondary side bar hidden', async () => {
 			const instantiation = disposables.add(new TestInstantiationService());
 			const storage = disposables.add(new InMemoryStorageService());
-			const agentsMode = { isSupported: true, isActive: false, onWillChange: disposables.add(new Emitter<IAgentsModeWillChangeEvent>()).event };
+			const agentsMode = { isSupported: true, isActive: false, onWillChange: disposables.add(new Emitter<boolean>()).event };
 			let visible = false;
 			const calls: string[] = [];
 			const opened = new DeferredPromise<void>();
@@ -622,7 +622,7 @@ suite('Agents mode actions', () => {
 		test('entering again while the Chat view still opens on the first entering keeps the secondary side bar shown', async () => {
 			const instantiation = disposables.add(new TestInstantiationService());
 			const storage = disposables.add(new InMemoryStorageService());
-			const agentsMode = { isSupported: true, isActive: false, onWillChange: disposables.add(new Emitter<IAgentsModeWillChangeEvent>()).event };
+			const agentsMode = { isSupported: true, isActive: false, onWillChange: disposables.add(new Emitter<boolean>()).event };
 			let visible = false;
 			const calls: string[] = [];
 			const opened = new DeferredPromise<void>();

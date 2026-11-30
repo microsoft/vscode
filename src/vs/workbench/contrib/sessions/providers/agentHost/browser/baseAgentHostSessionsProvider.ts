@@ -714,25 +714,13 @@ function getFolderPullRequestLinks(meta: SessionMeta | undefined): ReadonlySet<s
 	return links;
 }
 
-interface IGitHubRepository {
-	readonly owner: string;
-	readonly repo: string;
-}
-
-function isSameGitHubRepository(a: IGitHubRepository, b: IGitHubRepository | undefined): boolean {
-	return !!b && a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
-}
-
 /**
  * Maps session metadata to the GitHub info of the folder with working-directory
- * key `folderKey`. The session folder also falls back to the session's Git state.
- * Recorded links carry no folder, so each goes to a folder of its repository,
- * whatever the folders' order: the session folder adopts those of its
- * repository, and another folder those of its own repository unless it is
- * `sessionRepository`, the session folder's. Neither adopts a pull request that
- * only another folder of the session discovered for itself.
+ * key `folderKey`. The session folder also falls back to the session's Git state
+ * and adopts recorded links for its repository, except pull requests another
+ * folder of the session discovered for itself.
  */
-function toGitHubInfo(meta: SessionMeta | undefined, workingDirectory: URI | undefined, folderKey: string | undefined, isSessionFolder: boolean, sessionRepository?: IGitHubRepository): IGitHubInfo | undefined {
+function toGitHubInfo(meta: SessionMeta | undefined, workingDirectory: URI | undefined, folderKey: string | undefined, isSessionFolder: boolean): IGitHubInfo | undefined {
 	const headBranchPullRequest = isSessionFolder ? readAgentHeadBranchPullRequest({ _meta: meta }) : undefined;
 	if (headBranchPullRequest) {
 		const { owner, repo, number, title, url } = headBranchPullRequest;
@@ -746,11 +734,10 @@ function toGitHubInfo(meta: SessionMeta | undefined, workingDirectory: URI | und
 	const gitState = isSessionFolder ? readSessionGitState(meta) : undefined;
 	const discoveredPullRequests = dedupeLinks(getSessionRelatedPullRequestUrls(state))
 		.map(url => ({ url }));
-	// Another folder of the session folder's repository, such as a peer chat's worktree, reports only its own associations.
-	const adoptsRecordedLinks = isSessionFolder || (!!state?.owner && !!state.repo && !isSameGitHubRepository({ owner: state.owner, repo: state.repo }, sessionRepository));
-	const recorded = adoptsRecordedLinks ? partitionSessionArtifacts(meta) : { pullRequests: [], issues: [] };
+	// Recorded links carry no folder, so only the session folder adopts them; other folders report only their own associations.
+	const recorded = isSessionFolder ? partitionSessionArtifacts(meta) : { pullRequests: [], issues: [] };
 	// A pull request only another folder discovered, such as one a peer chat created from its worktree, belongs to that folder.
-	const folderPullRequests = adoptsRecordedLinks ? getFolderPullRequestLinks(meta) : new Set<string>();
+	const folderPullRequests = isSessionFolder ? getFolderPullRequestLinks(meta) : new Set<string>();
 	const ownPullRequests = new Set(discoveredPullRequests.map(pullRequest => linkKey(pullRequest.url)));
 	const recordedPullRequests = recorded.pullRequests.filter(pullRequest => ownPullRequests.has(linkKey(pullRequest.url)) || !folderPullRequests.has(linkKey(pullRequest.url)));
 	const recordedIssues = recorded.issues;
@@ -781,7 +768,8 @@ function toGitHubInfo(meta: SessionMeta | undefined, workingDirectory: URI | und
 	}
 
 	// Repository metadata stays scoped to the checkout; chat pills resolve recorded links independently.
-	const belongsToRepository = (ref: IGitHubRepository) => isSameGitHubRepository(ref, repository);
+	const belongsToRepository = (ref: { readonly owner: string; readonly repo: string }) =>
+		ref.owner.toLowerCase() === repository.owner.toLowerCase() && ref.repo.toLowerCase() === repository.repo.toLowerCase();
 
 	const pullRequests = allPullRequests?.filter(belongsToRepository);
 	const pullRequest = pullRequests?.find(pullRequest => pullRequest.createdByThisSession);
@@ -1541,8 +1529,6 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	private readonly _defaultChatWorkspace: IObservable<ISessionWorkspace | undefined>;
 	/** GitHub info per folder, keyed by working-directory key and created on demand. */
 	private readonly _folderGitHubInfos = new Map<string, IObservable<IGitHubInfo | undefined>>();
-	/** The session folder's GitHub repository, whose recorded links the other folders leave to it. */
-	private readonly _sessionFolderRepository: IObservable<IGitHubRepository | undefined>;
 	/**
 	 * The chats that recorded each pull request, by link key. A tool chat is
 	 * not listed, so its pull requests belong to the chat that started it. An
@@ -1802,18 +1788,12 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			});
 		});
 
-		const sessionFolderGitHubInfo = derivedOpts<IGitHubInfo | undefined>({
+		this.gitHubInfo = this._presentGitHubInfo(derivedOpts<IGitHubInfo | undefined>({
 			equalsFn: isGitHubInfoEqual
 		}, reader => {
 			const workingDirectory = this._getSessionFolderWorkingDirectory(reader);
 			return toGitHubInfo(this._metaObs.read(reader), workingDirectory ? URI.parse(workingDirectory) : undefined, this._getSessionFolderKey(reader), true);
-		});
-		// Read without the live presentation, so other folders do not keep the session folder's pull request models alive.
-		this._sessionFolderRepository = derivedOpts<IGitHubRepository | undefined>({ owner: this, equalsFn: structuralEquals }, reader => {
-			const info = sessionFolderGitHubInfo.read(reader);
-			return info ? { owner: info.owner, repo: info.repo } : undefined;
-		});
-		this.gitHubInfo = this._presentGitHubInfo(sessionFolderGitHubInfo);
+		}));
 		this.completedStateIcon = derived(this, reader => {
 			const sourceControlState = readSessionSourceControlState(this._metaObs.read(reader));
 			if (sourceControlState?.latestOutcome === SessionSourceControlOutcome.Merge) {
@@ -3345,7 +3325,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			if (!gitHubInfo) {
 				gitHubInfo = this._presentGitHubInfo(derivedOpts<IGitHubInfo | undefined>({ equalsFn: isGitHubInfoEqual }, reader => {
 					const meta = this._metaObs.read(reader);
-					return toGitHubInfo(meta, workingDirectory, toFolderGitHubKey(meta, workingDirectory), isSessionFolder, this._sessionFolderRepository.read(reader));
+					return toGitHubInfo(meta, workingDirectory, toFolderGitHubKey(meta, workingDirectory), isSessionFolder);
 				}));
 				this._folderGitHubInfos.set(cacheKey, gitHubInfo);
 			}

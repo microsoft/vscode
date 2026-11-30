@@ -163,8 +163,6 @@ interface ISessionsListDndDelegate {
 	canMoveSessionUnder(session: ISession): boolean;
 	/** Move the chat of `session` as the drop says. */
 	moveChat(session: ISession, chat: IChat, drop: SessionsListChatDrop): void;
-	/** Whether a chat moved into a new session may join the custom group; comparison groups own their membership. */
-	canPromoteChatToGroup(groupId: string): boolean;
 	/** Move `session` under `target`, after its chat `after` (`undefined`: first). */
 	moveSessionUnder(session: ISession, target: ISession, after: IChat | undefined): void;
 	/** Whether the session is in a section the user orders by hand: Pinned, a custom group, or a workspace, repository or environment section. */
@@ -431,20 +429,6 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 	}
 
 	/**
-	 * The custom group a chat dropped on `target` moves into as a new session: the group whose header, empty-group
-	 * placeholder or "Show more" row `target` is.
-	 */
-	private getChatDropGroupId(target: SessionListItem): string | undefined {
-		let groupId: string | undefined;
-		if (isSessionGroupItem(target)) {
-			groupId = target.group.id;
-		} else if (isSessionPlaceholder(target) || (isSessionShowMore(target) && target.kind === 'sessions')) {
-			groupId = getSessionGroupIdOfSection(target.sectionId);
-		}
-		return groupId !== undefined && this.delegate.canPromoteChatToGroup(groupId) ? groupId : undefined;
-	}
-
-	/**
 	 * Where a chat that its provider can move goes when dropped here (see {@link getSessionsListChatDrop}): within or
 	 * into a session, or into a new session. The provider then owns the chat order.
 	 */
@@ -454,21 +438,13 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 			target = { session: targetElement.session, chat: targetElement.chat, position: sectorToPosition(sector) };
 		} else if (targetElement && isSessionItem(targetElement)) {
 			target = { session: targetElement, chat: undefined, position: 'before' };
-		} else {
-			const groupId = targetElement && this.getChatDropGroupId(targetElement);
-			target = groupId !== undefined ? { session: undefined, chat: undefined, position: 'before', groupId } : undefined;
 		}
 		const drop = getSessionsListChatDrop(dragged.session, dragged.chat, target, this.delegate.areChatPositionsShown(), this.delegate.isCrossAgentChatMoveEnabled());
 		if (!drop) {
 			return undefined;
 		}
 		let reaction: ITreeDragOverReaction;
-		let header: ISessionDropTargetHeader | undefined;
-		if (drop.kind === 'newSession' && drop.groupId !== undefined) {
-			// The group receives the new session: highlight it as a session dropped on it is.
-			header = { kind: 'group', id: drop.groupId };
-			reaction = toDropReaction(targetElement && isSessionGroupItem(targetElement) ? { position: ListDragOverEffectPosition.Over } : undefined);
-		} else if (drop.kind === 'newSession') {
+		if (drop.kind === 'newSession') {
 			// The whole list shows it receives the chat as a new session.
 			reaction = { accept: true, feedback: [-1], effect: { type: ListDragOverEffectType.Move, position: ListDragOverEffectPosition.Over } };
 		} else if (drop.position === 'over') {
@@ -478,7 +454,6 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 		}
 		return {
 			reaction,
-			header,
 			moveFeedback: drop.kind === 'session' && drop.position !== 'over' ? 'nested' : 'move',
 			run: () => this.delegate.moveChat(dragged.session, dragged.chat, drop),
 		};

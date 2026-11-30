@@ -16,6 +16,7 @@ import { ArrayText } from '../../../common/core/text/abstractText.js';
 import { DefaultLinesDiffComputer } from '../../../common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
 import { TextEdit } from '../../../common/core/edits/textEdit.js';
 import { DateTimeout } from '../../../common/diff/defaultLinesDiffComputer/algorithms/diffAlgorithm.js';
+import { verifyLinesDiff } from '../../../common/diff/verifyLinesDiff.js';
 
 suite('DefaultLinesDiffComputer raw changes', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -82,6 +83,49 @@ suite('DefaultLinesDiffComputer raw changes', () => {
 		const modified = ['\t\tthis._recommendations = [];', '\t\tthis._ignoredRecommendations = [];', '', '\t\t\t\t// ignore', '\t\t\t}', '\t\t}'];
 		const diff = new DefaultLinesDiffComputer().computeDiff(original, modified, { ignoreTrimWhitespace: false, maxComputationTimeMs: 0, computeMoves: true });
 		assert.deepStrictEqual(diff.moves, []);
+	});
+});
+
+suite('DefaultLinesDiffComputer time limit', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	// Generous for slow machines, but far below the time of these inputs without the time limit.
+	const toleranceMs = 1000;
+	let seed = 1;
+	const random = (n: number) => {
+		seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+		return seed % n;
+	};
+
+	function diffWithinLimit(original: string[], modified: string[], maxComputationTimeMs: number) {
+		return [{ computeMoves: false }, { computeMoves: true, extendToSubwords: true }].map(options => {
+			const start = performance.now();
+			const diff = new DefaultLinesDiffComputer().computeDiff(original, modified, { ...options, ignoreTrimWhitespace: false, maxComputationTimeMs });
+			return {
+				withinLimit: performance.now() - start < maxComputationTimeMs + toleranceMs,
+				hitTimeout: diff.hitTimeout,
+				validity: verifyLinesDiff(diff, original, modified, false),
+			};
+		});
+	}
+
+	test('diffs a long word with sparse changes', () => {
+		// Myers is fast, but finding the word around every change used to scan all of it.
+		const chars = Array.from({ length: 300000 }, () => String.fromCharCode(97 + random(26)));
+		const original = [chars.join('')];
+		const modified = [chars.map(c => random(1000) < 3 ? 'A' : c).join('')];
+		const expected = { withinLimit: true, hitTimeout: false, validity: 'valid' };
+		assert.deepStrictEqual(diffWithinLimit(original, modified, 3000), [expected, expected]);
+	});
+
+	test('stops refining after the limit', () => {
+		// The first line takes longer than the limit, then many lines are refined one by one.
+		const longLine = () => Array.from({ length: 100000 }, () => random(2) ? 'a' : 'b').join('');
+		const lines = Array.from({ length: 20000 }, () => Array.from({ length: 40 }, () => random(27) === 26 ? ' ' : String.fromCharCode(97 + random(26))).join(''));
+		const original = [longLine(), ...lines];
+		const modified = [longLine(), ...lines.map(l => ' ' + l)];
+		const expected = { withinLimit: true, hitTimeout: true, validity: 'valid' };
+		assert.deepStrictEqual(diffWithinLimit(original, modified, 50), [expected, expected]);
 	});
 });
 
