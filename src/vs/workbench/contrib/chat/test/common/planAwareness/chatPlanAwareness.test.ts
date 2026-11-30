@@ -186,12 +186,12 @@ suite('ChatPlanAwareness', () => {
 		});
 	});
 
-	test('plan in the empty Chat view: organization plans, two requests in the period and experiment triggers', () => {
+	test('plan in the empty Chat view: organization plans, three requests in the period and experiment triggers', () => {
 		const day = 24 * 60 * 60 * 1000;
 		const now = 100 * day;
 		const decide = (context: Partial<IChatWelcomeContext>) => {
 			const telemetryService = new TestExperimentTriggerTelemetryService();
-			const show = shouldShowPlanInChatWelcome({ enabled: true, paidByOrganization: true, recentChatRequests: [now - 22 * day, now - 30 * day], inactiveDays: undefined, now, ...context }, telemetryService);
+			const show = shouldShowPlanInChatWelcome({ enabled: true, paidByOrganization: true, recentChatRequests: [now - 15 * day, now - 30 * day], inactiveDays: undefined, now, ...context }, telemetryService);
 			return { show, triggers: telemetryService.triggers };
 		};
 		const enabledTrigger = `config.${CHAT_WELCOME_SETTING_ID}`;
@@ -199,18 +199,18 @@ suite('ChatPlanAwareness', () => {
 			treatmentArm: decide({}),
 			controlArm: decide({ enabled: false }),
 			individualPlan: decide({ paidByOrganization: false }),
-			oneRecentRequest: decide({ recentChatRequests: [now - day, now - 30 * day] }),
-			twoRecentRequests: decide({ recentChatRequests: [now - day, now - 20 * day] }),
-			twoRecentRequestsShorterTreatment: decide({ recentChatRequests: [now - day, now - 20 * day], inactiveDays: 14 }),
+			twoRecentRequests: decide({ recentChatRequests: [now - day, now - 2 * day, now - 15 * day] }),
+			threeRecentRequests: decide({ recentChatRequests: [now - day, now - 2 * day, now - 13 * day] }),
+			threeRecentRequestsShorterTreatment: decide({ recentChatRequests: [now - day, now - 2 * day, now - 13 * day], inactiveDays: 7 }),
 			neverUsed: decide({ recentChatRequests: [] }),
 			stillUnknown: decide({ recentChatRequests: undefined }),
 		}, {
 			treatmentArm: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
 			controlArm: { show: false, triggers: [enabledTrigger] },
 			individualPlan: { show: false, triggers: [] },
-			oneRecentRequest: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
-			twoRecentRequests: { show: false, triggers: [ChatWelcomeTreatment.InactiveDays] },
-			twoRecentRequestsShorterTreatment: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
+			twoRecentRequests: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
+			threeRecentRequests: { show: false, triggers: [ChatWelcomeTreatment.InactiveDays] },
+			threeRecentRequestsShorterTreatment: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
 			neverUsed: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
 			stillUnknown: { show: false, triggers: [ChatWelcomeTreatment.InactiveDays] },
 		});
