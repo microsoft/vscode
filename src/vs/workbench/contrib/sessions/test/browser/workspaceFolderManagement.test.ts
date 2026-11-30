@@ -8,7 +8,7 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
-import { extUri } from '../../../../../base/common/resources.js';
+import { extUri, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -26,8 +26,17 @@ import { IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionH
 import { ChatInteractivity, IChat, ISessionFolder, ISessionGitRepository, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { IWorkspaceEditingService } from '../../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { BreadcrumbsModel, FileElement } from '../../../../browser/parts/editor/breadcrumbsModel.js';
+import { IOutlineService } from '../../../../services/outline/browser/outline.js';
+import { MockLabelService } from '../../../../services/label/test/common/mockLabelService.js';
+import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
 import { FocusedSessionHostService } from '../../browser/sessionHostService.js';
+import { SessionsWorkspaceFolderLabelService } from '../../browser/sessionsWorkspaceFolderLabelService.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { WorkspaceFolderManagementContribution } from '../../browser/workspaceFolderManagement.js';
+import { sessionWorkspaceLabel } from '../../browser/views/sessionsListHelpers.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat } from './sessionHostTestUtils.js';
 
 const stubChat = {
@@ -130,19 +139,37 @@ class TestWorkspaceEditing extends mock<IWorkspaceEditingService>() {
 	folders: IWorkspaceFolderCreationData[] = [];
 	/** Called while a folder update is still running, like the folders change event of the context service. */
 	onDidUpdateFolders: ((added: IWorkspaceFolderCreationData[], removed: IWorkspaceFolderCreationData[]) => void) | undefined;
+	/** The real workspace the calls are forwarded to, if any. */
+	delegate: Pick<IWorkspaceEditingService, 'addFolders' | 'removeFolders' | 'updateFolders' | 'setWorkspaceName'> | undefined;
+	/** The workspace name each folder update left, as the editor window's editing service forwards it to the Agents workspace. */
+	readonly workspaceNames: (string | undefined)[] = [];
+
+	override setWorkspaceName(name: string | undefined): void {
+		this.workspaceNames.push(name);
+		this.delegate?.setWorkspaceName?.(name);
+	}
 
 	override async addFolders(folders: IWorkspaceFolderCreationData[]): Promise<void> {
 		this.addFoldersCalls.push([...folders]);
+		if (this.delegate) {
+			return this.delegate.addFolders(folders);
+		}
 		this.replaceFolders([...folders]);
 	}
 
 	override async removeFolders(folders: URI[]): Promise<void> {
 		this.removeFoldersCalls.push([...folders]);
+		if (this.delegate) {
+			return this.delegate.removeFolders(folders);
+		}
 		this.replaceFolders([]);
 	}
 
-	override async updateFolders(_index: number, _deleteCount: number, folders: IWorkspaceFolderCreationData[] | undefined): Promise<void> {
+	override async updateFolders(index: number, deleteCount: number, folders: IWorkspaceFolderCreationData[] | undefined): Promise<void> {
 		this.updateFoldersCalls.push(folders ? [...folders] : []);
+		if (this.delegate) {
+			return this.delegate.updateFolders(index, deleteCount, folders);
+		}
 		this.replaceFolders([...(folders ?? [])]);
 	}
 
@@ -184,6 +211,10 @@ suite('WorkspaceFolderManagementContribution', () => {
 		mode?: WorkbenchMode;
 		createFocusedSessionHostService?: () => IFocusedSessionHostService;
 		canHandleResource?: IFileService['canHandleResource'];
+		/** Mounts the folders in a real Agents workspace, labelled by the real session folder labels, as in Agents mode. */
+		agentsWorkspace?: boolean;
+		/** Labels the folders by the real session folder labels. */
+		sessionLabels?: boolean;
 	} = {}) {
 		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const workspaceEditing = new TestWorkspaceEditing();
@@ -226,10 +257,23 @@ suite('WorkspaceFolderManagementContribution', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IFocusedSessionHostService, options.createFocusedSessionHostService?.() ?? focusedSessionHostServiceOf(activeSession));
 		instantiationService.stub(IUriIdentityService, uriIdentityService);
-		instantiationService.stub(IWorkspaceContextService, workspaceContextService);
+		const agentsWorkspace = options.agentsWorkspace ? disposables.add(new AgentsWorkspaceContextService({ id: 'agents' }, uriIdentityService)) : undefined;
+		if (agentsWorkspace) {
+			workspaceEditing.delegate = agentsWorkspace;
+			instantiationService.stub(IWorkspaceContextService, agentsWorkspace);
+		} else {
+			instantiationService.stub(IWorkspaceContextService, workspaceContextService);
+		}
+		if (agentsWorkspace || options.sessionLabels) {
+			instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriBasenameLabel: uri => extUri.basename(uri) }));
+			// No session is listed: the folders are labelled from the focused chat's workspace alone
+			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ getSessions: () => [] }));
+			instantiationService.stub(IWorkspaceFolderLabelService, instantiationService.createInstance(SessionsWorkspaceFolderLabelService));
+		} else {
+			instantiationService.stub(IWorkspaceFolderLabelService, folderLabel);
+		}
 		instantiationService.stub(IWorkspaceEditingService, workspaceEditing);
 		instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrust);
-		instantiationService.stub(IWorkspaceFolderLabelService, folderLabel);
 		instantiationService.stub(IHistoryService, historyService);
 		instantiationService.stub(IFileService, upcastPartial<IFileService>({
 			canHandleResource: options.canHandleResource ?? (async resource => resource.scheme === Schemas.file),
@@ -242,7 +286,7 @@ suite('WorkspaceFolderManagementContribution', () => {
 			switchWorkspace?.();
 			modeChanged.fire(newMode);
 		};
-		return { contribution, activeSession, workspaceEditing, workspaceTrust, folderLabel, historyService, workspaceFoldersChanged, setMode, workspaceContextService };
+		return { contribution, activeSession, workspaceEditing, workspaceTrust, folderLabel, historyService, workspaceFoldersChanged, setMode, workspaceContextService, agentsWorkspace, instantiationService };
 	}
 
 	// Lets the reactive autorun's queued folder-management work run to completion.
@@ -701,6 +745,193 @@ suite('WorkspaceFolderManagementContribution', () => {
 			whileChatWindowFocused: ['/alpha'],
 			afterMainChatChanged: ['/alpha'],
 			afterMainFocused: ['/beta'],
+		});
+	});
+
+	suite('in an Agents workspace', () => {
+
+		/** Shows a chat whose workspace the test replaces, as providers do when a session's details arrive. */
+		function showChatWorkspace(activeSession: ReturnType<typeof createContribution>['activeSession'], initial: ISessionWorkspace) {
+			const workspace = observableValue<ISessionWorkspace | undefined>('workspace', initial);
+			const chat: IChat = { ...stubChat, workspace };
+			activeSession.set({ ...makeActiveSession('session', initial), activeChat: constObservable(chat), mainChat: constObservable(chat) }, undefined);
+			return workspace;
+		}
+
+		test('renames a mounted worktree to its repository when that arrives later in a new workspace, and stops there', async () => {
+			const { activeSession, workspaceEditing, agentsWorkspace } = createContribution({ agentsWorkspace: true });
+			const changes: { added: string[]; changed: string[]; name: string }[] = [];
+			disposables.add(agentsWorkspace!.onDidChangeWorkspaceFolders(e => changes.push({ added: e.added.map(folder => folder.uri.path), changed: e.changed.map(folder => folder.uri.path), name: agentsWorkspace!.getWorkspace().folders[0].name })));
+			const worktree = (name: string): ISessionFolder => ({ ...worktreeFolder('/work/agent-host-protocol', '/work/agent-host-protocol.worktrees/isolate-the-workspace'), name });
+
+			const workspace = showChatWorkspace(activeSession, makeWorkspace(worktree('isolate-the-workspace'), false));
+			await settle();
+			const mounted = agentsWorkspace!.getWorkspace().folders.map(folder => folder.name);
+			workspace.set(makeWorkspace(worktree('agent-host-protocol'), false), undefined);
+			await settle();
+			const renamed = agentsWorkspace!.getWorkspace().folders.map(folder => folder.name);
+			// The same workspace again, as another value
+			workspace.set(makeWorkspace(worktree('agent-host-protocol'), false), undefined);
+			await settle();
+
+			assert.deepStrictEqual({ mounted, renamed, changes, updates: workspaceEditing.updateFoldersCalls.map(folders => folders.map(folder => folder.name)) }, {
+				mounted: ['isolate-the-workspace'],
+				renamed: ['agent-host-protocol'],
+				changes: [
+					{ added: ['/work/agent-host-protocol.worktrees/isolate-the-workspace'], changed: [], name: 'isolate-the-workspace' },
+					{ added: [], changed: ['/work/agent-host-protocol.worktrees/isolate-the-workspace'], name: 'agent-host-protocol' },
+				],
+				updates: [['agent-host-protocol']],
+			});
+		});
+
+		test('mounts a plain folder by its directory and a worktree by its repository, in the Agents window and in an editor window in Agents mode, with one and more folders', async () => {
+			// The project of /work/vscode2 is called vscode
+			const plain: ISessionFolder = { ...localFolder('/work/vscode2'), name: 'vscode' };
+			const worktree: ISessionFolder = { ...worktreeFolder('/work/vscode', '/work/vscode.worktrees/fix-the-bug'), name: 'vscode' };
+			const mountIn = async (window: 'agentsWindow' | 'editorWindow') => {
+				const { activeSession, setMode, instantiationService } = createContribution(window === 'agentsWindow' ? { agentsWorkspace: true } : { mode: WorkbenchMode.Editor, sessionLabels: true });
+				const names = () => instantiationService.get(IWorkspaceContextService).getWorkspace().folders.map(folder => folder.name);
+				activeSession.set(makeActiveSession('one', makeWorkspace(plain, false)), undefined);
+				await settle();
+				if (window === 'editorWindow') {
+					setMode(WorkbenchMode.Agents);
+					await settle();
+				}
+				const one = names();
+				activeSession.set(makeActiveSession('more', makeWorkspace([worktree, plain], false)), undefined);
+				await settle();
+				return { one, more: names() };
+			};
+
+			assert.deepStrictEqual({ agentsWindow: await mountIn('agentsWindow'), editorWindow: await mountIn('editorWindow') }, {
+				agentsWindow: { one: ['vscode2'], more: ['vscode', 'vscode2'] },
+				editorWindow: { one: ['vscode2'], more: ['vscode', 'vscode2'] },
+			});
+		});
+
+		test('the window title, Explorer, breadcrumbs and Changes view name a mounted folder alike', async () => {
+			const { activeSession, agentsWorkspace, instantiationService } = createContribution({ agentsWorkspace: true });
+			// The project of /work/vscode2 is called vscode
+			const plain: ISessionFolder = { ...localFolder('/work/vscode2'), name: 'vscode' };
+			const worktree: ISessionFolder = { ...worktreeFolder('/work/vscode', '/work/vscode.worktrees/fix-the-bug'), name: 'vscode' };
+			activeSession.set(makeActiveSession('session', makeWorkspace([worktree, plain], false)), undefined);
+			await settle();
+
+			const folderLabels = instantiationService.get(IWorkspaceFolderLabelService);
+			const configuration = new TestConfigurationService({ breadcrumbs: { filePath: 'on', symbolPath: 'on' } });
+			const surfaces = agentsWorkspace!.getWorkspace().folders.map(folder => {
+				const breadcrumbs = new BreadcrumbsModel(joinPath(folder.uri, 'file.ts'), undefined, configuration, agentsWorkspace!, folderLabels, new class extends mock<IOutlineService>() { }, new MockLabelService(extUri), instantiationService.get(IUriIdentityService));
+				const root = (breadcrumbs.getElements()[0] as FileElement).label;
+				breadcrumbs.dispose();
+				return {
+					// The window title and the Explorer show the name the folder was mounted with
+					titleAndExplorer: folder.name,
+					breadcrumbs: root,
+					changesView: folderLabels.getWorkspaceFolderLabel(folder, true),
+				};
+			});
+
+			assert.deepStrictEqual(surfaces, [
+				{ titleAndExplorer: 'vscode', breadcrumbs: 'vscode', changesView: 'vscode (fix-the-bug)' },
+				{ titleAndExplorer: 'vscode2', breadcrumbs: 'vscode2', changesView: 'vscode2' },
+			]);
+		});
+
+		test('names the workspace by the workspace file a multi-root session was created in, in the Agents window and in an editor window in Agents mode, also when the name arrives later', async () => {
+			const folders = [localFolder('/work/vscode'), localFolder('/work/agent-host-protocol')];
+			const inWorkspaceFile = (workspace: ISessionWorkspace, name: string): ISessionWorkspace => ({ ...workspace, workspaceConfig: { uri: URI.file('/work/agent-host.code-workspace'), name, folders: folders.map(folder => folder.root) } });
+			const nameIn = async (window: 'agentsWindow' | 'editorWindow') => {
+				const { activeSession, setMode, workspaceEditing, agentsWorkspace } = createContribution(window === 'agentsWindow' ? { agentsWorkspace: true } : { mode: WorkbenchMode.Editor, sessionLabels: true });
+				const name = () => agentsWorkspace ? agentsWorkspace.getWorkspace().name : workspaceEditing.workspaceNames.at(-1);
+				const workspace = showChatWorkspace(activeSession, { ...makeWorkspace(folders, false), label: 'vscode' });
+				await settle();
+				if (window === 'editorWindow') {
+					setMode(WorkbenchMode.Agents);
+					await settle();
+				}
+				const beforeSessionLoads = name();
+				// The session's details arrive in a new workspace value
+				workspace.set(inWorkspaceFile(makeWorkspace(folders, false), 'VS Code Agent Host'), undefined);
+				await settle();
+				const multiRoot = name();
+				workspace.set(makeWorkspace(folders[0], false), undefined);
+				await settle();
+				const folder = name();
+				workspace.set(undefined, undefined);
+				await settle();
+				return { beforeSessionLoads, multiRoot, folder, noSession: name() };
+			};
+
+			assert.deepStrictEqual({ agentsWindow: await nameIn('agentsWindow'), editorWindow: await nameIn('editorWindow') }, {
+				// Before the workspace file arrives, the folders are named as ad-hoc folders are
+				agentsWindow: { beforeSessionLoads: 'vscode', multiRoot: 'VS Code Agent Host', folder: 'Agents Window', noSession: 'Agents Window' },
+				editorWindow: { beforeSessionLoads: 'vscode', multiRoot: 'VS Code Agent Host', folder: undefined, noSession: undefined },
+			});
+		});
+
+		test('names the workspace of two or more folders without a workspace file by the session\'s group in the sessions list, in the Agents window and in an editor window in Agents mode', async () => {
+			// A provider labels a workspace of ad-hoc folders by its default folder
+			const adHoc: ISessionWorkspace = { ...makeWorkspace([localFolder('/work/vscode'), localFolder('/work/agent-host-protocol')], false), label: 'vscode' };
+			const nameIn = async (window: 'agentsWindow' | 'editorWindow') => {
+				const { activeSession, setMode, workspaceEditing, agentsWorkspace } = createContribution(window === 'agentsWindow' ? { agentsWorkspace: true } : { mode: WorkbenchMode.Editor, sessionLabels: true });
+				const session = makeActiveSession('session', adHoc);
+				activeSession.set(session, undefined);
+				await settle();
+				if (window === 'editorWindow') {
+					setMode(WorkbenchMode.Agents);
+					await settle();
+				}
+				return { name: agentsWorkspace ? agentsWorkspace.getWorkspace().name : workspaceEditing.workspaceNames.at(-1), group: sessionWorkspaceLabel(session) };
+			};
+
+			assert.deepStrictEqual({ agentsWindow: await nameIn('agentsWindow'), editorWindow: await nameIn('editorWindow') }, {
+				agentsWindow: { name: 'vscode', group: 'vscode' },
+				editorWindow: { name: 'vscode', group: 'vscode' },
+			});
+		});
+
+		test('names a plain folder by its directory and a worktree by its repository', async () => {
+			const { activeSession, agentsWorkspace } = createContribution({ agentsWorkspace: true });
+			// The project of /work/vscode2 is called vscode
+			const plain: ISessionFolder = { ...localFolder('/work/vscode2'), name: 'vscode' };
+			const worktree: ISessionFolder = { ...worktreeFolder('/work/vscode', '/work/vscode.worktrees/fix-the-bug'), name: 'vscode' };
+
+			const workspace = showChatWorkspace(activeSession, makeWorkspace(plain, false));
+			await settle();
+			const plainNames = agentsWorkspace!.getWorkspace().folders.map(folder => folder.name);
+			workspace.set(makeWorkspace(worktree, false), undefined);
+			await settle();
+
+			assert.deepStrictEqual({ plain: plainNames, worktree: agentsWorkspace!.getWorkspace().folders.map(folder => folder.name) }, {
+				plain: ['vscode2'],
+				worktree: ['vscode'],
+			});
+		});
+
+		test('names a folder in its root by its directory, whatever the root looks like', async () => {
+			const { activeSession, agentsWorkspace } = createContribution({ agentsWorkspace: true });
+			const cases: Record<string, ISessionFolder> = {
+				// A session in a subfolder of its repository, as the host reports it: the folder is not a worktree
+				subfolder: { ...worktreeFolder('/work/vscode', '/work/vscode/packages/foo'), name: 'vscode' },
+				trailingSlash: { root: URI.file('/work/vscode2/'), workingDirectory: URI.file('/work/vscode2'), name: 'vscode', description: undefined },
+				fileSystemRoot: { ...localFolder('/'), name: 'vscode' },
+			};
+
+			const workspace = showChatWorkspace(activeSession, makeWorkspace(localFolder('/start'), false));
+			await settle();
+			const names: Record<string, string[]> = {};
+			for (const [name, folder] of Object.entries(cases)) {
+				workspace.set(makeWorkspace(folder, false), undefined);
+				await settle();
+				names[name] = agentsWorkspace!.getWorkspace().folders.map(folder => folder.name);
+			}
+
+			assert.deepStrictEqual(names, {
+				subfolder: ['foo'],
+				trailingSlash: ['vscode2'],
+				fileSystemRoot: ['/'],
+			});
 		});
 	});
 });

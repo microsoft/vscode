@@ -21,6 +21,7 @@ import { ISingleFolderWorkspaceIdentifier, isSavedWorkspace, isSingleFolderWorks
 import { WorkspaceTrustRequestOptions, IWorkspaceTrustManagementService, IWorkspaceTrustInfo, IWorkspaceTrustUriInfo, IWorkspaceTrustRequestService, IWorkspaceTrustTransitionParticipant, WorkspaceTrustUriResponse, IWorkspaceTrustEnablementService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { Memento } from '../../../common/memento.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
+import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { isEqualAuthority } from '../../../../base/common/resources.js';
 import { isWeb } from '../../../../base/common/platform.js';
@@ -145,7 +146,8 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 		@IWorkspaceTrustEnablementService private readonly workspaceTrustEnablementService: IWorkspaceTrustEnablementService,
 		@IFileService private readonly fileService: IFileService,
 		@ICanonicalUriService private readonly canonicalUriService: ICanonicalUriService,
-		@ILogService private readonly logService: ILogService
+		@ILogService private readonly logService: ILogService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService
 	) {
 		super();
 
@@ -544,8 +546,9 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 
 		const workspace = this.workspaceService.getWorkspace();
 		if (workspace) {
-			// A workspace with neither folders nor a workspace file, like an editor window's Agents mode, is trusted like an empty window
-			return (isTemporaryWorkspace(workspace) || !workspace.configuration) && workspace.folders.length === 0;
+			// A workspace without folders is trusted like an empty window when it has no workspace file of its own: a temporary
+			// workspace, or an editor window in Agents mode, whose workspace file is the Agents window's
+			return (isTemporaryWorkspace(workspace) || !workspace.configuration || this.agentsModeService.isActive) && workspace.folders.length === 0;
 		}
 
 		return false;
