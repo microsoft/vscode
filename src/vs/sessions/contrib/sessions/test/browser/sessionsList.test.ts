@@ -8580,6 +8580,7 @@ suite('Sessions - SessionsList', () => {
 				return list;
 			};
 			let list = create();
+			list.setSelectedItems([{ session: ready.resource }]);
 			list.setFocusedItem({ section: SessionInboxSection.ReadyForYou });
 			list.focus();
 			const state = () => ({
@@ -8594,6 +8595,7 @@ suite('Sessions - SessionsList', () => {
 				return event.defaultPrevented;
 			};
 			const initial = state();
+			const selectedBefore = list.getItemRow({ session: ready.resource })?.getAttribute('aria-selected');
 			const row = () => list.getItemRow({ section: SessionInboxSection.Acknowledged })!;
 			let bubbled = 0;
 			const tree = list.element.querySelector<HTMLElement>('.monaco-list')!;
@@ -8614,12 +8616,13 @@ suite('Sessions - SessionsList', () => {
 			const afterCollapse = state();
 			send(row(), 'ArrowLeft');
 			const afterRepeatedCollapse = state();
+			const selectedAfter = list.getItemRow({ session: ready.resource })?.getAttribute('aria-selected');
 			list.dispose();
 			list = create();
 
 			assert.deepStrictEqual({
 				initial, expanded, afterExpand, afterRepeatedExpand, handledBubbled, nested, modified, afterIgnored,
-				collapsed, afterCollapse, afterRepeatedCollapse, restored: state(),
+				collapsed, afterCollapse, afterRepeatedCollapse, selectedBefore, selectedAfter, restored: state(),
 			}, {
 				initial: { inbox: 'true', done: 'false', inboxFocused: true },
 				expanded: true,
@@ -8632,6 +8635,8 @@ suite('Sessions - SessionsList', () => {
 				collapsed: true,
 				afterCollapse: { inbox: 'true', done: 'false', inboxFocused: true },
 				afterRepeatedCollapse: { inbox: 'true', done: 'false', inboxFocused: true },
+				selectedBefore: 'true',
+				selectedAfter: 'true',
 				restored: { inbox: 'true', done: 'false', inboxFocused: false },
 			});
 		});

@@ -48,6 +48,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 	private readonly _hostedTunnelSuppressions = new Set<string>();
 	private _remoteTunnelStatus: TunnelStatus = { type: 'uninitialized' };
 	private _hasReceivedRemoteTunnelStatus = false;
+	private _remoteTunnelStatusVersion = 0;
 	private readonly _localTunnelId = observableValue<string | undefined>(this, undefined);
 	/**
 	 * `false` until the first {@link _silentStatusCheck} resolves. Until then
@@ -108,6 +109,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		this._register(this._remoteTunnelService.onDidChangeTunnelStatus(status => {
 			this._hasReceivedRemoteTunnelStatus = true;
 			this._remoteTunnelStatus = status;
+			this._remoteTunnelStatusVersion++;
 			this._rememberLocalTunnel(status);
 			this._syncHostedTunnelSuppression();
 			void this._silentStatusCheck();
@@ -200,6 +202,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		const status = await this._remoteTunnelService.getTunnelStatus();
 		if (!this._hasReceivedRemoteTunnelStatus) {
 			this._remoteTunnelStatus = status;
+			this._remoteTunnelStatusVersion++;
 		}
 		this._rememberLocalTunnel(this._remoteTunnelStatus);
 		this._syncHostedTunnelSuppression();
@@ -502,6 +505,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		this._lastStatusCheck = Date.now();
 		const cachedBefore = this._tunnelService.getCachedTunnels().length;
 		const discoveryId = ++this._lastStartedDiscovery;
+		const statusVersion = this._remoteTunnelStatusVersion;
 
 		// Fetch tunnel list silently to check online status
 		let onlineTunnels: ITunnelInfo[] | undefined;
@@ -529,8 +533,10 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		// slower, older result must not undo a newer one's names, removals, or statuses.
 		if (onlineTunnels && discoveryId > this._lastAppliedDiscovery) {
 			this._lastAppliedDiscovery = discoveryId;
-			// Name-only identities must be resolved against the complete result, not intermediate cache events.
-			this._rememberLocalTunnel(this._remoteTunnelStatus, onlineTunnels);
+			// A name-only identity needs a complete snapshot started after the current status.
+			if (statusVersion === this._remoteTunnelStatusVersion) {
+				this._rememberLocalTunnel(this._remoteTunnelStatus, onlineTunnels);
+			}
 			this._syncHostedTunnelSuppression();
 			const onlineIds = new Set(onlineTunnels.map(t => t.tunnelId));
 			// Remove cached tunnels that no longer exist on the account

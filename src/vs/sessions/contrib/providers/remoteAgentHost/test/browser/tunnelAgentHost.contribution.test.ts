@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, observableValue } from '../../../../../../base/common/observable.js';
@@ -895,6 +895,82 @@ suite('TunnelAgentHostContribution', () => {
 				stopped: { published: true, suppressed: false },
 				reloaded: true,
 			});
+		});
+	}
+
+	for (const statusFromEvent of [false, true]) {
+		test(`does not identify a legacy tunnel from discovery started before ${statusFromEvent ? 'a status event' : 'the initial status'}`, async () => {
+			const pendingDiscoveries: DeferredPromise<ITunnelInfo[]>[] = [];
+			const tunnelService = store.add(new class extends StubTunnelService {
+				override listTunnels(): Promise<ITunnelInfo[]> {
+					const discovery = new DeferredPromise<ITunnelInfo[]>();
+					pendingDiscoveries.push(discovery);
+					return discovery.p;
+				}
+			}());
+			const remoteService = store.add(new StubRemoteAgentHostService());
+			const remoteTunnelService = store.add(new StubRemoteTunnelService());
+			const storageService = store.add(new InMemoryStorageService());
+			const instantiationService = createInstantiationService();
+			instantiationService.stub(IStorageService, storageService);
+			instantiationService.stub(ITunnelAgentHostService, tunnelService);
+			instantiationService.stub(IRemoteAgentHostService, remoteService);
+			instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+			instantiationService.stub(INotificationService, new TestNotificationService());
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None });
+			instantiationService.stub(ITelemetryService, { publicLog2: () => { } });
+			instantiationService.stub(IHostService, new StubHostService());
+			instantiationService.stub(IRemoteTunnelService, remoteTunnelService);
+			instantiationService.stub(IAgentHostFilterService, new StubFilterService());
+			const other: ITunnelInfo = { tunnelId: 'other', clusterId: 'use', name: 'Shared Name', tags: [], protocolVersion: 6, hostConnectionCount: 1 };
+			const local: ITunnelInfo = { ...other, tunnelId: 'local' };
+			const status: TunnelStatus = { type: 'connected', info: { tunnelName: other.name, isAttached: false }, serviceInstallFailed: false };
+			const address = `${TUNNEL_ADDRESS_PREFIX}${other.tunnelId}`;
+			if (!statusFromEvent) {
+				remoteTunnelService.setStatus(status);
+			}
+			const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+			const testable = contribution as unknown as { _silentStatusCheck(): Promise<void> };
+			remoteService.addConnection(
+				{ address, name: other.name, clientId: 'other', status: RemoteAgentHostConnectionStatus.connected },
+				new class extends mock<IAgentConnection>() { }(),
+			);
+			const snapshot = () => ({
+				remembered: storageService.get('tunnelAgentHost.localTunnelId', StorageScope.APPLICATION),
+				suppressed: tunnelService.isAutoConnectSuppressed(other.tunnelId),
+				published: contribution.stubProviders.get(address)?.published,
+				wired: (contribution.stubProviders.get(address)?.setConnectionCalls.length ?? 0) > 0,
+				disconnected: [...tunnelService.disconnectCalls],
+			});
+			const stale = testable._silentStatusCheck();
+			if (statusFromEvent) {
+				remoteTunnelService.setStatus(status);
+			}
+			await timeout(0);
+			assert.ok(pendingDiscoveries.length > 1, 'the current status should start a fresh discovery');
+			pendingDiscoveries[0].complete([other]);
+			await stale;
+			remoteService.fireConnectionChange();
+			const afterStale = snapshot();
+			const fresh = testable._silentStatusCheck();
+			for (const discovery of pendingDiscoveries.slice(1)) {
+				discovery.complete([other, local]);
+			}
+			await fresh;
+			remoteService.fireConnectionChange();
+			const afterFresh = snapshot();
+			const pendingBeforeStop = pendingDiscoveries.length;
+			remoteTunnelService.setStatus({ type: 'disconnected' });
+			const stopped = testable._silentStatusCheck();
+			for (const discovery of pendingDiscoveries.slice(pendingBeforeStop)) {
+				discovery.complete([other, local]);
+			}
+			await stopped;
+			remoteService.fireConnectionChange();
+			const expected = { remembered: undefined, suppressed: false, published: true, wired: true, disconnected: [] };
+			assert.deepStrictEqual([afterStale, afterFresh, snapshot()], [expected, expected, expected]);
 		});
 	}
 
