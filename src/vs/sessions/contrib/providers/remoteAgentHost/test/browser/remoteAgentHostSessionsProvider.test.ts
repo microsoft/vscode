@@ -405,6 +405,11 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 			}
 			return resource;
 		},
+		unregisterSessionResource: backend => {
+			if (sessionResources.delete(backend)) {
+				sessionResourcesChanged.fire();
+			}
+		},
 		registerSessionResourceAlias: (resource, backend) => {
 			const previous = sessionResources.get(backend);
 			sessionResources.set(backend, resource);

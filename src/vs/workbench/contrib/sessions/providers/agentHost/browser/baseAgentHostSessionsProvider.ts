@@ -3639,6 +3639,7 @@ interface INewSessionConstructionContext {
 	readonly onSessionState?: (sessionId: string, state: SessionState | undefined) => void;
 	readonly onSessionCreated: (backendSession: URI) => void;
 	readonly onSessionUsed: (sessionId: string) => void;
+	readonly onSessionDiscarded: (session: ISession, backendSession: URI) => void;
 	readonly activeClientScope: IAgentCustomizationScope;
 }
 
@@ -3785,6 +3786,7 @@ class NewSession extends Disposable {
 	private readonly _onSessionState: ((sessionId: string, state: SessionState | undefined) => void) | undefined;
 	private readonly _onSessionCreated: INewSessionConstructionContext['onSessionCreated'];
 	private readonly _onSessionUsed: INewSessionConstructionContext['onSessionUsed'];
+	private readonly _onSessionDiscarded: INewSessionConstructionContext['onSessionDiscarded'];
 	private _hasBeenUsed = false;
 	get hasBeenUsed(): boolean { return this._hasBeenUsed; }
 
@@ -3836,6 +3838,7 @@ class NewSession extends Disposable {
 		this._onSessionState = ctx.onSessionState;
 		this._onSessionCreated = ctx.onSessionCreated;
 		this._onSessionUsed = ctx.onSessionUsed;
+		this._onSessionDiscarded = ctx.onSessionDiscarded;
 		this._activeClientScope = ctx.activeClientScope;
 		this._register(this._activeClientScope);
 		this._initialMetadata = ctx.initialMetadata;
@@ -4696,9 +4699,12 @@ class NewSession extends Disposable {
 		this._backendUri = undefined;
 		this._connection = undefined;
 		if (oldUri && connection && !this._hasBeenUsed) {
-			connection.disposeSession(oldUri).catch(err => {
-				this._logService.warn(`[${this._providerId}] Failed to dispose eager backend session ${oldUri.toString()}: ${err}`);
-			});
+			void connection.disposeSession(oldUri).then(
+				() => this._onSessionDiscarded(this.session, oldUri),
+				err => this._logService.warn(`[${this._providerId}] Failed to dispose eager backend session ${oldUri.toString()}: ${err}`),
+			);
+		} else if (!oldUri && !this._hasBeenUsed) {
+			this._onSessionDiscarded(this.session, this.backendUri);
 		}
 		super.dispose();
 	}
@@ -4907,14 +4913,18 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	private readonly _onDidChangeSessionsFromNotifications = this._register(new Emitter<ISessionChangeEvent>());
 	protected readonly _onDidChangeSessionsImmediately = Event.any(this._onDidChangeSessions.event, this._onDidChangeSessionsFromNotifications.event);
 	/** The changes of every session, also of those the listing scope hides: see {@link getAllSessions}. */
-	readonly onDidChangeAllSessions: Event<ISessionChangeEvent> = Event.map(
-		debounceSessionChangeEvents(this._onDidChangeSessionsFromNotifications.event, this._onDidChangeSessions.event, this._store),
-		change => ({
+	readonly onDidChangeAllSessions: Event<ISessionChangeEvent> = debounceSessionChangeEvents(
+		Event.map(this._onDidChangeSessionsFromNotifications.event, change => this._filterUnpublishedDrafts(change)),
+		Event.map(this._onDidChangeSessions.event, change => this._filterUnpublishedDrafts(change)),
+		this._store,
+	);
+	private _filterUnpublishedDrafts(change: ISessionChangeEvent): ISessionChangeEvent {
+		return {
 			added: change.added.filter(session => !this._isUnpublishedDraft(session)),
 			removed: change.removed,
 			changed: change.changed.filter(session => !this._isUnpublishedDraft(session)),
-		}),
-	);
+		};
+	}
 	private readonly _listedSessionChanges = this._register(new Relay<ISessionChangeEvent>());
 	/** The changes of the sessions it lists: of every session, unless {@link setListingScope} scopes them. */
 	readonly onDidChangeSessions: Event<ISessionChangeEvent> = this._listedSessionChanges.event;
@@ -5050,6 +5060,17 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const cached = this._sessionCache.get(draft.backendUri.toString());
 		if (cached) {
 			this._onDidChangeSessions.fire({ added: [cached], removed: [], changed: [] });
+		}
+	}
+
+	private _discardUnpublishedDraft(session: ISession, backendSession: URI): void {
+		if (!this._unpublishedDraftSessions.delete(session.resource)) {
+			return;
+		}
+		this._removeCachedSession(backendSession.toString())?.dispose();
+		this.unregisterBackendSession(backendSession);
+		if (!this._store.isDisposed && this._currentSessionRefresh()) {
+			void this._refreshSessions();
 		}
 	}
 
@@ -5409,6 +5430,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	/** Provider-level authentication-pending observable used to derive `loading` for sessions. */
 	protected abstract get authenticationPending(): IObservable<boolean>;
 	protected abstract registerBackendSession(backendSession: URI, provider: string): void;
+	protected abstract unregisterBackendSession(backendSession: URI): void;
 
 	/** Coalesces the session-resolution notifications of many {@link registerBackendSession} calls. */
 	protected batchBackendRegistrations<T>(fn: () => T): T {
@@ -6393,6 +6415,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				initialMetadata,
 				onSessionCreated: backendSession => this.registerBackendSession(backendSession, sessionType.id),
 				onSessionUsed: sessionId => this._publishUsedDraft(sessionId),
+				onSessionDiscarded: (session, backendSession) => this._discardUnpublishedDraft(session, backendSession),
 				instantiationService: this._instantiationService,
 				onSessionState: (id, state) => state === undefined
 					? this._handleNewSessionStateGone(id)
