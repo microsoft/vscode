@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -15,6 +15,9 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchMode, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
@@ -23,9 +26,15 @@ import { IWorkspaceTrustManagementService, IWorkspaceTrustUriInfo } from '../../
 import { IHistoryService } from '../../../../services/history/common/history.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionHostContent } from '../../../../services/sessions/browser/sessionHost.js';
-import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionGitRepository, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
+import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionGitRepository, ISessionType, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { ISessionsProvider } from '../../common/sessionsProvider.js';
+import { IChatService } from '../../../chat/common/chatService/chatService.js';
+import { IChatSessionsService } from '../../../chat/common/chatSessionsService.js';
+import { IChatWidgetHistoryService } from '../../../chat/common/widget/chatWidgetHistoryService.js';
+import { SessionsManagementService } from '../../browser/sessionsManagementService.js';
+import { ISessionsProvidersService } from '../../browser/sessionsProvidersService.js';
 import { IWorkspaceEditingService } from '../../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
 import { FocusedSessionHostService } from '../../browser/sessionHostService.js';
@@ -132,19 +141,33 @@ class TestWorkspaceEditing extends mock<IWorkspaceEditingService>() {
 	folders: IWorkspaceFolderCreationData[] = [];
 	/** Called while a folder update is still running, like the folders change event of the context service. */
 	onDidUpdateFolders: ((added: IWorkspaceFolderCreationData[], removed: IWorkspaceFolderCreationData[]) => void) | undefined;
+	/** Holds the next folder edit before it commits, as the facade's folder-change participants do. */
+	holdNextEdit: { readonly started: DeferredPromise<void>; readonly release: DeferredPromise<void> } | undefined;
+
+	private async waitForRelease(): Promise<void> {
+		const hold = this.holdNextEdit;
+		this.holdNextEdit = undefined;
+		if (hold) {
+			await hold.started.complete();
+			await hold.release.p;
+		}
+	}
 
 	override async addFolders(folders: IWorkspaceFolderCreationData[]): Promise<void> {
 		this.addFoldersCalls.push([...folders]);
+		await this.waitForRelease();
 		this.replaceFolders([...folders]);
 	}
 
 	override async removeFolders(folders: URI[]): Promise<void> {
 		this.removeFoldersCalls.push([...folders]);
+		await this.waitForRelease();
 		this.replaceFolders([]);
 	}
 
 	override async updateFolders(_index: number, _deleteCount: number, folders: IWorkspaceFolderCreationData[] | undefined): Promise<void> {
 		this.updateFoldersCalls.push(folders ? [...folders] : []);
+		await this.waitForRelease();
 		this.replaceFolders([...(folders ?? [])]);
 	}
 
@@ -160,8 +183,16 @@ class TestWorkspaceTrust extends mock<IWorkspaceTrustManagementService>() {
 	readonly trusted = new Set<string>();
 	readonly setUrisTrustCalls: string[][] = [];
 
+	constructor(private readonly trustedFoldersChanged: Emitter<void>) {
+		super();
+	}
+
+	override get onDidChangeTrustedFolders() { return this.trustedFoldersChanged.event; }
+
+	/** The user trusts `uri`, e.g. from the trust editor. */
 	trust(uri: URI): void {
 		this.trusted.add(uri.toString());
+		this.trustedFoldersChanged.fire();
 	}
 
 	override async getUriTrustInfo(uri: URI): Promise<IWorkspaceTrustUriInfo> {
@@ -187,6 +218,7 @@ suite('WorkspaceFolderManagementContribution', () => {
 		isSessionsWindow?: boolean;
 		createFocusedSessionHostService?: () => IFocusedSessionHostService;
 		canHandleResource?: IFileService['canHandleResource'];
+		sessionsManagementService?: (workspaceTrust: TestWorkspaceTrust) => ISessionsManagementService;
 	} = {}) {
 		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const newSession = observableValue<ISession | undefined>('newSession', undefined);
@@ -198,7 +230,10 @@ suite('WorkspaceFolderManagementContribution', () => {
 			scopeChanged.fire(uri);
 		};
 		const workspaceEditing = new TestWorkspaceEditing();
-		const workspaceTrust = new TestWorkspaceTrust();
+		const workspaceTrust = new TestWorkspaceTrust(disposables.add(new Emitter<void>()));
+		// The Sessions filter folders the tests pick are trusted, unless a test picks an untrusted one
+		workspaceTrust.trust(URI.file('/filter'));
+		workspaceTrust.trust(URI.file('/other-filter'));
 		const workspaceFoldersChanged = disposables.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		const toWorkspaceFolders = (folders: IWorkspaceFolderCreationData[]) => folders.map((folder, index) => new WorkspaceFolder({ uri: folder.uri, name: folder.name ?? folder.uri.path, index }));
 		workspaceEditing.onDidUpdateFolders = (added, removed) => workspaceFoldersChanged.fire({ added: toWorkspaceFolders(added), removed: toWorkspaceFolders(removed), changed: [] });
@@ -245,7 +280,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		instantiationService.stub(IWorkspaceFolderLabelService, folderLabel);
 		instantiationService.stub(IHistoryService, historyService);
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: options.isSessionsWindow ?? false }));
-		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ newSession }));
+		const sessionsManagementService = options.sessionsManagementService?.(workspaceTrust) ?? upcastPartial<ISessionsManagementService>({ newSession });
+		instantiationService.stub(ISessionsManagementService, sessionsManagementService);
 		instantiationService.stub(IFileService, upcastPartial<IFileService>({
 			canHandleResource: options.canHandleResource ?? (async resource => resource.scheme === Schemas.file),
 		}));
@@ -257,7 +293,7 @@ suite('WorkspaceFolderManagementContribution', () => {
 			switchWorkspace?.();
 			modeChanged.fire(newMode);
 		};
-		return { contribution, activeSession, newSession, setScope, workspaceEditing, workspaceTrust, folderLabel, historyService, workspaceFoldersChanged, setMode, workspaceContextService };
+		return { contribution, activeSession, newSession, sessionsManagementService, setScope, workspaceEditing, workspaceTrust, folderLabel, historyService, workspaceFoldersChanged, setMode, workspaceContextService };
 	}
 
 	// Lets the reactive autorun's queued folder-management work run to completion.
@@ -725,18 +761,31 @@ suite('WorkspaceFolderManagementContribution', () => {
 
 	const mountedPaths = (workspaceEditing: TestWorkspaceEditing) => workspaceEditing.folders.map(folder => folder.uri.path);
 
-	test('mounts the Sessions filter folder in an editor window with no session shown, even when untrusted, without granting trust', async () => {
-		const { setScope, workspaceEditing, workspaceTrust } = createContribution();
-		const filterFolder = URI.file('/filter');
+	test('keeps the last shown workspace for an untrusted Sessions filter folder, never trusting it, and mounts it once the user trusts it', async () => {
+		const { activeSession, setScope, workspaceEditing, workspaceTrust } = createContribution();
+		const untrustedFilter = URI.file('/untrusted-filter');
 
-		setScope(filterFolder);
+		setScope(untrustedFilter);
+		await settle();
+		const nothingShownYet = mountedPaths(workspaceEditing);
+		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/chat'), false)), undefined);
+		await settle();
+		activeSession.set(undefined, undefined);
+		await settle();
+		const chatGone = mountedPaths(workspaceEditing);
+		const grantedWhileUntrusted = [...workspaceTrust.setUrisTrustCalls];
+		workspaceTrust.trust(untrustedFilter);
 		await settle();
 
-		assert.deepStrictEqual({
-			mounted: mountedPaths(workspaceEditing),
-			trusted: (await workspaceTrust.getUriTrustInfo(filterFolder)).trusted,
-			granted: workspaceTrust.setUrisTrustCalls,
-		}, { mounted: ['/filter'], trusted: false, granted: [] });
+		// An untrusted folder never enters the window's workspace, so its settings never load and no trust prompt or
+		// Restricted Mode transition can start
+		assert.deepStrictEqual({ nothingShownYet, chatGone, grantedWhileUntrusted, trusted: mountedPaths(workspaceEditing), granted: workspaceTrust.setUrisTrustCalls }, {
+			nothingShownYet: [],
+			chatGone: ['/chat'],
+			grantedWhileUntrusted: [],
+			trusted: ['/untrusted-filter'],
+			granted: [],
+		});
 	});
 
 	test('prefers the shown chat, then the untitled new session, then the Sessions filter folder, live', async () => {
@@ -819,5 +868,86 @@ suite('WorkspaceFolderManagementContribution', () => {
 		await settle();
 
 		assert.deepStrictEqual({ noChat, chatGone: mountedPaths(workspaceEditing) }, { noChat: [], chatGone: [] });
+	});
+
+	test('keeps the workspace shown when the Sessions filter is cleared while its folder is still being mounted', async () => {
+		const { activeSession, setScope, workspaceEditing } = createContribution();
+		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/chat'), false)), undefined);
+		await settle();
+		activeSession.set(undefined, undefined);
+		await settle();
+
+		// The filter folder passed every check and its edit waits on the folder-change participants
+		const hold = { started: new DeferredPromise<void>(), release: new DeferredPromise<void>() };
+		workspaceEditing.holdNextEdit = hold;
+		setScope(URI.file('/filter'));
+		await hold.started.p;
+		setScope(undefined);
+		await hold.release.complete();
+		await settle();
+
+		assert.deepStrictEqual(mountedPaths(workspaceEditing), ['/chat']);
+	});
+
+	/**
+	 * The real draft slots: the window falls back on the default slot's draft only, which a provider creates for any
+	 * folder in `workspaces`.
+	 */
+	function createSessionsManagementService(workspaces: readonly ISessionWorkspace[]): (workspaceTrust: TestWorkspaceTrust) => ISessionsManagementService {
+		return workspaceTrust => {
+			let draftCount = 0;
+			const provider = upcastPartial<ISessionsProvider>({
+				id: 'test',
+				getSessions: () => [],
+				onDidChangeSessions: Event.None,
+				onDidMoveChat: Event.None,
+				sessionTypes: [],
+				getSessionTypes: () => [upcastPartial<ISessionType>({ id: 'test-type' })],
+				resolveWorkspace: uri => workspaces.find(workspace => extUri.isEqual(workspace.folders[0].workingDirectory, uri)),
+				createNewSession: uri => upcastPartial<ISession>({ sessionId: `draft-${++draftCount}`, workspace: constObservable(workspaces.find(workspace => extUri.isEqual(workspace.folders[0].workingDirectory, uri))) }),
+				deleteNewSession: () => { },
+			});
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
+				override readonly onDidChangeProviders = Event.None;
+				override getProviders(): ISessionsProvider[] { return [provider]; }
+				override getProvider<T extends ISessionsProvider>(providerId: string): T | undefined { return providerId === provider.id ? provider as T : undefined; }
+			});
+			instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+			instantiationService.stub(IChatService, upcastPartial<IChatService>({ onDidSubmitRequest: Event.None }));
+			instantiationService.stub(IChatWidgetHistoryService, upcastPartial<IChatWidgetHistoryService>({}));
+			instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
+			instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrust);
+			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({}));
+			instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({}));
+			return disposables.add(instantiationService.createInstance(SessionsManagementService));
+		};
+	}
+
+	test('does not fall back to the untitled new session of a composer in another editor group', async () => {
+		const otherGroupFolder = localFolder('/other-group');
+		const { sessionsManagementService, setScope, workspaceEditing } = createContribution({ sessionsManagementService: createSessionsManagementService([makeWorkspace(otherGroupFolder, false)]) });
+		setScope(URI.file('/filter'));
+		await settle();
+
+		const otherGroupSlot = disposables.add(sessionsManagementService.createNewSessionSlot());
+		otherGroupSlot.createNewSession(otherGroupFolder.workingDirectory);
+		await settle();
+
+		assert.deepStrictEqual(mountedPaths(workspaceEditing), ['/filter']);
+	});
+
+	test('leaves the window empty for an untrusted untitled new session instead of mounting the Sessions filter folder', async () => {
+		const draftFolder = localFolder('/untrusted-draft');
+		const { sessionsManagementService, setScope, workspaceEditing } = createContribution({ sessionsManagementService: createSessionsManagementService([makeWorkspace(draftFolder, true)]) });
+		setScope(URI.file('/filter'));
+		await settle();
+		const filterOnly = mountedPaths(workspaceEditing);
+
+		sessionsManagementService.defaultNewSessionSlot.createNewSession(draftFolder.workingDirectory);
+		await settle();
+
+		assert.deepStrictEqual({ filterOnly, withUntrustedDraft: mountedPaths(workspaceEditing) }, { filterOnly: ['/filter'], withUntrustedDraft: [] });
 	});
 });
