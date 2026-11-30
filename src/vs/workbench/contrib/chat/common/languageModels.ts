@@ -168,15 +168,6 @@ export enum ChatImageMimeType {
 	BMP = 'image/bmp',
 }
 
-/**
- * Specifies the detail level of the image.
- */
-export enum ImageDetailLevel {
-	Low = 'low',
-	High = 'high'
-}
-
-
 export interface IChatMessageToolResultPart {
 	type: 'tool_result';
 	toolCallId: string;
@@ -226,18 +217,7 @@ export interface IChatResponseThinkingPart {
 	metadata?: { readonly [key: string]: any };
 }
 
-export interface IChatResponsePullRequestPart {
-	type: 'pullRequest';
-	uri: URI;
-	title: string;
-	description: string;
-	author: string;
-	linkTag: string;
-}
-
 export type IChatResponsePart = IChatResponseTextPart | IChatResponseToolUsePart | IChatResponseDataPart | IChatResponseThinkingPart;
-
-export type IExtendedChatResponsePart = IChatResponsePullRequestPart;
 
 export interface ILanguageModelConfigurationSchema extends IJSONSchema {
 	properties?: {
@@ -437,6 +417,14 @@ export namespace ILanguageModelChatMetadata {
 		return !!metadata.promo && metadata.promo.discountPercent >= 0 && !!metadata.promo.message;
 	}
 
+	/** Warning categories that mean the model itself is going away. */
+	const RETIREMENT_WARNING_CODES: ReadonlySet<string> = new Set(['model_pending_deprecation', 'model_deprecated']);
+
+	/** Whether the model is retiring, which its provider reports as a warning category. */
+	export function isRetiring(metadata: Pick<ILanguageModelChatMetadata, 'warningText'>): boolean {
+		return Object.keys(metadata.warningText ?? {}).some(code => RETIREMENT_WARNING_CODES.has(code));
+	}
+
 	/**
 	 * Whether the model's promo may also be surfaced as a banner above the chat input.
 	 * Promos are banner-eligible by default; `showBanner: false` keeps them in the model picker only.
@@ -585,12 +573,6 @@ export interface ILanguageModelChatProvider {
 	provideLanguageModelChatInfo(options: ILanguageModelChatInfoOptions, token: CancellationToken): Promise<ILanguageModelChatMetadataAndIdentifier[]>;
 	sendChatRequest(modelId: string, messages: IChatMessage[], from: ExtensionIdentifier | undefined, options: ILanguageModelChatRequestOptions, token: CancellationToken): Promise<ILanguageModelChatResponse>;
 	provideTokenCount(modelId: string, message: string | IChatMessage, token: CancellationToken): Promise<number>;
-}
-
-export interface ILanguageModelChat {
-	metadata: ILanguageModelChatMetadata;
-	sendChatRequest(messages: IChatMessage[], from: ExtensionIdentifier | undefined, options: ILanguageModelChatRequestOptions, token: CancellationToken): Promise<ILanguageModelChatResponse>;
-	provideTokenCount(message: string | IChatMessage, token: CancellationToken): Promise<number>;
 }
 
 export interface ILanguageModelChatSelector {
