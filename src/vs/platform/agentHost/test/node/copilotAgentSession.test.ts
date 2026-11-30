@@ -21993,6 +21993,24 @@ Use the attached image as context.
 				assert.deepStrictEqual({ turnId: shown.action.turnId, answer: await response, invoked: mockSession.commandInvokeCalls }, { turnId: 'turn-env', answer: { kind: 'approve-once' }, invoked: [{ name: 'env' }] });
 			});
 
+			test('asks once when the runtime repeats a request that still waits for an answer', async () => {
+				const { session, runtime, signals } = await createAgentSession(disposables);
+				const first = runtime.handlePermissionRequest(request);
+				const repeated = runtime.handlePermissionRequest(request);
+				await session.send('Hello', undefined, 'turn-consent');
+				const shown = getActions(signals).filter(action => action.type === ActionType.ChatToolCallReady);
+				session.respondToPermissionRequest(shown[0].toolCallId, true, { selectedOptionId: 'allow-once' });
+				assert.deepStrictEqual({ shown: shown.length, first: await first, repeated: await repeated }, { shown: 1, first: { kind: 'approve-once' }, repeated: { kind: 'approve-once' } });
+			});
+
+			test('declines a waiting request when the session is destroyed, which the runtime can wait for before it disconnects', async () => {
+				const { session, runtime, mockSession } = await createAgentSession(disposables);
+				const response = runtime.handlePermissionRequest(request);
+				mockSession.disconnectGate = response.then(() => undefined);
+				await session.destroySession();
+				assert.deepStrictEqual({ answer: await response, later: await runtime.handlePermissionRequest(request), disconnectCalls: mockSession.disconnectCalls }, { answer: { kind: 'reject' }, later: { kind: 'reject' }, disconnectCalls: 1 });
+			});
+
 			test('asks in a runtime command turn after Allow All was turned off while the chat was idle', async () => {
 				const { session, runtime, mockSession, waitForSignal, setConfigValue, fireSessionConfigChange } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' } });
 				await session.send('Hello', undefined, 'turn-allow-all');
