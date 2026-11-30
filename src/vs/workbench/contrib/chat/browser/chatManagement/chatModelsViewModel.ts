@@ -479,11 +479,15 @@ export class ChatModelsViewModel extends Disposable {
 	}
 
 	async refresh(): Promise<void> {
+		// Show the models that are already resolved right away. Resolving every vendor can take long,
+		// or never finish when a single provider does not respond, and vendors that resolve without
+		// changes do not fire a change event.
+		this.refreshAllVendors();
 		await this.languageModelsService.selectLanguageModels({});
-		await this.refreshAllVendors();
+		this.refreshAllVendors();
 	}
 
-	private async refreshAllVendors(): Promise<void> {
+	private refreshAllVendors(): void {
 		this.languageModels = [];
 		this.languageModelGroupStatuses = [];
 		for (const vendor of this.getVendors()) {

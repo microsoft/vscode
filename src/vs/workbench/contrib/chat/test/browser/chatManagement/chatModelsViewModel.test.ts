@@ -330,6 +330,37 @@ suite('ChatModelsViewModel', () => {
 		assert.strictEqual(models.length, 4);
 	});
 
+	test('shows already resolved models while a provider is still resolving', async () => {
+		let resolveModels!: () => void;
+		const modelsResolved = new Promise<void>(resolve => resolveModels = resolve);
+		languageModelsService.selectLanguageModels = async () => {
+			await modelsResolved;
+			return [];
+		};
+		const reopenedViewModel = store.add(new ChatModelsViewModel(languageModelsService));
+
+		const refreshed = reopenedViewModel.refresh();
+		const idsWhileResolving = reopenedViewModel.viewModelEntries.map(entry => entry.id);
+		resolveModels();
+		await refreshed;
+
+		const expectedIds = [
+			'copilot-GitHub Copilot-configured',
+			'GitHub Copilot.copilot-gpt-4.1.0',
+			'GitHub Copilot.copilot-gpt-4o.1.0',
+			'openai-OpenAI-configured',
+			'OpenAI.openai-gpt-3.5.1.0',
+			'OpenAI.openai-gpt-4-vision.1.0',
+		];
+		assert.deepStrictEqual({
+			whileResolving: idsWhileResolving,
+			resolved: reopenedViewModel.viewModelEntries.map(entry => entry.id),
+		}, {
+			whileResolving: expectedIds,
+			resolved: expectedIds,
+		});
+	});
+
 	test('distinguishes the ChatGPT subscription from a custom group with the same name', async () => {
 		const service = new MockLanguageModelsService();
 		service.addVendor({ vendor: 'codex', displayName: 'Codex', managementCommand: undefined, when: undefined, configuration: undefined });
