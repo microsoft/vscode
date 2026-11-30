@@ -252,7 +252,7 @@ suite('AgentHostWorktree', () => {
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }));
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }));
-		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: options.agentsMode ?? false }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: options.agentsMode ?? false, onDidChange: Event.None }));
 		// The provider the contribution registers while worktree support is on, which knows the real paths of the window's folders
 		instantiationService.stub(IAgentHostWorktreeLocations, upcastPartial<IAgentHostWorktreeLocations>({
 			id: 'agentHost.sessionWorktrees',
@@ -297,6 +297,13 @@ suite('AgentHostWorktree', () => {
 			providers: ['registered'],
 			triggers: [`config.${ChatConfiguration.EditorWindowEnableWorktree}`],
 		});
+	});
+
+	test('turns worktree support on in Agents mode with the setting off', async () => {
+		const off = createWorktree({ enabled: false });
+		const agentsMode = createWorktree({ enabled: false, agentsMode: true });
+		await settle();
+		assert.deepStrictEqual({ off: off.providers, agentsMode: agentsMode.providers }, { off: [], agentsMode: ['registered'] });
 	});
 
 	test('follows in a window showing all sessions, but not in Agents mode, which mounts the folder of the chat shown itself', async () => {

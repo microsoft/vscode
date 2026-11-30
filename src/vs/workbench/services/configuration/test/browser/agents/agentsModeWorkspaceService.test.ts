@@ -56,13 +56,9 @@ suite('AgentsModeWorkspaceService', () => {
 			id: '_test_agentsMode',
 			type: 'object',
 			properties: {
-				'agentsMode.modeDefault': { type: 'boolean', default: false, agentsMode: { default: true }, agentsWindow: { default: false } },
 				'agentsMode.agentsDefault': { type: 'string', default: 'editor', agentsWindow: { default: 'agents' } },
-				'agentsMode.userWins': { type: 'boolean', default: false, agentsMode: { default: true } },
 				'agentsMode.readOnly': { type: 'string', default: 'editor', agentsWindow: { default: 'agents', readOnly: true } },
-				'agentsMode.modeReadOnly': { type: 'string', default: 'editor', agentsMode: { default: 'mode', readOnly: true } },
 				'agentsMode.application': { type: 'string', default: 'isSet', scope: ConfigurationScope.APPLICATION },
-				'agentsMode.applicationReadOnly': { type: 'string', default: 'editor', scope: ConfigurationScope.APPLICATION, agentsMode: { default: 'mode', readOnly: true } },
 				'agentsMode.folderSetting': { type: 'string', default: 'default', scope: ConfigurationScope.RESOURCE },
 				'agentsMode.languageSetting': { type: 'string', default: 'default', scope: ConfigurationScope.LANGUAGE_OVERRIDABLE },
 			}
@@ -88,8 +84,8 @@ suite('AgentsModeWorkspaceService', () => {
 		userDataProfileService = disposables.add(new UserDataProfileService(toUserDataProfile('custom', 'custom', joinPath(environmentService.userRoamingDataHome, 'profiles', 'custom'), joinPath(environmentService.cacheHome, 'profilesCache'))));
 		applicationSettingsResource = userDataProfilesService.defaultProfile.settingsResource;
 		profileSettingsResource = userDataProfileService.currentProfile.settingsResource;
-		await fileService.writeFile(applicationSettingsResource, VSBuffer.fromString('{ "agentsMode.application": "applicationValue", "agentsMode.applicationReadOnly": "user" }'));
-		await fileService.writeFile(profileSettingsResource, VSBuffer.fromString('{ "agentsMode.userWins": false, "agentsMode.readOnly": "user", "agentsMode.modeReadOnly": "user" }'));
+		await fileService.writeFile(applicationSettingsResource, VSBuffer.fromString('{ "agentsMode.application": "applicationValue" }'));
+		await fileService.writeFile(profileSettingsResource, VSBuffer.fromString('{ "agentsMode.readOnly": "user" }'));
 
 		const policyService = new NullPolicyService();
 		const editor = disposables.add(new WorkspaceService({ configurationCache }, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService));
@@ -113,11 +109,8 @@ suite('AgentsModeWorkspaceService', () => {
 			state: testObject.getWorkbenchState(),
 			scope: testObject.getWorkbenchScope(),
 			workbenchMode: testObject.getWorkbenchMode(),
-			modeDefault: testObject.getValue('agentsMode.modeDefault'),
 			agentsDefault: testObject.getValue('agentsMode.agentsDefault'),
-			userWins: testObject.getValue('agentsMode.userWins'),
 			readOnly: testObject.getValue('agentsMode.readOnly'),
-			modeReadOnly: testObject.getValue('agentsMode.modeReadOnly'),
 		};
 	}
 
@@ -129,7 +122,7 @@ suite('AgentsModeWorkspaceService', () => {
 		disposables.add(testObject.onWillChangeAgentsMode(e => events.push(`willMode:${e.active}`)));
 		disposables.add(testObject.onDidChangeAgentsMode(enabled => events.push(`mode:${enabled}`)));
 		disposables.add(testObject.onDidChangeConfiguration(e => {
-			for (const key of ['agentsMode.modeDefault', 'agentsMode.agentsDefault', 'agentsMode.userWins', 'agentsMode.readOnly', 'agentsMode.modeReadOnly']) {
+			for (const key of ['agentsMode.agentsDefault', 'agentsMode.readOnly']) {
 				if (e.affectsConfiguration(key)) {
 					events.push(`config:${key}`);
 				}
@@ -143,26 +136,21 @@ suite('AgentsModeWorkspaceService', () => {
 		const after = snapshot();
 
 		assert.deepStrictEqual({ before, inMode, after, events }, {
-			before: { mode: false, workspaceId: 'empty-window', state: WorkbenchState.EMPTY, scope: undefined, workbenchMode: WorkbenchMode.Editor, modeDefault: false, agentsDefault: 'editor', userWins: false, readOnly: 'user', modeReadOnly: 'user' },
-			// About all sessions (no scope) as the empty window is; only agentsMode overrides apply: a default (the user's value still wins) and a read-only default (the user's value does not); Agents window overrides do not
-			inMode: { mode: true, workspaceId: 'empty-window', state: WorkbenchState.WORKSPACE, scope: undefined, workbenchMode: WorkbenchMode.Agents, modeDefault: true, agentsDefault: 'editor', userWins: false, readOnly: 'user', modeReadOnly: 'mode' },
-			after: { mode: false, workspaceId: 'empty-window', state: WorkbenchState.EMPTY, scope: undefined, workbenchMode: WorkbenchMode.Editor, modeDefault: false, agentsDefault: 'editor', userWins: false, readOnly: 'user', modeReadOnly: 'user' },
+			before: { mode: false, workspaceId: 'empty-window', state: WorkbenchState.EMPTY, scope: undefined, workbenchMode: WorkbenchMode.Editor, agentsDefault: 'editor', readOnly: 'user' },
+			// About all sessions (no scope) as the empty window is; the Agents window's overrides (default, read-only) do not apply
+			inMode: { mode: true, workspaceId: 'empty-window', state: WorkbenchState.WORKSPACE, scope: undefined, workbenchMode: WorkbenchMode.Agents, agentsDefault: 'editor', readOnly: 'user' },
+			after: { mode: false, workspaceId: 'empty-window', state: WorkbenchState.EMPTY, scope: undefined, workbenchMode: WorkbenchMode.Editor, agentsDefault: 'editor', readOnly: 'user' },
 			events: [
-				'willMode:true', `state:${WorkbenchState.WORKSPACE}`, `workbenchMode:${WorkbenchMode.Agents}`, 'config:agentsMode.modeDefault', 'config:agentsMode.modeReadOnly', 'mode:true',
-				'willMode:false', `state:${WorkbenchState.EMPTY}`, `workbenchMode:${WorkbenchMode.Editor}`, 'config:agentsMode.modeDefault', 'config:agentsMode.modeReadOnly', 'mode:false',
+				'willMode:true', `state:${WorkbenchState.WORKSPACE}`, `workbenchMode:${WorkbenchMode.Agents}`, 'mode:true',
+				'willMode:false', `state:${WorkbenchState.EMPTY}`, `workbenchMode:${WorkbenchMode.Editor}`, 'mode:false',
 			],
 		});
 	}));
 
-	test('refuses writing a setting that is read-only in Agents mode, only in the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+	test('writes a setting that is read-only in the Agents window in the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		await testObject.setAgentsMode(true);
-		const inMode = await testObject.updateValue('agentsMode.modeReadOnly', 'changed').then(() => 'written', error => error.message);
-		await testObject.setAgentsMode(false);
-		await testObject.updateValue('agentsMode.modeReadOnly', 'changed');
-		assert.deepStrictEqual({ inMode, editor: testObject.getValue('agentsMode.modeReadOnly') }, {
-			inMode: 'Unable to write agentsMode.modeReadOnly because it is read-only in Agents mode.',
-			editor: 'changed',
-		});
+		await testObject.updateValue('agentsMode.readOnly', 'changed');
+		assert.strictEqual(testObject.getValue('agentsMode.readOnly'), 'changed');
 	}));
 
 	test('keeps the editor scope apart from the mode scope, fires only on a change, and is about all sessions again on entering the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -225,20 +213,14 @@ suite('AgentsModeWorkspaceService', () => {
 		}, {
 			read: 'applicationValue',
 			readBack: 'written',
-			applicationSettings: { 'agentsMode.application': 'written', 'agentsMode.applicationReadOnly': 'user' },
+			applicationSettings: { 'agentsMode.application': 'written' },
 		});
-	}));
-
-	test('ignores the user\'s value of an application setting that is read-only in the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		const editor = testObject.getValue('agentsMode.applicationReadOnly');
-		await testObject.setAgentsMode(true);
-		assert.deepStrictEqual({ editor, inMode: testObject.getValue('agentsMode.applicationReadOnly') }, { editor: 'user', inMode: 'mode' });
 	}));
 
 	test('refuses workspace settings writes in the mode like an empty window', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		await testObject.setAgentsMode(true);
 
-		await assert.rejects(testObject.updateValue('agentsMode.modeDefault', 'written', ConfigurationTarget.WORKSPACE), (error: ConfigurationEditingError) => error.code === ConfigurationEditingErrorCode.ERROR_NO_WORKSPACE_OPENED);
+		await assert.rejects(testObject.updateValue('agentsMode.agentsDefault', 'written', ConfigurationTarget.WORKSPACE), (error: ConfigurationEditingError) => error.code === ConfigurationEditingErrorCode.ERROR_NO_WORKSPACE_OPENED);
 	}));
 
 	test('keeps the mounted folders when the profile changes in the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

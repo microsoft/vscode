@@ -24,6 +24,8 @@ import { IFolderLocation, IWorkspaceFolderLocationService } from '../../../../..
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { getCurrentFolderLocationDescription, getFolderLocationDetail, getNewWorktreeDetail, getNewWorktreeLabel, groupFolderLocations } from './agentHostFolderLocationSections.js';
 import { ChatConfiguration } from '../../../common/constants.js';
+import { isOnInAgentsMode } from '../../../common/agentsModeSettings.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IAgentHostNewSessionFolderService } from './agentHostNewSessionFolderService.js';
 import { getLocalAgentHostSessionProvider } from './agentHostSessionUri.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
@@ -86,6 +88,7 @@ export class AgentHostWorktreeLocationsCache extends Disposable implements IAgen
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IWorkspaceFolderLocationService private readonly _folderLocationService: IWorkspaceFolderLocationService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 		const refreshIfAsked = () => {
@@ -100,13 +103,15 @@ export class AgentHostWorktreeLocationsCache extends Disposable implements IAgen
 				refreshIfAsked();
 			}
 		}));
+		// Worktree support is always on in Agents mode
+		this._register(_agentsModeService.onDidChange(refreshIfAsked));
 		// As its provider tells the worktrees changed, such as as a session comes to work in a new one
 		this._register(_folderLocationService.onDidChangeLocations(refreshIfAsked));
 	}
 
 	isActive(): boolean {
 		const folder = this._workspaceContextService.getWorkspace().folders[0];
-		return !!this._configurationService.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree)
+		return isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this._configurationService, this._agentsModeService)
 			&& this._workspaceContextService.getWorkbenchState() === WorkbenchState.FOLDER
 			&& !!folder && !!this._workspaceContextService.getWorkspace().uri && this._folderLocationService.canSetLocation(folder);
 	}

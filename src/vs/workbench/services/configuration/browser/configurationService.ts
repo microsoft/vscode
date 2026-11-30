@@ -217,9 +217,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	}
 
 	/**
-	 * Sets the mode the window shows its workspace in, independent of the workspace it shows. Agents mode applies each
-	 * setting's `agentsMode.default`: the settings that change with it fire one change event, before the mode's change
-	 * event. Queues with workspace edits, so none interleave with it.
+	 * Sets the mode the window shows its workspace in, independent of the workspace it shows. Queues with workspace
+	 * edits, so none interleave with it.
 	 */
 	public setWorkbenchMode(mode: WorkbenchMode): Promise<void> {
 		return this.workspaceEditingQueue.queue(async () => {
@@ -227,9 +226,6 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				return;
 			}
 			this.workbenchMode = mode;
-			if (this.defaultConfiguration.setAgentsMode(mode === WorkbenchMode.Agents)) {
-				this.onDefaultConfigurationChanged(this.defaultConfiguration.configurationModel);
-			}
 			this._onDidChangeWorkbenchMode.fire(mode);
 		});
 	}

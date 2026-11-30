@@ -13,11 +13,14 @@ import { ServicesAccessor } from '../../../../../platform/instantiation/common/i
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { ChatConfiguration } from '../../common/constants.js';
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
 
 /** Whether the window can enter Agents mode: it supports the mode, is not in it, and the user has the mode turned on. */
 export const CanEnterAgentsMode = new RawContextKey<boolean>('chatCanEnterAgentsMode', false, true);
 export const AgentsModeActive = new RawContextKey<boolean>('chatAgentsModeActive', false, true);
+/** Matches while worktree support of editor windows is on: by its setting, and always in Agents mode. */
+export const EditorWindowWorktreeSupportEnabled = ContextKeyExpr.or(ContextKeyExpr.equals(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, true), AgentsModeActive)!;
 /**
  * Matches where the Agents mode toggle can run and is shown in the title bar. Leaving the mode does not need chat, so a
  * window in the mode can always leave it, also once AI features are disabled.

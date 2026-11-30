@@ -1356,15 +1356,14 @@ suite('WorkspaceContextService - Folder', () => {
 			{ folder: folder.toString(), uri: folder, events: 3, isCurrent: true });
 	});
 
-	function registerShowSettings(): { workspaceKey: string; folderKey: string; agentsKey: string; restrictedKey: string } {
-		const keys = { workspaceKey: 'configurationService.show.workspaceSetting', folderKey: 'configurationService.show.folderSetting', agentsKey: 'configurationService.show.agentsSetting', restrictedKey: 'configurationService.show.restrictedSetting' };
+	function registerShowSettings(): { workspaceKey: string; folderKey: string; restrictedKey: string } {
+		const keys = { workspaceKey: 'configurationService.show.workspaceSetting', folderKey: 'configurationService.show.folderSetting', restrictedKey: 'configurationService.show.restrictedSetting' };
 		const node: IConfigurationNode = {
 			id: '_test_show',
 			type: 'object',
 			properties: {
 				[keys.workspaceKey]: { type: 'string', default: 'default' },
 				[keys.folderKey]: { type: 'string', default: 'default', scope: ConfigurationScope.RESOURCE },
-				[keys.agentsKey]: { type: 'string', default: 'editor', agentsMode: { default: 'agents' } },
 				[keys.restrictedKey]: { type: 'string', default: 'default', restricted: true },
 			}
 		};
@@ -1521,28 +1520,24 @@ suite('WorkspaceContextService - Folder', () => {
 		assert.deepStrictEqual({ state: testObject.getWorkbenchState(), folder: testObject.getWorkspace().folders[0].uri.toString() }, { state: WorkbenchState.FOLDER, folder: folder.toString() });
 	});
 
-	test('setWorkbenchMode() changes the mode and its defaults alone, with one settings change, and initialize() keeps it', async () => {
-		const { agentsKey } = registerShowSettings();
+	test('setWorkbenchMode() changes only the mode, and initialize() keeps it', async () => {
 		const workspace = await createShowWorkspace('a', ['ShowA'], {});
 		const events: string[] = [];
 		disposables.add(testObject.onDidChangeWorkbenchMode(mode => events.push(`mode:${mode}`)));
-		disposables.add(testObject.onDidChangeConfiguration(e => events.push(`settings:${e.affectsConfiguration(agentsKey)}`)));
+		disposables.add(testObject.onDidChangeConfiguration(() => events.push('settings')));
 		disposables.add(testObject.onDidChangeWorkspaceFolders(() => events.push('folders')));
 
 		await testObject.setWorkbenchMode(WorkbenchMode.Agents);
-		const inAgents = { mode: testObject.getWorkbenchMode(), value: testObject.getValue(agentsKey) };
 		await testObject.setWorkbenchMode(WorkbenchMode.Agents);
 		await show(workspace);
-		const shown = { mode: testObject.getWorkbenchMode(), value: testObject.getValue(agentsKey) };
+		const shown = testObject.getWorkbenchMode();
 		await show(convertToWorkspacePayload(folder));
 		await testObject.setWorkbenchMode(WorkbenchMode.Editor);
-		const inEditor = { mode: testObject.getWorkbenchMode(), value: testObject.getValue(agentsKey) };
 
-		assert.deepStrictEqual({ inAgents, shown, inEditor, events }, {
-			inAgents: { mode: WorkbenchMode.Agents, value: 'agents' },
-			shown: { mode: WorkbenchMode.Agents, value: 'agents' },
-			inEditor: { mode: WorkbenchMode.Editor, value: 'editor' },
-			events: ['settings:true', `mode:${WorkbenchMode.Agents}`, 'folders', 'folders', 'settings:true', `mode:${WorkbenchMode.Editor}`],
+		assert.deepStrictEqual({ shown, mode: testObject.getWorkbenchMode(), events }, {
+			shown: WorkbenchMode.Agents,
+			mode: WorkbenchMode.Editor,
+			events: [`mode:${WorkbenchMode.Agents}`, 'folders', 'folders', `mode:${WorkbenchMode.Editor}`],
 		});
 	});
 });

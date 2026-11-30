@@ -24,6 +24,8 @@ import { IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
 import { IChatWidget, IChatWidgetService } from '../../chat.js';
 import { ChatContextKeys, ChatContextKeyExprs } from '../../../common/actions/chatContextKeys.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
+import { EditorWindowWorktreeSupportEnabled } from '../agentsModeActions.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { AgentHostWorktreeFolderChoices } from './agentHostWorktreeFolderChoices.js';
 import { AGENT_HOST_WORKTREE_SEND_CHOICE_TARGET_ID, IAgentHostWorktreeSendChoiceService } from './agentHostWorktreeSendChoice.js';
 import { markOnboardingTarget, resolveOnboardingTarget } from '../../../../onboarding/browser/spotlight/onboardingTarget.js';
@@ -99,7 +101,7 @@ export const agentHostWorktreeChoicesWhen = ContextKeyExpr.and(
 	ChatContextKeyExprs.isAgentHostSession,
 	// Of the local agent host only: a remote agent host's session works where its own host says
 	ContextKeyExpr.regex(ChatContextKeys.chatSessionType.key, /^agent-host-/),
-	ContextKeyExpr.equals(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, true),
+	EditorWindowWorktreeSupportEnabled,
 	WorkbenchStateContext.isEqualTo('folder'),
 	RemoteNameContext.isEqualTo(''),
 	IsSessionsWindowContext.negate(),
@@ -117,6 +119,7 @@ export class AgentHostNewWorktreeToggle extends Disposable {
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IAgentHostWorktreeSendChoiceService sendChoice: IAgentHostWorktreeSendChoiceService,
+		@IAgentsModeService agentsModeService: IAgentsModeService,
 	) {
 		super();
 		const choices = this._register(instantiationService.createInstance(AgentHostWorktreeFolderChoices, () => widget.viewModel?.sessionResource));
@@ -150,6 +153,8 @@ export class AgentHostNewWorktreeToggle extends Disposable {
 				update();
 			}
 		}));
+		// Worktree support is always on in Agents mode
+		this._register(agentsModeService.onDidChange(() => update()));
 		this._register(toDisposable(() => {
 			visible.reset();
 			chipVisible.reset();

@@ -39,12 +39,13 @@ import { IViewDescriptorService } from '../../../../../../common/views.js';
 import { IWorkbenchLayoutService } from '../../../../../../services/layout/browser/layoutService.js';
 import { IProgressService } from '../../../../../../../platform/progress/common/progress.js';
 import { IChatSessionsService, ResolvedChatSessionsExtensionPoint, SessionType } from '../../../../common/chatSessionsService.js';
+import { AgentsModeActive } from '../../../../browser/agentSessions/agentsModeActions.js';
 
 suite('Agent host New Chat entries', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the New Chat dropdown offers New Chat in Worktree with worktree support, with or without the Sessions list, never New Chat (No Workspace), only with AI features on', () => {
-		const shown = (options: { readonly worktree: boolean; readonly sessionsList: boolean; readonly chatPart?: { readonly openInChatPart: boolean; readonly enabled: boolean; readonly visible: boolean }; readonly ai?: boolean; readonly agentHost?: boolean; readonly remote?: string; readonly sessionsWindow?: boolean }) => {
+	test('the New Chat dropdown offers New Chat in Worktree with worktree support, also in Agents mode, with or without the Sessions list, never New Chat (No Workspace), only with AI features on', () => {
+		const shown = (options: { readonly worktree: boolean; readonly sessionsList: boolean; readonly chatPart?: { readonly openInChatPart: boolean; readonly enabled: boolean; readonly visible: boolean }; readonly ai?: boolean; readonly agentHost?: boolean; readonly remote?: string; readonly sessionsWindow?: boolean; readonly agentsMode?: boolean }) => {
 			const configuration = new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: options.worktree, 'chat.viewSessions.sessionsList.enabled': options.sessionsList, [ChatConfiguration.ChatViewSessionsOpenChatIn]: options.chatPart?.openInChatPart ? 'chatArea' : 'chatPanel' });
 			// The Chat view's title in a local window with a single folder
 			const contextKeyService = store.add(new ContextKeyService(configuration));
@@ -53,6 +54,7 @@ suite('Agent host New Chat entries', () => {
 			contextKeyService.createKey('remoteName', options.remote ?? '');
 			contextKeyService.createKey(AGENT_HOST_ENABLED_CONTEXT_KEY.key, options.agentHost ?? true);
 			contextKeyService.createKey('isSessionsWindow', options.sessionsWindow ?? false);
+			contextKeyService.createKey(AgentsModeActive.key, options.agentsMode ?? false);
 			if (options.chatPart) {
 				contextKeyService.createKey(ChatPartEnabledContext.key, options.chatPart.enabled);
 				contextKeyService.createKey(ChatPartVisibleContext.key, options.chatPart.visible);
@@ -65,6 +67,8 @@ suite('Agent host New Chat entries', () => {
 		assert.deepStrictEqual({
 			neither: shown({ worktree: false, sessionsList: false }),
 			worktree: shown({ worktree: true, sessionsList: false }),
+			// Worktree support is always on in Agents mode
+			agentsMode: shown({ worktree: false, sessionsList: false, agentsMode: true }),
 			sessionsList: shown({ worktree: false, sessionsList: true }),
 			both: shown({ worktree: true, sessionsList: true }),
 			aiOff: shown({ worktree: true, sessionsList: true, ai: false }),
@@ -76,10 +80,11 @@ suite('Agent host New Chat entries', () => {
 		}, isWeb ? {
 			// In a browser, whose agent host is not available either: `isWeb` is a constant that the entries' `when` takes in as
 			// it is made, so tests in a browser can see only this
-			neither: [], worktree: [], sessionsList: [], both: [], aiOff: [], noAgentHost: [], remote: [], agentsWindow: [], chatPart: Array.from({ length: 8 }, () => []),
+			neither: [], worktree: [], agentsMode: [], sessionsList: [], both: [], aiOff: [], noAgentHost: [], remote: [], agentsWindow: [], chatPart: Array.from({ length: 8 }, () => []),
 		} : {
 			neither: [],
 			worktree: ['New Chat in Worktree'],
+			agentsMode: ['New Chat in Worktree'],
 			sessionsList: [],
 			both: ['New Chat in Worktree'],
 			aiOff: [],

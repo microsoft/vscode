@@ -80,6 +80,8 @@ import type { IChatPetPlatformOccupation } from '../../../chat/browser/widget/ch
 import { IChatTipService } from '../../../chat/browser/chatTipService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration, ChatModeKind } from '../../../chat/common/constants.js';
+import { isOnInAgentsMode, observeOnInAgentsMode } from '../../../chat/common/agentsModeSettings.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { ILanguageModelsService } from '../../../chat/common/languageModels.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
@@ -155,14 +157,6 @@ function getComparisonSessionFolder(session: ISession | undefined, selectedFolde
 
 export function areNewSessionWelcomePhrasesEnabled(configurationService: IConfigurationService): boolean {
 	return configurationService.getValue<boolean>(NEW_SESSION_WELCOME_PHRASES_SETTING);
-}
-
-/**
- * Whether worktree support of editor windows is on ({@link ChatConfiguration.EditorWindowEnableWorktree}): a composer restricted
- * to its folders, such as an editor window's, offers New Worktree only then, as its other entry points do.
- */
-function isWorktreeSupportEnabled(configurationService: IConfigurationService): boolean {
-	return !!configurationService.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree);
 }
 
 /** The prefix of the ids of the pills of the folders the user added to a new session. */
@@ -372,6 +366,7 @@ export class NewChatWidget extends Disposable {
 		@INewSessionWorktreeSendChoiceService private readonly worktreeSendChoiceService: INewSessionWorktreeSendChoiceService,
 		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 		@IChatContextPickService private readonly chatContextPickService: IChatContextPickService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 	) {
 		super();
 		this._preserveCustomView = options.preserveCustomView === true;
@@ -1790,7 +1785,7 @@ export class NewChatWidget extends Disposable {
 	/** New Worktree in the workspace picker: not while the checkbox beside it offers it. */
 	private _getPickerNewWorktree(newWorktree: NewWorktreeChoice): IWorkspacePickerNewWorktreeOption {
 		return {
-			isAvailable: () => isWorktreeSupportEnabled(this.configurationService) && !this._newWorktreeCheckboxVisible.get() && newWorktree.isAvailable(),
+			isAvailable: () => isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this.configurationService, this.agentsModeService) && !this._newWorktreeCheckboxVisible.get() && newWorktree.isAvailable(),
 			isSelected: () => newWorktree.isSelected(),
 			setSelected: selected => this._setNewWorktreeByUser(newWorktree, selected),
 		};
@@ -1821,9 +1816,9 @@ export class NewChatWidget extends Disposable {
 			return constObservable(false);
 		}
 		const chatEnabled = observableFromEvent(this, Event.filter(this.contextKeyService.onDidChangeContext, e => e.affectsSome(new Set([ChatContextKeys.enabled.key]))), () => this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled));
-		// The Sessions list of the Chat view, by the setting's ID, as the Chat view's own New Worktree checkbox reads it
-		const sessionsListEnabled = observableConfigValue<boolean>('chat.viewSessions.sessionsList.enabled', false, this.configurationService);
-		const worktreeSupport = observableConfigValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree, false, this.configurationService);
+		// The Sessions list of the Chat view, as the Chat view's own New Worktree checkbox reads it
+		const sessionsListEnabled = observeOnInAgentsMode(ChatConfiguration.ChatViewSessionsListEnabled, this.configurationService, this.agentsModeService);
+		const worktreeSupport = observeOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this.configurationService, this.agentsModeService);
 		return derived(this, reader => {
 			if (!worktreeSupport.read(reader) || !chatEnabled.read(reader) || sessionsListEnabled.read(reader)) {
 				return false;
@@ -1844,7 +1839,7 @@ export class NewChatWidget extends Disposable {
 			// Not persisted: the main composer's last workspace stays its own.
 			// A workspace file is selected as the workspace, so the draft is created in it
 			this._workspacePicker.setSelectedWorkspace(target.folderUri, { fireEvent: false, providerId: target.providerId, ...(target.requireDevContainer ? { preferDevContainer: true } : {}), persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft, ...(target.workspaceConfig ? { sessionWorkspaceUri: target.workspaceConfig.uri } : {}) });
-			const placement: IPendingWorktreePlacement | undefined = target.placement === 'worktree' && isWorktreeSupportEnabled(this.configurationService) ? { folderUri: target.folderUri, sessionId: undefined, previousSessionId: this._session.get()?.sessionId, isPreference: target.placementIsPreference } : undefined;
+			const placement: IPendingWorktreePlacement | undefined = target.placement === 'worktree' && isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this.configurationService, this.agentsModeService) ? { folderUri: target.folderUri, sessionId: undefined, previousSessionId: this._session.get()?.sessionId, isPreference: target.placementIsPreference } : undefined;
 			this._pendingWorktreePlacement.set(placement, undefined);
 			const creation = this._createNewSession(target.folderUri, pick);
 			if (placement) {
@@ -1894,7 +1889,7 @@ export class NewChatWidget extends Disposable {
 		const pending = this._pendingWorktreePlacement.get();
 		const pendingForFolder = !!folderUri && !!pending && this.uriIdentityService.extUri.isEqual(pending.folderUri, folderUri);
 		const chosen = !!this._newWorktree?.isUserChosen() && this._newWorktree.isSelected();
-		const placement: IPendingWorktreePlacement | undefined = folderUri && isWorktreeSupportEnabled(this.configurationService) && (chosen || pendingForFolder)
+		const placement: IPendingWorktreePlacement | undefined = folderUri && isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this.configurationService, this.agentsModeService) && (chosen || pendingForFolder)
 			? { folderUri, sessionId: undefined, previousSessionId: this._session.get()?.sessionId, isPreference: pendingForFolder ? pending.isPreference : true }
 			: undefined;
 		this._pendingWorktreePlacement.set(placement, undefined);
@@ -1920,7 +1915,7 @@ export class NewChatWidget extends Disposable {
 	 */
 	private async _handleWorktreeSendChoice(request: IChatSubmitRequest): Promise<boolean> {
 		const session = this._session.get();
-		if (!session || !isEqual(request.sessionResource, session.resource) || !isWorktreeSupportEnabled(this.configurationService)) {
+		if (!session || !isEqual(request.sessionResource, session.resource) || !isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this.configurationService, this.agentsModeService)) {
 			return false;
 		}
 		if (this._askingWorktreeOnSend.has(session.sessionId)) {
