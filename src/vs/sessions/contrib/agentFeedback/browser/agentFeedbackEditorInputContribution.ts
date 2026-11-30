@@ -753,6 +753,12 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 				return;
 			}
 
+			// Shift+Enter inserts a new line, and Enter while composing commits the IME text
+			if (e.keyCode === KeyCode.Enter && (e.shiftKey || e.browserEvent.isComposing)) {
+				e.stopPropagation();
+				return;
+			}
+
 			if (e.keyCode === KeyCode.Enter && e.altKey) {
 				e.preventDefault();
 				e.stopPropagation();

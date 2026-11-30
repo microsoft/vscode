@@ -262,6 +262,17 @@ suite('AgentFeedbackEditorWidget', () => {
 		}, comment, { accountName: 'reviewer', expanded: false });
 	});
 
+	test('keeps the line breaks of a multi-line user comment', () => {
+		withWidget(({ domNode }) => {
+			const paragraph = domNode.querySelector('.agent-feedback-widget-text p');
+			assert.deepStrictEqual({
+				lines: [...paragraph?.childNodes ?? []].map(node => node.nodeName === 'BR' ? '<br>' : node.textContent?.trim()),
+			}, {
+				lines: ['line one', '<br>', 'line two'],
+			});
+		}, { ...comment, text: 'line one\nline two' });
+	});
+
 	for (const { kind, author, agentAuthored } of [
 		{ kind: AgentFeedbackKind.UserReview, author: undefined, agentAuthored: false },
 		{ kind: AgentFeedbackKind.PRReview, author: 'reviewer', agentAuthored: false },
