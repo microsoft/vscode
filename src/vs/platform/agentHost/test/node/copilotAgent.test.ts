@@ -3139,6 +3139,48 @@ suite('CopilotAgent', () => {
 		});
 	}
 
+	test('marks policy-delivered marketplaces as managed in the sessionless inventory', async () => {
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [
+			{ name: 'user-marketplace', source: 'GitHub: owner/user' },
+			{ name: 'policy-marketplace', source: 'GitHub: owner/policy' },
+			{ name: 'default-marketplace', source: 'GitHub: owner/default', isDefault: true },
+		];
+		client.userSettings = {
+			settings: {
+				extraKnownMarketplaces: {
+					value: { 'policy-marketplace': { source: { source: 'github', repo: 'owner/policy', ref: 'v1' } } },
+					default: {},
+					isDefault: false,
+				},
+			}
+		};
+		client.managedSettingsResolution = {
+			...client.managedSettingsResolution,
+			resolved: {
+				...client.managedSettingsResolution.resolved,
+				source: 'device',
+				deviceManaged: true,
+				managedKeys: ['extraKnownMarketplaces'],
+				settings: {
+					extraKnownMarketplaces: {
+						'policy-marketplace': { source: { source: 'github', repo: 'owner/policy', ref: 'v1' } },
+						'default-marketplace': { source: { source: 'github', repo: 'owner/other' } },
+					}
+				},
+			},
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+
+		const marketplaces = await agent.listPluginMarketplaces();
+		assert.deepStrictEqual(marketplaces.map(marketplace => ({ name: marketplace.name, source: marketplace.source, managed: marketplace.managed })), [
+			{ name: 'user-marketplace', source: 'GitHub: owner/user', managed: false },
+			{ name: 'policy-marketplace', source: 'owner/policy#v1', managed: true },
+			{ name: 'default-marketplace', source: 'GitHub: owner/default', managed: false },
+		]);
+	});
+
 	test('preserves marketplace revisions through the SDK server API', async () => {
 		const client = new TestCopilotClient([]);
 		const session = URI.parse('agent-host-copilotcli:/marketplace-session');

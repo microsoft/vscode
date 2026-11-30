@@ -276,7 +276,16 @@ function getUserMarketplaceSource(settings: Awaited<ReturnType<CopilotClient['rp
 	if (!marketplaces || typeof marketplaces !== 'object' || Array.isArray(marketplaces)) {
 		return undefined;
 	}
-	const entry = marketplaces[name];
+	return getMarketplaceEntrySource(marketplaces[name]);
+}
+
+type CopilotManagedSettingsValue = Awaited<ReturnType<CopilotManagedSettingsResolver['resolve']>>['resolved']['settings'];
+
+/**
+ * Converts an `extraKnownMarketplaces` entry to the source string the marketplace was registered with,
+ * including its pinned revision.
+ */
+function getMarketplaceEntrySource(entry: CopilotManagedSettingsValue | undefined): string | undefined {
 	if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
 		return undefined;
 	}
@@ -289,6 +298,20 @@ function getUserMarketplaceSource(settings: Awaited<ReturnType<CopilotClient['rp
 		return undefined;
 	}
 	return source.ref ? `${value}#${source.ref}` : value;
+}
+
+/**
+ * Returns the marketplaces delivered by managed `extraKnownMarketplaces`, mapped to their registered source.
+ */
+function getManagedMarketplaceSources(settings: CopilotManagedSettingsValue): ReadonlyMap<string, string | undefined> {
+	if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+		return new Map();
+	}
+	const marketplaces = settings.extraKnownMarketplaces;
+	if (!marketplaces || typeof marketplaces !== 'object' || Array.isArray(marketplaces)) {
+		return new Map();
+	}
+	return new Map(Object.entries(marketplaces).map(([name, entry]) => [name, getMarketplaceEntrySource(entry)]));
 }
 
 export async function getCopilotManagedSettingsDiagnostics(
@@ -3944,16 +3967,39 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const userSettings = !session && !chat
 			? await this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.user.settings.get())
 			: undefined;
-		return marketplaces.map(marketplace => ({
-			name: marketplace.name,
-			source: userSettings && !marketplace.managed && !marketplace.isDefault && !marketplace.team
-				? getUserMarketplaceSource(userSettings.settings, marketplace.name) ?? marketplace.source
-				: marketplace.source,
-			isDefault: marketplace.isDefault === true,
-			managed: marketplace.managed === true,
-			available: marketplace.available !== false,
-			...(marketplace.team === true ? { team: true } : {}),
-		}));
+		const managedSources = liveSession ? undefined : await this._getManagedMarketplaceSources();
+		return marketplaces.map(marketplace => {
+			// Built-in marketplaces win same-name collisions with managed extraKnownMarketplaces.
+			const policyManaged = marketplace.managed !== true && !marketplace.isDefault && managedSources?.has(marketplace.name) === true;
+			const managed = marketplace.managed === true || policyManaged;
+			return {
+				name: marketplace.name,
+				source: policyManaged
+					? managedSources?.get(marketplace.name) ?? marketplace.source
+					: userSettings && !managed && !marketplace.isDefault && !marketplace.team
+						? getUserMarketplaceSource(userSettings.settings, marketplace.name) ?? marketplace.source
+						: marketplace.source,
+				isDefault: marketplace.isDefault === true,
+				managed,
+				available: marketplace.available !== false,
+				...(marketplace.team === true ? { team: true } : {}),
+			};
+		});
+	}
+
+	/**
+	 * The runtime applies managed settings per SDK session, so its sessionless marketplace inventory does not mark
+	 * policy-delivered marketplaces as managed. Derive them from the resolved account and device policy instead.
+	 */
+	private async _getManagedMarketplaceSources(): Promise<ReadonlyMap<string, string | undefined>> {
+		try {
+			const client = await this._ensureClient();
+			const policy = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
+			return getManagedMarketplaceSources(policy.resolved.settings);
+		} catch (error) {
+			this._logService.warn('[Copilot] Could not resolve managed settings for the plugin marketplace inventory', error);
+			return new Map();
+		}
 	}
 
 	async addPluginMarketplace(session: URI | undefined, source: string, chat?: URI): Promise<IAgentPluginMarketplace> {
