@@ -48,6 +48,7 @@ const desktopResourcePatterns = [
 
 	// Shell scripts
 	'vs/base/node/*.sh',
+	'vs/platform/agentHost/node/containerWrapper/*.sh',
 	'vs/workbench/contrib/terminal/common/scripts/*.sh',
 	'vs/workbench/contrib/terminal/common/scripts/*.ps1',
 	'vs/workbench/contrib/terminal/common/scripts/*.psm1',
@@ -85,6 +86,9 @@ const serverResourcePatterns = [
 	// Shell scripts for process monitoring
 	'vs/base/node/cpuUsage.sh',
 	'vs/base/node/ps.sh',
+
+	// Docker CLI for Apple's container CLI
+	'vs/platform/agentHost/node/containerWrapper/*.sh',
 
 	// External Terminal
 	'vs/workbench/contrib/externalTerminal/**/*.scpt',
