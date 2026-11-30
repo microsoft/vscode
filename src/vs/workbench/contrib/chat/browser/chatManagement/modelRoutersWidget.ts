@@ -360,7 +360,7 @@ export class ModelRoutersWidget extends Disposable {
 		const routerRenderer = this.routerRenderer = new ModelRouterRenderer({
 			canSetSwitching: item => this.viewModel.canSetSwitching(item),
 			setSwitching: (item, switching) => this.setSwitching(item, switching),
-			showMenu: (item, anchor) => this.showRouterMenu(item, anchor),
+			showMenu: (item, anchor) => this.showRouterMenu(item, anchor).catch(onUnexpectedError),
 		}, hoverService);
 		this.tree = this._register(instantiationService.createInstance(
 			WorkbenchObjectTree<ModelRouterTreeEntry>,
@@ -390,7 +390,7 @@ export class ModelRoutersWidget extends Disposable {
 		}));
 		this._register(this.tree.onContextMenu(event => {
 			if (event.element) {
-				this.showRouterMenu(event.element.item, event.anchor);
+				this.showRouterMenu(event.element.item, event.anchor).catch(onUnexpectedError);
 			}
 		}));
 		this._register(this.tree.onDidChangeFocus(event => {
@@ -512,8 +512,13 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	/** A router's menu: changing it here or in its file, then what the model router skill can do with it. A router without a file has none. */
-	private showRouterMenu(item: IModelRouterItem, anchor: ReturnType<IContextMenuDelegate['getAnchor']>): void {
+	private async showRouterMenu(item: IModelRouterItem, anchor: ReturnType<IContextMenuDelegate['getAnchor']>): Promise<void> {
 		if (!item.file) {
+			return;
+		}
+		// A router the agent warns about can have a file with errors, which the form can't show. Open File and Fix with AI put it right.
+		const canEdit = this.viewModel.canEdit(item) && (!item.hasWarning || await this.viewModel.readsAsRouter(item));
+		if (this._store.isDisposed) {
 			return;
 		}
 		const fileName = basename(item.file);
@@ -523,7 +528,7 @@ export class ModelRoutersWidget extends Disposable {
 			withSkill.push(action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName))));
 		}
 		const open = [action('modelRouter.openFile', localize('modelRouters.openFile', "Open File"), () => this.openRouterFile(item))];
-		if (this.viewModel.canEdit(item)) {
+		if (canEdit) {
 			open.unshift(action('modelRouter.edit', localize('modelRouters.edit', "Edit..."), () => this.editRouter(item)));
 		}
 		const actions = Separator.join(open, withSkill);

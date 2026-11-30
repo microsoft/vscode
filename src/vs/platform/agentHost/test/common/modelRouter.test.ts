@@ -9,7 +9,7 @@ import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
 import { readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
-import { IModelRouter, IModelRouterDiagnostic, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
+import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
 
@@ -189,6 +189,71 @@ suite('modelRouter', () => {
 				quotedKey: '"switching": auto\n"routes": []\n',
 				byteOrderMark: '\uFEFFswitching: auto\nroutes: []\n',
 				read: 'auto',
+			});
+		});
+
+		test('writes a changed router over its file, keeping its comments and how unchanged values are written', () => {
+			const file = [
+				'# Keep the quick route cheap',
+				'version: 1',
+				'description: Two routes.',
+				'routes:',
+				'  # The fallback',
+				'  - name: quick',
+				'    model: haiku  # cheap',
+				'    when: Lookups.',
+				'    examples:',
+				'      - What does this regex do?',
+				'  # Gone soon',
+				'  - name: old',
+				'    model: sonnet',
+				'    when: Old work.',
+				'  - name: feature',
+				'    model: opus',
+				'    when: Building.',
+				'    guidance: Plan first.',
+				'',
+			].join('\n');
+			// A router named after its file is written without a name, as the form writes it.
+			const { name, ...read } = parseModelRouter(file, 'daily.model-router.yaml').router!;
+			const [quick, , feature] = read.routes;
+			const edit = (routes: IModelRouterEditRoute[], changes: Partial<IModelRouter> = {}, content = file) => editModelRouter(content, `${name}.model-router.yaml`, { ...read, ...changes, routes });
+			assert.deepStrictEqual({
+				when: edit([{ ...quick, when: 'Lookups and\nsmall edits.', from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }]),
+				routes: edit([
+					{ ...quick, name: undefined, effort: 'low', from: 0 },
+					{ ...feature, mainAgentGuidance: undefined, from: 2 },
+					{ models: ['sol'], when: 'Reviews.', examples: [] },
+				], { displayName: 'Daily Driver', description: 'Three routes.' }),
+				lineEndings: edit([{ ...quick, when: 'Quick.', from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }], {}, `\uFEFF${file.replace(/\n/g, '\r\n')}`),
+				// A display name that is the router's name, which the router is written without.
+				displayName: edit([{ ...quick, from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }], {}, file.replace('version: 1', 'version: 1\ndisplay-name: daily')),
+				// The file is written anew when its routes are reordered.
+				reordered: edit([{ ...feature, from: 2 }, { ...quick, from: 0 }]),
+			}, {
+				when: file.replace('    when: Lookups.', '    when: |\n      Lookups and\n      small edits.'),
+				routes: [
+					'# Keep the quick route cheap',
+					'version: 1',
+					'description: Three routes.',
+					'display-name: Daily Driver',
+					'routes:',
+					'  # The fallback',
+					'  - model: haiku  # cheap',
+					'    when: Lookups.',
+					'    examples:',
+					'      - What does this regex do?',
+					'    effort: low',
+					'  - name: feature',
+					'    model: opus',
+					'    when: Building.',
+					'  - model: sol',
+					'    when: Reviews.',
+					'',
+				].join('\n'),
+				displayName: file,
+				lineEndings: `\uFEFF${file.replace('Lookups.', 'Quick.').replace(/\n/g, '\r\n')}`,
+				reordered: 'version: 1\ndescription: Two routes.\nroutes:\n  - name: feature\n    model: opus\n    when: Building.\n    guidance: Plan first.\n  - name: quick\n    model: haiku\n    when: Lookups.\n    examples:\n      - \"What does this regex do?\"\n',
 			});
 		});
 

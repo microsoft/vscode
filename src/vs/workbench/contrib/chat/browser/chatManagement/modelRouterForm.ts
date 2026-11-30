@@ -19,9 +19,10 @@ import { equals } from '../../../../../base/common/objects.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { getReasoningEffortLabel, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { hasNativeContextMenu } from '../../../../../platform/window/common/window.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -30,6 +31,9 @@ import { settingsTextInputBorder } from '../../../preferences/common/settingsEdi
 import { IOpenedModelRouter, IRoutableModel, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
+
+/** Whether the focus is in a model router form that holds something other than what it opened with. */
+export const ModelRouterFormChangedContext = new RawContextKey<boolean>('modelRouterFormChanged', false, localize('modelRouterFormChanged', "Whether the focus is in a model router form that has changes"));
 
 // Match the Settings editor, whose inputs stay visible on themes with a faint `input.border`.
 const formInputBoxStyles = getInputBoxStyle({ inputBorder: settingsTextInputBorder });
@@ -44,6 +48,8 @@ interface IModelRouterFormRoute {
 	guidance: string;
 	/** Kept as read, as the form has no field for them. */
 	readonly examples: readonly string[];
+	/** The index of the route of the file it was read from, so that saving changes only what changed in it. */
+	readonly from?: number;
 }
 
 function newRoute(model: IRoutableModel | undefined): IModelRouterFormRoute {
@@ -73,6 +79,9 @@ export class ModelRouterForm extends Disposable {
 	private routeNameInputs: InputBox[] = [];
 	/** The fields of the routes that take text, in the order they are drawn. */
 	private routeInputs: InputBox[] = [];
+	private readonly changedContext: IContextKey<boolean>;
+	/** What the form held when it opened, once it has been drawn. */
+	private initialInput: string | undefined;
 
 	constructor(
 		parent: HTMLElement,
@@ -82,14 +91,16 @@ export class ModelRouterForm extends Disposable {
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILabelService private readonly labelService: ILabelService,
+		@IContextKeyService contextKeyService: IContextKeyService,
 	) {
 		super();
 		this.models = viewModel.getRoutableModels();
 		this.routes = existing
-			? existing.router.routes.map(route => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', examples: route.examples }))
+			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', examples: route.examples, from }))
 			: [newRoute(this.models[0]), newRoute(this.models[1] ?? this.models[0])];
 		const title = existing ? localize('modelRouterForm.editTitle', "Edit Model Router") : localize('modelRouterForm.title', "New Model Router");
 		this.element = DOM.append(parent, $('.mcp-config-form.model-router-form', { role: 'form', 'aria-label': title }));
+		this.changedContext = ModelRouterFormChangedContext.bindTo(this._register(contextKeyService.createScoped(this.element)));
 		DOM.append(this.element, $('h2.model-router-form-title', undefined, title));
 		DOM.append(this.element, $('p.model-router-form-intro', undefined, existing
 			? localize('modelRouterForm.editIntro', "Change the router's name, what it is for, and when to use each model.")
@@ -113,7 +124,7 @@ export class ModelRouterForm extends Disposable {
 		this.addRouteButton = this._register(new Button(DOM.append(routesField, $('.mcp-config-form-kv-add')), { ...defaultButtonStyles, secondary: true, small: true, supportIcons: true }));
 		this.addRouteButton.label = `$(add) ${localize('modelRouterForm.addRoute', "Add Route")}`;
 		this._register(this.addRouteButton.onDidClick(() => {
-			this.routes.push(newRoute(this.models[0]));
+			this.routes.push(newRoute(this.getUnusedModel()));
 			this.renderRoutes();
 			this.routeNameInputs.at(-1)?.focus();
 		}));
@@ -125,12 +136,18 @@ export class ModelRouterForm extends Disposable {
 				return;
 			}
 			this.models = models;
-			// A route drawn before there were models has none. The first two start on different models, as they do in a form opened later.
-			this.routes.forEach((route, index) => {
-				if (!route.models.length && models.length) {
-					route.models = [(models[index === 1 ? 1 : 0] ?? models[0]).reference];
+			// A route drawn before there were models has none. Each starts on a different model, as it does in a form opened later.
+			const wasChanged = this.changedContext.get();
+			for (const route of this.routes) {
+				const model = route.models.length ? undefined : this.getUnusedModel();
+				if (model) {
+					route.models = [model.reference];
 				}
-			});
+			}
+			// Models given to routes before anything was typed are what the form opened with.
+			if (!wasChanged && this.initialInput !== undefined) {
+				this.initialInput = JSON.stringify(this.getInput());
+			}
 			this.renderRoutesKeepingFocus();
 		}));
 
@@ -142,10 +159,27 @@ export class ModelRouterForm extends Disposable {
 		this.saveButton = this._register(new Button(footer, defaultButtonStyles));
 		this.saveButton.label = existing ? localize('modelRouterForm.save', "Save") : localize('modelRouterForm.create', "Create");
 		this._register(this.saveButton.onDidClick(() => this.save()));
+
+		// What is typed changes the form's fields: its selects and routes say so where they change.
+		this._register(DOM.addDisposableListener(this.element, DOM.EventType.INPUT, () => this.updateChanged()));
+		this.initialInput = JSON.stringify(this.getInput());
+		this.updateChanged();
+	}
+
+	/** Whether the form holds something other than what it opened with, which Escape then does not discard. */
+	private updateChanged(): void {
+		if (this.initialInput !== undefined) {
+			this.changedContext.set(JSON.stringify(this.getInput()) !== this.initialInput);
+		}
 	}
 
 	focus(): void {
 		this.nameInput.focus();
+	}
+
+	/** The first model no route is on yet, as routes without a name can't share one. The first model when every model has a route. */
+	private getUnusedModel(): IRoutableModel | undefined {
+		return this.models.find(model => !this.routes.some(route => route.models.some(reference => isSameModelReference(reference, model.reference)))) ?? this.models[0];
 	}
 
 	/** Measures the fields again, as the text of one that grows with it wraps differently at another width. */
@@ -187,7 +221,10 @@ export class ModelRouterForm extends Disposable {
 		const select = this.routeDisposables.add(new SelectBox(options, selected, this.contextViewService, defaultSelectBoxStyles, { useCustomDrawn: !hasNativeContextMenu(this.configurationService), ariaLabel }));
 		select.render(DOM.append(parent, $('.model-router-form-route-select')));
 		select.setEnabled(options.length > 1);
-		this.routeDisposables.add(select.onDidSelect(event => onSelect(event.index)));
+		this.routeDisposables.add(select.onDidSelect(event => {
+			onSelect(event.index);
+			this.updateChanged();
+		}));
 		return select;
 	}
 
@@ -198,6 +235,7 @@ export class ModelRouterForm extends Disposable {
 		this.routeInputs = [];
 		this.addRouteButton.enabled = this.routes.length < MODEL_ROUTER_MAX_ROUTES;
 		this.routes.forEach((route, index) => this.renderRoute(route, index, focusModelOf === index));
+		this.updateChanged();
 	}
 
 	/** Draws the routes again without taking the keyboard focus, or the caret, from the field being typed in. */
@@ -289,14 +327,18 @@ export class ModelRouterForm extends Disposable {
 		this.errorElement.style.display = message ? '' : 'none';
 	}
 
+	private getInput() {
+		return {
+			name: this.nameInput.value,
+			description: this.descriptionInput.value,
+			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, examples: route.examples, from: route.from })),
+		};
+	}
+
 	private async save(): Promise<void> {
 		this.setError(undefined);
 		this.saveButton.enabled = false;
-		const input = {
-			name: this.nameInput.value,
-			description: this.descriptionInput.value,
-			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, examples: route.examples })),
-		};
+		const input = this.getInput();
 		let file: URI;
 		try {
 			if (this.existing) {
