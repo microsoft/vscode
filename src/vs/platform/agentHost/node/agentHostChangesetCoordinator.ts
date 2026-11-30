@@ -600,6 +600,9 @@ export class AgentHostChangesetCoordinator extends Disposable {
 			// live edits; `onFirstSubscriber` / `onLastSubscriber` do not
 			// need to participate.
 			await this._changesets.computeCompareTurnsChangeset(parsed.ownerUri, parsed.originalTurnId, parsed.modifiedTurnId);
+		} else if (parsed.kind === ChangesetKind.AgentMerge) {
+			// Like compare-turns, computed once on subscribe: when a turn ends, the client subscribes to the next range.
+			await this._changesets.computeAgentMergeChangeset(parsed.ownerUri, parsed.originalTurnId, parsed.modifiedTurnId);
 		} else if ((parsed.kind === ChangesetKind.Session && isAhpChatChannel(parsed.ownerUri)) || parsed.kind === ChangesetKind.WorkingSet) {
 			// Chat-scoped Session Changes and Working Sets are not part of the
 			// static changesets; register the subscribed resource so it can be

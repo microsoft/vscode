@@ -17,6 +17,7 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import {
+	buildAgentMergeChangesetUri,
 	buildBranchChangesetUri,
 	buildCompareTurnsChangesetUri,
 	buildSessionChangesetUri,
@@ -59,7 +60,7 @@ import { IAgentConfigurationService, getSessionSummaryWorkingDirectories } from 
 import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostCheckpointService } from '../common/agentHostCheckpointService.js';
 import { NodeWorkerDiffComputeService } from './diffComputeService.js';
-import { computeSessionDiffs, computeTurnDiffs, computeUnionedDiffs, computeWorkingSetFiles, type IIncrementalDiffOptions, type ISessionDiffSource } from './sessionDiffAggregator.js';
+import { computeSessionDiffs, computeTurnDiffs, computeTurnsDiffs, computeUnionedDiffs, computeWorkingSetFiles, type IIncrementalDiffOptions, type ISessionDiffSource } from './sessionDiffAggregator.js';
 import { getFileEditResourceKey } from './fileEditPath.js';
 import { IAgentHostChangesetService, CHANGES_SUMMARY_METADATA_KEYS, getChatChangesSummaryMetadataKey, META_CHANGES_SUMMARY, StaticChangesetKind, ChangesetDiffStrategy, type IRefreshBranchChangesetOptions, type ITrackedSessionDatabases, type ITrackedTurnDatabase } from '../common/agentHostChangesetService.js';
 import { IAgentHostChangesetSubscriptionService } from '../common/agentHostChangesetSubscriptionService.js';
@@ -932,6 +933,40 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			ref.dispose();
 		}
 		return compareUri;
+	}
+
+	async computeAgentMergeChangeset(chat: ProtocolURI, originalTurnId: string, modifiedTurnId: string): Promise<ProtocolURI> {
+		const changesetUri = this._stateManager.registerChangeset(buildAgentMergeChangesetUri(chat, originalTurnId, modifiedTurnId));
+		if (this._isVirtualWorkspace(chat)) {
+			this._publishChangesetDiffs(chat, changesetUri, []);
+			return changesetUri;
+		}
+		try {
+			const turnIds = (this._stateManager.getSessionState(chat)?.turns ?? []).map(turn => turn.id);
+			const originalIndex = turnIds.indexOf(originalTurnId);
+			const modifiedIndex = turnIds.indexOf(modifiedTurnId);
+			if (originalIndex === -1 || modifiedIndex < originalIndex) {
+				throw new Error(localize('agentMergeChangesetTurnsUnavailable', "The turns of the Agent Merge changes are not available."));
+			}
+			const repairTurnIds = turnIds.slice(originalIndex + 1, modifiedIndex + 1);
+			await Promise.all(repairTurnIds.map(turnId => this._waitForTurnEdits(chat, turnId)));
+			const storage = this._getTrackedDatabaseUri(chat);
+			const ref = this._sessionDataService.openDatabase(URI.parse(storage));
+			try {
+				const folderScope = this._getTrackedEditFolderScope(chat, this._configurationService.getEffectiveWorkingDirectories(chat));
+				this._publishChangesetDiffs(chat, changesetUri, await computeTurnsDiffs(storage, ref.object, this._diffComputeService, repairTurnIds, folderScope));
+			} finally {
+				ref.dispose();
+			}
+		} catch (err) {
+			this._logService.warn(`[AgentHostChangesetService] Failed to compute Agent Merge changes for ${chat}/${originalTurnId}/${modifiedTurnId}`, err);
+			this._stateManager.dispatchServerAction(changesetUri, {
+				type: ActionType.ChangesetStatusChanged,
+				status: ChangesetStatus.Error,
+				error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
+			});
+		}
+		return changesetUri;
 	}
 
 	computeUncommittedChangeset(session: ProtocolURI): Promise<ProtocolURI> {

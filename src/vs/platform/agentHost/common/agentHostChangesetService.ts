@@ -239,6 +239,19 @@ export interface IAgentHostChangesetService {
 	computeCompareTurnsChangeset(session: ProtocolURI, originalTurnId: string, modifiedTurnId: string): Promise<ProtocolURI>;
 
 	/**
+	 * Computes and publishes the Agent Merge changeset of `chat`: the tracked
+	 * file edits of its turns after `originalTurnId` (the last user turn) up to
+	 * and including `modifiedTurnId` (the last Agent Merge turn). Edits made
+	 * outside file edit tools are not included. The changeset transitions to
+	 * `status: Error` instead of rejecting when the chat has no such range of
+	 * turns.
+	 *
+	 * Agent Merge changesets are not persisted and are computed once on
+	 * subscribe; the range changes, and with it the URI, when a turn ends.
+	 */
+	computeAgentMergeChangeset(chat: ProtocolURI, originalTurnId: string, modifiedTurnId: string): Promise<ProtocolURI>;
+
+	/**
 	 * Computes and publishes the uncommitted changeset for `session`
 	 * directly via git (`git status` against HEAD), without a strategy parameter. The uncommitted slot
 	 * has no SDK edit-tracker fallback — the aggregator answers a different

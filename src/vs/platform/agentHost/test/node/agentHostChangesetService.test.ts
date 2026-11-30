@@ -2818,6 +2818,45 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		});
 	});
 
+	test('Agent Merge changes are the tracked edits of the turns after the original up to the modified, even with checkpoints', async () => {
+		const db = new TestSessionDatabase();
+		const git = createNoopGitService();
+		git.computeFileDiffsBetweenRefs = async () => [gitDiff('/repo/terminal.txt')];
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: makeCheckpoint(() => ({ parent: 'parent', current: 'current' })), db });
+		const chat = buildDefaultChatUri(sessionStr);
+		const edit = (turnId: string, file: string, before: string | undefined, after: string) => db.addEdit({
+			turnId, toolCallId: `${turnId}-${file}`, filePath: `/repo/${file}`, kind: before === undefined ? FileEditKind.Create : FileEditKind.Edit,
+			beforeContent: encodeString(before ?? ''), afterContent: encodeString(after), addedLines: 1, removedLines: before === undefined ? 0 : 1,
+		});
+		for (const turnId of ['user', 'repair-1', 'repair-2', 'later']) {
+			stateManager.dispatchServerAction(chat, chatTurnStarted(turnId, turnId));
+			stateManager.dispatchServerAction(chat, chatTurnComplete(turnId, 1));
+		}
+		edit('user', 'user.ts', 'a\n', 'b\n');
+		// The test diff service counts lines: two added lines prove the diff spans both repair turns.
+		edit('repair-1', 'fixed.ts', 'a\n', 'a\nb\n');
+		edit('repair-2', 'fixed.ts', 'a\nb\n', 'a\nb\nc\n');
+		edit('repair-2', 'added.ts', undefined, 'new');
+		edit('later', 'later.ts', 'a\n', 'b\n');
+
+		const changesetUri = await svc.computeAgentMergeChangeset(chat, 'user', 'repair-2');
+		const unknownUri = await svc.computeAgentMergeChangeset(chat, 'missing', 'repair-2');
+
+		const state = stateManager.getChangesetState(changesetUri);
+		assert.deepStrictEqual({
+			status: state?.status,
+			files: state?.files.map(file => ({ id: file.id, diff: file.edit.diff })).sort((a, b) => a.id.localeCompare(b.id)),
+			unknown: stateManager.getChangesetState(unknownUri)?.status,
+		}, {
+			status: ChangesetStatus.Ready,
+			files: [
+				{ id: 'file:///repo/added.ts', diff: { added: 1, removed: 0 } },
+				{ id: 'file:///repo/fixed.ts', diff: { added: 2, removed: 0 } },
+			],
+			unknown: ChangesetStatus.Error,
+		});
+	});
+
 	test('compare turns checks every multi-root repository explicitly', async () => {
 		const checkpointCalls: { root: string | undefined; turnId: string }[] = [];
 		const gitCalls: { root: string; fromRef: string; toRef: string }[] = [];
