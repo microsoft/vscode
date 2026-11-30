@@ -139,8 +139,8 @@
 		}
 	}
 
-	/* An extension calling the user to the session (proposed API chatSessionAttention), e.g. a draft
-	 * to review: in the indicators' colour, with its reason on hover. */
+	/* Next Action Prediction calling the user to the session, e.g. a steer to review: in the
+	 * indicators' colour, with its reason on hover. */
 	.monaco-list-row .agent-session-attention-indicator {
 		display: none;
 		height: 16px;

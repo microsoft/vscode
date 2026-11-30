@@ -140,7 +140,7 @@ suite('AgentHostNextActionPrediction', () => {
 		});
 
 		test('infos and events are plain JSON in the session contract', () => {
-			const converted = toOutsideSessionInfo({ ...info, capabilities: { ...info.capabilities, nextActionPrediction: true } });
+			const converted = toOutsideSessionInfo(info);
 			assert.strictEqual(converted.resource, 'vscode-chat-session://local/1');
 			assert.deepStrictEqual(converted.workspace, { folder: URI.file('/repo').toString() });
 			assert.deepStrictEqual(converted.capabilities, info.capabilities);

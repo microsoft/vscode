@@ -190,10 +190,7 @@ function plain(value: unknown): unknown {
 
 /** N1's info as the runtime's `ChatSessionInfo` takes it. */
 export function toOutsideSessionInfo(info: IChatSessionObservedInfo): Record<string, unknown> {
-	const out = plain(info) as Record<string, unknown>;
-	const { nextActionPrediction: _served, ...capabilities } = info.capabilities;
-	out.capabilities = capabilities;
-	return out;
+	return plain(info) as Record<string, unknown>;
 }
 
 /** N1's event as the runtime's `ChatSessionEvent` takes it; an unsent input's text only with consent. */
@@ -662,7 +659,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const tookClientData = this._takesClientData(entry);
 		const changed = entry.accept(snapshot);
 		const resource = this._resourceFor(entry);
-		// Served whether or not it is active (a policy, flag or arm may keep it off): the extension stands down (CLIENTS.md 6.10).
+		// Served whether or not it is active (a policy, flag or arm may keep it off) (CLIENTS.md 6.10).
 		if (resource) {
 			agentHostNextActionPredictionRegistry.setServed(resource, !!entry.state?.owned);
 		}

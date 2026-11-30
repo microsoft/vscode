@@ -384,7 +384,7 @@
 	display: none;
 }
 
-/* A suggested decision (proposed API chatInputSuggestion): a sparkle and a dashed outline, never chosen for the user. */
+/* A suggested decision (Next Action Prediction): a sparkle and a dashed outline, never chosen for the user. */
 .interactive-session .chat-plan-review-container .chat-plan-review-suggested-action {
 	outline: 1px dashed var(--vscode-focusBorder);
 	outline-offset: 1px;

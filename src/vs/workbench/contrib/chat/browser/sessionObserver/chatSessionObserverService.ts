@@ -11,15 +11,12 @@ import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
-import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ChatSessionStatus, isSessionInProgressStatus } from '../../common/chatSessionsService.js';
 import { ChatAgentLocation } from '../../common/constants.js';
-import { isRequestVM } from '../../common/model/chatViewModel.js';
-import { IPromptTimelineReveal, PROMPT_TIMELINE_CONTRIB_ID } from '../../common/promptTimeline.js';
 import { ActiveChatSessionHost, ChatSessionObservedStatus, IActiveChatSession, IChatSessionContentRef, IChatSessionEvent, IChatSessionEventInput, IChatSessionObservedInfo, IChatSessionObservedList, IChatSessionObserverService, IChatSessionsObservedChangeEvent, IChatSessionTranscript, IChatSessionTranscriptSource } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IAgentSession } from '../agentSessions/agentSessionsModel.js';
 import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';
@@ -30,8 +27,6 @@ import { AgentHostTranscriptSource } from './agentHostTranscriptSource.js';
 import { ChatModelTranscriptSource } from './chatModelTranscriptSource.js';
 import { CloudSessionTranscriptSource } from './cloudSessionTranscriptSource.js';
 import { CopilotCliTranscriptSource } from './copilotCliTranscriptSource.js';
-import type { IChatWidgetContrib } from '../widget/chatWidget.js';
-import { agentHostNextActionPredictionRegistry } from '../agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 
 const DAY = 86_400_000;
 /** A log nobody observes is kept warm briefly, so quick re-observations don't reload it. */
@@ -97,10 +92,7 @@ function infoOf(s: IAgentSession): IChatSessionObservedInfo {
 		...(changes ? { changes } : {}),
 		...(s.parentSession ? { parent: s.parentSession.resource } : {}),
 		...(s.children?.length ? { children: s.children.map(c => c.resource) } : {}),
-		capabilities: {
-			steering: !cloud, queueing: !cloud, inputSuggestions: true, questions: !cloud, planReview: !cloud,
-			...(agentHostNextActionPredictionRegistry.isServed(s.resource) ? { nextActionPrediction: true } : {}),
-		},
+		capabilities: { steering: !cloud, queueing: !cloud, inputSuggestions: true, questions: !cloud, planReview: !cloud },
 		fidelity: NO_FIDELITY,
 	};
 }
@@ -181,7 +173,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IHostService private readonly hostService: IHostService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
-		@IEditorService private readonly editorService: IEditorService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ILogService private readonly logService: ILogService,
 		@IModelService modelService: IModelService,
@@ -259,7 +250,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			this.known = this.snapshot();
 			this._register(model.onDidChangeSessions(() => this.diffSessions()));
 			this._register(model.onDidChangeSessionArchivedState(() => this.diffSessions()));
-			this._register(agentHostNextActionPredictionRegistry.onDidChangeServed(() => this.diffSessions()));
 		}
 		const since = activeSince ?? Date.now() - 30 * DAY;
 		return [...this.known.values()].filter(i => i.lastActivityAt >= since || i.status === 'working');
@@ -274,8 +264,7 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			const prev = this.known.get(resource);
 			if (!prev) {
 				added.push(info);
-			} else if (prev.status !== info.status || prev.title !== info.title || prev.lastActivityAt !== info.lastActivityAt || prev.archived !== info.archived || prev.readState.isRead !== info.readState.isRead
-				|| prev.capabilities.nextActionPrediction !== info.capabilities.nextActionPrediction) {
+			} else if (prev.status !== info.status || prev.title !== info.title || prev.lastActivityAt !== info.lastActivityAt || prev.archived !== info.archived || prev.readState.isRead !== info.readState.isRead) {
 				changed.push(info);
 			}
 		}
@@ -462,60 +451,5 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 		}
 		this.lastInput.set(resource, text);
 		void log.then(l => l.append([{ id: `input:${generateUuid()}`, at: Date.now(), kind: 'input', textLength: text.length, text }]), () => undefined);
-	}
-
-	// ---- navigation ----
-
-	async openSession(resource: URI): Promise<void> {
-		const existing = this.chatWidgetService.getWidgetBySessionResource(resource);
-		if (existing) {
-			await this.chatWidgetService.reveal(existing);
-			return;
-		}
-		await this.chatWidgetService.openSession(resource);
-	}
-
-	async revealEvent(resource: URI, eventId: string): Promise<void> {
-		await this.openSession(resource);
-		const widget = this.chatWidgetService.getWidgetBySessionResource(resource);
-		const log = await this.logs.get(resource);
-		const event = log?.events.find(e => e.id === eventId);
-		// The turn's request in the transcript: `req:<id>` from the chat model; an agent host's turn
-		// id is the request's id as it is.
-		const turnId = event?.turnId;
-		const requestId = turnId?.startsWith('req:') ? turnId.slice(4) : eventId.startsWith('req:') ? eventId.slice(4) : turnId;
-		const item = requestId ? widget?.viewModel?.getItems().find(i => i.id === requestId) : undefined;
-		if (widget && item) {
-			widget.reveal(item);
-		} else {
-			this.logService.info(`[sessionObserver] reveal ${eventId} in ${resource.toString()}: ${!widget ? 'no widget shows the session' : !event ? 'no such event' : 'its turn is not in the transcript'}`);
-		}
-	}
-
-	async revealPromptAt(resource: URI, timestamp: number): Promise<void> {
-		await this.openSession(resource);
-		const widget = this.chatWidgetService.getWidgetBySessionResource(resource);
-		// Where the timeline is shown, its own path: the prompt it draws the note under, revealed as choosing that prompt does.
-		if (!widget || widget.getContrib<IChatWidgetContrib & IPromptTimelineReveal>(PROMPT_TIMELINE_CONTRIB_ID)?.revealPromptAt(timestamp)) {
-			if (!widget) {
-				this.logService.info(`[sessionObserver] reveal the prompt at ${timestamp} in ${resource.toString()}: no widget shows the session`);
-			}
-			return;
-		}
-		const requests = widget.viewModel?.getItems().filter(isRequestVM) ?? [];
-		const prompt = requests.filter(r => r.timestamp <= timestamp).at(-1) ?? requests[0];
-		if (prompt) {
-			widget.reveal(prompt, 0);
-		}
-	}
-
-	async openEditDiff(resource: URI, eventId: string): Promise<void> {
-		const log = await this.logs.get(resource);
-		const event = log?.events.find(e => e.id === eventId);
-		if (event?.kind === 'edit') {
-			await this.editorService.openEditor({ resource: event.uri });
-		} else {
-			await this.revealEvent(resource, eventId);
-		}
 	}
 }

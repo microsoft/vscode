@@ -41,7 +41,7 @@ export type IAgentHostNextActionSuggestion = ValidatorType<typeof suggestionVali
 export type IAgentHostNextActionSuggestionAnswerField = ValidatorType<typeof answerFieldValidator>;
 
 const stateValidator = vObj({
-	/** The runtime serves Next Action Prediction for the chat, whether or not it is active: the extension stands down. */
+	/** The runtime serves Next Action Prediction for the chat, whether or not it is active. */
 	owned: vBoolean(),
 	active: vBoolean(),
 	userFacing: vBoolean(),

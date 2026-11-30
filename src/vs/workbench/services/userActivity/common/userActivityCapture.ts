@@ -9,8 +9,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { BrandedService, createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 
 /**
- * The kinds of {@link IUserActivityEvent}, in the order of the members of the proposed API's
- * `UserActivityKind` enum: the API's value of a kind is its 1-based position here.
+ * The kinds of {@link IUserActivityEvent}.
  */
 export const USER_ACTIVITY_KINDS = ['focus', 'click', 'selection', 'type', 'copy', 'cut', 'paste', 'command', 'openEditor', 'sessionSwitch', 'browser', 'terminal', 'windowFocus', 'search', 'read'] as const;
 
@@ -44,7 +43,7 @@ export interface IUserActivityTarget {
 }
 
 /**
- * One thing the user did, as the proposed API `userActivity` reports it.
+ * One thing the user did, as capture records it for Next Action Prediction.
  */
 export interface IUserActivityEvent {
 	readonly kind: UserActivityKind;

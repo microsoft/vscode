@@ -90,7 +90,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	private readonly _planReviewRegistration = this._register(new MutableDisposable());
 	private readonly _commentRowDisposables = this._register(new DisposableStore());
 
-	/** Pushed answer suggestions (proposed API `chatInputSuggestion`), when the service exists. */
+	/** Pushed answer suggestions (Next Action Prediction), when the service exists. */
 	private readonly _suggestions: IChatInputSuggestionService | undefined;
 	private readonly _answerClaim = this._register(new MutableDisposable());
 	private readonly _sessionResource: URI;

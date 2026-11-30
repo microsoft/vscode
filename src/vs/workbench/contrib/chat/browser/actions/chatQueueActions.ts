@@ -376,7 +376,7 @@ export class ChatRemoveAllPendingRequestsAction extends Action2 {
 	}
 }
 
-// ---- Suggested drafts (proposed API `chatDraftRequests`) ----
+// ---- Suggested drafts (Next Action Prediction) ----
 
 function draftContext(accessor: ServicesAccessor, args: unknown[]): { id: string; text: string; session: URI } | undefined {
 	const [context] = args;

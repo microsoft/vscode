@@ -7,7 +7,7 @@ import { registerUserActivitySource } from '../../../services/userActivity/commo
 import { ChatUserActivitySource } from './chatUserActivitySource.js';
 import { TerminalUserActivitySource } from './terminalUserActivitySource.js';
 
-// Proposed API `userActivity`: the sources of activity in chat and terminals. They are created
+// User activity for Next Action Prediction: the sources of activity in chat and terminals. They are created
 // only while capture runs.
 registerUserActivitySource(ChatUserActivitySource);
 registerUserActivitySource(TerminalUserActivitySource);

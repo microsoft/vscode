@@ -183,7 +183,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	private _isSkipped = false;
 
-	/** Pushed answer suggestions (proposed API `chatInputSuggestion`), when the service exists. */
+	/** Pushed answer suggestions (Next Action Prediction), when the service exists. */
 	private readonly _suggestions: IChatInputSuggestionService | undefined;
 	private readonly _answerClaim = this._register(new MutableDisposable());
 	/** Questions the user has answered themselves: a suggestion selects options only in the others. */

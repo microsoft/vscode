@@ -9,8 +9,6 @@ import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
-import { IMarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
-import { IChatSessionAnnotationService } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { buildAgentMergePrompt } from '../../../../../../platform/agentHost/common/agentMergePrompt.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -154,9 +152,7 @@ suite('PromptTimelineModel', () => {
 		store.add(new PromptTimelineWidgetContrib(widget, services, new TestConfigurationService({
 			[PROMPT_TIMELINE_DISPLAY_SETTING]: 'gutter',
 			[PROMPT_TIMELINE_STICKY_SCROLL_SETTING]: false,
-		}), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
-			upcastPartial<IChatSessionAnnotationService>({ getAnnotations: () => [], onDidChangeAnnotations: Event.None }),
-			upcastPartial<IMarkdownRendererService>({})));
+		}), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true })));
 
 		const handle = host.querySelector<HTMLButtonElement>('.prompt-timeline-gutter-rest')!;
 		const titles = () => host.querySelectorAll<HTMLButtonElement>('.prompt-timeline-gutter-row-jump');

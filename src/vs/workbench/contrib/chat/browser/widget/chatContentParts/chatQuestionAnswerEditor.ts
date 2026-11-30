@@ -119,7 +119,7 @@ export class ChatQuestionAnswerEditor extends Disposable {
 	}
 
 	/**
-	 * Shows a pushed suggestion (proposed API `chatInputSuggestion`) as ghost text: inline
+	 * Shows a pushed suggestion (Next Action Prediction) as ghost text: inline
 	 * suggestions stay off in answer boxes unless one is offered, and Tab accepts it. The
 	 * placeholder steps aside while the ghost text shows, so the two never overlap.
 	 */

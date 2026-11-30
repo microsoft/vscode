@@ -709,7 +709,7 @@
 	display: inline-block;
 }
 
-/* A suggested option (proposed API chatInputSuggestion): outlined with a sparkle, never pre-selected. */
+/* A suggested option (Next Action Prediction): outlined with a sparkle, never pre-selected. */
 .interactive-session .chat-question-carousel-container .chat-question-list-item.chat-question-list-item-suggested {
 	outline: 1px dashed var(--vscode-focusBorder);
 	outline-offset: -1px;

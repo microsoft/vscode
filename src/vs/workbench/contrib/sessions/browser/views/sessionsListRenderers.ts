@@ -63,8 +63,7 @@ import { ISessionChangesStats, readChatChangesStats } from '../../../../services
 import { AgentSessionApprovalModel, agentSessionApprovalId, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { getTerminalExecutionTargetDescription, getTerminalExecutionTargetMessage } from '../../../chat/common/chat.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
-import { chatSessionAttentionRegistry, getLatestChatSessionAnnotation, IChatSessionAnnotationService } from '../../../chat/common/sessionObserver/chatSessionObserver.js';
-import type { ISessionSummaryHoverData } from '../../../chat/browser/agentSessions/sessionSummaryHover.js';
+import { chatSessionAttentionRegistry } from '../../../chat/common/sessionObserver/chatSessionObserver.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -1238,7 +1237,7 @@ export interface ISessionItemTemplate {
 	readonly titleToolbar: MenuWorkbenchToolBar | undefined;
 	readonly renderedSession: ISettableObservable<ISession | undefined>;
 	readonly pendingVoiceIndicator: HTMLElement;
-	/** An extension's call to the session (proposed API `chatSessionAttention`), e.g. a draft to review. */
+	/** Next Action Prediction's call to the session, e.g. a steer to review. */
 	readonly attentionIndicator: HTMLElement;
 	readonly comparisonAttemptStatus: HTMLElement;
 	readonly comparisonAttemptStatusLabel: HTMLElement;
@@ -1375,13 +1374,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		notificationService: INotificationService,
 	) {
 		this.scheduledIndicatorRenderer = new ScheduledRequestsIndicatorRenderer(hoverService, notificationService, options.scheduledRequests);
-	}
-
-	/** The session's newest note (proposed API `chatSessionAnnotations`), e.g. its latest progress digest, for its hover: just the headline. */
-	private _latestUpdateHoverData(session: ISession): Pick<ISessionSummaryHoverData, 'latestUpdate'> {
-		const annotations = this.instantiationService.invokeFunction(accessor => accessor.get(IChatSessionAnnotationService) as IChatSessionAnnotationService | undefined);
-		const latest = getLatestChatSessionAnnotation(annotations, session.resource, session.mainChat.get().resource);
-		return latest ? { latestUpdate: { label: latest.label, at: new Date(latest.timestamp), ...(latest.icon ? { icon: latest.icon } : {}) } } : {};
 	}
 
 	renderTemplate(container: HTMLElement): ISessionItemTemplate {
@@ -1589,10 +1581,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				const hover = createSessionSummaryHover(
 					element,
 					// Observed Branch Changes are read from memory; reading unobserved ones would load the chat from its backend.
-					{
-						...getSessionSummaryHoverData(element, this.sessionsProvidersService, this.openerService, this.labelService, getCreatorHoverData(element, this.sessionsManagementService, this.agentHostConnectionsService, this.openerService), this.options.compact(), rowObservesMainChatBranchChanges),
-						...this._latestUpdateHoverData(element),
-					},
+					getSessionSummaryHoverData(element, this.sessionsProvidersService, this.openerService, this.labelService, getCreatorHoverData(element, this.sessionsManagementService, this.agentHostConnectionsService, this.openerService), this.options.compact(), rowObservesMainChatBranchChanges),
 					this.openerService,
 				);
 				const triage = this.options.getTriageDescription?.(element, undefined);
@@ -1628,7 +1617,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.pendingVoiceIndicator.classList.toggle('visible', this._voicePlaybackService.hasPendingResponse(pendingVoiceResource));
 		}));
 
-		// An extension calling the user to the session (e.g. a draft to review), until it clears it.
+		// Next Action Prediction calling the user to the session (e.g. a steer to review), until it clears it.
 		const attentionResources = [element.resource, element.mainChat.get().resource];
 		const renderAttention = () => {
 			const attention = chatSessionAttentionRegistry.get(...attentionResources);

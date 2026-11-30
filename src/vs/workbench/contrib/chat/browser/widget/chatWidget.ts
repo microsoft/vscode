@@ -524,7 +524,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return this.viewOptions.isSessionsWindow ? 'agentsWindow' : isIChatViewViewContext(this.viewContext) ? 'chatView' : isIChatResourceViewContext(this.viewContext) && this.viewContext.isQuickChat ? 'quickChat' : 'chatEditor';
 	}
 
-	/** Suggested drafts for this session (proposed API `chatDraftRequests`): shown in the pending list, reported as shown while visible. */
+	/** Suggested drafts for this session (Next Action Prediction): shown in the pending list, reported as shown while visible. */
 	private bindDraftRequests(viewModel: ChatViewModel, session: URI): void {
 		let drafts: IChatDraftRequestService | undefined;
 		try {

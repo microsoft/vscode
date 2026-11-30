@@ -317,7 +317,7 @@ export interface IChatPendingDividerViewModel {
 	currentRenderedHeight: number | undefined;
 }
 
-/** Suggested drafts for a session (proposed API `chatDraftRequests`), supplied by the widget. */
+/** Suggested drafts for a session (Next Action Prediction), supplied by the widget. */
 export interface IChatViewModelDraftSource {
 	getDrafts(session: URI): readonly { readonly id: string; readonly text: string; readonly label: string; readonly detail?: string; readonly warning?: string; readonly createdAt: number }[];
 	readonly onDidChangeDrafts: Event<URI>;

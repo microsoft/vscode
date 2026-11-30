@@ -4,15 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 
-// A provider-neutral, append-only event log for every chat session (proposed API
-// `chatSessionObserver`). Each provider has a transcript source that maps its native record
+// A provider-neutral, append-only event log for every chat session, which Next Action Prediction
+// reads as context. Each provider has a transcript source that maps its native record
 // into these events; a multiplexer serves the complete history plus live appends, with or
 // without a widget open.
 
@@ -50,11 +49,7 @@ export interface IChatSessionObservedInfo {
 	readonly reasoningEffort?: string;
 	readonly parent?: URI;
 	readonly children?: readonly URI[];
-	readonly capabilities: {
-		readonly steering: boolean; readonly queueing: boolean; readonly inputSuggestions: boolean; readonly questions: boolean; readonly planReview: boolean;
-		/** The Copilot runtime owns Next Action Prediction for the session, active or not: the extension doesn't serve it. */
-		readonly nextActionPrediction?: boolean;
-	};
+	readonly capabilities: { readonly steering: boolean; readonly queueing: boolean; readonly inputSuggestions: boolean; readonly questions: boolean; readonly planReview: boolean };
 	readonly fidelity: IChatSessionFidelity;
 }
 
@@ -81,7 +76,7 @@ interface IChatSessionEventBase {
 	readonly rawType?: string;
 }
 
-/** One question of an agent's question (proposed API `chatSessionObserver`). */
+/** One question of an agent's question. */
 export interface IChatSessionQuestionItem {
 	/** The question's title. The first question also carries the request's own message before it. */
 	readonly text: string;
@@ -203,15 +198,9 @@ export interface IChatSessionObserverService {
 
 	readonly activeSessions: readonly IActiveChatSession[];
 	readonly onDidChangeActiveSessions: Event<readonly IActiveChatSession[]>;
-
-	openSession(resource: URI): Promise<void>;
-	revealEvent(resource: URI, eventId: string): Promise<void>;
-	/** Opens the session and reveals the prompt its timeline shows a note written at `timestamp` under. */
-	revealPromptAt(resource: URI, timestamp: number): Promise<void>;
-	openEditDiff(resource: URI, eventId: string): Promise<void>;
 }
 
-// ---- N2: input suggestions (proposed API `chatInputSuggestion`) -----------------------------
+// ---- N2: input suggestions -------------------------------------------------------------------
 
 /** A suggested answer to one question of a carousel: the options to pick and any words of the user's own. */
 export interface IChatInputSuggestionQuestionAnswer {
@@ -279,7 +268,7 @@ export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionS
 export interface IChatInputSuggestionService {
 	readonly _serviceBrand: undefined;
 	/**
-	 * One suggestion per session; the latest owner (extension id) to set one wins. Returns false when it
+	 * One suggestion per session; the latest owner to set one wins. Returns false when it
 	 * kept what the session's inputs offer instead, so as never to drop what the user typed.
 	 */
 	setSuggestion(owner: string, session: URI, suggestion: IChatInputSuggestion | undefined): boolean;
@@ -299,43 +288,7 @@ export interface IChatInputSuggestionService {
 	reportAnswerInteraction(session: URI, state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void;
 }
 
-// ---- N5: annotations on a session's timeline (proposed API `chatSessionAnnotations`) ----------
-
-/** A note at a moment of a session (e.g. a progress digest), drawn on its prompt timeline. */
-export interface IChatSessionAnnotation {
-	readonly id: string;
-	readonly timestamp: number;
-	readonly label: string;
-	readonly detail?: IMarkdownString;
-	readonly icon?: ThemeIcon;
-}
-
-export const IChatSessionAnnotationService = createDecorator<IChatSessionAnnotationService>('chatSessionAnnotationService');
-
-export interface IChatSessionAnnotationService {
-	readonly _serviceBrand: undefined;
-	/** Replaces one owner's (extension host's) annotations on a session. */
-	setAnnotations(owner: string, session: URI, annotations: readonly IChatSessionAnnotation[]): void;
-	/** Every owner's annotations on a session, oldest first. */
-	getAnnotations(session: URI): readonly IChatSessionAnnotation[];
-	clearOwner(owner: string): void;
-	readonly onDidChangeAnnotations: Event<URI>;
-}
-
-/** The newest note on a session or any of its chats, e.g. its latest progress digest, for the session's hover. */
-export function getLatestChatSessionAnnotation(service: IChatSessionAnnotationService | undefined, ...resources: (URI | undefined)[]): IChatSessionAnnotation | undefined {
-	let latest: IChatSessionAnnotation | undefined;
-	for (const resource of resources) {
-		for (const a of resource && service ? service.getAnnotations(resource) : []) {
-			if (!latest || a.timestamp > latest.timestamp) {
-				latest = a;
-			}
-		}
-	}
-	return latest;
-}
-
-// ---- N6: calling the user to a session (proposed API `chatSessionAttention`) ------------------
+// ---- N6: calling the user to a session -------------------------------------------------------
 
 /** A mark on a session's row in the sessions lists, e.g. for a draft waiting to be reviewed. */
 export interface IChatSessionAttention {
@@ -344,7 +297,7 @@ export interface IChatSessionAttention {
 }
 
 /**
- * The marks extensions set on sessions, per owner (extension host). A registry rather than a
+ * The marks set on sessions, per owner. A registry rather than a
  * service so the sessions lists' renderers read it without another dependency.
  */
 class ChatSessionAttentionRegistry {
@@ -417,11 +370,11 @@ export interface IChatSessionAttentionService {
 	 * One toast per owner and session at a time: a newer one replaces it.
 	 */
 	notify(owner: string, session: URI, notification: IChatSessionNotification): Promise<IChatSessionNotificationResult>;
-	/** Withdraws an owner's toasts (the extension host ended). */
+	/** Withdraws an owner's toasts (the owner went away). */
 	clearOwner(owner: string): void;
 }
 
-// ---- N3: drafts (proposed API `chatDraftRequests`) -------------------------------------------
+// ---- N3: drafts ------------------------------------------------------------------------------
 
 export interface IChatDraftRequest {
 	readonly id: string;
@@ -464,44 +417,3 @@ export interface IChatDraftRequestService {
 	/** Marks a draft as about to be submitted as is (Steer Now, Queue); the submission resolves it. */
 	stageForSubmit(id: string): void;
 }
-
-// ---- N4: panels beside the active session (proposed API `chatSessionPanel`) --------------------
-
-export interface IChatSessionPanelDescriptor {
-	readonly id: string;
-	readonly title: string;
-	/** A codicon id, e.g. `pulse`. */
-	readonly icon?: string;
-	readonly extensionId: string;
-}
-
-/**
- * The panels extensions contribute. Editor windows show them as views beside the Chat view;
- * the Agents Window shows them as side-pane tabs (its side pane is an editor group).
- */
-class ChatSessionPanelRegistry {
-	private readonly panels = new Map<string, IChatSessionPanelDescriptor>();
-	private readonly _onDidChange = new Emitter<void>();
-	readonly onDidChange: Event<void> = this._onDidChange.event;
-
-	register(panel: IChatSessionPanelDescriptor): IDisposable {
-		this.panels.set(panel.id, panel);
-		this._onDidChange.fire();
-		return toDisposable(() => {
-			if (this.panels.get(panel.id) === panel) {
-				this.panels.delete(panel.id);
-				this._onDidChange.fire();
-			}
-		});
-	}
-
-	get(id: string): IChatSessionPanelDescriptor | undefined {
-		return this.panels.get(id);
-	}
-
-	all(): readonly IChatSessionPanelDescriptor[] {
-		return [...this.panels.values()];
-	}
-}
-
-export const chatSessionPanelRegistry = new ChatSessionPanelRegistry();

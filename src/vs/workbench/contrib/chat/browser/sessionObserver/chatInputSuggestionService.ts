@@ -99,7 +99,7 @@ function answerBoxText(a: IChatInputSuggestion['answer'], uri: URI): string | un
 }
 
 /**
- * Pushed input suggestions (proposed API `chatInputSuggestion`): ghost text in every chat
+ * Pushed input suggestions (Next Action Prediction): ghost text in every chat
  * input bound to the session, rendered by the input's own inline-completions controller.
  * Tab puts it in the box; it is never sent on its own.
  */

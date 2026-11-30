@@ -351,7 +351,7 @@ import '../workbench/contrib/output/browser/outputView.js';
 // Terminal
 import '../workbench/contrib/terminal/terminal.all.js';
 
-// User activity (proposed API userActivity)
+// User activity, for Next Action Prediction
 import '../workbench/contrib/userActivity/browser/userActivity.contribution.js';
 
 // External terminal
@@ -512,7 +512,6 @@ import './contrib/canvases/browser/pinnedCanvases.contribution.js';
 import './contrib/sessions/browser/customizationsToolbar.contribution.js';
 import './contrib/changes/browser/changes.contribution.js';
 import './contrib/changes/browser/changesRepositoryPicker.contribution.js';
-import './contrib/chatSessionPanels/browser/chatSessionPanels.contribution.js';
 import './contrib/sessionObserver/browser/sessionObserver.contribution.js';
 import './contrib/codeReview/browser/codeReview.contributions.js';
 import './contrib/files/browser/files.contribution.js';

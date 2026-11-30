@@ -106,7 +106,7 @@ function itemKind(item: ChatTreeItem): PromptItemKind {
 }
 
 function isPromptTimelineRequest(item: ChatTreeItem): item is IChatRequestViewModel {
-	// A suggested draft (proposed API `chatDraftRequests`) was never sent: it is no prompt.
+	// A suggested draft (Next Action Prediction) was never sent: it is no prompt.
 	return isRequestVM(item) && !item.isSystemInitiated && item.pendingKind !== ChatRequestQueueKind.Draft;
 }
 

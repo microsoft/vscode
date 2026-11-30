@@ -2232,7 +2232,7 @@ suite('ChatQuestionCarouselPart', () => {
 		});
 	});
 
-	suite('Suggested answers (proposed API chatInputSuggestion)', () => {
+	suite('Suggested answers (Next Action Prediction)', () => {
 		type SuggestedAnswer = { selectedOptions?: string[]; freeform?: string; questions?: { selectedOptions?: string[]; freeform?: string }[] };
 		function stubSuggestions(initial: SuggestedAnswer) {
 			const reported: { kind: string; selected: readonly string[]; text: string }[] = [];

@@ -10,7 +10,6 @@ import { NO_FIDELITY, providerOf } from '../../../../workbench/contrib/chat/brow
 import { IChatSessionObservedInfo, IChatSessionObserverService } from '../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
-import { agentHostNextActionPredictionRegistry } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 
 /** An Agents Window session, as its main chat, for the observed session list; undefined while untitled. */
 export function observedInfoOf(s: ISession): IChatSessionObservedInfo | undefined {
@@ -34,18 +33,15 @@ export function observedInfoOf(s: ISession): IChatSessionObservedInfo | undefine
 		readState: { isRead: s.isRead.get() },
 		archived: s.isArchived.get(),
 		...(branch ? { repository: { remoteUrl: '', branch } } : {}),
-		capabilities: {
-			steering: !cloud, queueing: !cloud, inputSuggestions: true, questions: !cloud, planReview: !cloud,
-			...(agentHostNextActionPredictionRegistry.isServed(resource) ? { nextActionPrediction: true } : {}),
-		},
+		capabilities: { steering: !cloud, queueing: !cloud, inputSuggestions: true, questions: !cloud, planReview: !cloud },
 		fidelity: NO_FIDELITY,
 	};
 }
 
 /**
  * The Agents Window lists its sessions through the sessions management service, not the agent
- * sessions model the observer reads, so extensions there would otherwise see none of its older
- * sessions (their related-session context, for one).
+ * sessions model the observer reads, so Next Action Prediction there would otherwise see none of
+ * its older sessions (its related-session context, for one).
  */
 class SessionObserverListContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.sessionObserverList';
@@ -56,7 +52,7 @@ class SessionObserverListContribution extends Disposable implements IWorkbenchCo
 	) {
 		super();
 		this._register(observer.registerSessionList({
-			onDidChange: Event.any(Event.map(sessions.onDidChangeSessions, () => undefined), Event.map(agentHostNextActionPredictionRegistry.onDidChangeServed, () => undefined)),
+			onDidChange: Event.map(sessions.onDidChangeSessions, () => undefined),
 			getSessions: () => sessions.getSessions().map(observedInfoOf).filter((i): i is IChatSessionObservedInfo => !!i),
 		}));
 	}

@@ -18,7 +18,7 @@ import { IChatSessionAttentionService, IChatSessionNotification, IChatSessionNot
 import { IChatWidgetService } from '../chat.js';
 
 /**
- * OS notifications that call the user to a session (proposed API `chatSessionAttention`), through
+ * OS notifications that call the user to a session (Next Action Prediction), through
  * the path a session that needs input takes (`ChatWindowNotifier`): window attention, then a toast
  * that opens the session. Gated by `chat.notifyWindowOnConfirmation`.
  */

@@ -23,7 +23,6 @@ import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatRequestQueueKind, IChatRequestAcceptedEvent, IChatService } from '../../../common/chatService/chatService.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { ChatModelProjector } from '../../../browser/sessionObserver/chatModelTranscriptSource.js';
-import { ChatSessionAnnotationService } from '../../../browser/sessionObserver/chatSessionAnnotationService.js';
 import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
@@ -468,7 +467,7 @@ suite('chatSessionObserver', () => {
 		const widgets = { onDidAddWidget: Event.None, onDidChangeFocusedWidget: Event.None, onDidChangeFocusedSession: Event.None, getAllWidgets: () => [], lastFocusedWidget: undefined };
 		const source = { priority: 0, canObserve: () => false, observe: async () => ({ dispose() { } }), dispose() { } };
 		const observer = store.add(new ChatSessionObserverService(
-			{ model } as never, widgets as never, { onDidChangeFocus: Event.None, hasFocus: false } as never, { isSessionsWindow: true } as never, {} as never,
+			{ model } as never, widgets as never, { onDidChangeFocus: Event.None, hasFocus: false } as never, { isSessionsWindow: true } as never,
 			{ createInstance: () => source } as never, new NullLogService(), { onModelAdded: Event.None, getModels: () => [] } as never,
 		));
 		const changed = store.add(new Emitter<void>());
@@ -482,21 +481,6 @@ suite('chatSessionObserver', () => {
 		changed.fire();
 		assert.deepStrictEqual(events.map(e => e.added.map(i => i.title)), [['New in the window']]);
 		assert.deepStrictEqual(await titles(), ['From the model', 'New in the window', 'Only in the window']);
-	});
-
-	test('annotations: per owner, merged in time order, and gone with their owner', () => {
-		const service = store.add(new ChatSessionAnnotationService());
-		const session = URI.parse('agent-host-copilotcli:/s9');
-		const changed: string[] = [];
-		store.add(service.onDidChangeAnnotations(uri => changed.push(uri.toString())));
-		service.setAnnotations('ext1', session, [{ id: 'd2', timestamp: 20, label: 'later' }]);
-		service.setAnnotations('ext2', session, [{ id: 'x1', timestamp: 10, label: 'earlier' }]);
-		assert.deepStrictEqual(service.getAnnotations(session).map(a => a.id), ['x1', 'd2']);
-		service.clearOwner('ext2');
-		assert.deepStrictEqual(service.getAnnotations(session).map(a => a.id), ['d2']);
-		service.setAnnotations('ext1', session, []);
-		assert.deepStrictEqual(service.getAnnotations(session), []);
-		assert.strictEqual(changed.length, 4);
 	});
 
 	test('attention: a mark per owner, found by the session or its chat, gone with its owner', () => {

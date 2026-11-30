@@ -60,8 +60,7 @@
     "languageModelProxy",
     "agentSessionsWorkspace",
     "linkPresentation",
-    "workbenchMode",
-    "chatSessionObserver"
+    "workbenchMode"
   ],
   "private": true,
   "activationEvents": [],

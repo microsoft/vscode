@@ -10,7 +10,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ActiveChatSessionHost, ChatDraftOutcome, IChatDraftRequest, IChatDraftRequestService, IChatDraftResolution } from '../../common/sessionObserver/chatSessionObserver.js';
 
 /**
- * Drafts (proposed API `chatDraftRequests`): a third pending kind beside Steering and Queued.
+ * Drafts (Next Action Prediction): a third pending kind beside Steering and Queued.
  * Drafts live here, per session, outside the model's pending queue: they are never drained,
  * never sent to an agent host's server-side queue, and not persisted across reloads.
  */

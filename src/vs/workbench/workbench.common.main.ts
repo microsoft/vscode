@@ -356,7 +356,7 @@ import './contrib/output/browser/outputView.js';
 // Terminal
 import './contrib/terminal/terminal.all.js';
 
-// User activity (proposed API userActivity)
+// User activity, for Next Action Prediction
 import './contrib/userActivity/browser/userActivity.contribution.js';
 
 // External terminal
