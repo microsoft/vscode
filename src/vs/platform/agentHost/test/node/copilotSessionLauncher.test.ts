@@ -2110,6 +2110,32 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 				{ model: 'gpt-5', toolSearch: { enabled: false }, reasoningSummary: undefined },
 			]);
 		});
+
+		test(`opens on a model source's model whose source is unavailable ${kind === 'resume' ? 'with a keyless placeholder' : 'unselected'}, on ${kind}`, async () => {
+			const sourceModel = 'modelsource~0123456789abcdef/org/model-1';
+			let captured: ResumeSessionOptions | undefined;
+			const client = returningSession(upcastPartial<CopilotSession>({
+				sessionId: 'model-source', on: () => () => { }, disconnect: async () => { },
+				rpc: upcastPartial<CopilotSession['rpc']>({ agent: upcastPartial<CopilotSession['rpc']['agent']>(emptyAgentCatalog), options: { update: async () => ({ success: true }) } }),
+			}), config => { captured = config; });
+			const base = {
+				client, sessionId: 'model-source', workingDirectory: testWorkingDirectory, resolvedAgentName: undefined,
+				snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
+				activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
+				githubCredentials: CopilotGitHubSessionCredentials.fromToken('token'),
+				modelSources: () => ({ providers: [], models: [] }),
+			};
+			const plan: CopilotSessionLaunchPlan = kind === 'create' ? { ...base, kind, model: { id: sourceModel } } : { ...base, kind, fallback: { model: { id: sourceModel } } };
+			store.add(await createTestLauncher().launch(plan, testRuntime));
+			assert.deepStrictEqual({ model: captured?.model, providers: captured?.inference?.providers, models: captured?.inference?.models }, kind === 'create'
+				? { model: undefined, providers: undefined, models: undefined }
+				// The runtime resumes on the journaled model, which needs its provider registered.
+				: {
+					model: undefined,
+					providers: [{ name: 'modelsource~0123456789abcdef', type: 'openai', wireApi: 'completions', baseUrl: 'https://model-source-unavailable.invalid/v1' }],
+					models: [{ id: 'org/model-1', provider: 'modelsource~0123456789abcdef', modelId: 'org/model-1' }],
+				});
+		});
 	}
 });
 

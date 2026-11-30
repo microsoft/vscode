@@ -60,7 +60,7 @@ import { buildCopilotBuiltinAgents, COPILOT_BUILTIN_AGENT_NAMES } from './copilo
 import { createCopilotSkillProvider } from './copilotBuiltinSkills.js';
 import { CopilotSessionWrapper, type ICopilotByokSessionConfig } from './copilotSessionWrapper.js';
 import type { ILocalModelProvider, ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
-import { isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary } from './copilotModelSources.js';
+import { getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { ShellManager, createShellTools, type IUnsandboxedCommandConfirmationRequest } from './copilotShellTools.js';
 import { isAutoModel, isGpt56Model } from './modelIdentifiers.js';
 import { CopilotToolName, EPHEMERAL_DISABLED_COPILOT_TOOLS } from './copilotToolDisplay.js';
@@ -1116,7 +1116,7 @@ export function composeByokSessionConfig(applied: ICopilotByokSessionConfig, ext
  * session then refuses turns until the model can be selected again.
  */
 function isSelectableAtLaunch(model: string | undefined, config: ICopilotSessionConfig): boolean {
-	return !model || !isModelSourceModelId(model) || !!config.inference?.models?.some(candidate => `${candidate.provider}/${candidate.id}` === model);
+	return !model || !isModelSourceModelId(model) || registersModelSourceModel(config.inference ?? {}, model);
 }
 
 /**
@@ -1738,9 +1738,14 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		if (localModelConfig?.models.length) {
 			this._logService.info(`[Copilot:${plan.sessionId}] Wired ${localModelConfig.models.length} on-device model row(s)`);
 		}
-		const modelSourceConfig = plan.modelSources?.(plan.kind === 'create' ? plan.model?.id : plan.fallback.model?.id, false);
+		const launchModelId = plan.kind === 'create' ? plan.model?.id : plan.fallback.model?.id;
+		let modelSourceConfig = plan.modelSources?.(launchModelId, false);
 		if (modelSourceConfig?.models.length) {
 			this._logService.info(`[Copilot:${plan.sessionId}] Wired the selected model of a registered model source`);
+		} else if (plan.kind === 'resume' && launchModelId && isModelSourceModelId(launchModelId)) {
+			// The runtime can't resume a session on a model whose provider isn't registered.
+			modelSourceConfig = getModelSourcePlaceholder(launchModelId);
+			this._logService.info(`[Copilot:${plan.sessionId}] Resuming on a placeholder for the selected model, whose model source is unavailable`);
 		}
 		const byok = withLocalModelSessionConfig(externalByok, localModelConfig, modelSourceConfig);
 		const skillDirectories = toSdkSkillDirectories(pluginsWithoutDirs.flatMap(p => p.skills));

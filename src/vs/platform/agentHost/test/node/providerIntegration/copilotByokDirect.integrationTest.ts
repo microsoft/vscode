@@ -16,7 +16,7 @@ import { resolveCustomEndpointRuntimeEndpoint, type ICustomEndpointModelSettings
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint } from '../../../common/byokModelSource.js';
 import { GEMINI_BYOK_ENDPOINT, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT } from '../../../common/byokVendorEndpoints.js';
 import { createCopilotCliEnvironment } from '../../../node/copilot/copilotCliEnvironment.js';
-import { getCopilotModelSourceModels, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
+import { getCopilotModelSourceModels, getModelSourcePlaceholder, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
 import { withLocalModelSessionConfig } from '../../../node/copilot/copilotSessionLauncher.js';
 import { OPENAI_COMPATIBLE_MAX_TOOLS } from '../../../node/copilot/toolSearchDeferral.js';
 import { anthropicMessageToSse, responsesMessageToSse } from '../e2e/harness/capiWireCodec.js';
@@ -359,6 +359,54 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 				{ withinLimit: false, toolSearch: false },
 				{ withinLimit: true, toolSearch: true },
 			]);
+		} finally {
+			await server.close();
+		}
+	});
+
+	test('a chat on a model source resumes while its source is unavailable, and continues once it is back', async function () {
+		this.timeout(180_000);
+
+		const requests: string[] = [];
+		const server = await startModelServer((request, body, response) => {
+			requests.push(`${request.url} ${observeAuth(request)}`);
+			writeChatCompletion(response, String(body.model), 'hello');
+		});
+
+		try {
+			const source = createSourceModel('customendpoint/resume', { id: 'model-resume', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: `${server.base}/v1` } }, API_KEYS.chatCompletions);
+			const options = { github: { capi: { enabled: false } }, events: { streaming: true }, tools: { availableTools: [] } } as const;
+			const { result, keyFiles } = await withRuntime(async client => {
+				// A chat on the source, resumed as the agent host resumes it while the source isn't registered,
+				// e.g. before the window registers it again after a restart.
+				const resume = async <T>(sessionId: string, run: (session: CopilotSession) => Promise<T>) => {
+					await withSession(client, { sessionId, model: source.id, inference: sessionConfig([source]), ...options }, session => session.sendAndWait({ prompt: 'Reply with a greeting.' }, 60_000));
+					const session = await client.resumeSession(sessionId, { inference: withLocalModelSessionConfig({}, undefined, getModelSourcePlaceholder(source.id)), ...options });
+					try {
+						return { model: (await session.rpc.model.getCurrent()).modelId, ...await run(session) };
+					} finally {
+						await session.disconnect();
+					}
+				};
+				// Still unavailable at the next turn, whose sync withdraws the placeholder.
+				const unavailable = await resume('byok-direct-resume-unavailable', async session => ({ deselected: (await session.rpc.provider.sync({})).modelDeselected }));
+				// Back by the next turn, whose sync replaces the placeholder.
+				const returned = await resume('byok-direct-resume-returned', async session => {
+					await session.rpc.provider.sync(sessionConfig([source]));
+					await session.setModel(source.id);
+					const reply = await session.sendAndWait({ prompt: 'Reply with a greeting.' }, 60_000);
+					return { reply: reply?.type === 'assistant.message' ? reply.data.content : undefined };
+				});
+				return { unavailable, returned };
+			});
+
+			assert.deepStrictEqual({ ...result, requests: requests.filter(request => !request.startsWith('/models')), keyFiles }, {
+				unavailable: { model: source.id, deselected: true },
+				returned: { model: source.id, reply: 'hello' },
+				// Each chat's first turn and the returned source's turn, none to the placeholder.
+				requests: Array(3).fill('/v1/chat/completions bearer:chatCompletions'),
+				keyFiles: [],
+			});
 		} finally {
 			await server.close();
 		}

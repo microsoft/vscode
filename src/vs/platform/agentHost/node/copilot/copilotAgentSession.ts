@@ -94,7 +94,7 @@ import { IAgentConfigurationService, type IAgentChatConfigurationChangeEvent, ty
 import { CopilotSessionWrapper, type CopilotProvisionalFusionStreamEvent, type ICopilotByokSessionConfig, type ICopilotModelCallFinishedEvent } from './copilotSessionWrapper.js';
 import { allowCopilotSdkExecution, restoreDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { getCopilotSdkToolResourceUri } from './copilotSdkMeta.js';
-import { isModelSourceModelId, omitsReasoningSummary } from './copilotModelSources.js';
+import { isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { isAutoModel } from './modelIdentifiers.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
 import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
@@ -5380,10 +5380,11 @@ export class CopilotAgentSession extends Disposable {
 			this._lastAppliedAgent = this._launchPlan.kind === 'create' ? this._launchPlan.resolvedAgentName ?? null : undefined;
 			this._registeredByokConfig = wrapper.launchByokConfig;
 			// The launcher leaves a registered source's model unselected when its provider can't be registered, and a
-			// resumed session restores the runtime's journaled selection, which may predate the source's withdrawal.
-			// Either way the model is selected again before the next turn.
+			// resumed session restores the runtime's journaled selection, which may predate the source's withdrawal or
+			// be on the launcher's placeholder for an unavailable source. Either way the model is selected again before
+			// the next turn.
 			const launchModel = this._requestedModel?.id;
-			this._requestedModelDeselected = !!launchModel && isModelSourceModelId(launchModel) && (this._launchPlan.kind === 'resume' || !wrapper.launchByokConfig.models?.some(model => `${model.provider}/${model.id}` === launchModel));
+			this._requestedModelDeselected = !!launchModel && isModelSourceModelId(launchModel) && (this._launchPlan.kind === 'resume' || !registersModelSourceModel(wrapper.launchByokConfig, launchModel));
 			// The launcher omits reasoning summaries for the same models. A resumed session on a model source's model
 			// may have journaled `none` from a model it can no longer select, so its next model change sets the default.
 			this._reasoningSummaryOmitted = omitsReasoningSummary(launchModel, wrapper.launchByokConfig)
@@ -8939,7 +8940,7 @@ export class CopilotAgentSession extends Disposable {
 			// session control-plane desynchronized, so the failure is not dropped.
 			this._logService.warn(`[Copilot:${this.sessionId}] Failed to register BYOK models before changing model`, err);
 		}
-		if (isModelSourceModelId(model) && !this._registeredByokConfig.models?.some(candidate => `${candidate.provider}/${candidate.id}` === model)) {
+		if (isModelSourceModelId(model) && !registersModelSourceModel(this._registeredByokConfig, model)) {
 			const name = this._launchPlan.availableModels?.().find(candidate => candidate.id === model)?.name ?? model.slice(model.indexOf('/') + 1);
 			throw new AgentModelSourceUnavailableError(localize('copilotAgentSession.modelSourceUnavailable', "The model {0} is unavailable. Check that its provider is still configured and has a valid API key, or choose another model.", name));
 		}

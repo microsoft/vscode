@@ -8,11 +8,13 @@ import { createHash } from 'crypto';
 import { localize } from '../../../../nls.js';
 import type { IAgentModelSource, IAgentModelSourceDescription } from '../../common/agent.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokEndpointsCredentialResource, readByokEndpointsDefinition, type IByokEndpointModel } from '../../common/byokModelSource.js';
+import type { ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 
 /** The definition formats the Copilot agent reads registered model sources in. */
 export const COPILOT_MODEL_SOURCE_FORMATS: readonly string[] = [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT];
 
 const MODEL_SOURCE_PROVIDER_PREFIX = 'modelsource~';
+const MODEL_SOURCE_PLACEHOLDER_BASE_URL = 'https://model-source-unavailable.invalid/v1';
 
 /** Whether `name` is the runtime provider of a registered model source's model. */
 export function isModelSourceProviderName(name: string): boolean {
@@ -22,6 +24,32 @@ export function isModelSourceProviderName(name: string): boolean {
 /** Whether `id` is the selection id of a registered model source's model, `<provider>/<model id>`. */
 export function isModelSourceModelId(id: string): boolean {
 	return id.startsWith(MODEL_SOURCE_PROVIDER_PREFIX) && id.includes('/');
+}
+
+/**
+ * A keyless registration of a model source's model, `modelId`, at an endpoint that never resolves
+ * (RFC 6761 reserves `.invalid`), so no request to it leaves the machine.
+ *
+ * The runtime can't resume a session whose last model's provider isn't registered, which happens
+ * while the source is gone or has no credential, e.g. before the window registers it again after a
+ * restart. Registering this in its place resumes the session on the same model, without a model
+ * change in its history. No turn runs on it: a resumed session selects a model source's model again
+ * before its first turn, which syncs the source's current registration in place of this one.
+ */
+export function getModelSourcePlaceholder(modelId: string): ILocalModelSessionConfigContribution {
+	const separator = modelId.indexOf('/');
+	const provider = modelId.slice(0, separator);
+	const id = modelId.slice(separator + 1);
+	return {
+		providers: [{ name: provider, type: 'openai', wireApi: 'completions', baseUrl: MODEL_SOURCE_PLACEHOLDER_BASE_URL }],
+		models: [{ id, provider, modelId: id }],
+	};
+}
+
+/** Whether `config` registers `modelId`, a model source's model, at its source's endpoint rather than a {@link getModelSourcePlaceholder placeholder}. */
+export function registersModelSourceModel(config: { readonly providers?: readonly NamedProviderConfig[]; readonly models?: readonly ProviderModelConfig[] }, modelId: string): boolean {
+	const model = config.models?.find(candidate => `${candidate.provider}/${candidate.id}` === modelId);
+	return !!model && config.providers?.find(candidate => candidate.name === model.provider)?.baseUrl !== MODEL_SOURCE_PLACEHOLDER_BASE_URL;
 }
 
 /**

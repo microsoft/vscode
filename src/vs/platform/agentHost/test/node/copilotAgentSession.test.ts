@@ -116,6 +116,7 @@ import { buildSandboxConfigForSdk, type SandboxConfig } from '../../node/copilot
 import { ActiveClientToolSet, structuralToolsEqual } from '../../node/activeClientState.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from '../../node/copilot/copilotSessionLauncher.js';
+import { getModelSourcePlaceholder } from '../../node/copilot/copilotModelSources.js';
 import type { ICopilotConnectorServers } from '../../node/copilot/copilotConnectors.js';
 import type { ILocalModelProvider } from '../../node/copilot/localModelBridge/localModelProvider.js';
 import { createSentinelContribution, FakeLocalModelProvider, MAI_ROW } from './localModelBridge/fakeLocalModelProvider.js';
@@ -4221,6 +4222,26 @@ suite('CopilotAgentSession', () => {
 				deselected: `${sourceB.name}/m2`,
 				unavailable: true,
 				reselected: undefined,
+			});
+		});
+
+		test('a session resumed on the placeholder of an unavailable source never switches to it', async () => {
+			const { session, mockSession } = await createAgentSession(disposables, {
+				resume: true,
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: getModelSourcePlaceholder(`${sourceA.name}/m1`),
+				modelSources: () => ({ providers: [], models: [] }),
+				// The sync before the switch fails, so the placeholder stays registered.
+				resolveByokSessionConfig: () => { throw new Error('bridge unavailable'); },
+			});
+
+			const deselected = session.deselectedModel?.id;
+			const unavailable = await session.setModel(`${sourceA.name}/m1`).then(() => undefined, (error: Error) => error.message);
+
+			assert.deepStrictEqual({ deselected, unavailable: unavailable !== undefined, setModelCalls: mockSession.setModelCalls }, {
+				deselected: `${sourceA.name}/m1`,
+				unavailable: true,
+				setModelCalls: [],
 			});
 		});
 
