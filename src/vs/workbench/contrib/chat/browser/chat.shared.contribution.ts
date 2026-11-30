@@ -2624,7 +2624,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.ModelLogos]: {
 			type: 'boolean',
-			description: nls.localize('chat.modelLogos.enabled', "Controls whether chat shows the logo of a model's provider where it names the model at work: on subagents, and when Auto or Copilot Fusion picks a model. When enabled, a Copilot Fusion workflow at High or Max effort also names a model it moves to."),
+			description: nls.localize('chat.modelLogos.enabled', "Controls whether chat shows the logo of a model's provider where it names the model at work: on subagents, and when Auto or Copilot Fusion picks a model."),
 			default: product.quality !== 'stable',
 			tags: ['experimental'],
 		},

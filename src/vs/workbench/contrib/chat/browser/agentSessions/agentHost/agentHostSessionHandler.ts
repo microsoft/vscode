@@ -19,7 +19,7 @@ import { Disposable, DisposableMap, DisposableResourceMap, DisposableSet, Dispos
 import { LRUCache, ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
-import { autorun, autorunPerKeyedItem, constObservable, derived, derivedOpts, IObservable, IReader, ISettableObservable, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction, waitForState } from '../../../../../../base/common/observable.js';
+import { autorun, autorunPerKeyedItem, constObservable, derived, derivedOpts, IObservable, IReader, ISettableObservable, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, transaction, waitForState } from '../../../../../../base/common/observable.js';
 import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
 import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { AgentHostFirstResponseTiming, nextRendererRootInvocationOrdinal, type AgentHostFirstResponseClassification, type AgentHostFirstResponseOutcome, type IAgentHostFirstResponseEvent } from './agentHostFirstResponseTelemetry.js';
@@ -178,7 +178,7 @@ import { ICopilotHomeService } from '../../../../../services/environment/common/
 import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
-import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, fusionPassModels, fusionPassResolutionId, fusionPassResolutions, isModelRouterDecisionPart, isModelRouterPickSettled, previousFusionPassModel, previousModelRouted, readModelRouterDecisionChat, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
+import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecisionChat, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -1565,8 +1565,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _hideAutoExplainability = observableValue<boolean | undefined>('hideAutoExplainability', undefined);
 	/** Settles once {@link _hideAutoExplainability} is known. */
 	private readonly _hideAutoExplainabilityReady: Promise<void>;
-	/** Whether chat shows model logos, which for now also decides whether a Copilot Fusion pass gets a routing row. */
-	private readonly _modelLogosEnabled: IObservable<boolean>;
 	/** On-device models: the pre-send guard, turn attribution and the fallback notice. */
 	private readonly _localModels: AgentHostLocalModelSupport;
 
@@ -1616,7 +1614,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	) {
 		super();
 		this._config = config;
-		this._modelLogosEnabled = observableConfigValue(ChatConfiguration.ModelLogos, false, this._configurationService);
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);
 		const reviewEnabled = derived(reader => workingSetEnabled.read(reader) && reviewPreferences.keepUndoEnabled.read(reader));
 		this._register(autorun(reader => {
@@ -2044,7 +2041,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 								new Set(sessionState.chats.flatMap(chat => chat.origin?.kind === ChatOriginKind.Tool && chat.origin.chat === chatURI ? [chat.origin.toolCallId] : [])),
 								this._managedPluginRetryTarget(resolvedSession, chatURI),
 								this._showHookFailures,
-								previousFusionPassModel(sessionState.turns, sessionState.activeTurn.id),
 							);
 							initialResponsePartCount = sessionState.activeTurn.responseParts.length;
 							// Enrich usage entries with the actual model so the
@@ -3129,8 +3125,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				reconcileHistory('metadata');
 			}
 		}));
-		// The routing rows of a Copilot Fusion pass follow this setting, in the responses that are already there too.
-		disposables.add(runOnChange(this._modelLogosEnabled, () => reconcileHistory('metadata')));
 		// A snapshot can introduce both completed turns and an active turn. Publish history before the start below.
 		disposables.add(chatSub.onDidChange(() => reconcileHistory(applyingPage ? 'page' : 'window')));
 		disposables.add(chatSub.onDidApplyAction(() => applyingPage = false));
@@ -4393,7 +4387,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const modelRouterDecisionChat$ = derived(reader => readModelRouterDecisionChat(responseParts$.read(reader)));
 		const routerPickSettled$ = derived(reader => isModelRouterPickSettled(mergedState$.read(reader)?.turns ?? [], opts.turnId, modelRouterNameFromModelId(turn$.read(reader)?.message.model?.id)));
 		const previousRouted$ = derivedOpts({ equalsFn: equals }, reader => previousModelRouted(mergedState$.read(reader)?.turns ?? [], opts.turnId));
-		const previousFusionPass$ = derived(reader => previousFusionPassModel(mergedState$.read(reader)?.turns ?? [], opts.turnId));
 		store.add(autorun(reader => {
 			const state = mergedState$.read(reader);
 			if (state?.turns.some(turn => turn.id === opts.turnId)) {
@@ -4493,8 +4486,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 								opts.onOpenResponseResource(resource);
 								break;
 							}
-							const progress = systemNotificationToChatPart(initial.content, this._config.connectionAuthority, initial._meta, this._managedPluginRetryTarget(opts.backendSession, opts.chatURI), this._showHookFailures,
-								this._createTurnModelLookup(opts.sessionResource, turn$.get()?.message.model?.id));
+							const progress = systemNotificationToChatPart(initial.content, this._config.connectionAuthority, initial._meta, this._managedPluginRetryTarget(opts.backendSession, opts.chatURI), this._showHookFailures);
 							if (progress) {
 								if (progress.kind === 'systemNotification' && progress.presentation === 'workspaceTransition' && progress.accessibilityLabel) {
 									status(progress.accessibilityLabel);
@@ -4562,51 +4554,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				}
 				lastAutoModeResolution = resolution;
 				opts.sink([resolution]);
-			}));
-
-			// A Copilot Fusion workflow names the model of its own pass in its milestones. Each change of that
-			// model gets a routing row, as Auto's pick does, unless the turn's usage reports that model as the
-			// routed one, which has a row already. That report can follow the milestone and takes its row back.
-			const fusionPassRows$ = derivedOpts({ equalsFn: equals }, reader => fusionPassModels(responseParts$.read(reader), previousFusionPass$.read(reader), readUsageInfoMeta(usage$.read(reader)).autoModeResolved?.chosenModel).rows);
-			const selectedModelId$ = derived(reader => turn$.read(reader)?.message.model?.id);
-			// A turn that was joined part way already shows the rows of the parts it started with.
-			const initialResponsePartCount = opts.initialResponsePartCount ?? 0;
-			const shownFusionPassRows = new Set(initialResponsePartCount
-				? fusionPassResolutions(fusionPassRows$.get().filter(row => row.index < initialResponsePartCount), this._createTurnModelLookup(opts.sessionResource, selectedModelId$.get())).keys()
-				: []);
-			store.add(autorun(reader => {
-				// As for Auto's row, hold off while the treatment is unknown.
-				const hideAutoExplainability = this._hideAutoExplainability.read(reader);
-				if (hideAutoExplainability === undefined) {
-					return;
-				}
-				// The lookup shows a row only while the setting is on, so the rows follow it both ways.
-				this._modelLogosEnabled.read(reader);
-				const lookup = this._createTurnModelLookup(opts.sessionResource, selectedModelId$.read(reader), hideAutoExplainability);
-				const wanted = fusionPassResolutions(fusionPassRows$.read(reader), lookup);
-				const removed = [...shownFusionPassRows].filter(index => !wanted.has(index));
-				// A row that was held back is added now. Its milestone has passed, so it follows what the turn has shown since.
-				const rows = [...wanted].flatMap(([index, row]) => shownFusionPassRows.has(index) ? [] : [row]);
-				shownFusionPassRows.clear();
-				for (const index of wanted.keys()) {
-					shownFusionPassRows.add(index);
-				}
-				if (removed.length > 0) {
-					opts.sink(removed.map(index => ({ kind: 'autoModeResolution', id: fusionPassResolutionId(index), remove: true })));
-				}
-				if (rows.length === 0) {
-					return;
-				}
-				// A progress row is hidden once anything follows it, so the activity row moves below the new rows.
-				const activityId = shownActivityProgressId;
-				const activity = activityId !== undefined ? chatState$.read(undefined)?.activity : undefined;
-				if (activityId === undefined || !activity) {
-					opts.sink(rows);
-					return;
-				}
-				opts.sink([{ kind: 'progressMessage', id: activityId, content: new MarkdownString(), remove: true }]);
-				opts.sink(rows);
-				opts.sink([{ kind: 'progressMessage', id: activityId, content: new MarkdownString().appendText(activity), shimmer: true }]);
 			}));
 
 			// Surface a "Starting MCP servers …" progress hint when servers
@@ -8243,14 +8190,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const name = resolved && displayName(resolved);
 				const resolutionPart = usageInfoToAutoModeResolution(usage, name);
 				return resolutionPart && { ...resolutionPart, ...fusion };
-			},
-			toFusionPassResolution: rawModelId => {
-				// Named where Auto's pick is, and for now only while chat shows model logos. Also suppressed while the treatment is unknown.
-				if (hideAutoExplainability !== false || !this._modelLogosEnabled.get()) {
-					return undefined;
-				}
-				const resolved = lookupRawModel(rawModelId);
-				return { kind: 'autoModeResolution', resolved: { id: rawModelId, name: resolved ? displayName(resolved) : rawModelId }, fusion: true };
 			},
 		};
 		return lookup;

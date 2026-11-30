@@ -418,13 +418,13 @@ suite('Agent host _meta readers', () => {
 			});
 		});
 
-		test('round trips the model of a Fusion pass and drops malformed values', () => {
-			const passModel = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).fusionPassModel;
+		test('round trips the fallback model of a failed Fusion routing and drops malformed values', () => {
+			const fallbackModel = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).fusionFallbackModel;
 			assert.deepStrictEqual({
-				roundTrip: passModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'selected', fusionPassModel: 'claude-opus-5.5' })),
-				absent: passModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'selected' })),
-				emptyModel: passModel({ 'vscode.chat.fusionPassModel': '' }),
-				invalidModel: passModel({ 'vscode.chat.fusionPassModel': 1 }),
+				roundTrip: fallbackModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded', fusionFallbackModel: 'claude-opus-5.5' })),
+				absent: fallbackModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded' })),
+				emptyModel: fallbackModel({ 'vscode.chat.fusionFallbackModel': '' }),
+				invalidModel: fallbackModel({ 'vscode.chat.fusionFallbackModel': 1 }),
 			}, {
 				roundTrip: 'claude-opus-5.5',
 				absent: undefined,

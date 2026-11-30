@@ -38,11 +38,10 @@ import { createAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostRe
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { buildSubagentChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, createErrorResponsePart, MessageAttachmentKind, MessageKind, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolCallConfirmationReason, ToolResultContentType, TurnState, ResponsePartKind, readUsageInfoMeta, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel, type ActiveTurn, type ChatInputAnswer, type ICompletedToolCall, type ToolCallPendingConfirmationState, type ToolCallRunningState, type Turn, type ToolCallResponsePart, ToolCallCancellationReason, type Message, type ToolResultContent } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatTranscriptContextAttachmentDisplayKind, IChatRequestTranscriptContextVariableEntry, toChatTranscriptContextAttachmentMeta } from '../../../common/attachments/chatVariableEntries.js';
-import { autoModeRoutingTitle } from '../../../common/chatAutoModeExplainability.js';
 import { ChatRequestOriginKind } from '../../../common/chatRequestOrigin.js';
 import { ElicitationState, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind, type IChatMarkdownContent, type IChatPlanReviewResult, type IChatProgress, type IChatTerminalToolInvocationData, type IChatThinkingPart, type IChatToolInputInvocationData, type IChatUsage } from '../../../common/chatService/chatService.js';
 import { isToolResultInputOutputDetails, type IToolResultInputOutputDetails, ToolDataSource, ToolInvocationPresentation } from '../../../common/tools/languageModelToolsService.js';
-import { appendToolOutput, turnsToHistory as rawTurnsToHistory, activeTurnToProgress as rawActiveTurnToProgress, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, createInputRequestCarousel, createShellAuthenticationCarousel, getAgentHostActivityProgressId, systemNotificationToChatPart, messageAttachmentsToVariableData, shouldObserveSubagentChat, toolCallStateToInvocation as rawToolCallStateToInvocation, toolCallStateToPreparedInvocation as rawToolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, finalizeToolInvocation as rawFinalizeToolInvocation, isModelRouterPickSettled, previousFusionPassModel, previousModelRouted, updateRunningToolSpecificData as rawUpdateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, formatTurnResponseDetails, rewriteAgentHostLinkTarget, rewriteMarkdownLinks, turnToResultMetadata, type TurnModelLookup } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
+import { appendToolOutput, turnsToHistory as rawTurnsToHistory, activeTurnToProgress as rawActiveTurnToProgress, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, createInputRequestCarousel, createShellAuthenticationCarousel, getAgentHostActivityProgressId, systemNotificationToChatPart, messageAttachmentsToVariableData, shouldObserveSubagentChat, toolCallStateToInvocation as rawToolCallStateToInvocation, toolCallStateToPreparedInvocation as rawToolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, finalizeToolInvocation as rawFinalizeToolInvocation, isModelRouterPickSettled, previousModelRouted, updateRunningToolSpecificData as rawUpdateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, formatTurnResponseDetails, rewriteAgentHostLinkTarget, rewriteMarkdownLinks, turnToResultMetadata, type TurnModelLookup } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { getQuotaReset } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { AGENT_HOST_RETRY_MANAGED_PLUGINS_COMMAND_ID } from '../../../browser/agentSessions/agentHost/agentHostManagedPluginRetry.js';
 import { getGitHubIssueOrPullRequestAttachments } from '../../../browser/widget/input/editor/chatPasteProviders.js';
@@ -141,7 +140,6 @@ function makeLookup(prefix: string, displayNames: Record<string, string>, fallba
 			const raw = readUsageInfoMeta(usage).autoModeResolved?.chosenModel;
 			return usageInfoToAutoModeResolution(usage, raw ? displayNames[raw] : undefined);
 		},
-		toFusionPassResolution: raw => ({ kind: 'autoModeResolution', resolved: { id: raw, name: displayNames[raw] ?? raw }, fusion: true }),
 	};
 }
 
@@ -287,6 +285,20 @@ suite('stateToProgressAdapter', () => {
 			{ content: 'Fusion milestone', icon: Codicon.circleSlash.id, collapsible: true, presentation: undefined },
 			{ content: 'Fusion milestone', icon: Codicon.warning.id, collapsible: true, presentation: undefined },
 		]);
+	});
+
+	test('the notice of a failed Fusion routing keeps the host\'s text and names its fallback model for the logo', () => {
+		const notice = (fusionFallbackModel?: string) => {
+			const part = systemNotificationToChatPart('Copilot Fusion routing failed; continuing with claude-opus-5.5', 'local', toAgentSystemNotificationMeta({
+				kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded', fusionFallbackModel,
+			}));
+			return part?.kind === 'systemNotification' ? { content: part.content.value, model: part.model } : part;
+		};
+		assert.deepStrictEqual({ named: notice('claude-opus-5.5'), unnamed: notice() }, {
+			named: { content: 'Copilot Fusion routing failed; continuing with claude-opus-5.5', model: { id: 'claude-opus-5.5', name: 'claude-opus-5.5' } },
+			// A host that does not name the fallback model.
+			unnamed: { content: 'Copilot Fusion routing failed; continuing with claude-opus-5.5', model: undefined },
+		});
 	});
 
 	test('a model router decision\'s details fold under a summary and stay out of the completed steps', () => {
@@ -1711,80 +1723,6 @@ suite('stateToProgressAdapter', () => {
 			if (response.type !== 'response') { return; }
 
 			assert.deepStrictEqual(response.parts.filter(part => part.kind === 'autoModeResolution'), []);
-		});
-
-		test('restores a routing part for the model of a Copilot Fusion pass once per change', () => {
-			const milestone = (fusionStatus: 'selected' | 'degraded', fusionPassModel?: string) => ({
-				kind: ResponsePartKind.SystemNotification as const,
-				content: fusionStatus === 'selected' ? 'Selected Cascade workflow' : 'Routing failed',
-				_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus, fusionPassModel }),
-			});
-			const turns = [
-				createTurn({ id: 'first', responseParts: [milestone('selected', 'model-a')] }),
-				createTurn({ id: 'same-model', responseParts: [milestone('selected', 'model-a')] }),
-				createTurn({ id: 'fallback-pass', responseParts: [milestone('selected', 'model-a'), milestone('selected', 'model-b')] }),
-				createTurn({ id: 'failed-routing', responseParts: [milestone('degraded', 'model-a')] }),
-				// A host that does not name the model of the pass.
-				createTurn({ id: 'unnamed', responseParts: [milestone('selected')] }),
-				createTurn({ id: 'after-unnamed', responseParts: [milestone('selected', 'model-a')] }),
-			];
-			const lookup = makeLookup('agent-host-copilot:', { 'model-a': 'Model A', 'model-b': 'Model B' });
-			const shown = (turnLookup: TurnModelLookup) => turnsToHistory(URI.file('/'), turns, 'p', turnLookup).flatMap(item => item.type === 'response' ? [item.parts.flatMap(part =>
-				part.kind === 'autoModeResolution' ? [autoModeRoutingTitle(part)]
-					: part.kind === 'systemNotification' ? [`${part.content.value} (${part.model?.id})`] : [])] : []);
-			assert.deepStrictEqual({
-				named: shown(lookup),
-				// A chat that does not name the routed model, such as one where the routing row is hidden.
-				unnamed: shown({ ...lookup, toFusionPassResolution: () => undefined }),
-				previous: ['first', 'same-model', 'after-unnamed', 'active'].map(turnId => previousFusionPassModel(turns, turnId)),
-			}, {
-				named: [
-					['Copilot Fusion routed task to Model A'],
-					[],
-					['Copilot Fusion routed task to Model B'],
-					['Copilot Fusion routing failed; continuing with Model A (model-a)'],
-					[],
-					['Copilot Fusion routed task to Model A'],
-				],
-				unnamed: [[], [], [], ['Routing failed (undefined)'], [], []],
-				previous: [undefined, 'model-a', undefined, 'model-a'],
-			});
-		});
-
-		test('places the routing part of a Copilot Fusion pass where the workflow moved to its model', () => {
-			const selected = (fusionPassModel: string) => ({
-				kind: ResponsePartKind.SystemNotification as const,
-				content: 'Selected Cascade workflow',
-				_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'selected', fusionPassModel }),
-			});
-			const answer = (id: string, content: string) => ({ kind: ResponsePartKind.Markdown as const, id, content });
-			// The workflow moves to a second model after the first one has answered.
-			const responseParts = [selected('model-a'), answer('a', 'Answer from A'), selected('model-b'), answer('b', 'Answer from B')];
-			const lookup = makeLookup('agent-host-copilot:', { 'model-a': 'Model A', 'model-b': 'Model B' });
-			const shown = (parts: readonly IChatProgress[]) => parts.flatMap(part =>
-				part.kind === 'autoModeResolution' ? [`${part.id}: ${autoModeRoutingTitle(part)}`]
-					: part.kind === 'markdownContent' ? [part.content.value] : []);
-			const restored = turnsToHistory(URI.file('/'), [createTurn({ responseParts })], 'p', lookup)[1];
-			const reconnected = (previousFusionPass?: string) => rawActiveTurnToProgress(URI.file('/'), { id: 'active', startedAt: '2025-01-01T00:00:00.000Z', message: message('Go'), responseParts, usage: undefined },
-				'local', undefined, undefined, lookup, undefined, undefined, undefined, undefined, previousFusionPass);
-			// A usage that reports the first model as the routed one names it in a row of its own.
-			const usage = { model: 'model-a', _meta: { autoModeResolved: { chosenModel: 'model-a' } } } as Turn['usage'];
-			const restoredWithRoutedModel = turnsToHistory(URI.file('/'), [createTurn({ responseParts, usage })], 'p', lookup)[1];
-			const reconnectedWithRoutedModel = rawActiveTurnToProgress(URI.file('/'), { id: 'active', startedAt: '2025-01-01T00:00:00.000Z', message: message('Go'), responseParts, usage },
-				'local', undefined, undefined, lookup);
-			const rows = ['fusionPass:0: Copilot Fusion routed task to Model A', 'Answer from A', 'fusionPass:2: Copilot Fusion routed task to Model B', 'Answer from B'];
-			assert.deepStrictEqual({
-				restored: restored.type === 'response' ? shown(restored.parts) : undefined,
-				reconnected: shown(reconnected()),
-				// The turn before ended on the first model, so only the move away from it is new.
-				reconnectedOnSameModel: shown(reconnected('model-a')),
-				restoredWithRoutedModel: restoredWithRoutedModel.type === 'response' ? shown(restoredWithRoutedModel.parts) : undefined,
-				reconnectedWithRoutedModel: shown(reconnectedWithRoutedModel),
-			}, {
-				restored: rows, reconnected: rows, reconnectedOnSameModel: rows.slice(1),
-				restoredWithRoutedModel: ['undefined: Auto routed task to Model A', ...rows.slice(1)],
-				reconnectedWithRoutedModel: rows.slice(1),
-			});
 		});
 
 		test('a model router is settled after its first pick for a chat', () => {

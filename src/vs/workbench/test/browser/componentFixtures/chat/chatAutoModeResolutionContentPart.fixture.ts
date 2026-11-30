@@ -114,10 +114,8 @@ function renderModelLogos(context: ComponentFixtureContext): void {
 	const notice = systemNotificationToChatPart('Copilot Fusion routing failed; continuing with claude-opus-5.5', 'fixture', toAgentSystemNotificationMeta({
 		kind: AgentSystemNotificationKind.FusionProgress,
 		fusionStatus: 'degraded',
-		fusionPassModel: 'claude-opus-5.5',
-	}), undefined, false, {
-		toFusionPassResolution: id => ({ kind: 'autoModeResolution', resolved: { id, name: 'Claude Opus 5.5' }, fusion: true }),
-	});
+		fusionFallbackModel: 'claude-opus-5.5',
+	}));
 	if (notice?.kind !== 'systemNotification') {
 		throw new Error(`Expected a system notification, got '${notice?.kind}'`);
 	}
