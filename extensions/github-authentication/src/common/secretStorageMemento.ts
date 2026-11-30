@@ -13,8 +13,9 @@ import { Log } from './logger';
  * shape of `vscode.Memento` so that one can take its place.
  *
  * It differs from `vscode.Memento` in two ways. It is asynchronous, because secret storage is. And a
- * read can fail, for example while the keychain is locked: `get` then rejects rather than giving the
- * default, so that a caller never takes a value it could not read for no value.
+ * read can fail: VS Code reports a secret it cannot decrypt as no value and deletes it, but when the
+ * request to storage itself fails `get` rejects rather than giving the default, so that a caller
+ * never takes a value it could not read for no value.
  *
  * Each key is one secret holding its value as JSON. A value is read once and held until storage
  * tells of a change to its key, from this window or another, so that the many reads a window makes
@@ -68,13 +69,14 @@ export class SecretStorageMemento implements vscode.Disposable {
 	 * rejects.
 	 */
 	async update(key: string, value: unknown): Promise<void> {
-		const json = value === undefined ? undefined : JSON.stringify(value);
-		this._held.set(key, Promise.resolve(json === undefined ? undefined : JSON.parse(json)));
+		const json: string | undefined = JSON.stringify(value);
 		if (json === undefined) {
+			this._held.set(key, Promise.resolve(undefined));
 			await this.secrets.delete(key);
-		} else {
-			await this.secrets.store(key, json);
+			return;
 		}
+		this._held.set(key, Promise.resolve(JSON.parse(json)));
+		await this.secrets.store(key, json);
 	}
 
 	private async read(key: string): Promise<unknown> {

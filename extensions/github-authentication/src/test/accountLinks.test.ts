@@ -315,12 +315,12 @@ suite('AccountLinks', () => {
 
 	test('a conditional removal removes only the matching Microsoft account', async () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
-		await links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com');
+		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 		const matching = await storedAccounts();
 		await links.link('other@contoso.com', account('1', 'mona_contoso'));
 		const writes = sinon.spy(secrets, 'store');
-		await links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com');
-		await links.unlinkGitHubAccount('unknown', 'mona@contoso.com');
+		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
+		await links.unlinkIfLinkedThrough('unknown', 'mona@contoso.com');
 
 		assert.deepStrictEqual({ matching, current: await links.microsoftAccountFor('mona_contoso'), writes: writes.callCount }, {
 			matching: [], current: 'other@contoso.com', writes: 0
@@ -332,7 +332,7 @@ suite('AccountLinks', () => {
 
 		await Promise.all([
 			links.link('other@contoso.com', account('1', 'mona_contoso')),
-			links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com')
+			links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com')
 		]);
 
 		assert.deepStrictEqual(await links.microsoftAccountFor('mona_contoso'), 'other@contoso.com');
@@ -343,7 +343,7 @@ suite('AccountLinks', () => {
 		const other = openTable();
 		await other.link('other@contoso.com', account('1', 'mona_contoso'));
 
-		await links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com');
+		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 
 		assert.deepStrictEqual(await links.microsoftAccountFor('mona_contoso'), 'other@contoso.com');
 	});
@@ -353,7 +353,7 @@ suite('AccountLinks', () => {
 		const read = sinon.stub(secrets, 'get').rejects(new Error('the keychain is locked'));
 		const writes = sinon.spy(secrets, 'store');
 
-		await links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com');
+		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 		read.restore();
 
 		assert.deepStrictEqual({

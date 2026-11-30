@@ -121,7 +121,7 @@ export class AccountLinks {
 	 * row behind rather than overwriting it; the Microsoft half of the row is what clears that up.
 	 */
 	link(microsoftAccountLabel: string, gitHubAccount: vscode.AuthenticationSessionAccountInformation): Promise<void> {
-		const step = async () => {
+		return this.enqueue(async () => {
 			const links = await this.read();
 			if (!links) {
 				// Writing this row alone over rows that could not be read would drop every other linked
@@ -139,42 +139,58 @@ export class AccountLinks {
 				gitHubAccountLabel: gitHubAccount.label,
 				gitHubAccountId: gitHubAccount.id
 			}]);
-		};
-		return this._pendingChange = this._pendingChange.then(step, step);
+		});
 	}
 
 	/**
-	 * Forgets the row for a GitHub account. Given a Microsoft account, the row goes only if it still
-	 * names that account, so that a mismatch proven through an old row does not remove a row the user
-	 * has agreed to since.
+	 * Forgets the row for a GitHub account the user has signed out of.
 	 */
-	unlinkGitHubAccount(gitHubAccountLabel: string, microsoftAccountLabel?: string): Promise<void> {
-		const step = async () => {
+	unlinkGitHubAccount(gitHubAccountLabel: string): Promise<void> {
+		return this.enqueue(async () => {
+			const links = await this.read();
+			if (!links) {
+				// Not knowing what is stored is no reason to keep an account the user has just signed out of.
+				this._unlinkedButStillStored.add(gitHubAccountLabel);
+				return;
+			}
+			await this.removeRows(gitHubAccountLabel, links, links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel));
+		});
+	}
+
+	/**
+	 * Forgets the row for a GitHub account only if it still names the given Microsoft account, so
+	 * that a mismatch proven through an old row does not remove a row the user has agreed to since.
+	 */
+	unlinkIfLinkedThrough(gitHubAccountLabel: string, microsoftAccountLabel: string): Promise<void> {
+		return this.enqueue(async () => {
 			const links = await this.read();
 			if (!links) {
 				// This removal depends on what the row says, which is not known; unlike a sign out, nobody
 				// asked for the account to go, and a row that still points at the wrong account cannot sign
 				// anyone in as it, because every restore checks the GitHub account it gets.
-				if (microsoftAccountLabel !== undefined) {
-					return;
-				}
-				// Not knowing what is stored is no reason to keep an account the user has just signed out of.
-				this._unlinkedButStillStored.add(gitHubAccountLabel);
 				return;
 			}
-			const kept = links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel
-				|| (microsoftAccountLabel !== undefined && link.microsoftAccountLabel !== microsoftAccountLabel));
-			if (kept.length === links.length) {
-				return;
-			}
-			// Recorded before the write, and only cleared by it, so that the deletion holds whether or
-			// not the write does.
-			this._unlinkedButStillStored.add(gitHubAccountLabel);
-			if (await this.write(kept)) {
-				this._unlinkedButStillStored.delete(gitHubAccountLabel);
-			}
-		};
+			await this.removeRows(gitHubAccountLabel, links, links.filter(link =>
+				link.gitHubAccountLabel !== gitHubAccountLabel || link.microsoftAccountLabel !== microsoftAccountLabel));
+		});
+	}
+
+	/** Runs a change to the table once every change this window started before it has finished. */
+	private enqueue(step: () => Promise<void>): Promise<void> {
 		return this._pendingChange = this._pendingChange.then(step, step);
+	}
+
+	/** Writes `kept` in place of `links` when it leaves out a row of the GitHub account. */
+	private async removeRows(gitHubAccountLabel: string, links: readonly IAccountLink[], kept: readonly IAccountLink[]): Promise<void> {
+		if (kept.length === links.length) {
+			return;
+		}
+		// Recorded before the write, and only cleared by it, so that the deletion holds whether or
+		// not the write does.
+		this._unlinkedButStillStored.add(gitHubAccountLabel);
+		if (await this.write(kept)) {
+			this._unlinkedButStillStored.delete(gitHubAccountLabel);
+		}
 	}
 
 	/** Whether the links reached storage, so a caller can tell a lost hint from a lost deletion. */

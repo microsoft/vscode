@@ -468,7 +468,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 				// `GET /user` that could not be reached, says nothing about who the row points at.
 				// The row is shared by every window of the application, so acting on an ambiguous
 				// failure would sign the user out everywhere with no way back.
-				await this._accountLinks.unlinkGitHubAccount(link.gitHubAccountLabel, link.microsoftAccountLabel);
+				await this._accountLinks.unlinkIfLinkedThrough(link.gitHubAccountLabel, link.microsoftAccountLabel);
 			}
 			return undefined;
 		}
@@ -662,26 +662,16 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	}
 
 	/**
-	 * Whether a mint may publish: its Microsoft account is still signed in and its account link still
-	 * names that account, with nothing awaited between the answer and the publish.
+	 * Whether a mint may publish: its account link still names its Microsoft account, and that
+	 * account is still signed in.
 	 *
-	 * The Microsoft account first, then the link, then the generation, because a Microsoft sign out
-	 * removes no row and can be handled while the link is read, so only a generation that did not
-	 * move across both checks shows that none was.
+	 * The Microsoft account is checked last, because when its list has not moved nothing is awaited
+	 * after it before the publish. A link removed while that list is read again is caught when the
+	 * request checks the links at its end.
 	 */
 	private async mayPublish(generation: number, gitHubAccountLabel: string, microsoftAccountLabel: string, what: string): Promise<boolean> {
-		while (true) {
-			const noted = this._microsoftGeneration;
-			if (!await this.microsoftAccountStillSignedIn(generation, microsoftAccountLabel, what)) {
-				return false;
-			}
-			if (!await this.linkStillHolds(gitHubAccountLabel, microsoftAccountLabel, what)) {
-				return false;
-			}
-			if (this._microsoftGeneration === noted) {
-				return true;
-			}
-		}
+		return await this.linkStillHolds(gitHubAccountLabel, microsoftAccountLabel, what)
+			&& await this.microsoftAccountStillSignedIn(generation, microsoftAccountLabel, what);
 	}
 
 	/**
@@ -714,9 +704,9 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	 * Whether the account link a mint was made from still names the same Microsoft account, asked
 	 * just before the mint publishes.
 	 *
-	 * The user can sign out of the GitHub account in any window while the exchange is in flight, and
-	 * a request only drops the sessions that exist when it checks the rows, so without this the
-	 * token would arrive afterwards and sign them straight back in.
+	 * The user can sign out of the GitHub account in any window while the exchange is in flight.
+	 * Without this the session would be announced and then dropped when the request checks the rows
+	 * at its end; with it, it is never announced.
 	 */
 	private async linkStillHolds(gitHubAccountLabel: string, microsoftAccountLabel: string, what: string): Promise<boolean> {
 		if (await this._accountLinks.microsoftAccountFor(gitHubAccountLabel) === microsoftAccountLabel) {

@@ -767,7 +767,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 	});
 
-	test('throws away a restored token whose account link is removed while the Microsoft account list is read', async () => {
+	test('a restored session whose account link is removed while the Microsoft account list is read is dropped before the request answers', async () => {
 		const harness: IHarness = await withLink(createHarness({
 			renew: async (_call, renewal) => {
 				// The list moved while the exchange was on the wire, so the check after it reads the list.
@@ -795,7 +795,9 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			microsoftReads
 		}, {
 			sessions: 0,
-			announced: [],
+			// The link was checked before the list was read, so the session is published, and the
+			// request's own check of the links at its end drops it again.
+			announced: [`added ${GITHUB_ACCOUNT_LABEL}`, `removed ${GITHUB_ACCOUNT_LABEL}`],
 			held: [],
 			microsoftReads: 2
 		});
