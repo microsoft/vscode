@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
-import type * as lsp from 'vscode-languageserver-types';
+import type { Range } from 'vscode-languageclient';
 import { MdLanguageClient } from '../client/client';
 import { Command, CommandManager } from '../commandManager';
 
@@ -49,7 +49,7 @@ export class FindFileReferencesCommand implements Command {
 	}
 }
 
-export function convertRange(range: lsp.Range): vscode.Range {
+export function convertRange(range: Range): vscode.Range {
 	return new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
 }
 
