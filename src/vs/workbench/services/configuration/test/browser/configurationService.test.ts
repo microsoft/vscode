@@ -1510,6 +1510,31 @@ suite('WorkspaceContextService - Folder', () => {
 			{ state: WorkbenchState.EMPTY, folders: [], value: 'default' });
 	});
 
+	test('switchWorkspace() makes a read of the previous workspace file still under way apply nothing', async () => {
+		const { workspaceKey } = registerSwitchSettings();
+		const held = disposables.add(new HeldStatFileSystemProvider());
+		disposables.add(folderFileService.registerProvider(HeldStatFileSystemProvider.scheme, held));
+		await folderFileService.createFolder(joinPath(ROOT, 'SwitchA'));
+		const heldWorkspace = getWorkspaceIdentifier(URI.from({ scheme: HeldStatFileSystemProvider.scheme, path: '/a.code-workspace' }));
+		const workspaceContent = (value: string) => VSBuffer.fromString(JSON.stringify({ folders: [{ uri: joinPath(ROOT, 'SwitchA').toString() }], settings: { [workspaceKey]: value } }));
+		await folderFileService.writeFile(heldWorkspace.configPath, workspaceContent('a'));
+		const workspaceB = await createSwitchWorkspace('b', ['SwitchB'], { [workspaceKey]: 'b' });
+		await testObject.switchWorkspace(heldWorkspace, { mode: WorkbenchMode.Editor });
+
+		// The workspace file changes, and its read is held while the window switches to another workspace
+		await folderFileService.writeFile(heldWorkspace.configPath, workspaceContent('a2'));
+		const reading = held.holdStat();
+		await reading;
+		await testObject.switchWorkspace(workspaceB, { mode: WorkbenchMode.Editor });
+		held.release();
+		await timeout(10);
+		await testObject.switchWorkspace({ id: 'drain' }, { mode: WorkbenchMode.Editor, isCurrent: () => false }); // waits for the changes queued before it
+
+		assert.deepStrictEqual(
+			{ configuration: testObject.getWorkspace().configuration?.toString(), folders: testObject.getWorkspace().folders.map(folder => folder.name), value: testObject.getValue(workspaceKey) },
+			{ configuration: workspaceB.configPath.toString(), folders: ['SwitchB'], value: 'b' });
+	});
+
 	test('switchWorkspace() opens a folder at another location of it, which keeps the folder as its identity', async () => {
 		const repository = joinPath(ROOT, 'Repository');
 		const worktree = joinPath(ROOT, 'Worktree');

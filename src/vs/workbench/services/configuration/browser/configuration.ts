@@ -33,12 +33,8 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	static readonly DEFAULT_OVERRIDES_CACHE_EXISTS_KEY = 'DefaultOverridesCacheExists';
 
-	/** Lists, in the cache, the cached overrides that are experiment values, which take precedence also in Agents mode. */
-	private static readonly EXPERIMENT_KEYS_CACHE_PROPERTY = '$experimentKeys';
-
 	private readonly configurationRegistry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 	private cachedConfigurationDefaultsOverrides: IStringDictionary<unknown> = {};
-	private cachedExperimentKeys = new Set<string>();
 	private applyAgentsModeDefaults = false;
 	private readonly cacheKey: ConfigurationKey;
 
@@ -56,20 +52,7 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 	}
 
 	protected override getConfigurationDefaultOverrides(): IStringDictionary<unknown> {
-		if (!this.applyAgentsModeDefaults) {
-			return this.cachedConfigurationDefaultsOverrides;
-		}
-		// In Agents mode, a setting's `agentsMode.default` takes precedence over a cached override, unless that is an experiment value
-		const properties = this.configurationRegistry.getConfigurationProperties();
-		const excludedProperties = this.configurationRegistry.getExcludedConfigurationProperties();
-		const overrides: IStringDictionary<unknown> = {};
-		for (const [key, value] of Object.entries(this.cachedConfigurationDefaultsOverrides)) {
-			const propertySchema = properties[key] ?? excludedProperties[key];
-			if (propertySchema?.agentsMode?.default === undefined || this.cachedExperimentKeys.has(key)) {
-				overrides[key] = value;
-			}
-		}
-		return overrides;
+		return this.cachedConfigurationDefaultsOverrides;
 	}
 
 	override async initialize(): Promise<ConfigurationModel> {
@@ -79,7 +62,6 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	override reload(): ConfigurationModel {
 		this.cachedConfigurationDefaultsOverrides = {};
-		this.cachedExperimentKeys = new Set();
 		this.updateCachedConfigurationDefaultsOverrides();
 		return super.reload();
 	}
@@ -89,8 +71,9 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 	}
 
 	/**
-	 * Applies each setting's `agentsMode.default`, rather than its `default`, while the window is in Agents mode.
-	 * Experiment values still take precedence. Returns whether the mode changed; the defaults are then recomputed.
+	 * Applies each setting's `agentsMode.default`, rather than its `default`, while the window is in Agents mode,
+	 * as the Agents window does. Experiment values and cached default overrides still take precedence.
+	 * Returns whether the mode changed; the defaults are then recomputed.
 	 */
 	setAgentsMode(agentsMode: boolean): boolean {
 		if (this.applyAgentsModeDefaults === agentsMode) {
@@ -117,13 +100,7 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 					if (localStorage.getItem(DefaultConfiguration.DEFAULT_OVERRIDES_CACHE_EXISTS_KEY)) {
 						const content = await this.configurationCache.read(this.cacheKey);
 						if (content) {
-							const cached = JSON.parse(content);
-							const experimentKeys = isObject(cached) ? (cached as IStringDictionary<unknown>)[DefaultConfiguration.EXPERIMENT_KEYS_CACHE_PROPERTY] : undefined;
-							if (Array.isArray(experimentKeys)) {
-								this.cachedExperimentKeys = new Set(experimentKeys.filter(key => typeof key === 'string'));
-								delete (cached as IStringDictionary<unknown>)[DefaultConfiguration.EXPERIMENT_KEYS_CACHE_PROPERTY];
-							}
-							this.cachedConfigurationDefaultsOverrides = cached;
+							this.cachedConfigurationDefaultsOverrides = JSON.parse(content);
 						}
 					}
 				} catch (error) { /* ignore */ }
@@ -142,7 +119,6 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 
 	private async updateCachedConfigurationDefaultsOverrides(): Promise<void> {
 		const cachedConfigurationDefaultsOverrides: IStringDictionary<unknown> = {};
-		const experimentKeys = new Set<string>();
 		const defaultConfigurations = this.configurationRegistry.getRegisteredDefaultConfigurations();
 		for (const defaultConfiguration of defaultConfigurations) {
 			if (defaultConfiguration.donotCache) {
@@ -156,18 +132,13 @@ export class DefaultConfiguration extends BaseDefaultConfiguration {
 					} else {
 						cachedConfigurationDefaultsOverrides[key] = value;
 					}
-					if (defaultConfiguration.source === 'experiments') {
-						experimentKeys.add(key);
-					} else {
-						experimentKeys.delete(key);
-					}
 				}
 			}
 		}
 		try {
 			if (Object.keys(cachedConfigurationDefaultsOverrides).length) {
 				localStorage.setItem(DefaultConfiguration.DEFAULT_OVERRIDES_CACHE_EXISTS_KEY, 'yes');
-				await this.configurationCache.write(this.cacheKey, JSON.stringify(experimentKeys.size ? { ...cachedConfigurationDefaultsOverrides, [DefaultConfiguration.EXPERIMENT_KEYS_CACHE_PROPERTY]: [...experimentKeys] } : cachedConfigurationDefaultsOverrides));
+				await this.configurationCache.write(this.cacheKey, JSON.stringify(cachedConfigurationDefaultsOverrides));
 			} else {
 				localStorage.removeItem(DefaultConfiguration.DEFAULT_OVERRIDES_CACHE_EXISTS_KEY);
 				await this.configurationCache.remove(this.cacheKey);
@@ -858,14 +829,19 @@ class FileServiceBasedWorkspaceConfiguration extends Disposable {
 			dispose(this.workspaceConfigWatcher);
 			this.workspaceConfigWatcher = this._register(this.watchWorkspaceConfigurationFile());
 		}
+		const parser = this.workspaceConfigurationModelParser;
+		const identifier = this._workspaceIdentifier;
 		let contents = '';
 		try {
-			contents = await this.resolveContent(this._workspaceIdentifier);
+			contents = await this.resolveContent(identifier);
 		} catch (error) {
-			const exists = await this.fileService.exists(this._workspaceIdentifier.configPath);
+			const exists = await this.fileService.exists(identifier.configPath);
 			if (exists) {
 				this.logService.error(error);
 			}
+		}
+		if (parser !== this.workspaceConfigurationModelParser) {
+			return; // a load of another workspace file started meanwhile, such as of a workspace switched to in place: this read is stale
 		}
 		this.workspaceConfigurationModelParser.parse(contents, configurationParseOptions);
 		this.consolidate();
