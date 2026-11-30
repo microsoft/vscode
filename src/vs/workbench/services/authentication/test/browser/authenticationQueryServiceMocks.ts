@@ -312,16 +312,11 @@ export class TestAuthenticationService extends BaseTestService implements IAuthe
 	async getSessions(): Promise<readonly AuthenticationSession[]> { return []; }
 	async createSession(): Promise<AuthenticationSession> { return createSession(); }
 	async removeSession(): Promise<void> { }
-	manageTrustedExtensionsForAccount(): void { }
-	async removeAccountSessions(): Promise<void> { }
 	registerDeclaredAuthenticationProvider(): void { }
 	unregisterDeclaredAuthenticationProvider(): void { }
 	unregisterAuthenticationProvider(): void { }
 	registerAuthenticationProviderHostDelegate(): IDisposable { return { dispose: () => { } }; }
 	createDynamicAuthenticationProvider(..._args: Parameters<IAuthenticationService['createDynamicAuthenticationProvider']>): Promise<IAuthenticationProvider | undefined> { return Promise.resolve(undefined); }
 	createOrGetXaaProvider(): Promise<string | undefined> { return Promise.resolve(undefined); }
-	async requestNewSession(): Promise<AuthenticationSession> { return createSession(); }
-	async getSession(): Promise<AuthenticationSession | undefined> { return createSession(); }
 	getOrActivateProviderIdForServer(): Promise<string | undefined> { return Promise.resolve(undefined); }
-	supportsHeimdallConnection(): boolean { return false; }
 }
