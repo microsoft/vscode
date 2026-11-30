@@ -161,7 +161,90 @@ suite('SessionWorktreeCleanupEditor', () => {
 		assert.deepStrictEqual({ scans, titles, focusPreserved }, { scans: 3, titles: ['discovered'], focusPreserved: true });
 	}));
 
-	test('shows ownership once for idle worktrees and hides failed worktrees without hiding progress', async () => {
+	test('filters by machine across workspaces and displays the human host name', async () => {
+		const remote = { ...createUnlinkedWorktree('remote'), unlinkedWorktree: {
+			...createUnlinkedWorktree('remote').unlinkedWorktree, providerId: 'ssh-686f7374',
+		} };
+		const remoteOther = { ...remote, worktreeId: 'remote-other', unlinkedWorktree: {
+			...remote.unlinkedWorktree, repository: URI.file('/other/app').toString(), branch: 'agents/other',
+		} };
+		const { editor, container } = createEditor({
+			getWorktrees: async () => [createWorktree('local', '/repos/app'), remote, remoteOther],
+		}, undefined, BaseEvent.None, upcastPartial<ISessionsProvidersService>({
+			getProvider: <T extends ISessionsProvider>(id: string) => upcastPartial<ISessionsProvider>({
+				environment: id === 'test' ? { id: 'local', label: 'Local' } : { id: 'ssh:host', label: 'build-server' },
+			}) as T,
+		}));
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		selectAllWorktrees(container);
+		const options = menuActions(container, 'machine');
+		await options.find(action => action.label === 'build-server')!.run();
+		const rows = [...container.querySelectorAll('.session-worktree-cleanup-row')];
+		assert.deepStrictEqual({
+			options: options.map(action => action.label),
+			machines: rows.map(row => row.querySelector('.machine')?.textContent),
+			labels: rows.map(row => row.parentElement?.getAttribute('aria-label')?.includes('build-server')),
+			selected: rows.map(row => row.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')),
+		}, {
+			options: ['All Machines', 'build-server', 'Local'],
+			machines: ['build-server', 'build-server'],
+			labels: [true, true],
+			selected: ['false', 'false'],
+		});
+	});
+
+	test('refresh reloads inventory without retaining confirmed removal rows', async () => {
+		const removed = createWorktree('removed', '/repos/app');
+		const failed = { ...createWorktree('failed', '/repos/app', 'archived'), cleanupStatus: { state: 'failed' as const, message: 'locked' } };
+		const pending = { ...createWorktree('pending', '/repos/app', 'archived'), cleanupStatus: { state: 'pending' as const } };
+		const requests: (boolean | undefined)[] = [];
+		let scheduled = false;
+		const { editor, container } = createEditor({
+			cleanupWorktrees: async (candidates, onProgress) => {
+				scheduled = true;
+				return scheduleCleanup(candidates, onProgress);
+			},
+			getWorktrees: async (_age, _update, _token, force) => {
+				requests.push(force);
+				return [scheduled ? removedWorktree(removed) : removed, failed, pending];
+			},
+		});
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		const row = [...container.querySelectorAll('.session-worktree-cleanup-row')].find(row => row.querySelector('a')?.textContent === 'removed')!;
+		row.querySelector<HTMLElement>('[role="checkbox"]')!.click();
+		container.querySelector<HTMLElement>('.session-worktree-cleanup-action')!.click();
+		await timeout(0);
+		const before = [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent);
+		container.querySelector<HTMLElement>('[aria-label="Refresh Worktrees"]')!.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			requests,
+			before,
+			after: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
+		}, { requests: [true, false, true], before: ['removed', 'failed', 'pending'], after: ['failed', 'pending'] });
+	});
+
+	test('a session becoming running loses its cleanup action without rescanning or reordering other rows', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const status = observableValue('status', SessionStatus.Completed);
+		const first = createWorktree('first', '/repos/app');
+		const active = { ...first, session: upcastPartial<ISession>({ ...first.session, status }) };
+		let scans = 0;
+		const { editor, container } = createEditor({
+			getWorktrees: async () => { scans++; return [active, createWorktree('second', '/repos/app')]; },
+		});
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(100);
+		status.set(SessionStatus.InProgress, undefined);
+		await timeout(100);
+		assert.deepStrictEqual({
+			scans,
+			rows: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
+		}, { scans: 1, rows: ['second'] });
+	}));
+
+	test('shows ownership, failed cleanup reasons, and pending progress', async () => {
 		const { container } = await openEditor([
 			createWorktree('ready', '/repos/app'),
 			createUnlinkedWorktree('unlinked'),
@@ -247,7 +330,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			status: rowStatus(container.querySelector('.session-worktree-cleanup-row')!),
 			selected: container.querySelectorAll('.session-worktree-cleanup-row [aria-checked="true"]').length,
 			cleaned,
-		}, { title: 'agents/remote (ssh-remote+host)', status: worktree.cleanupUnavailableReason, selected: 0, cleaned: [] });
+		}, { title: 'agents/remote', status: worktree.cleanupUnavailableReason, selected: 0, cleaned: [] });
 	});
 
 	test('shows an honest empty state and keeps settings when nothing can be cleaned up', async () => {
@@ -313,7 +396,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			requests, errors, afterFailure, reopened, afterRetry: rowStatus(container),
 		}, {
 			requests: 2, errors: ['index.lock exists'],
-			afterFailure: { rows: 1, reason: 'Couldn\'t schedule cleanup: index.lock exists', batchHidden: true },
+			afterFailure: { rows: 1, reason: 'Couldn\'t schedule cleanup: index.lock exists', batchHidden: false },
 			reopened: { rows: 1, checkboxes: 1 }, afterRetry: 'Worktree removed',
 		});
 	});
@@ -369,7 +452,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			titles: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
 			summary: container.querySelector('.session-worktree-cleanup-batch [role="status"]')?.textContent,
 			unchecked: container.querySelector('.session-worktree-cleanup-row [role="checkbox"]')?.getAttribute('aria-checked'),
-		}, { errors: ['locked'], titles: ['first', 'failed', 'remaining'], summary: 'Cleanup: 1 worktree removed.', unchecked: 'false' });
+		}, { errors: ['locked'], titles: ['first', 'failed', 'remaining'], summary: 'Cleanup: 1 of 2 worktrees removed, 0 pending, 1 need attention.', unchecked: 'false' });
 	});
 
 	test('keeps focus reachable when the last focused row becomes unavailable', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -465,7 +548,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			reason: rowStatus(container),
 			rows: container.querySelectorAll('.session-worktree-cleanup-row').length,
 			batchHidden: container.querySelector('.session-worktree-cleanup-batch')?.classList.contains('hidden'),
-		}, { requests: 1, reopened: { reason: 'Queued for cleanup…', busy: 'true', checkboxes: 0 }, reason: 'Couldn\'t schedule cleanup: host disconnected', rows: 1, batchHidden: true });
+		}, { requests: 1, reopened: { reason: 'Queued for cleanup…', busy: 'true', checkboxes: 0 }, reason: 'Couldn\'t schedule cleanup: host disconnected', rows: 1, batchHidden: false });
 	}));
 
 	test('refreshes restored submissions on completion and observes successful removal after reopening', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

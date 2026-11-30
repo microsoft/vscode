@@ -126,6 +126,12 @@ export function getWorktreeCleanupEnvironment(worktree: ISessionWorktreeCleanupC
 		?? { id: providerId, label: localize('sessionWorktreeCleanup.unknownHost', "Unavailable Host") };
 }
 
+function getWorktreeCleanupHosts(owner: WorktreeCleanupOwner): readonly string[] {
+	const uris = owner.unlinkedWorktree ? [URI.parse(owner.unlinkedWorktree.worktree)]
+		: getWorktreeCleanupSessions(owner).flatMap(session => session.workspace.get()?.folders.flatMap(folder => folder.gitRepository?.workTreeUri ? [folder.gitRepository.workTreeUri] : []) ?? []);
+	return [...new Set(uris.filter(uri => uri.scheme !== Schemas.file).map(uri => uri.authority || uri.scheme))];
+}
+
 /** Returns a total only when every selected worktree has a displayed disk usage estimate. */
 export function getWorktreeCleanupDiskUsage(worktrees: readonly ISessionWorktreeCleanupCandidate[]): number | undefined {
 	let total = 0;
@@ -735,6 +741,9 @@ export class SessionWorktreeCleanupService extends Disposable implements ISessio
 		}
 		if (session.status.get() === SessionStatus.NeedsInput) {
 			return 'needsInput';
+		}
+		if (this.sessionHostService.isShown(session.resource)) {
+			return 'active';
 		}
 		if (session.updatedAt.get().getTime() > cutoff) {
 			return 'recent';
