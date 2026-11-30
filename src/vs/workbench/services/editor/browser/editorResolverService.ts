@@ -49,11 +49,6 @@ const MARKDOWN_EDITOR_ID = 'vscode.markdown.editor';
 /** Stay below the document sizes at which full-document parsing causes noticeable typing lag. */
 export const MAX_MARKDOWN_EDITOR_FILE_SIZE = 64 * 1024;
 
-function isMarkdownEditorSupported(): boolean {
-	const window: Window & { readonly EditContext?: unknown } = mainWindow;
-	return typeof window.EditContext === 'function';
-}
-
 const enum EditorSelectionSource {
 	Requested,
 	UserAssociation,
@@ -269,9 +264,19 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		return ResolvedStatus.ABORT;
 	}
 
+	/** Typing in the Markdown Editor requires the `EditContext` API, which Firefox and Safari lack. */
+	protected isMarkdownEditorSupported(): boolean {
+		const window: Window & { readonly EditContext?: unknown } = mainWindow;
+		return typeof window.EditContext === 'function';
+	}
+
 	private async isTooLargeForMarkdownEditor(resource: URI): Promise<boolean> {
 		const model = this.modelService.getModel(resource);
 		if (model) {
+			// A UTF-8 encoding has at least as many bytes as the text has UTF-16 code units.
+			if (model.getValueLength() > MAX_MARKDOWN_EDITOR_FILE_SIZE) {
+				return true;
+			}
 			return VSBuffer.fromString(model.getValue()).byteLength > MAX_MARKDOWN_EDITOR_FILE_SIZE;
 		}
 		if (!await this.fileService.canHandleResource(resource)) {
@@ -324,7 +329,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			const canSupportResource = options.canSupportResource;
 			options = {
 				...options,
-				canSupportResource: resource => isMarkdownEditorSupported() && (canSupportResource?.(resource) ?? true),
+				canSupportResource: resource => this.isMarkdownEditorSupported() && (canSupportResource?.(resource) ?? true),
 			};
 		}
 		const registeredEditorInfo = normalizeRegisteredEditorInfo(editorInfo);
@@ -775,7 +780,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		let editors = resourceOrOptions?.excludeExclusiveEditors
 			? this._registeredEditors.filter(editor => editor.editorInfo.priority.editor !== RegisteredEditorPriority.exclusive)
 			: this._registeredEditors;
-		editors = editors.filter(editor => editor.editorInfo.id !== MARKDOWN_EDITOR_ID || isMarkdownEditorSupported());
+		editors = editors.filter(editor => editor.editorInfo.id !== MARKDOWN_EDITOR_ID || this.isMarkdownEditorSupported());
 		if (resourceOrOptions?.isDiffEditor) {
 			editors = editors.filter(editor => !!editor.editorFactoryObject.createDiffEditorInput);
 		}
@@ -816,15 +821,19 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		// We only want minPriority+ if no user defined setting is found, else we won't resolve an editor
 		const minPriority = exclusiveOnly ? RegisteredEditorPriority.exclusive : RegisteredEditorPriority.builtin;
 		let possibleEditors = editors.filter(editor => priorityToRank(this.getEffectivePriority(editor.editorInfo, associationType)) >= priorityToRank(minPriority) && editor.editorInfo.id !== DEFAULT_EDITOR_ASSOCIATION.id);
+		// An association with the unsupported Markdown Editor falls back to the text editor rather than to another default editor
+		const configuredViewType = associationsFromSetting[0]?.viewType === MARKDOWN_EDITOR_ID && !this.isMarkdownEditorSupported()
+			? DEFAULT_EDITOR_ASSOCIATION.id
+			: associationsFromSetting[0]?.viewType;
 		if (possibleEditors.length === 0) {
 			const association = !exclusiveOnly ? associationsFromSetting[0] : undefined;
-			const editor = association ? this.findEditor(resource, associationType, editors, association.viewType) : undefined;
+			const editor = association && configuredViewType ? this.findEditor(resource, associationType, editors, configuredViewType) : undefined;
 			return editor && association
 				? { editor, source: EditorSelectionSource.UserAssociation, association, conflictingDefault: false }
 				: { editor: undefined, source: EditorSelectionSource.None, conflictingDefault: false };
 		}
 		// If the editor is exclusive we use that, else use the user setting, else we check canSupportResource, else take the viewtype of first possible editor
-		const configuredEditor = associationsFromSetting[0] ? this.findEditor(resource, associationType, editors, associationsFromSetting[0].viewType) : undefined;
+		const configuredEditor = configuredViewType ? this.findEditor(resource, associationType, editors, configuredViewType) : undefined;
 		const exclusiveEditor = this.getEffectivePriority(possibleEditors[0].editorInfo, associationType) === RegisteredEditorPriority.exclusive ? possibleEditors[0] : undefined;
 		if (configuredEditor && !exclusiveEditor) {
 			return {
