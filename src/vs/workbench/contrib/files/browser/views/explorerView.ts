@@ -57,6 +57,7 @@ import { AbstractTreePart } from '../../../../../base/browser/ui/tree/abstractTr
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 
 
 function hasExpandedRootChild(tree: WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>, treeInput: ExplorerItem[]): boolean {
@@ -242,7 +243,8 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		@ICommandService protected readonly commandService: ICommandService,
 		@IOpenerService openerService: IOpenerService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
-		@IEnvironmentService private readonly environmentService: IEnvironmentService
+		@IEnvironmentService private readonly environmentService: IEnvironmentService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
@@ -336,7 +338,12 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 			setHeader();
 			this.updateWorkspaceTitleCase();
 		}));
-		this._register(this.contextService.onDidChangeWorkbenchState(() => this.updateWorkspaceTitleCase()));
+		this._register(this.contextService.onDidChangeWorkbenchState(() => {
+			setHeader();
+			this.updateWorkspaceTitleCase();
+		}));
+		// In Agents mode the name follows the folders: the single folder's name, or the mode's name
+		this._register(this.contextService.onDidChangeWorkspaceFolders(setHeader));
 		this._register(this.labelService.onDidChangeFormatters(setHeader));
 		setHeader();
 	}
@@ -388,6 +395,11 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 		// Also handle configuration updates
 		this._register(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
+
+		// The tree shows the single folder or the roots depending on the state, also when the folders stay the same
+		this._register(this.contextService.onDidChangeWorkbenchState(() => this.setTreeInput()));
+		// Entering or leaving Agents mode from a saved workspace can keep both the state and the folders
+		this._register(this.contextService.onDidChangeWorkbenchMode(() => this.setTreeInput()));
 
 		this._register(this.onDidChangeBodyVisibility(async visible => {
 			if (visible) {
@@ -837,6 +849,17 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		return DOM.getLargestChildWidth(parentNode, childNodes);
 	}
 
+	/**
+	 * Whether the tree shows the single folder's contents without its root: in a folder window,
+	 * and in an editor window in Agents mode with exactly one folder mounted.
+	 */
+	private showsSingleFolder(roots: readonly ExplorerItem[]): boolean {
+		if (this.contextService.getWorkbenchState() === WorkbenchState.FOLDER) {
+			return true;
+		}
+		return roots.length === 1 && this.agentsModeService.isActive;
+	}
+
 	setTreeInput(): Promise<void> {
 		return this.setTreeInputSequencer.queue(() => this.doSetTreeInput());
 	}
@@ -852,7 +875,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 		const roots = this.explorerService.roots;
 		let input: ExplorerItem | ExplorerItem[] = roots[0];
-		if (this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER || roots[0].error) {
+		if (!this.showsSingleFolder(roots) || roots[0].error) {
 			// Display roots only when multi folder workspace
 			input = roots;
 		}

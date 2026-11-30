@@ -866,7 +866,7 @@ export abstract class BaseLayoutController extends Disposable {
 		// so the incoming session inherits the outgoing draft's on-screen layout.
 		const activeSession = this._mainWindowSession.get();
 		const replacedSessionIsActive = isEqual(activeSession?.resource, from.resource) || isEqual(activeSession?.resource, to.resource);
-		if (!isEqual(from.resource, to.resource)) {
+		if (!isEqual(from.resource, to.resource) && isEqual(this._mainWindowShown.get()?.session.resource, from.resource)) {
 			this._replacedSessionResources.add(from.resource);
 		}
 

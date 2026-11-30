@@ -1682,6 +1682,30 @@ suite('ChatSubagentContentPart', () => {
 			});
 		}
 
+		test('a pill whose title only labels it opens the chat under the title the chat has', async () => {
+			const opened: Parameters<IChatWidgetService['openSession']>[] = [];
+			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+				openSession: async (...args) => {
+					opened.push(args);
+					return undefined;
+				},
+			}));
+			const context: IOpenSubagentChatContext = {
+				chatResource: 'vendor-chat:/routers/daily', parentSessionResource: 'agent-host-copilotcli:/session',
+				title: 'Daily picked its quick route', keepChatTitle: true,
+			};
+			const action = store.add(new Action('openSubagent', 'Open Subagent'));
+			await store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true)).action.run(context);
+			const command = CommandsRegistry.getCommand(CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID);
+			assert.ok(command);
+			await instantiationService.invokeFunction(command.handler, context);
+
+			assert.deepStrictEqual(opened.map(([, , options]) => options), [
+				{ pinned: true, revealIfOpened: true, title: undefined },
+				{ pinned: true, revealIfOpened: true, title: undefined },
+			]);
+		});
+
 		for (const openInEditor of [false, true]) {
 			test(`uses the declared default context window rather than the first choice (editor=${openInEditor})`, () => {
 				const snapshots = [undefined, 128000, 256000].map(defaultWindow => {
@@ -3946,6 +3970,26 @@ suite('ChatSubagentContentPart', () => {
 			const labelElement = button;
 			const buttonText = labelElement?.textContent ?? button.textContent ?? '';
 			assert.ok(buttonText.includes('Reading config.ts'), 'Title should include current running tool message');
+		});
+
+		test('updates a subagent tool row when its MCP icon arrives', () => {
+			instantiationService.stub(IMarkdownRendererService, mockMarkdownRenderer);
+			const parent = createMockToolInvocation({ toolSpecificData: { kind: 'subagent', description: 'Working on task' } });
+			const part = createPart(parent, createMockRenderContext(false));
+			const child = new ChatToolInvocation(
+				{ invocationMessage: 'Search tools' },
+				{ id: 'search', displayName: 'Search tools', modelDescription: 'Search tools', source: ToolDataSource.Internal },
+				'child-mcp', parent.toolCallId, undefined,
+			);
+			part.appendToolInvocation(child, 0);
+			getSubagentPill(part)!.querySelector<HTMLElement>('.chat-subagent-pill-content')!.click();
+			const icon = () => part.domNode.querySelector('.chat-thinking-tool-wrapper > .chat-thinking-icon.codicon-search-compact, .chat-thinking-tool-wrapper > .chat-thinking-icon.codicon-mcp-compact')?.className;
+			const before = icon();
+			child.updateIcon(Codicon.mcp);
+			assert.deepStrictEqual([before, icon()], [
+				'chat-thinking-icon codicon codicon-search-compact',
+				'chat-thinking-icon codicon codicon-mcp-compact',
+			]);
 		});
 
 		test('should show latest tool when multiple tools are added', () => {

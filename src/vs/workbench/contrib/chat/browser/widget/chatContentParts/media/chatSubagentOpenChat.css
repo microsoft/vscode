@@ -8,6 +8,11 @@
 	max-width: 100%;
 }
 
+/* A model router's pill is a response part of its own, spaced like the routing line it replaces. */
+.interactive-item-container > .value .chat-model-router-decision {
+	margin-bottom: var(--vscode-spacing-size160);
+}
+
 .chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline {
 	display: inline-flex;
 	width: auto;

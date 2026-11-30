@@ -14,7 +14,7 @@ import { IViewContainersRegistry, ViewContainerLocation, IViewsRegistry, Extensi
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../workbench/browser/editor.js';
 import { EditorExtensions, IEditorFactoryRegistry } from '../../../../workbench/common/editor.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
-import { CHANGES_VIEW_CONTAINER_ID, CHANGES_VIEW_ID, SESSIONS_CHANGES_OPEN_SINGLE_FILE_DIFF_SETTING } from '../../../../workbench/contrib/sessions/common/changes.js';
+import { CHANGES_VIEW_CONTAINER_ID, CHANGES_VIEW_ID, DEFAULT_SESSIONS_CHANGES_TEST_FILE_PATTERNS, SESSIONS_CHANGES_OPEN_SINGLE_FILE_DIFF_SETTING, SESSIONS_CHANGES_TEST_FILE_PATTERNS_SETTING } from '../../../../workbench/contrib/sessions/common/changes.js';
 import { ChangesViewPane, DesktopChangesViewPane, ChangesViewPaneContainer } from '../../../../workbench/contrib/sessionChanges/browser/changesView.js';
 import './changesView.contribution.js';
 import { SessionChangesEditor } from '../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditor.js';
@@ -24,12 +24,12 @@ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextke
 import { ISessionChangesService, SessionChangesService } from '../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
 import './changesActions.js';
 import './changesViewActions.js';
-import './changesetReviewActions.js';
+import '../../../../workbench/contrib/sessionChanges/browser/changesEditorActions.js';
 import './checksActions.js';
 import './sessionActionContextKeys.contribution.js';
 import './sessionSyncChanges.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { ChangesViewService } from '../../../../workbench/contrib/sessionChanges/browser/changesViewService.js';
 import { IChangesEditorScope, IChangesViewService, NoChangesEditorScope } from '../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
@@ -144,6 +144,16 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			tags: ['preview'],
 			description: localize('sessions.changes.openSingleFileDiff', "Controls whether clicking a file in the Changes view opens a single file diff editor instead of the multi file diff editor."),
 			default: false,
+		},
+		[SESSIONS_CHANGES_TEST_FILE_PATTERNS_SETTING]: {
+			type: 'object',
+			markdownDescription: localize('sessions.changes.testFilePatterns', "Configure [glob patterns](https://aka.ms/vscode-glob-patterns) that identify test files for Separate Test Files in the Agents window Changes view. Patterns are matched against the path of each changed file relative to its session folder. Set a pattern to `false` to disable it, including a default pattern."),
+			default: DEFAULT_SESSIONS_CHANGES_TEST_FILE_PATTERNS,
+			additionalProperties: {
+				type: 'boolean',
+				description: localize('sessions.changes.testFilePatterns.boolean', "The glob pattern to match test files against. Set to true or false to enable or disable the pattern."),
+			},
+			scope: ConfigurationScope.RESOURCE,
 		},
 	},
 });

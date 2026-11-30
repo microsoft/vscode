@@ -7,13 +7,17 @@ import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSetting
 import { ONBOARDING_TARGET_ATTR } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { SpotlightOverlay } from '../../../../../workbench/contrib/onboarding/browser/spotlight/spotlightOverlay.js';
 import { ComponentFixtureContext, defineThemedFixtureGroup } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionEnvironment, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
-import { getTestSessionResource } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
+import { getTestSessionResource, getTestWorkspaceFile } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
+import { URI } from '../../../../../base/common/uri.js';
+// Registers the workspace and group row actions
+import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
+import { ExtUri } from '../../../../../base/common/resources.js';
 import { createSessionArchiveTour } from '../../../../../workbench/contrib/sessions/browser/tours/sessionArchiveTour.js';
 import { SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
-import { defineSessionsListFixture, ISessionsListFixture, ISessionsListFixtureGroup, ISessionsListFixtureSession } from './sessionsListFixtureUtils.js';
+import { defineSessionsListFixture, ISessionsListFixture, ISessionsListFixtureGroup, ISessionsListFixtureSession, ISessionsListFixtureState } from './sessionsListFixtureUtils.js';
 import { InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
 import { SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
 
@@ -293,9 +297,131 @@ const ONBOARDING_FRAME = { width: 760, height: 420 };
 /** Room beside and below the list for an open context menu. */
 const CONTEXT_MENU_FRAME = { width: 480, height: 320 };
 
+/** Group by Workspace with groups and workspaces separate: custom groups, workspaces with their icons and colors, and a session in a folder of its own. */
+const SEPARATE_GROUPS_AND_WORKSPACES_STATE: ISessionsListFixtureState = {
+	sessions: [
+		{ id: 'pinned', title: 'Pinned investigation', workspace: 'vscode', pinned: true },
+		{ id: 'chat', title: 'What does the agents window do?', isQuickChat: true, minutesAgo: 5 },
+		{ id: 'release-notes', title: 'Draft the release notes', workspace: 'vscode', minutesAgo: 8 },
+		{ id: 'triage', title: 'Triage new issues', workspace: 'vscode', status: SessionStatus.NeedsInput, minutesAgo: 12 },
+		{ id: 'agents', title: 'Add the Workspace editor', workspace: 'Agents', workspaceFolders: ['vscode', 'vscode-docs'], workspaceFile: 'Agents', status: SessionStatus.InProgress, minutesAgo: 2 },
+		{ id: 'agents-tests', title: 'Write the grouping tests', workspace: 'Agents', workspaceFolders: ['vscode', 'vscode-docs'], workspaceFile: 'Agents', minutesAgo: 20 },
+		{ id: 'site', title: 'Update the docs site', workspace: 'Docs site', workspaceFolders: ['vscode-docs'], workspaceFile: 'Docs site', minutesAgo: 30 },
+		{ id: 'tools', title: 'Fix the build script', workspace: 'vscode-tools', minutesAgo: 45 },
+	],
+	groups: [
+		{ id: 'release', name: 'Release work', color: 'terminal.ansiMagenta', sessions: ['release-notes'] },
+		{ id: 'triage', name: 'Triage', sessions: ['triage'] },
+	],
+	workspaces: [
+		{ uri: getTestWorkspaceFile('Agents'), name: 'Agents', folders: [URI.file('/home/user/projects/vscode'), URI.file('/home/user/projects/vscode-docs')], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' },
+		{ uri: getTestWorkspaceFile('Docs site'), name: 'Docs site', folders: [URI.file('/home/user/projects/vscode-docs')], owned: true, icon: 'book', color: '#ff8800' },
+		{ uri: getTestWorkspaceFile('Empty'), name: 'Empty', folders: [URI.file('/home/user/projects/notes')], owned: true },
+	],
+	// Tall enough for every row, down to the Empty workspace's placeholder and the folder's row
+	view: { grouping: SessionsGrouping.Workspace, separateGroupsAndWorkspaces: true, height: 820 },
+};
+
+/** Group by Workspace with workspaces on: sessions in two folders, and the AB workspace just created, without sessions. */
+const NEW_EMPTY_WORKSPACE_STATE: ISessionsListFixtureState = {
+	sessions: [
+		{ id: 'tools', title: 'Fix the build script', workspace: 'vscode-tools', minutesAgo: 5 },
+		{ id: 'docs', title: 'Update the docs site', workspace: 'vscode-docs', minutesAgo: 30 },
+	],
+	workspaces: [
+		{ uri: getTestWorkspaceFile('AB'), name: 'AB', folders: [URI.file('/home/user/projects/alpha'), URI.file('/home/user/projects/beta')], owned: true },
+	],
+	settings: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+	view: { grouping: SessionsGrouping.Workspace, separateGroupsAndWorkspaces: false, height: 360 },
+};
+
 //#endregion
 
 export default defineThemedFixtureGroup({ path: 'sessions/' }, {
+	SessionsList_SeparateGroupsAndWorkspaces: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		header: { navigationShortcuts: true },
+	}, { additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
+	// The same with the navigation rows as sections of the tree
+	SessionsList_SeparateGroupsAndWorkspaces_TreeNavigation: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		header: { navigationShortcuts: false },
+	}),
+	// Group by Workspace with the option off: the custom groups among the workspace sections, in both sidebar layouts
+	SessionsList_SeparateGroupsAndWorkspaces_Off: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		view: { ...SEPARATE_GROUPS_AND_WORKSPACES_STATE.view, separateGroupsAndWorkspaces: false },
+		header: { navigationShortcuts: true },
+	}),
+	SessionsList_SeparateGroupsAndWorkspaces_Off_TreeNavigation: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		view: { ...SEPARATE_GROUPS_AND_WORKSPACES_STATE.view, separateGroupsAndWorkspaces: false },
+		header: { navigationShortcuts: false },
+	}),
+	// Group by Workspace with the option off: sessions created in the AB workspace list under AB, apart from those of its first
+	// folder, though an agent host session's label is its first folder's
+	SessionsList_SeparateGroupsAndWorkspaces_Off_WorkspaceFile: defineSessionsListFixture({
+		sessions: [
+			{ id: 'ab-worktree', title: 'Reply with exactly OK', workspace: 'alpha', workspaceFolders: ['alpha', 'beta'], workspaceFile: 'AB', recordedWorkspaceName: 'AB', minutesAgo: 1 },
+			{ id: 'ab-branch', title: 'Add the shared types', workspace: 'alpha', workspaceFolders: ['alpha', 'beta'], workspaceFile: 'AB', recordedWorkspaceName: 'AB', minutesAgo: 2 },
+			{ id: 'alpha', title: 'Fix the alpha build', workspace: 'alpha', minutesAgo: 3 },
+		],
+		view: { grouping: SessionsGrouping.Workspace, separateGroupsAndWorkspaces: false, height: 360 },
+		header: { navigationShortcuts: true },
+	}),
+	// Group by Workspace with the option off: a workspace just created, without sessions, lists among the folders, in both sidebar layouts
+	SessionsList_SeparateGroupsAndWorkspaces_Off_EmptyWorkspace: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, header: { navigationShortcuts: true } }),
+	SessionsList_SeparateGroupsAndWorkspaces_Off_EmptyWorkspace_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, header: { navigationShortcuts: false } }),
+	// The same with the option on, under Workspaces
+	SessionsList_SeparateGroupsAndWorkspaces_EmptyWorkspace: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, view: { ...NEW_EMPTY_WORKSPACE_STATE.view, separateGroupsAndWorkspaces: true }, header: { navigationShortcuts: true } }),
+	// A workspace row's context menu: Open in Editor Window, Edit Workspace... and Remove Workspace...
+	SessionsList_SeparateGroupsAndWorkspaces_WorkspaceContextMenu: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		interaction: { contextMenu: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents')) } },
+	}),
+	// A custom group's context menu: Edit Group... in place of Rename, Change Icon and Change Color
+	SessionsList_SeparateGroupsAndWorkspaces_GroupContextMenu: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		interaction: { contextMenu: { group: 'release' } },
+	}),
+	// The pointer over the Workspaces header: its twistie after the label and its actions on the right
+	SessionsList_SeparateGroupsAndWorkspaces_HoveredWorkspacesHeader: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		header: { navigationShortcuts: true },
+		interaction: { hovered: { section: 'workspaces' } },
+	}),
+	// The pointer over a workspace without sessions: no New Session, which would have no session to start like
+	SessionsList_SeparateGroupsAndWorkspaces_HoveredEmptyWorkspace: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		header: { navigationShortcuts: true },
+		interaction: { hovered: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Empty')) } },
+	}),
+	// The Docs site workspace pinned by its label while not separate, which lists only its sessions: pinned with groups and
+	// workspaces separate too
+	SessionsList_SeparateGroupsAndWorkspaces_PinnedByLabel: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		header: { navigationShortcuts: true },
+		pinnedSections: ['workspace:Docs site'],
+		view: { ...SEPARATE_GROUPS_AND_WORKSPACES_STATE.view, expanded: [{ section: 'pinned' }] },
+	}),
+	// The Agents workspace pinned under the file it had before a rename: pinned under its new file
+	SessionsList_SeparateGroupsAndWorkspaces_PinnedBeforeRename: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		workspaces: SEPARATE_GROUPS_AND_WORKSPACES_STATE.workspaces!.map(workspace => workspace.name === 'Agents' ? { ...workspace, previousUris: [getTestWorkspaceFile('Agents (old)')] } : workspace),
+		header: { navigationShortcuts: true },
+		pinnedSections: [`workspace:${new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents (old)'))}`],
+		view: { ...SEPARATE_GROUPS_AND_WORKSPACES_STATE.view, expanded: [{ section: 'pinned' }] },
+	}),
+	// The keyboard on a workspace row
+	SessionsList_SeparateGroupsAndWorkspaces_FocusedWorkspace: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		header: { navigationShortcuts: true },
+		// The fixtures compare paths without case, as the row ids do
+		interaction: { focused: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents')) } },
+	}, { additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
+
 	SessionsList_Inbox: defineSessionsListFixture({
 		header: { navigationShortcuts: true },
 		settings: { [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true },
@@ -1379,6 +1505,19 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	}, {
 		labels: { kind: 'screenshot' },
 		expectedVisualDescriptions: ['The Customizations navigation row has no total-count badge and shows a small activity badge dot, not a warning dot, beside its label.'],
+	}),
+	// The New split button's menu with workspaces on: New Workspace... below the ways to start a session
+	SessionsList_NewMenu_Workspaces: defineSessionsListFixture({
+		sessions: [],
+		workspaces: [],
+		header: { newMenuOpen: true },
+		view: { height: 260 },
+	}),
+	// The same with workspaces off: only the ways to start a session
+	SessionsList_NewMenu: defineSessionsListFixture({
+		sessions: [],
+		header: { newMenuOpen: true },
+		view: { height: 260 },
 	}),
 	SessionsList_LightweightNewButton: defineSessionsListFixture({
 		sessions: [],

@@ -83,6 +83,11 @@ interface OpenRepositoryOptions {
 	 * Whether the repository is the one of a location that a workspace folder switched to, see `Repository.attach`.
 	 */
 	readonly isFolderLocation?: boolean;
+	/**
+	 * Whether the path was found by scanning the workspace folders, in which case a submodule only opens when
+	 * `git.detectSubmodules` is enabled.
+	 */
+	readonly isWorkspaceScan?: boolean;
 }
 
 class ClosedRepositoriesManager {
@@ -398,8 +403,10 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	 * Scans each workspace folder, looking for git repositories. By
 	 * default it scans one level deep but that can be changed using
 	 * the git.repositoryScanMaxDepth setting.
+	 *
+	 * @param workspaceFolders The folders to scan, the workspace folders by default. Tests scan other folders.
 	 */
-	private async scanWorkspaceFolders(): Promise<void> {
+	async scanWorkspaceFolders(workspaceFolders: readonly WorkspaceFolder[] = workspace.workspaceFolders ?? []): Promise<void> {
 		try {
 			const config = workspace.getConfiguration('git');
 			const autoRepositoryDetection = config.get<boolean | 'subFolders' | 'openEditors'>('autoRepositoryDetection');
@@ -408,7 +415,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				return;
 			}
 
-			await Promise.all((workspace.workspaceFolders || []).map(async folder => {
+			await Promise.all(workspaceFolders.map(async folder => {
 				const root = folder.uri.fsPath;
 				this.logger.trace(`[Model][scanWorkspaceFolders] Workspace folder: ${root}`);
 
@@ -439,7 +446,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				}
 
 				this.logger.trace(`[Model][scanWorkspaceFolders] Workspace scan sub folders: [${[...subfolders].join(', ')}]`);
-				await Promise.all([...subfolders].map(f => this.openRepository(f)));
+				await Promise.all([...subfolders].map(f => this.openRepository(f, { isWorkspaceScan: true })));
 			}));
 		}
 		catch (err) {
@@ -660,7 +667,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	 * open, for example because it is ignored or not trusted.
 	 */
 	@sequentialize
-	async openRepository(repoPath: string, { openIfClosed = false, openIfParent = false, isFolderLocation = false }: OpenRepositoryOptions = {}): Promise<Repository | undefined> {
+	async openRepository(repoPath: string, { openIfClosed = false, openIfParent = false, isFolderLocation = false, isWorkspaceScan = false }: OpenRepositoryOptions = {}): Promise<Repository | undefined> {
 		this.logger.trace(`[Model][openRepository] Repository: ${repoPath}`);
 		const existingRepository = await this.getRepositoryExact(repoPath);
 		if (existingRepository) {
@@ -743,6 +750,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			// Get .git path and real path
 			const [dotGit, repositoryRootRealPath] = await Promise.all([this.git.getRepositoryDotGit(repositoryRoot), this.getRepositoryRootRealPath(repositoryRoot)]);
+
+			// Handle submodules found by the workspace scan
+			if (isWorkspaceScan && !dotGit.commonPath && dotGit.superProjectPath && config.get<boolean>('detectSubmodules') !== true) {
+				this.logger.trace(`[Model][openRepository] Automatic detection of git submodules is not enabled: ${repositoryRoot}`);
+				return undefined;
+			}
 
 			// Check that the folder containing the .git folder is trusted
 			const dotGitPath = dotGit.commonPath ?? dotGit.path;
@@ -1230,8 +1243,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			return false;
 		}
 
-		// Allow opening repositories in the agent session workspace
-		if (workspace.isAgentSessionsWorkspace) {
+		// Allow opening repositories in an agent-managed workspace
+		if (workspace.isAgentManaged) {
 			return false;
 		}
 

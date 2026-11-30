@@ -274,6 +274,7 @@ suite('RunInTerminalTool', () => {
 				return { exitCode: 0 };
 			},
 			runSandboxRemediation: async () => ({ exitCode: 0 }),
+			runSandboxCommand: async () => ({ exitCode: 0 }),
 		};
 		instantiationService.stub(ITerminalSandboxService, terminalSandboxService);
 
@@ -3529,6 +3530,7 @@ suite('ChatAgentToolsContribution - tool registration refresh', () => {
 			getMissingSandboxDependencies: async () => [],
 			installMissingSandboxDependencies: async () => ({ exitCode: 0 }),
 			runSandboxRemediation: async () => ({ exitCode: 0 }),
+			runSandboxCommand: async () => ({ exitCode: 0 }),
 		};
 		instantiationService.stub(ITerminalSandboxService, terminalSandboxService);
 
