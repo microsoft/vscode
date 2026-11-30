@@ -8,7 +8,6 @@ import sinon from 'sinon';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../../base/common/errors.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { Position } from '../../../common/core/position.js';
 import { IRange, Range } from '../../../common/core/range.js';
 import { TextEdit } from '../../../common/languages.js';
@@ -18,7 +17,8 @@ import { ILinesDiffComputer, LinesDiff } from '../../../common/diff/linesDiffCom
 import { resolveLinesDiffComputerWithFallback } from '../../../common/diff/linesDiffWithFallback.js';
 import { EditorWorker } from '../../../common/services/editorWebWorker.js';
 import { DiffAlgorithmName } from '../../../common/services/editorWorker.js';
-import { diffShadowLimits, IDiffShadowCandidate, IDiffShadowMeasurement } from '../../../common/services/diffShadow.js';
+import { IDiffTiming } from '../../../common/services/diffTiming.js';
+import { IPackageDiffComputer } from '../../../common/diff/externalLinesDiffComputer.js';
 import { ICommonModel } from '../../../common/services/textModelSync/textModelSync.impl.js';
 import { createTextModel } from '../testTextModel.js';
 
@@ -176,106 +176,103 @@ suite('EditorWebWorker', () => {
 		]);
 	});
 
-	suite('diff shadow runs', () => {
+	suite('diff algorithm rollout', () => {
 
-		class ShadowWorker extends WorkerWithModels {
-			candidateRuns = 0;
-			candidate: IDiffShadowCandidate | undefined = {
-				wasm: true,
-				linesDiffComputer: new DefaultLinesDiffComputer(),
-				computeStringDiff: (original, modified) => {
-					this.candidateRuns++;
-					return { changes: 1, changedChars: original.length + modified.length, hitTimeout: false };
+		/** Replaces the text between the common prefix and suffix, like a coarse diff of `@vscode/diff`. */
+		const fakePackage: IPackageDiffComputer = {
+			wasm: true,
+			computer: {
+				computeDiff: (original: string, modified: string) => {
+					let prefix = 0;
+					while (prefix < original.length && prefix < modified.length && original[prefix] === modified[prefix]) {
+						prefix++;
+					}
+					let suffix = 0;
+					while (suffix < original.length - prefix && suffix < modified.length - prefix && original[original.length - 1 - suffix] === modified[modified.length - 1 - suffix]) {
+						suffix++;
+					}
+					const replacements = original === modified ? [] : [{
+						range: { start: prefix, endExclusive: original.length - suffix },
+						newText: modified.substring(prefix, modified.length - suffix),
+						data: { isTrimWhitespaceChange: false },
+					}];
+					return { edits: { replacements }, moves: [], hitTimeout: false } as unknown as ReturnType<IPackageDiffComputer['computer']['computeDiff']>;
 				},
-			};
+			},
+		};
 
-			protected override _getLoadedDiffShadowCandidate(): IDiffShadowCandidate | undefined {
-				return this.candidate;
+		class RolloutWorker extends WorkerWithModels {
+			package: Promise<IPackageDiffComputer> = Promise.resolve(fakePackage);
+
+			protected override _getPackageDiffComputer(): Promise<IPackageDiffComputer> {
+				return this.package;
 			}
 		}
 
-		function withShadowWorker<T>(fn: (worker: ShadowWorker) => Promise<T>): Promise<T> {
-			return runWithFakedTimers({}, async () => {
-				const worker = new ShadowWorker();
-				try {
-					return await fn(worker);
-				} finally {
-					worker.dispose();
-				}
-			});
+		function withoutTimes(timing: IDiffTiming | undefined) {
+			return timing && { ...timing, computeMs: timing.computeMs >= 0, loadMs: timing.loadMs >= 0 };
 		}
 
-		function withoutTimings(m: IDiffShadowMeasurement | undefined) {
-			return m && { ...m, currentMs: m.currentMs >= 0, candidateMs: m.candidateMs >= 0 };
-		}
+		test('dirty diff: the package finds the same lines as the legacy algorithm', async () => {
+			const worker = new RolloutWorker();
+			const cases = [
+				[['a', 'b', 'c'], ['a', 'B', 'c']],
+				[['a', 'c'], ['a', 'b', 'c']],
+				[['a', 'b', 'c'], ['a', 'c']],
+			];
+			const results = [];
+			for (const [originalLines, modifiedLines] of cases) {
+				const original = worker.addModel(originalLines).uri.toString();
+				const modified = worker.addModel(modifiedLines).uri.toString();
+				const legacy = await worker.$computeDirtyDiff(original, modified, false);
+				const fromPackage = await worker.$computeDirtyDiff(original, modified, false, { usePackage: true });
+				results.push({ legacy: legacy?.map(c => ({ ...c, charChanges: undefined })), fromPackage: fromPackage?.map(c => ({ ...c, charChanges: undefined })) });
+			}
+			assert.deepStrictEqual(results.map(r => r.fromPackage), results.map(r => r.legacy));
+		});
 
-		test('minimal edits: returns the result first and measures the candidate afterwards', () => withShadowWorker(async worker => {
-			const uri = worker.addModel(['This is line one']).uri.toString();
-			const edits = await worker.$computeMoreMinimalEdits(uri, [{ text: 'This is line One', range: new Range(1, 1, 1, 17) }], false, 1);
-			const candidateRunsBeforeResult = worker.candidateRuns;
-			const measurement = await worker.$takeDiffShadowMeasurement(1);
-
-			assert.deepStrictEqual({ edits, candidateRunsBeforeResult, measurement: withoutTimings(measurement) }, {
-				edits: [{ text: 'O', range: { startLineNumber: 1, startColumn: 14, endLineNumber: 1, endColumn: 15 } }],
-				candidateRunsBeforeResult: 0,
-				measurement: {
-					caller: 'minimalEdits', currentMs: true, candidateMs: true, originalLength: 16, modifiedLength: 16, diffCount: 1,
-					currentChanges: 1, candidateChanges: 1, changedCharsCurrent: 2, changedCharsCandidate: 32,
-					candidateTimedOut: false, candidateError: false, wasm: true,
-				},
-			});
-		}));
-
-		test('dirty diff: measures the candidate on the same lines', () => withShadowWorker(async worker => {
+		test('dirty diff: records the timing of a measured call', async () => {
+			const worker = new RolloutWorker();
 			const original = worker.addModel(['a', 'b', 'c']).uri.toString();
 			const modified = worker.addModel(['a', 'B', 'c']).uri.toString();
-			const changes = await worker.$computeDirtyDiff(original, modified, false, 2);
-			const measurement = await worker.$takeDiffShadowMeasurement(2);
+			await worker.$computeDirtyDiff(original, modified, false, { usePackage: true, measureId: 1 });
+			await worker.$computeDirtyDiff(original, modified, false, { usePackage: false, measureId: 2 });
+			await worker.$computeDirtyDiff(original, modified, false, { usePackage: true });
 
-			assert.deepStrictEqual({ changes: changes?.map(c => ({ ...c })), measurement: withoutTimings(measurement) }, {
-				changes: [{ originalStartLineNumber: 2, originalEndLineNumber: 2, modifiedStartLineNumber: 2, modifiedEndLineNumber: 2, charChanges: undefined }],
-				measurement: {
-					caller: 'dirtyDiff', currentMs: true, candidateMs: true, originalLength: 6, modifiedLength: 6, diffCount: 1,
-					currentChanges: 1, candidateChanges: 1, changedCharsCurrent: 4, changedCharsCandidate: 4,
-					candidateTimedOut: false, candidateError: false, wasm: true,
-				},
+			const common = { caller: 'dirtyDiff', computeMs: true, loadMs: true, originalLength: 6, modifiedLength: 6, diffCount: 1, changes: 1, changedChars: 4, timedOut: false, packageFailed: false };
+			assert.deepStrictEqual([withoutTimes(worker.$takeDiffTiming(1)), withoutTimes(worker.$takeDiffTiming(2)), worker.$takeDiffTiming(1)], [
+				{ ...common, algorithm: 'package', wasm: true },
+				{ ...common, algorithm: 'legacy', wasm: false },
+				undefined,
+			]);
+		});
+
+		test('dirty diff: uses the legacy algorithm if the package fails to load', async () => {
+			const worker = new RolloutWorker();
+			worker.package = Promise.reject(new Error('load failed'));
+			const original = worker.addModel(['a', 'b', 'c']).uri.toString();
+			const modified = worker.addModel(['a', 'B', 'c']).uri.toString();
+			const changes = await worker.$computeDirtyDiff(original, modified, false, { usePackage: true, measureId: 1 });
+			const timing = worker.$takeDiffTiming(1);
+			assert.deepStrictEqual({ changes: changes?.length, algorithm: timing?.algorithm, packageFailed: timing?.packageFailed }, { changes: 1, algorithm: 'legacy', packageFailed: true });
+		});
+
+		test('minimal edits: uses the legacy algorithm until the package has loaded, then the package', async () => {
+			const worker = new RolloutWorker();
+			const uri = worker.addModel(['This is line one']).uri.toString();
+			const edit = () => [{ text: 'This is line One', range: new Range(1, 1, 1, 17) }];
+			const whileLoading = await worker.$computeMoreMinimalEdits(uri, edit(), false, { usePackage: true, measureId: 1 });
+			await worker.package;
+			const loaded = await worker.$computeMoreMinimalEdits(uri, edit(), false, { usePackage: true, measureId: 2 });
+
+			const expectedEdits = [{ text: 'O', range: { startLineNumber: 1, startColumn: 14, endLineNumber: 1, endColumn: 15 } }];
+			const common = { caller: 'minimalEdits', computeMs: true, loadMs: true, originalLength: 16, modifiedLength: 16, diffCount: 1, changes: 1, changedChars: 2, timedOut: false, packageFailed: false };
+			assert.deepStrictEqual({ whileLoading, loaded, timings: [withoutTimes(worker.$takeDiffTiming(1)), withoutTimes(worker.$takeDiffTiming(2))] }, {
+				whileLoading: expectedEdits,
+				loaded: expectedEdits,
+				timings: [{ ...common, algorithm: 'legacy', wasm: false }, { ...common, algorithm: 'package', wasm: true }],
 			});
-		}));
-
-		test('skips if @vscode/diff is not loaded, the input is too large, or the candidate throws', () => withShadowWorker(async worker => {
-			const uri = worker.addModel(['abc']).uri.toString();
-			const large = 'x'.repeat(diffShadowLimits.maxInputLength);
-
-			worker.candidate = undefined;
-			await worker.$computeMoreMinimalEdits(uri, [{ text: 'abd', range: new Range(1, 1, 1, 4) }], false, 1);
-			const notLoaded = await worker.$takeDiffShadowMeasurement(1);
-
-			worker.candidate = { wasm: false, linesDiffComputer: new DefaultLinesDiffComputer(), computeStringDiff: () => { throw new Error('candidate failed'); } };
-			const largeOriginal = worker.addModel([large]).uri.toString();
-			await worker.$computeDirtyDiff(largeOriginal, uri, false, 2);
-			const tooLarge = await worker.$takeDiffShadowMeasurement(2);
-
-			await worker.$computeMoreMinimalEdits(uri, [{ text: 'abd', range: new Range(1, 1, 1, 4) }], false, 3);
-			const failed = await worker.$takeDiffShadowMeasurement(3);
-
-			assert.deepStrictEqual({ notLoaded, tooLarge, failed: withoutTimings(failed) }, {
-				notLoaded: undefined,
-				tooLarge: undefined,
-				failed: {
-					caller: 'minimalEdits', currentMs: true, candidateMs: false, originalLength: 3, modifiedLength: 3, diffCount: 1,
-					currentChanges: 1, candidateChanges: -1, changedCharsCurrent: 2, changedCharsCandidate: -1,
-					candidateTimedOut: false, candidateError: true, wasm: false,
-				},
-			});
-		}));
-
-		test('disposing the worker cancels pending shadow runs', () => withShadowWorker(async worker => {
-			const uri = worker.addModel(['abc']).uri.toString();
-			await worker.$computeMoreMinimalEdits(uri, [{ text: 'abd', range: new Range(1, 1, 1, 4) }], false, 1);
-			const measurement = worker.$takeDiffShadowMeasurement(1);
-			worker.dispose();
-			assert.deepStrictEqual({ measurement: await measurement, candidateRuns: worker.candidateRuns }, { measurement: undefined, candidateRuns: 0 });
-		}));
+		});
 	});
 
 	function assertPositionAt(offset: number, line: number, column: number) {

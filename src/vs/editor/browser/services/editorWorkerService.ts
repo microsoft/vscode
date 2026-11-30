@@ -39,7 +39,8 @@ import { OffsetRange } from '../../common/core/ranges/offsetRange.js';
 import { FileAccess } from '../../../base/common/network.js';
 import { isCompletionsEnabledWithTextResourceConfig } from '../../common/services/completionsEnablement.js';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
-import { DiffShadowTelemetry } from './diffShadowTelemetry.js';
+import { DiffAlgorithmRollout } from './diffAlgorithmRollout.js';
+import { IDiffAlgorithmOptions } from '../../common/services/diffTiming.js';
 
 /**
  * Stop the worker if it was not needed for 5 min.
@@ -70,7 +71,7 @@ export class EditorWorkerService extends Disposable implements IEditorWorkerServ
 	private readonly _modelService: IModelService;
 	private readonly _workerManager: WorkerManager;
 	private readonly _logService: ILogService;
-	private readonly _diffShadowTelemetry: DiffShadowTelemetry;
+	private readonly _diffAlgorithmRollout: DiffAlgorithmRollout;
 
 	constructor(
 		@IModelService modelService: IModelService,
@@ -83,7 +84,7 @@ export class EditorWorkerService extends Disposable implements IEditorWorkerServ
 	) {
 		super();
 		this._modelService = modelService;
-		this._diffShadowTelemetry = new DiffShadowTelemetry(telemetryService);
+		this._diffAlgorithmRollout = new DiffAlgorithmRollout(configurationService, telemetryService);
 
 		this._workerManager = this._register(new WorkerManager(EditorWorkerService.workerDescriptor, this._modelService, this._webWorkerService));
 		this._logService = logService;
@@ -153,13 +154,23 @@ export class EditorWorkerService extends Disposable implements IEditorWorkerServ
 	}
 
 	public async computeDirtyDiff(original: URI, modified: URI, ignoreTrimWhitespace: boolean): Promise<IChange[] | null> {
+		const options = this._diffAlgorithmRollout.start('dirtyDiff', modified);
+		const sw = StopWatch.create();
 		const worker = await this._workerWithResources([original, modified]);
-		const shadowId = this._diffShadowTelemetry.tryStart('dirtyDiff');
-		const result = await worker.$computeDirtyDiff(original.toString(), modified.toString(), ignoreTrimWhitespace, shadowId);
-		if (shadowId !== undefined) {
-			this._diffShadowTelemetry.report(worker.$takeDiffShadowMeasurement(shadowId));
-		}
+		const result = await worker.$computeDirtyDiff(original.toString(), modified.toString(), ignoreTrimWhitespace, options);
+		this._reportDiffTiming(worker, options, sw.elapsed());
 		return result;
+	}
+
+	private async _reportDiffTiming(worker: Proxied<EditorWorker>, options: IDiffAlgorithmOptions, totalMs: number): Promise<void> {
+		if (options.measureId === undefined) {
+			return;
+		}
+		try {
+			this._diffAlgorithmRollout.report(await worker.$takeDiffTiming(options.measureId), totalMs);
+		} catch {
+			// e.g. the worker was stopped
+		}
 	}
 
 	public async computeMoreMinimalEdits(resource: URI, edits: languages.TextEdit[] | null | undefined, pretty: boolean = false): Promise<languages.TextEdit[] | undefined> {
@@ -167,13 +178,11 @@ export class EditorWorkerService extends Disposable implements IEditorWorkerServ
 			if (!canSyncModel(this._modelService, resource)) {
 				return Promise.resolve(edits); // File too large
 			}
+			const options = this._diffAlgorithmRollout.start('minimalEdits', resource);
 			const sw = StopWatch.create();
-			const shadowId = this._diffShadowTelemetry.tryStart('minimalEdits');
 			const result = this._workerWithResources([resource]).then(async worker => {
-				const minimalEdits = await worker.$computeMoreMinimalEdits(resource.toString(), edits, pretty, shadowId);
-				if (shadowId !== undefined) {
-					this._diffShadowTelemetry.report(worker.$takeDiffShadowMeasurement(shadowId));
-				}
+				const minimalEdits = await worker.$computeMoreMinimalEdits(resource.toString(), edits, pretty, options);
+				this._reportDiffTiming(worker, options, sw.elapsed());
 				return minimalEdits;
 			});
 			result.finally(() => this._logService.trace('FORMAT#computeMoreMinimalEdits', resource.toString(true), sw.elapsed()));
