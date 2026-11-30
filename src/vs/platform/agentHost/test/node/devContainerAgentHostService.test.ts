@@ -1798,10 +1798,12 @@ suite('Dev Container Agent Host Main Service', () => {
 			{ name: 'relaySpawn', setup: service => { service.relayResult = relayChildError(Object.assign(new Error('spawn /usr/bin/node EAGAIN'), { code: 'EAGAIN', syscall: 'spawn /usr/bin/node' })); } },
 			{ name: 'relayError', setup: service => { service.relayResult = relayChildError(new Error('relay process failed')); } },
 			{ name: 'timeout', setup: service => { service.relayResult = Promise.reject(new Error('Timed out waiting for Dev Container relay to connect after 30s')); } },
-			{ name: 'stopped', setup: async service => {
-				await service.connect({ connectionId: 'initial', workspaceFolder: '/workspace', name: 'Project' });
-				await service.stopContainer('/workspace');
-			} },
+			{
+				name: 'stopped', setup: async service => {
+					await service.connect({ connectionId: 'initial', workspaceFolder: '/workspace', name: 'Project' });
+					await service.stopContainer('/workspace');
+				}
+			},
 		];
 		const results: Record<string, { failures: string[]; up: string[] }> = {};
 		for (const { name, persistUserState, setup } of scenarios) {
