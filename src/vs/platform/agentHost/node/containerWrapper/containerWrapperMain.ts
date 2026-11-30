@@ -8,6 +8,12 @@ import { findContainerExecutable, NodeAppleContainerCli } from './appleContainer
 import { containerWrapperName, runContainerWrapper } from './containerWrapper.js';
 
 async function main(): Promise<number> {
+	// Docker's CLI exits when its terminal goes away, e.g. when the Dev Containers CLI that ran an attached container exits.
+	// The standard streams are created while the terminal exists, as creating a stream for it afterwards hangs, and their
+	// write errors after it went away are ignored.
+	for (const stream of [process.stdout, process.stderr]) {
+		stream.on('error', () => { });
+	}
 	// Without Apple's CLI, running it fails like a missing Docker daemon, and `-v` still reports the wrapper's version.
 	const executable = await findContainerExecutable(process.env) ?? 'container';
 	return runContainerWrapper(process.argv.slice(2), {

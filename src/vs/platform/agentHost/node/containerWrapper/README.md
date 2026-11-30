@@ -6,7 +6,7 @@ The folder is self-contained: it uses only Node.js built-in modules, so it can m
 
 ## Running it
 
-`containerWrapper.sh` is the executable to pass as the Docker path, e.g. `devcontainer up --docker-path <folder>/containerWrapper.sh`. It runs `containerWrapperMain.js` with:
+`containerWrapper.sh` is the executable to pass as the Docker path, e.g. `devcontainer up --docker-path <folder>/containerWrapper.sh`. `containerWrapperLaunch.ts` exports its name and the environment variable of the runtime for tools that launch it. It runs `containerWrapperMain.js` with:
 
 - `VSCODE_CONTAINER_WRAPPER_NODE`: the Node.js runtime, e.g. VS Code's executable, which the script runs with `ELECTRON_RUN_AS_NODE=1`. Without it, `node` on the `PATH`.
 - `VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH`: Apple's `container` CLI. Without it, `container` on the `PATH` or in `/usr/local/bin`.

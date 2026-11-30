@@ -41,7 +41,7 @@ import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, dev
 import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
 import { composeProjectLabel, composeServiceLabel, getDevContainerComposeProjectName } from './devContainerCompose.js';
-import { getWslcErrorCode, isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
+import { canEngineShareVolumes, getContainerWrapperEnvironment, getContainerWrapperPath, getWslcErrorCode, isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
 import { checked, getDevContainerCliErrorResultMessage, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, parseDevContainerErrorResult, prepareDevContainerSample } from './devContainerSamples.js';
 import { IDevContainerSandboxConfiguration, isDevContainerSandboxSupported, parseDevContainerSandboxConfiguration, prepareDevContainerSandboxConfiguration } from './devContainerSandbox.js';
@@ -353,6 +353,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private _shellEnvironment: Promise<typeof process.env> | undefined;
 	private _dockerExecutable: { path: string; executable: Promise<string | undefined> } | undefined;
 	private _wslcExecutable: Promise<string | undefined> | undefined;
+	private _appleContainerExecutable: Promise<string | undefined> | undefined;
 	private _certificatesFile: Promise<string | undefined> | undefined;
 	/** Windows paths of WSL folders by their Linux paths, see {@link _getWslWindowsPath}. */
 	private readonly _wslWindowsPaths = new Map<string, string | undefined>();
@@ -410,7 +411,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		const engine = config.engine ?? 'docker';
 		this._connectionEngines.set(config.connectionId, engine);
 		store.add(toDisposable(() => this._connectionEngines.delete(config.connectionId)));
-		// WSLc has no security options or devices to permit nested sandboxing, and rejects Docker's.
+		// Only Docker has the security options and devices to permit nested sandboxing.
 		const sandboxEnabled = config.sandboxEnabled && engine === 'docker';
 		let sampleContainerStarted = false;
 		const registerContainer = (containerId: string) => {
@@ -423,7 +424,13 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		try {
 			this._logService.info(`${LOG_PREFIX} Starting Dev Container for ${config.name} with ${engine}`);
 			if (config.sandboxEnabled && !sandboxEnabled) {
-				this._reportOutput(config.connectionId, localize('devContainerAgentHost.wslcSandboxUnsupported', "Sandboxing is not supported in WSL containers.\n"));
+				this._reportOutput(config.connectionId, engine === 'appleContainer'
+					? localize('devContainerAgentHost.appleContainerSandboxUnsupported', "Sandboxing is not supported in Apple containers.\n")
+					: localize('devContainerAgentHost.wslcSandboxUnsupported', "Sandboxing is not supported in WSL containers.\n"));
+			}
+			// A connection that must not start a stopped container has no running container to find while the services are stopped.
+			if (engine === 'appleContainer' && !(hasKey(config, { workspaceFolder: true }) && config.requireRunning)) {
+				await this._startAppleContainerServices(config.connectionId, tokenSource.token);
 			}
 			let upResult: IDevContainerUpResult;
 			let workspaceSelector: string | readonly string[];
@@ -512,7 +519,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			}
 
 			this._setConnectStage(config.connectionId, 'agentHostStart');
-			// WSLc has no security options or devices for nested sandboxing, and its inspect output lacks Docker's fields for them.
+			// Only Docker has the security options and devices for nested sandboxing, and the inspect output with its fields for them.
 			const sandboxSupported = engine === 'docker' && await this._getSandboxSupported(config.connectionId, upResult.containerId, tokenSource.token);
 			this._onDidChangeSandboxSupport.fire({ connectionId: config.connectionId, supported: sandboxSupported });
 			// The container ID skips the CLI's container lookup.
@@ -725,6 +732,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			},
 			reportUserStateMount: error => this._reportPreparedUserStateMount(connectionId, error),
 			testConfiguration: readDevContainerEnvironmentTestConfiguration(process.env),
+			shareServerCache: canEngineShareVolumes(this._getConnectionEngine(connectionId)),
 		}, sandboxEnabled, persistUserState);
 	}
 
@@ -744,7 +752,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	private async _runReportedDocker(connectionId: string, args: readonly string[], token: CancellationToken): Promise<{ stdout: string; stderr: string; code: number }> {
 		const engine = this._getConnectionEngine(connectionId);
-		this._reportOutput(connectionId, `$ ${engine === 'docker' ? this._getDockerPath() : engine} ${args.map(arg => JSON.stringify(arg)).join(' ')}\n`);
+		const command = engine === 'docker' ? this._getDockerPath() : engine === 'appleContainer' ? 'docker (Apple container)' : engine;
+		this._reportOutput(connectionId, `$ ${command} ${args.map(arg => JSON.stringify(arg)).join(' ')}\n`);
 		const result = await this._runDocker(args, token, engine);
 		this._reportOutput(connectionId, result.stdout + result.stderr);
 		return result;
@@ -784,6 +793,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 				};
 			},
 			reportUserStateMount: error => this._reportPreparedUserStateMount(connectionId, error),
+			shareServerCache: canEngineShareVolumes(this._getConnectionEngine(connectionId)),
 			readSource: async () => {
 				const lifetime = new DisposableStore();
 				try {
@@ -825,6 +835,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	private async _getServerCacheMountArgs(connectionId: string, configuration: Promise<string>, token: CancellationToken): Promise<readonly string[]> {
+		if (!canEngineShareVolumes(this._getConnectionEngine(connectionId))) {
+			return [];
+		}
 		try {
 			if (canAddDevContainerServerCacheMount(await configuration)) {
 				return ['--mount', devContainerServerCacheMount];
@@ -1073,6 +1086,10 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	private async _configureCaches(connectionId: string, containerId: string, serverDataFolderName: string, platform: { os: string; arch: string }, exec: ISshExec, token: CancellationToken): Promise<string | undefined> {
+		if (!canEngineShareVolumes(this._getConnectionEngine(connectionId))) {
+			this._logService.info(`${LOG_PREFIX} Keeping the container's own CLI cache; its engine cannot share the vscode volume between containers`);
+			return undefined;
+		}
 		const reportError = (kind: string, error: Error) => {
 			this._logService.warn(`${LOG_PREFIX} Shared ${kind} cache unavailable; keeping the existing CLI cache`, error);
 			this._reportOutput(connectionId, `Shared ${kind} cache unavailable; keeping the existing CLI cache: ${getErrorMessage(error)}\n`);
@@ -1693,9 +1710,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
 		const available = await this._getAvailableEngines();
-		// With Docker alone, there is no other engine to keep using. A WSLc container is reported even without Docker, since
-		// clients that do not create new WSLc containers still keep using existing ones.
-		const existing = source !== undefined && (available.length > 1 || available.includes('wslc')) ? (await this._findExistingEngine(source, available)).existing : undefined;
+		// With Docker alone, there is no other engine to keep using. A WSLc or Apple container is reported even without
+		// Docker, since clients that do not create new containers with that engine still keep using existing ones.
+		const existing = source !== undefined && available.some(engine => engine !== 'docker') ? (await this._findExistingEngine(source, available)).existing : undefined;
 		return { available, ...(existing ? { existing } : {}) };
 	}
 
@@ -1870,13 +1887,16 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		return [...new Set(result.stdout.split('\n').map(value => value.trim()).filter(value => value.length > 0))];
 	}
 
-	/** Runs a Docker CLI command with the engine's CLI, see {@link toWslcCommand} for WSLc. */
+	/** Runs a Docker CLI command with the engine's CLI, see {@link toWslcCommand} for WSLc and {@link getContainerWrapperPath} for Apple's container. */
 	protected async _runDocker(args: readonly string[], token: CancellationToken = CancellationToken.None, engine: DevContainerEngine = 'docker', cwd?: string): Promise<{ stdout: string; stderr: string; code: number }> {
 		const executable = await this._getEngineExecutable(engine);
 		const environment = await this._resolveShellEnvironment();
 		if (engine === 'wslc') {
 			const command = toWslcCommand(args);
 			return command.transformResult(await this._runLocalCommand(executable, command.args, environment, token, cwd));
+		}
+		if (engine === 'appleContainer') {
+			return this._runLocalCommand(executable, args, getContainerWrapperEnvironment(environment), token, cwd);
 		}
 		return this._runLocalCommand(executable, args, environment, token, cwd);
 	}
@@ -1896,25 +1916,59 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		return 'docker';
 	}
 
+	/** The Docker CLI of an engine: Docker's, WSLc, or for Apple's container the wrapper that runs Apple's CLI. */
 	private async _getEngineExecutable(engine: DevContainerEngine): Promise<string> {
 		const executable = await this._resolveEngineExecutable(engine);
 		if (!executable) {
 			throw tagConnectFailure(new Error(engine === 'wslc'
 				? localize('devContainerAgentHost.wslcUnavailable', "WSL containers (wslc) are not available.")
-				: localize('devContainerAgentHost.dockerUnavailable', "Docker is not available.")), 'engineUnavailable');
+				: engine === 'appleContainer'
+					? localize('devContainerAgentHost.appleContainerUnavailable', "Apple container is not available.")
+					: localize('devContainerAgentHost.dockerUnavailable', "Docker is not available.")), 'engineUnavailable');
 		}
-		return executable;
+		return engine === 'appleContainer' ? getContainerWrapperPath() : executable;
 	}
 
-	/** Resolves an engine's CLI from the shell environment. Only Windows hosts resolve WSLc, a Windows CLI that hosts in WSL could not pass their Linux paths to. */
+	/**
+	 * Resolves an engine's CLI from the shell environment. Only Windows hosts resolve WSLc, a Windows CLI that hosts in WSL
+	 * could not pass their Linux paths to, and only macOS hosts resolve Apple's `container` CLI.
+	 */
 	protected _resolveEngineExecutable(engine: DevContainerEngine): Promise<string | undefined> {
 		if (engine === 'docker') {
 			return this._resolveDockerExecutable();
+		}
+		if (engine === 'appleContainer') {
+			this._appleContainerExecutable ??= process.platform === 'darwin'
+				? this._resolveShellEnvironment().then(environment => findExecutable('container', undefined, undefined, environment))
+				: Promise.resolve(undefined);
+			return this._appleContainerExecutable;
 		}
 		this._wslcExecutable ??= process.platform === 'win32'
 			? this._resolveShellEnvironment().then(environment => findExecutable('wslc', undefined, undefined, environment))
 			: Promise.resolve(undefined);
 		return this._wslcExecutable;
+	}
+
+	/**
+	 * Starts the services of Apple's container, which its CLI needs and which don't start with macOS, unless they run.
+	 * Starting installs Apple's recommended Linux kernel if there is none yet.
+	 */
+	private async _startAppleContainerServices(connectionId: string, token: CancellationToken): Promise<void> {
+		const executable = await this._resolveEngineExecutable('appleContainer');
+		if (!executable) {
+			// Running a Docker command reports that Apple container is not available.
+			return;
+		}
+		const environment = await this._resolveShellEnvironment();
+		if ((await this._runLocalCommand(executable, ['system', 'status'], environment, token)).code === 0) {
+			return;
+		}
+		this._reportOutput(connectionId, localize('devContainerAgentHost.appleContainerStarting', "Starting Apple container's services...\n"));
+		const result = await this._runLocalCommand(executable, ['system', 'start', '--enable-kernel-install'], environment, token);
+		this._reportOutput(connectionId, result.stdout + result.stderr);
+		if (result.code !== 0) {
+			throw tagConnectFailure(new Error(localize('devContainerAgentHost.appleContainerStartFailed', "Could not start Apple container's services (exit {0}): {1}", result.code, result.stderr.trim() || result.stdout.trim())), 'daemon');
+		}
 	}
 
 	/** The Docker CLI that the Dev Containers CLI runs for a connection, see {@link _spawnDevContainer}. */
@@ -1929,9 +1983,10 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		dockerPath = this._getDockerPath(),
 	): ChildProcessWithoutNullStreams {
 		const dockerArgs = dockerPath !== 'docker' ? ['--docker-path', dockerPath] : [];
+		const spawnEnvironment = this._getDevContainerSpawnEnvironment(environment);
 		return spawn(process.execPath, [getDevContainerCliPath(), args[0], ...dockerArgs, ...args.slice(1)], {
 			stdio: ['pipe', 'pipe', 'pipe'],
-			env: this._getDevContainerSpawnEnvironment(environment),
+			env: dockerPath === getContainerWrapperPath() ? getContainerWrapperEnvironment(spawnEnvironment) : spawnEnvironment,
 		});
 	}
 
@@ -2019,8 +2074,8 @@ export class DevContainerAgentHostMainService extends DevContainerAgentHostServi
 	}
 
 	protected override async _sharesClientNetwork(token: CancellationToken, engine: DevContainerEngine): Promise<boolean> {
-		if (engine === 'wslc') {
-			// WSLc runs containers in a WSL virtual machine on this computer.
+		if (engine === 'wslc' || engine === 'appleContainer') {
+			// WSLc runs containers in a WSL virtual machine and Apple's container each in its own virtual machine on this computer.
 			return true;
 		}
 		try {
