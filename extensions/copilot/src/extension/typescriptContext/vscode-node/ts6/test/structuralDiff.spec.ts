@@ -37,7 +37,17 @@ suite('TypeScript 6 structural diff', () => {
 	const provider = new TS6StructuralDiffProvider(serve);
 	defineStructuralDiffCases(createCompute(() => provider, uri));
 
-	test('sends the backing file of a Git snapshot, both texts and the change offsets', async () => {
+	test('parses the contents of a TypeScript React document as TSX, also when its name has no extension', async () => {
+		const compute = createCompute(() => provider, uri);
+		const fileUri = vscode.Uri.from({ scheme: 'untitled', path: 'Untitled-1' });
+		// Parsed as TypeScript, the backtick in the JSX text would start a template literal that contains the rest of the file.
+		const original = 'export function View() {\n\treturn <p>Press ` to open the console</p>;\n}\n\nexport function helper() {\n\treturn 1;\n}\n';
+		const modified = original.replace('return 1', 'return 2');
+		const result = await compute(original, modified, [{ originalRange: rangeOf(original, '1'), modifiedRange: rangeOf(modified, '2') }], fileUri, 'typescriptreact', fileUri);
+		assert.deepStrictEqual(result.root.children.map(node => node.modifiedItem?.name), ['helper']);
+	});
+
+	test('sends the backing file of a Git snapshot, how to parse it, both texts and the change offsets', async () => {
 		const requests: protocol.StructuralDiffRequestArgs[] = [];
 		const provider = new TS6StructuralDiffProvider(async args => {
 			requests.push(args);
@@ -54,6 +64,7 @@ suite('TypeScript 6 structural diff', () => {
 			result: undefined,
 			requests: [{
 				fileName: uri.fsPath,
+				scriptKind: protocol.StructuralDiffScriptKind.TS,
 				originalText: original,
 				modifiedText: modified,
 				changes: [{ original: { start: 6, end: 12 }, modified: { start: 6, end: 11 } }],
@@ -156,7 +167,7 @@ suite('TypeScript 6 structural diff', () => {
 	}
 
 	test('stops the analysis in the server plugin once the request is cancelled', () => {
-		const args = { fileName: uri.fsPath, originalText: 'const x = 1;', modifiedText: 'const x = 2;', changes: [] };
+		const args = { fileName: uri.fsPath, scriptKind: protocol.StructuralDiffScriptKind.TS, originalText: 'const x = 1;', modifiedText: 'const x = 2;', changes: [] };
 		const token = { isCancellationRequested: () => true, throwIfCancellationRequested: () => { throw new ts.OperationCanceledException(); } };
 		assert.throws(() => computeStructuralDiff(args, token), ts.OperationCanceledException);
 	});

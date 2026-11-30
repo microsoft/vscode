@@ -15,15 +15,23 @@ export namespace StructuralDiffDocuments {
 
 	/**
 	 * Returns the name of the file whose version the modified document shows, or `undefined` if the document is not
-	 * a TypeScript document. The name decides how both texts are parsed, names the root item and identifies test
-	 * files; the file is not read. Documents without a backing file, for example those of a pull request, are named
-	 * by their path.
+	 * a TypeScript document. The file gives the root item its name and identifies test files; it is not read.
+	 * Documents without a backing file, for example those of a pull request, are named by their path.
 	 */
 	export function getFileName(document: vscode.TextDocument): string | undefined {
 		if (!isTypeScript(document)) {
 			return undefined;
 		}
 		return (getBackingFile(document) ?? document.uri).fsPath;
+	}
+
+	/**
+	 * Returns whether the texts of a TypeScript document are parsed as TSX. Like in the TypeScript extension, this
+	 * follows the language of the document rather than the extension of its file, which documents without a file,
+	 * for example untitled ones, lack.
+	 */
+	export function isTypeScriptReact(document: vscode.TextDocument): boolean {
+		return document.languageId === 'typescriptreact';
 	}
 
 	/**

@@ -43,6 +43,7 @@ export class TS6StructuralDiffProvider implements vscode.StructuralDiffProvider,
 		const toOffsets = (document: vscode.TextDocument, range: vscode.Range): protocol.OffsetRange => ({ start: document.offsetAt(range.start), end: document.offsetAt(range.end) });
 		const response = await this.request({
 			fileName,
+			scriptKind: StructuralDiffDocuments.isTypeScriptReact(modifiedDocument) ? protocol.StructuralDiffScriptKind.TSX : protocol.StructuralDiffScriptKind.TS,
 			originalText: originalDocument.getText(),
 			modifiedText: modifiedDocument.getText(),
 			changes: context.changes.map(change => ({
