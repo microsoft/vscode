@@ -6,7 +6,7 @@
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AgentsModeWorkspaceService } from '../../configuration/browser/agents/agentsModeWorkspaceService.js';
-import { IAgentsModeService, IAgentsModeWillChangeEvent } from '../common/agentsMode.js';
+import { IAgentsModeService, IAgentsModeStartSession, IAgentsModeWillChangeEvent } from '../common/agentsMode.js';
 
 /**
  * Switches the window's {@link AgentsModeWorkspaceService} into and out of Agents mode. The window's
@@ -25,6 +25,7 @@ export class AgentsModeService implements IAgentsModeService {
 	constructor(
 		private readonly workspaceService: AgentsModeWorkspaceService,
 		readonly startScope: URI | undefined,
+		readonly startSession: IAgentsModeStartSession | undefined,
 	) {
 		this.onWillChange = workspaceService.onWillChangeAgentsMode;
 		this.onDidChange = workspaceService.onDidChangeAgentsMode;

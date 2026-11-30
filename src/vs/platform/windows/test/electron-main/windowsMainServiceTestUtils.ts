@@ -44,14 +44,15 @@ import { IWorkspacesHistoryMainService } from '../../../workspaces/electron-main
 import { IWorkspacesManagementMainService } from '../../../workspaces/electron-main/workspacesManagementMainService.js';
 import { IFolderLocationsMainService } from '../../electron-main/folderLocationsMainService.js';
 import { CodeWindow } from '../../electron-main/windowImpl.js';
-import { IWindowsMainService } from '../../electron-main/windows.js';
+import { IWindowsMainService, OpenContext } from '../../electron-main/windows.js';
 import { WindowsMainService } from '../../electron-main/windowsMainService.js';
 
 /**
  * Opens an empty window through the native main-process services without creating a browser window,
- * optionally scoped in Agents mode to `agentsModeScope`, and returns the configuration the window loads with.
+ * optionally scoped in Agents mode to `agentsModeScope` or to `agentsModeSession`, and returns the configuration the window loads with.
+ * With `restoreEmptyWindowBackup`, the window opens on startup by restoring an empty window backup instead.
  */
-export async function openEmptyWindowForAgentsModeTest(agentsModeScope?: string) {
+export async function openEmptyWindowForAgentsModeTest(agentsModeScope?: string, agentsModeSession?: { readonly session: string; readonly chat?: string }, restoreEmptyWindowBackup?: boolean) {
 	const store = new DisposableStore();
 	const testDir = await mkdtemp(join(tmpdir(), 'openWindowAgentsMode-'));
 	try {
@@ -65,12 +66,12 @@ export async function openEmptyWindowForAgentsModeTest(agentsModeScope?: string)
 		services.stub(ILoggerMainService, { getLogLevel: () => LogLevel.Info, getGlobalLoggers: () => [] });
 		services.stub(IStateService, new InMemoryTestStateMainService());
 		services.stub(IPolicyService, new NullPolicyService());
-		services.stub(IEnvironmentMainService, { args: { _: [] }, userHome: home, tmpDir: home, logsHome: home });
+		services.stub(IEnvironmentMainService, { args: { _: [] }, userHome: home, tmpDir: home, logsHome: home, backupHome: testDir });
 		services.stub(IUserDataProfilesMainService, { defaultProfile, profiles: [defaultProfile], profilesHome: home, getProfileForWorkspace: () => undefined, setProfileForWorkspace: async () => { } });
 		services.stub(ILifecycleMainService, { onBeforeCloseWindow: Event.None, onBeforeShutdown: Event.None, onWillShutdown: Event.None, onWillLoadWindow: Event.None, registerWindow: () => { } });
-		services.stub(IBackupMainService, { registerEmptyWindowBackup: () => testDir });
+		services.stub(IBackupMainService, { registerEmptyWindowBackup: () => testDir, getEmptyWindowBackups: () => restoreEmptyWindowBackup ? [{ backupFolder: 'restored' }] : [] });
 		services.stub(IWorkspacesHistoryMainService, { addRecentlyOpened: async () => { } });
-		services.stub(IWorkspacesManagementMainService, { onDidEnterWorkspace: Event.None });
+		services.stub(IWorkspacesManagementMainService, { onDidEnterWorkspace: Event.None, getUntitledWorkspaces: () => [] });
 		services.stub(IDialogMainService, {});
 		services.stub(IFileService, {});
 		services.stub(IProtocolMainService, {});
@@ -110,12 +111,24 @@ export async function openEmptyWindowForAgentsModeTest(agentsModeScope?: string)
 
 		const nativeHost = store.add(services.createInstance<NativeHostMainService>(new SyncDescriptor(NativeHostMainService)));
 		try {
-			await nativeHost.openWindow(undefined, { agentsModeScope: agentsModeScope ? URI.parse(agentsModeScope) : undefined });
+			const agentsModeOptions = {
+				agentsModeScope: agentsModeScope ? URI.parse(agentsModeScope) : undefined,
+				agentsModeSession: agentsModeSession && { session: URI.parse(agentsModeSession.session), chat: agentsModeSession.chat ? URI.parse(agentsModeSession.chat) : undefined },
+			};
+			if (restoreEmptyWindowBackup) {
+				await windowsMainService.open({ context: OpenContext.API, cli: { _: [] }, forceNewWindow: true, initialStartup: true, ...agentsModeOptions });
+			} else {
+				await nativeHost.openWindow(undefined, agentsModeOptions);
+			}
 			assert.ok(configuration, 'The requested window was loaded');
 			return {
 				empty: !configuration.workspace,
 				agentsMode: configuration.agentsMode,
 				agentsModeScope: configuration.agentsModeScope ? URI.revive(configuration.agentsModeScope).toString() : undefined,
+				agentsModeSession: configuration.agentsModeSession && {
+					session: URI.revive(configuration.agentsModeSession.session).toString(),
+					chat: configuration.agentsModeSession.chat ? URI.revive(configuration.agentsModeSession.chat).toString() : undefined,
+				},
 			};
 		} finally {
 			onDidClose.fire();

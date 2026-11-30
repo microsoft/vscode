@@ -17,7 +17,7 @@ import { IWorkspaceContextService, WorkbenchMode } from '../../../../../platform
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { getKnownSessionApplicationIdOrOther, getSessionApplication, UNKNOWN_SESSION_APPLICATION_ID } from '../../../../services/sessions/common/sessionApplication.js';
-import { ISession, ISessionEnvironment } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionEnvironment } from '../../../../services/sessions/common/session.js';
 import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
@@ -46,9 +46,17 @@ export interface IInboxWorkspaceFilter {
 	readonly workspaceRow?: true;
 }
 
+/** A session the scope bar picks, by its resource and, for one of its nested sessions, the chat's. */
+export interface IInboxSessionFilter {
+	readonly resource: string;
+	readonly chat?: string;
+}
+
 export interface IInboxScope {
 	readonly environment?: { readonly id: string; readonly label: string };
 	readonly workspace?: IInboxWorkspaceFilter | 'none';
+	/** The session the list shows alone, picked only in a window opened for it. It clears {@link environment} and {@link workspace}. */
+	readonly session?: IInboxSessionFilter;
 }
 
 export function getInboxWorkspaceFilter(session: ISession, reader?: IReader): IInboxWorkspaceFilter | undefined {
@@ -81,9 +89,13 @@ function isInboxScope(value: unknown): value is IInboxScope {
 	}
 	const environment = 'environment' in value ? value.environment : undefined;
 	const workspace = 'workspace' in value ? value.workspace : undefined;
-	return (environment === undefined || typeof environment === 'object' && environment !== null
-		&& 'id' in environment && typeof environment.id === 'string' && environment.id.length > 0
-		&& 'label' in environment && typeof environment.label === 'string')
+	const session = 'session' in value ? value.session : undefined;
+	return (session === undefined || typeof session === 'object' && session !== null
+		&& 'resource' in session && typeof session.resource === 'string' && session.resource.length > 0
+		&& (!('chat' in session) || session.chat === undefined || typeof session.chat === 'string' && session.chat.length > 0))
+		&& (environment === undefined || typeof environment === 'object' && environment !== null
+			&& 'id' in environment && typeof environment.id === 'string' && environment.id.length > 0
+			&& 'label' in environment && typeof environment.label === 'string')
 		&& (workspace === undefined || workspace === 'none' || typeof workspace === 'object' && workspace !== null
 			&& 'environment' in workspace && typeof workspace.environment === 'string'
 			&& 'resource' in workspace && typeof workspace.resource === 'string' && workspace.resource.length > 0
@@ -321,7 +333,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	private _inboxScope: IInboxScope = {};
 	private _worktree: string | undefined;
 	get inboxScope(): IInboxScope { return this._inboxScope; }
-	get hasInboxScope(): boolean { return this._inboxScope.workspace !== undefined || this._inboxScope.environment !== undefined; }
+	get hasInboxScope(): boolean { return this._inboxScope.workspace !== undefined || this._inboxScope.environment !== undefined || this._inboxScope.session !== undefined; }
 	get hasInboxWorkspaceScope(): boolean { return !!this._inboxScope.workspace && this._inboxScope.workspace !== 'none'; }
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange = this._onDidChange.event;
@@ -411,7 +423,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	private static pickInInboxScope(scope: IInboxScope, workspace: IInboxWorkspaceFilter | undefined, extUri: IExtUri): IInboxScope | undefined {
 		const { environment, workspace: current } = scope;
 		const keepsEnvironment = !workspace || !environment || environment.id === workspace.environment;
-		if (keepsEnvironment && (workspace ? current && current !== 'none' && SessionsListFilters.isSameWorkspace(current, workspace, extUri) : current === undefined)) {
+		if (!scope.session && keepsEnvironment && (workspace ? current && current !== 'none' && SessionsListFilters.isSameWorkspace(current, workspace, extUri) : current === undefined)) {
 			return undefined;
 		}
 		return { environment: keepsEnvironment ? environment : undefined, workspace };
@@ -425,6 +437,28 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		const scope = SessionsListFilters.pickInInboxScope(SessionsListFilters.readStoredInboxScope(storageService, logService), workspace, extUri);
 		if (scope) {
 			SessionsListFilters.storeInboxScope(storageService, scope.workspace !== undefined || scope.environment !== undefined ? JSON.stringify(scope) : undefined);
+		}
+	}
+
+	/**
+	 * Picks `session` in the window's stored pick, as {@link pickStoredInboxWorkspace} picks a workspace, which clears the
+	 * picked environment and workspace.
+	 */
+	static pickStoredInboxSession(storageService: IStorageService, session: IInboxSessionFilter): void {
+		SessionsListFilters.storeInboxScope(storageService, JSON.stringify({ session } satisfies IInboxScope));
+	}
+
+	/** Whether the window has a stored pick, as {@link hasInboxScope} tells it for a view's filters. */
+	static hasStoredInboxScope(storageService: IStorageService, logService: ILogService): boolean {
+		const scope = SessionsListFilters.readStoredInboxScope(storageService, logService);
+		return scope.workspace !== undefined || scope.environment !== undefined || scope.session !== undefined;
+	}
+
+	/** Picks All Workspaces in the window's stored pick where it picks `session` or one of its nested sessions; any other pick stays. */
+	static unpickStoredInboxSession(storageService: IStorageService, logService: ILogService, extUri: IExtUri, session: URI): void {
+		const picked = SessionsListFilters.readStoredInboxScope(storageService, logService).session;
+		if (picked && extUri.isEqual(URI.parse(picked.resource), session)) {
+			SessionsListFilters.storeInboxScope(storageService, undefined);
 		}
 	}
 
@@ -538,9 +572,35 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		this.save();
 	}
 
+	/** Picks `workspace`, keeping the picked environment. It clears a {@link IInboxScope.session session} pick. */
 	setInboxWorkspace(workspace: IInboxScope['workspace']): void {
-		this._inboxScope = { ...this._inboxScope, workspace };
+		const { session: _session, ...scope } = this._inboxScope;
+		this._inboxScope = { ...scope, workspace };
 		this.save();
+	}
+
+	/** Picks `session`, which the list then shows alone, in any environment and workspace. */
+	pickInboxSession(session: IInboxSessionFilter): void {
+		this._inboxScope = { session };
+		this.save();
+	}
+
+	/** Whether the pick is `session`, or one of its nested sessions where `session` has no chat. */
+	isInboxScopeSession(session: { readonly resource: URI; readonly chat?: URI }): boolean {
+		const picked = this._inboxScope.session;
+		const extUri = this.uriIdentityService.extUri;
+		return !!picked && extUri.isEqual(URI.parse(picked.resource), session.resource)
+			&& (!session.chat || !!picked.chat && extUri.isEqual(URI.parse(picked.chat), session.chat));
+	}
+
+	/** The nested session of `session` the scope bar picks, which the list shows alone, without `session`'s row. */
+	getInboxScopeChat(session: ISession, reader?: IReader): IChat | undefined {
+		const chat = this._inboxScope.session?.chat;
+		if (!chat) {
+			return undefined;
+		}
+		const resource = URI.parse(chat);
+		return session.chats.read(reader).find(candidate => this.uriIdentityService.extUri.isEqual(candidate.resource, resource));
 	}
 
 	/**
@@ -564,11 +624,17 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	}
 
 	/**
-	 * Whether `session` is in the picked environment and workspace. A {@link IInboxWorkspaceFilter.workspaceRow workspace row}
+	 * Whether `session` is in the picked environment and workspace, or is the picked {@link IInboxScope.session session}. A {@link IInboxWorkspaceFilter.workspaceRow workspace row}
 	 * matches the sessions created in its file, also under a name the file had before, as `workspaces` knows it.
 	 */
 	matchesInboxScope(session: ISession, reader?: IReader, workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>): boolean {
-		const { environment, workspace } = this._inboxScope;
+		const { environment, workspace, session: picked } = this._inboxScope;
+		if (picked) {
+			// A nested session matches through the session it is in now, as it can move to another
+			return picked.chat
+				? this.getInboxScopeChat(session, reader) !== undefined
+				: this.uriIdentityService.extUri.isEqual(session.resource, URI.parse(picked.resource));
+		}
 		if (environment && session.environment !== environment.id) {
 			return false;
 		}

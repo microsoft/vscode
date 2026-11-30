@@ -17,7 +17,7 @@ import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { getSessionApplication } from '../../../../../services/sessions/common/sessionApplication.js';
 import { ISession, ISessionEnvironment, ISessionWorkspace } from '../../../../../services/sessions/common/session.js';
-import { buildTestSession, buildTestWorkspace, getTestWorkspaceFile } from '../../common/testSessionBuilder.js';
+import { buildTestSession, buildTestWorkspace, getTestChatResource, getTestWorkspaceFile } from '../../common/testSessionBuilder.js';
 import { IRecentSessionWorkspace } from '../../../common/sessionWorkspaces.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchMode } from '../../../../../../platform/workspace/common/workspace.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -447,6 +447,49 @@ suite('SessionsListFilters', () => {
 			caseSensitive: caseSensitive.matchesInboxScope(session),
 			otherEnvironment: ignoreCase.isSameInboxWorkspace(picked, { ...picked, environment: 'ssh:work' }),
 		}, { ignoreCase: true, caseSensitive: false, otherEnvironment: false });
+	});
+
+	test('a session pick matches only that session, whatever its workspace or environment, and a nested-session pick only the session it is in', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const filters = createFilters(storage);
+		const sessions = [
+			buildTestSession({ id: 'picked', title: 'Picked', workspace: 'app', environment: 'ssh:work', chats: [{ id: 'side', title: 'Side' }] }).session,
+			buildTestSession({ id: 'sameWorkspace', title: 'Same workspace', workspace: 'app', environment: 'ssh:work' }).session,
+			buildTestSession({ id: 'quick', title: 'Quick', isQuickChat: true }).session,
+		];
+		const picked = sessions[0];
+		const side = getTestChatResource('picked', 'side');
+		const visible = () => sessions.filter(session => filters.matchesInboxScope(session)).map(session => session.sessionId);
+		filters.setInboxEnvironment({ id: 'local', label: 'This Computer' });
+		filters.pickInboxSession({ resource: picked.resource.toString() });
+		const session = { scope: filters.inboxScope, visible: visible(), chat: filters.getInboxScopeChat(picked)?.resource.toString(), isPicked: filters.isInboxScopeSession({ resource: picked.resource }) };
+		SessionsListFilters.pickStoredInboxSession(storage, { resource: picked.resource.toString(), chat: side.toString() });
+		const nested = { scope: filters.inboxScope, visible: visible(), chat: filters.getInboxScopeChat(picked)?.resource.toString(), isPicked: filters.isInboxScopeSession({ resource: picked.resource, chat: side }) };
+		filters.pickInboxWorkspace(getInboxWorkspaceFilter(sessions[1]));
+		assert.deepStrictEqual({ session, nested, workspacePicked: { scope: filters.inboxScope, visible: visible(), isPicked: filters.isInboxScopeSession({ resource: picked.resource }) } }, {
+			session: { scope: { session: { resource: picked.resource.toString() } }, visible: ['picked'], chat: undefined, isPicked: true },
+			// The view follows the window's stored pick, as a window opened for a nested session writes it
+			nested: { scope: { session: { resource: picked.resource.toString(), chat: side.toString() } }, visible: ['picked'], chat: side.toString(), isPicked: true },
+			// Picking a workspace clears the session
+			workspacePicked: { scope: { environment: undefined, workspace: getInboxWorkspaceFilter(sessions[1]) }, visible: ['picked', 'sameWorkspace'], isPicked: false },
+		});
+	});
+
+	test('a stored session pick that is not valid reads as All Workspaces', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const read = (value: unknown) => {
+			storage.store('sessionsListControl.inboxScope', JSON.stringify(value), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			return createFilters(storage).inboxScope;
+		};
+		assert.deepStrictEqual({
+			valid: read({ session: { resource: 'vscode-session://session/a', chat: 'vscode-session://session/a/chat/b' } }),
+			noResource: read({ session: { resource: '' } }),
+			badChat: read({ session: { resource: 'vscode-session://session/a', chat: 1 } }),
+		}, {
+			valid: { session: { resource: 'vscode-session://session/a', chat: 'vscode-session://session/a/chat/b' } },
+			noResource: {},
+			badChat: {},
+		});
 	});
 
 	test('Inbox scope persists, resets and restores independently of ordinary environment filters', () => {

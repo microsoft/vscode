@@ -127,6 +127,10 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
 	 * Opens an empty window in Agents mode, showing the sessions of this folder.
 	 */
 	readonly agentsModeScope?: URI;
+	/**
+	 * Opens an empty window in Agents mode, showing this session, or this chat of it.
+	 */
+	readonly agentsModeSession?: { readonly session: URI; readonly chat?: URI };
 	readonly forceTempProfile?: boolean;
 	/**
 	 * A chat session to open in the window that opens the only

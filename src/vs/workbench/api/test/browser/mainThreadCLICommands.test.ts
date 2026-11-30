@@ -14,14 +14,14 @@ import '../../browser/mainThreadCLICommands.js';
 suite('Remote CLI window open command', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('does not forward the Agents mode scope to an empty window', async () => {
+	test('does not forward the Agents mode scope or session to an empty window', async () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		const calls: { command: string; args: unknown[] }[] = [];
 		instantiationService.stub(ICommandService, {
 			executeCommand: async (command: string, ...args: unknown[]) => { calls.push({ command, args }); return undefined; },
 		});
-		const options: IOpenEmptyWindowOptions = { forceReuseWindow: true, agentsModeScope: URI.file('/workspace') };
+		const options: IOpenEmptyWindowOptions = { forceReuseWindow: true, agentsModeScope: URI.file('/workspace'), agentsModeSession: { session: URI.parse('copilotcli:/s1') } };
 		await instantiationService.invokeFunction(CommandsRegistry.getCommand('_remoteCLI.windowOpen')!.handler, [], options);
-		assert.deepStrictEqual(calls, [{ command: '_files.newWindow', args: [{ forceReuseWindow: true, agentsModeScope: undefined }] }]);
+		assert.deepStrictEqual(calls, [{ command: '_files.newWindow', args: [{ forceReuseWindow: true, agentsModeScope: undefined, agentsModeSession: undefined }] }]);
 	});
 });

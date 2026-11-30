@@ -67,6 +67,8 @@ export const SessionsListFocusedChatItemContext = new RawContextKey<boolean>('se
 export const SessionItemInGroupContext = new RawContextKey<boolean>('sessionItem.inGroup', false);
 export const SessionItemInExternalSectionContext = new RawContextKey<boolean>('sessionItem.inExternalSection', false);
 export const SessionItemIsCloudContext = new RawContextKey<boolean>('sessionItem.isCloud', false);
+/** Whether the session of a session or chat row runs on this computer. */
+export const SessionItemIsLocalContext = new RawContextKey<boolean>('sessionItem.isLocal', false);
 export const SessionItemCanImportContext = new RawContextKey<boolean>('sessionItem.canImport', false);
 /** Whether the session item is the session of an automation run. */
 export const SessionItemIsAutomationContext = new RawContextKey<boolean>('sessionItem.isAutomation', false);

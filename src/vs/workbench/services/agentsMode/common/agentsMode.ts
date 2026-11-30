@@ -47,6 +47,14 @@ export interface IAgentsModeService {
 	readonly startScope: URI | undefined;
 
 	/**
+	 * The session, or the chat of it, that the window starts on in Agents mode,
+	 * when it was opened as an empty window to show it. Set for the window's
+	 * lifetime; a window restored after a restart has none. Never set together
+	 * with {@link startScope}.
+	 */
+	readonly startSession: IAgentsModeStartSession | undefined;
+
+	/**
 	 * Whether the window is in Agents mode.
 	 */
 	readonly isActive: boolean;
@@ -75,6 +83,14 @@ export interface IAgentsModeService {
 }
 
 /**
+ * A session, or a chat of it, that an Agents mode window starts on.
+ */
+export interface IAgentsModeStartSession {
+	readonly session: URI;
+	readonly chat?: URI;
+}
+
+/**
  * The Agents mode of a window that can't switch into it, such as a web, remote or Agents window,
  * or an editor window that didn't opt in when it started.
  */
@@ -85,6 +101,7 @@ export class NullAgentsModeService implements IAgentsModeService {
 	readonly isSupported = false;
 	readonly windowFolders: readonly URI[] = [];
 	readonly startScope = undefined;
+	readonly startSession = undefined;
 	readonly isActive = false;
 	readonly onWillChange: Event<IAgentsModeWillChangeEvent> = Event.None;
 	readonly onDidChange: Event<boolean> = Event.None;

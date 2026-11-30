@@ -8,7 +8,7 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { createInstantHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, observableSignalFromEvent } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReader, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { ActionListItemKind, IActionListItem, IActionListOptions } from '../../../../../platform/actionWidget/browser/actionList.js';
@@ -22,11 +22,20 @@ import { createSessionPickerToolbar } from '../chat/sessionPickerToolbar.js';
 import { WORKSPACE_PICKER_LIST_OPTIONS } from '../chat/sessionWorkspacePicker.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { getInboxWorkspaceOptions, getSessionEnvironments, IInboxWorkspaceFilter, LOCAL_SESSIONS_ENVIRONMENT, SessionsListFilters } from './sessionsListFilters.js';
+import { IAgentsModeWindowSession } from './sessionsWindowScopeController.js';
 
 interface IInboxScopePickerItem {
 	readonly checked: boolean;
 	readonly run: () => void;
 }
+
+/** The session a window was opened for in Agents mode, which the bar offers first until the user removes it. */
+export interface ISessionsInboxScopeWindowSession {
+	readonly windowSession: IObservable<IAgentsModeWindowSession | undefined>;
+	removeWindowSession(): void;
+}
+
+const SESSION_SCOPE_ICON = Codicon.commentDiscussion;
 
 function getEnvironmentIcon(environment: string): ThemeIcon {
 	return environment === LOCAL_SESSIONS_ENVIRONMENT ? Codicon.deviceDesktop : environment === 'cloud' ? Codicon.cloud : Codicon.remote;
@@ -57,6 +66,8 @@ export class SessionsInboxScope extends Disposable {
 		 * groupings: the bar then shows them without letting the user change them.
 		 */
 		private readonly fixed: IObservable<boolean>,
+		/** The session the window was opened for, if any; nothing else puts a session in the bar. */
+		windowSession: ISessionsInboxScopeWindowSession | undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
@@ -103,8 +114,25 @@ export class SessionsInboxScope extends Disposable {
 				hasQuickChats: catalog.some(session => (!scope.environment || scope.environment.id === session.environment) && session.isQuickChat?.read(reader)),
 			};
 		});
+		const sessionLabel = (reader: IReader | undefined) => {
+			const picked = options.read(reader).scope.session;
+			if (!picked) {
+				return undefined;
+			}
+			const session = sessions.read(reader).find(candidate => filters.isInboxScopeSession({ resource: candidate.resource }));
+			const chat = session && picked.chat ? filters.getInboxScopeChat(session, reader) : undefined;
+			const stored = windowSession?.windowSession.read(reader);
+			return chat?.title.read(reader)
+				?? (picked.chat ? undefined : session?.title.read(reader))
+				?? (stored?.label || undefined)
+				?? localize('session', "Session");
+		};
 		const workspaceLabel = derived(this, reader => {
 			const { scope, workspaces, environments } = options.read(reader);
+			const pickedSession = sessionLabel(reader);
+			if (pickedSession !== undefined) {
+				return pickedSession;
+			}
 			if (scope.workspace === undefined) {
 				return localize('allWorkspaces', "All Workspaces");
 			}
@@ -167,11 +195,13 @@ export class SessionsInboxScope extends Disposable {
 			workspace.trigger.setAttribute('aria-label', inInbox ? localize('workspaceScopeLabel', "Filter Inbox by Workspace: {0}", workspaceText) : localize('sessionsWorkspaceScopeLabel', "Scope Sessions to Workspace: {0}", workspaceText));
 			environment.trigger.setAttribute('aria-label', inInbox ? localize('environmentScopeLabel', "Filter Inbox by Environment: {0}", environmentText) : localize('sessionsEnvironmentScopeLabel', "Filter Sessions by Environment: {0}", environmentText));
 			const scope = options.read(reader).scope;
-			workspaceIcon.className = ThemeIcon.asClassName(getCompactCodicon(scope.workspace === 'none' ? getNoWorkspaceChoicePresentation(undefined).icon : Codicon.folder));
+			workspaceIcon.className = ThemeIcon.asClassName(scope.session ? SESSION_SCOPE_ICON : getCompactCodicon(scope.workspace === 'none' ? getNoWorkspaceChoicePresentation(undefined).icon : Codicon.folder));
 			environmentIcon.className = ThemeIcon.asClassName(getCompactCodicon(scope.environment ? getEnvironmentIcon(scope.environment.id) : Codicon.globe));
-			const workspaceTooltip = scope.workspace && scope.workspace !== 'none'
-				? localize('workspaceScopeDescription', "{0}: {1}", workspaceText, scope.workspace.description ?? scope.workspace.resource)
-				: workspaceText;
+			const workspaceTooltip = scope.session
+				? localize('sessionScopeDescription', "Session: {0}", workspaceText)
+				: scope.workspace && scope.workspace !== 'none'
+					? localize('workspaceScopeDescription', "{0}: {1}", workspaceText, scope.workspace.description ?? scope.workspace.resource)
+					: workspaceText;
 			const isFixed = fixed.read(reader);
 			for (const [picker, tooltip] of [[workspace, workspaceTooltip], [environment, environmentText]] as const) {
 				picker.action.enabled = !isFixed;
@@ -191,12 +221,27 @@ export class SessionsInboxScope extends Disposable {
 
 		const pickWorkspace = () => {
 			const { scope, workspaces, environments, hasQuickChats } = options.get();
-			const items: IActionListItem<IInboxScopePickerItem>[] = [{
+			const items: IActionListItem<IInboxScopePickerItem>[] = [];
+			const offered = windowSession?.windowSession.get();
+			if (offered) {
+				const label = scope.session && filters.isInboxScopeSession(offered) ? workspaceLabel.get() : offered.label || localize('session', "Session");
+				items.push({
+					kind: ActionListItemKind.Action,
+					label,
+					group: { title: '', icon: SESSION_SCOPE_ICON },
+					item: { checked: filters.isInboxScopeSession(offered), run: () => filters.pickInboxSession({ resource: offered.resource.toString(), chat: offered.chat?.toString() }) },
+					onRemove: () => {
+						windowSession!.removeWindowSession();
+						status(localize('sessionRemoved', "Removed {0} from this window's workspaces filter", label));
+					},
+				}, { kind: ActionListItemKind.Separator, label: '' });
+			}
+			items.push({
 				kind: ActionListItemKind.Action,
 				label: localize('allWorkspaces', "All Workspaces"),
 				group: { title: '', icon: Codicon.folder },
-				item: { checked: scope.workspace === undefined, run: () => filters.setInboxWorkspace(undefined) },
-			}];
+				item: { checked: scope.workspace === undefined && scope.session === undefined, run: () => filters.setInboxWorkspace(undefined) },
+			});
 			if (hasQuickChats || scope.workspace === 'none') {
 				items.push({
 					kind: ActionListItemKind.Action,
@@ -222,6 +267,8 @@ export class SessionsInboxScope extends Disposable {
 				showFilter: true,
 				focusFilterOnOpen: true,
 				filterPlaceholder: localize('searchWorkspaces', "Search"),
+				// Removing the window's session must not also pick it
+				stopToolbarPointerPropagation: true,
 			}, announce);
 		};
 		const pickEnvironment = () => {

@@ -91,6 +91,7 @@ interface IOpenBrowserWindowOptions {
 
 	readonly agentsMode?: boolean;
 	readonly agentsModeScope?: URI;
+	readonly agentsModeSession?: { readonly session: URI; readonly chat?: URI };
 }
 
 interface IEmptyWindowToRestore extends IEmptyWindowBackupInfo {
@@ -302,7 +303,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 		const forceReuseWindow = options?.forceReuseWindow;
 		const forceNewWindow = !forceReuseWindow;
 
-		return this.open({ ...openConfig, cli, forceEmpty, forceNewWindow, forceReuseWindow, remoteAuthority, forceTempProfile: options?.forceTempProfile, forceProfile: options?.forceProfile, agentsModeScope: options?.agentsModeScope });
+		return this.open({ ...openConfig, cli, forceEmpty, forceNewWindow, forceReuseWindow, remoteAuthority, forceTempProfile: options?.forceTempProfile, forceProfile: options?.forceProfile, agentsModeScope: options?.agentsModeScope, agentsModeSession: options?.agentsModeSession });
 	}
 
 	openExistingWindow(window: ICodeWindow, openConfig: IOpenConfiguration): void {
@@ -851,8 +852,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			emptyWindowBackupInfo,
 			forceProfile: openConfig.forceProfile,
 			forceTempProfile: openConfig.forceTempProfile,
-			agentsMode: emptyWindowBackupInfo ? emptyWindowBackupInfo.agentsMode : !!openConfig.agentsModeScope,
-			agentsModeScope: emptyWindowBackupInfo ? undefined : openConfig.agentsModeScope
+			agentsMode: emptyWindowBackupInfo ? emptyWindowBackupInfo.agentsMode : !!(openConfig.agentsModeScope || openConfig.agentsModeSession),
+			agentsModeScope: emptyWindowBackupInfo ? undefined : openConfig.agentsModeScope,
+			agentsModeSession: emptyWindowBackupInfo ? undefined : openConfig.agentsModeSession
 		});
 	}
 
@@ -1692,6 +1694,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			isSessionsWindow: isWorkspaceIdentifier(options.workspace) && isEqual(options.workspace.configPath, this.environmentMainService.agentSessionsWorkspace),
 			agentsMode: options.agentsMode || undefined,
 			agentsModeScope: options.agentsModeScope,
+			agentsModeSession: options.agentsModeSession,
 		};
 
 		// New window
