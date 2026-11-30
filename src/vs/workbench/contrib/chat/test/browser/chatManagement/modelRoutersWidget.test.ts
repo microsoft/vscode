@@ -134,7 +134,7 @@ suite('ModelRoutersWidget', () => {
 			});
 			observer.observe(container, { childList: true, subtree: true, characterData: true });
 		});
-		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), contextKeyService: instantiationService.get(IContextKeyService) };
+		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
 	test('lists this agent\'s routers with their routes, and finds them by a spaced or dashed query', () => {
@@ -366,7 +366,30 @@ suite('ModelRoutersWidget', () => {
 		type('Router name', 'Daily Driver');
 		const typed = changed();
 		type('Router name', '');
-		assert.deepStrictEqual({ opened, listed, typed, undone: changed() }, { opened: false, listed: false, typed: true, undone: false });
+		const undone = changed();
+		button('Cancel').click();
+		// Models listed while something typed is in the form are still what it opened with once that is undone.
+		listModels(model('claude-sonnet', 'Sonnet'));
+		button('Add Router').click();
+		type('Router name', 'Daily Driver');
+		listModels(model('claude-sonnet-later', 'Sonnet Later'));
+		type('Router name', '');
+		assert.deepStrictEqual({ opened, listed, typed, undone, undoneAfterListing: changed() }, { opened: false, listed: false, typed: true, undone: false, undoneAfterListing: false });
+	});
+
+	test('a router menu that waits on its file does not open over a menu asked for after it', async () => {
+		const { container, fileService, nextMenu, onDidShowMenu } = createWidget();
+		await fileService.writeFile(URI.file('/home/.agents/model-routers/broken.model-router.yaml'), VSBuffer.fromString('version: 1\n'));
+		const moreActions = (name: string) => container.querySelector<HTMLElement>(`[aria-label="More Actions for ${name}"]`)!;
+		const menus: string[] = [];
+		store.add(onDidShowMenu(labels => menus.push(labels.includes('Fix with AI') ? 'broken' : 'Daily Driver')));
+		moreActions('broken').click();
+		moreActions('Daily Driver').click();
+		// Asked for again, the menu of the router with the file opens once its file has been read.
+		const last = nextMenu();
+		moreActions('broken').click();
+		await last;
+		assert.deepStrictEqual(menus, ['Daily Driver', 'broken']);
 	});
 
 	test('a router whose file does not read as a router has no Edit... on its menu, as the form can\'t show it', async () => {

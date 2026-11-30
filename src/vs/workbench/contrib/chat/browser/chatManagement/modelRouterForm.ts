@@ -52,6 +52,13 @@ interface IModelRouterFormRoute {
 	readonly from?: number;
 }
 
+/** What the form holds, as it is saved. */
+interface IModelRouterFormInput {
+	readonly name: string;
+	readonly description: string;
+	readonly routes: IModelRouterFormRoute[];
+}
+
 function newRoute(model: IRoutableModel | undefined): IModelRouterFormRoute {
 	return { name: '', models: model ? [model.reference] : [], effort: undefined, contextSize: undefined, when: '', guidance: '', examples: [] };
 }
@@ -80,8 +87,10 @@ export class ModelRouterForm extends Disposable {
 	/** The fields of the routes that take text, in the order they are drawn. */
 	private routeInputs: InputBox[] = [];
 	private readonly changedContext: IContextKey<boolean>;
+	/** The routes the form opened with, which can be given a model when the agent lists its models. */
+	private readonly initialRoutes: readonly IModelRouterFormRoute[];
 	/** What the form held when it opened, once it has been drawn. */
-	private initialInput: string | undefined;
+	private initialInput: IModelRouterFormInput | undefined;
 
 	constructor(
 		parent: HTMLElement,
@@ -98,6 +107,7 @@ export class ModelRouterForm extends Disposable {
 		this.routes = existing
 			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', examples: route.examples, from }))
 			: [newRoute(this.models[0]), newRoute(this.models[1] ?? this.models[0])];
+		this.initialRoutes = [...this.routes];
 		const title = existing ? localize('modelRouterForm.editTitle', "Edit Model Router") : localize('modelRouterForm.title', "New Model Router");
 		this.element = DOM.append(parent, $('.mcp-config-form.model-router-form', { role: 'form', 'aria-label': title }));
 		this.changedContext = ModelRouterFormChangedContext.bindTo(this._register(contextKeyService.createScoped(this.element)));
@@ -137,16 +147,16 @@ export class ModelRouterForm extends Disposable {
 			}
 			this.models = models;
 			// A route drawn before there were models has none. Each starts on a different model, as it does in a form opened later.
-			const wasChanged = this.changedContext.get();
 			for (const route of this.routes) {
 				const model = route.models.length ? undefined : this.getUnusedModel();
 				if (model) {
 					route.models = [model.reference];
+					// A route the form opened with that is given its model now is still as it opened, whatever else has changed.
+					const initial = this.initialInput?.routes[this.initialRoutes.indexOf(route)];
+					if (initial && !initial.models.length) {
+						initial.models = [model.reference];
+					}
 				}
-			}
-			// Models given to routes before anything was typed are what the form opened with.
-			if (!wasChanged && this.initialInput !== undefined) {
-				this.initialInput = JSON.stringify(this.getInput());
 			}
 			this.renderRoutesKeepingFocus();
 		}));
@@ -162,14 +172,14 @@ export class ModelRouterForm extends Disposable {
 
 		// What is typed changes the form's fields: its selects and routes say so where they change.
 		this._register(DOM.addDisposableListener(this.element, DOM.EventType.INPUT, () => this.updateChanged()));
-		this.initialInput = JSON.stringify(this.getInput());
+		this.initialInput = this.getInput();
 		this.updateChanged();
 	}
 
 	/** Whether the form holds something other than what it opened with, which Escape then does not discard. */
 	private updateChanged(): void {
 		if (this.initialInput !== undefined) {
-			this.changedContext.set(JSON.stringify(this.getInput()) !== this.initialInput);
+			this.changedContext.set(JSON.stringify(this.getInput()) !== JSON.stringify(this.initialInput));
 		}
 	}
 
@@ -327,7 +337,7 @@ export class ModelRouterForm extends Disposable {
 		this.errorElement.style.display = message ? '' : 'none';
 	}
 
-	private getInput() {
+	private getInput(): IModelRouterFormInput {
 		return {
 			name: this.nameInput.value,
 			description: this.descriptionInput.value,

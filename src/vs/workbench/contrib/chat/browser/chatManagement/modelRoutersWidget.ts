@@ -322,6 +322,8 @@ export class ModelRoutersWidget extends Disposable {
 	private readonly routerRenderer: ModelRouterRenderer;
 	/** Counts the forms asked for, so that a router read for one that is no longer wanted is dropped. */
 	private formRequest = 0;
+	/** Counts router menus asked for, so that one asked for later is not covered by one that had to read its file first. */
+	private menuRequest = 0;
 
 	constructor(
 		private readonly host: IModelRoutersWidgetHost,
@@ -516,9 +518,12 @@ export class ModelRoutersWidget extends Disposable {
 		if (!item.file) {
 			return;
 		}
+		const menuRequest = ++this.menuRequest;
+		const formRequest = this.formRequest;
 		// A router the agent warns about can have a file with errors, which the form can't show. Open File and Fix with AI put it right.
 		const canEdit = this.viewModel.canEdit(item) && (!item.hasWarning || await this.viewModel.readsAsRouter(item));
-		if (this._store.isDisposed) {
+		// Another menu, or the form, was asked for while the file was read.
+		if (menuRequest !== this.menuRequest || formRequest !== this.formRequest || this._store.isDisposed) {
 			return;
 		}
 		const fileName = basename(item.file);
