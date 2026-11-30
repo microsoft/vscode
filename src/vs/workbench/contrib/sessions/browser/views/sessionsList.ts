@@ -2115,9 +2115,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const environments = grouping === SessionsGrouping.Environment
 			? getSessionEnvironments(this._sessionsProvidersService.getProviders().map(provider => provider.environment))
 			: [];
-		const workspaces = this.listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(!!scope) : undefined;
+		// The user's workspaces list without sessions unless a scope narrows the list, not merely as its scope filters show
+		const narrowed = this.isListNarrowedByScope();
+		const workspaces = this.listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(narrowed) : undefined;
 		// The user's own workspaces list even without sessions, as the separate Workspaces header lists them
-		const listedWorkspaceLabels = grouping === SessionsGrouping.Workspace && !workspaces && this._workspacesEnabled.get() && !this.hasFindPattern && !scope
+		const listedWorkspaceLabels = grouping === SessionsGrouping.Workspace && !workspaces && this._workspacesEnabled.get() && !this.hasFindPattern && !narrowed
 			? this.workspacesService.managedWorkspaces.get().map(workspace => this.getListedWorkspaceLabel(workspace))
 			: [];
 		const sections = groupSessionsForList(forSections, grouping, sorting, session => this.isSessionPinned(session), (s, srt) => this._sessionsListModelService.getSortKey(s, sortingToMode(srt)), archivedSectionLabel, this.groupExternalSessions, environments, session => this.getInboxSection(session), session => this.getInboxPriority(session), this.quickChatsInTimeGrouping, this.hasQuickChatsSection, workspaces, this.inboxPriorityOrder, listedWorkspaceLabels);
@@ -6025,6 +6027,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private appliesScopeFilters(reader?: IReader): boolean {
 		return !!(this.options.scopePickFixed?.read(reader) || this.options.scopeBar?.read(reader) || this.options.scopeChips?.read(reader));
+	}
+
+	/**
+	 * Whether a scope narrows the list now: the list's own, a session scope, or a workspace or environment picked in its
+	 * scope filters. Scope filters that show but pick nothing narrow nothing.
+	 */
+	private isListNarrowedByScope(): boolean {
+		return !!this.options.scoped?.get() || !!this.options.sessionScope?.get() || this.appliesScopeFilters() && this.filters.hasInboxScope;
 	}
 
 	/** Whether the list includes the session before its workspaces filter bar and its source filters apply. */
