@@ -205,6 +205,9 @@ export const AgentHostAutoAttachPullRequestsSettingId = 'chat.agentHost.experime
 /** Configuration key controlling whether the host shares identical read-only git commands and caps how many run at once. */
 export const AgentHostGitCoalesceReadsSettingId = 'chat.agentHost.git.coalesceReads';
 
+/** Configuration key controlling whether the host captures git checkpoints when a session starts and at the start and end of each turn. */
+export const AgentHostGitTurnCheckpointsSettingId = 'chat.agentHost.git.turnCheckpoints';
+
 /** Configuration key controlling whether providers prepare a turn alongside the turn-start checkpoint. */
 export const AgentHostOverlapProviderPreparationSettingId = 'chat.agentHost.experimental.overlapProviderPreparation';
 
