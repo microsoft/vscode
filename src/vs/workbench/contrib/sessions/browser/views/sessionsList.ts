@@ -1400,6 +1400,23 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
+		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			if (!this.isInboxLayout() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+				|| (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || !DOM.isHTMLElement(event.target)) {
+				return;
+			}
+			// Chromium dispatches accessibility expand/collapse actions to the row rather than the focused tree.
+			const element = indentGuides.getElement(event.target);
+			if (!element || !isSessionSection(element) || !this.tree.isCollapsible(element)) {
+				return;
+			}
+			DOM.EventHelper.stop(event, true);
+			if (event.key === 'ArrowRight') {
+				this.tree.expand(element);
+			} else {
+				this.tree.collapse(element);
+			}
+		}));
 		this.selectedSessions = observableFromEvent(this, this.tree.onDidChangeSelection,
 			() => this.tree.getSelection().filter((item): item is ISession => !!item && isSessionItem(item)));
 		this.findController = this._register(new SessionsListFindController(this.tree, this.searchFilter, this.contextViewService, {
