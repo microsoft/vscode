@@ -71,6 +71,24 @@ suite('ChatPlanAwareness', () => {
 		});
 	});
 
+	test('retiring models and variants in parentheses do not stand for their family', () => {
+		const model = (name: string, category: string, outputCost: number, extra?: Partial<IPlanModelInfo>): IPlanModelInfo => ({ vendor: 'copilot', family: name, id: name, name, isUserSelectable: true, category, outputCost, ...extra });
+		const retiring: Partial<IPlanModelInfo> = { warningText: { model_pending_deprecation: 'Retiring soon.' } };
+		const fastMode = model('Claude Opus 4.8 (fast mode) (preview)', 'powerful', 5000);
+		assert.deepStrictEqual({
+			gemini: getFlagshipModels([model('Gemini 4 Argon', 'powerful', 1000, retiring), model('Gemini 4 Carbon', 'powerful', 1000)], 'copilot').names,
+			// A family with nothing but retiring models still names its most capable one
+			onlyRetiring: getFlagshipModels([model('Gemini 4 Hydrogen', 'versatile', 750, retiring), model('Gemini 4 Argon', 'powerful', 1000, retiring)], 'copilot').names,
+			claude: findModelOfFamily([fastMode, model('Claude Opus 5.5', 'powerful', 2000), model('Claude Fable 5.2', 'powerful', 4000)], 'Claude', 'copilot')?.name,
+			sameVersion: findModelOfFamily([fastMode, model('Claude Opus 4.8', 'powerful', 2500)], 'Claude', 'copilot')?.name,
+		}, {
+			gemini: ['Gemini 4 Carbon'],
+			onlyRetiring: ['Gemini 4 Argon'],
+			claude: 'Claude Fable 5.2',
+			sameVersion: 'Claude Opus 4.8',
+		});
+	});
+
 	test('plan facts emphasize the credits and models', () => {
 		const plan: IPlanSummary = {
 			planName: 'Copilot Enterprise',
