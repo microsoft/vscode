@@ -37,10 +37,10 @@ export class LineNumbersOverlay extends DynamicViewOverlay {
 	constructor(
 		context: ViewContext,
 		/**
-		 * Render only lines carrying a `lineNumberClassName` decoration. Another
-		 * renderer (`EditorViewGpu`) draws the undecorated labels beneath.
+		 * Supplement the GPU gutter with decorated labels and the left-aligned
+		 * current label in relative mode.
 		 */
-		private readonly _decoratedLinesOnly = false,
+		private readonly _gpuFallbackOnly = false,
 	) {
 		super();
 		this._context = context;
@@ -189,7 +189,9 @@ export class LineNumbersOverlay extends DynamicViewOverlay {
 				output[lineIndex] = '';
 				continue;
 			}
-			if (this._decoratedLinesOnly && !extraClassNames) {
+			const relativeCurrentLine = this._renderLineNumbers === RenderLineNumbersType.Relative
+				&& modelLineNumber === this._activeModelLineNumber;
+			if (this._gpuFallbackOnly && !extraClassNames && !relativeCurrentLine) {
 				output[lineIndex] = '';
 				continue;
 			}

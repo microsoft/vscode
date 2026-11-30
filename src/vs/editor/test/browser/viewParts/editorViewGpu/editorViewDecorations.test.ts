@@ -99,6 +99,31 @@ suite('EditorViewDecorationResolver', () => {
 		});
 	}
 
+	test('refreshes cached decoration paint when editor focus changes', () => {
+		const cssResolver = resolver(`
+			.monaco-editor .selectionHighlight { background-color: rgba(0, 255, 0, 0.2); }
+			.monaco-editor .focused .selectionHighlight {
+				background-color: rgba(0, 255, 0, 0.4);
+				border: 1px solid blue;
+				box-sizing: border-box;
+			}
+		`);
+		const selectionHighlight = decoration('selectionHighlight');
+		const paint = () => cssResolver.resolve(selectionHighlight, 1)?.map(decoration => decoration.kind);
+		const inactive = [{ kind: 'background', color: 0x00ff0033 }];
+
+		assert.deepStrictEqual(paint(), inactive);
+
+		cssResolver.setFocused(true);
+		assert.deepStrictEqual(paint(), [
+			{ kind: 'background', color: 0x00ff0066 },
+			{ kind: 'border', color: 0x0000ffff, style: 'solid', width: 1 },
+		]);
+
+		cssResolver.setFocused(false);
+		assert.deepStrictEqual(paint(), inactive);
+	});
+
 	test('resolves the computed cascade without class-name semantics and caches it', () => {
 		const cssResolver = resolver(`
 			.monaco-editor .extension-background { background-color: rgb(1, 2, 3); }

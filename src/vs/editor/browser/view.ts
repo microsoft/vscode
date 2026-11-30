@@ -347,8 +347,8 @@ export class View extends ViewEventHandler {
 		if (!gpu?.lineNumbers) {
 			marginOverlays.push(new LineNumbersOverlay(this._context));
 		} else if (this._editorViewGpu) {
-			// Decorated line numbers (coverage, agent feedback) can carry arbitrary
-			// CSS, so the DOM renders them above the canvas.
+			// Decorated labels and the left-aligned current relative label use CSS
+			// that the GPU gutter does not draw.
 			marginOverlays.push(new LineNumbersOverlay(this._context, true));
 		}
 		if (this._viewGpuContext) {

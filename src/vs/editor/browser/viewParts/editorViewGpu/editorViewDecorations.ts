@@ -97,6 +97,13 @@ export class EditorViewDecorationResolver {
 		this._inlineContainer.append(inlineLine);
 	}
 
+	public setFocused(focused: boolean): void {
+		if (this._container.classList.contains('focused') !== focused) {
+			this._container.classList.toggle('focused', focused);
+			this._cache.clear();
+		}
+	}
+
 	public clear(): void {
 		this._cache.clear();
 		this._nextStyleId = 1;

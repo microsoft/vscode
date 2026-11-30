@@ -962,7 +962,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * DOM `LineNumbersOverlay._getLineRenderLineNumber`. Soft-wrap continuation
 	 * rows (whose model position is not at column 1) return `''` so their gutter
 	 * stays blank; otherwise the label follows the `lineNumbers` option
-	 * (off/on/relative/interval/custom). The renderer draws exactly this string,
+	 * (off/on/relative/interval/custom). The DOM overlay draws the left-aligned
+	 * current label in relative mode. The renderer draws exactly this string,
 	 * so wrapped lines no longer number every continuation row.
 	 */
 	private _getGutterLabel(viewLineNumber: number): string {
@@ -985,7 +986,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				return lineNumbers.renderFn ? lineNumbers.renderFn(modelLineNumber) : '';
 			case RenderLineNumbersType.Relative: {
 				const diff = Math.abs(this._primaryCursorModelLineNumber() - modelLineNumber);
-				return diff === 0 ? String(modelLineNumber) : String(diff);
+				return diff === 0 ? '' : String(diff);
 			}
 			case RenderLineNumbersType.Interval: {
 				if (this._primaryCursorModelLineNumber() === modelLineNumber) {
@@ -1795,6 +1796,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// Focus flips selection / current-line highlight to their active colors,
 		// and gates the caret (hidden when unfocused).
 		this._focused = e.isFocused;
+		this._decorationResolver.setFocused(e.isFocused);
+		this._decorationsDirty = true;
 		this._updateBlinking();
 		return true;
 	}

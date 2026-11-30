@@ -22,7 +22,7 @@ interface INormalDecoration {
 export class DecorationsOverlay extends DynamicViewOverlay {
 
 	private readonly _context: ViewContext;
-	private readonly _shouldRenderDecoration: (decoration: ViewModelDecoration) => boolean;
+	private readonly _shouldRenderDecoration: ((decoration: ViewModelDecoration) => boolean) | undefined;
 	private _typicalHalfwidthCharacterWidth: number;
 	private _renderResult: string[] | null;
 
@@ -32,7 +32,7 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 	) {
 		super();
 		this._context = context;
-		this._shouldRenderDecoration = shouldRenderDecoration ?? (() => true);
+		this._shouldRenderDecoration = shouldRenderDecoration;
 		const options = this._context.configuration.options;
 		this._typicalHalfwidthCharacterWidth = options.get(EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
 		this._renderResult = null;
@@ -55,6 +55,10 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 	}
 	public override onDecorationsChanged(e: viewEvents.ViewDecorationsChangedEvent): boolean {
 		return true;
+	}
+	public override onFocusChanged(e: viewEvents.ViewFocusChangedEvent): boolean {
+		// Focus-dependent paint can change which decorations the GPU owns.
+		return this._shouldRenderDecoration !== undefined;
 	}
 	public override onFlushed(e: viewEvents.ViewFlushedEvent): boolean {
 		return true;
@@ -84,7 +88,7 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 		let decorationsLen = 0;
 		for (let i = 0, len = _decorations.length; i < len; i++) {
 			const d = _decorations[i];
-			if (d.options.className && this._shouldRenderDecoration(d)) {
+			if (d.options.className && this._shouldRenderDecoration?.(d) !== false) {
 				decorations[decorationsLen++] = d;
 			}
 		}
