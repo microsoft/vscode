@@ -108,7 +108,7 @@ suite('Agents mode actions', () => {
 			const onWillChange = disposables.add(new Emitter<IAgentsModeWillChangeEvent>());
 			const agentsMode = {
 				isSupported: true, isActive: active, onWillChange: onWillChange.event,
-				setActive: async (enabled: boolean) => { onWillChange.fire({ active: enabled, resumed: false }); agentsMode.isActive = enabled; width = maximized ? 573 : 162; maximized = false; },
+				setActive: async (enabled: boolean) => { onWillChange.fire({ active: enabled }); agentsMode.isActive = enabled; width = maximized ? 573 : 162; maximized = false; },
 			};
 			instantiation.stub(IAgentsModeService, agentsMode);
 			instantiation.stub(IWorkbenchLayoutService, {
@@ -327,7 +327,7 @@ suite('Agents mode actions', () => {
 			}
 
 			chatPartFocused = !!scenario.chatPartFocusedOnLeave;
-			willChange.fire({ active: false, resumed: false });
+			willChange.fire({ active: false });
 			agentsMode.isActive = false;
 			// Like the window: the chat surface still has focus as the editor area leaves the mode, it only hides afterwards
 			editorArea.leave();
@@ -485,7 +485,7 @@ suite('Agents mode actions', () => {
 			}
 
 			let auxiliaryBar = instantiation.createInstance(AgentsModeAuxiliaryBar);
-			willChange.fire({ active: true, resumed: false });
+			willChange.fire({ active: true });
 			if (scenario.focusedOutsideChatView !== 'overlayStillShown') {
 				overlay.remove();
 			}
