@@ -88,6 +88,8 @@ import { toSlashCommandResourceMeta } from '../../../../../../platform/agentHost
 import { AgentFeedbackAttachmentDisplayKind, AgentFeedbackAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { VSCODE_EPHEMERAL_SESSION_META_KEY } from '../../../../../../platform/agentHost/common/meta/agentEphemeralSessionMeta.js';
 import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../../../../../platform/agentHost/common/meta/agentChatInputRequestMeta.js';
+import { readAgentChatInputResponseMeta } from '../../../../../../platform/agentHost/common/meta/agentChatInputResponseMeta.js';
+import { withAnsweredByNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { createShellAuthenticationRequest } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import { getComputerUseActivationAnswers, withComputerUseActivationCard, withComputerUseSetupCard } from '../../../../../../platform/agentHost/common/meta/computerUse.js';
 import { agentModelConfigurationReportKey } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
@@ -98,7 +100,7 @@ import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platf
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { toAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { toRemoteSessionMessageMetadata } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
-import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction, type ChatInputCompletedAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -12198,6 +12200,70 @@ suite('AgentHostChatContribution', () => {
 			fire({ type: 'chat/turnComplete', turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
 			await turnPromise;
 		}));
+
+		suite('a question the runtime\'s Next Action Prediction may answer', () => {
+			const markedQuestion = () => withChatInputRequestPurpose<ChatInputRequest>({
+				id: 'input-nap',
+				message: 'Which helper file?',
+				questions: [{
+					kind: ChatInputQuestionKind.SingleSelect,
+					id: 'helper',
+					title: 'Helper filename',
+					message: 'Helper filename',
+					required: true,
+					options: [{ id: 'greetings.py', label: 'greetings.py' }, { id: 'salutations.py', label: 'salutations.py' }],
+					allowFreeformInput: true,
+				}],
+			}, ChatInputRequestPurpose.AskUser);
+			const answer = (value: string): Record<string, ChatInputAnswer> => ({ helper: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value } } });
+			const carousels = (collected: IChatProgress[][]) => collected.flat().filter((part): part is ChatQuestionCarouselData => part instanceof ChatQuestionCarouselData);
+
+			test('answered by the runtime, it stays one question, answered by the assistant', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
+
+				fire({ type: ActionType.ChatInputRequested, request: markedQuestion() } as ChatAction);
+				await timeout(10);
+				// What the host sends when the runtime answers: the same request, marked, then its completion.
+				fire({ type: ActionType.ChatInputRequested, request: withAnsweredByNextActionPrediction(markedQuestion()) } as ChatAction);
+				fire({ type: ActionType.ChatInputCompleted, requestId: 'input-nap', response: ChatInputResponseKind.Accept, answers: answer('greetings.py') } as ChatAction);
+				await timeout(10);
+
+				assert.deepStrictEqual(carousels(collected).map(carousel => ({ isUsed: carousel.isUsed, data: carousel.data, answeredByAssistant: carousel.answeredByAssistant })), [
+					{ isUsed: true, data: { helper: 'greetings.py' }, answeredByAssistant: true },
+				]);
+				assert.ok(!agentHostService.dispatchedActions.some(dispatched => dispatched.action.type === ActionType.ChatInputCompleted), 'The window answers nothing itself');
+
+				fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+				await turnPromise;
+			}));
+
+			test('answered by the user first, it is their answer', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
+
+				fire({ type: ActionType.ChatInputRequested, request: markedQuestion() } as ChatAction);
+				await timeout(10);
+				const [carousel] = carousels(collected);
+				carousel.submittedByUser = true;
+				carousel.dismiss({ helper: { selectedValue: 'salutations.py' } });
+				await timeout(10);
+				const completed = agentHostService.dispatchedActions.find(dispatched => dispatched.action.type === ActionType.ChatInputCompleted)?.action as ChatInputCompletedAction;
+				fire(completed);
+				await timeout(10);
+
+				assert.deepStrictEqual({
+					humanResponse: readAgentChatInputResponseMeta(completed).responseSource,
+					carousels: carousels(collected).map(carousel => ({ isUsed: carousel.isUsed, data: carousel.data, answeredByAssistant: carousel.answeredByAssistant })),
+				}, {
+					humanResponse: 'human_response',
+					carousels: [{ isUsed: true, data: { helper: { selectedValue: 'salutations.py', freeformValue: undefined } }, answeredByAssistant: false }],
+				});
+
+				fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+				await turnPromise;
+			}));
+		});
 
 		test('freeform input request submission preserves the advertised single-select kind', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);

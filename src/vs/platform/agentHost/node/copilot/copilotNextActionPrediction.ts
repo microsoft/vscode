@@ -57,8 +57,15 @@ export function isAnsweredByNextActionPredictionTelemetry(toolTelemetry: unknown
 	return (t?.properties?.answered_by ?? t?.answered_by) === 'next_action_prediction';
 }
 
-export function answeredByAssistantMessage(): string {
-	return localize('nextActionPrediction.answeredByAssistant', "Answered by your assistant");
+/**
+ * An `ask_user` call Next Action Prediction answered, labeled with its answer: the result's text without the note for
+ * the model and the runtime's "User responded:" or "User selected:" (as the CLI shows it, `timelineDisplay.tsx`).
+ */
+export function answeredByAssistantMessage(resultContent?: string): string {
+	const answer = resultContent === undefined ? '' : withoutModelNote(resultContent).replace(/^User (?:responded|selected):\s*/, '').trim();
+	return answer
+		? localize('nextActionPrediction.answeredByAssistantWith', "Answered by your assistant: {0}", answer)
+		: localize('nextActionPrediction.answeredByAssistant', "Answered by your assistant");
 }
 
 /** How long an answer waits for the `used` report that links it to its suggestion (CLIENTS.md §3.9). */

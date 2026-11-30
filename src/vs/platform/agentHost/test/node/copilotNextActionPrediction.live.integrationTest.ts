@@ -32,13 +32,13 @@ import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.j
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIncludeUnsentInputConfigKey } from '../../common/agentHostSchema.js';
-import { isAnsweredByNextActionPrediction, readNextActionSuggestionId, withNextActionSuggestionId } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { isAnsweredByNextActionPrediction, readNextActionSuggestionId, withNextActionSuggestionId, withoutAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { normalizeCAPIBilling } from '../../common/meta/vscode/agentModelPricing.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildDefaultChatUri, ResponsePartKind } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, ChatInputAnswerState, ChatInputResponseKind, ResponsePartKind, ToolCallStatus } from '../../common/state/sessionState.js';
 import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import type { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
@@ -749,8 +749,17 @@ class LiveHost {
 			assert.ok(!JSON.stringify(inputCompleted).includes(AgentHostAutoReplyAnswer), 'VS Code\'s auto-reply never answered the marked question');
 			assert.ok(actions.some(a => a.type === ActionType.ChatInputRequested && isAnsweredByNextActionPrediction(a.request)), 'The question is relabeled as answered by the assistant');
 			assert.ok(inputCompleted.length > 0, 'The host closed the question');
+			// One question part each, never a skipped one: the relabel is the shown request, marked in place (the window
+			// keeps its carousel for it), and the request's one completion is the runtime's answer.
+			const shownRequests = actions.flatMap(a => a.type === ActionType.ChatInputRequested ? [a.request] : []);
+			for (const id of new Set(shownRequests.map(r => r.id))) {
+				const shown = shownRequests.filter(r => r.id === id);
+				assert.deepStrictEqual(shown.map(r => withoutAnsweredByNextActionPrediction(r)), shown.map(() => shown[0]), `The question is shown once, then marked in place: ${JSON.stringify(shown)}`);
+				const closed = inputCompleted.filter(a => a.requestId === id);
+				assert.ok(closed.length === 1 && closed[0].response === ChatInputResponseKind.Accept && Object.keys(closed[0].answers ?? {}).length > 0 && Object.values(closed[0].answers ?? {}).every(answer => answer.state !== ChatInputAnswerState.Skipped), `The question closes once, answered: ${JSON.stringify(closed)}`);
+			}
 			const toolLabels = actions.flatMap(a => a.type === ActionType.ChatToolCallComplete && a.result.pastTenseMessage ? [JSON.stringify(a.result.pastTenseMessage)] : []);
-			assert.ok(toolLabels.some(l => l.includes('Answered by your assistant')), `The ask_user call reads "Answered by your assistant": ${toolLabels.join(' | ')}`);
+			assert.ok(toolLabels.some(l => l.includes('Answered by your assistant: ')), `The ask_user call reads "Answered by your assistant: <answer>": ${toolLabels.join(' | ')}`);
 
 			// An applied steer: NAP's own message, shown as the assistant's, its note for the model only.
 			const steers = events.filter(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction');
@@ -765,8 +774,20 @@ class LiveHost {
 				steers: steers.map(e => ({ content: (e.data as { content?: string }).content, nextActionSuggestionId: (e.data as { nextActionSuggestionId?: string }).nextActionSuggestionId, noteForTheModelOnly: !!(e.data as { transformedContent?: string }).transformedContent?.includes('<system_reminder>') })),
 				toolLabels, steerParts: parts.filter(p => p.startsWith('**Steered by your assistant:**')),
 			};
-			const history = JSON.stringify(await host.agent.chats.getMessages(c.chat, c.context));
+			const turns = await host.agent.chats.getMessages(c.chat, c.context);
+			const history = JSON.stringify(turns);
 			assert.ok(history.includes('Answered by your assistant'), 'History labels the answer');
+			// History keeps no question part, so each answer the runtime gave is its marked ask_user call, shown once.
+			const answeredCalls = turns.flatMap(t => t.responseParts.flatMap(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.toolName === 'ask_user' && isAnsweredByNextActionPrediction(p.toolCall) ? [p.toolCall] : []));
+			assert.deepStrictEqual({
+				answeredCalls: answeredCalls.length,
+				labeled: answeredCalls.every(call => JSON.stringify(call.status === ToolCallStatus.Completed ? call.pastTenseMessage : '').includes('Answered by your assistant: ')),
+				questionParts: turns.some(t => t.responseParts.some(p => p.kind === ResponsePartKind.InputRequest)),
+			}, {
+				answeredCalls: completed.filter(e => (e.data as { answeredBy?: string }).answeredBy === 'next_action_prediction').length,
+				labeled: true,
+				questionParts: false,
+			}, `History: ${JSON.stringify(answeredCalls).slice(0, 2000)}`);
 			assert.ok(history.includes('Steered by your assistant'), 'History labels the steer');
 			assert.ok(!history.includes('system_reminder'), 'The note never reaches the transcript');
 			assert.ok(!JSON.stringify(actions).includes('system_reminder'), 'The note never reaches the live transcript');

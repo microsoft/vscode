@@ -40,13 +40,25 @@ export function withNextActionSuggestionId(meta: Readonly<Record<string, unknown
 
 /**
  * On a `ChatInputRequest`'s `_meta`: the Copilot runtime's Next Action Prediction answered the question in autopilot,
- * so clients label the answer as the assistant's, never as the user's own (CLIENTS.md §4.3).
+ * so clients label the answer as the assistant's, never as the user's own (CLIENTS.md §4.3). The host marks the request
+ * it showed in place, so the mark changes who answered it, not the question. History keeps no question (its request and
+ * completion are not persisted), so there the `ask_user` call's `ToolCallState` carries the mark and shows the answer.
  */
 export const NextActionPredictionAnsweredByMetaKey = 'copilot.answeredBy';
 
 export function withAnsweredByNextActionPrediction<T extends object>(request: T): T {
 	const meta = (request as { _meta?: Record<string, unknown> })._meta;
 	return { ...request, _meta: { ...meta, [NextActionPredictionAnsweredByMetaKey]: 'next_action_prediction' } };
+}
+
+/** `request` without the mark of who answered it, and without a `_meta` the mark alone made. */
+export function withoutAnsweredByNextActionPrediction<T extends object>(request: T): T {
+	const meta = (request as { _meta?: Record<string, unknown> })._meta;
+	if (!meta || !Object.hasOwn(meta, NextActionPredictionAnsweredByMetaKey)) {
+		return request;
+	}
+	const { [NextActionPredictionAnsweredByMetaKey]: _mark, ...rest } = meta;
+	return { ...request, _meta: Object.keys(rest).length ? rest : undefined };
 }
 
 export function isAnsweredByNextActionPrediction(request: object | undefined): boolean {

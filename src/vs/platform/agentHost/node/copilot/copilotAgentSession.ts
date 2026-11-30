@@ -12750,7 +12750,7 @@ export class CopilotAgentSession extends Disposable {
 				const result: ToolCallResult = {
 					success: e.data.success,
 					pastTenseMessage: tracked.toolName === CopilotToolName.AskUser && isAnsweredByNextActionPredictionTelemetry(e.data.toolTelemetry)
-						? answeredByAssistantMessage()
+						? answeredByAssistantMessage(e.data.result?.content)
 						: getPastTenseMessage(tracked.toolName, displayName, tracked.parameters, e.data.success, e.data.success ? toolOutput : undefined, path => this._resolveDisplayFilePath(path), this._resolveAgentName, tracked.meta?.[imageGenerationToolMetaKey], this._resolveSubagentChat),
 					content: content.length > 0 ? content : undefined,
 					structuredContent: e.data.result?.structuredContent as Record<string, unknown> | undefined,

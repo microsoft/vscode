@@ -28,6 +28,7 @@ import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPh
 import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
 import { answeredByAssistantMessage, appliedSteerMarkdown, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
+import { withAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
 import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
@@ -1543,12 +1544,13 @@ function makeToolCallPart(
 		...base,
 		status: ToolCallStatus.Completed,
 		success: d.success,
-		pastTenseMessage: answeredByAssistant ? answeredByAssistantMessage() : getPastTenseMessage(info.toolName, info.displayName, info.parameters, d.success, d.success ? toolOutput : undefined, path => resolveToolDisplayPath(path, pathMapper, workingDirectory), resolveAgentName, imageGeneration, resolveAgentChat),
+		pastTenseMessage: answeredByAssistant ? answeredByAssistantMessage(d.result?.content) : getPastTenseMessage(info.toolName, info.displayName, info.parameters, d.success, d.success ? toolOutput : undefined, path => resolveToolDisplayPath(path, pathMapper, workingDirectory), resolveAgentName, imageGeneration, resolveAgentChat),
 		content: content.length > 0 ? content : undefined,
 		structuredContent: d.result?.structuredContent as Record<string, unknown> | undefined,
 		resultMetadata: getSdkMcpResultMeta(d.result),
 		error: getSdkToolCallError(d),
 		confirmed: ToolCallConfirmationReason.NotNeeded,
 	};
-	return { kind: ResponsePartKind.ToolCall, toolCall: tc };
+	// History keeps no question part for the call: its mark shows the answer in the question's place.
+	return { kind: ResponsePartKind.ToolCall, toolCall: answeredByAssistant ? withAnsweredByNextActionPrediction(tc) : tc };
 }

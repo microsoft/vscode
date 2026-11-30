@@ -23,6 +23,7 @@ import type { ChatInputRequestWithPlanReview } from '../../../../../../platform/
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { toAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../../../../../platform/agentHost/common/meta/agentChatInputRequestMeta.js';
+import { withAnsweredByNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { toToolCallMeta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { compactContextAttribution } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { buildOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../../../platform/agentHost/common/openSessionLink.js';
@@ -1372,6 +1373,40 @@ suite('stateToProgressAdapter', () => {
 				carouselKind: 'questionCarousel',
 				answerPresentation: 'conversation',
 				answer: { selectedValue: 'fix', freeformValue: undefined },
+			});
+		});
+
+		test('restores an ask_user the assistant answered as one entry, from the host\'s own turn or from the runtime\'s history', () => {
+			const call = createCompletedToolCall({ toolName: 'ask_user', pastTenseMessage: 'Answered by your assistant: greetings.py' });
+			const hostTurn = createTurn({
+				id: 'host-turn',
+				responseParts: [
+					{ kind: ResponsePartKind.ToolCall, toolCall: call },
+					{
+						kind: ResponsePartKind.InputRequest,
+						request: withAnsweredByNextActionPrediction(withChatInputRequestPurpose({
+							id: 'input-nap',
+							questions: [{ id: 'helper', kind: ChatInputQuestionKind.SingleSelect, message: 'Helper filename', required: true, options: [{ id: 'greetings.py', label: 'greetings.py' }] }],
+							answers: { helper: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: 'greetings.py' } } },
+						}, ChatInputRequestPurpose.AskUser)),
+						response: ChatInputResponseKind.Accept,
+					},
+				],
+			});
+			// The runtime's history keeps the call alone: the question's request and completion are not persisted.
+			const historyTurn = createTurn({ id: 'history-turn', responseParts: [{ kind: ResponsePartKind.ToolCall, toolCall: withAnsweredByNextActionPrediction(call) }] });
+
+			const history = turnsToHistory(URI.file('/'), [hostTurn, historyTurn], 'p');
+			const shown = (item: typeof history[number]) => (item.type === 'response' ? item.parts : []).flatMap((part): Record<string, unknown>[] => {
+				if (part.kind === 'toolInvocationSerialized') {
+					return part.presentation === ToolInvocationPresentation.Hidden || part.presentation === ToolInvocationPresentation.HiddenAfterComplete ? [] : [{ kind: part.kind, label: part.pastTenseMessage }];
+				}
+				return part.kind === 'questionCarousel' ? [{ kind: part.kind, answeredByAssistant: part.answeredByAssistant, data: part.data }] : [{ kind: part.kind }];
+			});
+
+			assert.deepStrictEqual({ host: shown(history[1]), history: shown(history[3]) }, {
+				host: [{ kind: 'questionCarousel', answeredByAssistant: true, data: { helper: 'greetings.py' } }],
+				history: [{ kind: 'toolInvocationSerialized', label: 'Answered by your assistant: greetings.py' }],
 			});
 		});
 

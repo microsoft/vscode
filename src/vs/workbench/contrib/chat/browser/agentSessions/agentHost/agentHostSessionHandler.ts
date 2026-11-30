@@ -187,7 +187,7 @@ import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubag
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
 import { agentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
-import { isAnsweredByNextActionPrediction, readNextActionSuggestionId, withNextActionSuggestionId } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { isAnsweredByNextActionPrediction, readNextActionSuggestionId, withNextActionSuggestionId, withoutAnsweredByNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
 /**
@@ -747,8 +747,12 @@ export function convertCarouselAnswers(raw: IChatQuestionAnswers, questions: rea
 	return answers;
 }
 
+/**
+ * A request whose question changed is a new part. The runtime's answer marks the shown request in place, which
+ * changes who answered it, not the question: it keeps its carousel, which closes with that answer.
+ */
 function inputRequestResponsePartKey(part: InputRequestResponsePart): string {
-	return `ir:${part.request.id}:${JSON.stringify({ ...part.request, answers: undefined })}`;
+	return `ir:${part.request.id}:${JSON.stringify({ ...withoutAnsweredByNextActionPrediction(part.request), answers: undefined })}`;
 }
 
 /** `defaultChat` is the session's advertised default chat, which inherits the session title while untitled. */
