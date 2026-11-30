@@ -1112,6 +1112,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				if (modelLineNumber % 10 === 0) {
 					return String(modelLineNumber);
 				}
+				// As `LineNumbersOverlay` does, number the line whose model number
+				// is the view line count: the last line, unless lines wrap or fold.
+				if (modelLineNumber === this._context.viewModel.getLineCount()) {
+					return String(modelLineNumber);
+				}
 				return '';
 			}
 			case RenderLineNumbersType.On:
