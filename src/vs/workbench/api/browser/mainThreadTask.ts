@@ -451,6 +451,17 @@ namespace TaskFilterDTO {
 	}
 }
 
+/**
+ * An execution an extension asked to run, which may not have been accepted by the task system yet.
+ */
+interface IRequestedExecution {
+	/**
+	 * The task to terminate: the requested task, or the instance the task system runs once accepted.
+	 */
+	task: Task | undefined;
+	terminateRequested: boolean;
+}
+
 @extHostNamedCustomer(MainContext.MainThreadTask)
 export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 
@@ -459,6 +470,9 @@ export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 	private readonly _providers: Map<number, { disposable: IDisposable; provider: ITaskProvider }>;
 	// Concurrent executions share a definition ID, but have distinct accepted task instances.
 	private readonly _taskStarts = new Map<Task, { readonly id: string; readonly execution: ITaskExecutionDTO }>();
+	// Executions requested through `$executeTask` whose run has not settled, keyed by execution ID.
+	// They may not be active yet when an extension terminates them.
+	private readonly _requestedExecutions = new Map<string, IRequestedExecution>();
 
 	constructor(
 		extHostContext: IExtHostContext,
@@ -475,6 +489,16 @@ export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 			}
 
 			const task = event.__task;
+			if (event.kind === TaskEventKind.CustomExecutionAccepted || event.kind === TaskEventKind.Start) {
+				const requested = this._requestedExecutions.get(task._id);
+				if (requested) {
+					// The task system runs its own instance of the task; it is the one to terminate.
+					requested.task = task;
+					if (requested.terminateRequested) {
+						this._terminateRequestedExecution(requested);
+					}
+				}
+			}
 			if (event.kind === TaskEventKind.CustomExecutionAccepted) {
 				this.reserveCustomExecution(task);
 				return;
@@ -550,6 +574,7 @@ export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 		}
 		this._providers.clear();
 		this._taskStarts.clear();
+		this._requestedExecutions.clear();
 		super.dispose();
 	}
 
@@ -677,14 +702,18 @@ export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 			if (TaskHandleDTO.is(value)) {
 				const workspace = this.getWorkspace(value.workspaceFolder);
 				if (workspace) {
+					// Track the execution before resolving the task, since a termination can arrive meanwhile.
+					const requested = this._trackRequestedExecution(value.id);
 					this._taskService.getTask(workspace, value.id, true, value.type).then((task: Task | undefined) => {
 						if (!task) {
+							this._untrackRequestedExecution(value.id, requested);
 							reject(new Error('Task not found'));
 						} else {
 							const result: ITaskExecutionDTO = {
 								id: value.id,
 								task: TaskDTO.from(task)
 							};
+							this._setRequestedExecutionTask(requested, task);
 							this._taskService.run(task).then(summary => {
 								// Ensure that the task execution gets cleaned up if the exit code is undefined
 								// This can happen when the task has dependent tasks and one of them failed
@@ -693,10 +722,11 @@ export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 								}
 							}, reason => {
 								// eat the error, it has already been surfaced to the user and we don't care about it here
-							});
+							}).finally(() => this._untrackRequestedExecution(value.id, requested));
 							resolve(result);
 						}
 					}, (_error) => {
+						this._untrackRequestedExecution(value.id, requested);
 						reject(new Error('Task not found'));
 					});
 				} else {
@@ -704,9 +734,11 @@ export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 				}
 			} else {
 				const task = TaskDTO.to(value, this._workspaceContextServer, true)!;
+				const requested = this._trackRequestedExecution(task._id);
+				this._setRequestedExecutionTask(requested, task);
 				this._taskService.run(task).then(undefined, reason => {
 					// eat the error, it has already been surfaced to the user and we don't care about it here
-				});
+				}).finally(() => this._untrackRequestedExecution(task._id, requested));
 				const result: ITaskExecutionDTO = {
 					id: task._id,
 					task: TaskDTO.from(task)
@@ -714,6 +746,32 @@ export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 				resolve(result);
 			}
 		});
+	}
+
+	private _trackRequestedExecution(id: string): IRequestedExecution {
+		const requested: IRequestedExecution = { task: undefined, terminateRequested: false };
+		this._requestedExecutions.set(id, requested);
+		return requested;
+	}
+
+	private _untrackRequestedExecution(id: string, requested: IRequestedExecution): void {
+		if (this._requestedExecutions.get(id) === requested) {
+			this._requestedExecutions.delete(id);
+		}
+	}
+
+	private _setRequestedExecutionTask(requested: IRequestedExecution, task: Task): void {
+		requested.task = task;
+		if (requested.terminateRequested) {
+			this._terminateRequestedExecution(requested);
+		}
+	}
+
+	private async _terminateRequestedExecution(requested: IRequestedExecution): Promise<void> {
+		if (requested.task) {
+			// If the task system has not accepted the task yet, this is retried once it does.
+			await this._taskService.terminate(requested.task).catch(() => { /* already surfaced by the task service */ });
+		}
 	}
 
 
@@ -736,6 +794,13 @@ export class MainThreadTask extends Disposable implements MainThreadTaskShape {
 	}
 
 	public $terminateTask(id: string): Promise<void> {
+		const requested = this._requestedExecutions.get(id);
+		if (requested) {
+			// The task may not have started yet, in which case it is not among the active tasks.
+			// Remember the request so it is applied once the task system knows about the task.
+			requested.terminateRequested = true;
+			return this._terminateRequestedExecution(requested);
+		}
 		return new Promise<void>((resolve, reject) => {
 			this._taskService.getActiveTasks().then((tasks) => {
 				for (const task of tasks) {

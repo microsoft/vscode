@@ -19,7 +19,7 @@ import { ContributedTask, ITaskEvent, RunOptions, RuntimeType, TaskEvent, TaskEv
 import { IConfigurationResolverService } from '../../../services/configurationResolver/common/configurationResolver.js';
 import { ConfigurationResolverExpression } from '../../../services/configurationResolver/common/configurationResolverExpression.js';
 import { MainThreadTask } from '../../browser/mainThreadTask.js';
-import { ExtHostContext, MainContext, MainThreadTaskShape } from '../../common/extHost.protocol.js';
+import { ExtHostContext, ExtHostTaskShape, MainContext, MainThreadTaskShape } from '../../common/extHost.protocol.js';
 import { NullApiDeprecationService } from '../../common/extHostApiDeprecationService.js';
 import { IExtHostConfiguration } from '../../common/extHostConfiguration.js';
 import { IExtHostDocumentsAndEditors } from '../../common/extHostDocumentsAndEditors.js';
@@ -263,5 +263,50 @@ suite('MainThreadTask custom execution startup', () => {
 		assert.deepStrictEqual(h.attached, [pty]);
 		h.dispatch(TaskEvent.general(TaskEventKind.End, h.contributed));
 		await h.rpc.sync();
+	});
+});
+
+suite('MainThreadTask terminate', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('terminating an execution before the task has started stops it once the task system accepts it', async () => {
+		const task = new ContributedTask('early', {
+			kind: TaskSourceKind.Extension, label: 'test', extension: 'test.tasks', scope: InternalTaskScope.Workspace, workspaceFolder: undefined
+		}, 'early', 'testTask', { type: 'testTask', _key: 'early' },
+			{ runtime: RuntimeType.CustomExecution }, false, RunOptions.defaults, {
+			name: 'early', identifier: 'early', problemMatchers: []
+		});
+		const running = task.clone();
+		const resolveTask = new DeferredPromise<ContributedTask>();
+		const terminated: string[] = [];
+		let dispatch!: (event: ITaskEvent) => void;
+		const mainThread = store.add(new MainThreadTask(
+			SingleProxyRPCProtocol(new class extends mock<ExtHostTaskShape>() {
+				override $onWillStartTask() { }
+			}),
+			new class extends mock<ITaskService>() {
+				override readonly onDidStateChange: Event<ITaskEvent> = listener => {
+					dispatch = listener;
+					return Disposable.None;
+				};
+				override getTask() { return resolveTask.p; }
+				override run() { return new Promise<never>(() => { }); }
+				override async getActiveTasks() { return []; }
+				override async terminate(task: ContributedTask) {
+					terminated.push(task === running ? 'running' : 'requested');
+					return { success: false, task: undefined };
+				}
+			},
+			new class extends mock<IWorkspaceContextService>() { },
+			new class extends mock<IConfigurationResolverService>() { }
+		));
+
+		const execution = mainThread.$executeTask({ id: 'early', workspaceFolder: 'folder' });
+		await mainThread.$terminateTask('early');
+		await resolveTask.complete(task);
+		await execution;
+		dispatch(TaskEvent.general(TaskEventKind.CustomExecutionAccepted, running));
+
+		assert.deepStrictEqual(terminated, ['requested', 'running']);
 	});
 });
