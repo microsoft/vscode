@@ -875,6 +875,8 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 
 	private readonly _resourcesTrustRequestPromises = new ResourceMap<Promise<boolean | undefined>>();
 	private readonly _resourcesTrustRequestResolvers = new ResourceMap<(trusted: boolean | undefined) => void>();
+	/** The resources a request trusts together, by the resource the request is for. */
+	private readonly _resourcesTrustRequestUris = new ResourceMap<readonly URI[]>();
 
 	private _workspaceTrustRequestPromise?: Promise<boolean | undefined>;
 	private _workspaceTrustRequestResolver?: (trusted: boolean | undefined) => void;
@@ -991,7 +993,7 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 
 		const trusted = result === WorkspaceTrustUriResponse.Open;
 		try {
-			await this.workspaceTrustManagementService.setUrisTrust([uri], trusted);
+			await this.workspaceTrustManagementService.setUrisTrust([...this._resourcesTrustRequestUris.get(uri) ?? [uri]], trusted);
 			resolver(trusted);
 		} catch (error) {
 			resolver(undefined);
@@ -999,30 +1001,53 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 		} finally {
 			this._resourcesTrustRequestResolvers.delete(uri);
 			this._resourcesTrustRequestPromises.delete(uri);
+			this._resourcesTrustRequestUris.delete(uri);
 		}
 	}
 
 	async requestResourcesTrust(options: ResourceTrustRequestOptions): Promise<boolean | undefined> {
-		// Check if all resources are already trusted
-		const resourcesTrustInfo = await this.workspaceTrustManagementService.getUriTrustInfo(options.uri);
-		if (resourcesTrustInfo.trusted) {
-			return true;
+		const uris = [...options.uris ?? [options.uri], ...options.workspaceFile ? [options.workspaceFile] : []];
+		// Known by identity, not by its name: a folder can be named like a workspace file
+		const isWorkspaceFile = (uri: URI) => uri === options.workspaceFile;
+		for (; ;) {
+			// The only answer that trusts: all the resources asked for are trusted, as checked now
+			const resourcesTrustInfo = await Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri)));
+			const untrusted = uris.filter((_, index) => !resourcesTrustInfo[index].trusted);
+			if (untrusted.length === 0) {
+				return true;
+			}
+
+			// The dialog for exactly the untrusted resources: one already shown for them, or a new one when none of them
+			// is asked for yet. Once it is answered yes, all the resources are checked again.
+			const untrustedSet = new ResourceSet(untrusted);
+			const overlapping = [...this._resourcesTrustRequestUris].filter(([, requested]) => requested.some(requestedUri => untrustedSet.has(requestedUri)));
+			const same = overlapping.find(([, requested]) => requested.length === untrustedSet.size && requested.every(requestedUri => untrustedSet.has(requestedUri)));
+			let dialog = same && this._resourcesTrustRequestPromises.get(same[0]);
+			if (!overlapping.length) {
+				const uri = untrusted[0];
+				dialog = new Promise<boolean | undefined>(resolve => {
+					this._resourcesTrustRequestResolvers.set(uri, resolve);
+				});
+				this._resourcesTrustRequestPromises.set(uri, dialog);
+				this._resourcesTrustRequestUris.set(uri, untrusted);
+				this._onDidInitiateResourcesTrustRequest.fire(options.uris || options.workspaceFile
+					? { ...options, uri, uris: untrusted.filter(uri => !isWorkspaceFile(uri)), workspaceFile: untrusted.find(isWorkspaceFile) }
+					: options);
+			}
+			if (dialog) {
+				const answer = await dialog;
+				if (answer !== true) {
+					return answer;
+				}
+				continue;
+			}
+
+			// Dialogs for some of them: each answers for what it showed, and one the user refused answers for these too
+			const answers = await Promise.all(overlapping.map(([pendingUri]) => this._resourcesTrustRequestPromises.get(pendingUri)));
+			if (answers.includes(false)) {
+				return false;
+			}
 		}
-
-		// Return existing promise for this URI
-		const existingPromise = this._resourcesTrustRequestPromises.get(options.uri);
-		if (existingPromise) {
-			return existingPromise;
-		}
-
-		// Create a new promise for this URI
-		const promise = new Promise<boolean | undefined>(resolve => {
-			this._resourcesTrustRequestResolvers.set(options.uri, resolve);
-		});
-		this._resourcesTrustRequestPromises.set(options.uri, promise);
-		this._onDidInitiateResourcesTrustRequest.fire(options);
-
-		return promise;
 	}
 
 	//#endregion

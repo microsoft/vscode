@@ -19,6 +19,8 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { localize } from '../../../../nls.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, isSessionCreated, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ICreateNewChatInSessionOptions, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, IRecentlyOpenedSessions, ISessionsChangeEvent, ISessionsManagementService, IToggleSessionStickinessEvent } from '../common/sessionsManagement.js';
@@ -592,6 +594,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		@IChatHostOpenerService private readonly chatHostOpenerService: IChatHostOpenerService,
 		@IHostService hostService: IHostService,
 		@ISideChatPlacementService private readonly sideChatPlacementService: ISideChatPlacementService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this._register(hostService.onDidChangeActiveWindow(windowId => this._onDidChangeActiveWindow(windowId)));
@@ -2179,9 +2182,17 @@ export class SessionsService extends Disposable implements ISessionsService {
 			// reflects the workspace that is actually about to be created.
 			const resolved = this.sessionsManagementService.resolveWorkspace(folderUri, options?.providerId);
 			if (resolved?.workspace.requiresWorkspaceTrust) {
+				// The agent works in every folder of the session, not only its first: those not yet trusted are asked for together
+				const folders = options?.folders ?? options?.workspaceConfig?.folders ?? [folderUri];
+				// As an editor window trusts a workspace: its folders and its saved workspace file, together
+				const workspaceFile = options?.workspaceConfig?.uri;
 				const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
 					uri: folderUri,
+					uris: folders,
+					workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined,
+					// The dialog says the one it shows: those of the folders not yet trusted as it is shown
 					message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+					pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
 					remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
 				});
 				if (token.isCancellationRequested) {
