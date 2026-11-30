@@ -2886,7 +2886,8 @@ export class TerminalLabelComputer extends Disposable {
 				showCwd = pathLib.resolve(rawCwd).localeCompare(pathLib.resolve(folderPath), undefined, { sensitivity: caseSensitive ? 'case' : 'base' }) !== 0;
 			}
 			if (showCwd) {
-				templateProperties.cwdFolder = cwd === '~' ? cwd : pathLib.basename(rawCwd);
+				const isUserHome = os !== OperatingSystem.Windows && instance.userHome && pathLib.relative(instance.userHome, rawCwd) === '';
+				templateProperties.cwdFolder = isUserHome ? '~' : pathLib.basename(rawCwd);
 			}
 		}
 
