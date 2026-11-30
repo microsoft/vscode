@@ -188,12 +188,10 @@ backgrounds transparent, every remaining DOM layer stacks above the GPU picture
 as it would above DOM text:
 
 - gutter: change bars and other line decorations, glyph-margin icons and
-  widgets (breakpoints, lightbulbs), line numbers with a
-  `lineNumberClassName` decoration (coverage, agent feedback), and in
-  `relative` mode the cursor line's absolute number, which the DOM
-  left-aligns while the renderer right-aligns every label. The DOM
-  `LineNumbersOverlay` renders only those lines, and the GPU leaves their
-  labels blank.
+  widgets (breakpoints, lightbulbs), and line numbers with a
+  `lineNumberClassName` decoration (coverage, agent feedback). The DOM
+  `LineNumbersOverlay` renders only those decorated lines, and the GPU leaves
+  their labels blank.
 - content: view zones, non-overflowing content widgets, rulers, the
   unsupported-decoration fallback overlay, and the caret: the DOM
   `ViewCursors` draws it, as it blinks without presenting the canvas (the
