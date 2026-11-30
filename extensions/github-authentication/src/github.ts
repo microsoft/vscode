@@ -410,9 +410,9 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		return restored;
 	}
 
-	/** Identifies one restore: an account, and what is being minted for it. */
+	/** Identifies one restore: a GitHub account, the Microsoft account used, and the scopes minted. */
 	private restoreKey(link: IAccountLink, scopes: readonly string[]): string {
-		return `${link.gitHubAccountLabel}\n${scopes.join(' ')}`;
+		return `${link.gitHubAccountLabel}\n${link.microsoftAccountLabel}\n${scopes.join(' ')}`;
 	}
 
 	/**
@@ -461,7 +461,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 				// `GET /user` that could not be reached, says nothing about who the row points at.
 				// The row is shared by every window of the application, so acting on an ambiguous
 				// failure would sign the user out everywhere with no way back.
-				await this._accountLinks.unlinkGitHubAccount(link.gitHubAccountLabel);
+				await this._accountLinks.unlinkGitHubAccount(link.gitHubAccountLabel, link.microsoftAccountLabel);
 			}
 			return undefined;
 		}

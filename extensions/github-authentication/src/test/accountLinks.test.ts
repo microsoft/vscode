@@ -317,4 +317,95 @@ suite('AccountLinks', () => {
 			stored: ['mona_contoso', 'hubot_contoso']
 		});
 	});
+
+	test('a read forgotten while under way returns the current rows', async () => {
+		const other = new AccountLinks(secrets, STORAGE_KEY, logger);
+		const read = sinon.stub(secrets, 'get').callsFake(async key => {
+			read.restore();
+			const old = await secrets.get(key);
+			await other.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+			links.forgetStoredRows();
+			return old;
+		});
+
+		assert.deepStrictEqual((await links.linkedAccounts()).map(link => link.gitHubAccountLabel), ['hubot_contoso']);
+	});
+
+	test('an agreement keeps rows added while its read was under way', async () => {
+		const other = new AccountLinks(secrets, STORAGE_KEY, logger);
+		const read = sinon.stub(secrets, 'get').callsFake(async key => {
+			read.restore();
+			const old = await secrets.get(key);
+			await other.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+			links.forgetStoredRows();
+			return old;
+		});
+
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+
+		assert.deepStrictEqual(await storedAccounts(), ['hubot_contoso', 'mona_contoso']);
+	});
+
+	test('a failed read is not retried within the call even when forgotten', async () => {
+		const read = sinon.stub(secrets, 'get').callsFake(async () => {
+			await Promise.resolve();
+			links.forgetStoredRows();
+			throw new Error('the keychain is locked');
+		});
+
+		const rows = await links.linkedAccounts();
+
+		assert.deepStrictEqual({ rows, reads: read.callCount }, { rows: [], reads: 1 });
+	});
+
+	test('a conditional removal removes only the matching Microsoft account', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com');
+		const matching = await storedAccounts();
+		await links.link('other@contoso.com', account('1', 'mona_contoso'));
+		const writes = sinon.spy(secrets, 'store');
+		await links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com');
+		await links.unlinkGitHubAccount('unknown', 'mona@contoso.com');
+
+		assert.deepStrictEqual({ matching, current: await links.microsoftAccountFor('mona_contoso'), writes: writes.callCount }, {
+			matching: [], current: 'other@contoso.com', writes: 0
+		});
+	});
+
+	test('a conditional removal checks the row after the preceding agreement finishes', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+
+		await Promise.all([
+			links.link('other@contoso.com', account('1', 'mona_contoso')),
+			links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com')
+		]);
+
+		assert.deepStrictEqual(await links.microsoftAccountFor('mona_contoso'), 'other@contoso.com');
+	});
+
+	test('a conditional removal keeps a replacement agreed to in another window', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		const other = new AccountLinks(secrets, STORAGE_KEY, logger);
+		await other.link('other@contoso.com', account('1', 'mona_contoso'));
+		links.forgetStoredRows();
+
+		await links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com');
+
+		assert.deepStrictEqual(await links.microsoftAccountFor('mona_contoso'), 'other@contoso.com');
+	});
+
+	test('a conditional removal whose read failed neither writes nor hides the row', async () => {
+		await new AccountLinks(secrets, STORAGE_KEY, logger).link('mona@contoso.com', account('1', 'mona_contoso'));
+		const read = sinon.stub(secrets, 'get').rejects(new Error('the keychain is locked'));
+		const writes = sinon.spy(secrets, 'store');
+
+		await links.unlinkGitHubAccount('mona_contoso', 'mona@contoso.com');
+		read.restore();
+
+		assert.deepStrictEqual({
+			stored: await storedAccounts(),
+			current: await links.microsoftAccountFor('mona_contoso'),
+			writes: writes.callCount
+		}, { stored: ['mona_contoso'], current: 'mona@contoso.com', writes: 0 });
+	});
 });

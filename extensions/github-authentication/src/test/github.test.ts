@@ -610,6 +610,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			/** What this window's Microsoft account list reads. */
 			microsoftAccounts: vscode.AuthenticationSessionAccountInformation[];
 			readonly renewals: IEntraRenewal[];
+			readonly server: IProviderState['_githubServer'];
 			/** What this window told VS Code changed, as `verb account` for each session. */
 			readonly announced: string[];
 		}
@@ -647,24 +648,26 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				type === AuthProviderType.githubEnterprise ? baseUri : undefined,
 				SERVICE_ID);
 			disposables.push(uriHandler, engine);
+			const server: IProviderState['_githubServer'] = {
+				getFallbackBaseUri: () => baseUri,
+				loginWithMicrosoft: async () => { throw new Error('No interactive sign in is expected.'); },
+				renewWithMicrosoft: async renewal => {
+					window.renewals.push(renewal);
+					return { token: `gho_${window.renewals.length}`, expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES, authorizationServer: vscode.Uri.parse(authorizationServer) };
+				},
+				sendAdditionalTelemetryInfo: async () => { }
+			};
 			const window: IWindow = {
 				engine,
 				accountLinks: (engine as unknown as Pick<IProviderState, '_accountLinks'>)._accountLinks,
 				microsoftAccounts: [MICROSOFT_ACCOUNT],
 				renewals: [],
+				server,
 				announced: []
 			};
 			Object.assign(engine, {
 				_microsoft: { getAccounts: async () => window.microsoftAccounts },
-				_githubServer: {
-					getFallbackBaseUri: () => baseUri,
-					loginWithMicrosoft: async () => { throw new Error('No interactive sign in is expected.'); },
-					renewWithMicrosoft: async (renewal: IEntraRenewal) => {
-						window.renewals.push(renewal);
-						return { token: `gho_${window.renewals.length}`, expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES, authorizationServer: vscode.Uri.parse(authorizationServer) };
-					},
-					sendAdditionalTelemetryInfo: async () => { }
-				} satisfies IProviderState['_githubServer']
+				_githubServer: server
 			});
 			disposables.push(engine.onDidChangeSessions(e => {
 				for (const [verb, sessions] of [['added', e.added], ['removed', e.removed], ['changed', e.changed]] as const) {
@@ -812,6 +815,54 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 			assert.deepStrictEqual({ sessions, renewals: agents.renewals }, { sessions: [], renewals: [] });
 		});
+
+		for (const mismatch of [false, true]) {
+			test(mismatch
+				? 'a late mismatch for the old Microsoft account keeps the replacement link'
+				: 'a late failure for the old Microsoft account does not mark the replacement tried', async () => {
+				const editor = openWindow();
+				const agents = openWindow();
+				const replacement = { id: 'other-oid', label: 'other@contoso.com' };
+				editor.microsoftAccounts.push(replacement);
+				agents.microsoftAccounts.push(replacement);
+				await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+				await settle();
+				let rejectExchange!: (error: Error) => void;
+				let exchangeStarted!: () => void;
+				const started = new Promise<void>(resolve => { exchangeStarted = resolve; });
+				const exchange = new Promise<never>((_resolve, reject) => { rejectExchange = reject; });
+				const renew = sinon.stub(agents.server, 'renewWithMicrosoft').callThrough();
+				renew.onFirstCall().callsFake(renewal => {
+					agents.renewals.push(renewal);
+					exchangeStarted();
+					return exchange;
+				});
+
+				const restoring = agents.engine.getSessions([...SCOPES]);
+				await started;
+				await editor.accountLinks.link(replacement.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+				await settle();
+				rejectExchange(mismatch
+					? new EntraTokenExchangeError(EntraTokenExchangeFailure.AccountMismatch, 'the mapping changed')
+					: new Error('the exchange failed'));
+				const first = await restoring;
+				const current = await new AccountLinks(secrets, `${SERVICE_ID}.microsoftAccountLinks`, logger)
+					.microsoftAccountFor(GITHUB_ACCOUNT.accountName);
+				const next = await agents.engine.getSessions([...SCOPES]);
+
+				assert.deepStrictEqual({
+					first: first.map(session => session.account.label),
+					current,
+					next: next.map(session => session.account.label),
+					renewals: agents.renewals.map(renewal => renewal.microsoftAccount.label)
+				}, {
+					first: [],
+					current: replacement.label,
+					next: [GITHUB_ACCOUNT_LABEL],
+					renewals: [MICROSOFT_ACCOUNT.label, replacement.label]
+				});
+			});
+		}
 	});
 }
 

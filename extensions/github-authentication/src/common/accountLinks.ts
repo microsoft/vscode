@@ -104,35 +104,42 @@ export class AccountLinks {
 	 * it.
 	 */
 	private async read(): Promise<readonly IAccountLink[] | undefined> {
-		this._stored ??= (async () => {
-			let stored: string | undefined;
-			try {
-				stored = await this.secrets.get(this.storageKey);
-			} catch (e) {
-				this.logger.error(`Could not read the Microsoft account links: ${e}`);
+		while (true) {
+			this._stored ??= (async () => {
+				let stored: string | undefined;
+				try {
+					stored = await this.secrets.get(this.storageKey);
+				} catch (e) {
+					this.logger.error(`Could not read the Microsoft account links: ${e}`);
+					return undefined;
+				}
+				let parsed: unknown = [];
+				try {
+					parsed = stored ? JSON.parse(stored) : [];
+				} catch (e) {
+					this.logger.error(`Could not parse the Microsoft account links: ${e}`);
+				}
+				return Array.isArray(parsed) ? parsed as IAccountLink[] : [];
+			})();
+			const held = this._stored;
+			const links = await held;
+			if (!links) {
+				// A read that failed is not taken for no rows: the next request reads again, unless the
+				// rows were forgotten or written meanwhile.
+				if (this._stored === held) {
+					this._stored = undefined;
+				}
 				return undefined;
 			}
-			let parsed: unknown = [];
-			try {
-				parsed = stored ? JSON.parse(stored) : [];
-			} catch (e) {
-				this.logger.error(`Could not parse the Microsoft account links: ${e}`);
+			if (this._stored !== held) {
+				// Storage told of a change, or this window wrote, while the read was under way, so
+				// what it read may be older than that.
+				continue;
 			}
-			return Array.isArray(parsed) ? parsed as IAccountLink[] : [];
-		})();
-		const held = this._stored;
-		const links = await held;
-		if (!links) {
-			// A read that failed is not taken for no rows: the next request reads again, unless the
-			// rows were forgotten or written meanwhile.
-			if (this._stored === held) {
-				this._stored = undefined;
-			}
-			return undefined;
+			return this._unlinkedButStillStored.size
+				? links.filter(link => !this._unlinkedButStillStored.has(link.gitHubAccountLabel))
+				: links;
 		}
-		return this._unlinkedButStillStored.size
-			? links.filter(link => !this._unlinkedButStillStored.has(link.gitHubAccountLabel))
-			: links;
 	}
 
 	/** Every mapping the user has agreed to, in the order they were agreed to. */
@@ -176,16 +183,27 @@ export class AccountLinks {
 		return this._pendingChange = this._pendingChange.then(step, step);
 	}
 
-	/** Forgets the row for a GitHub account the user has signed out of. */
-	unlinkGitHubAccount(gitHubAccountLabel: string): Promise<void> {
+	/**
+	 * Forgets the row for a GitHub account. Given a Microsoft account, the row goes only if it still
+	 * names that account, so that a mismatch proven through an old row does not remove a row the user
+	 * has agreed to since.
+	 */
+	unlinkGitHubAccount(gitHubAccountLabel: string, microsoftAccountLabel?: string): Promise<void> {
 		const step = async () => {
 			const links = await this.read();
 			if (!links) {
+				// This removal depends on what the row says, which is not known; unlike a sign out, nobody
+				// asked for the account to go, and a row that still points at the wrong account cannot sign
+				// anyone in as it, because every restore checks the GitHub account it gets.
+				if (microsoftAccountLabel !== undefined) {
+					return;
+				}
 				// Not knowing what is stored is no reason to keep an account the user has just signed out of.
 				this._unlinkedButStillStored.add(gitHubAccountLabel);
 				return;
 			}
-			const kept = links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel);
+			const kept = links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel
+				|| (microsoftAccountLabel !== undefined && link.microsoftAccountLabel !== microsoftAccountLabel));
 			if (kept.length === links.length) {
 				return;
 			}
