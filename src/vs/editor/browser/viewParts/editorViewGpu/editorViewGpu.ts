@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './editorViewGpu.css';
-import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, LineInput, ModelDeltaInput, SelectionInput, TokenInput } from './editorViewTypes.js';
+import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput } from './editorViewTypes.js';
 import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnregisterWindow, WindowIntervalTimer } from '../../../../base/browser/dom.js';
 import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fastDomNode.js';
 import { Color } from '../../../../base/common/color.js';
@@ -15,7 +15,7 @@ import { markAsSingleton, type IDisposable } from '../../../../base/common/lifec
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { editorBackground, editorForeground, editorSelectionBackground, editorSelectionForeground, editorInactiveSelection } from '../../../../platform/theme/common/colorRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
-import { editorActiveLineNumber, editorGutter, editorGutterFoldingControlForeground, editorLineNumbers, editorLineHighlight, editorLineHighlightBorder, editorInactiveLineHighlight, editorCursorForeground, editorCursorBackground, editorMultiCursorPrimaryForeground, editorMultiCursorPrimaryBackground, editorMultiCursorSecondaryForeground, editorMultiCursorSecondaryBackground, editorWhitespaces, editorIndentGuide1, editorIndentGuide2, editorIndentGuide3, editorIndentGuide4, editorIndentGuide5, editorIndentGuide6, editorActiveIndentGuide1, editorActiveIndentGuide2, editorActiveIndentGuide3, editorActiveIndentGuide4, editorActiveIndentGuide5, editorActiveIndentGuide6 } from '../../../common/core/editorColorRegistry.js';
+import { editorActiveLineNumber, editorDimmedLineNumber, editorGutter, editorGutterFoldingControlForeground, editorLineNumbers, editorLineHighlight, editorLineHighlightBorder, editorInactiveLineHighlight, editorCursorForeground, editorCursorBackground, editorMultiCursorPrimaryForeground, editorMultiCursorPrimaryBackground, editorMultiCursorSecondaryForeground, editorMultiCursorSecondaryBackground, editorWhitespaces, editorIndentGuide1, editorIndentGuide2, editorIndentGuide3, editorIndentGuide4, editorIndentGuide5, editorIndentGuide6, editorActiveIndentGuide1, editorActiveIndentGuide2, editorActiveIndentGuide3, editorActiveIndentGuide4, editorActiveIndentGuide5, editorActiveIndentGuide6 } from '../../../common/core/editorColorRegistry.js';
 import { EditorFontLigatures, EditorOption, editorGpuAcceleration, RenderLineNumbersType, TextEditorCursorBlinkingStyle, TextEditorCursorStyle } from '../../../common/config/editorOptions.js';
 import { Position } from '../../../common/core/position.js';
 import { TokenizationRegistry } from '../../../common/languages.js';
@@ -81,8 +81,10 @@ export interface EditorViewGpuCapabilities {
 	 */
 	readonly foldingControls: boolean;
 	/**
-	 * Supported content decoration paints are GPU-owned individually; the DOM
-	 * overlay remains mounted for every unsupported class/style.
+	 * Supported content decoration paints (`className`) are GPU-owned
+	 * individually; the DOM overlay remains mounted for every unsupported
+	 * class/style. Inline decorations (`inlineClassName`) have no DOM fallback:
+	 * the renderer draws their text, and paint it can't draw is left out.
 	 */
 	readonly supportedContentDecorations: boolean;
 	/**
@@ -126,6 +128,8 @@ interface ILineTextStyle {
 	/** High-contrast selected ranges, `[start, end, ...]`. */
 	readonly selected: readonly number[];
 	readonly inline: readonly IInlineStyleRun[];
+	/** Width-only injected text: CSS px of space before 0-based `column`. */
+	readonly gaps: readonly { readonly column: number; readonly width: number }[];
 	readonly key: string;
 }
 
@@ -281,6 +285,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _decorationMarginsStale = false;
 	/** Gutter label of each view line as last sent to the renderer (mirrors its line list). */
 	private _sentGutterLabels: (string | undefined)[] = [];
+	/** Gutter label color of each view line as last sent ({@link _getGutterLabelForeground}). */
+	private _sentGutterLabelForegrounds: (number | undefined)[] = [];
 	/** 1-based view lines in {@link _decorationWindow} with a `lineNumberClassName` decoration. */
 	private _decoratedGutterLines = new Set<number>();
 	/**
@@ -364,6 +370,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		super(context);
 		this._editorRoot = editorRoot;
 		this._decorationResolver = new EditorViewDecorationResolver(editorRoot);
+		this._decorationResolver.setFontInfo(context.configuration.options.get(EditorOption.fontInfo));
 		const readGlyphCache = () => configurationService.getValue(EditorViewGpu.GLYPH_CACHE_SETTING) === 'runs' ? 'runs' : 'characters';
 		const readIncrementalRendering = () => configurationService.getValue(EditorViewGpu.INCREMENTAL_RENDERING_SETTING) !== false;
 		const readOverscan = () => configurationService.getValue(EditorViewGpu.OVERSCAN_SETTING) !== false;
@@ -485,6 +492,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._editorView = undefined;
 				return;
 			}
+			this._decorationResolver.inlineBoxes = this._editorView.supportsInlineBoxes === true;
 
 			// The renderer is ready; the planner still holds its initial full-reload
 			// state, so the first present sizes the mirror and sends the lines it paints.
@@ -556,6 +564,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const layoutInfo = options.get(EditorOption.layoutInfo);
 		const wrappingInfo = options.get(EditorOption.wrappingInfo);
 		const fontLigatures = options.get(EditorOption.fontLigatures) !== EditorFontLigatures.OFF;
+		// An embedder that repaints the DOM backgrounds says which colors to paint.
+		const backgrounds = this._context.configuration.editorViewBackgrounds;
+		const background = this._context.theme.getColor(backgrounds?.content ?? editorBackground);
 		const hasVerifiedAsciiCellWidth =
 			fontInfo.isMonospace || fontInfo.fontFamily.trim().toLowerCase() === 'monospace';
 		const guideColors = [
@@ -573,10 +584,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			.filter(colors => colors.inactive !== undefined && !colors.inactive.isTransparent()
 				&& colors.active !== undefined && !colors.active.isTransparent());
 		return {
-			fontFamily: fontInfo.fontFamily,
+			// The DOM's family list, which ends in the default fonts, so a font
+			// that isn't installed falls back to the same font in both views.
+			fontFamily: fontInfo.getMassagedFontFamily(),
 			fontSize: fontInfo.fontSize,
 			fontWeight: fontInfo.fontWeight,
 			lineHeight: fontInfo.lineHeight,
+			letterSpacing: options.get(EditorOption.letterSpacing),
 			fontLigatures,
 			monospaceWidth: !fontLigatures && hasVerifiedAsciiCellWidth ? fontInfo.spaceWidth : undefined,
 			glyphCache: this._glyphCache,
@@ -605,11 +619,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				? -1
 				: wrappingInfo.wrappingColumn * fontInfo.typicalHalfwidthCharacterWidth,
 			...this._whitespaceConfig(),
-			background: this._packColor(this._context.theme.getColor(editorBackground), 0x1e1e1eff),
+			background: this._packColor(background, 0x1e1e1eff),
 			// `editorGutter.background` defaults to `editor.background`; mirror that
 			// fallback so the margin matches the DOM view in every theme.
 			gutterBackground: this._packColor(
-				this._context.theme.getColor(editorGutter) ?? this._context.theme.getColor(editorBackground),
+				this._context.theme.getColor(backgrounds?.gutter ?? editorGutter) ?? background,
 				0x1e1e1eff,
 			),
 			foreground: this._packColor(this._context.theme.getColor(editorForeground), 0xd4d4d4ff),
@@ -628,7 +642,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		};
 	}
 
-	private _whitespaceConfig(): Pick<EditorViewConfig, 'renderWhitespace' | 'whitespaceColor' | 'spaceMarker' | 'tabMarker' | 'stopRenderingLineAfter'> {
+	private _whitespaceConfig(): Pick<EditorViewConfig, 'renderWhitespace' | 'whitespaceColor' | 'spaceMarker' | 'tabMarker' | 'stopRenderingLineAfter' | 'renderControlCharacters'> {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
 		const spaceMarker = Math.abs(fontInfo.wsmiddotWidth - fontInfo.spaceWidth)
@@ -641,6 +655,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			spaceMarker,
 			tabMarker: fontInfo.canUseHalfwidthRightwardsArrow ? '\uffeb' : '\u2192',
 			stopRenderingLineAfter: options.get(EditorOption.stopRenderingLineAfter),
+			renderControlCharacters: options.get(EditorOption.renderControlCharacters),
 		};
 	}
 
@@ -829,17 +844,96 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _buildLine(viewLineNumber: number, colorMap: number[], defaultForeground: number): LineInput {
 		const lineData = this._context.viewModel.getViewLineData(viewLineNumber);
 		const textStyle = this._lineTextStyle(viewLineNumber, lineData);
+		const tokens = this._buildTokens(lineData.tokens, colorMap, defaultForeground, textStyle);
+		const inlineBoxes = this._buildInlineBoxes(tokens, textStyle);
 		const line: LineInput = {
 			text: lineData.content,
-			tokens: this._buildTokens(lineData.tokens, colorMap, defaultForeground, textStyle),
+			tokens,
 			gutterLabel: this._getGutterLabel(viewLineNumber),
+			gutterLabelForeground: this._getGutterLabelForeground(viewLineNumber),
 			continuesWithWrappedLine: lineData.continuesWithWrappedLine,
 			fauxIndentLength: lineData.minColumn - 1,
 			// Re-sending a line replaces its folding control too.
 			foldingControl: this._foldingControls.get(viewLineNumber - 1),
+			endLabels: this._endLabels(viewLineNumber, lineData),
+			...(inlineBoxes.length ? { inlineBoxes } : {}),
 		};
 		this._builtTextStyle.set(line, textStyle.key);
 		return line;
+	}
+
+	/**
+	 * Labels the renderer draws after a 1-based view line's text: the content of
+	 * its `beforeContentClassName` and `afterContentClassName` decorations at
+	 * the line's end, in the DOM's order (`LineDecoration.compare`). Their white
+	 * space collapses as in the view line, whose own spaces are `&nbsp;`.
+	 * Content before the end would push the text after it, so it isn't drawn.
+	 */
+	private _endLabels(viewLineNumber: number, lineData: ViewLineData): LineLabelInput[] | undefined {
+		const decorations = this._inlineDecorations.get(viewLineNumber);
+		if (!decorations) {
+			return undefined;
+		}
+		const atEnd = LineDecoration.filter(decorations, viewLineNumber, lineData.minColumn, lineData.maxColumn)
+			.filter(decoration => (decoration.type === InlineDecorationType.Before || decoration.type === InlineDecorationType.After)
+				&& decoration.startColumn === lineData.maxColumn)
+			.sort(LineDecoration.compare);
+		const labels: LineLabelInput[] = [];
+		// Collapsible space is removed at the start of the line and after another.
+		let afterSpace = lineData.content.length === 0;
+		let lastCollapsible = -1;
+		for (const decoration of atEnd) {
+			const label = this._decorationResolver.resolveContentLabel(decoration.className, decoration.type === InlineDecorationType.Before ? '::before' : '::after');
+			if (!label) {
+				continue;
+			}
+			let text = label.text;
+			if (label.collapsesWhiteSpace) {
+				text = text.replace(/[ \t\n\r\f]+/g, ' ');
+				if (afterSpace && text.startsWith(' ')) {
+					text = text.slice(1);
+				}
+				afterSpace = text.length > 0 ? text.endsWith(' ') : afterSpace;
+				lastCollapsible = labels.length;
+			} else if (text.length > 0) {
+				afterSpace = false;
+			}
+			labels.push({
+				text,
+				foreground: label.foreground,
+				bold: label.bold === true,
+				italic: label.italic === true,
+				marginLeft: label.marginLeft,
+				marginRight: label.marginRight,
+			});
+		}
+		// And at the end of the line.
+		if (afterSpace && lastCollapsible >= 0) {
+			labels[lastCollapsible].text = labels[lastCollapsible].text.replace(/ $/, '');
+		}
+		return labels.length > 0 ? labels : undefined;
+	}
+
+	/**
+	 * Inline boxes for a line's width-only injected text and for its inline
+	 * decorations' backgrounds and padding. The DOM draws an inline class on
+	 * each span it splits the text into, so each token in a styled run gets
+	 * its own box, padding and corners.
+	 */
+	private _buildInlineBoxes(tokens: readonly TokenInput[], textStyle: ILineTextStyle): InlineBoxInput[] {
+		const boxes: InlineBoxInput[] = textStyle.gaps.map(gap => ({ startColumn: gap.column, endColumn: gap.column, width: gap.width }));
+		const runs = textStyle.inline;
+		let run = 0;
+		for (const token of tokens) {
+			while (run < runs.length && runs[run].end <= token.startColumn) {
+				run++;
+			}
+			const box = runs[run]?.style.box;
+			if (box && runs[run].start <= token.startColumn && token.startColumn < token.endColumn) {
+				boxes.push({ startColumn: token.startColumn, endColumn: token.endColumn, ...box });
+			}
+		}
+		return boxes;
 	}
 
 	/**
@@ -852,9 +946,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _lineTextStyle(viewLineNumber: number, lineData?: ViewLineData): ILineTextStyle {
 		const selected = this._selectedTextRanges(viewLineNumber);
 		const decorationKey = this._inlineDecorationKey(viewLineNumber);
+		const { runs, gaps } = lineData ? this._inlineStyleRuns(viewLineNumber, lineData) : { runs: [], gaps: [] };
 		return {
 			selected,
-			inline: lineData ? this._inlineStyleRuns(viewLineNumber, lineData) : [],
+			inline: runs,
+			gaps,
 			key: selected.length || decorationKey ? `${selected.join()}|${decorationKey}` : '',
 		};
 	}
@@ -876,6 +972,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			const start = range.startLineNumber === viewLineNumber ? range.startColumn : 0;
 			const end = range.endLineNumber === viewLineNumber ? range.endColumn : -1;
 			key += `${decoration.inlineClassName}:${decoration.type}:${start}-${end},`;
+			if (decoration.type === InlineDecorationType.Before || decoration.type === InlineDecorationType.After) {
+				// Labels resolve again after font and theme changes.
+				key += `${this._decorationResolver.labelGeneration},`;
+			}
 		}
 		return key;
 	}
@@ -883,25 +983,38 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/**
 	 * Inline decorations (`inlineClassName`, including injected text such as ghost
 	 * text and inlay hints) the renderer can paint, as sorted, non-overlapping
-	 * runs. Overlapping decorations combine their classes like the DOM's
-	 * `LineDecorationsNormalizer`, and the browser's cascade resolves each
-	 * combination. Decorations whose CSS needs DOM rendering (boxes, text
-	 * decorations, width changes, pseudo-element content) are left out, so the
-	 * text keeps its token paint. Lines the last decoration query did not cover
-	 * get only their injected text's paint; they are off screen.
+	 * runs, and the space of width-only injected text (an inlay hint's
+	 * `paddingLeft`/`paddingRight`). Overlapping decorations combine their
+	 * classes like the DOM's `LineDecorationsNormalizer`, and the browser's
+	 * cascade resolves each combination. Decorations whose CSS needs DOM
+	 * rendering (borders, text decoration lines other than solid underlines
+	 * and line-throughs, font changes, pseudo-element content) are left out,
+	 * so the text keeps its token paint: the DOM view lines hold no text in
+	 * this mode, so nothing falls back to them. Lines the last decoration query
+	 * did not cover get only their injected text's paint; they are off screen.
 	 */
-	private _inlineStyleRuns(viewLineNumber: number, lineData: ViewLineData): IInlineStyleRun[] {
+	private _inlineStyleRuns(viewLineNumber: number, lineData: ViewLineData): Pick<ILineTextStyle, 'gaps'> & { runs: IInlineStyleRun[] } {
 		const regular = this._inlineDecorations.get(viewLineNumber);
 		const injected = lineData.inlineDecorations;
 		if (!regular && !injected?.length) {
-			return [];
+			return { runs: [], gaps: [] };
 		}
 		const inlineDecorations = injected?.length ? [...regular ?? [], ...injected] : regular!;
-		const decorations = LineDecoration.filter(inlineDecorations, viewLineNumber, lineData.minColumn, lineData.maxColumn)
+		const lineDecorations = LineDecoration.filter(inlineDecorations, viewLineNumber, lineData.minColumn, lineData.maxColumn);
+		const gaps: { column: number; width: number }[] = [];
+		for (const decoration of lineDecorations) {
+			if (decoration.type === InlineDecorationType.WidthOnly) {
+				const width = this._decorationResolver.resolveInlineWidth(decoration.className);
+				if (width) {
+					gaps.push({ column: decoration.startColumn - 1, width });
+				}
+			}
+		}
+		const decorations = lineDecorations
 			.filter(decoration => (decoration.type === InlineDecorationType.Regular || decoration.type === InlineDecorationType.RegularAffectingLetterSpacing)
 				&& this._decorationResolver.resolveInlineStyle(decoration.className) !== undefined);
 		if (decorations.length === 0) {
-			return [];
+			return { runs: [], gaps };
 		}
 		decorations.sort(LineDecoration.compare);
 		const runs: IInlineStyleRun[] = [];
@@ -911,7 +1024,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				runs.push({ start: segment.startOffset, end: segment.endOffset + 1, style });
 			}
 		}
-		return runs;
+		return { runs, gaps };
 	}
 
 	/**
@@ -970,6 +1083,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			// The DOM `LineNumbersOverlay` draws decorated labels above the canvas.
 			return '';
 		}
+		if (this._context.configuration.options.get(EditorOption.renderFinalNewline) === 'off' && this._isFinalNewlineLine(viewLineNumber)) {
+			return '';
+		}
 		const converter = this._context.viewModel.coordinatesConverter;
 		const modelPosition = converter.convertViewPositionToModelPosition(new Position(viewLineNumber, 1));
 		if (modelPosition.column !== 1) {
@@ -1000,6 +1116,32 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			default:
 				return String(modelLineNumber);
 		}
+	}
+
+	/**
+	 * Whether a 1-based view line is the empty line after a file's final
+	 * newline, whose label `editor.renderFinalNewline` hides or dims, as in
+	 * `LineNumbersOverlay`.
+	 */
+	private _isFinalNewlineLine(viewLineNumber: number): boolean {
+		const viewModel = this._context.viewModel;
+		return viewLineNumber === viewModel.getLineCount() && viewModel.getLineLength(viewLineNumber) === 0;
+	}
+
+	/**
+	 * The packed color of a 1-based view line's gutter label when it isn't a
+	 * line-number color: `editor.renderFinalNewline: dimmed` draws the final
+	 * newline's number in `editorLineNumber.dimmedForeground`, or else the
+	 * line-number color at 40% alpha, even on the active line, as
+	 * `LineNumbersOverlay` does.
+	 */
+	private _getGutterLabelForeground(viewLineNumber: number): number | undefined {
+		if (this._context.configuration.options.get(EditorOption.renderFinalNewline) !== 'dimmed' || !this._isFinalNewlineLine(viewLineNumber)) {
+			return undefined;
+		}
+		const theme = this._context.theme;
+		const color = theme.getColor(editorDimmedLineNumber) ?? theme.getColor(editorLineNumbers)?.transparent(0.4);
+		return color ? this._packColor(color, 0) : undefined;
 	}
 
 	/** Model line number of the primary cursor (for relative/interval labels). */
@@ -1113,6 +1255,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._editorView!.applyDelta(delta);
 			if (delta.type === 'replaceLines') {
 				this._sentGutterLabels.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabel));
+				this._sentGutterLabelForegrounds.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelForeground));
 				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
 				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
 			}
@@ -1140,14 +1283,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		spliceUnsent(this._sentGutterLabels, start, deleteCount, insertCount);
+		spliceUnsent(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
 		spliceUnsent(this._sentTextStyle, start, deleteCount, insertCount);
 		this._lineState.spliceLines(start, deleteCount, insertCount);
 	}
 
 	/**
-	 * Gutter labels depend on other lines (inserts/deletes renumber everything
-	 * below), the primary cursor (relative/interval) and the `lineNumbers`
-	 * option, and text styles on decorations and (high-contrast) selections, so
+	 * Gutter labels and their colors depend on other lines (inserts/deletes
+	 * renumber everything below them and move the final newline), the primary
+	 * cursor (relative/interval) and the `lineNumbers` and `renderFinalNewline`
+	 * options, and text styles on decorations and (high-contrast) selections, so
 	 * a line's stored payload can go stale without its content changing. Send
 	 * the renderer's lines that it does not have, or whose label or text style
 	 * differs. Lines are compared again only after something they depend on
@@ -1163,6 +1308,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._sendLines(start, end, line => this._sentTextStyle[line] === undefined
 			|| ((all || line < checked.start || line >= checked.end)
 				&& (this._getGutterLabel(line + 1) !== this._sentGutterLabels[line]
+					|| this._getGutterLabelForeground(line + 1) !== this._sentGutterLabelForegrounds[line]
 					|| (line + 1 >= styled.start && line + 1 <= styled.end
 						&& this._lineTextStyle(line + 1).key !== this._sentTextStyle[line]))));
 		this._lineStateDirty = false;
@@ -1258,6 +1404,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				onUnexpectedError(err);
 			}
 			this._sentGutterLabels = [];
+			this._sentGutterLabelForegrounds = [];
 			this._sentTextStyle = [];
 			this._lineState.reset();
 			this._lineStateDirty = true;
@@ -1425,7 +1572,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 					}
 				}
 				this._collectInlineDecoration(decoration, start + 1, end, inlineDecorations);
-				const resolved = this._decorationResolver.resolve(decoration, decorations.length + 1);
+				const resolved = this._decorationResolver.resolve(decoration, decorations.length + 1, this._editorView?.decorationStrokeStyles);
 				if (resolved) {
 					decorations.push(...resolved);
 				}
@@ -1447,11 +1594,27 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/**
 	 * Add `decoration`'s inline paint to the 1-based view lines `[start, end]`
 	 * it covers, as VS Code's `InlineModelDecorationsComputer` does, if the
-	 * renderer can paint its class.
+	 * renderer can paint its class. Its before/after content goes on the line
+	 * it starts/ends on, if the renderer can draw it as a label.
 	 */
 	private _collectInlineDecoration(decoration: ViewModelDecoration, start: number, end: number, result: Map<number, InlineDecoration[]>): void {
 		const options = decoration.options;
 		const range = decoration.range;
+		const add = (line: number, inline: InlineDecoration) => {
+			const list = result.get(line);
+			if (list) {
+				list.push(inline);
+			} else {
+				result.set(line, [inline]);
+			}
+		};
+		const content = (className: string | null | undefined, line: number, column: number, type: InlineDecorationType, pseudo: '::before' | '::after') => {
+			if (className && line >= start && line <= end && this._decorationResolver.resolveContentLabel(className, pseudo)) {
+				add(line, new InlineDecoration(new Range(line, column, line, column), className, type));
+			}
+		};
+		content(options.beforeContentClassName, range.startLineNumber, range.startColumn, InlineDecorationType.Before, '::before');
+		content(options.afterContentClassName, range.endLineNumber, range.endColumn, InlineDecorationType.After, '::after');
 		if (!options.inlineClassName || range.isEmpty() || this._decorationResolver.resolveInlineStyle(options.inlineClassName) === undefined) {
 			return;
 		}
@@ -1460,12 +1623,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			: InlineDecorationType.Regular);
 		const last = Math.min(end, range.endLineNumber);
 		for (let line = Math.max(start, range.startLineNumber); line <= last; line++) {
-			const list = result.get(line);
-			if (list) {
-				list.push(inline);
-			} else {
-				result.set(line, [inline]);
-			}
+			add(line, inline);
 		}
 	}
 
@@ -1708,7 +1866,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 
 	public getLineWidth(lineNumber: number): number | undefined {
-		return this.getColumnOffset(lineNumber, this._context.viewModel.getLineMaxColumn(lineNumber));
+		if (lineNumber < 1 || lineNumber > this._context.viewModel.getLineCount()) {
+			return undefined;
+		}
+		// Like a DOM view line's width, this includes its before/after content
+		// (end labels), so clicking the `⋯` of a folded line hits its text.
+		return this.getMaxLineWidth(lineNumber, lineNumber);
 	}
 
 	public visibleRangeForPosition(position: Position): HorizontalPosition | null {
@@ -1755,8 +1918,22 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// (Wrapping-column changes surface separately via `onLineMappingChanged`.)
 		// The caret style/blink options may have changed, so re-arm blinking.
 		this._updateBlinking();
-		// `lineNumbers` decides the gutter labels.
+		// `lineNumbers` and `renderFinalNewline` decide the gutter labels.
 		this._lineStateDirty = true;
+		// `showDeprecated` and `showUnused` scope decoration rules with editor
+		// root classes, so the resolved paint changes with them.
+		if (e.hasChanged(EditorOption.editorClassName)) {
+			this._sync.scheduleFullReload();
+			this._decorationResolver.clear();
+			this._decorationsDirty = true;
+		}
+		if (e.hasChanged(EditorOption.fontInfo)) {
+			// Before/after content labels and inline styles resolve in the
+			// editor's font, and lines keep what they resolved.
+			this._decorationResolver.setFontInfo(this._context.configuration.options.get(EditorOption.fontInfo));
+			this._sync.scheduleFullReload();
+			this._decorationsDirty = true;
+		}
 		return true;
 	}
 	public override onCursorStateChanged(e: viewEvents.ViewCursorStateChangedEvent): boolean {
