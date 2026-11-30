@@ -53,8 +53,8 @@ export interface IAgentsModeService {
 	readonly onDidChange: Event<boolean>;
 
 	/**
-	 * Enters or leaves Agents mode in place, and remembers it so that the window
-	 * restores in the mode. Does nothing when the window doesn't support the mode.
+	 * Enters or leaves Agents mode in place. Does nothing when the window doesn't support the mode.
+	 * The window does not remember the mode: after a reload or restart it opens outside it.
 	 * When entering, `workspaceId` is the id the mode's workspace takes; it defaults
 	 * to the id of the window's current workspace. Pass it only to go back into the
 	 * mode the window just left.

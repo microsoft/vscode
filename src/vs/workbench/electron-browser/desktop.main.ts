@@ -343,11 +343,6 @@ export class DesktopMain extends Disposable {
 			})
 		]);
 
-		// Agents mode: restore the window's mode, which main remembers, before trust is evaluated
-		if (this.configuration.agentsMode) {
-			await agentsModeService.setActive(true);
-		}
-
 		// Workspace Trust Service
 		const canonicalUriService = this._register(new CanonicalUriService());
 		serviceCollection.set(ICanonicalUriService, canonicalUriService);
