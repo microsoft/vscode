@@ -1827,6 +1827,11 @@ export class AgentSessionsSorter implements ITreeSorter<IAgentSession> {
 
 	compare(sessionA: IAgentSession, sessionB: IAgentSession, prioritizeActiveSessions = false): number {
 
+		const pinOrder = (sessionB.isArchived() ? 0 : sessionB.pinnedAt ?? 0) - (sessionA.isArchived() ? 0 : sessionA.pinnedAt ?? 0);
+		if (pinOrder !== 0) {
+			return pinOrder;
+		}
+
 		// Special sorting if enabled
 		if (prioritizeActiveSessions) {
 			const aNeedsInput = sessionA.status === AgentSessionStatus.NeedsInput;

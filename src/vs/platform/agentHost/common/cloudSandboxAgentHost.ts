@@ -206,6 +206,8 @@ export interface ICloudSandboxTask {
 	readonly status?: SessionStatus;
 	/** Mission Control's archive state, independent of the sandbox's AHP session flags. */
 	readonly isArchived?: boolean;
+	/** Time this account pinned the task, in milliseconds since the epoch. */
+	readonly pinnedAt?: number;
 }
 
 /** A task whose actual session and environment have been resolved. */
@@ -472,6 +474,7 @@ export interface ICloudSandboxApiService {
 
 	/** Archive or unarchive the Mission Control task without waking the sandbox. */
 	setTaskArchived(taskId: string, archived: boolean, token: CancellationToken): Promise<void>;
+	setTaskPinned(taskId: string, pinned: boolean, token: CancellationToken, expectedAccountKey: string): Promise<number | undefined>;
 
 	/**
 	 * Reads fresh recorded history without a live sandbox (`undefined` when absent); `diagnosticId` remains local.
@@ -508,12 +511,13 @@ export interface ICloudSandboxDiscoveryOptions {
 	/** Defaults to including archived inventory. False omits archived discovery, not targeted reads of known tasks. */
 	readonly includeArchived?: boolean;
 	readonly taskIds?: readonly string[];
+	readonly includePins?: boolean;
 	readonly trigger?: CloudSandboxDiscoveryTrigger;
 	readonly diagnostics?: ICloudSandboxDiscoveryDiagnostics;
 }
 
 /** Successful recent-window refreshes permit eviction only within their requested scope; removal IDs report confirmed changes. */
-export type ICloudSandboxDiscoveryResult =
+export type ICloudSandboxDiscoveryResult = { readonly pins?: ReadonlyMap<string, number> } & (
 	/** A successful recent-window refresh; absent cached sessions may be evicted. Removal IDs report confirmed changes, not window eviction. */
 	| { readonly kind: 'complete'; readonly sessions: readonly ICloudSandboxTask[]; readonly removedTaskIds?: readonly string[] }
 	/** A successful non-archived recent-window refresh; absent cached archives must be retained. */
@@ -530,7 +534,7 @@ export type ICloudSandboxDiscoveryResult =
 		readonly inventoryComplete?: boolean;
 	}
 	/** Discovery could not run (auth not ready, request failed). Existing state must be left alone. */
-	| { readonly kind: 'failed'; readonly reason: string };
+	| { readonly kind: 'failed'; readonly reason: string });
 
 /** Thrown when no GitHub session with the required scopes is available. */
 export class CloudSandboxAuthenticationRequiredError extends Error {

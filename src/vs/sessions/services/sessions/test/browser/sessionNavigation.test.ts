@@ -292,6 +292,7 @@ class MockSessionStore implements ISessionsManagementService {
 	archiveChat(_session: ISession, _chat: IChat): Promise<void> { throw new Error('not implemented'); }
 	unarchiveChat(_session: ISession, _chat: IChat): Promise<void> { throw new Error('not implemented'); }
 	setSessionReadState(_session: ISession, _isRead: boolean): Promise<void> { throw new Error('not implemented'); }
+	setSessionPinned(_session: ISession, _pinned: boolean): Promise<void> { throw new Error('not implemented'); }
 	markChatRead(_session: ISession, _chat: IChat): Promise<void> { throw new Error('not implemented'); }
 	markChatUnread(_session: ISession, _chat: IChat): Promise<void> { throw new Error('not implemented'); }
 	markChatsRead(_session: ISession, _chats: readonly IChat[]): Promise<void> { throw new Error('not implemented'); }

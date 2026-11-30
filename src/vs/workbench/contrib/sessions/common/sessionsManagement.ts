@@ -728,6 +728,7 @@ export interface ISessionsManagementService {
 	 * persists the read state and reflects it on {@link ISession.isRead}.
 	 */
 	setSessionReadState(session: ISession, isRead: boolean): Promise<void>;
+	setSessionPinned(session: ISession, pinned: boolean): Promise<void>;
 
 	/** Mark a chat as read through its provider when it supports independent chat read state. */
 	markChatRead(session: ISession, chat: IChat, options?: IMarkSessionReadOptions): Promise<boolean | void>;

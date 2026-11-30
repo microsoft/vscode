@@ -239,6 +239,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	readonly getSessionHistory?: (token: CancellationToken) => Promise<IReplayedTaskHistory>;
 	readonly deleteTask?: (taskId: string, token: CancellationToken) => Promise<void>;
 	readonly setTaskArchived?: (taskId: string, archived: boolean, token: CancellationToken) => Promise<void>;
+	readonly setTaskPinned?: ICloudSandboxApiService['setTaskPinned'];
 	readonly createSession?: (request: ICloudSandboxCreateSessionRequest, token: CancellationToken) => Promise<ICloudSandboxCreatedSession>;
 	readonly beforeTaskRequest?: () => void;
 	readonly pickRepository?: () => Promise<string | undefined>;
@@ -528,6 +529,10 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		override async setTaskArchived(taskId: string, archived: boolean, token: CancellationToken): Promise<void> {
 			calls.archivedTasks.push({ taskId, archived });
 			await options?.setTaskArchived?.(taskId, archived, token);
+		}
+		override async setTaskPinned(taskId: string, pinned: boolean, token: CancellationToken, accountKey: string): Promise<number | undefined> {
+			assert.ok(options?.setTaskPinned);
+			return options.setTaskPinned(taskId, pinned, token, accountKey);
 		}
 	}());
 	instantiationService.stub(ICloudSandboxAgentHostService, new class extends mock<ICloudSandboxAgentHostService>() {
@@ -1680,6 +1685,35 @@ suite('Editor cloud sandbox discovery', () => {
 			}
 		});
 	}
+
+	test('reconciles cloud pins on refresh and commits only successful writes without connecting', async () => {
+		const calls: [string, boolean][] = [];
+		const h = createHarness(store, { setTaskPinned: async (id, pinned) => {
+			calls.push([id, pinned]);
+			if (!pinned) {
+				throw new Error('pin change refused');
+			}
+			return 2000;
+		} });
+		h.state.result = { kind: 'complete', sessions: [discovered], pins: new Map([[discovered.taskId, 1000]]) };
+		await h.refresh();
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
+		const times = [h.items()[0].pinnedAt];
+		h.state.result = { kind: 'incremental', sessions: [], removedTaskIds: [], pins: new Map() };
+		await h.refresh();
+		times.push(h.items()[0].pinnedAt);
+		await Promise.all([controller.setChatSessionItemPinned!(resource, true), controller.setChatSessionItemPinned!(resource, true)]);
+		await assert.rejects(controller.setChatSessionItemPinned!(resource, false), /pin change refused/);
+		times.push(h.items()[0].pinnedAt);
+		controller.setChatSessionItemArchived!(resource, true);
+		await timeout(0);
+		controller.setChatSessionItemArchived!(resource, false);
+		await timeout(0);
+		times.push(h.items()[0].pinnedAt);
+		assert.deepStrictEqual({ times, calls, connected: h.calls.connected }, {
+			times: [1000, null, 2000, null], calls: [[discovered.taskId, true], [discovered.taskId, false]], connected: [],
+		});
+	});
 
 	test('archives and unarchives a discovered task without connecting', async () => {
 		const h = createHarness(store);

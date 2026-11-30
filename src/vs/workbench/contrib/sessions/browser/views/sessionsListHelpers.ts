@@ -478,6 +478,7 @@ export function groupSessionsForList(
 
 	const sections: ISessionSection[] = [];
 	if (pinned.length > 0) {
+		pinned.sort((a, b) => (b.pinnedAt?.get() ?? 0) - (a.pinnedAt?.get() ?? 0));
 		sections.push({ id: 'pinned', label: localize('pinned', "Pinned"), sessions: pinned });
 	}
 

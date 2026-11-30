@@ -517,6 +517,14 @@ export class ChatSessionsService extends Disposable implements IChatSessionsServ
 		return typeof this._getChatSessionItemController(sessionResource)?.controller.setChatSessionItemRead === 'function';
 	}
 
+	async setChatSessionItemPinned(sessionResource: URI, pinned: boolean): Promise<void> {
+		const controller = this._getChatSessionItemController(sessionResource)?.controller;
+		if (!controller?.setChatSessionItemPinned) {
+			throw new Error(localize('chatSession.pinUnavailable', "This session's provider is unavailable for pinning."));
+		}
+		await controller.setChatSessionItemPinned(sessionResource, pinned);
+	}
+
 	setChatSessionItemRead(sessionResource: URI, isRead: boolean): void {
 		const controller = this._getChatSessionItemController(sessionResource)?.controller;
 		if (!controller?.setChatSessionItemRead) {

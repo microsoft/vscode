@@ -433,6 +433,50 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 suite('CloudSandboxApiService typed reads', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('pin-aware discovery uses exactly the ordinary inventory requests, including for an out-of-window pin', async () => {
+		const pinned = task('old', 'Old session', 42, 'session', 'environment');
+		const time = '2026-10-01T00:00:00Z';
+		const routes: [string, string | null][] = [];
+		const h = createService(store, {
+			tasks: [], repositories: new Map(),
+			onRequest: url => {
+				routes.push([url.pathname, url.searchParams.get('include_pins')]);
+				return url.searchParams.has('include_pins') ? jsonResponse({ tasks: [], pinned_tasks: [
+					{ type: 'task', pinned_at: time, task: pinned },
+					{ type: 'task', pinned_at: time, task: { ...pinned, id: 'elsewhere', compute: { provider: 'codespaces' } } },
+				] }) : undefined;
+			},
+		});
+		const token = CancellationToken.None;
+		await h.service.listSessions(token, { includeArchived: false });
+		const baseline = routes.splice(0);
+		const states = [];
+		for (const incremental of [false, true]) {
+			const result = await h.service.listSessions(token, { includePins: true, includeArchived: false, incremental });
+			states.push(result.kind !== 'failed' && result.sessions.map(task => [task.taskId, result.pins?.get(task.taskId)]));
+		}
+		await h.service.listSessions(token, { taskIds: ['old'], includePins: true });
+		assert.deepStrictEqual({ baseline, routes, states }, {
+			baseline: [['/agents/tasks', null], ['/agents/tasks', null]],
+			routes: [['/agents/tasks', 'true'], ['/agents/tasks', null], ['/agents/tasks', 'true'], ['/agents/tasks', null], ['/agents/tasks/batch', null]],
+			states: [[['old', Date.parse(time)]], [['old', Date.parse(time)]]],
+		});
+	});
+
+	test('distinguishes missing and empty inline pins without issuing a fallback request', async () => {
+		const current = task('current', 'Current session', 0, 'session', 'environment');
+		const results = [];
+		for (const snapshot of [{}, { pinned_tasks: [] }]) {
+			const h = createService(store, {
+				tasks: [current], repositories: new Map(),
+				onRequest: url => url.searchParams.has('include_pins') ? jsonResponse({ tasks: [], ...snapshot }) : undefined,
+			});
+			const result = await h.service.listSessions(CancellationToken.None, { includePins: true, includeArchived: false });
+			results.push([result.kind, result.pins?.size, h.typedRequests.map(r => new URL(r.url).pathname)]);
+		}
+		assert.deepStrictEqual(results, [['scoped', undefined, ['/agents/tasks', '/agents/tasks']], ['scoped', 0, ['/agents/tasks', '/agents/tasks']]]);
+	});
+
 	test('reuses typed clients and repository names returned by the task list', async () => {
 		const current = { ...task('one', 'One', 42, 'session', 'environment'), repository: { id: 42, full_name: 'owner/from-list' } };
 		const h = createService(store, { tasks: [current], repositories: new Map() });

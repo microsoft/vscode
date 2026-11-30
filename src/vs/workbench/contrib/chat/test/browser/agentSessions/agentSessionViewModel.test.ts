@@ -138,6 +138,41 @@ suite('AgentSessions', () => {
 			assert.strictEqual(viewModel.sessions.length, 0);
 		});
 
+		test('legacy cloud pins stay local until re-pinned or observed as shared', async () => {
+			const local = makeSimpleSessionItem('local-pin');
+			const overlap = makeSimpleSessionItem('overlap');
+			const writes: [string, boolean][] = [];
+			const controller = new class extends StaticChatSessionItemController {
+				async setChatSessionItemPinned(resource: URI, pinned: boolean): Promise<void> {
+					writes.push([resource.toString(), pinned]);
+					this.setItems(this.items.map(item => item.resource.toString() === resource.toString() ? { ...item, pinnedAt: pinned ? 1000 : null } : item));
+				}
+			}([local, overlap]);
+			disposables.add(mockChatSessionsService.registerChatSessionItemController(chatSessionTestType, controller));
+			viewModel = createViewModel();
+			await viewModel.resolve(undefined);
+			for (const session of viewModel.sessions) {
+				await session.setPinned(true);
+			}
+			controller.setItems([{ ...local, pinnedAt: null }, { ...overlap, pinnedAt: 500 }]);
+			await viewModel.resolve(undefined);
+			const session = viewModel.getSession(local.resource)!;
+			const before = session.isPinned();
+			await session.setPinned(true); // Reapplying an existing local pin must not upload it.
+			await session.setPinned(false);
+			const afterUnpin = session.isPinned();
+			await session.setPinned(true);
+			await viewModel.resolve(undefined);
+			await instantiationService.get(IStorageService).flush();
+			viewModel.dispose();
+			controller.setItems([{ ...local, pinnedAt: 1000 }, { ...overlap, pinnedAt: null }]);
+			viewModel = createViewModel();
+			await viewModel.resolve(undefined);
+			assert.deepStrictEqual({ before, afterUnpin, sharedPins: viewModel.sessions.filter(s => s.isPinned()).map(s => s.resource.toString()), writes }, {
+				before: true, afterUnpin: false, sharedPins: [local.resource.toString()], writes: [[local.resource.toString(), true]],
+			});
+		});
+
 		test('should resolve sessions from controllers', async () => {
 			return runWithFakedTimers({}, async () => {
 				const chatSessionType = chatSessionTestType;

@@ -401,6 +401,7 @@ export class EditorCloudSandboxSessionContribution extends CloudSandboxSessionCo
 				refresh: (token, reason) => this.refresh(token, reason),
 				delete: taskId => this._deleteTask(taskId),
 				archive: (taskId, archived) => this._archiveTask(taskId, archived),
+				pin: (taskId, pinned) => this._pinTask(taskId, pinned),
 				archiveChat: (resource, archived) => {
 					const task = this._tasks.get(resource.path.slice(1));
 					const runtimeResource = this._taskRuntimeResource(resource);

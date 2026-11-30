@@ -869,6 +869,7 @@ export interface ISessionsProvider {
 	 * @param sessionId The ID of the session to archive.
 	 */
 	archiveSession(sessionId: string): Promise<void>;
+	setSessionPinned?(sessionId: string, pinned: boolean): Promise<void>;
 
 	/** Archives a batch with one settled outcome per input, allowing the provider to merge session-change notifications. */
 	archiveSessions?(sessionIds: readonly string[]): Promise<readonly PromiseSettledResult<void>[]>;

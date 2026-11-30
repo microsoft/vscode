@@ -25,6 +25,7 @@ interface ITaskListActions {
 	refresh(token: CancellationToken, reason?: ChatSessionRefreshReason): Promise<void>;
 	delete(taskId: string): Promise<void>;
 	archive(taskId: string, archived: boolean): Promise<void>;
+	pin(taskId: string, pinned: boolean): Promise<void>;
 	archiveChat(resource: URI, archived: boolean): void;
 	deleteChat(resource: URI, token: CancellationToken): Promise<void>;
 	materialized(resource: URI): void;
@@ -121,13 +122,15 @@ export class CloudSandboxTaskListController extends Disposable implements IChatS
 			const time = Date.parse(task.updatedAt ?? '') || 0;
 			const live = this._liveItems.get(task.taskId);
 			const legacyResource = this.getPreviousSessionResource(cloudSandboxTaskResource(task.taskId));
-			next.set(task.taskId, live ? { ...live, archived: task.isArchived, legacyResource } : {
+			const pinnedAt = task.pinnedAt ?? null;
+			next.set(task.taskId, live ? { ...live, archived: task.isArchived, pinnedAt, legacyResource } : {
 				resource: cloudSandboxTaskResource(task.taskId),
 				legacyResource,
 				label: task.name,
 				iconPath: Codicon.cloud,
 				description: task.repoName,
 				archived: task.isArchived,
+				pinnedAt,
 				status: task.status === SessionStatus.InProgress ? ChatSessionStatus.InProgress
 					: task.status === SessionStatus.InputNeeded ? ChatSessionStatus.NeedsInput
 						: task.status === SessionStatus.Error ? ChatSessionStatus.Failed : ChatSessionStatus.Completed,
@@ -166,6 +169,14 @@ export class CloudSandboxTaskListController extends Disposable implements IChatS
 			await this._actions.delete(resource.path.slice(1));
 		}
 	}
+	async setChatSessionItemPinned(resource: URI, pinned: boolean): Promise<void> {
+		this._requireTask(resource);
+		if (resource.fragment || resource.query) {
+			throw new Error(localize('cloudSandbox.pinTaskOnly', "Only the session itself can be pinned across clients."));
+		}
+		await this._actions.pin(resource.path.slice(1), pinned);
+	}
+
 	setChatSessionItemArchived(resource: URI, archived: boolean): void {
 		const generation = this._generation;
 		void this._archiveSequencer.queue(async () => {

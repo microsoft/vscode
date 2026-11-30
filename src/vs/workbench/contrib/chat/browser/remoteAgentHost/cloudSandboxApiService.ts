@@ -826,6 +826,18 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 		this._discovery.renameTask(taskId, title);
 	}
 
+	async setTaskPinned(taskId: string, pinned: boolean, token: CancellationToken, expectedAccountKey: string): Promise<number | undefined> {
+		const action = pinned ? 'pin' : 'unpin';
+		return this._withApiClient(token, { caller: `mc.taskClient.${action}`, priority: 'mutation' },
+			async (client, cancellationToken, options) => {
+				if (pinned) {
+					return Date.parse(await client.tasks.pin(taskId, cancellationToken, options));
+				}
+				await client.tasks.unpin(taskId, cancellationToken, options);
+				return undefined;
+			}, { action: `task ${action}`, expectedAccountKey });
+	}
+
 	async setTaskArchived(taskId: string, archived: boolean, token: CancellationToken): Promise<void> {
 		const action = archived ? 'archive' : 'unarchive';
 		await this._withApiClient(token, { caller: `mc.taskClient.${action}`, priority: 'mutation' },

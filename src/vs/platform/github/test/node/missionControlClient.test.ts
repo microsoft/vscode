@@ -1329,6 +1329,30 @@ suite('Mission Control client', () => {
 		});
 	});
 
+	test('reads pins on the first inventory page only and writes pins without a follow-up read', async () => {
+		const options = clientOptions();
+		const gateway = 'https://api.github.com/cmc_internal/api/agents';
+		const stored = { type: 'task', task_id: task.id, pinned_at: date };
+		let puts = 0;
+		const { client, requests } = setup(({ init, url }) => init.method === 'GET'
+			? url.searchParams.has('cursor') ? Response.json({ tasks: [task] })
+				: Response.json({ tasks: [], pinned_tasks: [{ type: 'repository' }, { type: 'task', task, pinned_at: date }] },
+					{ headers: { link: '<?cursor=next>; rel="next"' } })
+			: init.method === 'PUT' ? Response.json(stored, { status: puts++ === 0 ? 201 : 200 }) : new Response(null, { status: 204 }), {
+			...options, missionControl: { endpoint: { ...options.missionControl!.endpoint, feedApiBaseUri: gateway } },
+		});
+		const token = cancellationToken();
+		const inventory = await client.tasks.list(token, { query: { include_pins: true }, maxPages: 3 });
+		const first = await client.tasks.pin(task.id, token);
+		const again = await client.tasks.pin(task.id, token);
+		await client.tasks.unpin(task.id, token);
+		assert.deepStrictEqual({ data: inventory.data, first, again, routes: requests.map(r => [r.init.method, r.url.href]) }, {
+			data: { tasks: [task], pinned_tasks: [{ task, pinned_at: date }] }, first: date, again: date,
+			routes: [['GET', `${apiBaseUri}/agents/tasks?include_pins=true`], ['GET', `${apiBaseUri}/agents/tasks?cursor=next`],
+				...['PUT', 'PUT', 'DELETE'].map(method => [method, `${gateway}/tasks/task-1/pin`])],
+		});
+	});
+
 	test('AHP history checks its complete frame count without restricting paginated raw events', async () => {
 		const frames = [{
 			session_id: 'session-1', ns: 'ahp', seq: 0, at: date,

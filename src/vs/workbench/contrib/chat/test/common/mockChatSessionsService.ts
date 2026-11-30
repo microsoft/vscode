@@ -146,6 +146,14 @@ export class MockChatSessionsService implements IChatSessionsService {
 		return typeof this.sessionItemControllers.get(sessionType)?.controller.setChatSessionItemArchived === 'function';
 	}
 
+	async setChatSessionItemPinned(sessionResource: URI, pinned: boolean): Promise<void> {
+		const controller = this.sessionItemControllers.get(getChatSessionType(sessionResource))?.controller;
+		if (!controller?.setChatSessionItemPinned) {
+			throw new Error('Session does not support pinning');
+		}
+		await controller.setChatSessionItemPinned(sessionResource, pinned);
+	}
+
 	getPreviousChatSessionResource(resource: URI): URI | undefined {
 		return this.sessionItemControllers.get(resource.scheme)?.controller.getPreviousSessionResource?.(resource);
 	}

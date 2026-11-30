@@ -7030,6 +7030,16 @@ suite('Sessions - SessionsList', () => {
 	});
 
 	suite('groupSessionsForList', () => {
+		test('shared pins follow pin time rather than session activity; local pins keep their relative order', () => {
+			const sessions = [
+				{ ...createSession('pinned-first', { updatedAt: new Date(400) }), pinnedAt: constObservable(1) },
+				createSession('local-older', { updatedAt: new Date(200) }),
+				{ ...createSession('pinned-last', { updatedAt: new Date(100) }), pinnedAt: constObservable(2) },
+				createSession('local-newer', { updatedAt: new Date(300) }),
+			];
+			const [pinned] = groupSessionsForList(sessions, SessionsGrouping.Date, SessionsSorting.Updated, () => true);
+			assert.deepStrictEqual(pinned.sessions.map(session => session.sessionId), ['pinned-last', 'pinned-first', 'local-newer', 'local-older']);
+		});
 
 		for (const scenario of ['sidebar', 'transcript', 'postApproval', 'lateRequest', 'newSession', 'off', 'screenReader', 'empty', 'denied', 'automatic', 'background', 'navigated', 'removed', 'undone', 'undoneBeforeTracking', 'partialUndo', 'editor'] as const) {
 			test(`Inbox approvals use accessibility-aware auto-advance (${scenario})`, async () => {
