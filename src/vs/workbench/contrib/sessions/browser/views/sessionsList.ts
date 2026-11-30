@@ -145,6 +145,12 @@ const SORT_FALLBACK_STEP_MS = 60_000;
 /** Spacing (ms) between synthetic sort keys that keep dropped sessions directly next to their anchor. */
 const ADJACENT_SORT_STEP_MS = 1;
 
+/**
+ * How long (ms) after a move into a new session ended its provider may still report it, which places the new session.
+ * Providers report a move once they paired its two halves, which they wait for for up to ten seconds.
+ */
+const NEW_SESSION_PLACEMENT_TIMEOUT = 15_000;
+
 // allow-any-unicode-next-line
 /** A group's name after the names of the groups it is nested in, such as "Release work › Hotfixes". */
 function getSessionGroupPathLabel(path: readonly ISessionGroup[]): string {
@@ -634,6 +640,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly pendingMoveReveal = this._register(new MutableDisposable<DisposableStore>());
 	/** Sessions shown as chats of the sessions they move under while their provider moves them, by session ID; see {@link showPendingSessionMove}. */
 	private readonly pendingSessionMoves = this._register(new DisposableMap<string, IPendingSessionMove>());
+	/** Where the new sessions of moves that ended go, kept until their providers can no longer report them; see {@link runMove}. */
+	private readonly pendingNewSessionPlacements = this._register(new DisposableStore());
 	private tryPendingMoveReveal: (() => void) | undefined;
 	/** Whether the focused nested chat can move up or down through its provider, for the Move Up and Move Down keybindings. */
 	private readonly focusedChatCanMoveUpContext: IContextKey<boolean>;
@@ -1297,6 +1305,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					isCrossAgentChatMoveEnabled: () => isCrossAgentChatMoveEnabled(this.configurationService),
 					canMoveSessionUnder: session => this.isChatMoveDndEnabled() && this._sessionsManagementService.canMoveSessionUnder(session),
 					moveChat: (session, chat, drop) => this.moveChatByDrop(session, chat, drop),
+					canPromoteChatToGroup: groupId => !this.isComparisonGroup(groupId),
 					moveSessionUnder: (session, target, after) => this.moveSessionUnderByDrop(session, target, after),
 					isInManuallyOrderedSection: session => this.isSessionPinned(session) || this._sessionGroupsService.getGroupOfSession(session.sessionId) !== undefined || isSessionGroupingSection(this.getUngroupedSectionIds(session)[0]),
 					isLastRowOfSection: element => this.isLastRowOfSection(element),
@@ -3954,16 +3963,38 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private moveChatByDrop(session: ISession, chat: IChat, drop: SessionsListChatDrop): void {
 		const destination = drop.kind === 'session' ? { kind: 'session' as const, session: drop.session, after: drop.after } : { kind: 'newSession' as const };
-		this.runMove({ kind: 'chat', session, chat, destination });
+		const groupId = drop.kind === 'newSession' ? drop.groupId : undefined;
+		this.runMove({ kind: 'chat', session, chat, destination }, groupId === undefined ? undefined : () => this._sessionGroupsService.setPromotedChatGroup(session.sessionId, chat.resource, groupId));
 	}
 
 	private moveSessionUnderByDrop(session: ISession, target: ISession, after: IChat | undefined): void {
 		this.runMove({ kind: 'session', session, destination: target, after });
 	}
 
-	private runMove(move: SessionsListMove): void {
+	/**
+	 * Runs `move`. `placeNewSession` records, right before the move starts, where the new session a chat moves into goes.
+	 * Its record is kept until the provider reports the move, which can be after the move ends, so for a while after.
+	 */
+	private runMove(move: SessionsListMove, placeNewSession?: () => IDisposable): void {
 		runSessionsListMove(move, this._sessionsManagementService, this.notificationService, this.logService, {
-			watch: watched => this.watchMove(watched),
+			watch: watched => {
+				const placement = placeNewSession?.();
+				const endWatch = this.watchMove(watched);
+				return moved => {
+					endWatch(moved);
+					if (!placement) {
+						return;
+					}
+					if (!moved) {
+						placement.dispose();
+						return;
+					}
+					const store = new DisposableStore();
+					store.add(placement);
+					store.add(disposableTimeout(() => this.pendingNewSessionPlacements.delete(store), NEW_SESSION_PLACEMENT_TIMEOUT));
+					this.pendingNewSessionPlacements.add(store);
+				};
+			},
 		}).catch(onUnexpectedError);
 	}
 
