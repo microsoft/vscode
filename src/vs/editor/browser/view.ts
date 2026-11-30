@@ -348,7 +348,8 @@ export class View extends ViewEventHandler {
 			marginOverlays.push(new LineNumbersOverlay(this._context));
 		} else if (this._editorViewGpu) {
 			// Decorated line numbers (coverage, agent feedback) can carry arbitrary
-			// CSS, so the DOM renders them above the canvas.
+			// CSS, and relative mode left-aligns the cursor line's number, so the
+			// DOM renders them above the canvas.
 			marginOverlays.push(new LineNumbersOverlay(this._context, true));
 		}
 		if (this._viewGpuContext) {
