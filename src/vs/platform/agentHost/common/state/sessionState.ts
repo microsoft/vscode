@@ -12,6 +12,8 @@
 
 import { distinct } from '../../../../base/common/arrays.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { ExtUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, type IExtUri } from '../../../../base/common/resources.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { URI as ResourceURI } from '../../../../base/common/uri.js';
@@ -22,6 +24,7 @@ import { isAgentWorkspaceContinuationMessage } from '../meta/agentWorkspaceConti
 import { readToolCallMeta } from '../meta/agentToolCallMeta.js';
 import { readUsageInfoMeta, type UsageInfoMeta } from '../meta/agentUsageMeta.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../meta/agentMessageMeta.js';
+import { readWorkingDirectoryKeyPolicy } from '../meta/agentWorkingDirectoryKeyPolicyMeta.js';
 export { readUsageInfoMeta, type UsageInfoMeta } from '../meta/agentUsageMeta.js';
 export { getInlineToolInput } from '../partialToolInput.js';
 export { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, readMessageSystemInitiatedLabel, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel } from '../meta/agentMessageMeta.js';
@@ -1125,6 +1128,17 @@ export const SESSION_META_GIT_DATA_KEY = 'gitData';
 /** Host-authored scope ids keyed by their exact backend working-directory list. */
 export const SESSION_META_WORKING_DIRECTORY_SCOPE_IDS_KEY = 'workingDirectoryScopeIds';
 
+const fileMatchCaseUriComparer = new ExtUri(uri => uri.scheme !== Schemas.file);
+
+/** The comparer that derives working-directory keys the way the session's host does. */
+function getHostWorkingDirectoryUriComparer(meta: SessionSummaryMeta | undefined): IExtUri {
+	switch (readWorkingDirectoryKeyPolicy(meta)) {
+		case 'ignoreCase': return extUriIgnorePathCase;
+		case 'matchCase': return fileMatchCaseUriComparer;
+		default: return extUriBiasedIgnorePathCase;
+	}
+}
+
 /**
  * Reserved key under {@link SessionMeta} for a single {@link ISessionGitHubState}
  * describing the session folder. It is never written to session state: clients
@@ -1655,7 +1669,7 @@ function workingDirectoryScopeKey(workingDirectories: readonly string[]): string
 }
 
 export function readWorkingDirectoryScopeId(meta: SessionSummaryMeta | undefined, workingDirectories: readonly string[]): string {
-	return readWorkingDirectoryScopeIds(meta).get(workingDirectoryScopeKey(workingDirectories)) ?? getWorkingDirectoryScopeId(workingDirectories);
+	return readWorkingDirectoryScopeIds(meta).get(workingDirectoryScopeKey(workingDirectories)) ?? getWorkingDirectoryScopeId(workingDirectories, getHostWorkingDirectoryUriComparer(meta));
 }
 
 export function withWorkingDirectoryScopeId(meta: SessionSummaryMeta | undefined, workingDirectories: readonly string[], scopeId = getWorkingDirectoryScopeId(workingDirectories)): SessionSummaryMeta | undefined {
@@ -1785,7 +1799,7 @@ export function readWorkingDirectoryKeys(meta: SessionSummaryMeta | undefined): 
 }
 
 export function readWorkingDirectoryKey(meta: SessionSummaryMeta | undefined, workingDirectory: string): string {
-	return readWorkingDirectoryKeys(meta).get(workingDirectory) ?? getWorkingDirectoryKey(workingDirectory);
+	return readWorkingDirectoryKeys(meta).get(workingDirectory) ?? getWorkingDirectoryKey(workingDirectory, getHostWorkingDirectoryUriComparer(meta));
 }
 
 export function withWorkingDirectoryKey(meta: SessionSummaryMeta | undefined, workingDirectory: string, folderKey = getWorkingDirectoryKey(workingDirectory)): SessionSummaryMeta | undefined {

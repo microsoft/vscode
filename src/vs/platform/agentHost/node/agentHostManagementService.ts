@@ -94,6 +94,20 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._runMutation(() => this._agentService.manageHostSandboxCertificate!(...args));
 	}
 
+	checkSandboxRequirements(...args: Parameters<IAgentHostManagementService['checkSandboxRequirements']>): ReturnType<IAgentHostManagementService['checkSandboxRequirements']> {
+		if (!this._agentService.checkSandboxRequirements) {
+			throw new Error('Sandbox requirement checks are unavailable');
+		}
+		return this._agentService.checkSandboxRequirements(...args);
+	}
+
+	verifySandboxRequirements(...args: Parameters<IAgentHostManagementService['verifySandboxRequirements']>): ReturnType<IAgentHostManagementService['verifySandboxRequirements']> {
+		if (!this._agentService.verifySandboxRequirements) {
+			throw new Error('Sandbox verification is unavailable');
+		}
+		return this._agentService.verifySandboxRequirements(...args);
+	}
+
 	installSandboxCertificate(chat: string, scopeId: string): Promise<void> {
 		if (!this._agentService.installSandboxCertificate) {
 			throw new Error('Sandbox certificate installation is unavailable');

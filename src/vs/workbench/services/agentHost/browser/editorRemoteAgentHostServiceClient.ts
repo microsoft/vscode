@@ -21,6 +21,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IRemoteAuthorityResolverService, type ResolverResult } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
 import type { IChatUserInteractionTiming } from '../../../../platform/otel/common/chatUserInteraction.js';
 import { AgentHostIpcChannels, IAgentCreateChatRequestOptions, IAgentCreateChatWorkspace, IAgentCreateSessionConfig, IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostService, IAgentHostSocketInfo, IAgentResolveSessionConfigParams, IAgentSessionConfigCompletionsParams, IAgentSessionMetadata, AuthenticateParams, AuthenticateResult, IMcpNotification, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk } from '../../../../platform/agentHost/common/agentService.js';
+import type { AgentProvider, IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../../../../platform/agentHost/common/agent.js';
 import type { AgentChatMoveDestination } from '../../../../platform/agentHost/common/agentHostChatMove.js';
 import { IAgentHostEnablementService } from '../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IRemoteAgentHostLocationPreferenceService } from '../../../../platform/agentHost/common/remoteAgentHostLocationPreference.js';
@@ -131,17 +132,22 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 			async () => {
 				const hostKey = getSSHRemoteAuthorityConnectionKey(connection.remoteAuthority);
 				const preferredAgentLocation = hostKey ? locationPreferenceService.getPreference(hostKey) : undefined;
-				const preference = preferredAgentLocation === undefined ? undefined : { preferredAgentLocation };
+				// The Agents window's Dev Container connections may reuse the Agent Host this window's server starts.
+				const clientForwarding = ['dev-container', 'attached-container'].includes(getRemoteName(connection.remoteAuthority));
+				const options = preferredAgentLocation === undefined && !clientForwarding ? undefined : {
+					...preferredAgentLocation === undefined ? {} : { preferredAgentLocation },
+					...clientForwarding ? { clientForwarding } : {},
+				};
 				this._useHostProxy = (await this._remoteAgentService.getRawEnvironment())?.useHostProxy === true;
 				let resolverResult: ResolverResult;
 				try {
 					resolverResult = await remoteAuthorityResolverService.resolveAuthority(connection.remoteAuthority);
 				} catch {
 					this._logService.warn(`${LOG_PREFIX} Unable to resolve the remote environment; connecting without environment overrides.`);
-					return preference;
+					return options;
 				}
 				return {
-					...preference,
+					...options,
 					env: resolverResult.options?.extensionHostEnv ?? {},
 					debugEnv: environmentService.debugExtensionHost.env,
 				};
@@ -224,7 +230,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 	}
 
 	async restartAgentHost(): Promise<void> {
-		// The remote owns the agent host process lifecycle.
+		// The remote owns the agent host process lifecycle; a host that supports it restarts on request.
+		if (this._protocolClient?.agentHostRestartSupported.get()) {
+			await this._protocolClient.requestAgentHostRestart();
+		}
 	}
 
 	async startWebSocketServer(): Promise<IAgentHostSocketInfo> {
@@ -356,6 +365,26 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	refreshSandboxCertificate(chat: string, scopeId: string): Promise<void> {
 		return this._requireClient().refreshSandboxCertificate(chat, scopeId);
+	}
+
+	get sandboxRequirementsSupported(): IObservable<boolean> {
+		return this._protocolClient?.sandboxRequirementsSupported ?? constObservable(false);
+	}
+
+	checkSandboxRequirements(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport> {
+		return this._requireClient().checkSandboxRequirements(provider);
+	}
+
+	verifySandboxRequirements(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification> {
+		return this._requireClient().verifySandboxRequirements(provider);
+	}
+
+	get agentHostRestartSupported(): IObservable<boolean> {
+		return this._protocolClient?.agentHostRestartSupported ?? constObservable(false);
+	}
+
+	requestAgentHostRestart(): Promise<void> {
+		return this._requireClient().requestAgentHostRestart();
 	}
 
 	getSessionStateFile(session: URI, chat?: URI): Promise<URI | undefined> {
