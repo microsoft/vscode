@@ -240,17 +240,20 @@ suite('Workspace Trust', () => {
 			const testObject = await initializeTestObject();
 			instantiationService.stub(IWorkspaceTrustManagementService, testObject);
 			const requests = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
-			const trust = async (uris: URI[]) => {
+			// What the dialog is asked to show: the folders not yet trusted, and the workspace file while it is not
+			const trust = async (file: URI | undefined) => {
 				const shown = Event.toPromise(requests.onDidInitiateResourcesTrustRequest);
-				const request = requests.requestResourcesTrust({ uri: uris[0], uris });
-				await requests.completeResourcesTrustRequest((await shown).uri, WorkspaceTrustUriResponse.Open);
-				return request;
+				const request = requests.requestResourcesTrust({ uri: alpha, uris: [alpha, beta], workspaceFile: file });
+				const options = await shown;
+				await requests.completeResourcesTrustRequest(options.uri, WorkspaceTrustUriResponse.Open);
+				await request;
+				return { shown: { uris: options.uris?.map(uri => uri.path), workspaceFile: options.workspaceFile?.path }, workspaceTrusted: testObject.isWorkspaceTrusted() };
 			};
 
-			await trust([alpha, beta]);
-			const foldersOnly = testObject.isWorkspaceTrusted();
-			await trust([alpha, beta, workspaceFile]);
-			assert.deepStrictEqual({ foldersOnly, withWorkspaceFile: testObject.isWorkspaceTrusted() }, { foldersOnly: false, withWorkspaceFile: true });
+			assert.deepStrictEqual({ foldersOnly: await trust(undefined), withWorkspaceFile: await trust(workspaceFile) }, {
+				foldersOnly: { shown: { uris: ['/ws/alpha', '/ws/beta'], workspaceFile: undefined }, workspaceTrusted: false },
+				withWorkspaceFile: { shown: { uris: [], workspaceFile: '/ws/ab.code-workspace' }, workspaceTrusted: true },
+			});
 		});
 
 		test('entering Agents mode from a saved workspace without folders - trusted like an empty window', async () => {

@@ -141,13 +141,36 @@ suite('WorkspaceTrustRequestHandler', () => {
 		});
 	});
 
-	test('lists the folders, not the workspace file trusted with them', async () => {
-		const details = await getResourcesTrustDetails({
+	test('lists the folders, even one named like a workspace file, and says the workspace when only its file is left', async () => {
+		const workspaceFile = URI.file('/work/ab.code-workspace');
+		const withFolders = await getResourcesTrustPrompt({
 			uri: URI.file('/work/alpha'),
-			uris: [URI.file('/work/alpha'), URI.file('/work/beta'), URI.file('/work/ab.code-workspace')],
-			message: 'Message.',
+			uris: [URI.file('/work/alpha'), URI.file('/work/archive.code-workspace')],
+			workspaceFile,
+			message: 'One.',
+			pluralMessage: 'Several.',
 		});
-		assert.deepStrictEqual(details.slice(2), ['`/work/alpha`', '`/work/beta`', 'Trusting these folders will also mark them as trusted in Code - OSS.']);
+		const fileOnly = await getResourcesTrustPrompt({ uri: workspaceFile, uris: [], workspaceFile, message: 'One.', pluralMessage: 'Several.' });
+		assert.deepStrictEqual([withFolders, fileOnly], [{
+			message: 'Do you trust the authors of the files in these folders?',
+			buttons: ['&&Trust Folders & Continue'],
+			details: [
+				'Several.',
+				withFolders.details[1],
+				'`/work/alpha`',
+				'`/work/archive.code-workspace`',
+				'Trusting these folders will also mark them as trusted in Code - OSS.',
+			],
+		}, {
+			message: 'Do you trust the authors of the files in this workspace?',
+			buttons: ['&&Trust Workspace & Continue'],
+			details: [
+				'You are trying to open an untrusted workspace. Do you trust the authors of this content?',
+				fileOnly.details[1],
+				'`/work/ab.code-workspace`',
+				'Trusting this workspace will also mark it as trusted in Code - OSS.',
+			],
+		}]);
 	});
 
 	test('says the message for the number of folders it lists', async () => {

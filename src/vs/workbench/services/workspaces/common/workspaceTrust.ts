@@ -1003,7 +1003,9 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 	}
 
 	async requestResourcesTrust(options: ResourceTrustRequestOptions): Promise<boolean | undefined> {
-		const uris = options.uris ?? [options.uri];
+		const uris = [...options.uris ?? [options.uri], ...options.workspaceFile ? [options.workspaceFile] : []];
+		// Known by identity, not by its name: a folder can be named like a workspace file
+		const isWorkspaceFile = (uri: URI) => uri === options.workspaceFile;
 		for (; ;) {
 			// The only answer that trusts: all the resources asked for are trusted, as checked now
 			const resourcesTrustInfo = await Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri)));
@@ -1025,7 +1027,9 @@ export class WorkspaceTrustRequestService extends Disposable implements IWorkspa
 				});
 				this._resourcesTrustRequestPromises.set(uri, dialog);
 				this._resourcesTrustRequestUris.set(uri, untrusted);
-				this._onDidInitiateResourcesTrustRequest.fire(options.uris ? { ...options, uri, uris: untrusted } : options);
+				this._onDidInitiateResourcesTrustRequest.fire(options.uris || options.workspaceFile
+					? { ...options, uri, uris: untrusted.filter(uri => !isWorkspaceFile(uri)), workspaceFile: untrusted.find(isWorkspaceFile) }
+					: options);
 			}
 			if (dialog) {
 				const answer = await dialog;

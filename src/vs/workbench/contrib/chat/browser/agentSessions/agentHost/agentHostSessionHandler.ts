@@ -2318,7 +2318,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				if (this._isInvocationAbandoned(cancellationToken)) {
 					return {};
 				}
-				if (trustFolders !== undefined && !await this._ensureFoldersTrusted(trustFolders, () => trustInteractionRequired = true)) {
+				if (trustFolders !== undefined && !await this._ensureFoldersTrusted(trustFolders.folders, trustFolders.workspaceFile, () => trustInteractionRequired = true)) {
 					return {};
 				}
 			}
@@ -8328,7 +8328,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * Resolves persisted workspace-trust roots, excluding a quick chat's internal scratch directory but not any added folders.
 	 * New sessions and unresolved persisted roots fall back to the requested/workspace folders.
 	 */
-	private async _resolveSessionTrustFolders(sessionResource: URI, token: CancellationToken): Promise<readonly URI[] | undefined> {
+	private async _resolveSessionTrustFolders(sessionResource: URI, token: CancellationToken): Promise<{ readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined> {
 		if (!this._isNewSessionResource(sessionResource)) {
 			// Read the authoritative session state once — prefer already-hydrated
 			// handler-level state, otherwise the eager/connection-level state — so
@@ -8350,14 +8350,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in. */
-	private _withSavedWorkspaceFile(folders: readonly URI[] | undefined, meta: Record<string, unknown> | undefined): readonly URI[] | undefined {
-		const workspaceFile = readSessionMultiRootMetadata(meta)?.workspaceFile;
-		if (!folders || !workspaceFile) {
-			return folders;
+	private _withSavedWorkspaceFile(folders: readonly URI[] | undefined, meta: Record<string, unknown> | undefined): { readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined {
+		if (!folders) {
+			return undefined;
 		}
+		const recorded = readSessionMultiRootMetadata(meta)?.workspaceFile;
 		// Recorded in the host's URI space, as the folders are
-		const uri = this._config.connection.resourceUris.fromAgentHost(URI.parse(workspaceFile));
-		return isSavedWorkspace(uri, this._environmentService) ? [...folders, uri] : folders;
+		const workspaceFile = recorded ? this._config.connection.resourceUris.fromAgentHost(URI.parse(recorded)) : undefined;
+		return { folders, workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this._environmentService) ? workspaceFile : undefined };
 	}
 
 	/**
@@ -8366,9 +8366,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * is checked for all folders in parallel and only untrusted folders are prompted
 	 * for, one at a time.
 	 */
-	private async _ensureFoldersTrusted(folders: readonly URI[], onInteractionRequired: () => void): Promise<boolean> {
+	private async _ensureFoldersTrusted(folders: readonly URI[], workspaceFile: URI | undefined, onInteractionRequired: () => void): Promise<boolean> {
 		const message = localize('agentHost.workspaceTrust', "AI features are currently only supported in trusted workspaces.");
 		const localFolders = folders.filter(folder => folder.scheme === Schemas.file);
+		const localWorkspaceFile = workspaceFile?.scheme === Schemas.file ? workspaceFile : undefined;
 		if (localFolders.length === 0) {
 			if (!this._workspaceTrustManagementService.isWorkspaceTrusted()) {
 				onInteractionRequired();
@@ -8378,9 +8379,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		// Check every folder's trust in parallel so an already-trusted session (the
 		// common case) returns immediately without prompting or sequential awaits.
-		const trustInfos = await Promise.all(localFolders.map(folder => this._workspaceTrustManagementService.getUriTrustInfo(folder)));
+		const trustInfos = await Promise.all([...localFolders, ...localWorkspaceFile ? [localWorkspaceFile] : []].map(uri => this._workspaceTrustManagementService.getUriTrustInfo(uri)));
 		const untrustedFolders = localFolders.filter((_, index) => !trustInfos[index].trusted);
-		if (untrustedFolders.length === 0) {
+		const isWorkspaceFileUntrusted = !!localWorkspaceFile && !trustInfos[localFolders.length].trusted;
+		if (untrustedFolders.length === 0 && !isWorkspaceFileUntrusted) {
 			return true;
 		}
 
@@ -8396,9 +8398,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return false;
 			}
 		}
-		if (otherFolders.length) {
+		// The saved workspace file is trusted with them, as an editor window trusts a workspace
+		const uri = otherFolders[0] ?? (isWorkspaceFileUntrusted ? localWorkspaceFile : undefined);
+		if (uri) {
 			onInteractionRequired();
-			return !!await this._workspaceTrustRequestService.requestResourcesTrust({ uri: otherFolders[0], uris: otherFolders, message });
+			return !!await this._workspaceTrustRequestService.requestResourcesTrust({ uri, uris: otherFolders, workspaceFile: localWorkspaceFile, message });
 		}
 		return true;
 	}

@@ -1150,7 +1150,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		}
 		override async requestResourcesTrust(options: ResourceTrustRequestOptions): Promise<boolean | undefined> {
 			trustController.resourcesTrustCalls++;
-			trustController.resourcesTrustUris.push(...options.uris ?? [options.uri]);
+			trustController.resourcesTrustUris.push(...options.uris ?? [options.uri], ...options.workspaceFile ? [options.workspaceFile] : []);
 			return trustController.result;
 		}
 	});
@@ -10081,6 +10081,9 @@ suite('AgentHostChatContribution', () => {
 		test('asks for the saved workspace file of a session with its untrusted folders, as an editor window trusts a workspace', async () => {
 			const { agentHostService, chatAgentService, trustController } = createContribution(disposables);
 			trustController.result = false;
+			// Recorded in the host's URI space: the folders and the workspace file are mapped to the client's alike
+			const toClient = (uri: URI) => uri.with({ path: `/client${uri.path}` });
+			agentHostService.resourceUris = { fromAgentHost: toClient, toAgentHost: uri => uri.with({ path: uri.path.replace(/^\/client/, '') }) };
 			const alpha = URI.file('/repo-alpha');
 			const beta = URI.file('/repo-beta');
 			const workspaceFile = URI.file('/repo-alpha/ab.code-workspace');
@@ -10110,7 +10113,7 @@ suite('AgentHostChatContribution', () => {
 
 			assert.deepStrictEqual({ requests: trustController.resourcesTrustCalls, uris: trustController.resourcesTrustUris.map(uri => uri.toString()) }, {
 				requests: 1,
-				uris: [alpha.toString(), beta.toString(), workspaceFile.toString()],
+				uris: [toClient(alpha).toString(), toClient(beta).toString(), toClient(workspaceFile).toString()],
 			});
 		});
 

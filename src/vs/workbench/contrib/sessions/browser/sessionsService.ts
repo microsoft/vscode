@@ -2188,7 +2188,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 				const workspaceFile = options?.workspaceConfig?.uri;
 				const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
 					uri: folderUri,
-					uris: workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? [...folders, workspaceFile] : folders,
+					uris: folders,
+					workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined,
 					// The dialog says the one it shows: those of the folders not yet trusted as it is shown
 					message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
 					pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),

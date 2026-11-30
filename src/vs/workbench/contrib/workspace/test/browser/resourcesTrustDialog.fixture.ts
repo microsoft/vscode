@@ -26,6 +26,10 @@ export default defineThemedFixtureGroup({ path: 'workspace/resourcesTrustDialog/
 	OneFolder: defineComponentFixture({
 		render: ctx => renderResourcesTrustDialog(ctx, { uri: URI.file('/work/alpha'), message: 'An agent session will be able to read files, run commands, and make changes in this folder.' }),
 	}),
+	// The folders are trusted already and the saved workspace file they are in is all that is left
+	WorkspaceFileOnly: defineComponentFixture({
+		render: ctx => renderResourcesTrustDialog(ctx, { uri: URI.file('/work/ab.code-workspace'), uris: [], workspaceFile: URI.file('/work/ab.code-workspace'), message: 'An agent session will be able to read files, run commands, and make changes in this folder.' }),
+	}),
 });
 
 async function renderResourcesTrustDialog(ctx: ComponentFixtureContext, options: ResourceTrustRequestOptions): Promise<void> {

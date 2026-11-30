@@ -6374,11 +6374,11 @@ suite('SessionsManagementService', () => {
 				constructor() { super(session); }
 				override resolveWorkspace(): ISessionWorkspace { return workspace; }
 			};
-			const requests: { uris: string[]; messages: boolean }[] = [];
+			const requests: { uris: string[]; workspaceFile: string | undefined; messages: boolean }[] = [];
 			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
 				override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
 					// The trust service asks for those not yet trusted, and its dialog says one message or the other for them
-					requests.push({ uris: (options.uris ?? [options.uri]).map(uri => uri.path), messages: !!options.message && !!options.pluralMessage });
+					requests.push({ uris: (options.uris ?? [options.uri]).map(uri => uri.path), workspaceFile: options.workspaceFile?.path, messages: !!options.message && !!options.pluralMessage });
 					return answer;
 				}
 			};
@@ -6395,11 +6395,11 @@ suite('SessionsManagementService', () => {
 			oneFolder: await open(true, undefined),
 			declined: await open(false, [alpha, beta]),
 		}, {
-			folders: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: false, created: true },
-			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta', '/ab.code-workspace'], messages: true }], trustDeclined: false, created: true },
-			untitledWorkspace: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: false, created: true },
-			oneFolder: { requests: [{ uris: ['/alpha'], messages: true }], trustDeclined: false, created: true },
-			declined: { requests: [{ uris: ['/alpha', '/beta'], messages: true }], trustDeclined: true, created: false },
+			folders: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: '/ab.code-workspace', messages: true }], trustDeclined: false, created: true },
+			untitledWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			oneFolder: { requests: [{ uris: ['/alpha'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			declined: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: true, created: false },
 		});
 	});
 

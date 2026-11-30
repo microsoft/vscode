@@ -25,6 +25,11 @@ export interface ResourceTrustRequestOptions {
 	 * trusted or not together.
 	 */
 	readonly uris?: readonly URI[];
+	/**
+	 * The saved workspace file the resources are in. As an editor window trusts a workspace, it is trusted together
+	 * with them, but it is not one of them: a request shows it as the workspace, not as a folder.
+	 */
+	readonly workspaceFile?: URI;
 	readonly message?: string;
 	/** The message for when several of {@link uris} are asked for, as those already trusted are not. */
 	readonly pluralMessage?: string;
