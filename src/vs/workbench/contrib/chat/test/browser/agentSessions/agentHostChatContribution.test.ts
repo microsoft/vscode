@@ -140,6 +140,7 @@ import { ICopilotHomeService } from '../../../../../../platform/environment/comm
 import { TestCopilotHomeService } from '../../../../../../platform/environment/test/common/testCopilotHomeService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IOutputService } from '../../../../../services/output/common/output.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IWorkspaceContextService, WorkbenchMode, WorkbenchState, type IWorkspace } from '../../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { AgentHostContribution, AgentHostSessionHandler } from '../../../browser/agentSessions/agentHost/agentHostChatContribution.js';
@@ -1150,7 +1151,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		}
 		override async requestResourcesTrust(options: ResourceTrustRequestOptions): Promise<boolean | undefined> {
 			trustController.resourcesTrustCalls++;
-			trustController.resourcesTrustUris.push(options.uri);
+			trustController.resourcesTrustUris.push(...options.uris ?? [options.uri], ...options.workspaceFile ? [options.workspaceFile] : []);
 			return trustController.result;
 		}
 	});
@@ -1292,7 +1293,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		register: () => toDisposable(() => { }),
 		reconcile: async () => { },
 	});
-	instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow } as Partial<IWorkbenchEnvironmentService>);
+	instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow, untitledWorkspacesHome: URI.file('/untitled-workspaces') } as Partial<IWorkbenchEnvironmentService>);
 	stubChatViewSessionsListService(instantiationService);
 	instantiationService.stub(IWorkbenchAssignmentService, new NullWorkbenchAssignmentService());
 	instantiationService.stub(IChatInputNotificationService, {
@@ -1398,6 +1399,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 	instantiationService.stub(IAgentHostProtectedResourcesService, { onDidChange: Event.None, getProtectedResources: () => undefined });
 	instantiationService.stub(IOpenerService, openerService as IOpenerService);
 	instantiationService.stub(IEditorService, new class extends mock<IEditorService>() { });
+	instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 
 	return { instantiationService, contextKeyService, agentHostService, chatAgentService, chatWidgetService, chatService, openerService, activeClientService, seedActiveClient, chatSessionContributions, chatSessionItemControllers, newSessionFolderService, trustController, modelService, workingCopyService, commandService, accessibilitySignalCalls, editingSessionProviders, textFileRetention };
 }
@@ -9950,7 +9952,8 @@ suite('AgentHostChatContribution', () => {
 				declined: { result: declinedResult, created: declined.agentHostService.createSessionCalls.length, prompted: declined.trustController.resourcesTrustUris.map(String) },
 				created: trusted.agentHostService.createSessionCalls.map(call => ({ workingDirectories: call.workingDirectories?.map(String), multiRoot: call._meta?.multiRoot })),
 			}, {
-				declined: { result: {}, created: 0, prompted: [other.toString()] },
+				// With its saved workspace file, as an editor window trusts a workspace
+				declined: { result: {}, created: 0, prompted: [other.toString(), URI.file('/project.code-workspace').toString()] },
 				created: [{ workingDirectories: [main.toString(), other.toString()], multiRoot: metadata.multiRoot }],
 			});
 		}));
@@ -10074,6 +10077,125 @@ suite('AgentHostChatContribution', () => {
 				created: 0,
 				resourcesTrustUris: [untrustedFolder.toString()],
 				workspaceTrustCalls: 0,
+			});
+		});
+
+		test('asks for the saved workspace file of a session with its untrusted folders, as an editor window trusts a workspace', async () => {
+			const { agentHostService, chatAgentService, trustController } = createContribution(disposables);
+			trustController.result = false;
+			// Recorded in the host's URI space: the folders and the workspace file are mapped to the client's alike
+			const toClient = (uri: URI) => uri.with({ path: `/client${uri.path}` });
+			agentHostService.resourceUris = { fromAgentHost: toClient, toAgentHost: uri => uri.with({ path: uri.path.replace(/^\/client/, '') }) };
+			const alpha = URI.file('/repo-alpha');
+			const beta = URI.file('/repo-beta');
+			const workspaceFile = URI.file('/repo-alpha/ab.code-workspace');
+			const backendSession = AgentSession.uri('copilot', 'workspace-x');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(),
+					provider: 'copilot',
+					title: 'Workspace',
+					status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(),
+					modifiedAt: new Date().toISOString(),
+					workingDirectories: [alpha.toString(), beta.toString()],
+				}),
+				_meta: { multiRoot: { workspaceFile: workspaceFile.toString() } },
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+			});
+			agentHostService.addSession({ session: backendSession, startTime: 1000, modifiedTime: 2000, summary: 'Workspace', workingDirectories: [alpha, beta] });
+			disposables.add(agentHostService.getSubscription(StateComponents.Session, backendSession));
+
+			const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+			await registered.impl.invoke(
+				makeRequest({ message: 'Hello', sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/workspace-x' }) }),
+				() => { }, [], CancellationToken.None,
+			);
+
+			assert.deepStrictEqual({ requests: trustController.resourcesTrustCalls, uris: trustController.resourcesTrustUris.map(uri => uri.toString()) }, {
+				requests: 1,
+				uris: [toClient(alpha).toString(), toClient(beta).toString(), toClient(workspaceFile).toString()],
+			});
+		});
+
+		test('asks for the saved workspace file of a session whose folders are not local, even in a trusted window', async () => {
+			const { agentHostService, chatAgentService, trustController } = createContribution(disposables);
+			trustController.result = false;
+			trustController.workspaceTrusted = true;
+			const alpha = URI.from({ scheme: 'vscode-remote', authority: 'box', path: '/repo-alpha' });
+			const workspaceFile = URI.file('/workspaces/ab.code-workspace');
+			const backendSession = AgentSession.uri('copilot', 'workspace-remote-roots');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(),
+					provider: 'copilot',
+					title: 'Workspace',
+					status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(),
+					modifiedAt: new Date().toISOString(),
+					workingDirectories: [alpha.toString()],
+				}),
+				_meta: { multiRoot: { workspaceFile: workspaceFile.toString() } },
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+			});
+			agentHostService.addSession({ session: backendSession, startTime: 1000, modifiedTime: 2000, summary: 'Workspace', workingDirectories: [alpha] });
+			disposables.add(agentHostService.getSubscription(StateComponents.Session, backendSession));
+
+			const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+			const result = await registered.impl.invoke(
+				makeRequest({ message: 'Hello', sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/workspace-remote-roots' }) }),
+				() => { }, [], CancellationToken.None,
+			);
+
+			assert.deepStrictEqual({ result, workspaceTrustCalls: trustController.workspaceTrustCalls, uris: trustController.resourcesTrustUris.map(uri => uri.toString()) }, {
+				result: {},
+				workspaceTrustCalls: 0,
+				uris: [workspaceFile.toString()],
+			});
+		});
+
+		test('asks for the untrusted folders of a session of several folders in one request', async () => {
+			const { agentHostService, chatAgentService, trustController } = createContribution(disposables);
+			trustController.result = false;
+			const alpha = URI.file('/repo-alpha');
+			const beta = URI.file('/repo-beta');
+			const trusted = URI.file('/repo-trusted');
+			trustController.trustedUris.add(trusted.toString());
+			const backendSession = AgentSession.uri('copilot', 'folders-x');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(),
+					provider: 'copilot',
+					title: 'Folders',
+					status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(),
+					modifiedAt: new Date().toISOString(),
+					workingDirectories: [alpha.toString(), trusted.toString(), beta.toString()],
+				}),
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+			});
+			agentHostService.addSession({ session: backendSession, startTime: 1000, modifiedTime: 2000, summary: 'Folders', workingDirectories: [alpha, trusted, beta] });
+			disposables.add(agentHostService.getSubscription(StateComponents.Session, backendSession));
+
+			const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+			const result = await registered.impl.invoke(
+				makeRequest({ message: 'Hello', sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/folders-x' }) }),
+				() => { }, [], CancellationToken.None,
+			);
+
+			assert.deepStrictEqual({
+				result,
+				created: agentHostService.createSessionCalls.length,
+				requests: trustController.resourcesTrustCalls,
+				resourcesTrustUris: trustController.resourcesTrustUris.map(uri => uri.toString()),
+			}, {
+				result: {},
+				created: 0,
+				requests: 1,
+				resourcesTrustUris: [alpha.toString(), beta.toString()],
 			});
 		});
 

@@ -541,21 +541,22 @@ suite('WorkspacePicker - Workspaces group', () => {
 	const formerProductUri = URI.file('/ws/old-product.code-workspace');
 	const gone: IRecentSessionWorkspace = { uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [docs], owned: true, missing: true };
 
-	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaces = [product, gone]) {
+	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService) {
+		const catalog = Array.isArray(workspaceList) ? constObservable(workspaceList) : workspaceList as IObservable<readonly IRecentSessionWorkspace[]>;
 		const touched: URI[] = [];
 		const commands: [string, unknown][] = [];
 		const providersService = store.add(new MockSessionsProvidersService());
 		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
-		const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
+		const picker = createTestPicker(store, providersService, storage, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
 			restoreFromSessions: false,
 			allowedFolders,
 			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: enabled },
 			quality,
 			commandService: { executeCommand: async (id: string, arg: unknown) => { commands.push([id, arg]); return undefined; } },
 			sessionWorkspacesService: {
-				workspaces: constObservable(workspaces),
+				workspaces: catalog,
 				// As the service resolves a workspace by its former file too, after a rename
-				getWorkspace: uri => workspaces.find(workspace => extUri.isEqual(workspace.uri, uri) || (workspace === product && extUri.isEqual(formerProductUri, uri))),
+				getWorkspace: uri => catalog.get().find(workspace => extUri.isEqual(workspace.uri, uri) || (workspace === product && extUri.isEqual(formerProductUri, uri))),
 				touchWorkspace: uri => { touched.push(uri); },
 			},
 		});
@@ -620,6 +621,115 @@ suite('WorkspacePicker - Workspaces group', () => {
 			{ folder: '/work/app', workspace: 'Product', config: '/ws/product.code-workspace', touched: ['/ws/product.code-workspace'] },
 			{ folder: '/work/docs', workspace: undefined, config: undefined },
 		]);
+	});
+
+	test('a restart restores a picked workspace once it is known, and only its folder while its file is missing or after the user picks', async () => {
+		// Folders its provider resolves, as a restart restores only folders a provider knows
+		const host: IRecentSessionWorkspace = { uri: URI.file('/ws/host.code-workspace'), name: 'Host', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true };
+		const missingHost: IRecentSessionWorkspace = { ...host, missing: true };
+		const editedHost: IRecentSessionWorkspace = { ...host, folders: [URI.file('/agent-host/app'), URI.file('/agent-host/docs')] };
+		const reorderedHost: IRecentSessionWorkspace = { ...host, folders: [URI.file('/agent-host/lib'), URI.file('/agent-host/app')] };
+		const storage = store.add(new TestStorageService());
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [host], storage);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		const selection = (restored: WorkspacePicker) => ({ folder: restored.selectedFolderUri?.path, workspace: restored.selectedSessionWorkspace?.name, config: restored.selectedWorkspaceConfig?.folders.map(folder => folder.path) });
+		// As VS Code's recent workspace files load after startup, and a workspace file goes missing
+		const restoreThen = (initial: readonly IRecentSessionWorkspace[], later: readonly IRecentSessionWorkspace[], pick?: URI, syncedDraft?: URI, syncedWorkspace?: URI, clear?: boolean, last?: readonly IRecentSessionWorkspace[]) => {
+			const catalog = observableValue<readonly IRecentSessionWorkspace[]>('catalog', initial);
+			const restored = setupPicker(true, undefined, undefined, catalog, storage).picker;
+			const before = selection(restored);
+			const announced: (string | undefined)[] = [];
+			store.add(restored.onDidSelectWorkspace(folder => announced.push(folder?.path)));
+			// A workspace whose folders change is followed instead, once
+			store.add(restored.onDidChangeSelectedWorkspaceFolders(workspace => announced.push(`follows ${workspace.path}`)));
+			if (pick) {
+				restored.setSelectedWorkspace(pick, { fireEvent: false, origin: WorkspaceSelectionOrigin.User, persist: false });
+			}
+			if (syncedDraft) {
+				// As the composer syncs the folder of its draft when the draft's configuration resolves
+				restored.setSelectedWorkspace(syncedDraft, { fireEvent: false, providerId: 'local-agent-host', persist: false, preferDevContainer: false, origin: WorkspaceSelectionOrigin.SessionSync, sessionWorkspaceUri: syncedWorkspace, sessionFolders: [syncedDraft] });
+			}
+			if (clear) {
+				restored.clearSelection();
+				announced.length = 0;
+			}
+			catalog.set(later, undefined);
+			if (last) {
+				catalog.set(last, undefined);
+			}
+			return { before, after: selection(restored), announced };
+		};
+		const appOnly = () => ({ folder: '/agent-host/app', workspace: undefined, config: undefined });
+		const inHost = (config = ['/agent-host/app', '/agent-host/lib']) => ({ folder: '/agent-host/app', workspace: 'Host', config });
+		assert.deepStrictEqual({
+			known: selection(setupPicker(true, undefined, undefined, [host], storage).picker),
+			missing: selection(setupPicker(true, undefined, undefined, [missingHost], storage).picker),
+			knownLater: restoreThen([], [host]),
+			missingLater: restoreThen([host], [missingHost]),
+			editedLater: restoreThen([host], [editedHost]),
+			pickedBeforeKnown: restoreThen([], [host], URI.file('/agent-host/other')),
+			draftSyncedBeforeKnown: restoreThen([], [host], undefined, URI.file('/agent-host/app')),
+			otherDraftSyncedBeforeKnown: restoreThen([], [host], undefined, URI.file('/agent-host/other')),
+			// A draft created in the workspace as it was stored, before its file is read again
+			draftInStoredWorkspaceSyncedBeforeEdited: restoreThen([host], [editedHost], undefined, URI.file('/agent-host/app'), host.uri),
+			draftInStoredWorkspaceSyncedBeforeMissing: restoreThen([host], [missingHost], undefined, URI.file('/agent-host/app'), host.uri),
+			// The selection follows its workspace into its new first folder, and still to that folder alone once its file is missing
+			reorderedThenMissing: restoreThen([host], [reorderedHost], undefined, undefined, undefined, undefined, [{ ...reorderedHost, missing: true }]),
+			// Last: clearing the selection forgets it for the pickers created after
+			clearedThenEdited: restoreThen([host], [editedHost], undefined, undefined, undefined, true),
+		}, {
+			known: inHost(),
+			missing: appOnly(),
+			knownLater: { before: appOnly(), after: inHost(), announced: ['follows /ws/host.code-workspace'] },
+			missingLater: { before: inHost(), after: appOnly(), announced: ['follows /ws/host.code-workspace'] },
+			editedLater: { before: inHost(), after: inHost(['/agent-host/app', '/agent-host/docs']), announced: ['follows /ws/host.code-workspace'] },
+			draftSyncedBeforeKnown: { before: appOnly(), after: inHost(), announced: ['follows /ws/host.code-workspace'] },
+			otherDraftSyncedBeforeKnown: { before: appOnly(), after: { folder: '/agent-host/other', workspace: undefined, config: undefined }, announced: [] },
+			draftInStoredWorkspaceSyncedBeforeEdited: { before: inHost(), after: inHost(['/agent-host/app', '/agent-host/docs']), announced: ['follows /ws/host.code-workspace'] },
+			draftInStoredWorkspaceSyncedBeforeMissing: { before: inHost(), after: appOnly(), announced: ['follows /ws/host.code-workspace'] },
+			reorderedThenMissing: { before: inHost(), after: { folder: '/agent-host/lib', workspace: undefined, config: undefined }, announced: ['follows /ws/host.code-workspace', 'follows /ws/host.code-workspace'] },
+			clearedThenEdited: { before: inHost(), after: { folder: undefined, workspace: undefined, config: undefined }, announced: [] },
+			pickedBeforeKnown: { before: appOnly(), after: { folder: '/agent-host/other', workspace: undefined, config: undefined }, announced: [] },
+		});
+	});
+
+	test('a restart selects a restored workspace only while it is known, so the composer can always send in its folder', async () => {
+		const host: IRecentSessionWorkspace = { uri: URI.file('/ws/host.code-workspace'), name: 'Host', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: false };
+		const storage = store.add(new TestStorageService());
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [host], storage);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		// As VS Code's recent workspace files load after startup, or a deleted one never does
+		const catalog = observableValue<readonly IRecentSessionWorkspace[]>('catalog', []);
+		const restored = setupPicker(true, undefined, undefined, catalog, storage).picker;
+		const loading = { folder: restored.selectedFolderUri?.path, unavailable: restored.isSelectedWorkspaceUnavailable };
+		await restored.whenWorkspaceRestored(CancellationToken.None);
+		catalog.set([host], undefined);
+		const afterHistory = { workspace: restored.selectedSessionWorkspace?.name, unavailable: restored.isSelectedWorkspaceUnavailable };
+
+		// Known when restored, then deleted: VS Code's history no longer lists it
+		const listed = observableValue<readonly IRecentSessionWorkspace[]>('listed', [host]);
+		// As VS Code's history caps and filters what it lists, a listed workspace can go and come back
+		const deleted = setupPicker(true, undefined, undefined, listed, storage).picker;
+		await deleted.whenWorkspaceRestored(CancellationToken.None);
+		const followed: string[] = [];
+		store.add(deleted.onDidChangeSelectedWorkspaceFolders(workspace => followed.push(workspace.path)));
+		const known = deleted.selectedSessionWorkspace?.name;
+		listed.set([], undefined);
+		const afterDelete = { folder: deleted.selectedFolderUri?.path, workspace: deleted.selectedSessionWorkspace?.name, unavailable: deleted.isSelectedWorkspaceUnavailable };
+		listed.set([host], undefined);
+		assert.deepStrictEqual({
+			loading, afterHistory,
+			known, afterDelete, afterReturn: { workspace: deleted.selectedSessionWorkspace?.name, unavailable: deleted.isSelectedWorkspaceUnavailable }, followed,
+		}, {
+			loading: { folder: '/agent-host/app', unavailable: false },
+			// Selected once listed, also after the history loaded
+			afterHistory: { workspace: 'Host', unavailable: false },
+			known: 'Host',
+			// Its folder alone while not listed, and the workspace again once listed again: each time the draft is replaced keeping its choices
+			afterDelete: { folder: '/agent-host/app', workspace: undefined, unavailable: false },
+			afterReturn: { workspace: 'Host', unavailable: false },
+			followed: ['/ws/host.code-workspace', '/ws/host.code-workspace'],
+		});
 	});
 
 	test('a workspace pick that the picker refuses neither selects nor records the workspace for a later pick of its folder', async () => {

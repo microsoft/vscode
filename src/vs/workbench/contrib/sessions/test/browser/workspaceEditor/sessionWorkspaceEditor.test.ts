@@ -30,16 +30,18 @@ import { ContextKeyService } from '../../../../../../platform/contextkey/browser
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
+import { WorkbenchModeContext } from '../../../../../common/contextkeys.js';
 import { Menus } from '../../../browser/menus.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable } from '../../../../../../platform/window/common/window.js';
-import { SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../../browser/views/sessionsListCommon.js';
+import { SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../../browser/views/sessionsListCommon.js';
+import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { ISessionGroup, ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../common/sessionWorkspaces.js';
 import { SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
 import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
-import { NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
 
@@ -66,6 +68,8 @@ suite('SessionWorkspaceEditor', () => {
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
 		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({
+			createGroup: name => { calls.push(`createGroup ${name}`); return { id: 'created', name, createdAt: 1 }; },
+			getGroup: () => undefined,
 			renameGroup: (id, name) => { calls.push(`renameGroup ${id} ${name}`); },
 			setGroupIcon: (id, icon) => { calls.push(`setGroupIcon ${id} ${icon}`); },
 			setGroupColor: (id, color) => { calls.push(`setGroupColor ${id} ${color}`); },
@@ -315,6 +319,35 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('a new group is created only on Create, with its name and color, and has no folders', async () => {
+		const { container, widget, calls, typeName, button } = createWidget({ kind: 'newGroup' });
+		let closes = 0;
+		disposables.add(widget.onDidRequestClose(() => closes++));
+		const created: string[] = [];
+		disposables.add(widget.onDidCreateGroup(group => created.push(group.id)));
+		const disabledWithoutName = button('Create').classList.contains('disabled');
+		typeName('Release');
+		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
+		await widget.flush();
+		const beforeCreate = [...calls];
+		button('Create').click();
+		await widget.flush();
+		typeName('Release work');
+		await widget.flush();
+
+		assert.deepStrictEqual({
+			foldersHidden: container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')[3].hidden,
+			disabledWithoutName, beforeCreate, closes, created, calls,
+		}, {
+			foldersHidden: true,
+			disabledWithoutName: true,
+			beforeCreate: [],
+			closes: 1,
+			created: ['created'],
+			calls: ['createGroup Release', 'setGroupColor created terminal.ansiBlue', 'renameGroup created Release work'],
+		});
+	});
+
 	test('the input is a modal fitted to its content, titled by the name, and matches its workspace across renames', () => {
 		const renamed: IRecentSessionWorkspace = { ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents 2.code-workspace'), name: 'Agents 2', previousUris: [agents.uri] };
 		const input = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
@@ -457,8 +490,9 @@ suite('SessionWorkspaceEditor', () => {
 	});
 
 	test('a workspace row offers Open in Editor Window only for a workspace on this computer, and Edit and Remove only for one the workspaces service knows', () => {
-		const items = (kind: string, local: boolean) => {
+		const items = (kind: string, local: boolean, mode = 'editor') => {
 			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			contextKeyService.createKey(WorkbenchModeContext.key, mode);
 			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
 			contextKeyService.createKey(SessionWorkspacesEnabledContext.key, true);
 			contextKeyService.createKey(SessionWorkspaceEditorAvailableContext.key, true);
@@ -470,13 +504,16 @@ suite('SessionWorkspaceEditor', () => {
 				.map(item => item.command.id);
 		};
 
-		assert.deepStrictEqual({ local: items('known', true), remote: items('known', false), folder: items('folder', true), remoteFolder: items('folder', false), unknown: items('', false) }, {
+		assert.deepStrictEqual({ local: items('known', true), remote: items('known', false), folder: items('folder', true), remoteFolder: items('folder', false), unknown: items('', false), agentsMode: items('known', true, 'agents'), agentsModeFolder: items('folder', true, 'agents') }, {
 			local: ['sessionsView.openWorkspaceInEditorWindow', 'sessionsView.editWorkspace', 'sessionsView.removeWorkspace'],
 			remote: ['sessionsView.editWorkspace', 'sessionsView.removeWorkspace'],
 			folder: ['sessionsView.openWorkspaceInEditorWindow'],
 			remoteFolder: [],
 			// The row of sessions without a folder lists no workspace
 			unknown: [],
+			// An editor window in Agents mode offers Open in New Window instead, as it already is an editor window
+			agentsMode: ['sessionsView.editWorkspace', 'sessionsView.removeWorkspace'],
+			agentsModeFolder: [],
 		});
 	});
 
@@ -496,6 +533,25 @@ suite('SessionWorkspaceEditor', () => {
 			on: [`2_workspace ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
 			workspacesOff: [],
 			aiOff: [],
+		});
+	});
+
+	test('the Groups header offers New Group... inline and in its context menu, as the Workspaces header offers New Workspace...', () => {
+		const items = (section: string) => {
+			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
+			contextKeyService.createKey(SessionWorkspacesEnabledContext.key, true);
+			contextKeyService.createKey(SessionWorkspaceEditorAvailableContext.key, true);
+			contextKeyService.createKey(SessionSectionTypeContext.key, section);
+			return [SessionSectionToolbarMenuId, Menus.SessionSectionContext].flatMap(menu => MenuRegistry.getMenuItems(menu)
+				.filter(isIMenuItem)
+				.filter(item => (item.command.id === NEW_SESSION_GROUP_COMMAND_ID || item.command.id === NEW_SESSION_WORKSPACE_COMMAND_ID) && contextKeyService.contextMatchesRules(item.when))
+				.map(item => `${menu === SessionSectionToolbarMenuId ? 'toolbar' : 'context'} ${item.command.id}`));
+		};
+
+		assert.deepStrictEqual({ groups: items(GROUPS_SECTION_ID), workspaces: items(WORKSPACES_SECTION_ID) }, {
+			groups: [`toolbar ${NEW_SESSION_GROUP_COMMAND_ID}`, `context ${NEW_SESSION_GROUP_COMMAND_ID}`],
+			workspaces: [`toolbar ${NEW_SESSION_WORKSPACE_COMMAND_ID}`, `context ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
 		});
 	});
 

@@ -1515,6 +1515,60 @@ suite('NewChatWidget', () => {
 			assert.strictEqual(picked.get(), cloud);
 		});
 
+		test('a restored workspace that resolves after its draft\'s configuration synced the folder replaces the draft in the workspace, keeping its choices', async () => {
+			const folder = URI.file('/work/app');
+			const workspaceConfig: ISessionWorkspaceConfig = { uri: URI.file('/work/app.code-workspace'), name: 'App', folders: [folder, URI.file('/work/lib')] };
+			// The folder-only draft created at startup, before the workspace's file was known
+			const draft = upcastPartial<ITestSessionWithChat>({ sessionId: 'draft', providerId: 'local', sessionType: 'agent', ...withCreatedStatus(constObservable(false)), workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: [upcastPartial<ISessionFolder>({ root: folder })] })) });
+			// The picker's selection as its tests show it through the draft's sync and the workspace becoming known
+			const selected = observableValue<ISessionWorkspaceConfig | undefined>('selectedWorkspaceConfig', undefined);
+			const synced: unknown[] = [];
+			const replaced: { folder: string; workspace: string | undefined; background: boolean | undefined; branch: string | undefined }[] = [];
+			const widget = Object.assign(Object.create(NewChatWidget.prototype), {
+				_session: constObservable(draft),
+				_environment: constObservable(undefined),
+				uriIdentityService: { extUri },
+				sessionsProvidersService: { getProvider: () => undefined },
+				_workspacePicker: {
+					onDidChangeSelection: Event.None,
+					selectedFolderUri: folder,
+					selectedResolved: { providerId: 'local' },
+					get selectedWorkspaceConfig() { return selected.get(); },
+					// A workspace not known yet is not selected, so the draft can still be sent in its folder
+					isSelectedWorkspaceUnavailable: false,
+					addedSessionFolderUris: [],
+					selectionId: 1,
+					setSelectedWorkspace: (folderUri: URI, options: { sessionWorkspaceUri?: URI; origin?: WorkspaceSelectionOrigin }) => { synced.push({ folder: folderUri.path, sessionWorkspaceUri: options.sessionWorkspaceUri, origin: options.origin }); },
+				},
+				// The base branch the user chose before the workspace's file was known
+				_getDraftOptions: () => ({ providerId: 'local', sessionTypeId: 'agent', branch: 'feature' }),
+				sessionsManagementService: { configureNewSessionDraft: async () => { } },
+				logService: { error: () => { } },
+				_carriedChoicesCheck: disposables.add(new MutableDisposable()),
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+				_workspaceFoldersReplacements: new WeakMap<ISession, ISession>(),
+				_checkCarriedChoices: checkCarriedChoices,
+				_getEffectiveWorktreeConfiguration: getEffectiveWorktreeConfiguration,
+				_onWorkspaceSelected: async (folderUri: URI, _pick: unknown, background: boolean | undefined, options: { branch?: string } | undefined) => {
+					replaced.push({ folder: folderUri.path, workspace: selected.get()?.uri.path, background, branch: options?.branch });
+					return undefined;
+				},
+			});
+			const sync = Reflect.get(NewChatWidget.prototype, '_syncWorkspacePickerDevContainerMode') as (this: unknown, session: ISession, persist: boolean, origin: WorkspaceSelectionOrigin) => URI | undefined;
+			const handleFoldersChange = Reflect.get(NewChatWidget.prototype, '_handleSelectedWorkspaceFoldersChange') as (this: object) => Promise<void>;
+
+			// The draft's configuration resolves before the workspace's file is known
+			sync.call(widget, draft, false, WorkspaceSelectionOrigin.SessionSync);
+			// The picker selects the workspace once known, as its folders changing
+			selected.set(workspaceConfig, undefined);
+			await handleFoldersChange.call(widget);
+
+			assert.deepStrictEqual({ synced, replaced }, {
+				synced: [{ folder: '/work/app', sessionWorkspaceUri: undefined, origin: WorkspaceSelectionOrigin.SessionSync }],
+				replaced: [{ folder: '/work/app', workspace: '/work/app.code-workspace', background: true, branch: 'feature' }],
+			});
+		});
+
 		function createHarness(compatible: boolean, onSelect: () => Promise<void> = async () => { }) {
 			const calls: string[] = [];
 			let selectedFolder: URI | undefined = folder;
@@ -7621,12 +7675,18 @@ suite('NewChatWidget', () => {
 			test('a draft starts from the requested target, not from the main composer\'s last workspace', () => {
 				assert.deepStrictEqual({
 					folder: seedHarness({ folderUri: URI.file('/inherited'), providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' }),
+					workspaceFile: seedHarness({ folderUri: URI.file('/app'), workspaceConfig: { uri: URI.file('/agents.code-workspace'), name: 'Agents', folders: [URI.file('/app')] }, providerId: 'p', sessionTypeId: 't' }),
 					noWorkspace: seedHarness({ providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' }),
 					notHosted: seedHarness(undefined),
 				}, {
 					folder: [
 						{ select: '/inherited', options: { fireEvent: false, providerId: 'p', persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft } },
 						{ create: '/inherited', pick: { providerId: 'p', sessionTypeId: 't' } },
+					],
+					// A workspace file's default folder is selected as that workspace
+					workspaceFile: [
+						{ select: '/app', options: { fireEvent: false, providerId: 'p', persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft, sessionWorkspaceUri: URI.file('/agents.code-workspace') } },
+						{ create: '/app', pick: { providerId: 'p', sessionTypeId: 't' } },
 					],
 					noWorkspace: [{ noWorkspace: { providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' } }],
 					notHosted: [{ create: '/last', pick: undefined }],

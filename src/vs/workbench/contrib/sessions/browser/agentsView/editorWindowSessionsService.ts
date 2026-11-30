@@ -278,7 +278,10 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 			this._open.start();
 			// In the folder asked for, else the window's, with what is asked for: without a folder, the composer's picker keeps its own
 			const folderUri = options?.folderUri ?? getEditorWindowComposerTarget(this._workspaceContextService, this._editorService)?.folderUri;
-			await this._presenter.openComposer(folderUri && this._getComposerTarget(options, folderUri), { sideBySide: options?.toSide, implicitFolder: !!folderUri && !options?.folderUri });
+			const target = folderUri
+				? { folderUri, workspaceConfig: options?.workspaceConfig, providerId: options?.providerId, sessionTypeId: options?.sessionTypeId, modelId: options?.modelId, modeId: options?.modeId, requireDevContainer: options?.requireDevContainer }
+				: undefined;
+			await this._presenter.openComposer(target, { sideBySide: options?.toSide, implicitFolder: !!folderUri && !options?.folderUri });
 			return { session: undefined, trustDeclined: false };
 		}
 
