@@ -7,6 +7,7 @@ import { ConfigurationTarget } from '../../../../platform/configuration/common/c
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkspaceContextService, IWorkspaceFolder, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
 
 export type McpWorkspaceInstallTarget = ConfigurationTarget.WORKSPACE | IWorkspaceFolder;
 
@@ -24,6 +25,7 @@ export class McpWorkspaceInstallTargetService implements IMcpWorkspaceInstallTar
 
 	constructor(
 		@IWorkspaceContextService protected readonly workspaceService: IWorkspaceContextService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 	) { }
 
 	getTargets(): readonly McpWorkspaceInstallTarget[] {
@@ -32,7 +34,10 @@ export class McpWorkspaceInstallTargetService implements IMcpWorkspaceInstallTar
 			return [];
 		}
 		const workspace = this.workspaceService.getWorkspace();
-		return state === WorkbenchState.WORKSPACE && workspace.configuration
+		// In Agents mode the window keeps a workspace file for any number of folders: install into it only with two or more
+		// folders, as in a multi-root window, into the folder with one, and nowhere without folders, as in an empty window
+		const offersWorkspaceFile = !this.agentsModeService.isActive || workspace.folders.length > 1;
+		return state === WorkbenchState.WORKSPACE && workspace.configuration && offersWorkspaceFile
 			? [...workspace.folders, ConfigurationTarget.WORKSPACE]
 			: workspace.folders;
 	}

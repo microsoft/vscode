@@ -33,7 +33,7 @@ import { IInputOptions, IPickOptions, IQuickInputService, IQuickPick, IQuickPick
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { isWorkspaceFolder, IWorkspaceContextService, toWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { isWorkspaceFolder, IWorkspaceContextService, toWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { ActiveEditorContext, ResourceContextKey } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -42,6 +42,7 @@ import { IRemoteUserDataProfilesService } from '../../../../services/userDataPro
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { IWorkbenchLocalMcpServer, IWorkbenchMcpManagementService, IWorkbencMcpServerInstallOptions, LocalMcpServerScope, WorkspaceMcpConfigKind } from '../../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IMcpWorkspaceInstallTargetService, McpWorkspaceInstallTargetService } from '../../../../services/mcp/common/mcpWorkspaceInstallTargetService.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IAgentHostCustomizationService } from '../../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 import { ICustomizationHarnessService, type IHarnessDescriptor } from '../../../chat/common/customizationHarnessService.js';
@@ -105,12 +106,12 @@ suite('MCP configuration entry points', () => {
 		return upcastDeepPartial<IChatWidget>({ viewModel: sessionResource ? { sessionResource } : undefined });
 	}
 
-	function setup(enabled: boolean, existing: string[] = [], multiRoot = false, withAgentHostSession = false) {
+	function setup(enabled: boolean, existing: string[] = [], multiRoot = false, withAgentHostSession = false, agentsMode = false) {
 		const instantiation = store.add(new TestInstantiationService());
 		const quickInput = new TestQuickInputService();
 		const folder = toWorkspaceFolder(URI.file('/project'));
 		const secondFolder = toWorkspaceFolder(URI.file('/second'));
-		const workspace = new Workspace('mcp-test', multiRoot ? [folder, secondFolder] : [folder], multiRoot ? URI.file('/project.code-workspace') : null);
+		const workspace = new Workspace('mcp-test', multiRoot ? [folder, secondFolder] : [folder], agentsMode ? URI.file('/agent-sessions.code-workspace') : multiRoot ? URI.file('/project.code-workspace') : null);
 		const opened: URI[] = [];
 		const selections: (IRange | undefined)[] = [];
 		const started: string[] = [];
@@ -127,8 +128,10 @@ suite('MCP configuration entry points', () => {
 		instantiation.stub(IWorkspaceContextService, {
 			getWorkspace: () => workspace,
 			getWorkspaceFolder: resource => workspace.getFolder(resource),
-			getWorkbenchState: () => multiRoot ? WorkbenchState.WORKSPACE : WorkbenchState.FOLDER,
+			getWorkbenchState: () => multiRoot || agentsMode ? WorkbenchState.WORKSPACE : WorkbenchState.FOLDER,
+			getWorkbenchMode: () => agentsMode ? WorkbenchMode.Agents : WorkbenchMode.Editor,
 		});
+		instantiation.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: agentsMode }));
 		instantiation.stub(IMcpWorkspaceInstallTargetService, instantiation.createInstance(McpWorkspaceInstallTargetService));
 		instantiation.stub(IUriIdentityService, { extUri });
 		instantiation.stub(IFileService, {
@@ -449,6 +452,19 @@ suite('MCP configuration entry points', () => {
 				agentHostAdds: [], installs: [], opened: [], started: [], errors: [],
 				remainingPicks: [], remainingInputs: [],
 			});
+		});
+	}
+
+	for (const enabled of [false, true]) {
+		test(`Agents mode with one folder offers the folder as Workspace, as in a folder window: root=${enabled}`, async () => {
+			const addToWorkspace = async (agentsMode: boolean) => {
+				const fixture = setup(enabled, [], false, false, agentsMode);
+				fixture.quickInput.selections.push('Command (stdio)', 'Workspace');
+				fixture.quickInput.inputs.push('node server.js', installable.name);
+				await new AddConfigurationAction().run(fixture.instantiation);
+				return { scopes: fixture.quickInput.pickLabels[1], options: fixture.installs.map(install => install.options), opened: fixture.opened.map(uri => uri.path) };
+			};
+			assert.deepStrictEqual(await addToWorkspace(true), await addToWorkspace(false));
 		});
 	}
 
