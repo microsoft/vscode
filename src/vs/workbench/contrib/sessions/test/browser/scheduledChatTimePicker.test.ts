@@ -29,6 +29,7 @@ suite('Scheduled chat time picker', () => {
 		let choices: readonly IQuickPickItem[] = [];
 		let menu: readonly QuickPickInput<IQuickPickItem>[] = [];
 		let activeItem: IQuickPickItem | undefined;
+		let hideInput: boolean | undefined;
 		let focusedAtHide: Element | null | undefined;
 		const picker = upcastPartial<IQuickWidget>({
 			onDidHide: onDidHide.event,
@@ -49,6 +50,7 @@ suite('Scheduled chat time picker', () => {
 			override async pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: IPickOptions<T>): Promise<T | T[] | undefined> {
 				menu = await items;
 				activeItem = await options?.activeItem;
+				hideInput = options?.hideInput;
 				const picks = (await items).filter((item): item is T => item.type !== 'separator');
 				choices = picks;
 				const item = preset ? picks.find(item => item.label === preset) : picks.at(-1);
@@ -81,7 +83,7 @@ suite('Scheduled chat time picker', () => {
 				},
 			};
 		};
-		return { result, ready, picker, get choices() { return choices; }, get menu() { return menu; }, get activeItem() { return activeItem; }, get focusedAtHide() { return focusedAtHide; } };
+		return { result, ready, picker, get choices() { return choices; }, get menu() { return menu; }, get activeItem() { return activeItem; }, get hideInput() { return hideInput; }, get focusedAtHide() { return focusedAtHide; } };
 	}
 
 	function today(offsetDays = 0, hours = 0, minutes = 0): Date {
@@ -89,15 +91,17 @@ suite('Scheduled chat time picker', () => {
 		return new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays, hours, minutes);
 	}
 
-	timedTest('presets omit timestamps and schedule tomorrow at local 9 AM', async () => {
+	timedTest('presets need no search, omit timestamps, and schedule tomorrow at local 9 AM', async () => {
 		const fixture = create('Tomorrow Morning');
 		const date = await fixture.result;
 		assert.deepStrictEqual({
 			labels: fixture.choices.map(item => item.label),
+			hideInput: fixture.hideInput,
 			hasDescriptions: fixture.choices.some(item => !!item.description),
 			date: date?.getTime(),
 		}, {
-			labels: ['In 5 Minutes', 'In 10 Minutes', 'In 15 Minutes', 'In 30 Minutes', 'In 1 Hour', 'In 24 Hours', 'Tomorrow Morning', 'Choose Date and Time...'],
+			labels: ['In 5 Minutes', 'In 1 Hour', 'Tomorrow Morning', 'Choose Date and Time...'],
+			hideInput: true,
 			hasDescriptions: false,
 			date: today(1, 9).getTime(),
 		});

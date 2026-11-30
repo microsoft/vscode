@@ -107,6 +107,7 @@ import { NEW_SESSION_ACTION_ID } from '../../common/chatConstants.js';
 import { Menus } from '../menus.js';
 import { getSessionConversationStatusAriaLabel } from '../sessionConversationGroups.js';
 import { getChatCompletedStateIcon, getSessionCompletedStateIcon, ISessionAgentMergeConfiguration, ISessionAgentMergeService } from '../sessionAgentMerge.js';
+import { getSessionPullRequests } from '../../common/github/sessionGitHubReferences.js';
 import { KeybindingLabel } from '../../../../../base/browser/ui/keybindingLabel/keybindingLabel.js';
 import { IPinnedCanvas, PinnedCanvasState } from '../pinnedCanvases.js';
 import { SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
@@ -2308,7 +2309,7 @@ function couldShowSessionHeaderStatus(sessions: readonly ISession[], reader: IRe
 		const status = session.status.read(reader);
 		return status === SessionStatus.NeedsInput
 			|| hasUnreadSessionListChat(session, reader)
-			|| (status !== SessionStatus.InProgress && !!session.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)?.pullRequest);
+			|| (status !== SessionStatus.InProgress && getSessionPullRequests(session, reader).length > 0);
 	});
 }
 
