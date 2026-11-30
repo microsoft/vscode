@@ -309,9 +309,10 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			hideAuxiliaryBarMaximize: () => { maximizeClaims++; return toDisposable(() => maximizeClaims--); },
 		}));
 
+		const agentsModeWillChange = store.add(new Emitter<boolean>());
 		const agentsModeChanged = store.add(new Emitter<boolean>());
 		let agentsModeActive = !!options.agentsMode;
-		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ get isActive() { return agentsModeActive; }, onDidChange: agentsModeChanged.event }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ get isActive() { return agentsModeActive; }, onWillChange: agentsModeWillChange.event, onDidChange: agentsModeChanged.event }));
 
 		store.add(instantiationService.createInstance(ChatViewOpenInChatPartContribution));
 		const state = () => ({
@@ -328,6 +329,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		const setSetting = (value: boolean) => setLocation(openChatIn(value));
 		// As the window enters or leaves the mode, the mode's default of the setting changes before the mode reports the change
 		const setAgentsMode = async (active: boolean, options?: { setting: boolean | ChatViewSessionsOpenChatIn }) => {
+			agentsModeWillChange.fire(active);
 			agentsModeActive = active;
 			if (options) {
 				await setLocation(typeof options.setting === 'boolean' ? openChatIn(options.setting) : options.setting);
@@ -399,11 +401,25 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		const entering = setup({ chatViewShows: session });
 		await entering.setAgentsMode(true, { setting: ChatViewSessionsOpenChatIn.EditorArea });
 		await timeout(0);
-		const leaving = setup({ setting: true, agentsMode: true });
-		leaving.shown.part.set(session, undefined);
-		await leaving.setAgentsMode(false, { setting: ChatViewSessionsOpenChatIn.EditorArea });
+		const leavingChatArea = setup({ setting: true, agentsMode: true });
+		leavingChatArea.shown.part.set(session, undefined);
+		await leavingChatArea.setAgentsMode(false, { setting: ChatViewSessionsOpenChatIn.EditorArea });
 		await timeout(0);
-		assert.deepStrictEqual({ entering: entering.editorOpens, leaving: leaving.editorOpens }, { entering: [], leaving: [] });
+		const leavingChatPanel = setup({ agentsMode: true, chatViewShows: session });
+		await leavingChatPanel.setAgentsMode(false, { setting: ChatViewSessionsOpenChatIn.EditorArea });
+		await timeout(0);
+		assert.deepStrictEqual({ entering: entering.editorOpens, leavingChatArea: leavingChatArea.editorOpens, leavingChatPanel: leavingChatPanel.editorOpens }, { entering: [], leavingChatArea: [], leavingChatPanel: [] });
+	});
+
+	test('leaving Agents mode cancels an Editor Area move that the user started in the mode and that still waits on the Chat Area handover', async () => {
+		const partClose = new DeferredPromise<void>();
+		const fixture = setup({ setting: true, agentsMode: true, partClose: partClose.p });
+		fixture.shown.part.set(URI.parse('agent-host-copilot:/session-1'), undefined);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await fixture.setAgentsMode(false);
+		await partClose.complete();
+		await timeout(0);
+		assert.deepStrictEqual(fixture.editorOpens, []);
 	});
 
 	test('switching to Editor Area opens the shown session as a pinned editor from either chat host', async () => {
@@ -827,7 +843,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			stub(IConfigurationService, configurationService);
 			stub<IProductService>(IProductService, { quality: 'insider' });
 			stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined, isSessionsWindow: false });
-			stub(IAgentsModeService, { isActive: false, onDidChange: Event.None });
+			stub(IAgentsModeService, { isActive: false, onWillChange: Event.None, onDidChange: Event.None });
 			stub(ILifecycleService, { when: () => new Promise<void>(() => { }) });
 			stub(IEditorWindowSessionsRuntime, { enable: () => toDisposable(() => { }) });
 			stub(IEditorWindowSessionsPresenterService, { registerPresenter: () => toDisposable(() => { }), registerComposerHolder: () => toDisposable(() => { }) });

@@ -331,6 +331,8 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		// which restores each, nor as chat itself comes or goes
 		const handover = this._register(new MutableDisposable());
 		const editorHandover = this._register(new MutableDisposable());
+		// An editor the user asked for in or outside the mode does not open once the mode comes or goes meanwhile
+		this._register(agentsModeService.onWillChange(() => editorHandover.clear()));
 		// Whether chats moved to the chat part in Agents mode, such as by the mode's default of the setting. The mode's settings
 		// change before it reports the change, so this reads whether the window is in the mode, not its change event
 		let chatPartForAgentsMode = agentsModeService.isActive;
@@ -386,10 +388,11 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		}));
 		this._register(runOnChange(state, (value, previous) => {
 			const fromChatPart = previous.configured && !value.configured;
-			// In the mode only as the user changes the setting, such as with Show Chat In: not as the mode comes or goes with its settings
+			// Only as the user changes the setting, such as with Show Chat In, also in the mode: not as the mode comes or goes with its
+			// settings, which change before the mode reports the change
 			const inAgentsMode = agentsModeService.isActive;
-			const changedInAgentsMode = inAgentsMode && value.agentsMode && previous.agentsMode;
-			const toEditorArea = value.editorArea && !previous.editorArea && (!inAgentsMode || changedInAgentsMode) && (fromChatPart || !this._chatPartService.enabled.get());
+			const modeUnchanged = value.agentsMode === inAgentsMode && previous.agentsMode === inAgentsMode;
+			const toEditorArea = value.editorArea && !previous.editorArea && modeUnchanged && (fromChatPart || !this._chatPartService.enabled.get());
 			const taken = fromChatPart ? this._takeFromChatPart(toEditorArea ? chatPartShown : this._shownChatService.shown.get())
 				: value.configured && !previous.configured ? this._takeFromChatView(chatViewShown) : undefined;
 			const chatPartMove = taken && moveChat(value.configured, taken);
