@@ -451,6 +451,7 @@ export function groupSessionsForList(
 	quickChatsSection = true,
 	workspaces?: ISessionListWorkspaces,
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
+	listedWorkspaceLabels: readonly string[] = [],
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -492,7 +493,7 @@ export function groupSessionsForList(
 		} else if (grouping === SessionsGrouping.Inbox) {
 			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
 		} else if (grouping === SessionsGrouping.Workspace) {
-			return groupByWorkspace(regular);
+			return groupByWorkspace(regular, listedWorkspaceLabels);
 		} else if (grouping === SessionsGrouping.Repository) {
 			return groupByRepository(regular);
 		} else if (grouping === SessionsGrouping.Environment) {
@@ -604,8 +605,11 @@ export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefi
 	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
 }
 
-export function groupByWorkspace(sessions: ISession[]): ISessionSection[] {
-	const groups = new Map<string, ISession[]>();
+/**
+ * @param listedLabels The labels of workspaces that list even without sessions, as the user's own workspaces do.
+ */
+export function groupByWorkspace(sessions: ISession[], listedLabels: readonly string[] = []): ISessionSection[] {
+	const groups = new Map<string, ISession[]>(listedLabels.map(label => [label, []]));
 	for (const session of sessions) {
 		const label = sessionWorkspaceLabel(session);
 		let group = groups.get(label);

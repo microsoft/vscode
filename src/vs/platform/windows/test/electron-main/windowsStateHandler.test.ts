@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { tmpdir } from 'os';
+import { EventEmitter } from 'events';
 import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Event } from '../../../../base/common/event.js';
@@ -177,9 +178,20 @@ suite('Windows State Storing', () => {
 
 		const storedState = getWindowsStateStoreData(state);
 		const stateService = upcastPartial<IStateService>({ getItem: <T>(key: string) => (key === 'windowsState' ? storedState : undefined) as T | undefined });
-		const handler = store.add(new WindowsStateHandler(upcastPartial<IWindowsMainService>({ onDidChangeWindowsCount: Event.None, onDidDestroyWindow: Event.None }), stateService, new TestLifecycleMainService(), new NullLogService(), new TestConfigurationService(), { on: () => undefined }));
+		const handler = store.add(new WindowsStateHandler(upcastPartial<IWindowsMainService>({ onDidChangeWindowsCount: Event.None, onDidDestroyWindow: Event.None }), stateService, new TestLifecycleMainService(), new NullLogService(), new TestConfigurationService(), new EventEmitter()));
 
 		assert.deepStrictEqual(['backupFolder1', 'backupFolder2', 'backupFolder3', 'unknown'].map(backupFolder => handler.wasEmptyWindowInAgentsMode(backupFolder)), [true, false, false, false]);
+	});
+
+	test('removes the app blur listener when disposed', () => {
+		const app = new EventEmitter();
+		const handler = store.add(new WindowsStateHandler(
+			upcastPartial<IWindowsMainService>({ onDidChangeWindowsCount: Event.None, onDidDestroyWindow: Event.None }),
+			upcastPartial<IStateService>({ getItem: () => undefined }), new TestLifecycleMainService(), new NullLogService(), new TestConfigurationService(), app,
+		));
+		const before = app.listenerCount('browser-window-blur');
+		handler.dispose();
+		assert.deepStrictEqual({ before, after: app.listenerCount('browser-window-blur') }, { before: 1, after: 0 });
 	});
 
 	test('open 1_32', () => {

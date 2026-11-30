@@ -3212,12 +3212,18 @@ suite('ModernUIContribution', () => {
 		store.add(toDisposable(() => root.remove()));
 		const sideBar = appendElement(root, 'part sidebar');
 		const auxiliaryBar = appendElement(root, 'part auxiliarybar');
+		const sideBarContent = appendElement(sideBar, 'content');
+		const auxiliaryBarContent = appendElement(auxiliaryBar, 'content');
 
 		assert.deepStrictEqual([
 			getWindow(sideBar).getComputedStyle(sideBar).backgroundColor,
+			getWindow(sideBarContent).getComputedStyle(sideBarContent).backgroundColor,
 			getWindow(auxiliaryBar).getComputedStyle(auxiliaryBar).backgroundColor,
+			getWindow(auxiliaryBarContent).getComputedStyle(auxiliaryBarContent).backgroundColor,
 		], [
 			'rgb(255, 255, 255)',
+			'rgb(16, 16, 16)',
+			'rgb(16, 16, 16)',
 			'rgb(16, 16, 16)',
 		]);
 	});

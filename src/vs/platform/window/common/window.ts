@@ -105,7 +105,14 @@ export function isOpenedAuxiliaryWindow(candidate: IOpenedMainWindow | IOpenedAu
 	return typeof (candidate as IOpenedAuxiliaryWindow).parentId === 'number';
 }
 
-export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions { }
+export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions {
+
+	/**
+	 * Opens the new empty window in Agents mode, showing the sessions of this
+	 * folder. Ignored where the window can't switch into Agents mode.
+	 */
+	readonly agentsModeScope?: URI;
+}
 
 /** A multi-root workspace of an editor window. */
 export interface IAgentsWindowWorkspace {
@@ -683,6 +690,12 @@ export interface INativeWindowConfiguration extends IWindowConfiguration, Native
 	 * across reloads and restarts.
 	 */
 	agentsMode?: boolean;
+
+	/**
+	 * The folder whose sessions an empty window that was opened in Agents mode
+	 * starts on.
+	 */
+	agentsModeScope?: UriComponents;
 }
 
 /**

@@ -1547,6 +1547,46 @@ suite('SessionGroupsService', () => {
 			});
 		});
 
+		test('a chat promoted into a group joins it instead of its source session\'s group, once, while the group and the record exist, also after reload', () => {
+			const source = createSessionWithMainChat('source');
+			const [intoGroup, alreadyGrouped, afterUse, afterDispose, intoDeletedGroup] = ['into-group', 'already-grouped', 'after-use', 'after-dispose', 'into-deleted-group'].map(id => createSessionWithMainChat(id));
+			const sourceGroup = service.createGroup('Source group', [source.sessionId]);
+			const target = service.createGroup('Target');
+			const deleted = service.createGroup('Deleted');
+			service.createGroup('Own group', [alreadyGrouped.sessionId]);
+			const chat = URI.parse(`chat://${source.sessionId}-nested`);
+			sessions = [source, intoGroup, alreadyGrouped, afterUse, afterDispose, intoDeletedGroup];
+
+			disposables.add(service.setPromotedChatGroup(source.sessionId, chat, target.id));
+			promote(source, intoGroup);
+			promote(source, afterUse);
+			disposables.add(service.setPromotedChatGroup(source.sessionId, chat, target.id));
+			promote(source, alreadyGrouped);
+			service.setPromotedChatGroup(source.sessionId, chat, target.id).dispose();
+			promote(source, afterDispose);
+			disposables.add(service.setPromotedChatGroup(source.sessionId, chat, deleted.id));
+			service.deleteGroup(deleted.id);
+			promote(source, intoDeletedGroup);
+			const reloaded = disposables.add(instantiationService.createInstance(SessionGroupsService));
+
+			assert.deepStrictEqual({
+				intoGroup: service.getGroupOfSession(intoGroup.sessionId),
+				afterUse: service.getGroupOfSession(afterUse.sessionId),
+				alreadyGrouped: service.getGroupOfSession(alreadyGrouped.sessionId),
+				afterDispose: service.getGroupOfSession(afterDispose.sessionId),
+				intoDeletedGroup: service.getGroupOfSession(intoDeletedGroup.sessionId),
+				afterReload: reloaded.getGroupOfSession(intoGroup.sessionId),
+			}, {
+				intoGroup: target.id,
+				afterUse: sourceGroup.id,
+				// The user chose the group, so it wins over a placement the session already has.
+				alreadyGrouped: target.id,
+				afterDispose: sourceGroup.id,
+				intoDeletedGroup: sourceGroup.id,
+				afterReload: target.id,
+			});
+		});
+
 		test('a placement the promoted session already has wins over its source session\'s group', () => {
 			const source = createSessionWithMainChat('source');
 			const alreadyGrouped = createSessionWithMainChat('already-grouped');

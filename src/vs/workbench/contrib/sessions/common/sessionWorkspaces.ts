@@ -22,7 +22,7 @@ export class SessionWorkspaceError extends ErrorNoTelemetry {
 
 /** A workspace known to the Agents window. File-backed names and folders come from the workspace file, never from session metadata. */
 export interface IRecentSessionWorkspace {
-	/** The workspace file, or the folder URI for a standalone folder. */
+	/** The workspace file, or the folder URI for a standalone folder, which only a workspace created before workspaces always had a file can be. */
 	readonly uri: URI;
 	readonly name: string;
 	/** The default folder is first. */
@@ -37,7 +37,7 @@ export interface IRecentSessionWorkspace {
 	readonly color?: string;
 }
 
-/** Appearance saved in a workspace file, or in profile storage for a standalone folder. */
+/** Appearance saved in a workspace file, or in application storage for a standalone folder. */
 export interface ISessionWorkspaceAppearance {
 	/** The ID of a registered icon. */
 	readonly icon?: string;
@@ -83,7 +83,10 @@ export interface ISessionWorkspacesService {
 	/** Reads the current workspace file without adding it to the catalogue. */
 	resolveWorkspaceFile(workspaceFile: URI): Promise<IRecentSessionWorkspace>;
 
-	/** Creates a workspace with at least one folder; a standalone folder does not need a workspace file. */
+	/**
+	 * Creates a workspace with at least one folder, in an owned workspace file of its own also for one folder, so it is never
+	 * the folder itself: several workspaces can have the same folder, and a folder without a workspace stays listed as it is.
+	 */
 	createWorkspace(name: string, folders: readonly URI[], appearance?: ISessionWorkspaceAppearance): Promise<IRecentSessionWorkspace>;
 
 	/** Applies edits while preserving unrelated workspace-file content. The result may have a different URI. */
