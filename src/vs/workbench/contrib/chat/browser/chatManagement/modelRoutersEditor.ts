@@ -6,13 +6,17 @@
 import './media/chatManagementEditor.css';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { Dimension } from '../../../../../base/browser/dom.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
+import { IEditorOpenContext } from '../../../../common/editor.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { MODEL_ROUTERS_EDITOR_ID } from '../../common/constants.js';
+import { IModelRoutersEditorOptions, ModelRoutersEditorInput } from './modelRoutersEditorInput.js';
 import { ModelRoutersWidget } from './modelRoutersWidget.js';
 
 const $ = DOM.$;
@@ -40,6 +44,22 @@ export class ModelRoutersEditor extends EditorPane {
 		this.bodyContainer = DOM.append(parent, $('.ai-models-management-editor'));
 		this.widget = this._register(this.instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: () => this.closeModal() }));
 		this.bodyContainer.appendChild(this.widget.element);
+	}
+
+	override async setInput(input: ModelRoutersEditorInput, options: IModelRoutersEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+		await super.setInput(input, options, context, token);
+		this.openModelRouter(options);
+	}
+
+	override setOptions(options: IModelRoutersEditorOptions | undefined): void {
+		super.setOptions(options);
+		this.openModelRouter(options);
+	}
+
+	private openModelRouter(options: IModelRoutersEditorOptions | undefined): void {
+		if (options?.modelRouterFile) {
+			this.widget?.openRouterOfFile(options.modelRouterFile).catch(onUnexpectedError);
+		}
 	}
 
 	/** Closes the modal that shows the editor, which would cover what the routers open next. False when it stays open. */

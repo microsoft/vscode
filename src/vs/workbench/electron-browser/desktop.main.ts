@@ -343,11 +343,6 @@ export class DesktopMain extends Disposable {
 			})
 		]);
 
-		// Agents mode: restore the window's mode, which main remembers, before trust is evaluated
-		if (this.configuration.agentsMode) {
-			await agentsModeService.setActive(true);
-		}
-
 		// Workspace Trust Service
 		const canonicalUriService = this._register(new CanonicalUriService());
 		serviceCollection.set(ICanonicalUriService, canonicalUriService);
@@ -427,7 +422,7 @@ export class DesktopMain extends Disposable {
 		// Local editor windows can switch in place into Agents mode, when the user opted in
 		if (AgentsModeWorkspaceService.supportsAgentsMode(productService, environmentService, workspaceService, !!this.configuration.backupPath)) {
 			const agentsModeWorkspaceService = this._register(new AgentsModeWorkspaceService(workspaceService, { userDataProfileService, userDataProfilesService, uriIdentityService, fileService, policyService, logService, configurationCache, environmentService }));
-			return { configurationService: agentsModeWorkspaceService, agentsModeService: new AgentsModeService(agentsModeWorkspaceService, URI.revive(this.configuration.agentsModeScope)) };
+			return { configurationService: agentsModeWorkspaceService, agentsModeService: new AgentsModeService(agentsModeWorkspaceService) };
 		}
 
 		return { configurationService: workspaceService, agentsModeService: new NullAgentsModeService() };

@@ -662,7 +662,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		assert.deepStrictEqual(steps, [true, false, true]);
 	});
 
-	test('in Agents mode it is on, with the Chat view showing only its sessions, also while the configured orientation is stacked', async () => {
+	test('entering or leaving Agents mode leaves it off while the configured orientation is stacked', async () => {
 		const { chatPartOptions, sessionsOnly, setAgentsMode } = setup({ setting: true, orientation: 'stacked' });
 		const state = () => ({ enabled: chatPartOptions[0].enabled.get(), sessionsOnly: sessionsOnly.get() });
 		const steps = [state()];
@@ -672,7 +672,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		steps.push(state());
 		assert.deepStrictEqual(steps, [
 			{ enabled: false, sessionsOnly: false },
-			{ enabled: true, sessionsOnly: true },
+			{ enabled: false, sessionsOnly: false },
 			{ enabled: false, sessionsOnly: false },
 		]);
 	});
@@ -1110,14 +1110,14 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			});
 		});
 
-		test('entering or leaving Agents mode with the setting as the user configured it: leaving with the chat part keeps the chat in it, and a later change outside the mode moves it', async () => {
+		test('entering or leaving Agents mode with the setting as the user configured it: a stacked orientation turns the chat part off also in the mode, leaving with the chat part keeps the chat in it, and a later change outside the mode moves it', async () => {
 			const setOrientation = async (fixture: ReturnType<typeof setup>, value: string) => {
 				await fixture.configurationService.setUserConfiguration(ChatConfiguration.ChatViewSessionsOrientation, value);
 				fixture.configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([ChatConfiguration.ChatViewSessionsOrientation]), affectsConfiguration: key => key === ChatConfiguration.ChatViewSessionsOrientation }));
 				await timeout(0);
 			};
 
-			// Configured to the chat part before the mode; stacked in the mode, which ignores it until the window leaves
+			// Configured to the chat part before the mode; stacked in the mode, which turns it off there as outside the mode
 			const stackedInMode = setup({ setting: true, chatViewShows: session });
 			await stackedInMode.setAgentsMode(true);
 			stackedInMode.shown.part.set(URI.parse('agent-host-copilotcli:/session-b'), undefined);
@@ -1133,12 +1133,12 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			await configuredInMode.setSetting(false);
 
 			assert.deepStrictEqual({ stackedInMode: stackedInMode.handovers, configuredInMode: configuredInMode.handovers }, {
-				stackedInMode: [],
+				stackedInMode: ['view opens /session-b', 'part closes /session-b'],
 				configuredInMode: ['part opens /session-a', 'view opens /session-b', 'part closes /session-b'],
 			});
 		});
 
-		test('leaving Agents mode with the chat part turned on after the window started, also with the configured orientation stacked: the chat stays in the chat part', async () => {
+		test('with the chat part turned on after the window started and the configured orientation stacked, entering and leaving Agents mode moves no chat', async () => {
 			const lateChatArea = setup({ chatViewShows: session, orientation: 'stacked' });
 			await lateChatArea.setSetting(true);
 			await lateChatArea.setAgentsMode(true);
@@ -1146,7 +1146,8 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			await lateChatArea.setAgentsMode(false);
 			await timeout(0);
 
-			assert.deepStrictEqual(lateChatArea.handovers, ['part opens /session-a']);
+			// Stacked keeps the chat part off, in the mode as outside it
+			assert.deepStrictEqual(lateChatArea.handovers, []);
 		});
 
 		test('leaving Agents mode right after entering it, the move into the chat part that is still on its way stops; returning to the mode, the chat part shows again the chat that stayed in it, which leaving hid, unless the user opened another chat in the Chat view meanwhile', async () => {
