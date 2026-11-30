@@ -516,7 +516,7 @@ export const terminalConfiguration: IStringDictionary<IConfigurationPropertySche
 		enumDescriptions: [
 			localize('terminal.integrated.splitCwd.workspaceRoot', "A new split terminal will use the workspace root as the working directory. In a multi-root workspace a choice for which root folder to use is offered."),
 			localize('terminal.integrated.splitCwd.initial', "A new split terminal will use the working directory that the parent terminal started with."),
-			localize('terminal.integrated.splitCwd.inherited', "On macOS and Linux, a new split terminal will use the working directory of the parent terminal. On Windows, this behaves the same as initial."),
+			localize('terminal.integrated.splitCwd.inherited', "A new split terminal will use the working directory of the parent terminal. On Windows, it uses the initial working directory if shell integration does not report the current directory."),
 		],
 		default: 'inherited'
 	},

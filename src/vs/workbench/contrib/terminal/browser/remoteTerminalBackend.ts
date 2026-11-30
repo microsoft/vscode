@@ -306,12 +306,12 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 		return envResult;
 	}
 
-	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix'): Promise<string> {
+	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix', distro?: string): Promise<string> {
 		const toWslGuest = direction === 'win-to-unix' && getRemoteName(this.remoteAuthority) === 'wsl';
 		if (!toWslGuest && (await this._remoteAgentService.getEnvironment())?.os !== OperatingSystem.Windows) {
 			return original;
 		}
-		return this._remoteTerminalChannel.getWslPath(original, direction);
+		return this._remoteTerminalChannel.getWslPath(original, direction, distro);
 	}
 
 	async setTerminalLayoutInfo(layout?: ITerminalsLayoutInfoById): Promise<void> {
