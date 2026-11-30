@@ -6,11 +6,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 /*
- * The request URL and auth rules of the Custom Endpoint BYOK provider. The
- * Copilot extension's provider and the agent host both route Custom Endpoint
- * models, so this module is their single source of truth. The extension uses a
- * copy made by `extensions/copilot/script/setup/copySources.ts`, so this file
- * must not import anything.
+ * The request URL and auth rules of the Custom Endpoint and Azure BYOK
+ * providers. The Copilot extension's providers and the agent host both route
+ * these models, so this module is their single source of truth. The extension
+ * uses a copy made by `extensions/copilot/script/setup/copySources.ts`, so this
+ * file must not import anything.
  */
 
 /** Request and response format of a Custom Endpoint model (its `apiType` setting). */
@@ -77,4 +77,43 @@ export function inferCustomEndpointApiType(url: string): CustomEndpointApiType {
  */
 export function customEndpointUsesAzureApiKey(url: string): boolean {
 	return url.includes('openai.azure');
+}
+
+/**
+ * The URL an Azure model sends requests to. A URL naming the Chat Completions
+ * or Responses API path is used as is. A base URL on an Azure AI model
+ * inference host gets `/v1/chat/completions`, and one on an Azure OpenAI host
+ * the Chat Completions path of the deployment named `modelId`. Returns
+ * `undefined` for a base URL on any other host.
+ */
+export function resolveAzureModelUrl(modelId: string, url: string): string | undefined {
+	if (url.includes('/responses') || url.includes('/chat/completions')) {
+		return url;
+	}
+
+	if (url.endsWith('/')) {
+		url = url.slice(0, -1);
+	}
+	if (url.endsWith('/v1')) {
+		url = url.slice(0, -3);
+	}
+
+	if (isOnDomain(url, 'models.ai.azure.com') || isOnDomain(url, 'inference.ml.azure.com')) {
+		return `${url}/v1/chat/completions`;
+	}
+	if (isOnDomain(url, 'openai.azure.com')) {
+		return `${url}/openai/deployments/${modelId}/chat/completions?api-version=2025-01-01-preview`;
+	}
+	return undefined;
+}
+
+/** Whether `url`'s host is `domain` or one of its subdomains. */
+function isOnDomain(url: string, domain: string): boolean {
+	let hostname: string;
+	try {
+		hostname = new URL(url).hostname.toLowerCase();
+	} catch {
+		return false;
+	}
+	return hostname === domain || hostname.endsWith(`.${domain}`);
 }

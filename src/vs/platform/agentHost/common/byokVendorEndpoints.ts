@@ -5,6 +5,7 @@
 
 import { readExtraRequestHeaders, resolveCustomEndpointRuntimeEndpoint, withRequestHeaders, type CustomEndpointRuntimeEndpointResolution, type ICustomEndpointModelSettings } from './byokCustomEndpoint.js';
 import type { IByokEndpoint } from './byokModelSource.js';
+import { resolveAzureModelUrl } from './customEndpointUrl.js';
 
 /*
  * The endpoints of the Copilot extension's other BYOK vendors. The runtime
@@ -88,7 +89,8 @@ export function resolveAzureRuntimeEndpoint(modelId: string, settings: ICustomEn
 	if (!headers) {
 		return { bridgeReason: 'requestHeaders' };
 	}
-	const url = resolveAzureUrl(modelId, settings.url);
+	// The provider has no Messages API path, so it would send Chat Completions to a different URL.
+	const url = settings.url.includes('/messages') ? undefined : resolveAzureModelUrl(modelId, settings.url);
 	if (!url) {
 		return { bridgeReason: 'url' };
 	}
@@ -96,26 +98,4 @@ export function resolveAzureRuntimeEndpoint(modelId: string, settings: ICustomEn
 	// Other endpoints take the token as a bearer token already.
 	const endpoint = resolution.endpoint && signsIn && resolution.endpoint.type === 'azure' ? { endpoint: { ...resolution.endpoint, auth: 'bearer' as const } } : resolution;
 	return withRequestHeaders(endpoint, headers);
-}
-
-function resolveAzureUrl(modelId: string, url: string): string | undefined {
-	if (url.includes('/messages')) {
-		return undefined;
-	}
-	if (url.includes('/responses') || url.includes('/chat/completions')) {
-		return url;
-	}
-	if (url.endsWith('/')) {
-		url = url.slice(0, -1);
-	}
-	if (url.endsWith('/v1')) {
-		url = url.slice(0, -3);
-	}
-	if (url.includes('models.ai.azure.com') || url.includes('inference.ml.azure.com')) {
-		return `${url}/v1/chat/completions`;
-	}
-	if (url.includes('openai.azure.com')) {
-		return `${url}/openai/deployments/${modelId}/chat/completions?api-version=2025-01-01-preview`;
-	}
-	return undefined;
 }
