@@ -40,7 +40,8 @@
 	display: flex;
 }
 
-.session-changes-editor-body.has-empty-state .multiDiffEditor .placeholder {
+.session-changes-editor-body.has-empty-state .multiDiffEditor .placeholder,
+.session-changes-editor-body.changes-loading .multiDiffEditor .placeholder {
 	display: none;
 }
 
@@ -225,6 +226,11 @@
 	flex-shrink: 0;
 }
 
+/* While the Changes editor does not show the changes its stats are of yet. */
+.changes-picker-action-rich.changes-pending :is(.changes-picker-summary, .changes-picker-separator) {
+	display: none;
+}
+
 .changes-picker-action-rich .action-label > .codicon {
 	font-size: var(--vscode-codiconFontSize-compact) !important;
 	width: auto;
@@ -260,13 +266,22 @@
 	white-space: nowrap;
 }
 
+/* Its operations lay out in the header row as they would without their own container. */
+.session-changes-editor-header-operations {
+	display: contents;
+}
+
 .session-changes-editor-header-right > .monaco-button,
-.session-changes-editor-header-right > .monaco-button-dropdown {
+.session-changes-editor-header-right > .monaco-button-dropdown,
+.session-changes-editor-header-operations > .monaco-button,
+.session-changes-editor-header-operations > .monaco-button-dropdown {
 	flex: 0 1 auto;
 }
 
 .session-changes-editor-header-right > .monaco-button.secondary,
-.session-changes-editor-header-right > .monaco-button-dropdown > .monaco-button.secondary.monaco-text-button {
+.session-changes-editor-header-right > .monaco-button-dropdown > .monaco-button.secondary.monaco-text-button,
+.session-changes-editor-header-operations > .monaco-button.secondary,
+.session-changes-editor-header-operations > .monaco-button-dropdown > .monaco-button.secondary.monaco-text-button {
 	flex: 0 0 auto;
 }
 
