@@ -6381,7 +6381,7 @@ suite('CopilotAgent', () => {
 				clientId: enabled ? copilotEntraClientId : undefined,
 				provider: enabled ? 'function' : 'undefined',
 				loggedInUser: false,
-				gitHubClientId: enabled ? copilotGitHubClientId : undefined,
+				gitHubClientId: copilotGitHubClientId,
 				gitHubClientSecret: undefined,
 			});
 		});

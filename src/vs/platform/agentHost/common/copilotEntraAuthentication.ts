@@ -7,8 +7,8 @@ import type { CopilotServiceKind } from '../../../base/common/defaultAccount.js'
 
 export const copilotEntraClientId = 'aebc6443-996d-45c2-90f0-388ff96faa56';
 /**
- * VS Code's GitHub OAuth app, the one the GitHub Authentication extension signs in with. The runtime exchanges a
- * Microsoft Entra token for a GitHub token as this app, which needs no client secret.
+ * VS Code's GitHub OAuth app, the one the GitHub Authentication extension signs in with. A GitHub sign-in the runtime
+ * manages uses this app. Exchanging a Microsoft Entra token for a GitHub token as this app needs no client secret.
  */
 export const copilotGitHubClientId = '01ab8ac9400c4e429b23';
 export const copilotEntraAuthorizationServer = 'https://login.microsoftonline.com/organizations';
