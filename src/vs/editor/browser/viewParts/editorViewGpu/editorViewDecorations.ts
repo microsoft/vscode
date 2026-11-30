@@ -44,6 +44,10 @@ export interface IInlineTextStyle {
 	readonly lines?: ITextDecorationLines;
 	/** The background and padding the class draws around the text, as the renderer's inline box. */
 	readonly box?: IInlineBoxStyle;
+	/** CSS `font-family` when the class draws the text in another family (TextMate `fontFamily` rules). */
+	readonly fontFamily?: string;
+	/** Font size in CSS px when the class draws the text at another size (TextMate `fontSize` rules). */
+	readonly fontSize?: number;
 }
 
 /** A background and padding around inline text, like a padded CSS inline element. */
@@ -151,6 +155,7 @@ export class EditorViewDecorationResolver {
 	private readonly _inlineTokenProbe: HTMLElement;
 	private _nextInlineStyleId = 1;
 	private _inlineBoxes = false;
+	private _tokenFonts = false;
 
 	private readonly _labelCache = new Map<string, IContentLabel | null>();
 	private readonly _labelContainer: HTMLElement;
@@ -399,6 +404,22 @@ export class EditorViewDecorationResolver {
 	}
 
 	/**
+	 * Whether the renderer draws tokens in their own font family and size
+	 * (`TokenInput.fontFamily`/`fontSize`), so inline classes that change
+	 * them resolve.
+	 */
+	public get tokenFonts(): boolean {
+		return this._tokenFonts;
+	}
+
+	public set tokenFonts(supported: boolean) {
+		if (this._tokenFonts !== supported) {
+			this._tokenFonts = supported;
+			this._inlineCache.clear();
+		}
+	}
+
+	/**
 	 * The horizontal space of an empty element carrying `className`, as the
 	 * DOM renders width-only injected text (`{ content: '', widthInEm }`), or
 	 * `undefined` when the renderer can't draw inline boxes or the class's
@@ -459,9 +480,10 @@ export class EditorViewDecorationResolver {
 	 * decoration classes) on top of its token classes. Paint the renderer can't
 	 * draw in place is left out and the rest still applies, because the DOM
 	 * view lines hold no text in this mode to draw it instead: borders (whose
-	 * space is kept), outlines, shadows, other fonts, sizes and spacing,
-	 * lines other than solid underlines and line-throughs, pseudo-element
-	 * content, and backgrounds and padding unless the renderer draws
+	 * space is kept), outlines, shadows, spacing, other fonts and sizes unless
+	 * the renderer draws {@link tokenFonts} and the class draws no box, lines
+	 * other than solid underlines and line-throughs, pseudo-element content,
+	 * and backgrounds and padding unless the renderer draws
 	 * {@link inlineBoxes}. Returns `undefined` when nothing drawable remains.
 	 */
 	public resolveInlineStyle(className: string): IInlineTextStyle | undefined {
@@ -506,7 +528,12 @@ export class EditorViewDecorationResolver {
 			const italic = style.fontStyle !== 'normal' && baseline.fontStyle === 'normal';
 			const bold = Number.parseInt(style.fontWeight, 10) >= 600 && Number.parseInt(baseline.fontWeight, 10) < 600;
 			const box = this._inlineBoxes ? this._readInlineBox(style, opacity) : undefined;
-			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box) {
+			// The renderer sizes inline boxes for the editor's font, so text
+			// with a box keeps it.
+			const fontFamily = this._tokenFonts && !box && !this._hasEditorFamily(style, baseline) ? style.fontFamily : undefined;
+			const size = Number.parseFloat(style.fontSize);
+			const fontSize = this._tokenFonts && !box && style.fontSize !== baseline.fontSize && size > 0 ? size : undefined;
+			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box && fontFamily === undefined && fontSize === undefined) {
 				return undefined;
 			}
 			return {
@@ -517,6 +544,8 @@ export class EditorViewDecorationResolver {
 				...(italic ? { italic: true } : {}),
 				...(lines ? { lines } : {}),
 				...(box ? { box } : {}),
+				...(fontFamily !== undefined ? { fontFamily } : {}),
+				...(fontSize !== undefined ? { fontSize } : {}),
 			};
 		} finally {
 			this._inlineContainer.remove();
@@ -591,6 +620,15 @@ export class EditorViewDecorationResolver {
 			],
 			...(middle ? { verticalAlign: 'middle' } : {}),
 		};
+	}
+
+	/**
+	 * Whether `style` draws its text in the editor's font families: the
+	 * editor's first. Families after the editor's only serve characters none
+	 * of the editor's fonts has.
+	 */
+	private _hasEditorFamily(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		return style.fontFamily === baseline.fontFamily || style.fontFamily.startsWith(`${baseline.fontFamily},`);
 	}
 
 	public ownsContentDecoration(decoration: ViewModelDecoration): boolean {

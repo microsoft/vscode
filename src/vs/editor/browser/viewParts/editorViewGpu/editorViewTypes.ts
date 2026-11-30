@@ -101,6 +101,10 @@ export interface TokenInput {
 	strikethrough?: boolean;
 	/** The underline and line-through color; omitted means `foreground`. */
 	decorationColor?: number;
+	/** CSS `font-family` when not the editor's. Ignored unless {@link EditorView.supportsTokenFonts}. */
+	fontFamily?: string;
+	/** Font size in CSS px when not the editor's. Ignored unless {@link EditorView.supportsTokenFonts}. */
+	fontSize?: number;
 }
 
 export interface LineInput {
@@ -184,6 +188,11 @@ export type ModelDeltaInput =
 export interface VerticalLayoutInput {
 	paddingTop?: number;
 	whitespaces: { beforeLine: number; height: number }[];
+	/**
+	 * Zero-based view lines with their own height in CSS px (special line
+	 * heights). Ignored unless {@link EditorView.supportsLineHeights}.
+	 */
+	lineHeights?: { line: number; height: number }[];
 }
 
 /** Minimap paint settings; lengths are canvas pixels, as in `minimap.ts`. */
@@ -294,6 +303,10 @@ export interface EditorView {
 	readonly decorationStrokeStyles?: readonly DecorationStrokeStyle[];
 	/** Lines' `inlineBoxes` take space and paint. Absent in npm 0.0.3 and older, which ignore them. */
 	readonly supportsInlineBoxes?: boolean;
+	/** `setVerticalLayout`'s `lineHeights` give lines their own height. Absent in npm 0.0.4 and older, which ignore them. */
+	readonly supportsLineHeights?: boolean;
+	/** Tokens' `fontFamily` and `fontSize` draw them in another font. Absent in npm 0.0.4 and older, which ignore them. */
+	readonly supportsTokenFonts?: boolean;
 	attachSurface?(id: string, canvas: HTMLCanvasElement, width: number, height: number): void;
 	resizeSurface?(id: string, width: number, height: number): void;
 	detachSurface?(id: string): void;

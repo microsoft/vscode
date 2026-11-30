@@ -7,10 +7,13 @@ installed by the distro.
 
 Bracket-pair guides and view zones require a renderer exposing
 `setBracketGuides` and `setVerticalLayout`; these APIs are not in the initial
-npm `0.0.1` release. Pin `0.0.4` or later in the distro: it has them and every
+npm `0.0.1` release. Pin `0.0.5` or later in the distro: it has them and every
 other API this integration uses, such as the end-of-line labels, inline boxes
-and per-line gutter label colors that 0.0.4 added. Older releases ignore those
-optional fields and keep their earlier drawing.
+and per-line gutter label colors that 0.0.4 added, and the lines of their own
+height and tokens in their own font (`supportsLineHeights`,
+`supportsTokenFonts`) that 0.0.5 added. Older releases ignore those optional
+fields and keep their earlier drawing; for lines of their own height they
+return to DOM rendering (see below).
 
 ## Distro setup
 
@@ -18,7 +21,7 @@ In `microsoft/vscode-distro` (checked out as `.build/distro` during product
 builds), add the pinned runtime dependency to `npm/package.json`:
 
 ```json
-"@vscode/editor-view": "0.0.4"
+"@vscode/editor-view": "0.0.5"
 ```
 
 Then refresh that folder's `pnpm-lock.yaml` by running `pnpm install` in `npm/`.
@@ -57,7 +60,8 @@ optional node modules, through `resolveAmdNodeModulePath`: from
 - Older renderer without `setVerticalLayout`: GPU rendering continues while the
   editor has no top padding or view zones. As soon as either is needed, it reports
   an unsupported package error and returns to DOM rendering instead of drawing
-  lines in the wrong place.
+  lines in the wrong place. A renderer without `supportsLineHeights` (0.0.4 and
+  older) does the same once a line has its own height.
 
 The existing `on` renderer is independent of this package and is unchanged.
 
@@ -155,17 +159,25 @@ and indentation overlap suppression. Both horizontal guide modes and all
 bracket-pair settings remain host-controlled. Cursor moves, model edits, theme
 changes and scrolling update the next visible batch.
 
-## View zones and padding
+## View zones, padding and line heights
 
-View zones (CodeLens, peek views, inline chat, diff spacers) and
-`editor.padding.top` move lines away from `lineNumber × lineHeight`. Before each
-frame the adapter compares `viewLayout.getWhitespaces()` and the top padding
-with what it last sent, and sends any change through one `setVerticalLayout`
-call. The renderer then places all GPU paint, and computes its visible lines,
-with the same offsets as `LinesLayout`, matching VS Code's hit testing. Guide
-batches use `getLinesViewportDataAtScrollTop`, so they cover the lines visible
-around zones. Zone DOM in the content area and the margin sits above the canvas
-(see "Layering").
+View zones (CodeLens, peek views, inline chat, diff spacers),
+`editor.padding.top` and lines with their own height move lines away from
+`lineNumber × lineHeight`. A line gets its own height from a `lineHeight`
+decoration or from TextMate `fontSize`/`lineHeight` theme rules
+(`editor.allowVariableLineHeights`), for example larger Markdown headings.
+Before each frame the adapter compares `viewLayout.getWhitespaces()`, the top
+padding and `viewLayout.getCustomLineHeights()` with what it last sent, and
+sends any change through one `setVerticalLayout` call.
+`getCustomLineHeights()` returns the same array until the heights change, so
+frames compare them without walking them. The renderer then places all GPU
+paint, and computes its visible lines, with the same offsets as `LinesLayout`,
+matching VS Code's hit testing. A tall line's highlight, selection, guides and
+decorations fill its height, its text sits on the baseline its fonts give it,
+and its line number on the editor font's, as in the DOM. Guide batches use
+`getLinesViewportDataAtScrollTop`, so they cover the lines visible around
+zones. Zone DOM in the content area and the margin sits above the canvas (see
+"Layering").
 
 ## Layering
 
@@ -230,20 +242,26 @@ splitting tokens at decoration edges. Solid underlines at
 detected links) replace the token's own `.mtku`/`.mtks` lines, as decoration
 rules outrank those on the DOM span. Their `text-decoration-color` becomes
 the token's `decorationColor` unless it is `currentcolor`, so a deprecated
-call is struck through in the editor foreground, not its text color.
+call is struck through in the editor foreground, not its text color. A font
+family or size other than the editor's (TextMate `fontFamily`/`fontSize` theme
+rules, `editor.allowVariableFonts`, and decorations with `fontFamily` or
+`fontSize`) becomes the token's `fontFamily`/`fontSize`, which renderers with
+`supportsTokenFonts` draw it in.
 
 With a renderer that draws inline boxes, a class's background, padding, corner
 radii and `vertical-align: middle` become a box around each of its token spans
 (inlay hints), and width-only injected text becomes empty space. A border is
 not drawn, but its width is added to the box's padding, so the text after it
 moves as in the DOM, and the background reaches under it. The box's background
-fades with the class's opacity.
+fades with the class's opacity. The renderer sizes boxes for the editor's
+font, so text in a box keeps the editor's font.
 
 The rest of a class's CSS, which the GPU cannot draw in place of DOM text, is
 left out, and the parts above still apply: borders and outlines, background
 images, other text decoration lines (dotted, wavy or dashed lines, overlines,
 and underlines at the default position, such as `goto-definition-link`'s and
-the extension API's `textDecoration`), margins, font size or family, letter
+the extension API's `textDecoration`), margins, font size or family on older
+renderers or in a box, letter
 spacing, `display` changes, shadows and filters, and `::before`/`::after`
 content of an `inlineClassName` (for `beforeContentClassName` and
 `afterContentClassName`, see below). Font weights from 600 are drawn bold.

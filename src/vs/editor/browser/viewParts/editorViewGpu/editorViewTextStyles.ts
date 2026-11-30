@@ -23,6 +23,10 @@ export interface ITextStylePatch {
 	readonly italic?: true;
 	/** Replace the token's underline and line-through. */
 	readonly lines?: ITextDecorationLines;
+	/** CSS `font-family` to draw the text in. */
+	readonly fontFamily?: string;
+	/** Font size in CSS px to draw the text at. */
+	readonly fontSize?: number;
 }
 
 /** A patch over 0-based UTF-16 columns `[start, end)`. */
@@ -79,6 +83,8 @@ function patchToken(token: TokenInput, style: ITextStylePatch): TokenInput {
 		...(style.italic ? { italic: true } : {}),
 		...(style.lines ? { underline: style.lines.underline, strikethrough: style.lines.strikethrough } : {}),
 		...(decorationColor !== undefined ? { decorationColor } : {}),
+		...(style.fontFamily !== undefined ? { fontFamily: style.fontFamily } : {}),
+		...(style.fontSize !== undefined ? { fontSize: style.fontSize } : {}),
 	};
 }
 
