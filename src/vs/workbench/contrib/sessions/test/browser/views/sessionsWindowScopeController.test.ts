@@ -107,7 +107,7 @@ suite('SessionsWindowScopeController', () => {
 		store.add(new SessionsAgentsModeStartPick(agentsModeService, configuration, contextKeyService, chatEntitlementService, layoutService, storage, logService, identity, sessionWorkspaces));
 		// Each Sessions view of the window creates its own controller
 		const createController = () => store.add(new SessionsWindowScopeController(constObservable(false), workspace, configuration, identity, contextKeyService, chatEntitlementService, agentsModeService, storage,
-			sessionWorkspaces, upcastPartial<ISessionsService>({ openNewSession: async options => { newSessions.push(options); return upcastPartial<IOpenNewSessionResult>({}); } })));
+			sessionWorkspaces, upcastPartial<ISessionsService>({ openNewSession: async options => { if (options?.newComposer) { throw new Error('unexpected new composer'); } newSessions.push(options); return upcastPartial<IOpenNewSessionResult>({}); } })));
 		if (openViewOnEnter) {
 			store.add(configuration.onDidChangeConfiguration(e => {
 				if (agentsMode.isActive && e.affectsConfiguration(ChatConfiguration.ChatViewSessionsListEnabled)) {

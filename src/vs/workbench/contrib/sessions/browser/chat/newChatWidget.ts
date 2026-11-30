@@ -4422,7 +4422,16 @@ export class NewChatWidget extends Disposable {
 		}
 	}
 
+	/** Changes with each workspace selection, from any source. */
+	getWorkspaceSelectionId(): number {
+		return this._workspacePicker.selectionRevision;
+	}
+
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult {
+		// A selection made since, and one whose session is still being created, are kept
+		if (options?.expectedSelectionId !== undefined && (this._newSessionCreation.value || this._workspacePicker.selectionRevision !== options.expectedSelectionId)) {
+			return 'notReady';
+		}
 		const blocked = options?.isDefault ? this._getWorkspaceDefaultBlocker() : undefined;
 		if (blocked) {
 			return blocked;

@@ -351,6 +351,11 @@ export abstract class AbstractChatView extends Disposable implements ISerializab
 		return 'notReady';
 	}
 
+	/** Views without a workspace picker have no workspace selection. */
+	getWorkspaceSelectionId(): number | undefined {
+		return undefined;
+	}
+
 	applyDraft(_draft: IAgentsWindowDraft, _folderUri: URI | undefined, _options: ISelectWorkspaceOptions, _token: CancellationToken): Promise<WorkspaceSelectionResult> {
 		return Promise.resolve('notReady');
 	}

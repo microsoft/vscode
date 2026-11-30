@@ -2553,6 +2553,7 @@ suite('Sessions - Actions', () => {
 		});
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: () => opening.p,
 		}));
@@ -2567,6 +2568,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 		const command = CommandsRegistry.getCommand(NEW_SESSION_FOR_WORKSPACE_ACTION_ID);
 		assert.ok(command);
 		const request = command.handler(instantiationService, upcastPartial<ISessionSection>({ sessions: [session] }));
@@ -2619,6 +2621,7 @@ suite('Sessions - Actions', () => {
 		}));
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: async () => ({ session: undefined, trustDeclined: false }),
 		}));
@@ -2633,6 +2636,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 		const run = (commandId: string, ...args: unknown[]) => CommandsRegistry.getCommand(commandId)!.handler(instantiationService, ...args);
 
 		await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section);
@@ -2679,6 +2683,7 @@ suite('Sessions - Actions', () => {
 				});
 				instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 					activeSession: constObservable(draft),
+					gridHost: upcastPartial<ISessionHost>({ session: constObservable(draft) }),
 					openNewSession: async () => ({ session: draft, trustDeclined: false }),
 					focusActiveSession: () => { focused.push(draft); },
 				}));
@@ -2692,6 +2697,7 @@ suite('Sessions - Actions', () => {
 					}),
 				});
 				instantiationService.stub(ICommandService, new TestCommandService());
+				instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 
 				const commands = grouping === 'repository'
 					? [NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID]
@@ -2746,6 +2752,7 @@ suite('Sessions - Actions', () => {
 			});
 			instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 				activeSession: constObservable(undefined),
+				gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 				focusActiveSession: () => { },
 				openNewSession: async () => ({ session: undefined, trustDeclined: false }),
 			}));
@@ -2763,6 +2770,7 @@ suite('Sessions - Actions', () => {
 				}),
 			});
 			instantiationService.stub(ICommandService, new TestCommandService());
+			instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 			const run = (commandId: string, context: Partial<ISessionSection>) =>
 				CommandsRegistry.getCommand(commandId)!.handler(instantiationService, upcastPartial<ISessionSection>(context), environment.id);
 
@@ -2811,6 +2819,7 @@ suite('Sessions - Actions', () => {
 		}));
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: async () => {
 				opened++;
@@ -2832,6 +2841,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 		const run = (section: Partial<ISessionSection>) => CommandsRegistry.getCommand(NEW_SESSION_FOR_WORKSPACE_ACTION_ID)!.handler(instantiationService, upcastPartial<ISessionSection>(section));
 
 		// A repository section of only cloud sandbox sessions opens a new session in the composer's own workspace.
