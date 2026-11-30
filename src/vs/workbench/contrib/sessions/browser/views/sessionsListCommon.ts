@@ -85,6 +85,8 @@ export const SessionSectionHasRootFolderContext = new RawContextKey<boolean>('se
 export const SessionSectionWorkspaceKindContext = new RawContextKey<'known' | 'folder' | ''>('sessionSection.workspaceKind', '');
 /** Whether a workspace row under the separate Workspaces header lists a workspace on this computer, which an editor window can open. */
 export const SessionSectionWorkspaceIsLocalContext = new RawContextKey<boolean>('sessionSection.workspaceIsLocal', false);
+/** Whether what a section opens in a window is on this computer: its workspace file or folder, else its {@link ISessionSection.rootFolder}. */
+export const SessionSectionOpensLocallyContext = new RawContextKey<boolean>('sessionSection.opensLocally', false);
 export const SessionGroupHasVisibleSessionsContext = new RawContextKey<boolean>('sessionGroup.hasVisibleSessions', false);
 export const SessionGroupIsEmptyContext = new RawContextKey<boolean>('sessionGroup.isEmpty', false);
 export const SessionGroupIsComparisonContext = new RawContextKey<boolean>('sessionGroup.isComparison', false);

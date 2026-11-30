@@ -20,7 +20,7 @@ import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace } from '../../..
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Menus } from '../../browser/menus.js';
 import { registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
-import { ISessionSection, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionHasRootFolderContext, SessionSectionTypeContext } from '../../browser/views/sessionsListCommon.js';
+import { ISessionSection, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../browser/views/sessionsListCommon.js';
 import { groupByRepository, groupByWorkspace } from '../../browser/views/sessionsListHelpers.js';
 import { HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID } from '../../common/sessionCommands.js';
 import { SessionIsArchivedContext } from '../../common/contextkeys.js';
@@ -48,9 +48,8 @@ suite('Sessions list actions', () => {
 		try {
 			registrations.add(registerSessionsListActions());
 			const commandId = OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID;
-			const when = MenuRegistry.getMenuItems(Menus.SessionSectionContext).filter(isIMenuItem).find(item => item.command.id === commandId)?.when;
 			const context: Record<string, unknown> = { [ChatContextKeys.enabled.key]: true, [WorkbenchScopeContext.key]: 'all', [SessionSectionHasRootFolderContext.key]: true };
-			const shown = (type: string, overrides: Record<string, unknown> = {}) => !!when?.evaluate({ getValue: <T>(key: string) => ({ ...context, [SessionSectionTypeContext.key]: type, ...overrides })[key] as T });
+			const shown = (type: string, overrides: Record<string, unknown> = {}) => isSectionActionShown(commandId, { ...context, [SessionSectionTypeContext.key]: type, ...overrides });
 
 			const opened: { folder: string; forceNewWindow: boolean | undefined }[] = [];
 			const instantiationService = store.add(new TestInstantiationService());
@@ -82,7 +81,7 @@ suite('Sessions list actions', () => {
 				shown: Object.fromEntries(['workspace', 'repository', 'environment', 'archived', 'quickchats', 'automations', 'canvases', 'external'].map(type => [type, shown(type)])),
 				customGroup: MenuRegistry.getMenuItems(Menus.SessionGroupContext).filter(isIMenuItem).some(item => item.command.id === commandId),
 				workspaceScope: shown('workspace', { [WorkbenchScopeContext.key]: 'workspace' }),
-				agentsModeWorkspaceScope: shown('workspace', { [WorkbenchScopeContext.key]: 'workspace', [WorkbenchModeContext.key]: 'agents' }),
+				agentsModeWorkspaceScope: shown('workspace', { [WorkbenchScopeContext.key]: 'workspace', [WorkbenchModeContext.key]: 'agents', [SessionSectionOpensLocallyContext.key]: true }),
 				editorModeWorkspaceScope: shown('workspace', { [WorkbenchScopeContext.key]: 'workspace', [WorkbenchModeContext.key]: 'editor' }),
 				aiDisabled: shown('workspace', { [ChatContextKeys.enabled.key]: false }),
 				noRootFolder: shown('workspace', { [SessionSectionHasRootFolderContext.key]: false }),
@@ -124,7 +123,40 @@ suite('Sessions list actions', () => {
 		}
 	});
 
-	test('in Agents mode, opens a new empty window in the mode, scoped to the root folder of a local section', async () => {
+	function isSectionActionShown(commandId: string, context: Record<string, unknown>): boolean {
+		return MenuRegistry.getMenuItems(Menus.SessionSectionContext).filter(isIMenuItem)
+			.some(item => item.command.id === commandId && !!item.when?.evaluate({ getValue: <T>(key: string) => context[key] as T }));
+	}
+
+	test('in an editor window in Agents mode, offers Open in New Window on local folder and workspace rows only, never on repository rows', () => {
+		const registrations = new DisposableStore();
+		try {
+			registrations.add(registerSessionsListActions());
+			const row = (type: string, keys: Record<string, unknown>, mode: string) => ({
+				[ChatContextKeys.enabled.key]: true, [WorkbenchModeContext.key]: mode, [WorkbenchScopeContext.key]: 'all', [SessionSectionTypeContext.key]: type, ...keys,
+			});
+			const rows: Record<string, [string, Record<string, unknown>]> = {
+				// A folder row under the Workspaces header has no root folder of its own: it opens its folder
+				folder: ['workspace', { [SessionSectionWorkspaceKindContext.key]: 'folder', [SessionSectionWorkspaceIsLocalContext.key]: true, [SessionSectionOpensLocallyContext.key]: true }],
+				workspaceFile: ['workspace', { [SessionSectionWorkspaceKindContext.key]: 'known', [SessionSectionWorkspaceIsLocalContext.key]: true, [SessionSectionOpensLocallyContext.key]: true }],
+				remoteFolder: ['workspace', { [SessionSectionWorkspaceKindContext.key]: 'folder', [SessionSectionOpensLocallyContext.key]: false }],
+				localRepository: ['repository', { [SessionSectionHasRootFolderContext.key]: true, [SessionSectionOpensLocallyContext.key]: true }],
+				cloudRepository: ['repository', { [SessionSectionOpensLocallyContext.key]: false }],
+				environment: ['environment', { [SessionSectionOpensLocallyContext.key]: true }],
+			};
+			const offered = (mode: string) => Object.fromEntries(Object.entries(rows).map(([name, [type, keys]]) => [name, isSectionActionShown(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, row(type, keys, mode))]));
+
+			assert.deepStrictEqual({ agents: offered('agents'), editor: offered('editor') }, {
+				agents: { folder: true, workspaceFile: true, remoteFolder: false, localRepository: false, cloudRepository: false, environment: false },
+				// Outside the mode, as before: only a section with a root folder, which a row under the Workspaces header has not
+				editor: { folder: false, workspaceFile: false, remoteFolder: false, localRepository: true, cloudRepository: false, environment: false },
+			});
+		} finally {
+			registrations.dispose();
+		}
+	});
+
+	test('in Agents mode, opens a new empty window in the mode, scoped to a local workspace row, and nothing for a repository row', async () => {
 		const registrations = new DisposableStore();
 		try {
 			registrations.add(registerSessionsListActions());
@@ -141,15 +173,22 @@ suite('Sessions list actions', () => {
 			const repo = URI.file('/work/repo');
 			const worktree = createSession('w1', repo, URI.file('/work/repo.worktrees/feature'));
 			const remote = createSession('remote', URI.from({ scheme: 'vscode-agent-host', path: '/work/repo' }));
-			const runOn = (sessions: ISession[]) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID)!.handler(accessor, groupByWorkspace(sessions)[0]));
-			await runOn([worktree]);
-			await runOn([remote]);
+			const runOn = (section: ISessionSection) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID)!.handler(accessor, section));
+			await runOn(groupByWorkspace([worktree])[0]);
+			await runOn(groupByWorkspace([remote])[0]);
+			// The rows under the Workspaces header: a workspace file and a folder, which have no root folder of their own
+			await runOn({ id: 'workspace:agents', label: 'agents', sessions: [], workspace: { uri: URI.file('/work/agents.code-workspace'), known: true } });
+			await runOn({ id: 'workspace:other', label: 'other', sessions: [], workspace: { uri: URI.file('/work/other'), known: false } });
+			// A repository row is not offered the action in the mode, and does not open a window when run there
+			await runOn({ id: 'repository:microsoft/vscode', label: 'vscode', sessions: [worktree], rootFolder: repo });
 
 			assert.deepStrictEqual(opened, [
 				// The section's root folder, never a worktree, as the scope of an empty window; not as the window's own folder
 				'empty, forceReuseWindow: undefined, scope: file:///work/repo',
-				// The scope of a window in the mode picks among local sessions: a remote section opens its folder, as outside the mode
-				'folder vscode-agent-host:/work/repo, forceNewWindow: true',
+				// The scope of a window in the mode picks among local sessions: a remote section is not offered the action there and opens nothing
+				// A workspace row scopes the new window to its workspace file, a folder row to its folder
+				'empty, forceReuseWindow: undefined, scope: file:///work/agents.code-workspace',
+				'empty, forceReuseWindow: undefined, scope: file:///work/other',
 			]);
 		} finally {
 			registrations.dispose();

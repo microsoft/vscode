@@ -21,6 +21,7 @@ import { ISession, ISessionEnvironment } from '../../../../services/sessions/com
 import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
+import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { getSessionsTelemetryEnvironmentId } from '../../common/sessionsTelemetry.js';
 
 export type SessionFilter =
@@ -38,6 +39,11 @@ export interface IInboxWorkspaceFilter {
 	readonly resource: string;
 	readonly label: string;
 	readonly description?: string;
+	/**
+	 * Whether {@link resource} is a `.code-workspace` file that scopes to the sessions created in it, as its row of the
+	 * separate Workspaces header lists them, rather than a folder.
+	 */
+	readonly workspaceRow?: true;
 }
 
 export interface IInboxScope {
@@ -82,7 +88,8 @@ function isInboxScope(value: unknown): value is IInboxScope {
 			&& 'environment' in workspace && typeof workspace.environment === 'string'
 			&& 'resource' in workspace && typeof workspace.resource === 'string' && workspace.resource.length > 0
 			&& 'label' in workspace && typeof workspace.label === 'string'
-			&& (!('description' in workspace) || workspace.description === undefined || typeof workspace.description === 'string'));
+			&& (!('description' in workspace) || workspace.description === undefined || typeof workspace.description === 'string')
+			&& (!('workspaceRow' in workspace) || workspace.workspaceRow === undefined || workspace.workspaceRow === true));
 }
 
 export function sessionFilterKey(filter: SessionFilter): string {
@@ -391,6 +398,11 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(folder), label: basename(folder), description: folder.path };
 	}
 
+	/** The workspace of a local `.code-workspace` file named `name`, as its row of the separate Workspaces header lists it. */
+	static toLocalInboxWorkspaceRow(workspaceFile: URI, name: string): IInboxWorkspaceFilter {
+		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(workspaceFile), label: name, description: workspaceFile.path, workspaceRow: true };
+	}
+
 	private readInboxScope(logService: ILogService): IInboxScope {
 		const scope = this.storageService.get(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, StorageScope.WORKSPACE);
 		if (scope !== undefined) {
@@ -504,12 +516,16 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 
 	/**
 	 * Picks `workspace` as the user would in the scope bar, keeping the picked environment unless the workspace is in another.
-	 * `undefined` picks All Workspaces. Does nothing when `workspace` is already picked in a matching environment.
+	 * `undefined` picks All Workspaces. Does nothing when `workspace` is already picked in a matching environment, except that
+	 * a {@link IInboxWorkspaceFilter.workspaceRow workspace row} picked again under another label takes that label.
 	 */
 	pickInboxWorkspace(workspace: IInboxWorkspaceFilter | undefined): void {
 		const { environment, workspace: current } = this._inboxScope;
 		const keepsEnvironment = !workspace || !environment || environment.id === workspace.environment;
-		if (keepsEnvironment && (workspace ? current && current !== 'none' && this.isSameInboxWorkspace(current, workspace) : current === undefined)) {
+		const unchanged = workspace
+			? !!current && current !== 'none' && this.isSameInboxWorkspace(current, workspace) && (!workspace.workspaceRow || current.label === workspace.label)
+			: current === undefined;
+		if (keepsEnvironment && unchanged) {
 			return;
 		}
 		this._inboxScope = { environment: keepsEnvironment ? environment : undefined, workspace };
@@ -524,13 +540,23 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return resetWorkspace;
 	}
 
-	matchesInboxScope(session: ISession, reader?: IReader): boolean {
+	/**
+	 * Whether `session` is in the picked environment and workspace. A {@link IInboxWorkspaceFilter.workspaceRow workspace row}
+	 * matches the sessions created in its file, also under a name the file had before, as `workspaces` knows it.
+	 */
+	matchesInboxScope(session: ISession, reader?: IReader, workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>): boolean {
 		const { environment, workspace } = this._inboxScope;
 		if (environment && session.environment !== environment.id) {
 			return false;
 		}
 		if (workspace === 'none') {
 			return session.isQuickChat?.read(reader) === true;
+		}
+		if (workspace?.workspaceRow) {
+			const workspaceFile = session.workspace.read(reader)?.workspaceConfig?.uri;
+			const resolve = (uri: URI) => workspaces?.getWorkspace(uri)?.uri ?? uri;
+			return !!workspaceFile && session.environment === workspace.environment
+				&& this.uriIdentityService.extUri.isEqual(resolve(workspaceFile), resolve(URI.parse(workspace.resource)));
 		}
 		if (workspace) {
 			const candidate = getInboxWorkspaceFilter(session, reader);
@@ -539,8 +565,8 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return true;
 	}
 
-	isSameInboxWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource'>): boolean {
-		return a.environment === b.environment && this.uriIdentityService.extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
+	isSameInboxWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>): boolean {
+		return a.environment === b.environment && !!a.workspaceRow === !!b.workspaceRow && this.uriIdentityService.extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
 	}
 
 	getInboxWorkspaceLabel(workspace: IInboxWorkspaceFilter, options: readonly IInboxWorkspaceFilter[], environmentAvailable: boolean): string | undefined {
