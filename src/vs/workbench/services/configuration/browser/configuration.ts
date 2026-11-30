@@ -822,7 +822,7 @@ class FileServiceBasedWorkspaceConfiguration extends Disposable {
 	}
 
 	async load(workspaceIdentifier: IWorkspaceIdentifier, configurationParseOptions: ConfigurationParseOptions): Promise<void> {
-		// A workspace switched in place keeps the window's id with another workspace file
+		// A window can show another workspace file under its own workspace id
 		if (!this._workspaceIdentifier || this._workspaceIdentifier.id !== workspaceIdentifier.id || this._workspaceIdentifier.configPath.toString() !== workspaceIdentifier.configPath.toString()) {
 			this._workspaceIdentifier = workspaceIdentifier;
 			this.workspaceConfigurationModelParser = new WorkspaceConfigurationModelParser(this._workspaceIdentifier.id, this.logService);
@@ -841,7 +841,7 @@ class FileServiceBasedWorkspaceConfiguration extends Disposable {
 			}
 		}
 		if (parser !== this.workspaceConfigurationModelParser) {
-			return; // a load of another workspace file started meanwhile, such as of a workspace switched to in place: this read is stale
+			return; // a load of another workspace file started meanwhile: this read is stale
 		}
 		this.workspaceConfigurationModelParser.parse(contents, configurationParseOptions);
 		this.consolidate();

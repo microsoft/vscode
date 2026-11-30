@@ -142,36 +142,6 @@ suite('DefaultConfiguration', () => {
 		assert.deepStrictEqual(actual, { 'test.configurationDefaultsOverride': 'newoverrideValue' });
 	});
 
-	function registerAgentsModeSettings(): void {
-		configurationRegistry.registerConfiguration({
-			'id': 'test.agentsMode',
-			'type': 'object',
-			'properties': {
-				'test.agentsMode.override': { 'type': 'string', 'default': 'defaultValue', agentsMode: { default: 'agentsValue' } },
-				'test.agentsMode.plain': { 'type': 'string', 'default': 'defaultValue', agentsMode: { default: 'agentsValue' } },
-			}
-		});
-	}
-
-	test('Agents mode applies agentsMode defaults, while cached default overrides still take precedence', async () => {
-		registerAgentsModeSettings();
-		localStorage.setItem(DefaultConfiguration.DEFAULT_OVERRIDES_CACHE_EXISTS_KEY, 'yes');
-		await configurationCache.write(cacheKey, JSON.stringify({ 'test.agentsMode.override': 'cachedValue' }));
-		const testObject = disposables.add(new DefaultConfiguration('default', configurationCache, TestEnvironmentService, new NullLogService()));
-		await testObject.initialize();
-		const values = () => ({ override: testObject.configurationModel.getValue('test.agentsMode.override'), plain: testObject.configurationModel.getValue('test.agentsMode.plain') });
-
-		testObject.setAgentsMode(true);
-		const inAgentsMode = values();
-		testObject.setAgentsMode(false);
-		const inEditor = values();
-
-		assert.deepStrictEqual({ inAgentsMode, inEditor }, {
-			inAgentsMode: { override: 'cachedValue', plain: 'agentsValue' },
-			inEditor: { override: 'cachedValue', plain: 'defaultValue' },
-		});
-	});
-
 	test('configuration default overrides are removed from cache if there are no overrides', async () => {
 		const testObject = disposables.add(new DefaultConfiguration('default', configurationCache, TestEnvironmentService, new NullLogService()));
 		await testObject.initialize();

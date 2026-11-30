@@ -32,9 +32,15 @@ export class DefaultConfiguration extends Disposable {
 		this._configurationModel = ConfigurationModel.createEmptyModel(logService);
 	}
 
+	private listening = false;
+
 	async initialize(): Promise<ConfigurationModel> {
 		this.resetConfigurationModel();
-		this._register(Registry.as<IConfigurationRegistry>(Extensions.Configuration).onDidUpdateConfiguration(({ properties, defaultsOverrides }) => this.onDidUpdateConfiguration(Array.from(properties), defaultsOverrides)));
+		// Initialized again as the window's workspace changes in place: listen only once
+		if (!this.listening) {
+			this.listening = true;
+			this._register(Registry.as<IConfigurationRegistry>(Extensions.Configuration).onDidUpdateConfiguration(({ properties, defaultsOverrides }) => this.onDidUpdateConfiguration(Array.from(properties), defaultsOverrides)));
+		}
 		return this.configurationModel;
 	}
 
