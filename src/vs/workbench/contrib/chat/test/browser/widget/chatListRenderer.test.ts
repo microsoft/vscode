@@ -8536,7 +8536,9 @@ suite('ChatListRenderer', () => {
 							lineBoxHeight: text.getBoundingClientRect().height,
 							statsOffset: statsBounds.left - textBounds.right,
 						},
-						separatorWidth,
+						// The separator before the stats and the one between them. The first is measured from the box of the label,
+						// which is laid out in whole layout units, because WebKit ends the text a fraction of one before it.
+						separatorWidths: [statsBounds.left - text.getBoundingClientRect().right, separatorWidth],
 						disclosureAlignment,
 					};
 				};
@@ -8547,8 +8549,7 @@ suite('ChatListRenderer', () => {
 				assert.deepStrictEqual({
 					typography: interactive.typography,
 					geometry: geometryKeys.map(key => ({ key, aligned: Math.abs(interactive.geometry[key] - ordinary.geometry[key]) < 1 / 64 })),
-					// The separator before the stats and the one between them.
-					separatorWidths: [ordinary.geometry.statsOffset, ordinary.separatorWidth].map(width => Math.round(width * 64) / 64),
+					separatorWidths: ordinary.separatorWidths.map(width => Math.round(width * 64) / 64),
 					disclosureAlignment: interactive.disclosureAlignment,
 				}, {
 					typography: ordinary.typography,
