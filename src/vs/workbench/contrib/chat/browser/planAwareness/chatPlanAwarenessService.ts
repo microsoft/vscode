@@ -28,7 +28,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { convertLegacyChatSessionTiming, IChatDetail, IChatService } from '../../common/chatService/chatService.js';
 import { ChatModeKind } from '../../common/constants.js';
 import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../common/languageModels.js';
-import { addRecentChatRequests, canShowPlanNudge, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanFacts, getSeenPlanNudges, IPlanFact, IPlanNudgeState, IPlanSummary, isPlanNudgeBudgetUsed, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowPlanSuggestions } from '../../common/planAwareness/chatPlanAwareness.js';
+import { addRecentChatRequests, canShowPlanNudge, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanFacts, getSeenPlanNudges, IPlanFact, IPlanNudgeState, IPlanSummary, IPlanTelemetry, isPlanNudgeBudgetUsed, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowPlanSuggestions } from '../../common/planAwareness/chatPlanAwareness.js';
 import { ACTION_ID_NEW_CHAT, CHAT_OPEN_ACTION_ID, IChatViewOpenOptions } from '../actions/chatActions.js';
 import { AgentSessionProviders, AgentSessionTarget } from '../agentSessions/agentSessions.js';
 import { SessionTypeAvailability } from '../agentSessions/sessionTypeAvailability.js';
@@ -171,7 +171,10 @@ export interface IChatPlanAwarenessService {
 	 * Remembers that the user saw a suggestion, unless developer mode showed it.
 	 */
 	markShown(id: PlanNudgeId, surface: PlanNudgeSurface): void;
-	recordAction(id: PlanNudgeId, surface: PlanNudgeSurface, action: PlanNudgeAction): void;
+	/**
+	 * @param details What the plan in the empty Chat view showed, and what the user picked from it.
+	 */
+	recordAction(id: PlanNudgeId, surface: PlanNudgeSurface, action: PlanNudgeAction, details?: IPlanNudgeTelemetryDetails): void;
 	/**
 	 * Never shows a suggestion again, unless developer mode shows it.
 	 * @param action What the user did that stops it, for telemetry.
@@ -210,12 +213,24 @@ export interface IChatPlanAwarenessService {
 
 }
 
+/**
+ * What the plan in the empty Chat view showed, and the model or harness the user picked from it.
+ */
+export interface IPlanNudgeTelemetryDetails extends IPlanTelemetry {
+	/** The model, model family or harness name the user picked, as the plan lists it. */
+	readonly choice?: string;
+}
+
 type PlanNudgeEvent = {
 	nudgeId: string;
 	surface: string;
 	action: string;
 	preview: boolean;
 	seenSuggestions: number;
+	choice?: string;
+	planCredits?: string;
+	planModels?: string;
+	planHarnesses?: string;
 };
 
 type PlanNudgeClassification = {
@@ -224,6 +239,10 @@ type PlanNudgeClassification = {
 	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the suggestion was shown, used, closed or dismissed for good, or the user opened their Copilot usage from it.' };
 	preview: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether developer mode or a preview showed the suggestion, ignoring targeting and limits.' };
 	seenSuggestions: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'How many different prominent suggestions the user has seen. No more suggestions show outside of Chat once it reaches the limit.' };
+	choice?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'For the plan in the empty Chat view, what the user picked: the name of a Copilot model, of a model family such as Claude, or of a harness such as Codex, as the plan lists it.' };
+	planCredits?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'For the plan in the empty Chat view, what its first line says about usage: credits or premiumRequests for an amount, which is not collected, unlimited, organizationCovered, or none.' };
+	planModels?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'For the plan in the empty Chat view, the names of the Copilot models or model families it lists, comma-separated in display order. Never models the user brought.' };
+	planHarnesses?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'For the plan in the empty Chat view, the harnesses it lists, comma-separated in display order, or empty when it lists none.' };
 	owner: 'benibenj';
 	comment: 'Tracks Copilot plan suggestions for paid users who hardly use Copilot Chat.';
 };
@@ -549,17 +568,18 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 		this.log(id, surface, PlanNudgeAction.Shown, preview);
 	}
 
-	recordAction(id: PlanNudgeId, surface: PlanNudgeSurface, action: PlanNudgeAction): void {
-		this.log(id, surface, action, this.isDeveloperMode(id));
+	recordAction(id: PlanNudgeId, surface: PlanNudgeSurface, action: PlanNudgeAction, details?: IPlanNudgeTelemetryDetails): void {
+		this.log(id, surface, action, this.isDeveloperMode(id), details);
 	}
 
-	private log(id: PlanNudgeId, surface: PlanNudgeSurface, action: PlanNudgeAction, preview: boolean): void {
+	private log(id: PlanNudgeId, surface: PlanNudgeSurface, action: PlanNudgeAction, preview: boolean, details?: IPlanNudgeTelemetryDetails): void {
 		this.telemetryService.publicLog2<PlanNudgeEvent, PlanNudgeClassification>('chatPlanNudge', {
 			nudgeId: id,
 			surface,
 			action,
 			preview,
 			seenSuggestions: getSeenPlanNudges(this._state.get()).length,
+			...details,
 		});
 	}
 
