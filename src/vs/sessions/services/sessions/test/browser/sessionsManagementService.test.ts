@@ -11369,6 +11369,50 @@ suite('SessionsManagementService', () => {
 				saved: ['main'],
 			});
 		});
+
+		test('a closed main chat that shows again when the last other chat is deleted stays shown across a restart', async () => {
+			const main = chat('main');
+			const nested = chat('nested');
+			const created = chat('created');
+			const chats = observableValue<readonly IChat[]>('chats', [main, nested]);
+			const session = stubSession({
+				sessionId: 'deleted-last-chat',
+				providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats,
+				mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const storage = disposables.add(new InMemoryStorageService());
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override getSessions(): ISession[] { return [session]; }
+				override async createNewChat(): Promise<IChat> {
+					chats.set([main, created], undefined);
+					return created;
+				}
+			};
+
+			const first = createSessionsManagementService(session, disposables, provider, undefined, undefined, undefined, undefined, storage).view;
+			await first.openSession(session.resource);
+			await first.openChat(session, nested.resource);
+			await first.closeChat(session, main, { allowMainChat: true });
+			const closed = closedTitles(first);
+			chats.set([main], undefined);
+			const afterDelete = { closed: closedTitles(first), active: activeChatOf(first)?.title.get(), saved: await savedClosedTitles(storage, session) };
+			await first.openNewChatInSession(session);
+			await storage.flush();
+			first.dispose();
+
+			const second = setup([session], storage).view;
+			await second.restoreVisibleSessions();
+
+			assert.deepStrictEqual({ closed, afterDelete, restored: { tabs: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()), closed: closedTitles(second) } }, {
+				closed: ['main'],
+				afterDelete: { closed: [], active: 'main', saved: [] },
+				restored: { tabs: ['main', 'created'], closed: [] },
+			});
+		});
 	});
 
 	suite('chat moves', () => {

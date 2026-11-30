@@ -964,6 +964,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// active chat so reopening the session restores its selected chat. The
 		// chat visibility is persisted deterministically in `closeChat`/`openChat`
 		// instead, so it never depends on chats being loaded or on autorun timing.
+		// The main chat also shows again by itself once it is the chat shown, such
+		// as when the last other chat is deleted, so that is persisted here too.
 		disposables.add(autorun(reader => {
 			const chat = paneChat.read(reader);
 			if (chat && chat.status.read(undefined) !== SessionStatus.Untitled) {
@@ -979,6 +981,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 					activeChatResource: chat.resource.toString(),
 					activeChatOrigin: chat.origin?.kind,
 				});
+				if (this.uriIdentityService.extUri.isEqual(chat.resource, activeSession.mainChat.read(undefined).resource)) {
+					this._setMainChatHidden(activeSession, false);
+				}
 			}
 		}));
 
