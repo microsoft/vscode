@@ -2828,9 +2828,9 @@ export class TerminalLabelComputer extends Disposable {
 		const promptInputModel = commandDetection?.promptInputModel;
 		const nonTaskSpinner = type === 'Task' ? '' : ' $(loading~spin)';
 
-		let cwd = instance.cwd || instance.initialCwd || '';
+		const rawCwd = instance.cwd || instance.initialCwd || '';
 		const os = instance.os ?? OS;
-		cwd = tildify(cwd, instance.userHome || '', os);
+		let cwd = tildify(rawCwd, instance.userHome || '', os);
 		if (os !== OperatingSystem.Windows && cwd && instance.userHome && cwd === instance.userHome) {
 			cwd = '~';
 		}
@@ -2874,10 +2874,7 @@ export class TerminalLabelComputer extends Disposable {
 
 		// Only set cwdFolder if detection is on
 		if (templateProperties.cwd && detection && (!instance.shellLaunchConfig.isFeatureTerminal || labelType === TerminalLabelType.Title)) {
-			const cwdUri = URI.from({
-				scheme: instance.workspaceFolder?.uri.scheme || Schemas.file,
-				path: instance.cwd ? path.resolve(instance.cwd) : undefined
-			});
+			const pathLib = os === OperatingSystem.Windows ? path.win32 : path.posix;
 			// Multi-root workspaces always show cwdFolder to disambiguate them, otherwise only show
 			// when it differs from the workspace folder in which it was launched from
 			let showCwd = false;
@@ -2885,10 +2882,11 @@ export class TerminalLabelComputer extends Disposable {
 				showCwd = true;
 			} else if (instance.workspaceFolder?.uri) {
 				const caseSensitive = this._fileService.hasCapability(instance.workspaceFolder.uri, FileSystemProviderCapabilities.PathCaseSensitive);
-				showCwd = cwdUri.fsPath.localeCompare(instance.workspaceFolder.uri.fsPath, undefined, { sensitivity: caseSensitive ? 'case' : 'base' }) !== 0;
+				const folderPath = os === OperatingSystem.Windows ? instance.workspaceFolder.uri.fsPath : instance.workspaceFolder.uri.path;
+				showCwd = pathLib.resolve(rawCwd).localeCompare(pathLib.resolve(folderPath), undefined, { sensitivity: caseSensitive ? 'case' : 'base' }) !== 0;
 			}
 			if (showCwd) {
-				templateProperties.cwdFolder = path.basename(templateProperties.cwd);
+				templateProperties.cwdFolder = cwd === '~' ? cwd : pathLib.basename(rawCwd);
 			}
 		}
 
