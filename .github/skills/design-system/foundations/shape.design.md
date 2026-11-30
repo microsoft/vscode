@@ -20,93 +20,157 @@ tokenDomain: true
 
 # Shape
 
-Corners are relationships, not isolated numbers. Choose a radius from the surface's role, then derive every dependent corner (nested surfaces, connected tabs, strokes) from that owning radius and the space between them. Registered values belong to [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts).
+Choose a corner by its role, then determine whether adjacent corners are independent, nested offsets, or parts of one connected surface. Consistency requires compatible geometry and paint, not identical radii.
 
 Sources: [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts), [design-token CSS guidance](../../../instructions/design-tokens.instructions.md), [rounded-surface geometry](../../ux-css-layout/SKILL.md#rounded-surface-geometry).
 
 ## Introduction
 
-A shape reads as calm when its curves agree with each other: nested corners share a center, connected outlines flow without kinks, and every edge is drawn once. Most corner defects are not a wrong token; they come from a dependent corner that was picked independently, or from two layers painting the same edge.
-
-Apply [Room to breathe](principles.design.md#2-room-to-breathe) and [Elevation is encoded](principles.design.md#5-elevation-is-encoded-not-eyeballed): the role sets the anchor radius, and the geometry around it is derived, never eyeballed.
+Apply [Room to breathe](principles.design.md#2-room-to-breathe) to spacing and [Elevation is encoded](principles.design.md#5-elevation-is-encoded-not-eyeballed) to surface boundaries. First identify which layer supplies the visible curve: a fill, border, ancestor clip, or native frame.
 
 <a id="shape-roles"></a>
 <a id="shape-guidance"></a>
 ## Round by surface role
 
-Pick one anchor radius per surface from its family: controls (buttons, inputs, list rows) use the small tier, contained surfaces (cards, panes, tab caps, embedded editors) use the medium tier, and floating overlays (dialogs, menus, hovers, floating panels) use the large tier. Keep about three tiers per surface so equivalent roles look equivalent.
+Use small corners for controls, medium corners for contained surfaces, and large corners for overlays as starting roles. The component owns established exceptions.
 
-Choose by role, not nesting depth. A control inside a large panel remains a control; a child surface does not inherit the container's corner. The anchor is whichever corner is fixed by the role (usually the outer frame); everything nested or attached to it is derived.
+Choose by role, not DOM depth. A button inside a dialog remains an independent control unless its visible edge intentionally follows the dialog's corner.
+
+| Relationship | Decision |
+| --- | --- |
+| Independent controls or generously separated surfaces | Keep each component's role radius. |
+| Inset paint intended to follow an enclosing corner | Derive the offset from explicitly named reference edges. |
+| A child painted through an ancestor's rounded clip | Let that clip supply the intended visible curve. |
+| Attached surfaces, such as a selected tab and its content | Construct their combined exterior boundary before dividing it into paint layers. |
 
 <a id="shape-scale"></a>
 ## Corner scale
 
-Use the registered value that fits the role. A pill or circular marker is fully rounded (radius at least half its height); don't approximate it with the largest fixed radius.
+Use registered defaults from [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts). Derived offsets need not land on another token; rounding an exact offset changes the gap.
 
-Treat registered values as defaults, not permission to restyle every existing surface. Quick Input, custom dialogs, workbench hovers, notification containers, and native windows retain their component-owned geometry.
+A horizontal pill needs a radius at least half its height. A circle also needs equal width and height; a large radius alone cannot make a rectangle circular.
+
+Tokens are defaults, not permission to restyle existing surfaces. Preserve semantic customizations, native-window geometry, and component-owned exceptions.
 
 <a id="shape-nesting"></a>
 ## Derive nested corners from the anchor
 
-When a rounded surface sits inside another one, the two curves should share a center so the gap between them stays even around the corner:
+For circular corners intended as parallel offsets, measure the inset between the two edges being compared. Include borders only when they lie between those reference edges.
 
-- **inner radius = outer radius − inset**, floored at zero. The inset is everything between the two curves: padding, gap, and the outer stroke.
-- Derive in one direction from the fixed anchor. If the inner control's radius is fixed by its role, grow the outer one instead: **outer radius = inner radius + inset**.
-- When the derived value falls between registered values, round toward the anchor's curve rather than away from it. A smaller-than-derived inner radius pinches the corner; a larger one bulges toward the frame.
-- Concentricity binds only while the inset is smaller than the outer radius, so both curves are visible in the same corner. Once the inset reaches the outer radius, the corners no longer read as related; give each surface its own role radius.
-- A rounded ancestor that clips its children already supplies the concentric curve. Leave clipped children square instead of rounding them again.
+With equal horizontal and vertical inset `d`, an outer circular radius `R` and inner radius `r` share a center when:
 
-Example: a session view with a medium-tier frame and a one-stroke inset renders its content with a radius one stroke smaller, so the frame stroke keeps an even width around the corner. A floating card inside a dialog with generous padding keeps its own medium tier, because the gap is wider than the dialog's corner.
+```text
+r = R - d             (while d < R)
+outer center = (R, R)
+inner center = (d + r, d + r)
+```
 
-Counter-example: a fully rounded send button placed a few pixels into a composer's corner bulges toward the frame; the diagonal gap is visibly larger than the side gaps. Either move the button out of the corner zone or derive the composer's corner from the button (button radius + inset).
+For example, a uniform CSS border of thickness `s` has inner radius `max(0, R - s)`. Derive the outer radius instead if the inner curve is the fixed design anchor.
+
+Unequal horizontal and vertical insets cannot produce concentric circles with one scalar child radius. Taking the larger inset does not solve that geometry.
+
+At `d >= R`, there is no corresponding inner circular arc. An offset clip becomes square there; an independent inset control still keeps its own role.
+
+Do not add a child radius when the ancestor already supplies its intended visible corner. Conversely, an ancestor cannot restore paint removed by an unnecessary child clip.
+
+### Product examples and boundaries
+
+These are observed relationships, not new token defaults:
+
+| Example | Geometry and decision | Rendered evaluation |
+| --- | --- | --- |
+| [Composer editor paint](../../../../src/vs/workbench/contrib/chat/browser/widget/media/chat.css) | An 8px composer clips square editor paint, with unequal top/left/right insets of 1/11/1px. | Contrasting diagnostic paint follows the ancestor's top-right curve. Rounding the child adds unwanted notches. |
+| Composer send control | The 22px circular control has a 7px bottom/right inset within that composer. It is an independent action. | Blindly applying `8 - 7` produces an almost-square button, not a better nested surface. |
+| [Dialog](../../../../src/vs/base/browser/ui/dialog/dialog.css) and [button](../../../../src/vs/base/browser/ui/button/button.css) | The observed dialog/button radii are 12/4px; the button's 14px side gap exceeds the dialog's corner radius. | Inheriting 12px changes the button silhouette without following any shared corner. Keep its independent control radius. |
+
+These examples were inspected in Dark 2026 product fixtures. They establish those relationships, not preferred replacement radii or equivalence across every theme.
 
 <a id="shape-stroke"></a>
 ## Strokes sit on the curve
 
-A stroke has thickness, so it has two curves. When a stroke surrounds a fill, its outer edge uses **fill radius + stroke**, and the stroke counts as an inset for anything nested inside. Translucent strokes are common in dark themes, where they carry elevation, so overlapping strokes are visible as brighter segments.
+Name the radius reference before calculating: CSS border-box edge, visible fill edge, and SVG stroke centerline are different curves.
 
-- Give every stroke segment exactly one owner: straight runs, corners, and the joins between them. Two layers outlining the same edge (a tab cap and the frame it touches, a cap side and the shoulder beneath it) produce a doubled, brighter line.
-- Where two shapes share an edge, the surface that owns the boundary paints it and the other leaves it transparent.
-- Where one curve hands off to another, end the first stroke where the second begins instead of letting both cover the join. Tangent joins (a shoulder curve landing on a baseline) are the hardest case; any remaining overlap must be limited to antialiasing, never a straight run.
+For a circular centerline radius `r` and stroke thickness `s`, the circular offsets are `r - s/2` and `r + s/2`. Concavity reverses which offset faces the surface.
+
+Thus a CSS outer border radius `R` corresponds to centerline radius `R - s/2`, not `R`, for that circular border arc. Handle exhausted inner radii explicitly.
+
+Paint the exterior of the combined surface, not the superposition of its constituent outlines. Internal shared edges are not part of that exterior.
+
+Tangency and compositing are separate tests. Two perfectly tangent shapes can still paint the same pixels twice.
+
+```text
+One layer at opacity a:       a
+Two coincident layers:        1 - (1 - a)²
+Example at a = 0.4:           0.4 becomes 0.64
+```
+
+Prefer a continuous border or path through a curved-to-straight join. If layers are necessary, derive their extents from one boundary model.
+
+At zero radius, give the whole square junction to one run. Meeting centerlines alone can still leave overlapping stroke rectangles.
+
+Do not leave a full baseline beneath a reverse curve. Trimming a different overlap, masking with a theme background, or accepting bright pixels as antialiasing does not establish correctness.
 
 <a id="shape-connected"></a>
 ## Connected shapes
 
-A connected shape joins two surfaces into one outline, such as an active tab that flows into its content area. Its outline should read as one continuous S-curve.
+A selected connected tab and its content form one surface. Read its convex cap, vertical side, concave shoulder, and horizontal connector as one exterior outline.
 
-- **Cap**: the convex corners at the top of the tab use the contained tier, derived like any nested surface, plus the stroke when the stroke is drawn outside the fill.
-- **Shoulder**: the concave curves at the base, where the tab meets the strip baseline, use the same radius as the cap so the S-curve has matching halves and no kinks.
-- **Frame corner**: when the first tab touches a rounded frame corner, the frame owns that corner and edge, and the tab has no leading shoulder. If the frame clips the tab, leave the leading cap square; if a gap separates them, make the cap concentric with the frame (frame radius − gap, floored at zero).
-- **Clamp**: when the straight run between two curves is shorter than their combined radii (dense or compact tabs), scale both curves down together so they still meet tangentially. At zero run the tab side merges into the frame.
+### Derive the tangents
 
-Ownership recipe for a connected tab:
+Choose cap and shoulder radii by their roles and available space. They do **not** need equal radii for tangent continuity.
 
-1. The tab fill paints the surface and carries a transparent border, so it keeps its box geometry without painting a stroke.
-2. A dedicated edge layer paints the cap's sides and top, and is clipped one shoulder radius above the baseline.
-3. The shoulders paint only their curves, and fill the concave area with the tab surface so the baseline is hidden under the tab.
-4. The strip baseline paints the straight run outside the tab. The frame owns the leading edge of the first tab.
+For circular centerline radii `rc` and `rs`, with top-to-baseline distance `D`:
 
-Apply this recipe to every connected tab strip (editor, pane, panel, chat, and modal) rather than tuning each strip's colors or offsets. When a strip changes density, derive the cap from the anchor and inset rather than restating a smaller token; for example, a cap inset by a block gap uses the contained tier minus that gap, plus the stroke.
+```text
+cap ends vertically at:      top + rc
+shoulder starts vertically:  baseline - rs
+straight side length:        L = D - rc - rs
+```
+
+Each arc must meet the straight run at the same point and tangent direction. This gives positional and tangent continuity, not continuous curvature.
+
+If `L < 0`, change the available height, insets, or component-owned fit policy. Independently normalizing radii on separate CSS boxes cannot guarantee a compatible pair.
+
+### Construct and paint the boundary
+
+1. Establish the visible fill, stroke centerline, strip baseline, clipping viewport, and enclosing frame in one coordinate space.
+2. Derive each reverse curve together with its outward horizontal run. The connector begins at the curve's horizontal tangent, never underneath the curve.
+3. Join the cap at the vertical tangent. Account for border-box versus centerline radii and preserve any independent top accent.
+4. Assign the enclosing frame only its part of the exterior. A flush first tab may omit its leading shoulder; an inset tab may need a concentric cap.
+5. Keep the same construction when selection, density, direction, wrapping, sticky regions, or overflow changes the visible boundary.
+
+Share this construction across editor, pane, panel, chat, and modal strips. Keep host layout and theme colors as inputs, not separate radius patches.
+
+The [editor tab fixtures](../../../../src/vs/workbench/test/browser/componentFixtures/editor/tabs.fixture.ts) provide density, wrapping, sticky, accent, and clipping cases. A square frame does not automatically require every attached control or shoulder to be square.
 
 <a id="shape-optical"></a>
 ## Optical details
 
-- Pills center their content on the end cap: the inline padding at a rounded end equals the block padding, so a leading icon sits at the cap's center.
-- Curved sides read as tighter than straight sides. Add a little extra padding (roughly a fifth of the radius) where content meets a large curve.
-- CSS draws circular arcs, not continuous-curvature squircles. Don't fake smoothing with stacked radii; rely on concentricity and single ownership for a smooth result.
+For a square icon of width `I` inside a pill of height `H`, placing its box center at the cap center requires `padding = (H - I) / 2`.
+
+Equal inline and block padding achieves this only when the icon and content box have equal dimensions. Text runs and asymmetric glyphs may need optical judgment.
+
+Do not prescribe a universal radius-to-padding fraction. Judge perceived spacing after deriving the geometric relationship.
+
+CSS rounded corners do not provide continuous-curvature squircles. Tangent circular arcs can be smooth in direction while their curvature changes abruptly.
 
 ## Preserve component-owned geometry
 
-When a panel or window exposes a semantic radius customization, its frame and dependent paint use the resolved value, including zero. Derived corners must follow that value too, so a square frame produces square caps and shoulders. Keep native-window radii, panel preferences, and generic control or overlay tiers separate.
+Respect semantic customizations, including zero. Recompute genuinely dependent clips and offsets; retain independently chosen control geometry.
 
-Trace which layer owns the visible perimeter before changing a radius. A child corner can be clipped by an ancestor or obscured by surface paint; changing the numeric value alone may not fix it. See [rounded-surface geometry](../../ux-css-layout/SKILL.md#rounded-surface-geometry) for clipping, paint, and overlay mechanics.
+Do not infer a dependency merely because two elements are nearby. Consult [rounded-surface geometry](../../ux-css-layout/SKILL.md#rounded-surface-geometry) for clipping and overlay mechanics.
 
 ## Build and review
 
-- Each surface has a role-based anchor radius; dependent corners are derived from it, not picked separately.
-- Nested corners within the corner zone are concentric; clipped children stay square.
-- Connected outlines use matching cap and shoulder radii and flow without kinks, including the first tab at a frame corner and in compact density.
-- Every stroke segment, including corners and joins, has one owner. Check translucent and high-contrast borders, where doubling is most visible.
-- Pills remain fully rounded, controls retain usable targets, and component or native-window customizations, including square corners, remain effective.
+- Predict the visible result from the chosen relationship before changing values. Include an independent-control or clipping counterexample.
+- Measure reference boxes and tangent points. A computed radius alone does not establish a correct painted outline.
+- Inspect both joins: cap-to-side and shoulder-to-horizontal connector. Check brightness, gaps, thickness, and silhouette, not just positional alignment.
+- Use a translucent diagnostic stroke over a controlled background to expose double painting. Inspect normal themes separately; the diagnostic is not a theme-specific fix.
+- Check first and middle selections, both densities and directions, fractional scales, overflow, wrapping, sticky tabs, and top accents where applicable.
+- Preserve focus indicators, high contrast, clipping, hit targets, and independent controls. Exercise semantic zero-radius customizations without assuming every nearby radius must become zero.
 
-Inspect exposed corners at high zoom in a dark theme with a translucent border, in light, and in high contrast. A computed radius alone cannot prove the painted outline is correct. Use [elevation](elevation.design.md) for surface ownership and [stroke](stroke.design.md) for boundary thickness.
+Keep evidence scoped to the rendered states actually inspected. See [stroke](stroke.design.md) for boundary thickness and [elevation](elevation.design.md) for surface ownership.
+
+## Reference
+
+[Diego Haz's connected-shape study](https://x.com/diegohaz/status/2122014119511703753) illustrates the relationship between caps, shoulders, frames, and insets. Transfer the construction and evaluate its output; do not copy specimen numbers as universal tokens.
