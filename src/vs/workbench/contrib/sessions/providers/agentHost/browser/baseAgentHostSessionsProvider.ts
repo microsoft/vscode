@@ -5103,7 +5103,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 */
 	protected _disposeAllNewSessions(): void {
 		for (const sessionId of this._newSessions.keys()) {
-			this._onNewSessionAbandoned(sessionId, 'providerDisposed');
+			this._abandonNewSession(sessionId, 'providerDisposed');
 		}
 		this._newSessions.clearAndDisposeAll();
 		this._onDidChangeDraftSessions.fire();
@@ -5111,10 +5111,15 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 	deleteNewSession(sessionId: string): void {
 		if (this._newSessions.has(sessionId)) {
-			this._onNewSessionAbandoned(sessionId, 'discarded');
+			this._abandonNewSession(sessionId, 'discarded');
 			this._newSessions.deleteAndDispose(sessionId);
 			this._onDidChangeDraftSessions.fire();
 		}
+	}
+
+	private _abandonNewSession(sessionId: string, reason: 'discarded' | 'sendFailed' | 'providerDisposed'): void {
+		this._clearAgentMergeSessionState(sessionId);
+		this._onNewSessionAbandoned(sessionId, reason);
 	}
 
 	protected _onNewSessionAbandoned(_sessionId: string, _reason: 'discarded' | 'sendFailed' | 'providerDisposed'): void { }
@@ -7881,7 +7886,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 	clearSessionConfig(sessionId: string): void {
 		if (this._newSessions.has(sessionId)) {
-			this._onNewSessionAbandoned(sessionId, 'discarded');
+			this._abandonNewSession(sessionId, 'discarded');
 			this._newSessions.deleteAndDispose(sessionId);
 			this._onDidChangeDraftSessions.fire();
 		}
@@ -10258,7 +10263,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		// than risking a double-dispose race on transient failures.
 		newSession.graduate();
 		if (this._newSessions.get(newSession.sessionId) === newSession) {
-			this._onNewSessionAbandoned(newSession.sessionId, 'sendFailed');
+			this._abandonNewSession(newSession.sessionId, 'sendFailed');
 			this._newSessions.deleteAndDispose(newSession.sessionId);
 			this._onDidChangeDraftSessions.fire();
 		}
@@ -11669,14 +11674,18 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._sessionStateIdleTimers.deleteAndDispose(stateOwner.sessionId);
 		this._sessionStateSubscriptions.deleteAndDispose(stateOwner.sessionId);
 		this._hydrationRequestedSessions.delete(stateOwner.sessionId);
-		this._agentMergeSessionStateIdleTimers.deleteAndDispose(stateOwner.sessionId);
-		this._agentMergeSessionStateSubscriptions.deleteAndDispose(stateOwner.sessionId);
-		this._agentMergeSessionStateObservables.delete(stateOwner.sessionId);
-		this._observedAgentMergeSessionStates.delete(stateOwner.sessionId);
-		this._agentMergeFolders.delete(stateOwner.sessionId);
+		this._clearAgentMergeSessionState(stateOwner.sessionId);
 		this._lastSessionStates.delete(stateOwner.sessionId);
 		this._backendSessionsChanged.trigger(undefined);
 		return cached;
+	}
+
+	private _clearAgentMergeSessionState(sessionId: string): void {
+		this._agentMergeSessionStateIdleTimers.deleteAndDispose(sessionId);
+		this._agentMergeSessionStateSubscriptions.deleteAndDispose(sessionId);
+		this._agentMergeSessionStateObservables.delete(sessionId);
+		this._observedAgentMergeSessionStates.delete(sessionId);
+		this._agentMergeFolders.delete(sessionId);
 	}
 
 	private _handleTitleChanged(session: string, title: string): void {
