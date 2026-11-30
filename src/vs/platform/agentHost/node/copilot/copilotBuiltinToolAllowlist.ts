@@ -31,7 +31,7 @@ export const COPILOT_ENABLED_BUILTIN_TOOL_NAMES: readonly string[] = [
 	'powershell', 'read_powershell', 'stop_powershell', 'list_powershell',
 	'local_shell',
 	// Files and search. Most GPT models get `apply_patch` and `rg` instead of `create`, `edit` and `grep`.
-	'view', 'create', 'edit', 'apply_patch', 'grep', 'rg', 'glob', 'web_fetch',
+	'view', 'create', 'edit', 'apply_patch', 'grep', 'rg', 'glob', 'web_fetch', 'lexical_code_search',
 	// Search subagent, kept off by `excludedTools` unless its setting is on.
 	'search_code_subagent',
 	// Turn control: plan mode and autopilot (`task_complete`, `exit_plan_mode`), elicitation, image generation.
