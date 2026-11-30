@@ -1677,6 +1677,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 	private _buildShellCommandLine(platform: Platform.Platform, shellExecutable: string, shellOptions: IShellConfiguration | undefined, command: CommandString, originalCommand: CommandString | undefined, args: CommandString[]): string {
 		const basename = path.parse(shellExecutable).name.toLowerCase();
 		const shellQuoteOptions = this._getQuotingOptions(basename, shellOptions, platform);
+		const escapeChar = Types.isString(shellQuoteOptions.escape) ? shellQuoteOptions.escape : shellQuoteOptions.escape?.escapeChar;
 
 		function needsQuotes(value: string): boolean {
 			if (value.length >= 2) {
@@ -1694,7 +1695,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 				} else if (quote !== undefined) {
 					// skip the character. We are quoted.
 					continue;
-				} else if (ch === shellQuoteOptions.escape) {
+				} else if (ch === escapeChar) {
 					// Skip the next character
 					i++;
 				} else if (ch === shellQuoteOptions.strong || ch === shellQuoteOptions.weak) {

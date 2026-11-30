@@ -9,6 +9,7 @@ import { DeferredPromise, Sequencer, timeout } from '../../../../../base/common/
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { Platform } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
@@ -23,7 +24,7 @@ import { writeP } from '../../../terminal/browser/terminalTestHelpers.js';
 import { TestWorkspaceTrustManagementService } from '../../../../test/common/workbenchTestServices.js';
 import { TerminalTaskSystem } from '../../browser/terminalTaskSystem.js';
 import { assertTaskWorkspaceTrust, ITaskResolver, ITaskSummary } from '../../common/taskSystem.js';
-import { ContributedTask, DependsOrder, ITaskEvent, PanelKind, PresentationOptions, RuntimeType, Task, TaskEvent, TaskEventKind, TaskScope, TaskSourceKind } from '../../common/tasks.js';
+import { CommandString, ContributedTask, DependsOrder, ITaskEvent, PanelKind, PresentationOptions, RuntimeType, Task, TaskEvent, TaskEventKind, TaskScope, TaskSourceKind } from '../../common/tasks.js';
 import { ApplyToKind, FileLocationKind, ProblemMatcher } from '../../common/problemMatcher.js';
 
 suite('TerminalTaskSystem shell integration', () => {
@@ -339,5 +340,27 @@ suite('TerminalTaskSystem workspace trust', () => {
 		await trust.setWorkspaceTrust(true);
 		await system._createTerminal(createTask('next'), { taskSystemInfo: undefined }, folder);
 		assert.deepStrictEqual(launches, ['create']);
+	});
+});
+
+suite('TerminalTaskSystem shell command line', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('does not quote arguments whose spaces are already escaped', () => {
+		const system = Object.create(TerminalTaskSystem.prototype) as {
+			_buildShellCommandLine(platform: Platform, shellExecutable: string, shellOptions: undefined, command: CommandString, originalCommand: CommandString, args: CommandString[]): string;
+		};
+		const commandLine = (shellExecutable: string, platform: Platform, arg: string) => system._buildShellCommandLine(platform, shellExecutable, undefined, 'ls', 'ls', [arg]);
+		assert.deepStrictEqual([
+			commandLine('/bin/bash', Platform.Linux, 'my\\ dir'),
+			commandLine('/bin/zsh', Platform.Mac, 'my\\ dir'),
+			commandLine('pwsh.exe', Platform.Windows, 'my` dir'),
+			commandLine('/bin/bash', Platform.Linux, 'my dir'),
+		], [
+			'ls my\\ dir',
+			'ls my\\ dir',
+			'ls my` dir',
+			'ls \'my dir\'',
+		]);
 	});
 });
