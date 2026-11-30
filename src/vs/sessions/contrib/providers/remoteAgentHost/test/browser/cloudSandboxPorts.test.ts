@@ -10,7 +10,9 @@ import { Emitter } from '../../../../../../base/common/event.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, cloudSandboxAddress, CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxForwardedPort } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, cloudSandboxAddress, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxForwardedPort } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { MutationUncertainError } from '../../../../../../platform/github/common/missionControl/missionControlClient.js';
 import { RequestError } from '../../../../../../platform/github/common/types.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -83,10 +85,14 @@ class TestCloudSandboxApiService extends mock<ICloudSandboxApiService>() {
 suite('CloudSandboxPortsService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createService() {
+	function taskSession(taskId: string, status = observableValue<SessionStatus>('status', SessionStatus.Completed)): ISession {
+		return upcastPartial<ISession>({ sessionId: `${CLOUD_SANDBOX_TASK_PROVIDER_ID}:${taskId}`, providerId: CLOUD_SANDBOX_TASK_PROVIDER_ID, status });
+	}
+
+	function createService(options?: { readonly enabled?: boolean }) {
 		const api = new TestCloudSandboxApiService();
-		const status = observableValue<SessionStatus>('status', SessionStatus.InProgress);
-		const session = upcastPartial<ISession>({ sessionId: `${CLOUD_SANDBOX_TASK_PROVIDER_ID}:task-1`, providerId: CLOUD_SANDBOX_TASK_PROVIDER_ID, status });
+		const status = observableValue<SessionStatus>('status', SessionStatus.Completed);
+		const session = taskSession('task-1', status);
 		const shown = observableValue<ITestShownChat | undefined>('shown', { session, chat: undefined });
 		let provider: ISessionsProvider | undefined = sandboxProvider('env_1');
 		const providersChanged = store.add(new Emitter<ISessionsProvidersChangeEvent>());
@@ -94,8 +100,10 @@ suite('CloudSandboxPortsService', () => {
 			onDidChangeProviders: providersChanged.event,
 			getProvider: <T extends ISessionsProvider>() => provider as T | undefined,
 		});
-		const sessionsManagementService = upcastPartial<ISessionsManagementService>({ onDidChangeSessions: store.add(new Emitter<ISessionsChangeEvent>()).event });
-		const service = store.add(new CloudSandboxPortsService(api, sessionHostServiceOf(store, { mainWindowActiveSession: shown }), providersService, sessionsManagementService, new NullLogService()));
+		const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
+		const sessionsManagementService = upcastPartial<ISessionsManagementService>({ onDidChangeSessions: sessionsChanged.event });
+		const configurationService = new TestConfigurationService({ [CloudSandboxPortForwardingEnabledSettingId]: options?.enabled ?? true });
+		const service = store.add(new CloudSandboxPortsService(api, sessionHostServiceOf(store, { mainWindowActiveSession: shown }), providersService, sessionsManagementService, configurationService, new NullLogService()));
 		return {
 			api,
 			service,
@@ -105,6 +113,13 @@ suite('CloudSandboxPortsService', () => {
 			setProvider(value: ISessionsProvider | undefined): void {
 				provider = value;
 				providersChanged.fire({ added: [], removed: [] });
+			},
+			fireSessionsChanged(): void {
+				sessionsChanged.fire({ added: [], removed: [], changed: [] });
+			},
+			setEnabled(value: boolean): void {
+				configurationService.setUserConfiguration(CloudSandboxPortForwardingEnabledSettingId, value);
+				configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === CloudSandboxPortForwardingEnabledSettingId }));
 			},
 		};
 	}
@@ -132,36 +147,48 @@ suite('CloudSandboxPortsService', () => {
 		});
 	});
 
-	test('reads the ports only while watched: at first, when the environment changes and when a turn ends', () => {
-		const { api, service, status, setProvider } = createService();
-		status.set(SessionStatus.Completed, undefined);
-		const unwatched = api.takeCalls();
-		const watcher = service.watch();
-		const watched = api.takeCalls();
+	test('reads the ports once each time a sandbox session opens, not when its turn ends', () => {
+		const { api, service, session, status, shown, setProvider, fireSessionsChanged, setEnabled } = createService({ enabled: false });
+		const show = (value: ISession) => shown.set({ session: value, chat: undefined }, undefined);
+		const disabled = api.takeCalls();
+		setEnabled(true);
+		const opened = api.takeCalls();
 		status.set(SessionStatus.InProgress, undefined);
-		const turnStarted = api.takeCalls();
 		status.set(SessionStatus.Completed, undefined);
-		const turnEnded = api.takeCalls();
+		fireSessionsChanged();
+		setProvider(sandboxProvider('env_1'));
+		show(session);
+		const unchanged = api.takeCalls();
+		show(taskSession('task-2'));
+		const otherSessionOpened = api.takeCalls();
+		show(session);
+		const reopened = api.takeCalls();
 		setProvider(sandboxProvider('env_2'));
-		const environmentChanged = api.takeCalls();
-		watcher.dispose();
-		status.set(SessionStatus.InProgress, undefined);
-		status.set(SessionStatus.Completed, undefined);
-		setProvider(sandboxProvider('env_3'));
-		const afterUnwatch = api.takeCalls();
-		assert.deepStrictEqual({ unwatched, watched, turnStarted, turnEnded, environmentChanged, afterUnwatch }, {
-			unwatched: [],
-			watched: ['list env_1'],
-			turnStarted: [],
-			turnEnded: ['list env_1'],
-			environmentChanged: ['list env_2'],
-			afterUnwatch: [],
+		const sandboxChanged = api.takeCalls();
+		service.refresh('env_1');
+		const otherSandboxRefreshed = api.takeCalls();
+		service.refresh('env_2');
+		service.refresh();
+		const refreshed = api.takeCalls();
+		setEnabled(false);
+		service.refresh();
+		show(taskSession('task-3'));
+		const afterDisabled = api.takeCalls();
+		assert.deepStrictEqual({ disabled, opened, unchanged, otherSessionOpened, reopened, sandboxChanged, otherSandboxRefreshed, refreshed, afterDisabled }, {
+			disabled: [],
+			opened: ['list env_1'],
+			unchanged: [],
+			otherSessionOpened: ['list env_1'],
+			reopened: ['list env_1'],
+			sandboxChanged: ['list env_2'],
+			otherSandboxRefreshed: [],
+			refreshed: ['list env_2', 'list env_2'],
+			afterDisabled: [],
 		});
 	});
 
 	test('updates the ports in place after forwarding and stopping a port', async () => {
 		const { api, service } = createService();
-		store.add(service.watch());
 		await api.completeList([forwarded(3030)]);
 		const forward = await service.forwardPort('env_1', 80);
 		const afterForward = portsOf(service);
@@ -177,7 +204,6 @@ suite('CloudSandboxPortsService', () => {
 
 	test('reads the ports again after an operation that failed or may have applied', async () => {
 		const { api, service } = createService();
-		store.add(service.watch());
 		await api.completeList([]);
 		api.takeCalls();
 		const results: { readonly kind: string; readonly calls: readonly string[] }[] = [];
@@ -201,7 +227,6 @@ suite('CloudSandboxPortsService', () => {
 
 	test('tells unavailable port forwarding apart from a failed read', async () => {
 		const { api, service } = createService();
-		store.add(service.watch());
 		const states: (readonly number[] | string)[] = [];
 		for (const error of [
 			new CloudSandboxRequestError(404, 'Not Found'),
@@ -217,7 +242,6 @@ suite('CloudSandboxPortsService', () => {
 
 	test('drops ports read for an environment the session no longer runs in', async () => {
 		const { api, service, setProvider } = createService();
-		store.add(service.watch());
 		const [first] = api.lists;
 		setProvider(sandboxProvider('env_2'));
 		await first.result.complete([forwarded(3030)]);

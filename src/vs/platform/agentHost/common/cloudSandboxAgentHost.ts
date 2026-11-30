@@ -462,8 +462,8 @@ export interface ICloudSandboxApiService {
 	/**
 	 * Read an environment's forwarded ports without waking it.
 	 *
-	 * TODO: This is an interim source. Port changes should come from the live session feed, which does not
-	 * publish them yet. Until it does, read on demand, never on a timer.
+	 * TODO: The live session feed doesn't advertise port changes yet. Read when a session opens and on demand,
+	 * never on a timer. Once the feed advertises port changes, read again when it does.
 	 */
 	listPorts(environmentId: string, token: CancellationToken): Promise<readonly ICloudSandboxForwardedPort[]>;
 	/** Forward an environment port privately, or return its existing forwarding. */

@@ -8,7 +8,7 @@ import * as dom from '../../../../../base/browser/dom.js';
 import { Gesture } from '../../../../../base/browser/touch.js';
 import { IconLabel } from '../../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { IListContextMenuEvent, IListRenderer, IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
-import { DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
@@ -96,15 +96,14 @@ class PortRenderer implements IListRenderer<ICloudSandboxPortItem, IPortTemplate
 }
 
 /**
- * The forwarded ports of the cloud sandbox that runs the main window's session. The ports are kept current
- * while the view is visible; its welcome content describes the state while there are none.
+ * The forwarded ports of the cloud sandbox that runs the main window's session, as read when the session
+ * opened or last refreshed. Its welcome content describes the state while there are none.
  */
 export class CloudSandboxPortsView extends ViewPane {
 
 	private list: WorkbenchList<ICloudSandboxPortItem> | undefined;
 	private ports: readonly ICloudSandboxPortItem[] = [];
 	private pendingFocus: { readonly environmentId: string; readonly port: number } | undefined;
-	private readonly watching = this._register(new MutableDisposable());
 
 	constructor(
 		options: IViewPaneOptions,
@@ -157,10 +156,6 @@ export class CloudSandboxPortsView extends ViewPane {
 				reader.store.add(toDisposable(() => progress.done()));
 			}
 		}));
-
-		// The ports are only read while someone can see them.
-		this._register(this.onDidChangeBodyVisibility(visible => this.updateWatching(visible)));
-		this.updateWatching(this.isBodyVisible());
 	}
 
 	protected override layoutBody(height: number, width: number): void {
@@ -209,12 +204,6 @@ export class CloudSandboxPortsView extends ViewPane {
 		return keybinding
 			? localize('cloudSandboxPorts.listAriaLabelWithHelp', "{0}, use {1} for accessibility help", label, keybinding)
 			: localize('cloudSandboxPorts.listAriaLabelWithHelpCommand', "{0}, run the command Open Accessibility Help for accessibility help", label);
-	}
-
-	private updateWatching(visible: boolean): void {
-		if (visible !== !!this.watching.value) {
-			this.watching.value = visible ? this.portsService.watch() : undefined;
-		}
 	}
 
 	private setPorts(ports: readonly ICloudSandboxPortItem[]): void {

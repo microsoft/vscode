@@ -5,21 +5,23 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
-import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
-import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, cloudSandboxEnvironmentId, CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxForwardedPort } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, cloudSandboxEnvironmentId, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxForwardedPort } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MutationUncertainError } from '../../../../../platform/github/common/missionControl/missionControlClient.js';
 import { RequestError } from '../../../../../platform/github/common/types.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { isAgentHostProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { CLOUD_SANDBOX_TASK_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/cloudSandboxTaskSessionsProvider.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
-import { ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 
 /** Whether the main window's session runs in a cloud sandbox whose ports can be forwarded. */
 export const SessionHasCloudSandboxEnvironmentContext = new RawContextKey<boolean>('sessionHasCloudSandboxEnvironment', false, localize('sessionHasCloudSandboxEnvironment', "Whether the session in the main window runs in a cloud sandbox whose ports can be forwarded."));
@@ -44,7 +46,7 @@ export interface ICloudSandboxPortItem extends ICloudSandboxForwardedPort {
 export type CloudSandboxPortsState =
 	/** The main window's session doesn't run in a cloud sandbox. */
 	| { readonly kind: 'none' }
-	/** The ports are being read, or will be when they are watched. */
+	/** The ports are being read. */
 	| { readonly kind: 'loading' }
 	| { readonly kind: 'loaded'; readonly ports: readonly ICloudSandboxPortItem[] }
 	/** Port forwarding isn't available for the sandbox or the account. */
@@ -65,8 +67,9 @@ export const ICloudSandboxPortsService = createDecorator<ICloudSandboxPortsServi
 /**
  * The forwarded ports of the cloud sandbox that runs the main window's session.
  *
- * Ports are read when they start being watched, when the environment changes or the session's turn ends
- * while watched, after an operation that may have failed, and on {@link refresh}. Never on a timer.
+ * Like the session's history, the ports are read once when the session opens in the main window. After
+ * that they are only read again on {@link refresh}, or after an operation that may have failed. Never on
+ * a timer, and not when the Ports panel is shown.
  */
 export interface ICloudSandboxPortsService {
 	readonly _serviceBrand: undefined;
@@ -78,10 +81,11 @@ export interface ICloudSandboxPortsService {
 	/** Whether a read or an operation is in flight. */
 	readonly busy: IObservable<boolean>;
 
-	/** Keeps the ports current until the result is disposed. */
-	watch(): IDisposable;
-	/** Reads the ports of the current environment, replacing a read in flight. */
-	refresh(): void;
+	/**
+	 * Reads the ports of the main window's environment again, replacing a read in flight. With an
+	 * `environmentId`, does nothing unless that is the main window's environment.
+	 */
+	refresh(environmentId?: string): void;
 	/** Forwards a port privately, or returns its existing forwarding. */
 	forwardPort(environmentId: string, port: number): Promise<CloudSandboxPortOperationResult<ICloudSandboxPortItem>>;
 	/** Stops forwarding a port without stopping the server that listens on it. */
@@ -145,11 +149,10 @@ export class CloudSandboxPortsService extends Disposable implements ICloudSandbo
 	readonly busy: IObservable<boolean>;
 
 	private readonly _session: IObservable<ISession | undefined>;
+	private readonly _enabled: IObservable<boolean>;
 	private readonly _snapshot = observableValue<ISnapshot>(this, { environmentId: undefined, state: NONE });
 	private readonly _operations = observableValue(this, 0);
 	private readonly _lifetime = new CancellationTokenSource();
-	private readonly _watch = this._register(new MutableDisposable<DisposableStore>());
-	private _watchers = 0;
 	private _listing: IListing | undefined;
 
 	constructor(
@@ -157,6 +160,7 @@ export class CloudSandboxPortsService extends Disposable implements ICloudSandbo
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@ISessionsProvidersService providersService: ISessionsProvidersService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
+		@IConfigurationService configurationService: IConfigurationService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
@@ -167,6 +171,7 @@ export class CloudSandboxPortsService extends Disposable implements ICloudSandbo
 		}));
 
 		this._session = getMainWindowHost(sessionHostService).session;
+		this._enabled = observableConfigValue(CloudSandboxPortForwardingEnabledSettingId, false, configurationService);
 		const providersChanged = observableSignalFromEvent(this, providersService.onDidChangeProviders);
 		const sessionsChanged = observableSignalFromEvent(this, sessionsManagementService.onDidChangeSessions);
 		this.environmentId = derived(this, reader => {
@@ -190,55 +195,41 @@ export class CloudSandboxPortsService extends Disposable implements ICloudSandbo
 			return snapshot.environmentId === environmentId ? snapshot.state : LOADING;
 		});
 		this.busy = derived(this, reader => this._operations.read(reader) > 0);
-	}
 
-	watch(): IDisposable {
-		if (this._watchers++ === 0) {
-			const store = new DisposableStore();
-			store.add(autorun(reader => {
-				this.environmentId.read(reader);
+		// Read the ports once each time a session opens in the main window, the way its history is read,
+		// and when its sandbox becomes known or changes. Showing the panel or ending a turn doesn't read them.
+		let opened: string | undefined;
+		this._register(autorun(reader => {
+			const sessionId = this._session.read(reader)?.sessionId;
+			const environmentId = this._enabled.read(reader) ? this.environmentId.read(reader) : undefined;
+			const key = sessionId && environmentId ? `${sessionId}\n${environmentId}` : undefined;
+			if (key !== opened) {
+				opened = key;
 				this.refresh();
-			}));
-			// Agents start servers during a turn, so its end is when new ports are most likely.
-			let previous: { readonly sessionId: string; readonly inProgress: boolean } | undefined;
-			store.add(autorun(reader => {
-				const session = this._session.read(reader);
-				const inProgress = session?.status.read(reader) === SessionStatus.InProgress;
-				const turnEnded = !!session && previous?.sessionId === session.sessionId && previous.inProgress && !inProgress;
-				previous = session ? { sessionId: session.sessionId, inProgress } : undefined;
-				if (turnEnded) {
-					this.refresh();
-				}
-			}));
-			this._watch.value = store;
-		}
-		let watching = true;
-		return toDisposable(() => {
-			if (watching) {
-				watching = false;
-				if (--this._watchers === 0) {
-					this._watch.clear();
-				}
 			}
-		});
+		}));
 	}
 
 	/**
-	 * TODO: The live session feed should publish port changes and drive this read, replacing the reads on
-	 * watch and at the end of a turn, once GitHub sends them. The list endpoint is an interim source.
+	 * TODO: The live session feed doesn't advertise port changes yet. Once it does, call this with the
+	 * environment whose ports changed, so ports the agent forwards after the session opened show up
+	 * without a Refresh.
 	 */
-	refresh(): void {
+	refresh(environmentId?: string): void {
+		const current = this._enabled.get() ? this.environmentId.get() : undefined;
+		if (environmentId !== undefined && environmentId !== current) {
+			return;
+		}
 		this._listing?.source.dispose(true);
 		this._listing = undefined;
-		const environmentId = this.environmentId.get();
-		if (!environmentId || this._store.isDisposed) {
+		if (!current || this._store.isDisposed) {
 			return;
 		}
 		const snapshot = this._snapshot.get();
-		if (snapshot.environmentId !== environmentId || snapshot.state.kind !== 'loaded') {
-			this._snapshot.set({ environmentId, state: LOADING }, undefined);
+		if (snapshot.environmentId !== current || snapshot.state.kind !== 'loaded') {
+			this._snapshot.set({ environmentId: current, state: LOADING }, undefined);
 		}
-		const listing: IListing = { environmentId, source: new CancellationTokenSource(this._lifetime.token) };
+		const listing: IListing = { environmentId: current, source: new CancellationTokenSource(this._lifetime.token) };
 		this._listing = listing;
 		this._list(listing);
 	}
@@ -291,7 +282,7 @@ export class CloudSandboxPortsService extends Disposable implements ICloudSandbo
 			if (!this._listing && snapshot.environmentId === environmentId && snapshot.state.kind === 'loaded') {
 				this._snapshot.set({ environmentId, state: { kind: 'loaded', ports: sortPorts(update(snapshot.state.ports, value)) } }, undefined);
 			} else {
-				this._refreshIfWatched(environmentId);
+				this.refresh(environmentId);
 			}
 			return { kind: 'done', value };
 		} catch (error) {
@@ -300,16 +291,10 @@ export class CloudSandboxPortsService extends Disposable implements ICloudSandbo
 			}
 			const kind = classifyPortError(error);
 			this._log(operation, kind, error);
-			this._refreshIfWatched(environmentId);
+			this.refresh(environmentId);
 			return { kind };
 		} finally {
 			this._operations.set(this._operations.get() - 1, undefined);
-		}
-	}
-
-	private _refreshIfWatched(environmentId: string): void {
-		if (this._watchers > 0 && this.environmentId.get() === environmentId) {
-			this.refresh();
 		}
 	}
 

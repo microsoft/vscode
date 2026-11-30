@@ -52,7 +52,10 @@ function toViewState(state: CloudSandboxPortsState): string {
 	}
 }
 
-/** Tells the Ports panel whether the main window's session has a cloud sandbox, and the state of its ports. */
+/**
+ * Tells the Ports panel whether the main window's session has a cloud sandbox, and the state of its ports.
+ * This also creates the ports service at startup, so it reads the ports when a session opens even if the panel is never shown.
+ */
 class CloudSandboxPortsContextKeysContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'sessions.contrib.cloudSandboxPortsContextKeys';
@@ -191,7 +194,7 @@ registerAction2(class extends Action2 {
 				break;
 			}
 			case 'uncertain':
-				// Opening the panel reads the ports again, which shows whether the port was forwarded.
+				// The service reads the ports again after an uncertain forward; the panel shows whether it applied.
 				await viewsService.openView(CLOUD_SANDBOX_PORTS_VIEW_ID, true);
 				notificationService.warn(localize('cloudSandboxPorts.forwardUncertain', "Couldn't confirm that port {0} was forwarded.", port));
 				break;
@@ -347,7 +350,7 @@ class CloudSandboxPortsAccessibilityHelp implements IAccessibleViewImplementatio
 				localize('cloudSandboxPorts.help.overview', "You are in the Ports panel. It lists the ports of this session's cloud sandbox that are forwarded to an address you can open in a browser, such as the port of a web server that the agent started."),
 				localize('cloudSandboxPorts.help.navigation', "Use the Up and Down Arrow keys to move between ports, and press Enter to open the focused port in the browser. Press Shift+F10 to copy its address or to stop forwarding it."),
 				localize('cloudSandboxPorts.help.forward', "To forward another port, run the Forward a Port command{0}.", '<keybinding:sessions.cloudSandboxPorts.forward>'),
-				localize('cloudSandboxPorts.help.refresh', "The ports are read when the panel opens and when the agent finishes a turn. To read them again, use the Refresh action in the panel title."),
+				localize('cloudSandboxPorts.help.refresh', "The ports are read when the session opens. To see ports forwarded since then, such as by the agent, use the Refresh action in the panel title."),
 			].join('\n\n'),
 			() => {
 				if (dom.isHTMLElement(focused) && focused.isConnected) {
