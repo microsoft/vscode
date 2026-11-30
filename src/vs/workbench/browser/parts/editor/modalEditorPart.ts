@@ -8,6 +8,7 @@ import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, Ev
 import { GlobalPointerMoveMonitor } from '../../../../base/browser/globalPointerMoveMonitor.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { ActionBar, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
+import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { Action, Separator } from '../../../../base/common/actions.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
@@ -515,6 +516,8 @@ export class ModalEditorPart {
 		const editorTabs = new Map<EditorInput, { readonly element: HTMLElement; readonly label: ResourceLabel; readonly actions: ActionBar | undefined }>();
 		const editorTabDisposables = disposables.add(new DisposableStore());
 		const closeEditorAction = disposables.add(scopedInstantiationService.createInstance(CloseEditorTabAction, CloseEditorTabAction.ID, CloseEditorTabAction.LABEL));
+		// One hover for the close actions of all tabs, so moving between them does not wait again
+		const tabActionsHoverDelegate = disposables.add(createInstantHoverDelegate());
 		const createEditorTab = (editor: EditorInput) => {
 			const element = append(editorTabsList, $('div.modal-editor-tab.modern-ui-editor-tab', { role: 'tab' }));
 			append(element, $('div.modern-ui-editor-tab-fill', { 'aria-hidden': 'true' }));
@@ -526,7 +529,7 @@ export class ModalEditorPart {
 				// The close action of the tabs of an editor group, run for this editor
 				const group = editorPart.activeGroup;
 				const actionRunner = editorTabDisposables.add(new EditorCommandsContextActionRunner({ groupId: group.id, get editorIndex() { return group.getIndexOfEditor(editor); } }));
-				actions = editorTabDisposables.add(new ActionBar(append(element, $('div.modal-editor-tab-actions')), { ariaLabel: localize('modalEditorTabActions', "Tab actions"), actionRunner }));
+				actions = editorTabDisposables.add(new ActionBar(append(element, $('div.modal-editor-tab-actions')), { ariaLabel: localize('modalEditorTabActions', "Tab actions"), actionRunner, hoverDelegate: tabActionsHoverDelegate }));
 				actions.push(closeEditorAction, { icon: true, label: false, keybinding: this.keybindingService.lookupKeybinding(closeEditorAction.id)?.getLabel() });
 
 				// Close on middle click, as the tabs of an editor group do, unless a pinned editor is kept from closing that way
@@ -619,9 +622,15 @@ export class ModalEditorPart {
 				tab.actions?.setFocusable(active);
 			}
 
-			// A focused tab that is gone hands the focus to the active tab, so it stays in the modal
+			// A focused tab that is gone hands the focus to the active tab, or to
+			// the editor once there are no tabs, so it stays in the modal
 			if (restoreFocus && group.activeEditor) {
-				editorTabs.get(group.activeEditor)?.element.focus();
+				const activeTab = editorTabs.get(group.activeEditor);
+				if (activeTab) {
+					activeTab.element.focus();
+				} else {
+					group.focus();
+				}
 			}
 
 			headerElement.classList.toggle('has-editor-tabs', showEditorTabs);

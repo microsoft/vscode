@@ -1248,10 +1248,19 @@ suite('Modal Editor Group', () => {
 			await group.closeEditor(json);
 			snapshots.push({ tabs: names(), focused: (modalPart.modalElement as HTMLElement).ownerDocument.activeElement?.textContent });
 
+			// Closing the last editor beside it hides the tabs, and the focus goes to the editor, still in the modal
+			tab('Models').focus();
+			let groupFocused = false;
+			const focusListener = (group as IEditorGroupView).onDidFocus(() => groupFocused = true);
+			await group.closeEditor(notes);
+			focusListener.dispose();
+			snapshots.push({ tabs: names(), groupFocused });
+
 			assert.deepStrictEqual(snapshots, [
 				['models.json', 'Models', 'notes.md', 'router.yaml'],
 				['models.json', 'Models', 'notes.md'],
 				{ tabs: ['Models', 'notes.md'], focused: 'Models' },
+				{ tabs: ['Models'], groupFocused: true },
 			]);
 
 			await modalPart.close();
