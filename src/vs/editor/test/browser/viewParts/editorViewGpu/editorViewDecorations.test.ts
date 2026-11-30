@@ -483,9 +483,9 @@ suite('EditorViewDecorationResolver', () => {
 				foreground: 0x0000ffff,
 				box: { background: 0x282828ff, paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1, radii: [3, 3, 3, 3], verticalAlign: 'middle' },
 			},
-			// Drawn in the editor's font.
-			otherFont: { id: undefined, box: { ...box, background: 0x282828ff } },
-			smaller: { id: undefined, box: { ...box, background: 0x282828ff } },
+			// Boxes on the baseline keep their text's font.
+			otherFont: { id: undefined, box: { ...box, background: 0x282828ff }, fontFamily: 'Courier' },
+			smaller: { id: undefined, box: { ...box, background: 0x282828ff }, fontSize: 12 },
 			// A solid border in one color is drawn, outside the padding.
 			bordered: { id: undefined, box: { ...box, background: 0x282828ff, paddingLeft: 2, paddingRight: 2, borderWidths: [1, 1, 1, 1], borderColor: 0xff0000ff } },
 			// Other borders only take their space.
@@ -506,6 +506,7 @@ suite('EditorViewDecorationResolver', () => {
 			.monaco-editor .heading { font-size: calc(var(--editor-font-size) * 2); color: rgb(255, 204, 0); }
 			.monaco-editor .serif { font-family: Georgia, serif; }
 			.monaco-editor .boxed { font-size: 20px; background-color: rgb(40, 40, 40); }
+			.monaco-editor .middle { font-size: 20px; background-color: rgb(40, 40, 40); vertical-align: middle; }
 		`);
 		inlineResolver.setFontInfo(createBareFontInfoFromRawSettings({ fontFamily: 'monospace', fontSize: 10, lineHeight: 20 }, 1, true));
 		inlineResolver.inlineBoxes = true;
@@ -513,15 +514,18 @@ suite('EditorViewDecorationResolver', () => {
 			const resolved = inlineResolver.resolveInlineStyle(className);
 			return resolved && { ...resolved, id: undefined };
 		};
+		const box = { background: 0x282828ff, paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0, radii: [0, 0, 0, 0] };
 		assert.deepStrictEqual({
 			heading: style('heading'),
 			serif: style('serif'),
 			boxed: style('boxed'),
+			middle: style('middle'),
 		}, {
 			heading: { id: undefined, foreground: 0xffcc00ff, fontSize: 20 },
 			serif: { id: undefined, fontFamily: 'Georgia, serif' },
-			// Boxes are sized for the editor's font, so their text keeps it.
-			boxed: { id: undefined, box: { background: 0x282828ff, paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0, radii: [0, 0, 0, 0] } },
+			boxed: { id: undefined, box, fontSize: 20 },
+			// Middle alignment follows the editor's font, so the text keeps it.
+			middle: { id: undefined, box: { ...box, verticalAlign: 'middle' } },
 		});
 	});
 });
