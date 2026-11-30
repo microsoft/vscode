@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { distinct, insert } from '../../../../base/common/arrays.js';
+import { mainWindow } from '../../../../base/browser/window.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, PauseableEmitter } from '../../../../base/common/event.js';
 import * as glob from '../../../../base/common/glob.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -16,10 +18,11 @@ import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { EditorActivation, EditorResolution } from '../../../../platform/editor/common/editor.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { DEFAULT_EDITOR_ASSOCIATION, EditorInputWithOptions, EditorResourceAccessor, IResourceSideBySideEditorInput, isEditorInputWithOptions, isEditorInputWithOptionsAndGroup, isResourceDiffEditorInput, isResourceMergeEditorInput, isResourceMultiDiffEditorInput, isResourceSideBySideEditorInput, isUntitledResourceEditorInput, IUntypedEditorInput, SideBySideEditor } from '../../../common/editor.js';
@@ -41,6 +44,15 @@ interface RegisteredEditor {
 }
 
 type RegisteredEditors = Array<RegisteredEditor>;
+
+const MARKDOWN_EDITOR_ID = 'vscode.markdown.editor';
+/** Stay below the document sizes at which full-document parsing causes noticeable typing lag. */
+export const MAX_MARKDOWN_EDITOR_FILE_SIZE = 64 * 1024;
+
+function isMarkdownEditorSupported(): boolean {
+	const window: Window & { readonly EditContext?: unknown } = mainWindow;
+	return typeof window.EditContext === 'function';
+}
 
 const enum EditorSelectionSource {
 	Requested,
@@ -104,7 +116,8 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IModelService private readonly modelService: IModelService,
 		@ILanguageService private readonly languageService: ILanguageService,
-		@IUntitledTextEditorService private readonly untitledTextEditorService: IUntitledTextEditorService
+		@IUntitledTextEditorService private readonly untitledTextEditorService: IUntitledTextEditorService,
+		@IFileService private readonly fileService: IFileService,
 	) {
 		super();
 		// Read in the cache on statup
@@ -212,6 +225,27 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			}
 		}
 
+		if (selectedEditor.editorInfo.id === MARKDOWN_EDITOR_ID && untypedEditor.options?.override === undefined) {
+			const resources = isResourceDiffEditorInput(untypedEditor)
+				? [untypedEditor.original.resource, untypedEditor.modified.resource]
+				: [resource];
+			for (const candidate of resources) {
+				if (candidate && await this.isTooLargeForMarkdownEditor(candidate)) {
+					selectedEditor = this.getEditor(resource, DEFAULT_EDITOR_ASSOCIATION.id, editorAssociationType).editor;
+					if (!selectedEditor) {
+						return ResolvedStatus.NONE;
+					}
+					conflictingDefault = false;
+					this.notificationService.notify({
+						severity: Severity.Info,
+						message: localize('markdownEditor.largeFileFallback', "Opened this large Markdown file in the Text Editor to keep editing responsive. The Markdown Editor is used automatically for files up to 64 KiB. Use Reopen Editor With to try it anyway."),
+						priority: NotificationPriority.SILENT,
+					});
+					break;
+				}
+			}
+		}
+
 		// If no override we take the selected editor id so that matches works with the isActive check
 		untypedEditor.options = { override: selectedEditor.editorInfo.id, ...untypedEditor.options };
 
@@ -233,6 +267,26 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			return { ...input, group };
 		}
 		return ResolvedStatus.ABORT;
+	}
+
+	private async isTooLargeForMarkdownEditor(resource: URI): Promise<boolean> {
+		const model = this.modelService.getModel(resource);
+		if (model) {
+			return VSBuffer.fromString(model.getValue()).byteLength > MAX_MARKDOWN_EDITOR_FILE_SIZE;
+		}
+		if (!await this.fileService.canHandleResource(resource)) {
+			return false;
+		}
+		try {
+			const stat = await this.fileService.stat(resource);
+			return stat.size !== undefined && stat.size > MAX_MARKDOWN_EDITOR_FILE_SIZE;
+		} catch (error) {
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				throw error;
+			}
+			this.logService.trace('Markdown editor size check: file does not exist yet', resource.toString());
+			return false;
+		}
 	}
 
 	private async doResolveSideBySideEditor(editor: IResourceSideBySideEditorInput, preferredGroup: PreferredGroup | undefined): Promise<ResolvedEditor> {
@@ -266,6 +320,13 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		options: RegisteredEditorOptions,
 		editorFactoryObject: EditorInputFactoryObject
 	): IDisposable {
+		if (editorInfo.id === MARKDOWN_EDITOR_ID) {
+			const canSupportResource = options.canSupportResource;
+			options = {
+				...options,
+				canSupportResource: resource => isMarkdownEditorSupported() && (canSupportResource?.(resource) ?? true),
+			};
+		}
 		const registeredEditorInfo = normalizeRegisteredEditorInfo(editorInfo);
 		let registeredEditor = this._editors.get(globPattern);
 		if (registeredEditor === undefined) {
@@ -714,6 +775,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		let editors = resourceOrOptions?.excludeExclusiveEditors
 			? this._registeredEditors.filter(editor => editor.editorInfo.priority.editor !== RegisteredEditorPriority.exclusive)
 			: this._registeredEditors;
+		editors = editors.filter(editor => editor.editorInfo.id !== MARKDOWN_EDITOR_ID || isMarkdownEditorSupported());
 		if (resourceOrOptions?.isDiffEditor) {
 			editors = editors.filter(editor => !!editor.editorFactoryObject.createDiffEditorInput);
 		}
