@@ -10,7 +10,7 @@ import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { observableValue } from '../../../../../base/common/observable.js';
+import { autorun, observableValue } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { extUri, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -357,6 +357,55 @@ suite('SessionWorkspacesService', () => {
 			profile: [undefined, undefined],
 			workspace: [undefined, undefined],
 			applicationShared: [],
+		});
+	});
+
+	test('updates another profile\'s recent workspace files when an external workspace is forgotten and reopened', async () => {
+		const application = new ApplicationStorage();
+		const fileService = await createFileService();
+		const platform = localFile('/work/platform.code-workspace');
+		await fileService.writeFile(platform, VSBuffer.fromString('{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }] }'));
+		const recentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>('recentWorkspaceFiles', [{ uri: platform, name: 'platform', folders: [vscode, docs] }]);
+		const work = await createService({ storage: disposables.add(new ProfileWindowStorageService(application)), fileService, recentWorkspaceFiles });
+		const personal = await createService({ storage: disposables.add(new ProfileWindowStorageService(application)), fileService, recentWorkspaceFiles });
+		const seenByPersonal: string[][] = [];
+		disposables.add(autorun(reader => seenByPersonal.push(personal.service.recentWorkspaceFiles.read(reader).map(file => pathOf(file.uri)))));
+
+		await work.service.removeWorkspace(platform);
+		const seenAfterRemove = [...seenByPersonal];
+		await work.service.openWorkspace(platform);
+
+		assert.deepStrictEqual({
+			seenAfterRemove,
+			managedByPersonal: personal.service.managedWorkspaces.get().map(workspace => pathOf(workspace.uri)),
+		}, {
+			seenAfterRemove: [['/work/platform.code-workspace'], []],
+			managedByPersonal: ['/work/platform.code-workspace'],
+		});
+	});
+
+	test('lists a forgotten recent workspace file again when another window clears the forgotten workspace files', async () => {
+		const application = new ApplicationStorage();
+		const fileService = await createFileService();
+		const platform = localFile('/work/platform.code-workspace');
+		const recentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>('recentWorkspaceFiles', [{ uri: platform, name: 'platform', folders: [vscode, docs] }]);
+		const work = await createService({ storage: disposables.add(new ProfileWindowStorageService(application)), fileService, recentWorkspaceFiles });
+		const personalStorage = disposables.add(new ProfileWindowStorageService(application));
+		const personal = await createService({ storage: personalStorage, fileService, recentWorkspaceFiles });
+		const names = () => personal.service.recentWorkspaceFiles.get().map(file => pathOf(file.uri));
+
+		await work.service.removeWorkspace(platform);
+		const forgotten = names();
+		personalStorage.storeAll([{ key: 'sessions.forgottenRecentWorkspaceFiles', value: undefined, scope: StorageScope.APPLICATION, target: StorageTarget.MACHINE }], true);
+
+		assert.deepStrictEqual({
+			forgotten,
+			cleared: names(),
+			managedByPersonal: personal.service.managedWorkspaces.get().length,
+		}, {
+			forgotten: [],
+			cleared: ['/work/platform.code-workspace'],
+			managedByPersonal: 0,
 		});
 	});
 
