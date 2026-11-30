@@ -30,10 +30,12 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IEditorGroupView, IEditorPartsView } from './editor.js';
 import { EditorPart } from './editorPart.js';
+import { CloseEditorTabAction } from './editorActions.js';
+import { EditorCommandsContextActionRunner } from './editorTabsControl.js';
 import { IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, USE_MODAL_EDITOR_SETTING, UseModalEditorMode } from '../../../services/editor/common/editorService.js';
 import { EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaContext, EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, EditorPartModalSidebarVisibleContext } from '../../../common/contextkeys.js';
-import { EditorResourceAccessor, IEditorCommandsContext, SideBySideEditor, Verbosity } from '../../../common/editor.js';
+import { EditorInputCapabilities, EditorResourceAccessor, IEditorCommandsContext, SideBySideEditor, Verbosity } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { ResourceLabel } from '../../labels.js';
 import { IHostService } from '../../../services/host/browser/host.js';
@@ -507,20 +509,43 @@ export class ModalEditorPart {
 		disposables.add(Event.runAndSubscribe(modalEditorService.onDidActiveEditorChange, updateLabel));
 
 		// Create editor tabs. One editor asking for them lists every editor of the
-		// group, so that none is left without a way to reach it.
-		const editorTabs = new Map<EditorInput, { readonly element: HTMLElement; readonly label: ResourceLabel }>();
+		// group, so that none is left without a way to reach it. The editors that
+		// ask for the tabs stay; any other editor, such as a file opened from one
+		// of them, can be closed from its tab.
+		const editorTabs = new Map<EditorInput, { readonly element: HTMLElement; readonly label: ResourceLabel; readonly actions: ActionBar | undefined }>();
 		const editorTabDisposables = disposables.add(new DisposableStore());
+		const closeEditorAction = disposables.add(scopedInstantiationService.createInstance(CloseEditorTabAction, CloseEditorTabAction.ID, CloseEditorTabAction.LABEL));
 		const createEditorTab = (editor: EditorInput) => {
 			const element = append(editorTabsList, $('div.modal-editor-tab.modern-ui-editor-tab', { role: 'tab' }));
 			append(element, $('div.modern-ui-editor-tab-fill', { 'aria-hidden': 'true' }));
 			append(element, $('div.tab-connected-edge', { 'aria-hidden': 'true' }));
 			const label = editorTabDisposables.add(scopedInstantiationService.createInstance(ResourceLabel, append(element, $('div.modal-editor-tab-label.modern-ui-editor-tab-label')), {}));
 
+			let actions: ActionBar | undefined;
+			if (!resolveModalEditorOptions(editor)?.showEditorsInHeader && !editor.hasCapability(EditorInputCapabilities.CannotClose)) {
+				// The close action of the tabs of an editor group, run for this editor
+				const group = editorPart.activeGroup;
+				const actionRunner = editorTabDisposables.add(new EditorCommandsContextActionRunner({ groupId: group.id, get editorIndex() { return group.getIndexOfEditor(editor); } }));
+				actions = editorTabDisposables.add(new ActionBar(append(element, $('div.modal-editor-tab-actions')), { ariaLabel: localize('modalEditorTabActions', "Tab actions"), actionRunner }));
+				actions.push(closeEditorAction, { icon: true, label: false, keybinding: this.keybindingService.lookupKeybinding(closeEditorAction.id)?.getLabel() });
+
+				// Close on middle click, as the tabs of an editor group do
+				editorTabDisposables.add(addDisposableListener(element, EventType.AUXCLICK, e => {
+					if (e.button === 1) {
+						EventHelper.stop(e, true);
+						actionRunner.run(closeEditorAction);
+					}
+				}));
+			}
+
 			editorTabDisposables.add(addDisposableListener(element, EventType.CLICK, () => editorPart.activeGroup.openEditor(editor)));
 
 			// Keyboard, as for the tabs of an editor group: Enter and Space show
 			// the editor, the arrow keys move to its neighbours and keep the focus
 			editorTabDisposables.add(addDisposableListener(element, EventType.KEY_UP, async e => {
+				if (e.target !== element) {
+					return; // the keys of its close action are for that action
+				}
 				const event = new StandardKeyboardEvent(e);
 				const group = editorPart.activeGroup;
 				if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
@@ -547,7 +572,7 @@ export class ModalEditorPart {
 				}
 			}));
 
-			return { element, label };
+			return { element, label, actions };
 		};
 		const updateEditorTabs = () => {
 			const group = editorPart.activeGroup;
@@ -581,6 +606,7 @@ export class ModalEditorPart {
 				tab.element.classList.toggle('active', active);
 				tab.element.setAttribute('aria-selected', String(active));
 				tab.element.tabIndex = active ? 0 : -1; // Only the active tab can be focused into
+				tab.actions?.setFocusable(active);
 			}
 
 			headerElement.classList.toggle('has-editor-tabs', showEditorTabs);

@@ -1180,6 +1180,38 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
+		test('a tab closes its editor, except the tab of an editor that asks for the tabs', async () => {
+			const { parts, editorService } = await createModalEditorService('some');
+
+			await editorService.openEditor(disposables.add(new TestHeaderTabEditorInput('Models', true)), { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(disposables.add(new TestHeaderTabEditorInput('models.json', false)), { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(disposables.add(new TestHeaderTabEditorInput('router.yaml', false)), { pinned: true }, MODAL_GROUP);
+			const modalPart = parts.activeModalEditorPart!;
+			const tabs = () => Array.from((modalPart.modalElement as HTMLElement).querySelectorAll<HTMLElement>('.modal-editor-tabs [role="tab"]'));
+			const closableTabs = () => tabs().map(tab => `${tab.textContent}${tab.querySelector('.modal-editor-tab-actions') ? ' (closable)' : ''}`);
+			const snapshots: string[][] = [closableTabs()];
+
+			// The close action closes its editor
+			let editorClosed = Event.toPromise(modalPart.activeGroup.onDidCloseEditor);
+			tabs()[1].querySelector<HTMLElement>('.modal-editor-tab-actions .action-label')!.click();
+			await editorClosed;
+			snapshots.push(closableTabs());
+
+			// So does a middle click
+			editorClosed = Event.toPromise(modalPart.activeGroup.onDidCloseEditor);
+			tabs()[1].dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+			await editorClosed;
+			snapshots.push(modalPart.activeGroup.editors.map(editor => editor.getName()));
+
+			assert.deepStrictEqual(snapshots, [
+				['Models', 'models.json (closable)', 'router.yaml (closable)'],
+				['Models', 'router.yaml (closable)'],
+				['Models'],
+			]);
+
+			await modalPart.close();
+		});
+
 		test('leaves the tabs to the editor group when it shows them', async () => {
 			const { parts, editorService } = await createModalEditorService('all');
 

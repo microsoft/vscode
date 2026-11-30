@@ -91,7 +91,7 @@ suite('ModelRoutersWidget', () => {
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
 			override error(message: string) { onDidError.fire(message); }
 		}());
-		const widget = store.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true }));
+		const widget = store.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true, openFile: async () => { } }));
 		container.appendChild(widget.element);
 		widget.layout(600, 900);
 		const rows = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].map(row => row.getAttribute('aria-label'));
