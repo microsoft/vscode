@@ -29,6 +29,7 @@ import { TestWorkspace, testWorkspace } from '../../../../../../platform/workspa
 import { IViewDescriptor, IViewDescriptorService, ViewContainer } from '../../../../../common/views.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../../services/editor/common/editorGroupsService.js';
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { IChatService } from '../../../../chat/common/chatService/chatService.js';
@@ -102,7 +103,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(options: { remote?: boolean; sessionsWindow?: boolean; setting?: boolean; orientation?: string; chatEnabled?: boolean; agentEnabled?: boolean; chatViewShows?: URI; lateHost?: boolean; partDeclinesNewChat?: boolean; localChatsShown?: boolean; partComposerInput?: string; viewOpenShows?: URI | null; duringNewChat?: () => void; duringReveal?: () => void; partParks?: boolean; chatOpenIn?: string; chatPartEnabledByOther?: boolean; agentsMode?: boolean; stable?: boolean; partClose?: Promise<void>; prepareEditorOpen?: () => Promise<void> } = {}) {
+	function setup(options: { remote?: boolean; sessionsWindow?: boolean; setting?: boolean; orientation?: string; chatEnabled?: boolean; agentEnabled?: boolean; chatViewShows?: URI; lateHost?: boolean; partDeclinesNewChat?: boolean; localChatsShown?: boolean; partComposerInput?: string; viewOpenShows?: URI | null; duringNewChat?: () => void; duringReveal?: () => void; partParks?: boolean; chatOpenIn?: string; chatPartEnabledByOther?: boolean; agentsMode?: boolean; stable?: boolean; partClose?: Promise<void>; prepareEditorOpen?: () => Promise<void>; hiddenChatPartActive?: boolean } = {}) {
 		const configurationService = new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsOpenChatIn]: options.chatOpenIn ?? openChatIn(options.setting ?? false), [ChatConfiguration.ChatViewSessionsOrientation]: options.orientation ?? 'sideBySide', [ChatConfiguration.AgentEnabled]: options.agentEnabled ?? true });
 		const contextKeyService = store.add(new ContextKeyService(configurationService));
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(options.chatEnabled ?? true);
@@ -307,6 +308,15 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		let maximizeClaims = 0;
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({
 			hideAuxiliaryBarMaximize: () => { maximizeClaims++; return toDisposable(() => maximizeClaims--); },
+			isVisible: () => false,
+		}));
+		// The editor area, and the group of the hidden chat part, which stays the active one where it had focus last
+		const editorAreaGroup = upcastPartial<IEditorGroup>({ id: 1, windowId: 1 });
+		const editorAreaSideGroup = upcastPartial<IEditorGroup>({ id: 2, windowId: 1 });
+		const chatPartGroup = upcastPartial<IEditorGroup>({ id: 3, windowId: 1 });
+		instantiationService.stub(IEditorGroupsService, upcastPartial<IEditorGroupsService>({
+			activeGroup: options.hiddenChatPartActive ? chatPartGroup : editorAreaGroup,
+			mainPart: upcastPartial<IEditorPart>({ windowId: 1, groups: [editorAreaGroup], activeGroup: editorAreaGroup, addGroup: () => editorAreaSideGroup }),
 		}));
 
 		const agentsModeWillChange = store.add(new Emitter<boolean>());
@@ -344,7 +354,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			}
 			activeEditorChanged.fire();
 		};
-		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, reportView, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode, defaultFolder, composerFolder, foldersAtOpen, errors, instantiationService, storageService, chatSessionsService };
+		return { editorAreaGroup, editorAreaSideGroup, state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, reportView, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode, defaultFolder, composerFolder, foldersAtOpen, errors, instantiationService, storageService, chatSessionsService };
 	}
 
 	for (const pick of [false, true]) {
@@ -393,6 +403,31 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		assert.deepStrictEqual({ editors: fixture.editorOpens, handovers: fixture.handovers }, {
 			editors: [{ resource: session, target: ACTIVE_GROUP, pinned: true, revealIfOpened: true }],
 			handovers: ['view opens /session-1', 'part closes /session-1'],
+		});
+	});
+
+	test('Editor Area opens chats in the editor area, not in the hidden chat part that is still the active editor part', async () => {
+		const session = URI.parse('agent-host-copilot:/session-1');
+		const picked = setup({ setting: true, agentsMode: true, hiddenChatPartActive: true });
+		picked.shown.part.set(session, undefined);
+		await picked.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await timeout(0);
+		const presented = setup({ chatOpenIn: ChatViewSessionsOpenChatIn.EditorArea, hiddenChatPartActive: true });
+		const presenter = presented.presenters[0];
+		await presenter.openComposer(undefined);
+		await presenter.openComposer(undefined, { sideBySide: true });
+		await presenter.openChat(upcastPartial<ISession>({ mainChat: constObservable(upcastPartial<IChat>({ resource: session })) }), undefined);
+		const unaffected = setup({ chatOpenIn: ChatViewSessionsOpenChatIn.EditorArea });
+		await unaffected.presenters[0].openComposer(undefined);
+		await unaffected.presenters[0].openComposer(undefined, { sideBySide: true });
+		assert.deepStrictEqual({
+			picked: picked.editorOpens.map(open => open.target),
+			presented: presented.editorOpens.map(open => open.target),
+			unaffected: unaffected.editorOpens.map(open => open.target),
+		}, {
+			picked: [picked.editorAreaGroup],
+			presented: [presented.editorAreaGroup, presented.editorAreaSideGroup, presented.editorAreaGroup],
+			unaffected: [ACTIVE_GROUP, SIDE_GROUP],
 		});
 	});
 
