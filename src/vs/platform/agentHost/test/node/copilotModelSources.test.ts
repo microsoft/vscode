@@ -18,17 +18,18 @@ suite('Copilot model sources', () => {
 		models: [
 			{ id: 'gpt-x', name: 'GPT X', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, maxInputTokens: 100, reasoningEfforts: ['low', 'high'] },
 			{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' }, vision: true },
-			{ id: 'azure', endpoint: { type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai/v1' } },
+			{ id: 'azure', endpoint: { type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai/v1', auth: 'bearer', headers: { 'X-Org': 'acme' } } },
 		],
 	};
 	const source: IAgentModelSource = { id: 'vscode.byok/copilotcli/customendpoint/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition, credential: 'key-1' };
 
 	test('maps each model to a runtime provider that calls its endpoint with the source\'s key', () => {
-		const [gpt, claude] = getCopilotModelSourceModels(source);
+		const [gpt, claude, azure] = getCopilotModelSourceModels(source);
 		assert.deepStrictEqual({
 			description: describeCopilotModelSource(source),
 			gpt: { idIsSelectionId: gpt.id === `${gpt.runtimeProvider.name}/gpt-x`, servable: gpt.servable, provider: { ...gpt.runtimeProvider, name: undefined }, model: { ...gpt.runtimeModel, provider: undefined } },
 			claude: { provider: { ...claude.runtimeProvider, name: undefined }, model: { ...claude.runtimeModel, provider: undefined } },
+			azure: { ...azure.runtimeProvider, name: undefined },
 		}, {
 			description: { credentialResource: { resource: 'https://models.example.test/v1' } },
 			gpt: {
@@ -42,6 +43,8 @@ suite('Copilot model sources', () => {
 				provider: { name: undefined, type: 'anthropic', baseUrl: 'https://anthropic.example.test', apiKey: 'key-1' },
 				model: { id: 'claude', provider: undefined, modelId: 'claude', capabilities: { supports: { vision: true } } },
 			},
+			// A sign-in token goes in `Authorization: Bearer` instead of the provider's key header.
+			azure: { name: undefined, type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai/v1', headers: { 'X-Org': 'acme' }, bearerToken: 'key-1' },
 		});
 	});
 

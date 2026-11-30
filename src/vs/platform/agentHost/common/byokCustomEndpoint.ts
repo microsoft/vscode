@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { customEndpointUsesAzureApiKey, inferCustomEndpointApiType, isCustomEndpointApiType, resolveCustomEndpointUrl, type CustomEndpointApiType } from './customEndpointUrl.js';
-import type { IByokEndpoint } from './byokModelSource.js';
+import { isByokEndpointHeader, type IByokEndpoint } from './byokModelSource.js';
 
 /** The language model vendor of the Copilot extension's Custom Endpoint BYOK provider. */
 export const CUSTOM_ENDPOINT_BYOK_VENDOR = 'customendpoint';
@@ -12,13 +12,22 @@ export const CUSTOM_ENDPOINT_BYOK_VENDOR = 'customendpoint';
 /** The literal a Custom Endpoint `requestHeaders` value uses to insert the group's API key. */
 const API_KEY_TEMPLATE = '${apiKey}';
 
+/** The auth headers a Custom Endpoint's `requestHeaders` can set, replacing the one the extension would choose. */
+const AUTH_HEADERS: ReadonlySet<string> = new Set(['api-key', 'authorization', 'x-api-key', 'x-goog-api-key', 'apikey']);
+
+/** Most `requestHeaders` the extension sends. */
+const MAX_REQUEST_HEADERS = 20;
+
 /** The settings of one Custom Endpoint model that the agent host's runtime needs to call it. */
 export interface ICustomEndpointModelSettings {
 	/** The model's `url`. */
 	readonly url: string;
 	/** The model's `apiType`, else its provider group's. */
 	readonly apiType?: unknown;
-	/** The model's `requestHeaders`. Values are only compared with the `${apiKey}` template, never copied. */
+	/**
+	 * The model's `requestHeaders`. An auth header's value is only compared with the `${apiKey}` template, never
+	 * copied; the other headers are copied when they can't carry a credential.
+	 */
 	readonly requestHeaders?: unknown;
 	/** The model's `streaming` setting. */
 	readonly streaming?: unknown;
@@ -48,7 +57,7 @@ export type CustomEndpointBridgeReason =
 	| 'streaming'
 	/** The model sets `modelOptions` (such as `temperature`), which the runtime cannot apply. */
 	| 'modelOptions'
-	/** The headers carry more than one auth header the runtime can send itself. */
+	/** The headers carry an auth header the runtime can't send itself, or a header that may carry a credential. */
 	| 'requestHeaders'
 	/** The URL is not a plain http(s) URL. */
 	| 'url'
@@ -68,7 +77,7 @@ export type CustomEndpointRuntimeEndpointResolution =
 	| { readonly endpoint: IByokEndpoint; readonly bridgeReason?: undefined }
 	| { readonly endpoint?: undefined; readonly bridgeReason: CustomEndpointBridgeReason };
 
-type CustomEndpointAuth = 'bearer' | 'azureApiKey' | 'anthropicApiKey';
+type CustomEndpointAuth = 'bearer' | 'azureApiKey' | 'anthropicApiKey' | 'anthropicBearer';
 
 /**
  * Finds the settings of the model `modelId` in a Custom Endpoint provider
@@ -126,10 +135,11 @@ export function resolveCustomEndpointRuntimeEndpoint(route: ICustomEndpointModel
 	if (apiType === 'responses' ? route.thinking !== true : apiType === 'messages' && (route.thinking === true || route.adaptiveThinking === true || route.minThinkingBudget !== undefined || route.maxThinkingBudget !== undefined)) {
 		return { bridgeReason: 'thinking' };
 	}
-	const auth = resolveAuth(route.requestHeaders, apiType, url);
-	if (!auth) {
+	const headers = resolveHeaders(route.requestHeaders, apiType, url);
+	if (!headers) {
 		return { bridgeReason: 'requestHeaders' };
 	}
+	const { auth } = headers;
 
 	let parsed: URL;
 	try {
@@ -149,49 +159,85 @@ export function resolveCustomEndpointRuntimeEndpoint(route: ICustomEndpointModel
 	const basePath = parsed.pathname.slice(0, -apiPath.length);
 	const baseUrl = `${parsed.origin}${basePath}`;
 	const wireApi = apiType === 'responses' ? 'responses' : 'completions';
-	switch (auth) {
-		case 'anthropicApiKey':
-			return parsed.search ? { bridgeReason: 'query' } : { endpoint: { type: 'anthropic', baseUrl } };
-		case 'bearer':
-			return parsed.search ? { bridgeReason: 'query' } : { endpoint: { type: 'openai', wireApi, baseUrl } };
-		case 'azureApiKey':
-			return resolveAzureEndpoint(parsed, basePath, baseUrl, wireApi);
+	const resolution: CustomEndpointRuntimeEndpointResolution = auth === 'azureApiKey'
+		? resolveAzureEndpoint(parsed, basePath, baseUrl, wireApi)
+		: parsed.search
+			? { bridgeReason: 'query' }
+			: { endpoint: auth === 'bearer' ? { type: 'openai', wireApi, baseUrl } : { type: 'anthropic', baseUrl, ...(auth === 'anthropicBearer' ? { auth: 'bearer' } : {}) } };
+	return withRequestHeaders(resolution, headers.extra);
+}
+
+/**
+ * Adds the headers VS Code's provider sends besides its auth header to an
+ * endpoint, from {@link readExtraRequestHeaders}.
+ */
+export function withRequestHeaders(resolution: CustomEndpointRuntimeEndpointResolution, headers: Readonly<Record<string, string>>): CustomEndpointRuntimeEndpointResolution {
+	return resolution.endpoint && Object.keys(headers).length ? { endpoint: { ...resolution.endpoint, headers } } : resolution;
+}
+
+/**
+ * The `requestHeaders` that VS Code's OpenAI-compatible providers send besides
+ * the auth header, with trimmed values, or `undefined` when one of them can't be
+ * sent from a definition: it may carry a credential, or the provider would drop
+ * or change it (see {@link isByokEndpointHeader}).
+ */
+export function readExtraRequestHeaders(requestHeaders: unknown): Readonly<Record<string, string>> | undefined {
+	if (requestHeaders === undefined) {
+		return {};
 	}
+	if (!isRecord(requestHeaders) || Object.keys(requestHeaders).length > MAX_REQUEST_HEADERS) {
+		return undefined;
+	}
+	const headers: Record<string, string> = {};
+	for (const [name, value] of Object.entries(requestHeaders)) {
+		const trimmed = typeof value === 'string' ? value.trim() : value;
+		if (!isByokEndpointHeader(name, trimmed)) {
+			return undefined;
+		}
+		headers[name] = trimmed;
+	}
+	return headers;
 }
 
 /**
  * The auth header the extension sends: one named in `requestHeaders` whose
- * value is just the API key, else the default for the format and URL.
- * Other headers would have to carry the key in the runtime's `headers`, so
- * they are not supported.
+ * value is just the API key, else the default for the format and URL. The
+ * other headers are sent as they are. An auth header with any other value would
+ * have to carry the key in the runtime's `headers`, so it is not supported.
  */
-function resolveAuth(requestHeaders: unknown, apiType: CustomEndpointApiType, url: string): CustomEndpointAuth | undefined {
+function resolveHeaders(requestHeaders: unknown, apiType: CustomEndpointApiType, url: string): { readonly auth: CustomEndpointAuth; readonly extra: Readonly<Record<string, string>> } | undefined {
 	const defaultAuth: CustomEndpointAuth = apiType === 'messages' ? 'anthropicApiKey' : customEndpointUsesAzureApiKey(url) ? 'azureApiKey' : 'bearer';
 	if (requestHeaders === undefined) {
-		return defaultAuth;
+		return { auth: defaultAuth, extra: {} };
 	}
 	if (!isRecord(requestHeaders)) {
 		return undefined;
 	}
-	const headers = Object.entries(requestHeaders);
-	if (headers.length === 0) {
-		return defaultAuth;
-	}
-	if (headers.length > 1) {
+	const authHeaders = Object.entries(requestHeaders).filter(([name]) => AUTH_HEADERS.has(name.toLowerCase()));
+	const extra = readExtraRequestHeaders(Object.fromEntries(Object.entries(requestHeaders).filter(([name]) => !AUTH_HEADERS.has(name.toLowerCase()))));
+	if (!extra || authHeaders.length > 1) {
 		return undefined;
 	}
-	const [name, value] = headers[0];
-	const header = name.toLowerCase();
-	if (apiType === 'messages') {
-		return header === 'x-api-key' && value === API_KEY_TEMPLATE ? 'anthropicApiKey' : undefined;
+	if (authHeaders.length === 0) {
+		return { auth: defaultAuth, extra };
 	}
-	if (header === 'api-key' && value === API_KEY_TEMPLATE) {
-		return 'azureApiKey';
-	}
+	const [name, value] = authHeaders[0];
+	const auth = getAuthOfHeader(name.toLowerCase(), value, apiType);
+	return auth ? { auth, extra } : undefined;
+}
+
+/** The auth an auth header of `requestHeaders` asks for, when the runtime can send it itself. */
+function getAuthOfHeader(header: string, value: unknown, apiType: CustomEndpointApiType): CustomEndpointAuth | undefined {
 	if (header === 'authorization' && value === `Bearer ${API_KEY_TEMPLATE}`) {
-		return 'bearer';
+		return apiType === 'messages' ? 'anthropicBearer' : 'bearer';
 	}
-	return undefined;
+	if (value !== API_KEY_TEMPLATE) {
+		return undefined;
+	}
+	if (apiType === 'messages') {
+		return header === 'x-api-key' ? 'anthropicApiKey' : undefined;
+	}
+	return header === 'api-key' ? 'azureApiKey' : undefined;
 }
 
 /**

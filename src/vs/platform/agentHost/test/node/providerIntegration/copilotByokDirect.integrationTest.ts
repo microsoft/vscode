@@ -14,7 +14,7 @@ import { join, relative } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { resolveCustomEndpointRuntimeEndpoint, type ICustomEndpointModelSettings } from '../../../common/byokCustomEndpoint.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint } from '../../../common/byokModelSource.js';
-import { GEMINI_BYOK_ENDPOINT } from '../../../common/byokVendorEndpoints.js';
+import { GEMINI_BYOK_ENDPOINT, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT } from '../../../common/byokVendorEndpoints.js';
 import { createCopilotCliEnvironment } from '../../../node/copilot/copilotCliEnvironment.js';
 import { getCopilotModelSourceModels, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
 import { withLocalModelSessionConfig } from '../../../node/copilot/copilotSessionLauncher.js';
@@ -22,7 +22,7 @@ import { OPENAI_COMPATIBLE_MAX_TOOLS } from '../../../node/copilot/toolSearchDef
 import { anthropicMessageToSse, responsesMessageToSse } from '../e2e/harness/capiWireCodec.js';
 import { createIsolatedProviderEnvironment } from '../providerTestEnvironment.js';
 
-type WireFormat = 'chatCompletions' | 'responses' | 'messages' | 'azure' | 'gemini';
+type WireFormat = 'chatCompletions' | 'responses' | 'messages' | 'azure' | 'gemini' | 'messagesBearer' | 'azureBearer';
 
 /**
  * The auth a request carried: the header, and whose key it was, as fixed labels
@@ -38,6 +38,8 @@ interface IObservedRequest {
 	readonly outputCap: readonly string[];
 	/** For Responses: the reasoning summary the request asked for, else `null`. */
 	readonly reasoningSummary?: unknown;
+	/** The extra header the user configured, when the request carried it. */
+	readonly org?: unknown;
 }
 
 /** The fields of a model request these tests read. */
@@ -58,6 +60,8 @@ const API_KEYS: Record<WireFormat, string> = {
 	messages: 'direct-byok-key-messages-b27e',
 	azure: 'direct-byok-key-azure-4c58',
 	gemini: 'direct-byok-key-gemini-7e31',
+	messagesBearer: 'direct-byok-key-messages-bearer-5d02',
+	azureBearer: 'direct-byok-token-azure-bearer-e913',
 };
 
 function observeAuth(request: IncomingMessage): ObservedAuth {
@@ -223,6 +227,7 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 					...(body.generation_config?.max_output_tokens !== undefined ? ['generation_config.max_output_tokens'] : []),
 				],
 				...(pathname.endsWith('/responses') ? { reasoningSummary: body.reasoning?.summary ?? null } : {}),
+				...(request.headers['x-org'] !== undefined ? { org: request.headers['x-org'] } : {}),
 			});
 			// Each endpoint only accepts its own auth header.
 			const expectedAuth = pathname.startsWith('/anthropic/') ? 'x-api-key' : pathname.startsWith('/azure/') ? 'api-key' : pathname.startsWith('/google/') ? 'x-goog-api-key' : pathname.startsWith('/keyless/') ? 'none' : 'bearer';
@@ -230,13 +235,13 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 				response.writeHead(401, { 'content-type': 'application/json' });
 				response.end(JSON.stringify({ error: { message: 'unauthorized' } }));
 			} else if (pathname.endsWith('/chat/completions')) {
-				writeChatCompletion(response, String(body.model), pathname.startsWith('/azure/') ? 'hello from azure' : pathname.startsWith('/keyless/') ? 'hello from keyless' : 'hello from chat completions');
+				writeChatCompletion(response, String(body.model), pathname.startsWith('/azure/') ? 'hello from azure' : pathname.startsWith('/entra/') ? 'hello from entra' : pathname.startsWith('/keyless/') ? 'hello from keyless' : 'hello from chat completions');
 			} else if (pathname.endsWith('/responses')) {
 				response.writeHead(200, { 'content-type': 'text/event-stream' });
 				response.end(responsesMessageToSse({ content: [{ type: 'text', text: 'hello from responses' }], stopReason: 'stop' }));
 			} else if (pathname.endsWith('/v1/messages')) {
 				response.writeHead(200, { 'content-type': 'text/event-stream' });
-				response.end(anthropicMessageToSse({ content: [{ type: 'text', text: 'hello from messages' }], stopReason: 'end_turn' }));
+				response.end(anthropicMessageToSse({ content: [{ type: 'text', text: pathname.startsWith('/router/') ? 'hello from openrouter' : 'hello from messages' }], stopReason: 'end_turn' }));
 			} else if (pathname.endsWith('/interactions')) {
 				writeInteraction(response, String(body.model), 'hello from gemini');
 			} else {
@@ -247,8 +252,9 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 
 		try {
 			// Endpoints as a user configures them, in the shapes the extension accepts.
-			const settings: Record<Exclude<WireFormat, 'gemini'>, ICustomEndpointModelSettings> = {
-				chatCompletions: { url: `${server.base}/openai/v1/chat/completions` },
+			const settings: Record<'chatCompletions' | 'responses' | 'messages' | 'azure', ICustomEndpointModelSettings> = {
+				// A header the user adds, which the runtime sends as it is.
+				chatCompletions: { url: `${server.base}/openai/v1/chat/completions`, requestHeaders: { 'X-Org': 'acme' } },
 				responses: { url: `${server.base}/openai/v1`, apiType: 'responses', thinking: true },
 				messages: { url: `${server.base}/anthropic/v1/messages` },
 				azure: { url: `${server.base}/azure/openai/deployments/gpt-4o/chat/completions?api-version=2025-01-01-preview`, requestHeaders: { 'api-key': '${apiKey}' } },
@@ -260,6 +266,10 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 			})) as Record<WireFormat, IByokEndpoint>;
 			// Gemini's endpoint is fixed, so only its host is replaced.
 			endpoints.gemini = { ...GEMINI_BYOK_ENDPOINT, baseUrl: `${server.base}/google/v1beta` };
+			// OpenRouter's Messages API, which takes the key as a bearer token.
+			endpoints.messagesBearer = { ...OPENROUTER_ANTHROPIC_BYOK_ENDPOINT, baseUrl: `${server.base}/router/api` };
+			// An Azure deployment a group without a key signs in to, with its Microsoft account's token.
+			endpoints.azureBearer = { ...endpoints.azure, baseUrl: endpoints.azure.baseUrl.replace('/azure/', '/entra/'), auth: 'bearer' };
 			// One registered model source per format, each with its own key, as the window registers a provider group.
 			const sources = (Object.keys(endpoints) as WireFormat[]).map(format => createSourceModel(`customendpoint/${format}`, { id: `model-${format}`, endpoint: endpoints[format], maxOutputTokens: 512 }, API_KEYS[format]));
 			// A source that needs no key, such as an Ollama server, must not pick up keys from the environment.
@@ -299,16 +309,21 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 					{ selected: true, reply: 'hello from messages' },
 					{ selected: true, reply: 'hello from azure' },
 					{ selected: true, reply: 'hello from gemini' },
+					{ selected: true, reply: 'hello from openrouter' },
+					{ selected: true, reply: 'hello from entra' },
 					{ selected: true, reply: 'hello from keyless' },
 				],
 				// Each endpoint gets its own group's key. Chat Completions gets no output cap, which reasoning models would reject as `max_tokens`.
 				requests: [
-					{ path: '/openai/v1/chat/completions', auth: 'bearer:chatCompletions', model: 'model-chatCompletions', outputCap: [] },
+					{ path: '/openai/v1/chat/completions', auth: 'bearer:chatCompletions', model: 'model-chatCompletions', outputCap: [], org: 'acme' },
 					// No reasoning summary, which OpenAI only returns to verified organizations.
 					{ path: '/openai/v1/responses', auth: 'bearer:responses', model: 'model-responses', outputCap: ['max_output_tokens'], reasoningSummary: null },
 					{ path: '/anthropic/v1/messages', auth: 'x-api-key:messages', model: 'model-messages', outputCap: ['max_tokens'] },
 					{ path: '/azure/openai/deployments/gpt-4o/chat/completions?api-version=2025-01-01-preview', auth: 'api-key:azure', model: 'model-azure', outputCap: [] },
 					{ path: '/google/v1beta/interactions?alt=sse', auth: 'x-goog-api-key:gemini', model: 'model-gemini', outputCap: ['generation_config.max_output_tokens'] },
+					// Only the bearer token, without `x-api-key` or `api-key`.
+					{ path: '/router/api/v1/messages', auth: 'bearer:messagesBearer', model: 'model-messagesBearer', outputCap: ['max_tokens'] },
+					{ path: '/entra/openai/deployments/gpt-4o/chat/completions?api-version=2025-01-01-preview', auth: 'bearer:azureBearer', model: 'model-azureBearer', outputCap: [] },
 					{ path: '/keyless/v1/chat/completions', auth: 'none', model: 'model-keyless', outputCap: [] },
 				],
 				sessionStateWritten: true,

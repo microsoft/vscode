@@ -5,15 +5,18 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../../base/common/async.js';
+import { encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import type { IDefaultChatAgent } from '../../../../../../base/common/product.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import type { AuthenticateParams, AuthenticateResult } from '../../../../../../platform/agentHost/common/agent.js';
 import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService, type IAgentHostConnectionInfo } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokModelSourceId, MAX_BYOK_ENDPOINTS_MODELS, readByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
+import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokEndpointsCredentialResource, getByokModelSourceId, MAX_BYOK_ENDPOINTS_MODELS, readByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import type { RootModelSourceRegisterRequestedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { ModelSourceAuthRequiredReason, ModelSourceRetentionPolicy, ModelSourceStatus, type ModelSource, type ModelSourceState, type RootState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -26,7 +29,10 @@ import { MockContextKeyService } from '../../../../../../platform/keybinding/tes
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationHandle, IPromptChoice, NotificationMessage, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
+import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSession, type AuthenticationSessionsChangeEvent, type IAuthenticationGetSessionsOptions } from '../../../../../services/authentication/common/authentication.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { AgentHostModelSourceRegistrar, AgentHostModelSourceStatusService, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
@@ -64,9 +70,11 @@ class FakeRootSubscription implements IAgentSubscription<RootState> {
 	/** Reports a source's status, as the host does: it publishes the whole source again. */
 	report(state: ModelSourceState, options: { readonly id?: string; readonly resource?: string; readonly accountId?: string } = {}): void {
 		const current = this.value.modelSources?.find(modelSource => modelSource.id === (options.id ?? SOURCE_ID));
-		assert.ok(current);
+		assert.ok(current?.registration);
 		const { accountId: _accountId, ...rest } = current;
-		this.apply({ type: ActionType.RootModelSourceSet, modelSource: { ...rest, state, credentialResource: { resource: options.resource ?? 'https://models.example.test/v1' }, ...(options.accountId ? { accountId: options.accountId } : {}) } });
+		const resource = options.resource ?? getByokEndpointsCredentialResource(readByokEndpointsDefinition(current.registration.definition))?.resource;
+		assert.ok(resource);
+		this.apply({ type: ActionType.RootModelSourceSet, modelSource: { ...rest, state, credentialResource: { resource }, ...(options.accountId ? { accountId: options.accountId } : {}) } });
 	}
 
 	dispose(): void {
@@ -82,7 +90,7 @@ class FakeRootSubscription implements IAgentSubscription<RootState> {
  */
 class FakeConnection extends mock<IAgentConnection>() {
 	readonly actions: ClientModelSourceAction[] = [];
-	readonly keys: { readonly token: string; readonly accountId: string | undefined }[] = [];
+	readonly keys: { readonly token: string; readonly expiresIn?: number; readonly accountId: string | undefined }[] = [];
 	override readonly clientId = 'window-1';
 	private readonly _pending: RootModelSourceRegisterRequestedAction[] = [];
 
@@ -123,7 +131,7 @@ class FakeConnection extends mock<IAgentConnection>() {
 	}
 
 	override async authenticate(params: AuthenticateParams): Promise<AuthenticateResult> {
-		this.keys.push({ token: params.token, accountId: params.accountId });
+		this.keys.push({ token: params.token, ...(params.expiresIn !== undefined ? { expiresIn: params.expiresIn } : {}), accountId: params.accountId });
 		return { authenticated: true };
 	}
 
@@ -145,6 +153,55 @@ class PromptRecorder extends TestNotificationService {
 		this.prompts.push({ message, choices });
 		return super.prompt(severity, message, choices);
 	}
+}
+
+/** An access token for `label` issued at `issuedAt` seconds, which expires an hour later. */
+function microsoftToken(label: string, issuedAt: number): string {
+	return `header.${encodeBase64(VSBuffer.fromString(JSON.stringify({ upn: label, exp: issuedAt + 3600 })), false, true)}.signature`;
+}
+
+/**
+ * The Microsoft accounts signed in to VS Code. The Copilot extension may use those in `allowed` (by default all),
+ * and prefers `preference`.
+ */
+interface IFakeMicrosoftAccounts {
+	readonly accounts: string[];
+	readonly allowed?: readonly string[];
+	readonly preference?: string;
+}
+
+function createAuthenticationServices(microsoft: IFakeMicrosoftAccounts, onDidChangeSessions: Emitter<{ providerId: string; label: string; event: AuthenticationSessionsChangeEvent }>) {
+	const sessionOf = (label: string): AuthenticationSession => ({ id: `session-${label}`, accessToken: microsoftToken(label, Math.floor(Date.now() / 1000)), account: { id: `id-${label}`, label }, scopes: ['https://cognitiveservices.azure.com/.default'] });
+	return {
+		authenticationService: new class extends mock<IAuthenticationService>() {
+			override readonly onDidChangeSessions = onDidChangeSessions.event;
+			override async getSessions(id: string, _scopes?: unknown, options?: IAuthenticationGetSessionsOptions): Promise<readonly AuthenticationSession[]> {
+				assert.strictEqual(options?.silent, true);
+				return id === 'microsoft' ? microsoft.accounts.map(sessionOf).filter(session => !options.account || session.account.id === options.account.id) : [];
+			}
+		},
+		authenticationExtensionsService: new class extends mock<IAuthenticationExtensionsService>() {
+			override readonly onDidChangeAccountPreference = Event.None;
+			override getAccountPreference(extensionId: string, providerId: string): string | undefined {
+				return extensionId === 'github.copilot-chat' && providerId === 'microsoft' ? microsoft.preference : undefined;
+			}
+		},
+		authenticationAccessService: new class extends mock<IAuthenticationAccessService>() {
+			override isAccessAllowed(providerId: string, accountName: string, extensionId: string): boolean | undefined {
+				return providerId === 'microsoft' && extensionId === 'github.copilot-chat' && (microsoft.allowed ?? microsoft.accounts).includes(accountName);
+			}
+		},
+		productService: new class extends mock<IProductService>() {
+			override readonly defaultChatAgent = new class extends mock<IDefaultChatAgent>() {
+				override readonly chatExtensionId = 'github.copilot-chat';
+			};
+		},
+		signOut(label: string) {
+			const removed = sessionOf(label);
+			microsoft.accounts.splice(microsoft.accounts.indexOf(label), 1);
+			onDidChangeSessions.fire({ providerId: 'microsoft', label: 'Microsoft', event: { added: undefined, removed: [removed], changed: undefined } });
+		},
+	};
 }
 
 function metadataOf(vendor: string, id: string, extra?: Partial<ILanguageModelChatMetadata>): ILanguageModelChatMetadata {
@@ -192,7 +249,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean } = {}) {
+	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const root = disposables.add(new FakeRootSubscription({
 			agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: (options.formats ?? [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT]).map(format => ({ format })) } } }],
@@ -202,7 +259,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const connection = new FakeConnection(root, options.kind ?? AgentHostClientConnectionKind.Local, options.publishAfterConfirming);
 		const onDidChangeGroups = disposables.add(new Emitter<readonly ILanguageModelsProviderGroup[]>());
 		const configuredModels = options.models ?? [{ id: 'gpt-x', url: PUBLIC_URL }];
-		const models: IFakeLanguageModels = {
+		const models: IFakeLanguageModels = options.languageModels ?? {
 			groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: configuredModels.map(model => ({ ...model, toolCalling: true })) }],
 			metadata: new Map(configuredModels.map(model => [`customendpoint/Example/${model.id}`, metadataOf('customendpoint', model.id)])),
 			resolvedVendors: new Set(['customendpoint']),
@@ -213,6 +270,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: true });
 		const notificationService = new PromptRecorder();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
+		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
 
 		const registrar = disposables.add(new AgentHostModelSourceRegistrar(
 			new class extends mock<IAgentHostConnectionsService>() {
@@ -234,11 +292,15 @@ suite('AgentHostModelSourceRegistrar', () => {
 				override readonly remoteAuthority = undefined;
 			},
 			statusService,
+			authentication.authenticationService,
+			authentication.authenticationExtensionsService,
+			authentication.authenticationAccessService,
+			authentication.productService,
 			new NullLogService(),
 		));
 		const modelSources = () => root.value.modelSources ?? [];
 		return {
-			registrar, connection, root, models, notificationService, statusService, modelSources,
+			registrar, connection, root, models, notificationService, statusService, modelSources, authentication,
 			changeGroups(change: () => void) {
 				change();
 				onDidChangeGroups.fire(models.groups);
@@ -437,6 +499,48 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
+	test('signs an Azure group without a key in with the Copilot extension\'s Microsoft account, renewing the token before its lease ends', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const azureId = getByokModelSourceId('copilotcli', { vendor: 'azure', group: 'Foundry' });
+		const azureModels = (): IFakeLanguageModels => ({
+			groups: [{ name: 'Foundry', vendor: 'azure', models: [{ id: 'gpt-4o', url: 'https://r.openai.azure.com' }] }],
+			metadata: new Map([['azure/Foundry/gpt-4o', metadataOf('azure', 'gpt-4o')]]),
+			resolvedVendors: new Set(['azure']),
+			keys: new Map(),
+		});
+		// Without a preference, the extension would ask which account to use.
+		const noPreference = createRegistrar({ languageModels: azureModels(), microsoft: { accounts: ['work@example.test'] } });
+		const notAllowed = createRegistrar({ languageModels: azureModels(), microsoft: { accounts: ['work@example.test'], allowed: [], preference: 'work@example.test' } });
+		const { connection, root, modelSources, authentication } = createRegistrar({ languageModels: azureModels(), microsoft: { accounts: ['work@example.test', 'home@example.test'], preference: 'work@example.test' } });
+		await timeout(0);
+		const registered = modelSources()[0]?.registration;
+		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required }, { id: azureId });
+		await timeout(0);
+		const accountId = connection.keys[0]?.accountId;
+		root.report({ kind: ModelSourceStatus.Ready }, { id: azureId, accountId });
+		// The renewal is due three quarters into the lease, which ends two minutes before the token expires.
+		await timeout(2_611_000);
+		authentication.signOut('work@example.test');
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			others: [noPreference.connection.actions.length, notAllowed.connection.actions.length],
+			registered: registered && readByokEndpointsDefinition(registered.definition).models.map(model => model.endpoint),
+			keys: connection.keys.map(key => ({ ...key, accountId: key.accountId === accountId && accountId?.startsWith('microsoft-') ? 'work' : key.accountId })),
+			actions: connection.actions.map(action => action.type),
+		}, {
+			others: [0, 0],
+			// The runtime sends the token as a bearer token, never in `api-key`.
+			registered: [{ type: 'azure', wireApi: 'completions', baseUrl: 'https://r.openai.azure.com/openai/deployments/gpt-4o', azureApiVersion: '2025-01-01-preview', auth: 'bearer' }],
+			keys: [
+				{ token: microsoftToken('work@example.test', 0), expiresIn: 3480, accountId: 'work' },
+				{ token: microsoftToken('work@example.test', 2_610), expiresIn: 3480, accountId: 'work' },
+			],
+			// Signed out, the group goes back to the bridge, whose provider asks the user to pick or sign in to an account. The
+			// other signed-in account is never picked for the user.
+			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved],
+		});
+	}));
+
 	test('asks before using a remote host, and registers only the endpoints it can reach', async () => {
 		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
 		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub });
@@ -511,10 +615,13 @@ suite('getByokModelSources', () => {
 		const sources = getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService());
 		const summary = (list: typeof sources) => list.map(source => ({ group: `${source.vendor}/${source.group}`, requiresCredential: source.definition.requiresCredential, models: source.definition.models.map(model => ({ id: model.id, endpoint: model.endpoint })) }));
 
+		// The Azure group without a key signs in with the Microsoft account the Copilot extension uses.
+		const signedIn = getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService(), [], { id: 'id-work', label: 'work@example.test' }).find(source => source.group === 'Foundry');
+
 		models.resolvedVendors.delete('xai');
 		const reloading = getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService(), sources);
 
-		assert.deepStrictEqual({ sources: summary(sources), whileXaiReloads: reloading.map(source => `${source.vendor}/${source.group}`) }, {
+		assert.deepStrictEqual({ sources: summary(sources), signedIn: signedIn && summary([signedIn]), whileXaiReloads: reloading.map(source => `${source.vendor}/${source.group}`) }, {
 			sources: [
 				{ group: 'azure/Keyed', requiresCredential: true, models: [{ id: 'gpt-4o', endpoint: { type: 'azure', wireApi: 'completions', baseUrl: 'https://r.openai.azure.com/openai/deployments/gpt-4o', azureApiVersion: '2025-01-01-preview' } }] },
 				{
@@ -526,9 +633,16 @@ suite('getByokModelSources', () => {
 				{ group: 'anthropic/Claude', requiresCredential: true, models: [{ id: 'claude-sonnet-4-5', endpoint: { type: 'anthropic', baseUrl: 'https://api.anthropic.com' } }] },
 				{ group: 'gemini/Gemini', requiresCredential: true, models: [{ id: 'gemini-3', endpoint: { type: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' } }] },
 				{ group: 'xai/Grok', requiresCredential: true, models: [{ id: 'grok-4', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.x.ai/v1' } }] },
-				{ group: 'openrouter/Router', requiresCredential: true, models: [{ id: 'openai/gpt-5', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://openrouter.ai/api/v1' } }] },
+				{
+					group: 'openrouter/Router', requiresCredential: true, models: [
+						// OpenRouter's Messages API takes the key as a bearer token.
+						{ id: 'anthropic/claude', endpoint: { type: 'anthropic', baseUrl: 'https://openrouter.ai/api', auth: 'bearer' } },
+						{ id: 'openai/gpt-5', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://openrouter.ai/api/v1' } },
+					]
+				},
 				{ group: 'ollama/Local', requiresCredential: false, models: [{ id: 'llama', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'http://localhost:11434/v1' } }] },
 			],
+			signedIn: [{ group: 'azure/Foundry', requiresCredential: true, models: [{ id: 'gpt-4o', endpoint: { type: 'azure', wireApi: 'completions', baseUrl: 'https://r.openai.azure.com/openai/deployments/gpt-4o', azureApiVersion: '2025-01-01-preview', auth: 'bearer' } }] }],
 			whileXaiReloads: ['azure/Keyed', 'openai/OpenAI', 'anthropic/Claude', 'gemini/Gemini', 'xai/Grok', 'openrouter/Router', 'ollama/Local'],
 		});
 	});

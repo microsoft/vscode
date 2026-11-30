@@ -18,8 +18,9 @@ suite('BYOK endpoints model source definition', () => {
 			models: [
 				{ ...model, name: 'GPT X', toolCalling: true, maxInputTokens: 100, reasoningEfforts: ['low'], aliases: ['customendpoint/G/gpt-x'] },
 				{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' } },
+				{ id: 'router-claude', endpoint: { type: 'anthropic', baseUrl: 'https://openrouter.ai/api', auth: 'bearer' } },
 				{ id: 'gemini', endpoint: { type: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' } },
-				{ id: 'azure', endpoint: { type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai', azureApiVersion: '2025-04-01-preview' } },
+				{ id: 'azure', endpoint: { type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai', azureApiVersion: '2025-04-01-preview', auth: 'bearer', headers: { 'x-ms-tenant': 'a', 'X-Org': 'acme' } } },
 			],
 			requiresCredential: true,
 		};
@@ -43,7 +44,19 @@ suite('BYOK endpoints model source definition', () => {
 			unknownDefinitionKey: { models: [model], requiresCredential: false, headers: {} },
 			duplicateIds: { models: [model, model], requiresCredential: false },
 			unknownModelKey: { models: [{ ...model, modelOptions: { temperature: 0 } }], requiresCredential: false },
-			unknownEndpointKey: { models: [{ ...model, endpoint: { ...model.endpoint, headers: { 'x-api-key': 'k' } } }], requiresCredential: false },
+			unknownEndpointKey: { models: [{ ...model, endpoint: { ...model.endpoint, apiKey: 'k' } }], requiresCredential: false },
+			// Every client can read a definition, so it carries no header that is, or may be, a credential.
+			credentialHeader: { models: [{ ...model, endpoint: { ...model.endpoint, headers: { 'x-api-key': 'k' } } }], requiresCredential: false },
+			credentialLikeHeader: { models: [{ ...model, endpoint: { ...model.endpoint, headers: { 'X-Upstream-Token': 'k' } } }], requiresCredential: false },
+			schemeHeaderValue: { models: [{ ...model, endpoint: { ...model.endpoint, headers: { 'X-Upstream': 'Bearer k' } } }], requiresCredential: false },
+			secretReference: { models: [{ ...model, endpoint: { ...model.endpoint, headers: { 'X-Org': '${input:chat.lm.secret.a}' } } }], requiresCredential: false },
+			reservedHeader: { models: [{ ...model, endpoint: { ...model.endpoint, headers: { 'Content-Type': 'text/plain' } } }], requiresCredential: false },
+			duplicateHeader: { models: [{ ...model, endpoint: { ...model.endpoint, headers: { 'X-Org': 'a', 'x-org': 'b' } } }], requiresCredential: false },
+			untrimmedHeader: { models: [{ ...model, endpoint: { ...model.endpoint, headers: { 'X-Org': ' a' } } }], requiresCredential: false },
+			emptyHeaders: { models: [{ ...model, endpoint: { ...model.endpoint, headers: {} } }], requiresCredential: false },
+			// The OpenAI provider always sends a bearer token, and the others only their own auth header.
+			bearerOnOpenAI: { models: [{ ...model, endpoint: { ...model.endpoint, auth: 'bearer' } }], requiresCredential: false },
+			unknownAuth: { models: [{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://a.test', auth: 'basic' } }], requiresCredential: false },
 			badTokenCount: { models: [{ ...model, maxInputTokens: -1 }], requiresCredential: false },
 			unknownType: { models: [{ ...model, endpoint: { ...model.endpoint, type: 'gemini' } }], requiresCredential: false },
 			anthropicWireApi: { models: [{ ...model, endpoint: { type: 'anthropic', wireApi: 'responses', baseUrl: 'https://a.test' } }], requiresCredential: false },
@@ -54,6 +67,7 @@ suite('BYOK endpoints model source definition', () => {
 			nonHttpUrl: { models: [{ ...model, endpoint: { ...model.endpoint, baseUrl: 'file:///etc/passwd' } }], requiresCredential: false },
 			// The runtime authenticates a keyless Azure endpoint with the machine's Azure identity.
 			keylessAzure: { models: [{ id: 'azure', endpoint: { type: 'azure', baseUrl: 'https://res.openai.azure.com/openai/v1' } }], requiresCredential: false },
+			keylessBearerAzure: { models: [{ id: 'azure', endpoint: { type: 'azure', baseUrl: 'https://res.openai.azure.com/openai/v1', auth: 'bearer' } }], requiresCredential: false },
 		};
 		const rejected = Object.entries(invalid).filter(([, definition]) => {
 			try {

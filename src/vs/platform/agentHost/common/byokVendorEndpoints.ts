@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { resolveCustomEndpointRuntimeEndpoint, type CustomEndpointRuntimeEndpointResolution, type ICustomEndpointModelSettings } from './byokCustomEndpoint.js';
+import { readExtraRequestHeaders, resolveCustomEndpointRuntimeEndpoint, withRequestHeaders, type CustomEndpointRuntimeEndpointResolution, type ICustomEndpointModelSettings } from './byokCustomEndpoint.js';
 import type { IByokEndpoint } from './byokModelSource.js';
 
 /*
@@ -44,6 +44,12 @@ export const XAI_BYOK_ENDPOINT: IByokEndpoint = { type: 'openai', wireApi: 'comp
 /** The OpenRouter API, which the extension calls with Chat Completions for all but Anthropic models. */
 export const OPENROUTER_BYOK_ENDPOINT: IByokEndpoint = { type: 'openai', wireApi: 'completions', baseUrl: 'https://openrouter.ai/api/v1' };
 
+/**
+ * OpenRouter's Messages API, which the extension calls Anthropic models with, at `/api/v1/messages`.
+ * Like the rest of OpenRouter's API, it takes the key as a bearer token.
+ */
+export const OPENROUTER_ANTHROPIC_BYOK_ENDPOINT: IByokEndpoint = { type: 'anthropic', baseUrl: 'https://openrouter.ai/api', auth: 'bearer' };
+
 /** The extension's default Ollama server. */
 const DEFAULT_OLLAMA_URL = 'http://localhost:11434';
 
@@ -56,33 +62,40 @@ export function getOllamaByokEndpoint(url: unknown): IByokEndpoint {
 /**
  * The runtime endpoint of a Custom OpenAI Compatible model. Its provider has no
  * `apiType` and no key template: it picks Responses from the URL, and sends
- * `requestHeaders` as extra headers, which the runtime can't.
+ * `requestHeaders` as extra headers besides the key.
  */
 export function resolveCustomOAIRuntimeEndpoint(settings: ICustomEndpointModelSettings): CustomEndpointRuntimeEndpointResolution {
-	if (isNonEmptyRecord(settings.requestHeaders)) {
+	const headers = readExtraRequestHeaders(settings.requestHeaders);
+	if (!headers) {
 		return { bridgeReason: 'requestHeaders' };
 	}
 	// The provider doesn't treat `/messages` as an API path, so it sends Chat Completions to a different URL.
 	if (settings.url.includes('/messages')) {
 		return { bridgeReason: 'apiPath' };
 	}
-	return resolveCustomEndpointRuntimeEndpoint({ ...settings, apiType: undefined, requestHeaders: undefined });
+	return withRequestHeaders(resolveCustomEndpointRuntimeEndpoint({ ...settings, apiType: undefined, requestHeaders: undefined }), headers);
 }
 
 /**
  * The runtime endpoint of an Azure model, from the URL the extension's Azure
  * provider resolves: an Azure OpenAI deployment, an Azure AI model inference
- * endpoint, or a URL naming its API path.
+ * endpoint, or a URL naming its API path. It sends `requestHeaders` as extra
+ * headers. A group without a key signs in with a Microsoft account, whose
+ * token goes in `Authorization: Bearer` instead of the `api-key` header.
  */
-export function resolveAzureRuntimeEndpoint(modelId: string, settings: ICustomEndpointModelSettings): CustomEndpointRuntimeEndpointResolution {
-	if (isNonEmptyRecord(settings.requestHeaders)) {
+export function resolveAzureRuntimeEndpoint(modelId: string, settings: ICustomEndpointModelSettings, signsIn: boolean): CustomEndpointRuntimeEndpointResolution {
+	const headers = readExtraRequestHeaders(settings.requestHeaders);
+	if (!headers) {
 		return { bridgeReason: 'requestHeaders' };
 	}
 	const url = resolveAzureUrl(modelId, settings.url);
 	if (!url) {
 		return { bridgeReason: 'url' };
 	}
-	return resolveCustomEndpointRuntimeEndpoint({ ...settings, url, apiType: undefined, requestHeaders: undefined });
+	const resolution = resolveCustomEndpointRuntimeEndpoint({ ...settings, url, apiType: undefined, requestHeaders: undefined });
+	// Other endpoints take the token as a bearer token already.
+	const endpoint = resolution.endpoint && signsIn && resolution.endpoint.type === 'azure' ? { endpoint: { ...resolution.endpoint, auth: 'bearer' as const } } : resolution;
+	return withRequestHeaders(endpoint, headers);
 }
 
 function resolveAzureUrl(modelId: string, url: string): string | undefined {
@@ -105,8 +118,4 @@ function resolveAzureUrl(modelId: string, url: string): string | undefined {
 		return `${url}/openai/deployments/${modelId}/chat/completions?api-version=2025-01-01-preview`;
 	}
 	return undefined;
-}
-
-function isNonEmptyRecord(value: unknown): boolean {
-	return typeof value === 'object' && value !== null && Object.keys(value).length > 0;
 }

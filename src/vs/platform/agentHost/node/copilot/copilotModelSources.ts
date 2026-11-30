@@ -101,8 +101,10 @@ export function getCopilotModelSourceModels(source: IAgentModelSource): readonly
 				...(endpoint.wireApi ? { wireApi: endpoint.wireApi } : {}),
 				baseUrl: endpoint.baseUrl,
 				...(endpoint.azureApiVersion ? { azure: { apiVersion: endpoint.azureApiVersion } } : {}),
-				// A static key, never a header: the runtime redacts it, and may echo headers in errors.
-				...(source.credential ? { apiKey: source.credential } : {}),
+				// Never credentials, which a definition can't carry.
+				...(endpoint.headers ? { headers: { ...endpoint.headers } } : {}),
+				// A static credential, never a header: the runtime redacts it, and may echo headers in errors.
+				...(source.credential ? (endpoint.auth === 'bearer' ? { bearerToken: source.credential } : { apiKey: source.credential }) : {}),
 			},
 			runtimeModel: {
 				id: model.id,

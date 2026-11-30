@@ -17,8 +17,8 @@ export const BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT = 'code.visualstudio.com/byok-en
 /**
  * The endpoint that serves a model: the runtime provider `type`, the wire
  * format, and the base URL the runtime appends its API path to. The runtime
- * chooses the auth header from `type`: `google` endpoints use the Gemini
- * Interactions API.
+ * chooses the auth header from `type`, unless `auth` says otherwise: `google`
+ * endpoints use the Gemini Interactions API.
  */
 export type IByokEndpoint = {
 	readonly type: 'openai' | 'azure' | 'anthropic' | 'google';
@@ -28,6 +28,16 @@ export type IByokEndpoint = {
 	readonly baseUrl: string;
 	/** For `azure`: the `api-version` query parameter the runtime adds. */
 	readonly azureApiVersion?: string;
+	/**
+	 * For `anthropic` and `azure`: send the credential as `Authorization: Bearer` rather than the API's
+	 * key header. OpenRouter takes its key that way, and Azure takes a Microsoft account's token.
+	 */
+	readonly auth?: 'bearer';
+	/**
+	 * Other headers each request carries, as VS Code's provider sends them. Never a credential: every
+	 * client of the host can read the definition (see {@link isByokEndpointHeader}).
+	 */
+	readonly headers?: Readonly<Record<string, string>>;
 };
 
 /** A model of a {@link IByokEndpointsDefinition}. */
@@ -194,10 +204,10 @@ function readModel(value: unknown): IByokEndpointModel | undefined {
 }
 
 function readEndpoint(value: unknown): IByokEndpoint | undefined {
-	if (!isRecord(value) || !hasOnlyKeys(value, ['type', 'wireApi', 'baseUrl', 'azureApiVersion'])) {
+	if (!isRecord(value) || !hasOnlyKeys(value, ['type', 'wireApi', 'baseUrl', 'azureApiVersion', 'auth', 'headers'])) {
 		return undefined;
 	}
-	const { type, wireApi, baseUrl, azureApiVersion } = value;
+	const { type, wireApi, baseUrl, azureApiVersion, auth, headers } = value;
 	if ((type !== 'openai' && type !== 'azure' && type !== 'anthropic' && type !== 'google') || typeof baseUrl !== 'string' || !isBaseUrl(baseUrl)) {
 		return undefined;
 	}
@@ -206,12 +216,65 @@ function readEndpoint(value: unknown): IByokEndpoint | undefined {
 		|| !isOptional(azureApiVersion, isApiVersion) || (type !== 'azure' && azureApiVersion !== undefined)) {
 		return undefined;
 	}
+	// OpenAI endpoints already take the credential as a bearer token.
+	if (auth !== undefined && (auth !== 'bearer' || (type !== 'anthropic' && type !== 'azure'))) {
+		return undefined;
+	}
+	if (headers !== undefined && !isHeaders(headers)) {
+		return undefined;
+	}
 	return {
 		type,
 		...(wireApi !== undefined ? { wireApi } : {}),
 		baseUrl,
 		...(azureApiVersion !== undefined ? { azureApiVersion } : {}),
+		...(auth !== undefined ? { auth } : {}),
+		...(headers !== undefined ? { headers: { ...headers } } : {}),
 	};
+}
+
+/**
+ * Headers a definition never carries. The runtime or the HTTP stack sets them,
+ * VS Code's providers drop them, or they carry credentials.
+ */
+const RESERVED_HEADERS: ReadonlySet<string> = new Set([
+	'accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method', 'connection',
+	'content-length', 'content-type', 'cookie', 'date', 'dnt', 'expect', 'forwarded', 'host', 'keep-alive', 'origin',
+	'permissions-policy', 'referer', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'user-agent', 'via',
+	'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-http-method', 'x-http-method-override', 'x-method-override',
+	'openai-intent', 'x-github-api-version', 'x-initiator', 'x-interaction-id', 'x-interaction-type', 'x-onbehalf-extension-id',
+	'x-request-id', 'x-vscode-user-agent-library-version', 'anthropic-version', 'anthropic-beta',
+]);
+
+/** Names that suggest a credential, which a definition must not carry. */
+const CREDENTIAL_HEADER_NAME = /auth|key|token|secret|passw|cookie|session|signature|credential/i;
+
+const MAX_HEADERS = 20;
+const MAX_HEADER_VALUE_LENGTH = 8192;
+
+/**
+ * Whether an endpoint may send the header `name` with `value` from its
+ * definition. Every client of the host can read a definition, so a header that
+ * carries, or may carry, a credential is not allowed: a name that suggests one,
+ * an `Authorization`-style value, or a `${...}` reference to a stored secret.
+ * The other rules match the headers VS Code's providers send: a token name and a
+ * trimmed value without control characters.
+ */
+export function isByokEndpointHeader(name: string, value: unknown): value is string {
+	const lowerName = name.toLowerCase();
+	return name.length <= MAX_STRING_LENGTH && /^[!#$%&'*+\-.0-9A-Z^_`a-z|~]+$/.test(name)
+		&& !RESERVED_HEADERS.has(lowerName) && !lowerName.startsWith('proxy-') && !lowerName.startsWith('sec-') && !CREDENTIAL_HEADER_NAME.test(name)
+		&& typeof value === 'string' && value.length > 0 && value.length <= MAX_HEADER_VALUE_LENGTH && value === value.trim()
+		&& !/[\x00-\x1F\x7F]/.test(value) && !value.includes('${') && !/^(bearer|basic)\s/i.test(value);
+}
+
+function isHeaders(value: unknown): value is Readonly<Record<string, string>> {
+	if (!isRecord(value)) {
+		return false;
+	}
+	const entries = Object.entries(value);
+	const names = new Set(entries.map(([name]) => name.toLowerCase()));
+	return entries.length > 0 && entries.length <= MAX_HEADERS && names.size === entries.length && entries.every(([name, header]) => isByokEndpointHeader(name, header));
 }
 
 /** An http(s) URL with nothing the runtime would drop or send elsewhere: no credentials, query, or fragment. */
