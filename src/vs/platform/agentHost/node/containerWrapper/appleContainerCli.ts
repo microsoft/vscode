@@ -127,15 +127,18 @@ export class NodeAppleContainerCli implements IAppleContainerCli {
 		return new Promise(resolve => {
 			const child = spawn(this._executable, args, { stdio: [options.stdin ? 'inherit' : 'ignore', 'inherit', 'pipe'] });
 			const translator = new AppleErrorTranslator();
-			child.stderr.on('data', (chunk: Buffer) => {
-				const output = translator.write(chunk.toString('utf8'));
-				if (output) {
-					process.stderr.write(output);
+			// After a hangup, the terminal that output would go to is gone.
+			let hungUp = false;
+			const writeError = (text: string) => {
+				if (text && !hungUp) {
+					process.stderr.write(text);
 				}
-			});
+			};
+			child.stderr.on('data', (chunk: Buffer) => writeError(translator.write(chunk.toString('utf8'))));
 			let received: NodeJS.Signals | undefined;
 			const onSignal = (signal: NodeJS.Signals) => {
 				received ??= signal;
+				hungUp ||= signal === 'SIGHUP';
 				child.kill(options.signals === 'forward' ? signal : 'SIGKILL');
 			};
 			const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -149,14 +152,11 @@ export class NodeAppleContainerCli implements IAppleContainerCli {
 				resolve(code);
 			};
 			child.on('error', error => {
-				process.stderr.write(`${error.message}\n`);
+				writeError(`${error.message}\n`);
 				done(127);
 			});
 			child.on('close', (code, signal) => {
-				const rest = translator.end();
-				if (rest) {
-					process.stderr.write(rest);
-				}
+				writeError(translator.end());
 				const exitSignal = received ?? signal;
 				done(code ?? 128 + (exitSignal ? osConstants.signals[exitSignal] : 0));
 			});

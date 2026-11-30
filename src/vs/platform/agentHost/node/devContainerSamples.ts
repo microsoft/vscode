@@ -36,6 +36,8 @@ interface ISampleCommands {
 	readonly linkUserState?: (containerId: string, remoteUser: string, selectorArgs: readonly string[], configuration: Record<string, unknown>, keepExistingFolders: boolean) => Promise<void>;
 	/** Reports that the state volume was added, or the error adding it. */
 	readonly reportUserStateMount?: (error?: unknown) => void;
+	/** Whether the container mounts the shared vscode volume of the server cache, true when omitted. */
+	readonly shareServerCache?: boolean;
 }
 
 export interface IPreparedDevContainerSample {
@@ -226,7 +228,7 @@ export async function prepareDevContainerSample(sample: DevContainerSample, cach
 		const existing = await commands.docker(['ps', '-a', '--format', '{{.State}}', ...getDevContainerSampleLabels(repository).flatMap(label => ['--filter', `label=${label}`])]);
 		keepExistingFolders = existing.code !== 0 || existing.stdout.split(/\r?\n/).some(isDevContainerRunning);
 	}
-	const up = await commands.devcontainer(['up', '--log-level', 'debug', ...cliArgs, '--skip-post-create', '--mount', devContainerServerCacheMount, ...userStateMountArgs]);
+	const up = await commands.devcontainer(['up', '--log-level', 'debug', ...cliArgs, '--skip-post-create', ...commands.shareServerCache === false ? [] : ['--mount', devContainerServerCacheMount], ...userStateMountArgs]);
 	const errors: ParseError[] = [];
 	const result: unknown = parse(up.stdout.trim().split(/\r?\n/).at(-1) ?? '', errors);
 	if (isRecord(result) && typeof result.containerId === 'string' && result.containerId) {

@@ -23,7 +23,7 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { resolveRemoteAgentHostEntryAuthority } from '../../../browser/openInVSCodeUtils.js';
-import { areDevContainerEnvironmentsEnabled, canUseDevContainerEnvironments, DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerWslcEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, IDevContainerEngineOptions, IDevContainerEnvironment, isDevContainerWslcEnabled, isNewDevContainerEngineAvailable, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
+import { areDevContainerEnvironmentsEnabled, canUseDevContainerEnvironments, DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerWslcEnabledSettingId, DevContainerAppleContainerEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, IDevContainerEngineOptions, IDevContainerEnvironment, isDevContainerAppleContainerEnabled, isDevContainerWslcEnabled, isNewDevContainerEngineAvailable, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
 import { getDevContainerSourceEntry, resolveDevContainerSourceConnection } from './devContainerSource.js';
 import type { IRemoteAgentHostSessionsProviderConfig, RemoteAgentHostSessionsProvider } from './remoteAgentHostSessionsProvider.js';
 
@@ -120,7 +120,7 @@ export class DevContainerEnvironments extends Disposable {
 				this._localEngineCheck = undefined;
 				this._updateEnvironmentHosts();
 			}
-			if (e.affectsConfiguration(DevContainerWslcEnabledSettingId)) {
+			if (e.affectsConfiguration(DevContainerWslcEnabledSettingId) || e.affectsConfiguration(DevContainerAppleContainerEnabledSettingId)) {
 				this._localEngineCheck = undefined;
 				this._engineChecks.clear();
 				this._updateEnvironmentHosts();
@@ -142,9 +142,14 @@ export class DevContainerEnvironments extends Disposable {
 			throw new Error(localize('devContainerEnvironment.disabled', "Dev Container environments are not enabled."));
 		}
 		if (!this._environmentHosts.get().has(sourceAddress)) {
-			throw new Error(isDevContainerWslcEnabled(this._configurationService)
-				? localize('devContainerEnvironment.hostUnavailable', "Dev Container environments are not available on this host. Connect to it and make sure Docker or WSL containers are installed.")
-				: localize('devContainerEnvironment.hostUnavailableWithoutWslc', "Dev Container environments are not available on this host. Connect to it and make sure Docker is installed."));
+			const wslcEnabled = isDevContainerWslcEnabled(this._configurationService);
+			throw new Error(isDevContainerAppleContainerEnabled(this._configurationService)
+				? wslcEnabled
+					? localize('devContainerEnvironment.hostUnavailableWithAppleContainer', "Dev Container environments are not available on this host. Connect to it and make sure Docker, WSL containers or Apple container are installed.")
+					: localize('devContainerEnvironment.hostUnavailableWithAppleContainerWithoutWslc', "Dev Container environments are not available on this host. Connect to it and make sure Docker or Apple container is installed.")
+				: wslcEnabled
+					? localize('devContainerEnvironment.hostUnavailable', "Dev Container environments are not available on this host. Connect to it and make sure Docker or WSL containers are installed.")
+					: localize('devContainerEnvironment.hostUnavailableWithoutWslc', "Dev Container environments are not available on this host. Connect to it and make sure Docker is installed."));
 		}
 		const stored: IStoredDevContainerEnvironment = { id: generateUuid(), sourceAddress, name: this._nextName() };
 		// The current host connection is followed explicitly below rather than automatically.
