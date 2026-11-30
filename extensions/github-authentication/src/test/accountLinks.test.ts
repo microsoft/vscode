@@ -10,7 +10,7 @@ import { AccountLinks, IAccountLink } from '../common/accountLinks';
 import { AuthProviderType } from '../github';
 import { Log } from '../common/logger';
 import { SecretStorageMemento } from '../common/secretStorageMemento';
-import { TestSecretStorage } from './testSecretStorage';
+import { rewriteSameValue, TestSecretStorage } from './testSecretStorage';
 
 const STORAGE_KEY = 'github.auth.microsoftAccountLinks';
 
@@ -242,7 +242,7 @@ suite('AccountLinks', () => {
 		secrets.storeError = undefined;
 
 		// Another window writes the same rows, so this window reads the table again.
-		await secrets.store(STORAGE_KEY, JSON.stringify(JSON.parse((await secrets.get(STORAGE_KEY))!), undefined, 1));
+		await rewriteSameValue(secrets, STORAGE_KEY);
 		const read = sinon.stub(secrets, 'get');
 		read.onFirstCall().rejects(new Error('the keychain is locked'));
 		read.callThrough();

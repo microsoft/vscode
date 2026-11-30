@@ -36,3 +36,8 @@ export class TestSecretStorage implements vscode.SecretStorage, vscode.Disposabl
 
 	dispose(): void { this.changes.dispose(); }
 }
+
+/** Another window writing the same rows as a different string, so that every window reads them again. */
+export async function rewriteSameValue(secrets: vscode.SecretStorage, key: string): Promise<void> {
+	await secrets.store(key, JSON.stringify(JSON.parse((await secrets.get(key))!), undefined, 1));
+}

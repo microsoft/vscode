@@ -16,7 +16,7 @@ import { AuthProviderType, GitHubSessionEngine, UriEventHandler } from '../githu
 import { IGitHubServer } from '../githubServer';
 import { createTestExtensionContext } from './testExtensionContext';
 import { TestMemento } from './testMemento';
-import { TestSecretStorage } from './testSecretStorage';
+import { rewriteSameValue, TestSecretStorage } from './testSecretStorage';
 
 interface TestGitHubAuthenticationProvider {
 	readonly _keychain: {
@@ -618,7 +618,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 	test('account links that cannot be read once a request has done its work drop nothing from the answer', async () => {
 		const harness = await monaHeldWhileHubotRestores(async harness => {
 			// Another window writes the same rows, so they are read again, and from now on that read fails.
-			await harness.secrets.store(STORAGE_KEY, JSON.stringify(JSON.parse((await harness.secrets.get(STORAGE_KEY))!), undefined, 1));
+			await rewriteSameValue(harness.secrets, STORAGE_KEY);
 			sinon.stub(harness.secrets, 'get').withArgs(STORAGE_KEY).rejects(new Error('the keychain is locked'));
 		});
 
@@ -647,7 +647,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				signedIn.splice(signedIn.indexOf(MICROSOFT_ACCOUNT), 1);
 				harness.state._microsoftGeneration++;
 				await harness.state.evictUnreachable();
-				await harness.secrets.store(STORAGE_KEY, JSON.stringify(JSON.parse((await harness.secrets.get(STORAGE_KEY))!), undefined, 1));
+				await rewriteSameValue(harness.secrets, STORAGE_KEY);
 				sinon.stub(harness.secrets, 'get').withArgs(STORAGE_KEY).rejects(new Error('the keychain is locked'));
 				return { token: 'gho_hubot', expiresAfter: 7_200_000, account: HUBOT, scopes: renewal.scopes ?? SCOPES };
 			}
@@ -1084,23 +1084,21 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		test('a request at which the account links cannot be read drops nothing and restores nothing new', async () => {
 			const editor = openWindow();
 			const agents = openWindow();
-			const hubot: IGitHubUserInfo = { id: '7', accountName: 'hubot_contoso', avatarUrl: undefined };
-			const hubotLabel = `${hubot.accountName}${ACCOUNT_LABEL_SUFFIX}`;
+			const hubotLabel = `${HUBOT.accountName}${ACCOUNT_LABEL_SUFFIX}`;
 			// Signed in in the Agents window too, so that its row would be restored if it were read.
-			const secondMicrosoftAccount = { id: 'hubot-oid', label: 'hubot@contoso.com' };
-			editor.microsoftAccounts.push(secondMicrosoftAccount);
-			agents.microsoftAccounts.push(secondMicrosoftAccount);
+			editor.microsoftAccounts.push(HUBOT_MICROSOFT_ACCOUNT);
+			agents.microsoftAccounts.push(HUBOT_MICROSOFT_ACCOUNT);
 			// Sessions with more than the renewal window left, so that the request renews nothing.
 			sinon.stub(agents.server, 'renewWithMicrosoft').callsFake(async renewal => {
 				agents.renewals.push(renewal);
-				const account = renewal.gitHubAccountId === hubot.id ? hubot : GITHUB_ACCOUNT;
+				const account = renewal.gitHubAccountId === HUBOT.id ? HUBOT : GITHUB_ACCOUNT;
 				return { token: 'gho_long', expiresAfter: 7_200_000, account, scopes: renewal.scopes ?? SCOPES, authorizationServer: vscode.Uri.parse(authorizationServer) };
 			});
 			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
 			await settle();
 			await agents.engine.getSessions([...SCOPES]);
 			// A second account agreed to elsewhere, which also makes the Agents window read the rows again.
-			await editor.accountLinks.link(secondMicrosoftAccount.label, { id: hubot.id, label: hubot.accountName });
+			await editor.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
 			await settle();
 			const read = sinon.stub(secrets, 'get');
 			read.onFirstCall().rejects(new Error('the keychain is locked'));
@@ -1124,7 +1122,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				renewalsAtFailedRead: [GITHUB_ACCOUNT.id],
 				// Once the rows can be read, the second account is restored.
 				next: [hubotLabel, GITHUB_ACCOUNT_LABEL].sort(),
-				renewals: [GITHUB_ACCOUNT.id, hubot.id],
+				renewals: [GITHUB_ACCOUNT.id, HUBOT.id],
 				announced: [`added ${GITHUB_ACCOUNT_LABEL}`, `added ${hubotLabel}`]
 			});
 		});
