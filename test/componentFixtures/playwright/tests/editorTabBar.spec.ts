@@ -11,8 +11,10 @@ test('Connected defaults do not surface the theme active-top accent', async ({ p
 	const colors = await page.locator('.editor-group-container').evaluate(group => {
 		const activeFill = group.querySelector<HTMLElement>('.tab.active > .tab-fill');
 		const activeEdge = group.querySelector<HTMLElement>('.tab.active > .tab-connected-edge');
-		if (!activeFill || !activeEdge) {
-			throw new Error('Expected an active connected tab fill and edge');
+		// The shared outline paints each shoulder and its connector as one stroke.
+		const shoulderStroke = group.querySelector<SVGPathElement>('.connected-tab-outline path');
+		if (!activeFill || !activeEdge || !shoulderStroke) {
+			throw new Error('Expected an active connected tab fill, edge, and shoulder stroke');
 		}
 		const groupStyle = getComputedStyle(group);
 		const leftShoulder = getComputedStyle(activeFill, '::before');
@@ -25,7 +27,7 @@ test('Connected defaults do not surface the theme active-top accent', async ({ p
 				bottom: leftShoulder.bottom,
 				height: leftShoulder.height,
 				radius: leftShoulder.borderBottomRightRadius,
-				color: leftShoulder.borderBottomColor,
+				color: getComputedStyle(shoulderStroke).stroke,
 			},
 		};
 	});
