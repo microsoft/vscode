@@ -14168,6 +14168,43 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('shows a pull request recorded as an artifact of another repository on the chat that recorded it', () => {
+			const provider = createProviderWithPullRequestModels();
+			const directory = URI.file('/work/vscode');
+			const session = setupMultiChatSession(provider, 'other-repository-pr-icon', [directory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'other-repository-pr-icon').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer-1');
+			const discovered: SessionState['_meta'] = { githubData: { [directory.toString()]: { owner: 'microsoft', repo: 'vscode' } } };
+			const chats = [
+				makeChatSummary(defaultChat, 'Main', ProtocolSessionStatus.Idle, [directory.toString()]),
+				makeChatSummary(peerChat, 'Peer', ProtocolSessionStatus.Idle, [directory.toString()]),
+			];
+			const vscePullRequest = { id: 'vsce-pr', chat: defaultChat, type: SessionArtifactType.PullRequest, label: 'VSCE PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode-vsce/pull/7' };
+			const readIcons = (artifacts: Parameters<typeof withSessionArtifacts>[1]) => {
+				agentHost.setSessionState('other-repository-pr-icon', 'copilotcli', makeState(chats, { defaultChat, meta: withSessionArtifacts(discovered, artifacts) }));
+				return {
+					session: session.completedStateIcon?.get()?.id,
+					main: session.mainChat.get().completedStateIcon?.get()?.id,
+					peer: session.chats.get().find(chat => chat.resource.fragment === 'peer-1')?.completedStateIcon?.get()?.id,
+				};
+			};
+
+			const recordedByMain = readIcons([vscePullRequest]);
+			// The folder's GitHub info stays scoped to its own repository.
+			const mainFolders = describeFolderGitHubInfo(session.mainChat.get());
+			const recordedByPeer = readIcons([{ ...vscePullRequest, chat: peerChat }]);
+			const referencedByMain = readIcons([{ ...vscePullRequest, isArtifact: false }]);
+
+			const openIcon = computePullRequestIcon(GitHubPullRequestState.Open).id;
+			assert.deepStrictEqual({ recordedByMain, mainFolders, recordedByPeer, referencedByMain }, {
+				recordedByMain: { session: openIcon, main: openIcon, peer: undefined },
+				mainFolders: [{ activePullRequest: undefined, pullRequests: [], issues: undefined }],
+				recordedByPeer: { session: undefined, main: undefined, peer: openIcon },
+				referencedByMain: { session: undefined, main: undefined, peer: undefined },
+			});
+		});
+
 		test('leaves a recorded pull request that another folder discovered to that folder', () => {
 			const provider = createProviderWithPullRequestModels();
 			const sessionDirectory = URI.file('/work/vscode');
