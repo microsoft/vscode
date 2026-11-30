@@ -68,7 +68,7 @@ import { readSlashCommandResource, type ISlashCommandResource } from '../../../.
 import { IRemoteAgentHostService } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostClientConnectionKind, agentHostClientConnectionKindValidator } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
+import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { resolveAgentHostSessionTrustFolders } from '../../../../../../platform/agentHost/common/agentHostWorkspaceTrust.js';
 import { CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/toolSearchConstants.js';
@@ -83,7 +83,7 @@ import { BackgroundWorkKind, ConfirmationOptionKind, CustomizationType, JsonPrim
 import { compareProtocolVersions } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, ChatTurnStartedAction, isChatAction, type ChatInputCompletedAction, type ClientChatAction, type ClientSessionAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { AuthenticateTargetKind, AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
-import { ChangesetStatus, ChatOriginKind, getSessionChatResource, getErrorResponsePart, getInlineToolInput, getTurnError, isChatReadOnly, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, SessionStatus, StateComponents, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, TurnState, mergeSessionWithDefaultChat, readSessionScratchFolders, readSessionWorkspaceless, type ChatState, type ISessionFileDiff, type ISessionWithDefaultChat, type ICompletedToolCall, type InputRequestResponsePart, type MarkdownResponsePart, type Message, type MessageAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type ModelSelection, type PendingMessage, type ReasoningResponsePart, type RootState, type ChatInputAnswer, type ChatInputQuestion, type ChatSummary, type SessionState, type StringOrMarkdown, type ToolCallPendingConfirmationState, type ToolCallResponsePart, type ToolCallRunningState, type ToolCallState, type ToolInput, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ChangesetStatus, ChatOriginKind, getSessionChatResource, getErrorResponsePart, getInlineToolInput, getTurnError, isChatReadOnly, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, SessionStatus, StateComponents, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, TurnState, mergeSessionWithDefaultChat, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionWorkspaceless, type ChatState, type ISessionFileDiff, type ISessionWithDefaultChat, type ICompletedToolCall, type InputRequestResponsePart, type MarkdownResponsePart, type Message, type MessageAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type ModelSelection, type PendingMessage, type ReasoningResponsePart, type RootState, type ChatInputAnswer, type ChatInputQuestion, type ChatSummary, type SessionState, type StringOrMarkdown, type ToolCallPendingConfirmationState, type ToolCallResponsePart, type ToolCallRunningState, type ToolCallState, type ToolInput, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -100,7 +100,7 @@ import { IWorkbenchAssignmentService } from '../../../../../services/assignment/
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { isVirtualResource } from '../../../../../../platform/workspace/common/virtualWorkspace.js';
-import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { isSavedWorkspace, IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalChatService, type IChatTerminalOutputSource, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
@@ -157,7 +157,7 @@ import { getAgentSessionProviderIcon } from '../agentSessions.js';
 import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService } from './agentHostActiveClientService.js';
 import { IAgentHostMcpAppToolsService } from './agentHostMcpAppToolsService.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from './agentHostCustomizationService.js';
-import { IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from './agentHostSessionWorkingDirectoryResolver.js';
+import { IAgentHostSessionCreation, IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from './agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostSessionWorkingDirectorySynchronizer } from './agentHostSessionWorkingDirectorySynchronizer.js';
 import { IAgentHostShellInitSynchronizer } from './agentHostShellInitSynchronizer.js';
 import { IAgentHostNewSessionFolderService, computeWorkingDirectories } from './agentHostNewSessionFolderService.js';
@@ -178,7 +178,7 @@ import { ICopilotHomeService } from '../../../../../services/environment/common/
 import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
-import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterPickSettled, previousModelRouted, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
+import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecisionChat, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -1501,6 +1501,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/** Active session subscriptions, keyed by backend session URI string. */
 	private readonly _sessionSubscriptions = new Map<string, IReference<IAgentSubscription<SessionState>>>();
+	/** The sensitive-edit locations this client last asserted on each session, kept as long as its {@link _sessionSubscriptions} entry. */
+	private readonly _assertedSensitiveEditLocations = new Map<string, readonly IChatSensitiveEditLocation[]>();
 	/**
 	 * Working-directory synchronizer registrations, keyed by session URI. Each
 	 * lives exactly as long as that session's {@link _sessionSubscriptions} entry.
@@ -2316,7 +2318,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				if (this._isInvocationAbandoned(cancellationToken)) {
 					return {};
 				}
-				if (trustFolders !== undefined && !await this._ensureFoldersTrusted(trustFolders, () => trustInteractionRequired = true)) {
+				if (trustFolders !== undefined && !await this._ensureFoldersTrusted(trustFolders.folders, trustFolders.workspaceFile, () => trustInteractionRequired = true)) {
 					return {};
 				}
 			}
@@ -2352,7 +2354,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			if (this._isInvocationAbandoned(cancellationToken)) {
 				return {};
 			}
-			const sensitiveEditLocationsConfig = this._getSensitiveEditLocationsConfig(request.sessionResource, existingState);
 
 			// On-device models: a chat bound to an installed model that isn't loaded keeps its draft.
 			if (!this._isSubagentChat(this._resolveSessionUri(request.sessionResource).toString(), invocationChat) && !request.acceptedConfirmationData?.length && !request.rejectedConfirmationData?.length
@@ -2380,7 +2381,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const model = imported?.model ?? this._createModelSelection(request.userSelectedModelId, request.modelConfiguration);
 				const initialConfig = {
 					...this._provisionalService.getInitialSessionConfig(),
-					...sensitiveEditLocationsConfig,
+					...this._getNewSessionSensitiveEditLocationsConfig(sessionKey, request.sessionResource),
 					...this._config.resolveInitialSessionConfig?.(request.sessionResource),
 					...request.agentHostSessionConfig,
 				};
@@ -2415,11 +2416,15 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 				// Recompute settings-derived security config before each turn; draft picks and
 				// Agents-window request config layer on top.
-				const sessionConfig = {
-					...sensitiveEditLocationsConfig,
+				const sessionConfig: Record<string, unknown> = {
+					...this._getSensitiveEditLocationsUpdate(sessionKey, request.sessionResource, existingState),
 					...this._config.resolveInitialSessionConfig?.(request.sessionResource),
 					...request.agentHostSessionConfig,
 				};
+				// A draft is offered the worktree folders before the host knows its folders; the created session may not be
+				if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, SessionConfigKey.WorktreeFolders)) {
+					delete sessionConfig[SessionConfigKey.WorktreeFolders];
+				}
 				if (Object.keys(sessionConfig).length > 0) {
 					this._dispatchAction(resolvedSession, {
 						type: ActionType.SessionConfigChanged,
@@ -4379,6 +4384,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		});
 		const responseParts$ = derived(reader => turn$.read(reader)?.responseParts ?? []);
 		const usage$ = derived(reader => turn$.read(reader)?.usage);
+		const modelRouterDecisionChat$ = derived(reader => readModelRouterDecisionChat(responseParts$.read(reader)));
 		const routerPickSettled$ = derived(reader => isModelRouterPickSettled(mergedState$.read(reader)?.turns ?? [], opts.turnId, modelRouterNameFromModelId(turn$.read(reader)?.message.model?.id)));
 		const previousRouted$ = derivedOpts({ equalsFn: equals }, reader => previousModelRouted(mergedState$.read(reader)?.turns ?? [], opts.turnId));
 		store.add(autorun(reader => {
@@ -4540,7 +4546,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const turn = turn$.read(reader);
 				const selectedModelId = turn?.message?.model?.id;
 				const resolution = this._createTurnModelLookup(opts.sessionResource, selectedModelId, this._hideAutoExplainability.read(reader))
-					.toAutoModeResolution?.(usage$.read(reader), lastAutoModeResolution !== undefined && !lastAutoModeResolution.resolved, previousRouted$.read(reader));
+					.toAutoModeResolution?.(usage$.read(reader), lastAutoModeResolution !== undefined && !lastAutoModeResolution.resolved, previousRouted$.read(reader), modelRouterDecisionChat$.read(reader));
 				// An unresolved row is skipped for a slash command, and for a model router that already picked for this chat.
 				const skipUnresolved = !resolution?.resolved && (turn?.message.text.startsWith('/') || routerPickSettled$.read(reader));
 				if (!resolution || skipUnresolved || equals(lastAutoModeResolution, resolution)) {
@@ -4560,7 +4566,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const MCP_STARTING_GRACE_MS = 5000;
 
 				let didAppend = false;
-				const hasContent$ = responseParts$.map(r => r.length > 0);
+				const hasContent$ = responseParts$.map(r => r.some(part => !isModelRouterDecisionPart(part)));
 				const hasServersStarting$ = mcpStarting$.map(s => s.length > 0);
 				const serversStartingInput = observableValue('mcpStartingServersInput', constObservable<IChatMcpStartingServer[]>([]));
 
@@ -5009,6 +5015,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		opts: IObserveTurnOptions,
 		subagentContext: ISubagentContext,
 	): void {
+		if (isModelRouterDecisionPart(part$.get())) {
+			return;
+		}
 		const initial = part$.get().toolCall;
 		// The snapshot renders a settled tool call as a serialized part, which
 		// cannot be adopted. A live invocation for it would duplicate the card
@@ -5344,7 +5353,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 		}));
 		this._refreshToolAuthenticationServerName(invocation, opts.sessionResource);
-		store.add(this._customizationService.onDidChangeCustomizations(() => this._refreshToolAuthenticationServerName(invocation, opts.sessionResource)));
+		// Server names matter only while the tool waits for authentication. Listening for every
+		// tool call would keep one listener per call on the shared emitter until the turn ends.
+		const waitingForAuthentication = derived(reader => invocation.state.read(reader).type === IChatToolInvocation.StateKind.WaitingForAuthentication);
+		store.add(autorun(reader => {
+			if (waitingForAuthentication.read(reader)) {
+				reader.store.add(this._customizationService.onDidChangeCustomizations(() => this._refreshToolAuthenticationServerName(invocation, opts.sessionResource)));
+			}
+		}));
 	}
 
 	private _refreshToolAuthenticationServerName(invocation: ChatToolInvocation, sessionResource: URI): void {
@@ -7382,7 +7398,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/** Creates a new backend session and subscribes to its state. */
 	private async _createAndSubscribe(sessionResource: URI, model: ModelSelection | undefined, config?: Record<string, unknown>, importConversation?: IAgentHostImportConversation, onFailureStage?: (stage: AgentHostInvocationFailureStage) => void, cancellationToken: CancellationToken = CancellationToken.None): Promise<URI> {
 		const requestedSession = this._resolveSessionUri(sessionResource);
-		const meta = this._provisionalService.getInitialSessionMetadata(sessionResource);
+		const initialMeta = this._provisionalService.getInitialSessionMetadata(sessionResource);
+		const creation = this._resolveSessionCreation(sessionResource);
+		const meta = creation?.metadata ? { ...initialMeta, ...creation.metadata } : initialMeta;
 
 		this._logService.trace(`[AgentHost] Creating new session, model=${model?.id ?? '(default)'}, provider=${this._config.provider}`);
 
@@ -8119,7 +8137,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const modelName = knownModel ? displayName(knownModel) : rawBilledId && isCopilotFusionTier(rawBilledId) ? fusionModelName(rawBilledId) : rawBilledId;
 				return modelId && modelName ? { modelId, modelName, ...(runtimeModelConfiguration ? { runtimeModelConfiguration } : {}) } : undefined;
 			},
-			toAutoModeResolution: (usage, settlesPendingRow, previousRouted) => {
+			toAutoModeResolution: (usage, settlesPendingRow, previousRouted, decisionChat) => {
 				const routed = readUsageInfoMeta(usage).modelRouted;
 				if (routed) {
 					// A chat keeps its route when the route moves to another model, such as a family's newer version or a fallback.
@@ -8127,8 +8145,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					const kept = routed.kept && !switchedFrom;
 					// A turn with no effort ran on its model's default.
 					const effortChangedFrom = kept && previousRouted && previousRouted.effort !== routed.effort ? { effort: previousRouted.effort } : undefined;
-					// A turn that stayed on its model and effort has nothing new to report, but a row already showing "picking a model" still has to settle.
-					if (kept && !effortChangedFrom && !settlesPendingRow) {
+					// A turn that stayed on its model and effort has nothing new to report, but a row already showing "picking a model" still has to settle, and a decision still has its chat to open.
+					if (kept && !effortChangedFrom && !settlesPendingRow && !decisionChat) {
 						return undefined;
 					}
 					const routedModel = lookupRawModel(routed.chosenModel);
@@ -8145,6 +8163,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						defaulted: routed.defaulted,
 						kept: kept || undefined,
 						...(effortChangedFrom ? { effortChangedFrom } : {}),
+						...(decisionChat ? { decisionChat } : {}),
 					};
 				}
 				if (isModelRouterModelId(fallbackRawModelId)) {
@@ -8188,26 +8207,54 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			?? this._workspaceContextService.getWorkspace().folders[0]?.uri;
 	}
 
-	private _getSensitiveEditLocationsConfig(sessionResource: URI, existingState: SessionState | undefined): Record<string, readonly IChatSensitiveEditLocation[]> {
-		const desired = mergeChatSensitiveEditLocations(...this._resolveSessionWorkingDirectoryRoots(sessionResource).map(resource => {
+	private _getSensitiveEditLocations(sessionResource: URI): readonly IChatSensitiveEditLocation[] {
+		return mergeChatSensitiveEditLocations(...this._resolveSessionWorkingDirectoryRoots(sessionResource).map(resource => {
 			const overrides = { resource };
 			return getChatSensitiveEditLocations(
 				this._configurationService.getValue<unknown>(ChatHookFilesLocationsSettingId, overrides),
 				this._configurationService.getValue<unknown>(ChatAgentFilesLocationsSettingId, overrides),
 			);
 		}));
-		const current = existingState?.config?.values[SessionConfigKey.SensitiveEditLocations];
-		return (desired.length > 0 || (current !== undefined && !equals(current, desired)))
-			? { [SessionConfigKey.SensitiveEditLocations]: desired }
-			: {};
+	}
+
+	private _getNewSessionSensitiveEditLocationsConfig(sessionKey: string, sessionResource: URI): Record<string, readonly IChatSensitiveEditLocation[]> {
+		const desired = this._getSensitiveEditLocations(sessionResource);
+		this._assertedSensitiveEditLocations.set(sessionKey, desired);
+		return desired.length > 0 ? { [SessionConfigKey.SensitiveEditLocations]: desired } : {};
+	}
+
+	/**
+	 * The sensitive-edit locations to assert before a turn of an existing session, from its live state. Other clients of
+	 * the session can compute different locations from their settings: on its first turn, or once its settings change, this
+	 * client sets exactly its own; otherwise it only adds those missing, so that it never drops another client's.
+	 */
+	private _getSensitiveEditLocationsUpdate(sessionKey: string, sessionResource: URI, fallbackState: SessionState | undefined): Record<string, readonly IChatSensitiveEditLocation[]> {
+		const key = SessionConfigKey.SensitiveEditLocations;
+		const desired = this._getSensitiveEditLocations(sessionResource);
+		const current = (this._getRawSessionState(sessionKey) ?? fallbackState)?.config?.values[key];
+		const asserted = this._assertedSensitiveEditLocations.get(sessionKey);
+		this._assertedSensitiveEditLocations.set(sessionKey, desired);
+		const next = asserted && equals(asserted, desired) ? mergeChatSensitiveEditLocations(readChatSensitiveEditLocations(current), desired) : desired;
+		return equals(current, next) || (current === undefined && next.length === 0) ? {} : { [key]: next };
 	}
 
 	/** `undefined` is preserved for createSession to let the host choose its working directories. */
 	private _resolveRequestedWorkingDirectories(sessionResource: URI): readonly URI[] | undefined {
 		const primary = this._resolveRequestedWorkingDirectory(sessionResource);
+		// A session created in several folders names them, its working directory first. The trust gate before the
+		// session is created reads them here too.
+		const creation = this._resolveSessionCreation(sessionResource);
+		if (primary && creation && creation.workingDirectories.length > 1 && isEqual(creation.workingDirectories[0], primary)) {
+			return this._hostAddressableWorkingDirectories(creation.workingDirectories);
+		}
 		return this._hostAddressableWorkingDirectories(
 			computeWorkingDirectories(primary, this._workspaceContextService.getWorkspace().folders.map(folder => folder.uri), this._getRootState(), this._config.provider)
 		);
+	}
+
+	private _resolveSessionCreation(sessionResource: URI): IAgentHostSessionCreation | undefined {
+		// Optional call: partial resolvers registered by other session types may not implement it
+		return this._isNewSessionResource(sessionResource) ? this._workingDirectoryResolver.resolveCreation?.(sessionResource) : undefined;
 	}
 
 	/** Matches the sessions provider's quick-chat and user-folder customization scopes. */
@@ -8292,7 +8339,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * Resolves persisted workspace-trust roots, excluding a quick chat's internal scratch directory but not any added folders.
 	 * New sessions and unresolved persisted roots fall back to the requested/workspace folders.
 	 */
-	private async _resolveSessionTrustFolders(sessionResource: URI, token: CancellationToken): Promise<readonly URI[] | undefined> {
+	private async _resolveSessionTrustFolders(sessionResource: URI, token: CancellationToken): Promise<{ readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined> {
 		if (!this._isNewSessionResource(sessionResource)) {
 			// Read the authoritative session state once — prefer already-hydrated
 			// handler-level state, otherwise the eager/connection-level state — so
@@ -8306,10 +8353,22 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				state = await this._readEagerlyCreatedSessionState(backendSession, token) ?? state;
 			}
 			if (state && (readSessionWorkspaceless(state._meta) || state.workingDirectories !== undefined)) {
-				return resolveAgentHostSessionTrustFolders(state, this._workspaceTrustManagementService);
+				// Persisted folders are host URIs; map them to client space so a remote host's folders aren't gated as local ones.
+				return this._withSavedWorkspaceFile(await resolveAgentHostSessionTrustFolders(state, this._workspaceTrustManagementService, resource => this._config.connection.resourceUris.fromAgentHost(resource)), state._meta);
 			}
 		}
-		return this._resolveRequestedWorkingDirectories(sessionResource) ?? [];
+		return this._withSavedWorkspaceFile(this._resolveRequestedWorkingDirectories(sessionResource) ?? [], this._resolveSessionCreation(sessionResource)?.metadata);
+	}
+
+	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in. */
+	private _withSavedWorkspaceFile(folders: readonly URI[] | undefined, meta: Record<string, unknown> | undefined): { readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined {
+		if (!folders) {
+			return undefined;
+		}
+		const recorded = readSessionMultiRootMetadata(meta)?.workspaceFile;
+		// Recorded in the host's URI space, as the folders are
+		const workspaceFile = recorded ? this._config.connection.resourceUris.fromAgentHost(URI.parse(recorded)) : undefined;
+		return { folders, workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this._environmentService) ? workspaceFile : undefined };
 	}
 
 	/**
@@ -8318,10 +8377,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * is checked for all folders in parallel and only untrusted folders are prompted
 	 * for, one at a time.
 	 */
-	private async _ensureFoldersTrusted(folders: readonly URI[], onInteractionRequired: () => void): Promise<boolean> {
+	private async _ensureFoldersTrusted(folders: readonly URI[], workspaceFile: URI | undefined, onInteractionRequired: () => void): Promise<boolean> {
 		const message = localize('agentHost.workspaceTrust', "AI features are currently only supported in trusted workspaces.");
 		const localFolders = folders.filter(folder => folder.scheme === Schemas.file);
-		if (localFolders.length === 0) {
+		const localWorkspaceFile = workspaceFile?.scheme === Schemas.file ? workspaceFile : undefined;
+		if (localFolders.length === 0 && !localWorkspaceFile) {
 			if (!this._workspaceTrustManagementService.isWorkspaceTrusted()) {
 				onInteractionRequired();
 			}
@@ -8330,25 +8390,30 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		// Check every folder's trust in parallel so an already-trusted session (the
 		// common case) returns immediately without prompting or sequential awaits.
-		const trustInfos = await Promise.all(localFolders.map(folder => this._workspaceTrustManagementService.getUriTrustInfo(folder)));
+		const trustInfos = await Promise.all([...localFolders, ...localWorkspaceFile ? [localWorkspaceFile] : []].map(uri => this._workspaceTrustManagementService.getUriTrustInfo(uri)));
 		const untrustedFolders = localFolders.filter((_, index) => !trustInfos[index].trusted);
-		if (untrustedFolders.length === 0) {
+		const isWorkspaceFileUntrusted = !!localWorkspaceFile && !trustInfos[localFolders.length].trusted;
+		if (untrustedFolders.length === 0 && !isWorkspaceFileUntrusted) {
 			return true;
 		}
 
-		// Prompt for each untrusted folder one at a time (trust dialogs are modal).
 		// A folder in the open workspace is gated via whole-workspace trust (matching
-		// extension-host chat); others via per-resource trust.
-		for (const folder of untrustedFolders) {
-			if (!this._workspaceContextService.getWorkspaceFolder(folder) || !this._workspaceTrustManagementService.isWorkspaceTrusted()) {
+		// extension-host chat); the others are asked for together, in one request.
+		const workspaceFolders = untrustedFolders.filter(folder => this._workspaceContextService.getWorkspaceFolder(folder));
+		const otherFolders = untrustedFolders.filter(folder => !this._workspaceContextService.getWorkspaceFolder(folder));
+		if (workspaceFolders.length) {
+			if (!this._workspaceTrustManagementService.isWorkspaceTrusted()) {
 				onInteractionRequired();
 			}
-			const trusted = this._workspaceContextService.getWorkspaceFolder(folder)
-				? await this._workspaceTrustRequestService.requestWorkspaceTrust({ message })
-				: await this._workspaceTrustRequestService.requestResourcesTrust({ uri: folder, message });
-			if (!trusted) {
+			if (!await this._workspaceTrustRequestService.requestWorkspaceTrust({ message })) {
 				return false;
 			}
+		}
+		// The saved workspace file is trusted with them, as an editor window trusts a workspace
+		const uri = otherFolders[0] ?? (isWorkspaceFileUntrusted ? localWorkspaceFile : undefined);
+		if (uri) {
+			onInteractionRequired();
+			return !!await this._workspaceTrustRequestService.requestResourcesTrust({ uri, uris: otherFolders, workspaceFile: localWorkspaceFile, message });
 		}
 		return true;
 	}
@@ -9065,6 +9130,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (this._hasOtherSessionHold(sessionUri)) {
 			return;
 		}
+		this._assertedSensitiveEditLocations.delete(sessionUri);
 		const ref = this._sessionSubscriptions.get(sessionUri);
 		if (ref) {
 			this._sessionSubscriptions.delete(sessionUri);
@@ -9264,6 +9330,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			ref.dispose();
 		}
 		this._sessionSubscriptions.clear();
+		this._assertedSensitiveEditLocations.clear();
 		for (const ref of this._defaultChatSubscriptions.values()) {
 			ref.dispose();
 		}
