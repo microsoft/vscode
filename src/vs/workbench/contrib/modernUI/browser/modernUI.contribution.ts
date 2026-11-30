@@ -18,6 +18,7 @@ import { COMPACT_NOTIFICATION_ROW_HEIGHT, DEFAULT_NOTIFICATION_ROW_HEIGHT, setNo
 import { DEFAULT_PANE_HEADER_SIZE, setGlobalPaneHeaderSize } from '../../../../base/browser/ui/splitview/paneview.js';
 import { CONNECTED_EDITOR_TABS_CLASS } from '../../../browser/parts/editor/editor.js';
 import { LayoutDensityMenu } from '../../../browser/actions/layoutDensityActions.js';
+import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
 
 /** Reduced scrollbar size (px) applied when Modern UI is on. */
 const MODERN_UI_SCROLLBAR_SIZE = 8;
@@ -71,7 +72,15 @@ MenuRegistry.appendMenuItem(MenuId.GlobalActivity, {
 	submenu: LayoutDensityMenu,
 	group: '2_configuration',
 	order: 8,
-	when: ContextKeyExpr.equals(`config.${LayoutSettings.MODERN_UI}`, true),
+	// While named layouts are enabled, the layout control in the title bar offers it, if the title bar shows the layout control
+	when: ContextKeyExpr.and(
+		ContextKeyExpr.equals(`config.${LayoutSettings.MODERN_UI}`, true),
+		ContextKeyExpr.or(
+			ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true),
+			ContextKeyExpr.equals(`config.${LayoutSettings.LAYOUT_ACTIONS}`, false),
+			IsSessionsWindowContext
+		)
+	),
 });
 
 /**
