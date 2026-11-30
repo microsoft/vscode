@@ -20,6 +20,7 @@ import { AccountHandle, RequestError } from '../types.js';
 import { parseGitHubRequestId } from './headers.js';
 import { getNextPagePath } from './pagination.js';
 import { ApiRequest, ApiResponse, BufferedApiRequestProvider, parseRequest } from './request.js';
+import { pathSegment } from './routing.js';
 import { SchemaError } from './schema.js';
 
 const gitHubDotComOrigin = new URL(GITHUB_DOT_COM_API_BASE_URI).origin;
@@ -90,7 +91,8 @@ export class LocalMissionControlRequestProvider extends BufferedApiRequestProvid
 
 	protected async execute(request: Omit<ApiRequest, 'body'>, cancellationToken: CancellationToken, bodyText?: string): Promise<ApiResponse<string | undefined>> {
 		const metadata = parseRequest(request);
-		if (metadata.method === 'HEAD' || metadata.method === 'PUT' || metadata.redirect || metadata.responseBody === 'json'
+		const ports = /^\/environments\/(?<environmentId>[^/?#]+)\/ports(?:\/(?<port>[1-9]\d{0,4}))?$/.exec(metadata.path)?.groups;
+		if (metadata.method === 'HEAD' || metadata.method === 'PUT' && !ports || metadata.redirect || metadata.responseBody === 'json'
 			|| metadata.method === 'GET' && bodyText !== undefined || /[\t]/.test(metadata.path)) {
 			throw new GitHubRequestError('Invalid Mission Control operation', 'validation');
 		}
@@ -106,8 +108,26 @@ export class LocalMissionControlRequestProvider extends BufferedApiRequestProvid
 		if (sealing && (!this.endpoint.identityApiBaseUri || metadata.method !== 'POST' || bodyText === undefined)) {
 			throw new GitHubRequestError('No approved Mission Control sealing endpoint is configured for this operation', 'validation');
 		}
+		if (ports) {
+			let environmentId: string;
+			try {
+				environmentId = decodeURIComponent(ports.environmentId);
+			} catch {
+				throw new GitHubRequestError('Invalid environment identifier encoding', 'validation');
+			}
+			if (/[\/\\]/.test(environmentId) || pathSegment(environmentId) !== ports.environmentId
+				|| !this.endpoint.portsApiBaseUri
+				|| (ports.port === undefined
+					? metadata.method !== 'GET' || bodyText !== undefined
+					: Number(ports.port) > 65535 || (metadata.method === 'PUT'
+						? bodyText !== '{"visibility":"private"}'
+						: metadata.method !== 'DELETE' || bodyText !== undefined))) {
+				throw new GitHubRequestError('Invalid or unconfigured environment port operation', 'validation');
+			}
+		}
 		const endpoint = feed ? { ...this.endpoint, apiBaseUri: this.endpoint.feedApiBaseUri! }
-			: identity || sealing ? { ...this.endpoint, apiBaseUri: this.endpoint.identityApiBaseUri! } : this.endpoint;
+			: identity || sealing ? { ...this.endpoint, apiBaseUri: this.endpoint.identityApiBaseUri! }
+				: ports ? { ...this.endpoint, apiBaseUri: this.endpoint.portsApiBaseUri! } : this.endpoint;
 		// Model catalogs use the API version that exposes token-pricing metadata.
 		const apiVersion = metadata.method === 'GET' && metadata.path === '/swe/models' ? '2026-06-01' : endpoint.apiVersion;
 		const { url } = resolveReadApiUrl(endpoint.apiBaseUri, metadata.path);
