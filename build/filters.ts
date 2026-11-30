@@ -72,7 +72,6 @@ export const unicodeFilter = Object.freeze<string[]>([
 	'!extensions/copilot/**',
 
 	'!src/vs/base/browser/dompurify/**',
-	'!src/vs/workbench/services/textMate/browser/wasm/**',
 	'!src/vs/workbench/services/keybinding/browser/keyboardLayouts/**',
 	'!src/vs/workbench/contrib/terminal/common/scripts/psreadline/**',
 
@@ -93,7 +92,6 @@ export const indentationFilter = Object.freeze<string[]>([
 	'!src/vs/base/browser/dompurify/*',
 	'!src/vs/base/common/lit-html/**',
 	'!src/vs/base/common/signals-core/**',
-	'!src/vs/workbench/services/textMate/browser/wasm/**',
 	'!src/vs/base/common/marked/marked.js',
 	'!src/vs/base/common/semver/semver.js',
 	'!src/vs/base/node/terminateProcess.sh',
@@ -229,7 +227,6 @@ export const copyrightFilter = Object.freeze<string[]>([
 	// vendored third-party libraries
 	'!src/vs/base/common/lit-html/**',
 	'!src/vs/base/common/signals-core/**',
-	'!src/vs/workbench/services/textMate/browser/wasm/**',
 
 	// extensions/copilot has its own code style
 	'!extensions/copilot/**',

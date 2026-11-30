@@ -270,7 +270,7 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 		let onigLib: Promise<IOnigLib>;
 		if (this._useTextMateWasm) {
 			this._logService.info('[TextMate] using the WebAssembly build of vscode-textmate');
-			vscodeTextmate = await getTextMateWasm();
+			vscodeTextmate = await getTextMateWasm(this._environmentService.isBuilt);
 			onigLib = createTextMateWasmOnigLib();
 		} else {
 			const [jsTextmate, vscodeOniguruma] = await Promise.all([importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'), this._getVSCodeOniguruma()]);

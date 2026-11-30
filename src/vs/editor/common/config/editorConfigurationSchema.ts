@@ -97,6 +97,12 @@ const editorConfiguration: IConfigurationNode = {
 			default: 20_000,
 			description: nls.localize('maxTokenizationLineLength', "Lines above this length will not be tokenized for performance reasons")
 		},
+		'editor.textMateWebAssembly': {
+			type: 'boolean',
+			default: false,
+			description: nls.localize('editor.textMateWebAssembly', "Controls whether TextMate grammars are tokenized by the WebAssembly build of the Rust port of vscode-textmate instead of its JavaScript implementation. Requires a window reload."),
+			tags: ['experimental'],
+		},
 		'editor.experimental.asyncTokenization': {
 			type: 'boolean',
 			default: true,
@@ -112,12 +118,6 @@ const editorConfiguration: IConfigurationNode = {
 			type: 'boolean',
 			default: false,
 			description: nls.localize('editor.experimental.asyncTokenizationVerification', "Controls whether async tokenization should be verified against legacy background tokenization. Might slow down tokenization. For debugging only."),
-			tags: ['experimental'],
-		},
-		'editor.textMateWebAssembly': {
-			type: 'boolean',
-			default: false,
-			description: nls.localize('editor.textMateWebAssembly', "Controls whether TextMate grammars are tokenized by the WebAssembly build of the Rust port of vscode-textmate instead of its JavaScript implementation. Requires a window reload."),
 			tags: ['experimental'],
 		},
 		'editor.experimental.treeSitterTelemetry': {

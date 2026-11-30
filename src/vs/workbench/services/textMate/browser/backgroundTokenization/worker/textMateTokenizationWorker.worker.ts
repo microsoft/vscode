@@ -13,7 +13,7 @@ import { TextMateWorkerTokenizer } from './textMateWorkerTokenizer.js';
 import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { IWebWorkerServerRequestHandler, IWebWorkerServer } from '../../../../../../base/common/worker/webWorker.js';
 import { TextMateWorkerHost } from './textMateWorkerHost.js';
-import { createTextMateWasm, createTextMateWasmOnigLib } from '../../textMateWasm.js';
+import { createTextMateWasmOnigLib, loadTextMateWasm } from '../../textMateWasm.js';
 import { ISerializedAnnotation } from '../../../../../../editor/common/model/tokens/annotations.js';
 import { IFontTokenOption } from '../../../../../../editor/common/textModelEvents.js';
 
@@ -24,7 +24,7 @@ export function create(workerServer: IWebWorkerServer): TextMateTokenizationWork
 export interface ICreateData {
 	grammarDefinitions: IValidGrammarDefinitionDTO[];
 	onigurumaWASMUri: string;
-	/** When set, tokenize with the WebAssembly build of vscode-textmate that this ES module loads. */
+	/** When set, tokenize with `vscode-textmate/wasm`, whose `.wasm` is at this URI. */
 	textMateWasmUri?: string;
 }
 
@@ -63,7 +63,7 @@ export class TextMateTokenizationWorker implements IWebWorkerServerRequestHandle
 	private _getTextMateLib(): Promise<typeof import('vscode-textmate')> {
 		if (!this._textMateLib) {
 			this._textMateLib = this._textMateWasmUri
-				? createTextMateWasm(this._textMateWasmUri)
+				? loadTextMateWasm(this._textMateWasmUri)
 				: importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js');
 		}
 		return this._textMateLib;
