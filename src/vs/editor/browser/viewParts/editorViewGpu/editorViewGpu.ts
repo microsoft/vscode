@@ -1003,12 +1003,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * runs, and the space of width-only injected text (an inlay hint's
 	 * `paddingLeft`/`paddingRight`). Overlapping decorations combine their
 	 * classes like the DOM's `LineDecorationsNormalizer`, and the browser's
-	 * cascade resolves each combination. Decorations whose CSS needs DOM
-	 * rendering (borders, text decoration lines other than solid underlines
-	 * and line-throughs, font changes, pseudo-element content) are left out,
-	 * so the text keeps its token paint: the DOM view lines hold no text in
-	 * this mode, so nothing falls back to them. Lines the last decoration query
-	 * did not cover get only their injected text's paint; they are off screen.
+	 * cascade resolves each combination. Of each, only the paint the renderer
+	 * can draw applies (see `resolveInlineStyle`): the DOM view lines hold no
+	 * text in this mode, so nothing falls back to them. Lines the last
+	 * decoration query did not cover get only their injected text's paint;
+	 * they are off screen.
 	 */
 	private _inlineStyleRuns(viewLineNumber: number, lineData: ViewLineData): Pick<ILineTextStyle, 'gaps'> & { runs: IInlineStyleRun[] } {
 		const regular = this._inlineDecorations.get(viewLineNumber);

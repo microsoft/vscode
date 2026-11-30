@@ -232,16 +232,32 @@ rules outrank those on the DOM span. Their `text-decoration-color` becomes
 the token's `decorationColor` unless it is `currentcolor`, so a deprecated
 call is struck through in the editor foreground, not its text color.
 
-Decorations whose CSS the GPU cannot draw in place of DOM text are left out, so
-their text keeps its token paint: backgrounds, borders, outlines, other text
-decoration lines (wavy, dotted or dashed lines, overlines, and underlines at
-the default position, such as `goto-definition-link`'s), padding or margins,
-font size or family, letter spacing, other font weights, `display` changes,
-shadows and filters, and `::before`/`::after` content of an `inlineClassName`
-(for `beforeContentClassName`/`afterContentClassName`, see below). Width-only
-injected text is left out too. The DOM view lines hold no text in this mode, so
-nothing falls back to them; these need a DOM fallback for the affected spans
-(planned).
+With a renderer that draws inline boxes, a class's background, padding, corner
+radii and `vertical-align: middle` become a box around each of its token spans
+(inlay hints), and width-only injected text becomes empty space. A border is
+not drawn, but its width is added to the box's padding, so the text after it
+moves as in the DOM, and the background reaches under it. The box's background
+fades with the class's opacity.
+
+The rest of a class's CSS, which the GPU cannot draw in place of DOM text, is
+left out, and the parts above still apply: borders and outlines, background
+images, other text decoration lines (dotted, wavy or dashed lines, overlines,
+and underlines at the default position, such as `goto-definition-link`'s and
+the extension API's `textDecoration`), margins, font size or family, letter
+spacing, `display` changes, shadows and filters, and `::before`/`::after`
+content of an `inlineClassName` (for `beforeContentClassName` and
+`afterContentClassName`, see below). Font weights from 600 are drawn bold.
+Text with `opacity: 0` or `visibility: hidden` is drawn invisible and keeps
+its width, as in the DOM. Text that `display: none` or `font-size: 0`
+collapses stays visible, because the renderer can't take its width away and
+an invisible gap mid-line would be worse. `ghost-text-hidden`, on the rest of
+the line a multi-line suggestion moves, sets both `opacity: 0` and
+`font-size: 0`, so that text is invisible but keeps its space at the line's
+end. Short ghost text is grey and italic without its dotted underline, and
+bordered ghost text (`editorGhostText.border`, which high-contrast themes set)
+has no box. The DOM view lines hold no text in this mode, so nothing falls back
+to them; drawing the rest needs a DOM fallback for the affected spans or
+renderer support.
 
 High-contrast themes color selected text with `editor.selectionForeground`, as
 `ViewLine` does with `inline-selected-text` spans. It is applied last, over
