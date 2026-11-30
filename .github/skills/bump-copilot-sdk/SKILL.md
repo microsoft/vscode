@@ -78,7 +78,7 @@ printf 'registry=%s\n' "$FEED" > "$TMPDIR/vscode-feed.npmrc"
 artifacts-npm-credprovider -c "$TMPDIR/vscode-feed.npmrc"
 ```
 
-If `artifacts-npm-credprovider` isn't installed, install it with the first command of the root `setup-feed` script. If sign-in needs the user, ask them to complete it. See "Package feed authentication" in `.github/copilot-instructions.md`.
+If `artifacts-npm-credprovider` isn't installed, install it with the first command of the root `setup-feed` script. If sign-in needs the user, ask them to complete it. This does what `npm run reauth-feed` does, but for the VS Code feed even when it isn't the user's default registry; don't run `setup-feed`, which changes that default.
 
 Before continuing, check the lockfile diff. It should change only `@microsoft/copilot-sdk` and its eight `@microsoft/copilot-sdk-<platform>` packages, and contain no `tarball:` entries. If other packages changed, find out why.
 
