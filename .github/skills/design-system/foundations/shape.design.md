@@ -79,7 +79,9 @@ Prefer a continuous border or path through a curved-to-straight join. If layers 
 
 At zero radius, give the whole square junction to one run. Meeting centerlines alone can still leave overlapping stroke rectangles.
 
-Do not leave a full baseline beneath a reverse curve or mask the overlap with a theme background.
+When a straight run must continue beneath a curve, the curve's layer may cover it only with the fill of the surface it sits on, from the same variable that surface uses. That keeps every theme consistent with one stroke per pixel. A hard-coded or theme-specific color is a patch, and an occluder only works over an opaque fill; otherwise end the run at the tangent.
+
+Keep each curve, including its stroke, inside every ancestor that clips it. A clip that removes a curve's last rows leaves a chamfered corner and lets the run beneath show through.
 
 <a id="shape-connected"></a>
 ## Connected shapes
@@ -99,14 +101,14 @@ Arcs meet straight runs at the same point and tangent direction. Circular arcs p
 If `L < 0`, change the available height, insets, or component-owned fit policy. Independently normalizing radii on separate CSS boxes cannot guarantee a compatible pair.
 
 1. Establish the visible fill, stroke centerline, strip baseline, clipping viewport, and enclosing frame in one coordinate space.
-2. Derive each reverse curve together with its outward horizontal run. The connector begins at the curve's horizontal tangent, never underneath the curve.
+2. Derive each reverse curve together with its outward horizontal run. The curve ends on the baseline's row inside the clipping viewport. The visible connector begins at its horizontal tangent; any run beneath the curve stays covered as described in [Strokes sit on the curve](#shape-stroke).
 3. Join the cap at the vertical tangent. Account for border-box versus centerline radii and preserve any independent top accent.
 4. Assign the enclosing frame only its part of the exterior. A flush first tab may omit its leading shoulder; an inset tab may need a concentric cap.
 5. Keep the same construction when selection, density, direction, wrapping, sticky regions, or overflow changes the visible boundary.
 
-Implement this construction once and reuse it for every connected-tab strip. Hosts supply layout and theme colors as inputs, not separate radius or overlap patches.
+Apply this construction to every connected-tab strip from the shared radius, stroke, and color tokens. Express it in CSS so selection, density, direction, and zoom update with the cascade in the same frame; tab switching and resizing shouldn't need layout reads or observers. Hosts supply layout and theme colors, not separate radius or overlap patches.
 
-Use the [editor tab fixtures](../../../../src/vs/workbench/test/browser/componentFixtures/editor/tabs.fixture.ts) to check density, wrapping, sticky regions, accents, and clipping.
+Use the [editor tab fixtures](../../../../src/vs/workbench/test/browser/componentFixtures/editor/tabs.fixture.ts) to check density, wrapping, sticky regions, accents, and clipping, and the [Agents panel tab fixtures](../../../../src/vs/sessions/test/browser/panelTabs.fixture.ts) for a strip whose title area clips its shoulders.
 
 <a id="shape-optical"></a>
 ## Optical details
@@ -121,7 +123,7 @@ Respect semantic customizations, including zero, only within their contract. `ed
 
 - Predict the visible result from the relationship; include an independent-control or clipping counterexample.
 - Inspect reference edges and both curve-to-straight joins for brightness, gaps, thickness, and silhouette.
-- Expose double painting with a translucent diagnostic stroke; inspect normal themes separately.
+- Expose double painting with a translucent diagnostic stroke; inspect normal themes separately. High Contrast shows clipped curves as flattened corners.
 - Check selection, density, direction, fractional scales, overflow, wrapping, sticky regions, and accents where applicable.
 - Preserve focus, high contrast, clipping, hit targets, and the scope of semantic zero-radius customizations.
 
