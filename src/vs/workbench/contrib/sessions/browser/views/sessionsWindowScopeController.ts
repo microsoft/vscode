@@ -225,7 +225,10 @@ export class SessionsAgentsModeStartPick extends Disposable implements IWorkbenc
 
 	/**
 	 * Starts a new session in the folder an empty window was opened in Agents mode for, or in the default folder of its
-	 * `.code-workspace` file with that workspace selected, once the window has restored.
+	 * `.code-workspace` file with that workspace selected, once the window has restored. A workspace file the workspaces
+	 * service does not know is opened in it first, as the new session's workspace picker only selects a workspace it knows.
+	 * The pick of such a file was made under the file's name before it was read, so while it is still picked, it is labelled
+	 * by the workspace's name.
 	 */
 	private async openNewStartSession(startScope: URI): Promise<void> {
 		await this.lifecycleService.when(LifecyclePhase.Restored);
@@ -234,7 +237,8 @@ export class SessionsAgentsModeStartPick extends Disposable implements IWorkbenc
 			await this.sessionsService.openNewSession({ folderUri: startScope, cancelRestore: true });
 			return;
 		}
-		const workspace = this.sessionWorkspacesService.getWorkspace(workspaceFile) ?? await this.sessionWorkspacesService.resolveWorkspaceFile(workspaceFile);
+		const workspace = this.sessionWorkspacesService.getWorkspace(workspaceFile) ?? await this.sessionWorkspacesService.openWorkspace(workspaceFile);
+		SessionsListFilters.relabelStoredInboxWorkspaceRow(this.storageService, this.logService, this.uriIdentityService.extUri, workspaceFile, workspace.name);
 		const folderUri = workspace.folders.at(0);
 		if (folderUri) {
 			await this.sessionsService.openNewSession({ folderUri, workspaceConfig: { uri: workspace.uri, name: workspace.name, folders: workspace.folders }, cancelRestore: true });

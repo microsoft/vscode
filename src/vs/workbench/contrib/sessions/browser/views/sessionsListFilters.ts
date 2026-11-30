@@ -423,7 +423,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	private static pickInInboxScope(scope: IInboxScope, workspace: IInboxWorkspaceFilter | undefined, extUri: IExtUri): IInboxScope | undefined {
 		const { environment, workspace: current } = scope;
 		const keepsEnvironment = !workspace || !environment || environment.id === workspace.environment;
-		if (!scope.session && keepsEnvironment && (workspace ? current && current !== 'none' && SessionsListFilters.isSameWorkspace(current, workspace, extUri) : current === undefined)) {
+		const unchanged = workspace
+			? !!current && current !== 'none' && SessionsListFilters.isSameWorkspace(current, workspace, extUri) && (!workspace.workspaceRow || current.label === workspace.label)
+			: current === undefined;
+		if (!scope.session && keepsEnvironment && unchanged) {
 			return undefined;
 		}
 		return { environment: keepsEnvironment ? environment : undefined, workspace };
@@ -437,6 +440,14 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		const scope = SessionsListFilters.pickInInboxScope(SessionsListFilters.readStoredInboxScope(storageService, logService), workspace, extUri);
 		if (scope) {
 			SessionsListFilters.storeInboxScope(storageService, scope.workspace !== undefined || scope.environment !== undefined ? JSON.stringify(scope) : undefined);
+		}
+	}
+
+	/** Labels the window's stored pick of the workspace row of `workspaceFile` by `label`, while that row is still picked. */
+	static relabelStoredInboxWorkspaceRow(storageService: IStorageService, logService: ILogService, extUri: IExtUri, workspaceFile: URI, label: string): void {
+		const { session, workspace } = SessionsListFilters.readStoredInboxScope(storageService, logService);
+		if (!session && workspace && workspace !== 'none' && workspace.workspaceRow && workspace.label !== label && extUri.isEqual(URI.parse(workspace.resource), workspaceFile)) {
+			SessionsListFilters.pickStoredInboxWorkspace(storageService, logService, extUri, SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, label));
 		}
 	}
 
@@ -605,7 +616,8 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 
 	/**
 	 * Picks `workspace` as the user would in the scope bar, keeping the picked environment unless the workspace is in another.
-	 * `undefined` picks All Workspaces. Does nothing when `workspace` is already picked in a matching environment.
+	 * `undefined` picks All Workspaces. Does nothing when `workspace` is already picked in a matching environment, except that
+	 * a {@link IInboxWorkspaceFilter.workspaceRow workspace row} picked again under another label takes that label.
 	 */
 	pickInboxWorkspace(workspace: IInboxWorkspaceFilter | undefined): void {
 		const scope = SessionsListFilters.pickInInboxScope(this._inboxScope, workspace, this.uriIdentityService.extUri);

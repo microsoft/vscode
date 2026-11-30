@@ -128,7 +128,7 @@ suite('Sessions list actions', () => {
 			.some(item => item.command.id === commandId && !!item.when?.evaluate({ getValue: <T>(key: string) => context[key] as T }));
 	}
 
-	test('in an editor window in Agents mode, offers Open in New Window on local folder, workspace and repository rows only', () => {
+	test('in an editor window in Agents mode, offers Open in New Window on rows on this computer only: folders, workspace files and repositories with a local folder', () => {
 		const registrations = new DisposableStore();
 		try {
 			registrations.add(registerSessionsListActions());
@@ -156,7 +156,7 @@ suite('Sessions list actions', () => {
 		}
 	});
 
-	test('in Agents mode, opens a new empty window in the mode, scoped to the root folder of a local section', async () => {
+	test('in Agents mode, opens a new empty window in the mode, scoped to a row on this computer, and nothing for a cloud-only repository row', async () => {
 		const registrations = new DisposableStore();
 		try {
 			registrations.add(registerSessionsListActions());
@@ -179,15 +179,18 @@ suite('Sessions list actions', () => {
 			// The rows under the Workspaces header: a workspace file and a folder, which have no root folder of their own
 			await runOn({ id: 'workspace:agents', label: 'agents', sessions: [], workspace: { uri: URI.file('/work/agents.code-workspace'), known: true } });
 			await runOn({ id: 'workspace:other', label: 'other', sessions: [], workspace: { uri: URI.file('/work/other'), known: false } });
+			// A repository row with a local folder scopes the new window to that folder; a cloud-only one has none and opens nothing
+			await runOn({ id: 'repository:microsoft/vscode', label: 'vscode', sessions: [worktree], rootFolder: repo });
+			await runOn({ id: 'repository:microsoft/cloud', label: 'cloud', sessions: [] });
 
 			assert.deepStrictEqual(opened, [
 				// The section's root folder, never a worktree, as the scope of an empty window; not as the window's own folder
 				'empty, forceReuseWindow: undefined, scope: file:///work/repo',
-				// The scope of a window in the mode picks among local sessions: a remote section opens its folder, as outside the mode
-				'folder vscode-agent-host:/work/repo, forceNewWindow: true',
+				// The scope of a window in the mode picks among local sessions: a remote section is not offered the action there and opens nothing
 				// A workspace row scopes the new window to its workspace file, a folder row to its folder
 				'empty, forceReuseWindow: undefined, scope: file:///work/agents.code-workspace',
 				'empty, forceReuseWindow: undefined, scope: file:///work/other',
+				'empty, forceReuseWindow: undefined, scope: file:///work/repo',
 			]);
 		} finally {
 			registrations.dispose();
