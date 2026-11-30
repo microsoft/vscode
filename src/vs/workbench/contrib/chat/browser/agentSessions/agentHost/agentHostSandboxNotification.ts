@@ -839,8 +839,10 @@ export class AgentHostSandboxNotification extends Disposable {
 				}
 				// An unknown exit code (a host terminal without shell integration, a closed
 				// terminal, or Check Again) means the command may still be running, so the
-				// next one must not be typed into it; checking again settles what is left.
+				// next one must not be typed into it; checking again settles what is left,
+				// and a later attempt opens a fresh terminal.
 				if (exitCode === undefined) {
+					this._repairTerminal = undefined;
 					break;
 				}
 			}

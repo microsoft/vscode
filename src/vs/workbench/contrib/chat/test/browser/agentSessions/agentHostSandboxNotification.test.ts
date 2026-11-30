@@ -2824,6 +2824,29 @@ suite('AgentHostSandboxNotification', () => {
 			});
 		});
 
+		(isWeb ? test.skip : test)('does not reuse a terminal whose command may still be running when trying again', async () => {
+			let terminalsCreated = 0;
+			instantiationService.stub(ITerminalService, new class extends mock<ITerminalService>() {
+				override async createTerminal() {
+					terminalsCreated++;
+					return testTerminal('integrated');
+				}
+				override setActiveInstance() { }
+				override async revealTerminal() { }
+			});
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			sandboxCommandExitCode = undefined;
+			reports = [missingSlirp, missingSlirp, missingSlirp];
+			await invokeAction(service, 'Repair');
+			await invokeAction(service, 'Install');
+			await invokeAction(service, 'Try Again');
+			await invokeAction(service, 'Install');
+			assert.deepStrictEqual({ commands: sandboxCommands.length, terminalsCreated }, { commands: 2, terminalsCreated: 2 });
+		});
+
 		(isWeb ? test.skip : test)('installs in an integrated terminal and restarts the local host from the notification', async () => {
 			const subscription = store.add(new TestSubscription());
 			subscription.setValue([unavailableReason]);

@@ -72,6 +72,14 @@ interface IAgentHostPtyRegistration extends IDisposable {
 	setPty(pty: AgentHostPty): void;
 }
 
+/**
+ * A command lifecycle event of the pty keyed by {@link key}. `isNew` is false for a command the terminal already
+ * reported, or one replayed from its history when the pty attached.
+ */
+type AgentHostPtyCommandLifecycleEvent =
+	| { readonly kind: 'executed'; readonly key: string; readonly commandId: string; readonly isNew: boolean }
+	| { readonly kind: 'finished'; readonly key: string; readonly commandId: string; readonly exitCode: number | undefined };
+
 /** What is known of an agent host terminal from its creation. */
 interface IAgentHostTerminalRegistration {
 	/** The terminal URI its pty is keyed by. */
@@ -159,9 +167,10 @@ export interface IAgentHostTerminalService {
 	isCommandExecuting(instance: ITerminalInstance): boolean | undefined;
 
 	/**
-	 * Fires with the exit code of each shell command that finishes in the given agent host terminal, as its host
-	 * reports it: these terminals have no command detection of their own. Returns `undefined` when the terminal is
-	 * not an agent host terminal.
+	 * Fires once, with the exit code of the first shell command that starts in the given agent host terminal after
+	 * the caller subscribes, when its host reports that this command finished: these terminals have no command
+	 * detection of their own. Commands replayed from the terminal's history are not taken for it. Returns
+	 * `undefined` when the terminal is not an agent host terminal.
 	 */
 	onDidFinishCommand(instance: ITerminalInstance): Event<number | undefined> | undefined;
 
@@ -217,7 +226,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	 */
 	private readonly _creatingInstanceKeys = new Map<IShellLaunchConfig, IAgentHostTerminalRegistration>();
 	private readonly _pendingRevives = new Map<string, Promise<ITerminalInstance>>();
-	private readonly _onDidFinishPtyCommand = this._register(new Emitter<{ readonly key: string; readonly exitCode: number | undefined }>());
+	private readonly _onDidPtyCommandEvent = this._register(new Emitter<AgentHostPtyCommandLifecycleEvent>());
 
 	constructor(
 		@ITerminalService private readonly _terminalService: ITerminalService,
@@ -520,7 +529,9 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	/** Creates the registration that owns the pty produced for {@link key}. */
 	private _createPtyRegistration(key: string, clientId: string): IAgentHostPtyRegistration {
 		let pty: AgentHostPty | undefined;
-		let commandFinishedListener: IDisposable | undefined;
+		const commandListeners = new DisposableStore();
+		// Every command id this terminal reported, so a replayed command is not mistaken for one that just started.
+		const knownCommandIds = new Set<string>();
 		let isDisposed = false;
 		return {
 			setPty: value => {
@@ -529,8 +540,13 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					return;
 				}
 				pty = value;
-				commandFinishedListener?.dispose();
-				commandFinishedListener = value.onCommandFinished(e => this._onDidFinishPtyCommand.fire({ key, exitCode: e.exitCode }));
+				commandListeners.clear();
+				commandListeners.add(value.onCommandExecuted(e => {
+					const isNew = e.replay !== 'attach' && !knownCommandIds.has(e.commandId);
+					knownCommandIds.add(e.commandId);
+					this._onDidPtyCommandEvent.fire({ kind: 'executed', key, commandId: e.commandId, isNew });
+				}));
+				commandListeners.add(value.onCommandFinished(e => this._onDidPtyCommandEvent.fire({ kind: 'finished', key, commandId: e.commandId, exitCode: e.exitCode })));
 				this._activePtys.set(key, { pty, clientId });
 			},
 			dispose: () => {
@@ -538,7 +554,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					return;
 				}
 				isDisposed = true;
-				commandFinishedListener?.dispose();
+				commandListeners.dispose();
 				if (this._activePtys.get(key)?.pty === pty) {
 					this._activePtys.delete(key);
 				}
@@ -614,8 +630,26 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		if (key === undefined) {
 			return undefined;
 		}
-		// The pty may start after the caller subscribes, and reconnection may replace it: follow the key, not one pty.
-		return Event.map(Event.filter(this._onDidFinishPtyCommand.event, e => e.key === key), e => e.exitCode);
+		// Like the chat terminal tool, take the first command that starts after subscribing as the caller's and match
+		// its completion by command id. The pty may start after the caller subscribes, and reconnection may replace
+		// it, so follow the terminal's key rather than one pty.
+		return (listener, thisArgs, disposables) => {
+			let commandId: string | undefined;
+			let finished = false;
+			return this._onDidPtyCommandEvent.event(e => {
+				if (finished || e.key !== key) {
+					return;
+				}
+				if (e.kind === 'executed') {
+					if (commandId === undefined && e.isNew) {
+						commandId = e.commandId;
+					}
+				} else if (e.commandId === commandId) {
+					finished = true;
+					listener.call(thisArgs, e.exitCode);
+				}
+			}, undefined, disposables);
+		};
 	}
 
 	markCommandPending(instance: ITerminalInstance): void {

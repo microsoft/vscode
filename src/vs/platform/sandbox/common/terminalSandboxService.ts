@@ -106,7 +106,8 @@ export interface ISandboxDependencyInstallOptions {
 	focusTerminal(terminal: ISandboxDependencyInstallTerminal): Promise<void>;
 	/**
 	 * The command-finished events of a terminal whose shell integration is not on the terminal itself, such as an
-	 * agent host terminal, whose host reports when a command finishes. Called with the command's exit code.
+	 * agent host terminal, whose host reports when a command finishes. Called once, with the exit code of the
+	 * command that starts in the terminal after subscribing.
 	 */
 	onDidFinishCommand?(terminal: ISandboxDependencyInstallTerminal): Event<number | undefined> | undefined;
 }
