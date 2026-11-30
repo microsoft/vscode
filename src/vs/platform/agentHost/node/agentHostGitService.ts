@@ -19,7 +19,6 @@ import { killTree } from '../../../base/node/processes.js';
 import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { IFileService } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
-import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { FileEditKind, type ISessionFileDiff, type ISessionGitState } from '../common/state/sessionState.js';
 import { buildGitBlobUri } from './gitDiffContent.js';
 import { CheckoutBlockedByLocalChangesError, EMPTY_TREE_OBJECT, IAddWorktreeOptions, IAgentHostGitService, IAgentHostGitWorktree, IBranch, IBranchDiffSafetyInfo, ICommitOptions, IRefQuery, IComputeSessionFileDiffsOptions, IDefaultBranch, IGitRemote, IPullOptions, IPushOptions, GitRefType, IRemoteBranch, GitRef, ITag, Branch, IWorktreeFileProgress, IDetachedHead, BaseBranch, parseBaseBranchRef, WorktreeAddError, IAddWorktreeResult } from '../common/agentHostGitService.js';
@@ -27,14 +26,8 @@ import { LRUCache } from '../../../base/common/map.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { localize } from '../../../nls.js';
 import { firstParallel, Limiter, timeout } from '../../../base/common/async.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
 import { derived, observableValueOpts, type IObservable } from '../../../base/common/observable.js';
 import { createWorktreeSymlink } from './worktreeSymlink.js';
-import { AgentHostGitCoalesceReadsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
-import { AgentHostGitCoalesceReadsSettingId } from '../common/agentService.js';
-import { IAgentConfigurationService } from './agentConfigurationService.js';
-import { AgentHostSettingExperimentTrigger } from './agentHostSettingExperimentTrigger.js';
-import { AgentHostGitReadTelemetry, type GitReadArm } from './agentHostGitReadTelemetry.js';
 
 /**
  * `git worktree remove`/`prune` can transiently fail — or, worse, exit 0 while
@@ -59,15 +52,6 @@ const GET_REFS_TIMEOUT_MS = 30_000;
 /** Budget for a git command that doesn't set its own, so that an unresponsive remote can't hang a caller. */
 const GIT_COMMAND_TIMEOUT_MS = 30_000;
 
-/** How many read-only git commands the host runs at once. Slow reads that pile up make each other slower, so the rest wait for a free slot. */
-const MAX_CONCURRENT_GIT_READS = 8;
-
-/** How long the same read-only command fails fast after it timed out, instead of waiting out the timeout again. */
-const GIT_READ_TIMEOUT_COOLDOWN_MS = 10_000;
-
-/** Git subcommands that only read, so identical concurrent calls can share one process. */
-const READ_ONLY_GIT_SUBCOMMANDS = new Set(['status', 'rev-parse', 'show-ref', 'for-each-ref', 'merge-base', 'rev-list', 'ls-files', 'diff', 'show', 'cat-file', 'ls-tree', 'log']);
-
 /** Beyond this many changed paths, stat-ing them costs about as much as the diff the fingerprint would save. */
 const MAX_FINGERPRINTED_CHANGED_PATHS = 2000;
 
@@ -81,7 +65,7 @@ const GIT_LFS_DISABLED_CONFIG = ['-c', 'filter.lfs.process=', '-c', 'filter.lfs.
 const INDEX_REFRESH_MAX_ATTEMPTS = 5;
 const INDEX_REFRESH_RETRY_DELAY_MS = 200;
 
-export class AgentHostGitService extends Disposable implements IAgentHostGitService {
+export class AgentHostGitService implements IAgentHostGitService {
 	declare readonly _serviceBrand: undefined;
 
 	/** The timeout of the git commands that don't set their own; tests shorten it to observe it quickly. */
@@ -94,23 +78,12 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 	private readonly _pendingRepositoryRoots = new Map<string, Promise<URI | undefined>>();
 	private readonly _indexPaths = new LRUCache<string, string>(100);
 	private readonly _pendingBranches = new Map<string, Promise<Branch | undefined>>();
-	private readonly _gitReadLimiter = this._register(new Limiter<string | undefined>(MAX_CONCURRENT_GIT_READS));
-	private readonly _pendingGitReads = new Map<string, Map<string, Promise<string | undefined>>>();
-	private readonly _timedOutGitReads = new Map<string, number>();
-	private readonly _coalesceReadsTrigger: AgentHostSettingExperimentTrigger;
-	private readonly _readTelemetry: AgentHostGitReadTelemetry;
 
 	constructor(
 		@IFileService private readonly _fileService: IFileService,
 		@INativeEnvironmentService private readonly _environmentService: INativeEnvironmentService,
 		@ILogService private readonly _logService: ILogService,
-		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
-		@ITelemetryService telemetryService: ITelemetryService,
-	) {
-		super();
-		this._coalesceReadsTrigger = this._register(new AgentHostSettingExperimentTrigger(AgentHostGitCoalesceReadsSettingId, _configurationService, telemetryService));
-		this._readTelemetry = this._register(new AgentHostGitReadTelemetry(telemetryService));
-	}
+	) { }
 
 	async getCurrentBranch(workingDirectory: URI): Promise<string | undefined> {
 		return (await this._runGit(workingDirectory, ['branch', '--show-current']))?.trim()
@@ -839,7 +812,7 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 	}
 
 	async hasUncommittedChanges(workingDirectory: URI): Promise<boolean> {
-		const output = await this._runGitStatus(workingDirectory, ['--porcelain'], false);
+		const output = await this._runGitStatus(workingDirectory, ['--porcelain']);
 		return !!output && output.trim().length > 0;
 	}
 
@@ -1590,10 +1563,6 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		await this._runGit(repositoryRoot, ['update-ref', ref, newOid], { throwOnError: true });
 	}
 
-	flushTelemetry(): void {
-		this._readTelemetry.flush();
-	}
-
 	async deleteRefs(repositoryRoot: URI, refs: readonly string[]): Promise<void> {
 		if (refs.length === 0) {
 			return;
@@ -1602,21 +1571,16 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		// invocation. Each command is `delete SP <ref> NUL [<expected_oid>] NUL`;
 		// we omit the expected oid so already-missing refs don't fail the batch.
 		const stdin = refs.map(ref => `delete ${ref}\x00\x00`).join('');
-		this._invalidatePendingReads();
-		try {
-			await new Promise<void>((resolve) => {
-				const proc = cp.execFile('git', ['update-ref', '--stdin', '-z'], { cwd: repositoryRoot.fsPath, timeout: 10_000 }, () => {
-					// Tolerate non-zero exits — missing refs are not fatal for cleanup.
-					resolve();
-				});
-				// git can exit before it reads stdin (e.g. not a repository); without a
-				// handler the resulting EPIPE is an uncaught error.
-				proc.stdin?.on('error', () => { });
-				proc.stdin?.end(stdin);
+		await new Promise<void>((resolve) => {
+			const proc = cp.execFile('git', ['update-ref', '--stdin', '-z'], { cwd: repositoryRoot.fsPath, timeout: 10_000 }, () => {
+				// Tolerate non-zero exits — missing refs are not fatal for cleanup.
+				resolve();
 			});
-		} finally {
-			this._invalidatePendingReads();
-		}
+			// git can exit before it reads stdin (e.g. not a repository); without a
+			// handler the resulting EPIPE is an uncaught error.
+			proc.stdin?.on('error', () => { });
+			proc.stdin?.end(stdin);
+		});
 	}
 
 	async revParse(repositoryRoot: URI, expression: string): Promise<string | undefined> {
@@ -1886,106 +1850,16 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		return { hasChanges: unmerged.trim().length > 0, ...(Number.isFinite(count) ? { count } : {}) };
 	}
 
-	private _runGitStatus(workingDirectory: URI, args: readonly string[], failFastAfterTimeout = true): Promise<string | undefined> {
+	private _runGitStatus(workingDirectory: URI, args: readonly string[]): Promise<string | undefined> {
 		// Background status probes must not contend with mutating git commands for index.lock.
-		return this._runGit(workingDirectory, ['status', ...args], { env: { GIT_OPTIONAL_LOCKS: '0' }, failFastAfterTimeout });
+		return this._runGit(workingDirectory, ['status', ...args], { env: { GIT_OPTIONAL_LOCKS: '0' } });
 	}
 
 	protected _runGit(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions): Promise<string | undefined> {
-		if (!isShareableGitRead(args, options)) {
-			return this._runGitMutation(workingDirectory, args, options);
-		}
-
-		// Reported before the arms diverge, so that control and treatment reach it alike.
-		this._coalesceReadsTrigger.report();
-		if (!this._configurationService.getRootValue(platformRootSchema, AgentHostGitCoalesceReadsConfigKey)) {
-			return this._runMeasuredGitRead('passthrough', () => this._spawnGit(workingDirectory, args, options));
-		}
-
-		const directoryKey = extUriBiasedIgnorePathCase.getComparisonKey(workingDirectory);
-		const readKey = JSON.stringify([args, options?.env, options?.timeout, options?.throwOnError, options?.maxBuffer]);
-		let pendingReads = this._pendingGitReads.get(directoryKey);
-		const pending = pendingReads?.get(readKey);
-		if (pending) {
-			return this._runMeasuredGitRead('coalesced', () => {
-				this._readTelemetry.readShared();
-				return pending;
-			});
-		}
-
-		const timedOutAt = this._timedOutGitReads.get(`${directoryKey}\0${readKey}`);
-		if (timedOutAt !== undefined && options?.failFastAfterTimeout && !options.throwOnError) {
-			if (Date.now() - timedOutAt < GIT_READ_TIMEOUT_COOLDOWN_MS) {
-				this._logService.trace(`[agentHostGitService] > git ${args.join(' ')} skipped: it timed out moments ago`);
-				this._readTelemetry.readRequested('coalesced');
-				this._readTelemetry.readSkipped();
-				return Promise.resolve(undefined);
-			}
-			this._timedOutGitReads.delete(`${directoryKey}\0${readKey}`);
-		}
-
-		if (!pendingReads) {
-			pendingReads = new Map();
-			this._pendingGitReads.set(directoryKey, pendingReads);
-		}
-		const reads = pendingReads;
-		const queuedAt = Date.now();
-		const read = this._runMeasuredGitRead('coalesced', () => this._gitReadLimiter.queue(() => {
-			const waitMs = Date.now() - queuedAt;
-			if (waitMs > 0) {
-				this._readTelemetry.readQueued(waitMs);
-			}
-			return this._spawnGit(workingDirectory, args, options, () => {
-				this._timedOutGitReads.set(`${directoryKey}\0${readKey}`, Date.now());
-				if (this._timedOutGitReads.size > 100) {
-					this._timedOutGitReads.delete(this._timedOutGitReads.keys().next().value!);
-				}
-			});
-		}));
-		reads.set(readKey, read);
-		const forget = () => {
-			if (reads.get(readKey) === read) {
-				reads.delete(readKey);
-			}
-			if (reads.size === 0 && this._pendingGitReads.get(directoryKey) === reads) {
-				this._pendingGitReads.delete(directoryKey);
-			}
-		};
-		read.then(forget, forget);
-		return read;
+		return this._spawnGit(workingDirectory, args, options);
 	}
 
-	private async _runMeasuredGitRead(arm: GitReadArm, run: () => Promise<string | undefined>): Promise<string | undefined> {
-		this._readTelemetry.readRequested(arm);
-		const startedAt = Date.now();
-		try {
-			return await run();
-		} finally {
-			this._readTelemetry.readCompleted(Date.now() - startedAt);
-		}
-	}
-
-	/** Runs a git command that may change what a read sees; reads that began before it must not be shared with reads after it. */
-	private async _runGitMutation(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions): Promise<string | undefined> {
-		const invalidates = !isGitObjectOnlyWrite(args, options);
-		if (invalidates) {
-			this._invalidatePendingReads();
-		}
-		try {
-			return await this._spawnGit(workingDirectory, args, options);
-		} finally {
-			if (invalidates) {
-				this._invalidatePendingReads();
-			}
-		}
-	}
-
-	/** Linked worktrees share refs, so a command in one directory can change what a read in another sees: no pending read of any directory may be joined afterwards. */
-	private _invalidatePendingReads(): void {
-		this._pendingGitReads.clear();
-	}
-
-	protected _spawnGit(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions, onTimedOut?: () => void): Promise<string | undefined> {
+	protected _spawnGit(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions): Promise<string | undefined> {
 		this._logService.trace(`[agentHostGitService] > git ${args.join(' ')}`);
 
 		return new Promise((resolve, reject) => {
@@ -1999,17 +1873,8 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 			// Default maxBuffer is 32MB — Node's default is ~1MB, which is
 			// easy to exceed for diff output in large repos. Exceeding it
 			// causes execFile to error and we'd silently drop the diff.
-			// Counted as ended exactly once, however the process or its failure to start is reported.
-			let didEnd = false;
-			const markEnded = () => {
-				if (!didEnd) {
-					didEnd = true;
-					this._readTelemetry.spawnEnded();
-				}
-			};
 			const child = cp.execFile('git', [...args], { cwd: workingDirectory.fsPath, env, maxBuffer: options?.maxBuffer ?? 32 * 1024 * 1024 }, (error, stdout, stderr) => {
 				clearTimeout(timer);
-				markEnded();
 				if (error) {
 					// stderr is summarized in the thrown error message to keep
 					// it readable; log the full unmodified output here so the
@@ -2036,8 +1901,6 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 				}
 				resolve(stdout);
 			});
-			// Counted once `execFile` returned, since it throws synchronously for invalid arguments, and its callback only runs later.
-			this._readTelemetry.spawnStarted();
 			// `execFile` keeps its own listener for the buffered result; an
 			// extra one just tees the same chunks for live progress.
 			const onStderr = options?.onStderr;
@@ -2049,8 +1912,6 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 			}
 			const timer = setTimeout(() => {
 				didTimeOut = true;
-				this._readTelemetry.spawnTimedOut();
-				onTimedOut?.();
 				if (child.pid === undefined) {
 					child.kill();
 					return;
@@ -2062,16 +1923,6 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 	}
 }
 
-/** Whether a git command only reads and has no per-call side channels, so concurrent identical calls can share one process. */
-function isShareableGitRead(args: readonly string[], options?: IRunGitOptions): boolean {
-	return READ_ONLY_GIT_SUBCOMMANDS.has(args[0]) && options?.input === undefined && !options?.onStderr;
-}
-
-/** Whether a git command writes only objects or a throwaway index, which no read of the checkout or its refs observes. */
-function isGitObjectOnlyWrite(args: readonly string[], options?: IRunGitOptions): boolean {
-	return options?.env?.GIT_INDEX_FILE !== undefined || args[0] === 'commit-tree' || args[0] === 'write-tree' || args[0] === 'hash-object' || args[0] === 'mktree';
-}
-
 interface IRunGitOptions {
 	readonly timeout?: number;
 	readonly throwOnError?: boolean;
@@ -2079,8 +1930,6 @@ interface IRunGitOptions {
 	readonly maxBuffer?: number;
 	readonly onStderr?: (chunk: string) => void;
 	readonly input?: string;
-	/** Skip the command for a short while after the same command timed out, for callers that treat a missing result as unknown. */
-	readonly failFastAfterTimeout?: boolean;
 }
 
 class GitCommandError extends Error {
