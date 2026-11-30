@@ -45,12 +45,14 @@ suite('SessionWorktreeCleanupService', () => {
 			const session = { ...createSession('open', oldDate()), status };
 			const archived: string[] = [];
 			const service = disposables.add(createService([session], true, () => 100, undefined, undefined, [session], undefined, undefined, undefined, undefined, {
-				dialogService: upcastPartial<IDialogService>({ confirm: async () => {
-					if (startsRunning === 'duringConfirmation') {
-						status.set(SessionStatus.InProgress, undefined);
+				dialogService: upcastPartial<IDialogService>({
+					confirm: async () => {
+						if (startsRunning === 'duringConfirmation') {
+							status.set(SessionStatus.InProgress, undefined);
+						}
+						return { confirmed: true };
 					}
-					return { confirmed: true };
-				} }),
+				}),
 				onPrepare: async () => {
 					if (startsRunning === 'duringPreparation') {
 						status.set(SessionStatus.InProgress, undefined);

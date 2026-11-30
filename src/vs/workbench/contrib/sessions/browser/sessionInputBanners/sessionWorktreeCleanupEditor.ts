@@ -1445,10 +1445,10 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		const message = failed > 0
 			? localize('sessionWorktreeCleanup.batchFailures', "Cleanup: {0} of {1} worktrees removed, {2} pending, {3} need attention.", done, total, pending, failed)
 			: pending > 0
-			? localize('sessionWorktreeCleanup.batchProgress', "Cleanup: {0} of {1} worktrees removed, {2} pending.", done, total, pending)
-			: done === 1
-				? localize('sessionWorktreeCleanup.batchRemovedOne', "Cleanup: 1 worktree removed.")
-				: localize('sessionWorktreeCleanup.batchRemoved', "Cleanup: {0} worktrees removed.", done);
+				? localize('sessionWorktreeCleanup.batchProgress', "Cleanup: {0} of {1} worktrees removed, {2} pending.", done, total, pending)
+				: done === 1
+					? localize('sessionWorktreeCleanup.batchRemovedOne', "Cleanup: 1 worktree removed.")
+					: localize('sessionWorktreeCleanup.batchRemoved', "Cleanup: {0} worktrees removed.", done);
 		if (this.batchSummary.textContent !== message) {
 			this.batchSummary.textContent = message;
 		}

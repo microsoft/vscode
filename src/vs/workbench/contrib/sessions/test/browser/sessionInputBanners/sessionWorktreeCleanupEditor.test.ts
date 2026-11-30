@@ -162,12 +162,16 @@ suite('SessionWorktreeCleanupEditor', () => {
 	}));
 
 	test('filters by machine across workspaces and displays the human host name', async () => {
-		const remote = { ...createUnlinkedWorktree('remote'), unlinkedWorktree: {
-			...createUnlinkedWorktree('remote').unlinkedWorktree, providerId: 'ssh-686f7374',
-		} };
-		const remoteOther = { ...remote, worktreeId: 'remote-other', unlinkedWorktree: {
-			...remote.unlinkedWorktree, repository: URI.file('/other/app').toString(), branch: 'agents/other',
-		} };
+		const remote = {
+			...createUnlinkedWorktree('remote'), unlinkedWorktree: {
+				...createUnlinkedWorktree('remote').unlinkedWorktree, providerId: 'ssh-686f7374',
+			}
+		};
+		const remoteOther = {
+			...remote, worktreeId: 'remote-other', unlinkedWorktree: {
+				...remote.unlinkedWorktree, repository: URI.file('/other/app').toString(), branch: 'agents/other',
+			}
+		};
 		const { editor, container } = createEditor({
 			getWorktrees: async () => [createWorktree('local', '/repos/app'), remote, remoteOther],
 		}, undefined, BaseEvent.None, upcastPartial<ISessionsProvidersService>({
