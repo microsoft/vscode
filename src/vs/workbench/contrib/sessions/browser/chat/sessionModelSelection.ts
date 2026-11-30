@@ -110,10 +110,13 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 	private readonly _diagnostics: ChatModelSelectionDiagnostics;
 	private readonly _controller: ChatInputModelSelectionController;
 	/**
-	 * What this input knows about each conversation it has bound. The controller only ever reaches
+	 * What this input knows about committed conversations. The controller only ever reaches
 	 * the bound conversation's record, so one chat's model selection cannot be applied to another.
 	 */
 	private readonly _conversations = new LRUCache<string, ConversationModelSelection>(CONVERSATION_CACHE_SIZE);
+	// Unsent chats only need model state for the lifetime of the draft.
+	private readonly _draftConversations = new WeakMap<IChat, ConversationModelSelection>();
+	private _boundConversation: ConversationModelSelection | undefined;
 	private readonly _unboundConversation = new ConversationModelSelection();
 
 	private _activeSession: ISession | undefined;
@@ -344,16 +347,22 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 
 	/** Unreachable while another chat is bound, so one chat's selection cannot reach another. */
 	private _conversation(): ConversationModelSelection {
-		const conversationKey = this._boundConversationKey;
-		if (!conversationKey) {
-			return this._unboundConversation;
+		return this._boundConversation ?? this._unboundConversation;
+	}
+
+	private _bindConversation(chat: IChat, conversationKey: string, rebound: boolean): void {
+		// A provider can publish a replacement chat object for the same draft, including on send.
+		const previousDraft = !rebound && this._chatIsEmpty ? this._boundConversation : undefined;
+		const draft = previousDraft ?? this._draftConversations.get(chat);
+		this._chatIsEmpty = chat.status.get() === SessionStatus.Untitled;
+		if (this._chatIsEmpty) {
+			this._boundConversation = draft ?? new ConversationModelSelection();
+			this._draftConversations.set(chat, this._boundConversation);
+		} else {
+			this._boundConversation = draft ?? this._conversations.get(conversationKey) ?? new ConversationModelSelection();
+			this._conversations.set(conversationKey, this._boundConversation);
+			this._draftConversations.delete(chat);
 		}
-		let conversation = this._conversations.get(conversationKey);
-		if (!conversation) {
-			conversation = new ConversationModelSelection();
-			this._conversations.set(conversationKey, conversation);
-		}
-		return conversation;
 	}
 
 	private _refresh(trigger: ModelSelectionRefreshTrigger, session: ISession | undefined = this._source.session.get(), chat: IChat | undefined = this._source.chat.get()): void {
@@ -376,6 +385,7 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 		if (!session || !chat || !provider) {
 			this._boundSessionKey = undefined;
 			this._boundConversationKey = undefined;
+			this._boundConversation = undefined;
 			this._chatIsEmpty = false;
 			this._displayOnly = false;
 			// Nothing to clear: each conversation's state lives in its own record.
@@ -416,7 +426,7 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 		// Bind first, so whatever the controller intends is recorded against this conversation.
 		this._boundSessionKey = session.sessionId;
 		this._boundConversationKey = conversationKey;
-		this._chatIsEmpty = chat.status.get() === SessionStatus.Untitled;
+		this._bindConversation(chat, conversationKey, rebound);
 		// A conversation that has run has a model of its own, even if the provider has not said what
 		// it is. Show a stand-in, never write one: the write would change what it runs on.
 		this._displayOnly = !chatModelId && !this._chatIsEmpty;

@@ -262,6 +262,34 @@ suite('SessionModelSelection', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('only keeps a committed conversation in the recent model selection cache', () => {
+		const testSession = createSession('provider', SessionStatus.Untitled, first.identifier);
+		const provider = disposables.add(createProvider('provider', (id, source) => testSession.modelId.set(id, undefined, source)));
+		const selection = disposables.add(new SessionModelSelection(
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
+			{},
+			createProvidersService([provider]),
+			disposables.add(new InMemoryStorageService()),
+			createConfigurationService(),
+			disposables.add(new NullLogService()),
+		));
+		const cache = Reflect.get(selection, '_conversations');
+		assert.strictEqual(cache.size, 0);
+
+		const chat = createChat('chat:/provider/next-draft', first.identifier);
+		testSession.activeChat.set(chat, undefined);
+		assert.strictEqual(selection.selectModel(second.identifier), true);
+		assert.strictEqual(cache.size, 0);
+		const draftSelection = Reflect.get(selection, '_boundConversation');
+
+		// Sending can replace the provider's chat object while keeping its resource.
+		const sent = createChat(chat.resource.toString(), second.identifier, ChatModelSource.Chosen, SessionStatus.Completed);
+		testSession.activeChat.set(sent, undefined);
+		assert.strictEqual(selection.state.get().currentModel?.identifier, second.identifier);
+		assert.strictEqual(cache.size, 1);
+		assert.strictEqual(cache.get(sent.resource.toString()), draftSelection);
+	});
+
 	for (const quickChat of [false, true]) {
 		test(`offers every provider harness model only to comparison selection (quick chat: ${quickChat})`, () => {
 			const workspaceUri = URI.file('/workspace');
