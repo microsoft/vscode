@@ -174,7 +174,7 @@ export const RunTaskToolData: IToolData = {
 	userDescription: localize('runInTerminalTool.userDescription', 'Run tasks in the workspace'),
 	icon: Codicon.tools,
 	source: ToolDataSource.Internal,
-	canRequestPreApproval: true,
+	requiresChatContext: true,
 	inputSchema: {
 		'type': 'object',
 		'properties': {

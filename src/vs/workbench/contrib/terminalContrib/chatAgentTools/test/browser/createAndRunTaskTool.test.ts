@@ -178,7 +178,7 @@ suite('CreateAndRunTaskTool', () => {
 		]);
 	});
 
-	test('requires confirmation and escapes model-controlled markdown', async () => {
+	test('requires chat context and manual confirmation, and escapes model-controlled markdown', async () => {
 		const { tool } = createTool();
 		const maliciousParameters = {
 			...parameters,
@@ -193,11 +193,13 @@ suite('CreateAndRunTaskTool', () => {
 		const escapedWorkspaceFolder = new MarkdownString().appendText(workspaceFolder.fsPath).value;
 
 		assert.deepStrictEqual({
-			canRequestPreApproval: CreateAndRunTaskToolData.canRequestPreApproval,
+			requiresChatContext: CreateAndRunTaskToolData.requiresChatContext,
+			offersDefaultApproval: !!CreateAndRunTaskToolData.canRequestPreApproval,
 			allowAutoConfirm: prepared?.confirmationMessages?.allowAutoConfirm,
 			message: typeof prepared?.confirmationMessages?.message === 'string' ? prepared.confirmationMessages.message : prepared?.confirmationMessages?.message?.value,
 		}, {
-			canRequestPreApproval: true,
+			requiresChatContext: true,
+			offersDefaultApproval: false,
 			allowAutoConfirm: false,
 			message: `Task&nbsp;'\\[build\\]\\(command:workbench.action.closeWindow\\)'&nbsp;will&nbsp;be&nbsp;created&nbsp;in&nbsp;'${escapedWorkspaceFolder}'&nbsp;and&nbsp;run&nbsp;with&nbsp;this&nbsp;command:\n\`\`\`shell\necho \`\`\` run build\n\`\`\`\n`,
 		});

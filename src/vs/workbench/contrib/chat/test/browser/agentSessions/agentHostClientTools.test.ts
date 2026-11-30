@@ -3419,22 +3419,24 @@ suite('AgentHostClientTools', () => {
 			});
 		});
 
-		test('waits for a late claimant before executing a confirmable client tool with chat context', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testConfirmTool]);
+		test('waits for a late claimant for a client tool that requires chat context', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [{ ...testRunTaskTool, requiresChatContext: true }]);
 			const sessionResource = URI.parse('agent-host-copilot:/session-1');
 			const backendSession = AgentSession.uri('copilot', 'session-1').toString();
 			const chat = buildDefaultChatUri(backendSession);
+			const unobservedChat = buildSubagentChatUri(backendSession, 'unobserved');
 			const turnId = 'turn-1';
 			connection.applySessionAction(URI.parse(chat), chatTurnStarted(turnId, 'use the tool', '2025-01-01T00:00:00.000Z'));
 			await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
 			const call = {
 				toolCallId: 'client-tool-1',
-				toolName: testConfirmTool.toolReferenceName!,
-				displayName: testConfirmTool.displayName,
-				invocationMessage: testConfirmTool.displayName,
+				toolName: testRunTaskTool.toolReferenceName!,
+				displayName: testRunTaskTool.displayName,
+				invocationMessage: testRunTaskTool.displayName,
 				toolInput: '{}',
 			};
 			applyRunningClientExecution(connection, chat, turnId, call);
+			applyRunningClientExecution(connection, unobservedChat, 'subagent-turn', { ...call, toolCallId: 'unclaimed-tool' });
 			await timeout(0);
 			const invocationsBeforeClaim = toolsService.invokedToolCalls.length;
 
@@ -3451,12 +3453,12 @@ suite('AgentHostClientTools', () => {
 				invocationsBeforeClaim,
 				invocations: toolsService.invokedToolCalls.map(invocation => [invocation.callId, invocation.context?.sessionResource.toString(), invocation.toolSessionResource?.toString()]),
 				completions: connection.dispatchedActions.flatMap(({ channel, action }) => action.type === ActionType.ChatToolCallComplete
-					? [[channel, action.toolCallId, action.result.success]]
+					? [[channel, action.toolCallId, action.result.success, action.result.error?.code]]
 					: []),
 			}, {
 				invocationsBeforeClaim: 0,
 				invocations: [[call.toolCallId, sessionResource.toString(), sessionResource.toString()]],
-				completions: [[chat, call.toolCallId, true]],
+				completions: [[chat, call.toolCallId, true, undefined], [unobservedChat, 'unclaimed-tool', false, 'clientUnavailable']],
 			});
 		}));
 
@@ -3750,7 +3752,7 @@ suite('AgentHostClientTools', () => {
 						success: false,
 						pastTenseMessage: 'Couldn\'t run Delete Everything',
 						error: {
-							message: 'Delete Everything needs confirmation but no session was available to answer it.',
+							message: 'Delete Everything cannot run without a live chat request.',
 							code: 'clientUnavailable',
 						},
 					},

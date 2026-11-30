@@ -41,7 +41,7 @@ suite('RunTaskTool', () => {
 		return { callId: 'call', toolId: RunTaskToolData.id, parameters, originatingChatResource: sessionResource, context };
 	}
 
-	test('advertises approval for a configured task and runs it with chat context', () => runWithFakedTimers({}, async () => {
+	test('requires chat context and runs a configured task when context is provided', () => runWithFakedTimers({}, async () => {
 		const task = upcastPartial<Task>({ _label: 'build', configurationProperties: {} });
 		const workspaceFolder = testWorkspace(folder).folders[0];
 		const runs: { task: Task | undefined; source: TaskRunSource | undefined }[] = [];
@@ -60,12 +60,12 @@ suite('RunTaskTool', () => {
 		const result = await tool.invoke(invocation({ sessionResource }), async () => 0, progress, CancellationToken.None);
 
 		assert.deepStrictEqual({
-			advertisedApproval: RunTaskToolData.canRequestPreApproval,
+			requiresChatContext: RunTaskToolData.requiresChatContext,
 			requestedApproval: !!prepared?.confirmationMessages?.title,
 			runs,
 			error: result.toolResultError,
 		}, {
-			advertisedApproval: true,
+			requiresChatContext: true,
 			requestedApproval: true,
 			runs: [{ task, source: TaskRunSource.ChatAgent }],
 			error: undefined,
