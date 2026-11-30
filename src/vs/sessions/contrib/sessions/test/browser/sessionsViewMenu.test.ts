@@ -40,7 +40,7 @@ import { MockKeybindingService } from '../../../../../platform/keybinding/test/c
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IInputOptions, IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../workbench/common/contextkeys.js';
 import { IWorkspaceContextService, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
@@ -49,7 +49,7 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { findOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
-import { IAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
+import { IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
 import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IWorkbenchWorkspaceContextService } from '../../../../../workbench/services/workspaces/common/workbenchWorkspaceContextService.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
@@ -72,7 +72,8 @@ import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/s
 import { getInboxWorkspaceFilter, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, SessionsListFilters } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { SessionsInboxScope } from '../../../../../workbench/contrib/sessions/browser/views/sessionsInboxScope.js';
 import { IPendingSessionItem, IPendingSessionSection } from '../../../../../workbench/contrib/sessions/browser/views/pendingSessions.js';
-import { SessionsWindowScopeController } from '../../../../../workbench/contrib/sessions/browser/views/sessionsWindowScopeController.js';
+import { SessionsAgentsModeStartPick, SessionsWindowScopeController } from '../../../../../workbench/contrib/sessions/browser/views/sessionsWindowScopeController.js';
+import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { ISessionsListChange, ISessionsListUndoService } from '../../../../../workbench/contrib/sessions/browser/sessionsListUndoService.js';
 import { IsWorkspaceGroupCappedContext, ISessionsViewLocator, SessionsView, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SessionsViewSortingContext, DEFAULT_SESSIONS_GROUPINGS, bindSessionsViewGroupings, renderSessionsHeader, SessionsViewGroupingState } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { MobileSessionFilterChips } from '../../../../../workbench/contrib/sessions/browser/mobile/mobileSessionFilterChips.js';
@@ -450,14 +451,14 @@ suite('Sessions - View Menu', () => {
 		};
 	}
 
-	test('Agents-mode folder scope starts on the folder and follows both editable pills when the filter row is on', () => {
+	test('Agents-mode folder scope starts on the folder and follows both editable pills when the filter row is on', async () => {
 		const inside = buildTestSession({ id: 'inside', title: 'Inside', workspace: 'app' }).session;
 		const outside = buildTestSession({ id: 'outside', title: 'Outside', workspace: 'other', environment: 'ssh:work' }).session;
 		const folder = inside.workspace.get()!.folders[0].root;
 		const sessions = [inside, outside];
 		const harness = createListHarness(store, sessions);
 		const { instantiationService } = harness;
-		const onWillChange = store.add(new Emitter<boolean>());
+		const onWillChange = store.add(new Emitter<IAgentsModeWillChangeEvent>());
 		const onDidChange = store.add(new Emitter<boolean>());
 		let active = false;
 		let windowScope: URI | undefined = folder;
@@ -474,10 +475,13 @@ suite('Sessions - View Menu', () => {
 		const context = instantiationService.get(IContextKeyService);
 		ChatContextKeys.enabled.bindTo(context).set(true);
 		const rowShown = observableValue('rowShown', true);
-		const scope = store.add(new SessionsWindowScopeController(rowShown, workspaceContext, config, instantiationService.get(IUriIdentityService), context,
-			upcastPartial<IChatEntitlementService>({ sentimentObs: constObservable({ hidden: false }) }),
-			upcastPartial<IAgentsModeService>({ windowFolders: [folder], get isActive() { return active; }, onWillChange: onWillChange.event, onDidChange: onDidChange.event }), store.add(new InMemoryStorageService()),
-			new TestSessionWorkspacesService(), upcastPartial<ISessionsService>({})));
+		const entitlement = upcastPartial<IChatEntitlementService>({ sentimentObs: constObservable({ hidden: false }), sentiment: { hidden: false } });
+		const agentsMode = upcastPartial<IAgentsModeService>({ windowFolders: [folder], get isActive() { return active; }, onWillChange: onWillChange.event, onDidChange: onDidChange.event });
+		await (config as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_FILTER_CHIPS_SETTING, true);
+		store.add(new SessionsAgentsModeStartPick(agentsMode, config, context, entitlement, upcastPartial<IWorkbenchLayoutService>({ mainContainer: document.createElement('div') }),
+			instantiationService.get(IStorageService), store.add(new NullLogService()), instantiationService.get(IUriIdentityService)));
+		const scope = store.add(new SessionsWindowScopeController(rowShown, workspaceContext, config, instantiationService.get(IUriIdentityService), context, entitlement, agentsMode,
+			instantiationService.get(IStorageService), new TestSessionWorkspacesService(), upcastPartial<ISessionsService>({})));
 		const draft: IPendingSessionItem = {
 			pendingSession: true, id: 'draft', kind: 'draft', title: 'Draft', description: 'Unsent request', folderUri: folder,
 			providerId: 'test', sessionType: 'copilot', harness: 'copilot', environmentId: 'local', applicationId: 'vscode',
@@ -507,7 +511,7 @@ suite('Sessions - View Menu', () => {
 			assert.ok(choice, `Expected picker choice ${label}`);
 			choice.click();
 		};
-		onWillChange.fire(true);
+		onWillChange.fire({ active: true, resumed: false });
 		active = true;
 		onDidChange.fire(true);
 		list.setItemCollapsed({ section: 'drafts' }, false);

@@ -17,14 +17,16 @@ import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { WorkbenchMode, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
-import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
+import { IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IChatEntitlementService, IChatSentiment } from '../../../../../services/chat/common/chatEntitlementService.js';
+import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
 import { IWorkbenchWorkspaceContextService } from '../../../../../services/workspaces/common/workbenchWorkspaceContextService.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
+import { ChatConfiguration } from '../../../../chat/common/constants.js';
 import { SESSIONS_LIST_WORKSPACES_FILTER_SETTING } from '../../../common/chatConstants.js';
 import { getInboxWorkspaceOptions, SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
 import { buildTestSession } from '../../common/testSessionBuilder.js';
-import { SessionsWindowScopeController } from '../../../browser/views/sessionsWindowScopeController.js';
+import { SessionsAgentsModeStartPick, SessionsWindowScopeController } from '../../../browser/views/sessionsWindowScopeController.js';
 import { IOpenNewSessionOptions, IOpenNewSessionResult, ISessionsService } from '../../../browser/sessionsService.js';
 import { IRecentSessionWorkspace } from '../../../common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
@@ -35,18 +37,29 @@ suite('SessionsWindowScopeController', () => {
 	type WindowKind = 'agents' | 'empty' | 'folder' | 'multiRoot';
 
 	/** A window of `kind`, whose own folders are `windowFolders`, which turns into the Agents mode while it is in Agents mode. */
-	function createScope({ chatEnabled = true, hidden = false, kind = 'agents' as WindowKind, enabled = true, windowFolders = [] as URI[], restoredInMode = false, startScope = undefined as URI | undefined, workspaces = [] as IRecentSessionWorkspace[] } = {}) {
+	function createScope({ chatEnabled = true, hidden = false, kind = 'agents' as WindowKind, enabled = true, windowFolders = [] as URI[], restoredInMode = false, startScope = undefined as URI | undefined, workspaces = [] as IRecentSessionWorkspace[], openViewOnEnter = false } = {}) {
 		const folder = URI.file('/work/repo');
 		// Like the workbench workspace, each mode keeps its own scope
 		const scopes = new Map<WorkbenchMode, URI | undefined>([[WorkbenchMode.Editor, folder], [WorkbenchMode.Agents, folder]]);
 		const scopeWrites: string[] = [];
 		const state = kind === 'folder' ? WorkbenchState.FOLDER : kind === 'multiRoot' ? WorkbenchState.WORKSPACE : WorkbenchState.EMPTY;
-		const agentsMode = { isActive: restoredInMode, onWillChange: store.add(new Emitter<boolean>()), onDidChange: store.add(new Emitter<boolean>()) };
+		const agentsMode = { isActive: restoredInMode, onWillChange: store.add(new Emitter<IAgentsModeWillChangeEvent>()), onDidChange: store.add(new Emitter<boolean>()) };
+		let controller: SessionsWindowScopeController;
+		let openedFilters: SessionsListFilters | undefined;
 		const onDidChangeWorkbenchMode = store.add(new Emitter<WorkbenchMode>());
-		const setAgentsMode = (active: boolean) => {
-			agentsMode.onWillChange.fire(active);
+		/** Opens a Sessions view, which creates its own controller and filters. */
+		const openView = () => {
+			controller = createController();
+			openedFilters = filters();
+			controller.setScopeBarFilters(openedFilters);
+			return openedFilters;
+		};
+		/** Like the switch, which delivers the mode's configuration between its events; with `openViewOnEnter`, that creates the Chat view's Sessions list. `resumed` goes back into the mode after a declined workspace switch. */
+		const setAgentsMode = (active: boolean, resumed = false) => {
+			agentsMode.onWillChange.fire({ active, resumed: active && resumed });
 			agentsMode.isActive = active;
 			onDidChangeWorkbenchMode.fire(active ? WorkbenchMode.Agents : WorkbenchMode.Editor);
+			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: section => section === ChatConfiguration.ChatViewSessionsListEnabled, affectedKeys: new Set([ChatConfiguration.ChatViewSessionsListEnabled]), change: { keys: [ChatConfiguration.ChatViewSessionsListEnabled], overrides: [] }, source: ConfigurationTarget.DEFAULT });
 			agentsMode.onDidChange.fire(active);
 		};
 		const workspace = new class extends mock<IWorkbenchWorkspaceContextService>() {
@@ -66,21 +79,119 @@ suite('SessionsWindowScopeController', () => {
 		const contextKeyService = new MockContextKeyService();
 		contextKeyService.createKey(ChatContextKeys.enabled.key, chatEnabled);
 		const sentiment = observableValue<IChatSentiment>('sentiment', { hidden });
-		const storage = store.add(new InMemoryStorageService());
 		const newSessions: (IOpenNewSessionOptions | undefined)[] = [];
-		// Each Sessions view of the window creates its own controller
-		const createController = () => store.add(new SessionsWindowScopeController(constObservable(false), workspace, configuration, identity, contextKeyService, upcastPartial<IChatEntitlementService>({ sentimentObs: sentiment }),
-			upcastPartial<IAgentsModeService>({ windowFolders, startScope, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event }), storage,
+		const chatEntitlementService = upcastPartial<IChatEntitlementService>({ sentimentObs: sentiment, get sentiment() { return sentiment.get(); } });
+		const agentsModeService = upcastPartial<IAgentsModeService>({ windowFolders, startScope, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event });
+		const storage = store.add(new InMemoryStorageService());
+		const logService = store.add(new NullLogService());
+		const layoutService = upcastPartial<IWorkbenchLayoutService>({ mainContainer: document.createElement('div') });
+		// Window-level, from startup, before any view
+		store.add(new SessionsAgentsModeStartPick(agentsModeService, configuration, contextKeyService, chatEntitlementService, layoutService, storage, logService, identity));
+		const createController = () => store.add(new SessionsWindowScopeController(constObservable(false), workspace, configuration, identity, contextKeyService, chatEntitlementService, agentsModeService, storage,
 			new TestSessionWorkspacesService(workspaces), upcastPartial<ISessionsService>({ openNewSession: async options => { newSessions.push(options); return upcastPartial<IOpenNewSessionResult>({}); } })));
-		const controller = createController();
-		const filters = () => store.add(new SessionsListFilters(storage, store.add(new NullLogService()), configuration, identity));
+		if (openViewOnEnter) {
+			store.add(configuration.onDidChangeConfiguration(e => {
+				if (agentsMode.isActive && e.affectsConfiguration(ChatConfiguration.ChatViewSessionsListEnabled)) {
+					openView();
+				}
+			}));
+		} else {
+			controller = createController();
+		}
+		const filters = () => store.add(new SessionsListFilters(storage, logService, configuration, identity));
 		const setEnabled = async (value: boolean) => {
 			const key = SESSIONS_LIST_WORKSPACES_FILTER_SETTING;
 			await configuration.setUserConfiguration(key, value);
 			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: section => section === key, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] }, source: ConfigurationTarget.USER });
 		};
-		return { controller, createController, workspace, configuration, filters, sentiment, setAgentsMode, setEnabled, scopeWrites, newSessions };
+		return { get controller() { return controller; }, get openedFilters() { return openedFilters; }, createController, workspace, configuration, filters, sentiment, setAgentsMode, setEnabled, openView, scopeWrites, newSessions };
 	}
+
+	test('a Sessions view opened after a folder window entered Agents mode starts on the window folder, not the stored pick', () => {
+		const window = createScope({ kind: 'folder', windowFolders: [URI.file('/work/app')] });
+		window.filters().pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspace(URI.file('/work/other')));
+		window.setAgentsMode(true);
+		const filters = window.openView();
+		assert.deepStrictEqual({
+			pick: filters.inboxScope.workspace,
+			scope: window.workspace.getWorkbenchScope()?.path,
+		}, {
+			pick: SessionsListFilters.toLocalInboxWorkspace(URI.file('/work/app')),
+			scope: '/work/app',
+		});
+	});
+
+	test('going back into Agents mode after a declined workspace switch keeps the pick the user made in the mode', () => {
+		const window = createScope({ kind: 'folder', windowFolders: [URI.file('/work/app')], openViewOnEnter: true });
+		window.setAgentsMode(true);
+		window.openedFilters?.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspace(URI.file('/work/other')));
+		window.setAgentsMode(false);
+		window.setAgentsMode(true, true);
+		const workspace = window.openedFilters?.inboxScope.workspace;
+		assert.deepStrictEqual({
+			pick: workspace && workspace !== 'none' ? workspace.label : workspace,
+			scope: window.workspace.getWorkbenchScope()?.path,
+		}, {
+			pick: 'other',
+			scope: '/work/other',
+		});
+	});
+
+	test('a shared Sessions view created as the open Chat view enters Agents mode starts on the window folder', () => {
+		const window = createScope({ kind: 'folder', windowFolders: [URI.file('/work/app')], openViewOnEnter: true });
+		window.setAgentsMode(true);
+		assert.deepStrictEqual({
+			pick: window.openedFilters?.inboxScope.workspace,
+			scope: window.workspace.getWorkbenchScope()?.path,
+		}, {
+			pick: SessionsListFilters.toLocalInboxWorkspace(URI.file('/work/app')),
+			scope: '/work/app',
+		});
+	});
+
+	test('late-created scope bars seed workspace and empty windows, preserve fixed picks, and leave editor scope alone', () => {
+		const run = (kind: WindowKind, windowFolders: URI[], enabled: boolean) => {
+			const window = createScope({ kind, windowFolders, enabled, openViewOnEnter: true });
+			window.filters().pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspace(URI.file('/work/other')));
+			window.setAgentsMode(true);
+			const snapshot = () => {
+				const workspace = window.openedFilters?.inboxScope.workspace;
+				return {
+					pick: workspace && workspace !== 'none' ? workspace.label : workspace,
+					scope: window.workspace.getWorkbenchScope()?.path,
+					bar: window.controller.barShown.get(),
+					fixed: window.controller.scopePickFixed.get(),
+				};
+			};
+			const entered = snapshot();
+			window.setAgentsMode(false);
+			return { entered, left: snapshot() };
+		};
+		const app = URI.file('/work/app');
+		assert.deepStrictEqual({
+			workspace: run('multiRoot', [app, URI.file('/work/second')], true),
+			empty: run('empty', [], true),
+			folderBarOff: run('folder', [app], false),
+			emptyBarOff: run('empty', [], false),
+		}, {
+			workspace: {
+				entered: { pick: 'app', scope: '/work/app', bar: true, fixed: false },
+				left: { pick: 'app', scope: '/work/repo', bar: false, fixed: false },
+			},
+			empty: {
+				entered: { pick: undefined, scope: undefined, bar: true, fixed: false },
+				left: { pick: undefined, scope: undefined, bar: true, fixed: false },
+			},
+			folderBarOff: {
+				entered: { pick: 'app', scope: '/work/app', bar: false, fixed: true },
+				left: { pick: 'other', scope: '/work/repo', bar: false, fixed: false },
+			},
+			emptyBarOff: {
+				entered: { pick: 'other', scope: '/work/repo', bar: false, fixed: false },
+				left: { pick: 'other', scope: '/work/repo', bar: false, fixed: false },
+			},
+		});
+	});
 
 	test('the window scope follows the bar pick and is released when the setting turns off or the controller is disposed', async () => {
 		const { controller, workspace, filters, setEnabled } = createScope();
