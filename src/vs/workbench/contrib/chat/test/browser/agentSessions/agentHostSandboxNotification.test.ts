@@ -4,16 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { stub, restore } from 'sinon';
 import { renderMarkdown } from '../../../../../../base/browser/markdownRenderer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { isMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import { identityAgentHostResourceUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -22,13 +25,15 @@ import { withAgentSandboxCertificate, type IAgentSandboxCertificateStatus } from
 import { agentSandboxDiagnosticsMetaKey, agentSandboxLocalNetworkRequiredMetaKey } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { withSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
 import { withChatSandboxState, withSessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
+import { assignHostSandboxProfile, readHostSandboxProfile } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { TestSandboxProfilesHost } from '../../../../../../platform/agentHost/test/common/sandboxProfilesTestUtils.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { createSessionState, SessionState, SessionStatus, StateComponents, type ChatState, type ComponentToState, type RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { Context } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -37,7 +42,13 @@ import { registerAction2 } from '../../../../../../platform/actions/common/actio
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { ISandboxDependencyInstallOptions, ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
+import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import type { IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../../../../../../platform/agentHost/common/agent.js';
+import { ITerminalInstance, ITerminalService, type ICreateTerminalOptions } from '../../../../terminal/browser/terminal.js';
+import { IAgentHostTerminalCreateOptions, IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
@@ -67,6 +78,17 @@ suite('AgentHostSandboxNotification', () => {
 	let confirmations: Parameters<IDialogService['confirm']>[0][];
 	let installationErrors: string[];
 	let installationInformation: string[];
+	let warnings: string[];
+	let sandboxCommands: (readonly string[])[];
+	let sandboxCommandExitCode: number | undefined;
+	let sandboxTerminals: string[];
+	/** Each step that brings a terminal to the user, as `<step>:<title>`. */
+	let terminalReveals: string[];
+	let agentHostTerminalConnections: IAgentConnection[];
+	let agentHostTerminalCwds: (string | undefined)[];
+	/** Whether each install command was given the agent host's report of when its command finishes. */
+	let hostCompletionSignals: boolean[];
+	const hostCommandFinished: Event<number | undefined> = Event.None;
 	const managedSandboxEnforced = observableValue('managedSandboxEnforced', false);
 	const managedSandboxAllowsBypass = observableValue('managedSandboxAllowsBypass', false);
 
@@ -79,11 +101,13 @@ suite('AgentHostSandboxNotification', () => {
 		confirmations = [];
 		installationErrors = [];
 		installationInformation = [];
+		warnings = [];
 		focusedSessionChanged = store.add(new Emitter<void>());
 		sentimentChanged = store.add(new Emitter<void>());
 		configurationService = new TestConfigurationService();
 		instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
 		instantiationService.stub(IProductService, { applicationName: 'code' });
 		instantiationService.stub(IDialogService, {
 			confirm: async options => {
@@ -92,6 +116,7 @@ suite('AgentHostSandboxNotification', () => {
 			},
 			error: async (message, detail) => { installationErrors.push(`${message}: ${detail}`); },
 			info: async message => { installationInformation.push(message); },
+			warn: async (_message, detail) => { warnings.push(detail ?? ''); },
 		});
 		instantiationService.stub(IProgressService, { withProgress: async (_options, task) => task({ report: () => { } }) });
 		instantiationService.stub(IChatWidgetService, {
@@ -117,6 +142,7 @@ suite('AgentHostSandboxNotification', () => {
 			connectionAuthority: 'custom-host',
 			backendSession: URI.parse('custom-host://opaque/session'),
 			connection: new class extends mock<IAgentConnection>() {
+				override readonly rootState = store.add(new TestSandboxProfilesHost()).rootState;
 				override readonly initializeResult = constObservable(undefined);
 				override dispatch(...args: Parameters<IAgentConnection['dispatch']>): void {
 					dispatched.push(args);
@@ -141,10 +167,60 @@ suite('AgentHostSandboxNotification', () => {
 			override readonly managedSandboxEnforced = managedSandboxEnforced;
 			override readonly managedSandboxAllowsBypass = managedSandboxAllowsBypass;
 		});
+		instantiationService.stub(ITerminalService, new class extends mock<ITerminalService>() {
+			override async createTerminal() { return testTerminal('integrated'); }
+			override setActiveInstance(instance: ITerminalInstance) { terminalReveals.push(`active:${instance.title}`); }
+			override async revealTerminal(instance: ITerminalInstance) { terminalReveals.push(`reveal:${instance.title}`); }
+		});
+		instantiationService.stub(IAgentHostTerminalService, new class extends mock<IAgentHostTerminalService>() {
+			override async createTerminal(connection: IAgentConnection, options?: IAgentHostTerminalCreateOptions) {
+				agentHostTerminalConnections.push(connection);
+				agentHostTerminalCwds.push(options?.cwd?.toString());
+				return testTerminal('agent host');
+			}
+			override onDidFinishCommand(instance: ITerminalInstance) {
+				return instance.title === 'agent host' ? hostCommandFinished : undefined;
+			}
+		});
+		sandboxCommands = [];
+		sandboxCommandExitCode = 0;
+		sandboxTerminals = [];
+		terminalReveals = [];
+		agentHostTerminalCwds = [];
+		agentHostTerminalConnections = [];
+		hostCompletionSignals = [];
+		instantiationService.stub(ITerminalSandboxService, new class extends mock<ITerminalSandboxService>() {
+			override async runSandboxCommand(argv: readonly string[], sessionResource: URI | undefined, _token: CancellationToken, options: ISandboxDependencyInstallOptions) {
+				// A chat prompt for the password would fail on a session whose last response has completed.
+				assert.strictEqual(sessionResource, undefined);
+				sandboxCommands.push(argv);
+				const terminal = await options.createTerminal() as ITerminalInstance;
+				sandboxTerminals.push(terminal.title);
+				hostCompletionSignals.push(options.onDidFinishCommand?.(terminal) === hostCommandFinished);
+				if (lastNotificationService) {
+					notificationsDuringInstall.push(...snapshotWarning(lastNotificationService));
+				}
+				return { exitCode: sandboxCommandExitCode };
+			}
+		});
 	});
 	teardown(() => restore());
 
+	function testTerminal(title: string): ITerminalInstance {
+		return upcastPartial<ITerminalInstance>({ title, isDisposed: false, focus: () => { terminalReveals.push(`focus:${title}`); } });
+	}
+
+	let lastNotificationService: NotificationService | undefined;
+	let notificationsDuringInstall: ReturnType<typeof snapshotWarning> = [];
+	setup(() => {
+		lastNotificationService = undefined;
+		notificationsDuringInstall = [];
+	});
+
 	function createNotification(resource: URI, subscription: TestSubscription, service: IChatInputNotificationService): AgentHostSandboxNotification {
+		if (service instanceof NotificationService) {
+			lastNotificationService = service;
+		}
 		instantiationService.stub(IChatInputNotificationService, service);
 		return store.add(instantiationService.createInstance(AgentHostSandboxNotification, resource, subscription));
 	}
@@ -1747,7 +1823,7 @@ suite('AgentHostSandboxNotification', () => {
 		});
 	});
 
-	test('shows host-reported local network guidance as information with a trusted settings link', () => {
+	test('enables the user setting after confirmation when the host uses Default', async () => {
 		const subscription = store.add(new TestSubscription());
 		subscription.setValue();
 		subscription.setLocalNetworkRequired(true);
@@ -1756,7 +1832,7 @@ suite('AgentHostSandboxNotification', () => {
 		const notification = [...service.notifications.values()][0];
 		const message = notification.message;
 		assert.ok(isMarkdownString(message));
-		const invoked: { command: string; args: string[] }[] = [];
+		const invoked: { command: string; args: (string | null)[] }[] = [];
 		const rendered = store.add(renderMarkdown(message, {
 			actionHandler: url => {
 				const uri = URI.parse(url);
@@ -1765,6 +1841,10 @@ suite('AgentHostSandboxNotification', () => {
 		}));
 		const links = [...rendered.element.querySelectorAll('a')];
 		links[0].click();
+		const [{ command, args }] = invoked;
+		assert.ok(command.startsWith('_chat.enableLocalNetwork.'));
+		const write = stub(configurationService, 'updateValue').resolves();
+		await instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, ...args);
 
 		assert.deepStrictEqual({
 			severity: notification.severity,
@@ -1772,7 +1852,7 @@ suite('AgentHostSandboxNotification', () => {
 			text: rendered.element.textContent?.replace(/\u00a0/g, ' '),
 			links: links.map(link => link.textContent),
 			trust: message.isTrusted,
-			invoked,
+			writes: write.args,
 			dismissible: notification.dismissible,
 			autoDismissOnMessage: notification.autoDismissOnMessage,
 			sessionResources: notification.sessionResources,
@@ -1780,16 +1860,91 @@ suite('AgentHostSandboxNotification', () => {
 		}, {
 			severity: ChatInputNotificationSeverity.Info,
 			description: undefined,
-			text: 'Sandboxing requires access to local network. Allow',
-			links: ['Allow'],
-			trust: { enabledCommands: ['workbench.action.openSettings'] },
-			invoked: [{ command: 'workbench.action.openSettings', args: [`@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`] }],
+			text: 'Sandboxing requires local network access on this agent host. Enable Local Network Access',
+			links: ['Enable Local Network Access'],
+			trust: { enabledCommands: [command] },
+			writes: [[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, true, ConfigurationTarget.USER]],
 			dismissible: true,
 			autoDismissOnMessage: false,
 			sessionResources: [resource],
 			dispatched: [],
 		});
 	});
+
+	test('offers local network Settings for a host without profile support only after its root state loads', () => {
+		const host = store.add(new TestSandboxProfilesHost(false));
+		assert.ok(resolution);
+		resolution = { ...resolution, connection: host };
+		const root = host.rootState.value;
+		let loaded = false;
+		stub(host.rootState, 'value').get(() => loaded ? root : undefined);
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue();
+		subscription.setLocalNetworkRequired(true);
+		const service = new NotificationService();
+		createNotification(resource, subscription, service);
+		const getLinks = () => {
+			const message = [...service.notifications.values()][0].message;
+			assert.ok(isMarkdownString(message));
+			const clicked: string[] = [];
+			const rendered = store.add(renderMarkdown(message, { actionHandler: url => clicked.push(url) }));
+			rendered.element.querySelectorAll('a').forEach(link => link.click());
+			return clicked.map(url => {
+				const uri = URI.parse(url);
+				return [uri.path, JSON.parse(decodeURIComponent(uri.query))];
+			});
+		};
+		assert.deepStrictEqual(getLinks(), []);
+		loaded = true;
+		subscription.setLocalNetworkRequired(true);
+		assert.deepStrictEqual(getLinks(), [['workbench.action.openSettings', [`@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`]]]);
+	});
+
+	async function verifyLocalNetworkProfileGrant(saved: boolean) {
+		const host = store.add(new TestSandboxProfilesHost());
+		assert.ok(resolution);
+		resolution = { ...resolution, connection: host };
+		await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled, true);
+		const key = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;
+		const profile = { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false } };
+		assignHostSandboxProfile(host, profile);
+		const storage = store.add(new InMemoryStorageService());
+		instantiationService.stub(IStorageService, storage);
+		if (saved) {
+			writeSandboxProfiles(storage, [profile]);
+		}
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue();
+		subscription.setLocalNetworkRequired(true);
+		const service = new NotificationService();
+		createNotification(resource, subscription, service);
+		const message = [...service.notifications.values()][0].message;
+		assert.ok(isMarkdownString(message) && typeof message.isTrusted === 'object');
+		const command = CommandsRegistry.getCommand(message.isTrusted.enabledCommands[0])!;
+		const write = stub(configurationService, 'updateValue').resolves();
+		const run = async () => instantiationService.invokeFunction(command.handler, profile.id);
+		confirmation = Promise.resolve({ confirmed: false });
+		await run();
+		assert.strictEqual(readHostSandboxProfile(host)?.sandbox.allowLocalNetwork, undefined);
+		confirmation = Promise.resolve({ confirmed: true });
+		await run();
+		assert.deepStrictEqual({ host: readHostSandboxProfile(host)?.sandbox, library: readSandboxProfiles(storage), writes: write.args }, {
+			host: { allowNetwork: false, allowLocalNetwork: true },
+			library: saved ? [{ ...profile, settings: { ...profile.settings, [key]: true } }] : [],
+			writes: [],
+		});
+		const pending = new DeferredPromise<{ confirmed: boolean }>();
+		confirmation = pending.p;
+		assignHostSandboxProfile(host, profile);
+		const stale = run();
+		assignHostSandboxProfile(host, undefined);
+		await pending.complete({ confirmed: true });
+		await assert.rejects(stale, /configuration changed/);
+		assert.strictEqual(write.called, false);
+	}
+
+	test('enables local network in a saved assigned profile without changing user settings', () => verifyLocalNetworkProfileGrant(true));
+	test('enables local network in a host-only profile without importing it or changing user settings', () => verifyLocalNetworkProfileGrant(false));
 
 	test('clears local network guidance when the host resolves it or disconnects', () => {
 		const subscription = store.add(new TestSubscription());
@@ -1840,8 +1995,8 @@ suite('AgentHostSandboxNotification', () => {
 			links: [...rendered.element.querySelectorAll('a')].map(link => link.textContent),
 		}, {
 			severity: ChatInputNotificationSeverity.Info,
-			text: 'Your organization disables local network access, which some sandboxing features need. Allow',
-			links: ['Allow'],
+			text: 'Your organization blocks local network access on this agent host. Contact your administrator.',
+			links: [],
 		});
 	});
 
@@ -1953,7 +2108,7 @@ suite('AgentHostSandboxNotification', () => {
 	function snapshotWarning(service: NotificationService) {
 		return [...service.notifications.values()].map(notification => ({
 			message: notification.message,
-			description: notification.description,
+			description: typeof notification.description === 'string' || notification.description === undefined ? notification.description : notification.description.value,
 			actions: notification.actions.map(action => action.label),
 		}));
 	}
@@ -2401,5 +2556,487 @@ suite('AgentHostSandboxNotification', () => {
 		const afterError = service.notifications.size;
 		subscription.setValue(['Unsupported.']);
 		assert.deepStrictEqual([afterError, service.notifications.size], [0, 1]);
+	});
+
+	suite('repair', () => {
+		const missingSlirp: IAgentSandboxRequirementsReport = {
+			requirements: [{ id: 'slirp4netns', label: 'slirp4netns', kind: 'package', status: 'missing', fix: 'install', package: 'slirp4netns' }],
+			install: { packageManager: 'apt', packages: ['slirp4netns'], argv: ['sudo', 'sh', '-c', 'apt-get install -y slirp4netns'] },
+		};
+		const installed: IAgentSandboxRequirementsReport = {
+			requirements: [{ id: 'slirp4netns', label: 'slirp4netns', kind: 'package', status: 'ok', fix: 'none' }],
+		};
+		let checks: number;
+		let reports: IAgentSandboxRequirementsReport[];
+		let verification: IAgentSandboxRequirementsVerification;
+		let restarts: number;
+		let remoteSupported: ISettableObservable<boolean>;
+		let localResourceUris: IAgentHostResourceUriMapper;
+
+		setup(async () => {
+			assert.ok(resolution);
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, true);
+			localResourceUris = identityAgentHostResourceUriMapper;
+			checks = 0;
+			reports = [missingSlirp, installed];
+			verification = { passed: true, restartRequired: true, checks: [{ id: 'bwrap', passed: true }] };
+			restarts = 0;
+			const supported = remoteSupported = observableValue('sandboxRequirementsSupported', true);
+			const initializeResult = observableValue<InitializeResult | undefined>('initializeResult', upcastPartial<InitializeResult>({}));
+			localHost = new class extends mock<IAgentHostService>() {
+				override readonly initializeResult = initializeResult;
+				override readonly sandboxRequirementsSupported = supported;
+				override get resourceUris() { return localResourceUris; }
+				override async checkSandboxRequirements() {
+					checks++;
+					return reports.shift() ?? installed;
+				}
+				override async verifySandboxRequirements() { return verification; }
+				override async restartAgentHost() {
+					restarts++;
+					// The restarted host answers a new handshake.
+					initializeResult.set(upcastPartial<InitializeResult>({}), undefined);
+				}
+			};
+			instantiationService.stub(IAgentHostService, localHost);
+			resolution = { ...resolution, connection: localHost };
+		});
+
+		test('is offered whenever the session agent host supports the requirement checks', () => {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			const supported = snapshotWarning(service)[0].actions;
+			remoteSupported.set(false, undefined);
+			assert.deepStrictEqual([supported, snapshotWarning(service)[0].actions], [
+				['Repair', 'Troubleshooting Guide', 'Disable Sandboxing'],
+				['Troubleshooting Guide', 'Disable Sandboxing'],
+			]);
+		});
+
+		test('is not offered while the repair setting is off, even when the agent host supports it', async () => {
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, false);
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			assert.deepStrictEqual({ warning: snapshotWarning(service), checks }, { warning: [mayNotWork], checks: 0 });
+		});
+
+		async function invokeAction(service: NotificationService, label: string): Promise<void> {
+			const commandId = [...service.notifications.values()][0]?.actions
+				.filter(action => action.kind === ChatInputNotificationActionKind.Command)
+				.find(action => action.label === label)?.commandId;
+			assert.ok(commandId, `No '${label}' action`);
+			await instantiationService.invokeFunction(CommandsRegistry.getCommand(commandId)!.handler);
+		}
+
+		for (const kind of agentHostConnectionKinds) {
+			test(`installs through an agent host terminal started in the session folder on a separately connected host and explains a manual restart (${kind.name})`, async () => {
+				const supported = observableValue('otherSandboxRequirementsSupported', true);
+				const otherHost = new class extends mock<IAgentConnection>() {
+					override readonly initializeResult = constObservable(undefined);
+					override readonly sandboxRequirementsSupported = supported;
+					override readonly resourceUris = kind.resourceUris;
+					override getSubscriptionUnmanaged(): undefined { return undefined; }
+					override async checkSandboxRequirements() {
+						checks++;
+						return reports.shift() ?? installed;
+					}
+					override async verifySandboxRequirements() { return verification; }
+				};
+				resolution = { ...resolution!, connectionAuthority: 'ubuntu', connection: otherHost };
+				const subscription = store.add(new TestSubscription());
+				subscription.setValue([unavailableReason]);
+				subscription.value = { ...subscription.verifiedValue, workingDirectories: ['file:///home/dev/project'] };
+				const service = new NotificationService();
+				createNotification(resource, subscription, service);
+				await invokeAction(service, 'Repair');
+				await invokeAction(service, 'Install');
+				assert.deepStrictEqual({
+					checks, commands: sandboxCommands, terminals: sandboxTerminals,
+					terminalOnOtherHost: agentHostTerminalConnections.length === 1 && agentHostTerminalConnections[0] === otherHost,
+					terminalCwds: agentHostTerminalCwds,
+					hostCompletionSignals,
+					notification: snapshotWarning(service), dialogs: [...confirmations, ...installationInformation, ...installationErrors],
+				}, {
+					checks: 2,
+					commands: [missingSlirp.install!.argv],
+					terminals: ['agent host'],
+					terminalOnOtherHost: true,
+					terminalCwds: [kind.toClient(URI.parse('file:///home/dev/project')).toString()],
+					hostCompletionSignals: [true],
+					notification: [{ message: 'All the dependencies are installed now', description: 'Restart the agent host on ubuntu to use them, then reconnect.', actions: [] }],
+					dialogs: [],
+				});
+			});
+
+			(isWeb ? test.skip : test)(`starts the integrated terminal for the window's own agent host in the session folder (${kind.name})`, async () => {
+				const integratedCwds: (string | undefined)[] = [];
+				instantiationService.stub(ITerminalService, new class extends mock<ITerminalService>() {
+					override async createTerminal(options?: ICreateTerminalOptions) {
+						integratedCwds.push(options?.cwd?.toString());
+						return testTerminal('integrated');
+					}
+					override setActiveInstance() { }
+					override async revealTerminal() { }
+				});
+				localResourceUris = kind.resourceUris;
+				const subscription = store.add(new TestSubscription());
+				subscription.setValue([unavailableReason]);
+				subscription.value = { ...subscription.verifiedValue, workingDirectories: ['file:///home/dev/project.worktrees/fix'] };
+				const service = new NotificationService();
+				createNotification(resource, subscription, service);
+				await invokeAction(service, 'Repair');
+				await invokeAction(service, 'Install');
+				assert.deepStrictEqual({ integratedCwds, agentHostTerminals: agentHostTerminalConnections.length }, {
+					integratedCwds: [kind.toClient(URI.parse('file:///home/dev/project.worktrees/fix')).toString()],
+					agentHostTerminals: 0,
+				});
+			});
+		}
+
+		test('shows each step in the notification, restarts the named remote host, and closes once it is back', async () => {
+			let hostRestarts = 0;
+			const initializeResult = observableValue<InitializeResult | undefined>('remoteInitializeResult', upcastPartial<InitializeResult>({}));
+			const otherHost = new class extends mock<IAgentConnection>() {
+				override readonly initializeResult = initializeResult;
+				override readonly sandboxRequirementsSupported = constObservable(true);
+				override readonly agentHostRestartSupported = constObservable(true);
+				override getSubscriptionUnmanaged(): undefined { return undefined; }
+				override async checkSandboxRequirements() { return reports.shift() ?? installed; }
+				override async verifySandboxRequirements() { return verification; }
+				override async requestAgentHostRestart() { hostRestarts++; }
+			};
+			resolution = { ...resolution!, connectionAuthority: 'ubuntu', connection: otherHost };
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			const missing = snapshotWarning(service);
+			await invokeAction(service, 'Repair');
+			const review = snapshotWarning(service);
+			const commandsBeforeInstall = sandboxCommands.length;
+			await invokeAction(service, 'Install');
+			const afterRepair = snapshotWarning(service);
+			const restartsBeforeClick = hostRestarts;
+			const restarting = invokeAction(service, 'Restart Remote Agent Host');
+			await timeout(0);
+			const whileRestarting = snapshotWarning(service);
+			initializeResult.set(upcastPartial<InitializeResult>({}), undefined);
+			await restarting;
+			const afterRestart = snapshotWarning(service);
+			// The host may report the settled reasons again before its new state arrives.
+			subscription.setValue([unavailableReason]);
+			assert.deepStrictEqual({
+				missing, review, commandsBeforeInstall, installing: notificationsDuringInstall, afterRepair, restartsBeforeClick, whileRestarting, hostRestarts, afterRestart,
+				afterStaleState: snapshotWarning(service), restarts, dialogs: [...confirmations, ...installationInformation, ...installationErrors],
+			}, {
+				missing: [{
+					message: 'Sandboxing isn\'t set up on ubuntu',
+					description: 'Terminal commands can\'t run in the sandbox until this is fixed. Repair checks what\'s missing and shows you each change before it makes it.',
+					actions: ['Repair', 'Troubleshooting Guide', 'Disable Sandboxing'],
+				}],
+				review: [{
+					message: 'Sandboxing needs these packages: slirp4netns',
+					description: 'Install runs this command in a terminal on ubuntu. Enter your password there if asked.\n```sh\nsudo sh -c \'apt-get install -y slirp4netns\'\n```\n',
+					actions: ['Install', 'Cancel'],
+				}],
+				commandsBeforeInstall: 0,
+				installing: [{ message: 'Installing slirp4netns', description: 'The install runs in a terminal. Enter your password there if asked, and select Check Again if the install finishes but this does not update.', actions: ['Check Again'] }],
+				afterRepair: [{
+					message: 'All the dependencies are installed. Restart the remote agent host ubuntu to put the changes into effect.',
+					description: 'Restarting stops the chats running on ubuntu.',
+					actions: ['Restart Remote Agent Host'],
+				}],
+				restartsBeforeClick: 0,
+				whileRestarting: [{ message: 'Restarting the remote agent host ubuntu', description: undefined, actions: [] }],
+				hostRestarts: 1,
+				afterRestart: [],
+				afterStaleState: [],
+				restarts: 0,
+				dialogs: [],
+			});
+		});
+
+		test('runs nothing when the reviewed install is cancelled', async () => {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			const missing = snapshotWarning(service);
+			await invokeAction(service, 'Repair');
+			await invokeAction(service, 'Cancel');
+			assert.deepStrictEqual({ commands: sandboxCommands, notification: snapshotWarning(service) }, { commands: [], notification: missing });
+		});
+
+		(isWeb ? test.skip : test)('shows and focuses the install terminal for its password prompt', async () => {
+			const waiting = new DeferredPromise<void>();
+			instantiationService.stub(ITerminalSandboxService, new class extends mock<ITerminalSandboxService>() {
+				override async runSandboxCommand(_argv: readonly string[], _sessionResource: URI | undefined, token: CancellationToken, options: ISandboxDependencyInstallOptions) {
+					await options.createTerminal();
+					waiting.complete();
+					await new Promise<void>(resolve => {
+						const listener = token.onCancellationRequested(() => {
+							listener.dispose();
+							resolve();
+						});
+					});
+					return { exitCode: undefined };
+				}
+			});
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			await invokeAction(service, 'Repair');
+			const beforeInstall = [...terminalReveals];
+			const installing = invokeAction(service, 'Install');
+			await waiting.p;
+			const onInstall = terminalReveals.splice(0);
+			const installingActions = snapshotWarning(service).map(notification => notification.actions);
+			await invokeAction(service, 'Check Again');
+			await installing;
+			assert.deepStrictEqual({ beforeInstall, onInstall, installingActions }, {
+				beforeInstall: [],
+				onInstall: ['active:integrated', 'reveal:integrated', 'focus:integrated'],
+				installingActions: [['Check Again']],
+			});
+		});
+
+		(isWeb ? test.skip : test)('Check Again stops waiting for a terminal that cannot report completion', async () => {
+			const waiting = new DeferredPromise<void>();
+			instantiationService.stub(ITerminalSandboxService, new class extends mock<ITerminalSandboxService>() {
+				override async runSandboxCommand(_argv: readonly string[], _sessionResource: URI | undefined, token: CancellationToken) {
+					waiting.complete();
+					await new Promise<void>(resolve => {
+						const listener = token.onCancellationRequested(() => {
+							listener.dispose();
+							resolve();
+						});
+					});
+					return { exitCode: undefined };
+				}
+			});
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			await invokeAction(service, 'Repair');
+			const installing = invokeAction(service, 'Install');
+			await waiting.p;
+			await invokeAction(service, 'Check Again');
+			await installing;
+			assert.deepStrictEqual({ checks, notification: snapshotWarning(service).map(notification => notification.actions) }, {
+				checks: 2,
+				notification: [['Restart Local Agent Host']],
+			});
+		});
+
+		test('rechecks when the exit code is unknown and reports packages that are still missing', async () => {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			let verified = 0;
+			localHost.verifySandboxRequirements = async () => { verified++; return verification; };
+			sandboxCommandExitCode = undefined;
+			reports = [missingSlirp, missingSlirp];
+			await invokeAction(service, 'Repair');
+			await invokeAction(service, 'Install');
+			assert.deepStrictEqual({ checks, notification: snapshotWarning(service), verified }, {
+				checks: 2,
+				notification: [{
+					message: 'Could not repair sandboxing',
+					description: 'These packages are still missing: slirp4netns. Check the terminal for details.',
+					actions: ['Try Again', 'Troubleshooting Guide'],
+				}],
+				verified: 0,
+			});
+		});
+
+		(isWeb ? test.skip : test)('does not reuse a terminal whose command may still be running when trying again', async () => {
+			let terminalsCreated = 0;
+			instantiationService.stub(ITerminalService, new class extends mock<ITerminalService>() {
+				override async createTerminal() {
+					terminalsCreated++;
+					return testTerminal('integrated');
+				}
+				override setActiveInstance() { }
+				override async revealTerminal() { }
+			});
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			sandboxCommandExitCode = undefined;
+			reports = [missingSlirp, missingSlirp, missingSlirp];
+			await invokeAction(service, 'Repair');
+			await invokeAction(service, 'Install');
+			await invokeAction(service, 'Try Again');
+			await invokeAction(service, 'Install');
+			assert.deepStrictEqual({ commands: sandboxCommands.length, terminalsCreated }, { commands: 2, terminalsCreated: 2 });
+		});
+
+		test('does not show the notification again when a pending check finishes after disposal', async () => {
+			const check = new DeferredPromise<IAgentSandboxRequirementsReport>();
+			localHost.checkSandboxRequirements = () => { checks++; return check.p; };
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			const notification = createNotification(resource, subscription, service);
+			const repair = invokeAction(service, 'Repair');
+			notification.dispose();
+			await check.complete(missingSlirp);
+			await repair;
+			assert.deepStrictEqual({ notifications: snapshotWarning(service), checks, commands: sandboxCommands }, { notifications: [], checks: 1, commands: [] });
+		});
+
+		(isWeb ? test.skip : test)('stops waiting for a restarting host and does not show the notification again after disposal', async () => {
+			// The host never answers a new handshake, so only disposal can end the wait before its two-minute timeout.
+			localHost.restartAgentHost = async () => { restarts++; };
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			const notification = createNotification(resource, subscription, service);
+			await invokeAction(service, 'Repair');
+			await invokeAction(service, 'Install');
+			const restarting = invokeAction(service, 'Restart Local Agent Host');
+			await timeout(0);
+			notification.dispose();
+			await restarting;
+			assert.deepStrictEqual({ notifications: snapshotWarning(service), restarts }, { notifications: [], restarts: 1 });
+		});
+
+		(isWeb ? test.skip : test)('installs in an integrated terminal and restarts the local host from the notification', async () => {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			await invokeAction(service, 'Repair');
+			await invokeAction(service, 'Install');
+			const afterRepair = snapshotWarning(service);
+			await invokeAction(service, 'Restart Local Agent Host');
+			assert.deepStrictEqual({
+				checks, commands: sandboxCommands, terminals: sandboxTerminals, afterRepair, restarts, afterRestart: snapshotWarning(service), dialogs: [...confirmations, ...installationErrors],
+			}, {
+				checks: 2,
+				commands: [missingSlirp.install!.argv],
+				terminals: ['integrated'],
+				afterRepair: [{
+					message: 'All the dependencies are installed. Restart the local agent host to put the changes into effect.',
+					description: 'Restarting stops the chats running in this window.',
+					actions: ['Restart Local Agent Host'],
+				}],
+				restarts: 1,
+				afterRestart: [],
+				dialogs: [],
+			});
+		});
+
+		(isWeb ? test.skip : test)('stops without verifying when the install command fails or a manual fix remains', async () => {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			let verified = 0;
+			localHost.verifySandboxRequirements = async () => { verified++; return verification; };
+
+			sandboxCommandExitCode = 100;
+			await invokeAction(service, 'Repair');
+			await invokeAction(service, 'Install');
+			const installFailed = snapshotWarning(service);
+			reports = [{
+				requirements: [{ id: 'namespaces', label: 'unprivileged user and network namespaces', kind: 'capability', status: 'blocked', fix: 'manual', detail: 'Blocked by AppArmor.' }],
+			}];
+			await invokeAction(service, 'Try Again');
+
+			assert.deepStrictEqual({ installFailed, manual: snapshotWarning(service), verified, restarts }, {
+				installFailed: [{ message: 'Could not repair sandboxing', description: 'The install command exited with code 100. Check the terminal for details.', actions: ['Try Again', 'Troubleshooting Guide'] }],
+				manual: [{
+					message: 'Some sandbox requirements need a manual change on the agent host\'s machine',
+					description: 'unprivileged user and network namespaces: Blocked by AppArmor.',
+					actions: ['Try Again', 'Troubleshooting Guide'],
+				}],
+				verified: 0,
+				restarts: 0,
+			});
+		});
+
+		(isWeb ? test.skip : test)('installs packages and safe host changes in one terminal, then asks separately before lowering security', async () => {
+			let terminalsCreated = 0;
+			instantiationService.stub(ITerminalService, new class extends mock<ITerminalService>() {
+				override async createTerminal() {
+					terminalsCreated++;
+					return testTerminal('integrated');
+				}
+				override setActiveInstance() { }
+				override async revealTerminal() { }
+			});
+			const conntrack = { argv: ['sudo', 'sh', '-c', 'modprobe nf_conntrack'], lowersSecurity: false };
+			const apparmor = { argv: ['sudo', 'sh', '-c', 'sysctl -w kernel.apparmor_restrict_unprivileged_userns=0'], lowersSecurity: true };
+			const conntrackRow = { id: 'nf_conntrack', label: 'nf_conntrack kernel module', kind: 'capability', status: 'missing', fix: 'manual', fixCommand: conntrack };
+			const namespacesRow = { id: 'namespaces', label: 'unprivileged user and network namespaces', kind: 'capability', status: 'blocked', fix: 'manual', detail: 'Blocked by AppArmor.', fixCommand: apparmor };
+			reports = [
+				{ requirements: [...missingSlirp.requirements, conntrackRow, namespacesRow], install: missingSlirp.install },
+				{ requirements: [...installed.requirements, namespacesRow] },
+				installed,
+			];
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			await invokeAction(service, 'Repair');
+			const review = snapshotWarning(service);
+			await invokeAction(service, 'Install');
+			const commandsBeforeConsent = [...sandboxCommands];
+			const security = snapshotWarning(service);
+			await invokeAction(service, 'Change Setting');
+			assert.deepStrictEqual({
+				review, commandsBeforeConsent, security, commands: sandboxCommands, terminalsCreated, checks,
+				afterRepair: snapshotWarning(service).map(notification => notification.actions),
+			}, {
+				review: [{
+					message: 'Sandboxing needs these packages: slirp4netns, and these host changes: nf_conntrack kernel module',
+					description: 'Install runs these commands in a terminal on this machine. Enter your password there if asked.\n```sh\nsudo sh -c \'apt-get install -y slirp4netns\'\nsudo sh -c \'modprobe nf_conntrack\'\n```\n',
+					actions: ['Install', 'Cancel'],
+				}],
+				commandsBeforeConsent: [missingSlirp.install!.argv, conntrack.argv],
+				security: [{
+					message: 'Sandboxing needs a security setting changed: unprivileged user and network namespaces',
+					description: 'Blocked by AppArmor\\.\n\nThis lowers a security setting for every program on this machine. Change Setting runs this in a terminal. Enter your password there if asked.\n```sh\nsudo sh -c \'sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\'\n```\n',
+					actions: ['Change Setting', 'Cancel'],
+				}],
+				commands: [missingSlirp.install!.argv, conntrack.argv, apparmor.argv],
+				terminalsCreated: 1,
+				checks: 3,
+				afterRepair: [['Restart Local Agent Host']],
+			});
+		});
+
+		test('reports a host change that did not take effect instead of offering it again', async () => {
+			const apparmor = { argv: ['sudo', 'sh', '-c', 'sysctl -w kernel.apparmor_restrict_unprivileged_userns=0'], lowersSecurity: true };
+			const blocked: IAgentSandboxRequirementsReport = {
+				requirements: [{ id: 'namespaces', label: 'unprivileged user and network namespaces', kind: 'capability', status: 'blocked', fix: 'manual', detail: 'Blocked by AppArmor.', fixCommand: apparmor }],
+			};
+			reports = [blocked, blocked];
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			await invokeAction(service, 'Repair');
+			const security = snapshotWarning(service).map(notification => notification.actions);
+			await invokeAction(service, 'Change Setting');
+			assert.deepStrictEqual({ security, commands: sandboxCommands, notification: snapshotWarning(service) }, {
+				security: [['Change Setting', 'Cancel']],
+				commands: [apparmor.argv],
+				notification: [{
+					message: 'Some sandbox requirements need a manual change on the agent host\'s machine',
+					description: 'unprivileged user and network namespaces: Blocked by AppArmor.',
+					actions: ['Try Again', 'Troubleshooting Guide'],
+				}],
+			});
+		});
 	});
 });

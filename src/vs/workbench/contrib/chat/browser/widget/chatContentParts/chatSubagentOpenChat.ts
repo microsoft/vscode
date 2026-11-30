@@ -55,7 +55,11 @@ export interface IOpenSubagentChatContext {
 	readonly isChatAvailable?: boolean;
 	readonly parentSessionResource?: string;
 	readonly title?: string;
+	/** The chat keeps the title it has, where `title` only labels the pill. */
+	readonly keepChatTitle?: boolean;
 	readonly agentType?: string;
+	/** The pill's icon, when what opens the chat has one of its own. */
+	readonly icon?: ThemeIcon;
 	/** Open the subagent chat to the side (in a new group) rather than in place. */
 	readonly toSide?: boolean;
 	readonly confirmationCount?: number;
@@ -279,7 +283,7 @@ function createEditorOpenSubagentAction(action: IAction, chatWidgetService: ICha
 		await chatWidgetService.openSession(resource, SIDE_GROUP, {
 			pinned: true,
 			revealIfOpened: true,
-			title: context.title ? { preferred: context.title } : undefined,
+			title: context.title && !context.keepChatTitle ? { preferred: context.title } : undefined,
 		});
 	});
 }
@@ -313,7 +317,7 @@ class OpenSubagentChatAction extends Action2 {
 		await chatWidgetService.openSession(resource, SIDE_GROUP, {
 			pinned: true,
 			revealIfOpened: true,
-			title: context.title ? { preferred: context.title } : undefined,
+			title: context.title && !context.keepChatTitle ? { preferred: context.title } : undefined,
 		});
 	}
 }
@@ -670,7 +674,7 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 	}
 
 	protected get statusIcon(): ThemeIcon {
-		return this.status === 'failed' ? Codicon.error : Codicon.commentDiscussion;
+		return this.status === 'failed' ? Codicon.error : this.pillContext?.icon ?? Codicon.commentDiscussion;
 	}
 
 	private _updateStatus(): void {

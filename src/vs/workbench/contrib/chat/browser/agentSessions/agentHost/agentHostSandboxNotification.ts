@@ -5,11 +5,13 @@
 
 import { distinct, equals } from '../../../../../../base/common/arrays.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
+import { raceTimeout } from '../../../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../../../base/common/errors.js';
-import { createCommandUri, MarkdownString } from '../../../../../../base/common/htmlContent.js';
+import { createCommandUri, escapeUntrustedMarkdown, MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
-import { autorun } from '../../../../../../base/common/observable.js';
+import { autorun, waitForState } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -18,38 +20,74 @@ import { localize } from '../../../../../../nls.js';
 import { isAgentHostSandboxDisablingBlocked } from '../../../../../../platform/agentHost/browser/agentHostSandboxToggle.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID, type IAgentSandboxRequirementsReport } from '../../../../../../platform/agentHost/common/agent.js';
 import { IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { readAgentSandboxCertificate } from '../../../../../../platform/agentHost/common/meta/agentSandboxCertificate.js';
 import { readAgentSandboxDiagnostics, readAgentSandboxLocalNetworkRequired } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { readSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
+import { readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { SessionState, StateComponents, type SessionConfigState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { dispatchAgentHostConfigChange, getAgentHostBackendChat, getAgentHostChatConfig, hostPublishesCompleteChatConfig, readAgentHostChatSandboxState } from './applyAgentHostSessionConfig.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
+import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { ITerminalInstance, ITerminalService } from '../../../../terminal/browser/terminal.js';
+import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { IChatWidgetService } from '../../chat.js';
 import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationAction, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
 
 type CertificateOperation = 'install' | 'rotate' | 'remove';
 
-const OPEN_SETTINGS_COMMAND = 'workbench.action.openSettings';
+/** What the sandbox warning shows while Repair runs, in place of the session's own sandbox state. */
+type RepairPhase =
+	| { readonly kind: 'checking' | 'verifying' }
+	/** The packages to install and the host changes that do not lower security, shown before anything runs. */
+	| { readonly kind: 'review'; readonly host: IAgentConnection; readonly install: IAgentSandboxRequirementsReport['install']; readonly fixes: readonly IRepairHostFix[]; readonly hostName: string | undefined }
+	/** Host changes that lower security, which need consent of their own after the rest is fixed. */
+	| { readonly kind: 'reviewSecurity'; readonly host: IAgentConnection; readonly fixes: readonly IRepairHostFix[]; readonly hostName: string | undefined }
+	| { readonly kind: 'installing'; readonly packages: readonly string[]; readonly changes: readonly string[] }
+	| { readonly kind: 'installed'; readonly host: IAgentConnection; readonly isLocal: boolean; readonly hostName: string | undefined; readonly restart: (() => Promise<void>) | undefined }
+	| { readonly kind: 'restarting'; readonly isLocal: boolean; readonly hostName: string | undefined }
+	| { readonly kind: 'failed'; readonly message?: string; readonly detail: string };
+
+/** A manual requirement whose fix the runtime supplies as a command. */
+interface IRepairHostFix {
+	readonly id: string;
+	readonly label: string;
+	readonly detail: string | undefined;
+	readonly argv: readonly string[];
+}
+
+function hostFixes(report: IAgentSandboxRequirementsReport, lowersSecurity: boolean): IRepairHostFix[] {
+	return report.requirements.flatMap(requirement => requirement.fix === 'manual' && requirement.status !== 'ok'
+		&& requirement.fixCommand?.argv.length && requirement.fixCommand.lowersSecurity === lowersSecurity
+		? [{ id: requirement.id, label: requirement.label, detail: requirement.detail, argv: requirement.fixCommand.argv }]
+		: []);
+}
+
+/** Shows a command as the terminal receives it, quoting each argument that needs it. */
+function formatCommand(argv: readonly string[]): string {
+	return argv.map(argument => /^[\w./=:@%+,-]+$/.test(argument) ? argument : `'${argument.replace(/'/g, `'\\''`)}'`).join(' ');
+}
+
+/** How long Restart waits for the agent host to come back before reporting a failure. */
+const AGENT_HOST_RESTART_TIMEOUT_MS = 2 * 60 * 1000;
 
 export class AgentHostSandboxNotification extends Disposable {
 	/** Retains dismissals across chat recreation for the lifetime of the window's notification service. */
 	private static readonly _dismissedSessions = new WeakMap<IChatInputNotificationService, ResourceSet>();
 	private static readonly _dismissedCertificateScopes = new WeakMap<IChatInputNotificationService, Set<string>>();
 	private static readonly _instances = new WeakMap<IChatInputNotificationService, ResourceMap<AgentHostSandboxNotification>>();
-
-	static hasCertificateController(sessionResource: URI, notificationService: IChatInputNotificationService): boolean {
-		return this._instances.get(notificationService)?.has(sessionResource) ?? false;
-	}
 
 	/** Reuses the live chat's consent flow. Returns false when no live controller is available. */
 	static async tryRunCertificateOperation(sessionResource: URI, notificationService: IChatInputNotificationService, operation: CertificateOperation): Promise<boolean> {
@@ -78,8 +116,25 @@ export class AgentHostSandboxNotification extends Disposable {
 	private readonly _refreshCommandId = `_chat.refreshSandboxCertificate.${generateUuid()}`;
 	private _reasons: readonly string[] | undefined;
 	private _localNetworkMessage: string | undefined;
+	private readonly _enableNetworkCommandId = `_chat.enableLocalNetwork.${generateUuid()}`;
 	private readonly _disableCommandId = `_chat.disableSandboxing.${generateUuid()}`;
+	private readonly _repairCommandId = `_chat.repairSandbox.${generateUuid()}`;
 	private _canDisable = false;
+	private _canRepair = false;
+	private _repairing = false;
+	private _repairPhase: RepairPhase | undefined;
+	/** The warning reasons a completed repair settled; the host may report them again until its new state arrives. */
+	private _repairedReasons: readonly string[] | undefined;
+	private readonly _restartCommandId = `_chat.restartAgentHostAfterRepair.${generateUuid()}`;
+	private readonly _installDependenciesCommandId = `_chat.installSandboxDependencies.${generateUuid()}`;
+	private readonly _cancelRepairCommandId = `_chat.cancelSandboxRepair.${generateUuid()}`;
+	private readonly _checkInstallCommandId = `_chat.checkSandboxInstall.${generateUuid()}`;
+	/** Stops waiting for the install terminal, which cannot report completion without shell integration. */
+	private _installWait: CancellationTokenSource | undefined;
+	/** Cancelled on disposal, so outstanding repair waits stop and their continuations do not run. */
+	private readonly _repairLifetime = new CancellationTokenSource();
+	/** The terminal Repair runs its commands in, reused so `sudo` asks for the password once. */
+	private _repairTerminal: { readonly host: IAgentConnection; readonly instance: ITerminalInstance } | undefined;
 	private _required = false;
 
 	constructor(
@@ -95,6 +150,10 @@ export class AgentHostSandboxNotification extends Disposable {
 		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 		@IDialogService private readonly _dialogService: IDialogService,
 		@IProductService private readonly _productService: IProductService,
+		@IStorageService private readonly _storageService: IStorageService,
+		@ITerminalService private readonly _terminalService: ITerminalService,
+		@ITerminalSandboxService private readonly _terminalSandboxService: ITerminalSandboxService,
+		@IAgentHostTerminalService private readonly _agentHostTerminalService: IAgentHostTerminalService,
 	) {
 		super();
 		this._id = `agentHost.sandboxUnsupported.${_sessionResource.toString()}`;
@@ -124,6 +183,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		}));
 		this._register(CommandsRegistry.registerCommand(this._installCommandId, () => this._runCertificateOperation('install')));
 		this._register(CommandsRegistry.registerCommand(this._refreshCommandId, () => this._refreshCertificate()));
+		this._register(CommandsRegistry.registerCommand(this._enableNetworkCommandId, (_accessor, profileId: string | null) => this._enableLocalNetwork(profileId)));
 		this._register(CommandsRegistry.registerCommand(this._disableCommandId, async () => {
 			if (!this._canDisableSandboxing(this._subscription.value)) {
 				throw new Error(localize('agentHost.sandboxDisableUnavailable', "Sandboxing cannot be disabled in settings for this session. It may be required by your organization."));
@@ -131,6 +191,13 @@ export class AgentHostSandboxNotification extends Disposable {
 			this._disableSessionSandboxing();
 			await this._configurationService.updateValue(AgentSandboxSettingId.AgentSandboxEnabled, AgentSandboxEnabledValue.Off);
 		}));
+		this._register(CommandsRegistry.registerCommand(this._repairCommandId, () => this._repairSandbox()));
+		this._register(CommandsRegistry.registerCommand(this._restartCommandId, () => this._restartAfterRepair()));
+		this._register(CommandsRegistry.registerCommand(this._installDependenciesCommandId, () => this._runReviewedFixes()));
+		this._register(CommandsRegistry.registerCommand(this._cancelRepairCommandId, () => this._clearRepairPhase()));
+		this._register(CommandsRegistry.registerCommand(this._checkInstallCommandId, () => this._installWait?.cancel()));
+		this._register(toDisposable(() => this._installWait?.dispose(true)));
+		this._register(toDisposable(() => this._repairLifetime.dispose(true)));
 		this._register(_subscription.onDidChange(state => this._update(state)));
 		this._register(this._chatWidgetService.onDidChangeFocusedSession(() => this._updateCertificate(this._subscription.value)));
 		this._register(this._chatWidgetService.onDidChangeWidgetVisibility(() => this._updateCertificate(this._subscription.value)));
@@ -139,7 +206,7 @@ export class AgentHostSandboxNotification extends Disposable {
 			this._register(_subscription.onDidError(error => this._update(error)));
 		}
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxEnabled)) {
+			if (event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxEnabled) || event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled) || event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled)) {
 				this._update(this._subscription.value);
 			}
 		}));
@@ -147,6 +214,13 @@ export class AgentHostSandboxNotification extends Disposable {
 			this._enablementService.managedSandboxEnforced.read(reader);
 			this._enablementService.managedSandboxAllowsBypass.read(reader);
 			const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+			if (connection?.rootState) {
+				reader.store.add(connection.rootState.onDidChange(() => {
+					if (this._localNetworkMessage) {
+						this._update(this._subscription.value);
+					}
+				}));
+			}
 			if (connection?.installSandboxCertificate) {
 				connection.sandboxCertificateInstallationSupported?.read(reader);
 			}
@@ -156,6 +230,7 @@ export class AgentHostSandboxNotification extends Disposable {
 			if (connection?.refreshSandboxCertificate) {
 				connection.sandboxCertificateRefreshSupported?.read(reader);
 			}
+			connection?.sandboxRequirementsSupported?.read(reader);
 			this._update(this._subscription.value);
 		}));
 	}
@@ -465,36 +540,121 @@ export class AgentHostSandboxNotification extends Disposable {
 			run: () => connection[method]!(chat, certificate.scopeId),
 		};
 	}
-	private _update(state: SessionState | Error | undefined): void {
+	private _getLocalNetworkMessage(state: SessionState): MarkdownString {
+		if (readSessionSandboxPolicy(state)?.allowLocalNetwork === false) {
+			return new MarkdownString().appendText(localize('agentHost.sandboxLocalNetworkManagedDetail', "Your organization blocks local network access on this agent host. Contact your administrator."));
+		}
+		const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+		const profile = connection && readHostSandboxProfile(connection);
+		const message = new MarkdownString().appendText(profile
+			? localize('agentHost.sandboxLocalNetworkProfile', "Sandboxing requires local network access on this agent host, which uses the profile \"{0}\".", profile.name)
+			: localize('agentHost.sandboxLocalNetworkRequiredDetail', "Sandboxing requires local network access on this agent host."));
+		if (profile === undefined) {
+			const root = connection?.rootState.value;
+			if (root && !(root instanceof Error)) {
+				const command = 'workbench.action.openSettings';
+				message.isTrusted = { enabledCommands: [command] };
+				return message.appendText(' ').appendLink(createCommandUri(command, `@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`).toString(), localize('agentHost.openLocalNetworkSettings', "Open Local Network Settings"));
+			}
+			return message;
+		}
+		if (profile && (!this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled) || profile.sandbox.allowLocalNetwork === true)) {
+			return message;
+		}
+		message.isTrusted = { enabledCommands: [this._enableNetworkCommandId] };
+		return message.appendText(' ').appendLink(createCommandUri(this._enableNetworkCommandId, profile?.id ?? null).toString(), localize('agentHost.enableLocalNetwork', "Enable Local Network Access"));
+	}
+
+	private async _enableLocalNetwork(profileId: string | null): Promise<void> {
+		const key = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;
+		const target = () => {
+			const state = this._subscription.value;
+			const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+			const profile = connection && readHostSandboxProfile(connection);
+			if (this._store.isDisposed || !state || state instanceof Error || !readAgentSandboxLocalNetworkRequired(state) || readSessionSandboxPolicy(state)?.allowLocalNetwork === false
+				|| !connection || profile === undefined || (profile?.id ?? null) !== profileId || (profile && !this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled))) {
+				throw new Error(localize('agentHost.localNetworkUnavailable', "The sandbox configuration changed. Review the current local network guidance before trying again."));
+			}
+			return { connection, profile };
+		};
+		const { connection, profile } = target();
+		const { confirmed } = await this._dialogService.confirm({
+			message: profile
+				? localize('agentHost.confirmProfileLocalNetwork', "Enable local network access for sandbox profile \"{0}\"?", profile.name)
+				: localize('agentHost.confirmUserLocalNetwork', "Enable local network access in your user settings?"),
+			detail: profile
+				? localize('agentHost.profileLocalNetworkScope', "Sandboxed processes can reach services on the host and its private network. This updates the assigned profile. If it is saved on this computer, connected hosts using that profile are updated too. Your user settings will not change.")
+				: localize('agentHost.userLocalNetworkScope', "Sandboxed processes can reach services on the host and its private network. This applies to all agent hosts that inherit your user setting."),
+			primaryButton: localize('agentHost.enableLocalNetwork', "Enable Local Network Access"),
+		});
+		if (!confirmed) {
+			return;
+		}
+		const current = target();
+		if (connection !== current.connection) {
+			throw new Error(localize('agentHost.localNetworkHostChanged', "The agent host connection changed. Try again on the connected host."));
+		}
+		if (!current.profile) {
+			await this._configurationService.updateValue(key, true, ConfigurationTarget.USER);
+			return;
+		}
+		const library = readSandboxProfiles(this._storageService);
+		const saved = library.find(p => p.id === profileId);
+		const connections = new Set([connection]);
+		if (saved) {
+			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? { ...p, settings: { ...p.settings, [key]: true } } : p));
+			for (const info of this._connectionsService.connections) {
+				if (info.connection) {
+					connections.add(info.connection);
+				}
+			}
+		}
+		for (const host of connections) {
+			const assigned = readHostSandboxProfile(host);
+			if (assigned && assigned.id === profileId) {
+				setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true } });
+			}
+		}
+	}
+
+	private _update(state: SessionState | Error | undefined, force = false): void {
 		this._updateCertificate(state);
-		if (this._dismissedSessions.has(this._sessionResource)) {
+		if (this._dismissedSessions.has(this._sessionResource) || this._repairPhase) {
 			return;
 		}
 		const diagnostics = state && !(state instanceof Error) ? readAgentSandboxDiagnostics(state) : undefined;
-		const reasons = diagnostics ? distinct(diagnostics) : undefined;
-		const localNetworkLink = new MarkdownString().appendLink(
-			createCommandUri(OPEN_SETTINGS_COMMAND, `@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`).toString(),
-			localize('agentHost.allowLocalNetworkAccess', "Allow"),
-		).value;
+		const reported = diagnostics ? distinct(diagnostics) : undefined;
+		const reasons = reported && !(this._repairedReasons && equals(reported, this._repairedReasons)) ? reported : undefined;
 		const localNetworkMessage = !reasons && state && !(state instanceof Error) && readAgentSandboxLocalNetworkRequired(state)
-			? readSessionSandboxPolicy(state)?.allowLocalNetwork === false
-				? localize('agentHost.sandboxLocalNetworkManaged', "Your organization disables local network access, which some sandboxing features need. {0}", localNetworkLink)
-				: localize('agentHost.sandboxLocalNetworkRequired', "Sandboxing requires access to local network. {0}", localNetworkLink)
+			? this._getLocalNetworkMessage(state)
 			: undefined;
 		const { required, canDisable } = this._readSandboxControl(state);
-		if (equals(this._reasons ?? [], reasons ?? []) && this._canDisable === canDisable && this._required === required && this._localNetworkMessage === localNetworkMessage) {
+		const canRepair = !!reasons && !this._repairing && this._isRepairAvailable();
+		if (!force && equals(this._reasons ?? [], reasons ?? []) && this._canDisable === canDisable && this._canRepair === canRepair && this._required === required && this._localNetworkMessage === localNetworkMessage?.value) {
 			return;
 		}
 		this._reasons = reasons;
 		this._canDisable = canDisable;
+		this._canRepair = canRepair;
 		this._required = required;
-		this._localNetworkMessage = localNetworkMessage;
+		this._localNetworkMessage = localNetworkMessage?.value;
 		if (!reasons && !localNetworkMessage) {
 			this._notificationService.deleteNotification(this._id);
 			return;
 		}
 		const actions: IChatInputNotificationAction[] = [];
 		if (reasons) {
+			if (canRepair) {
+				actions.push({
+					kind: ChatInputNotificationActionKind.Command,
+					label: localize('agentHost.repairSandbox', "Repair"),
+					tooltip: localize('agentHost.repairSandboxDetail', "Install the missing sandbox dependencies in a terminal, then check that sandboxing works. You may be asked for your password."),
+					commandId: this._repairCommandId,
+					primary: true,
+					filled: true,
+					keepOpen: true,
+				});
+			}
 			actions.push({
 				kind: ChatInputNotificationActionKind.Command,
 				label: localize('agentHost.sandboxTroubleshooting', "Troubleshooting Guide"),
@@ -517,17 +677,23 @@ export class AgentHostSandboxNotification extends Disposable {
 			}
 		}
 		const requiredButUnavailable = reasons !== undefined && required;
+		const repairHost = canRepair ? this._connectionsService.resolveSessionResource(this._sessionResource)?.connection : undefined;
+		const repairHostName = repairHost && !this._isLocalCertificateHost(repairHost) ? this._getHostName(repairHost) : undefined;
 		this._notificationService.setNotification({
 			id: this._id,
 			severity: localNetworkMessage ? ChatInputNotificationSeverity.Info : ChatInputNotificationSeverity.Warning,
-			message: localNetworkMessage
-				? new MarkdownString(localNetworkMessage, { isTrusted: { enabledCommands: [OPEN_SETTINGS_COMMAND] } })
-				: requiredButUnavailable
-					? localize('agentHost.sandboxRequiredUnavailable', "Sandboxing is required by your organization but isn't available on this machine")
-					: localize('agentHost.sandboxMayNotWorkAsExpected', "Sandboxing might not work as expected"),
+			message: localNetworkMessage ?? (requiredButUnavailable
+				? localize('agentHost.sandboxRequiredUnavailable', "Sandboxing is required by your organization but isn't available on this machine")
+				: canRepair
+					? repairHostName
+						? localize('agentHost.sandboxMissingDependenciesRemote', "Sandboxing isn't set up on {0}", repairHostName)
+						: localize('agentHost.sandboxMissingDependencies', "Sandboxing isn't set up on this machine")
+					: localize('agentHost.sandboxMayNotWorkAsExpected', "Sandboxing might not work as expected")),
 			description: requiredButUnavailable
 				? localize('agentHost.sandboxRequiredUnavailableDetail', "Terminal commands can't run until this machine meets the sandbox requirements or your admin changes the policy. {0}", reasons[0])
-				: reasons?.[0],
+				: canRepair
+					? localize('agentHost.sandboxRepairDetail', "Terminal commands can't run in the sandbox until this is fixed. Repair checks what's missing and shows you each change before it makes it.")
+					: reasons?.[0],
 			actions,
 			dismissible: true,
 			onDismiss: () => {
@@ -537,6 +703,444 @@ export class AgentHostSandboxNotification extends Disposable {
 			autoDismissOnMessage: false,
 			sessionResources: [this._sessionResource],
 		});
+	}
+
+	/**
+	 * Repair is offered, when enabled, for any agent host that serves the sandbox requirement
+	 * methods. The host's runtime decides what is missing on its own machine, so this does not
+	 * check the operating system.
+	 */
+	private _isRepairAvailable(): boolean {
+		if (this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) !== true) {
+			return false;
+		}
+		const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+		return !!connection?.checkSandboxRequirements && !!connection.verifySandboxRequirements
+			&& connection.sandboxRequirementsSupported?.get() === true;
+	}
+
+	/**
+	 * Opens the install terminal on the agent host's machine. This window's own host
+	 * uses an ordinary integrated terminal, which already runs on that machine (locally,
+	 * or on the remote of a remote window). Any other host gets an agent host terminal.
+	 */
+	private async _createRepairTerminal(connection: IAgentConnection): Promise<ITerminalInstance> {
+		// The Agents window shows only the session's terminals: one started in its folder is the session's.
+		const cwd = this._sessionWorkingDirectory(connection);
+		if (connection === this._agentHostService && !isWeb) {
+			return this._terminalService.createTerminal({ cwd });
+		}
+		return this._agentHostTerminalService.createTerminal(connection, {
+			name: localize('agentHost.repairSandbox.terminalName', "Repair Sandbox"),
+			cwd,
+		});
+	}
+
+	/** The session's primary working directory, mapped from the host's space into this window's. */
+	private _sessionWorkingDirectory(connection: IAgentConnection): URI | undefined {
+		const state = this._subscription.value;
+		const primary = state && !(state instanceof Error) ? state.workingDirectories?.[0] : undefined;
+		return primary ? connection.resourceUris.fromAgentHost(URI.parse(primary)) : undefined;
+	}
+
+	/**
+	 * Checks the runtime's sandbox dependencies on the session's agent host. When packages
+	 * are missing or the host needs a change the runtime has a command for, the notification
+	 * lists them and their commands, and nothing runs until the user agrees.
+	 */
+	private async _repairSandbox(): Promise<void> {
+		const host = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+		if (this._repairing || !host?.checkSandboxRequirements || !host.verifySandboxRequirements) {
+			return;
+		}
+		this._repairing = true;
+		this._setRepairPhase({ kind: 'checking' });
+		try {
+			const report = await host.checkSandboxRequirements(COPILOT_CLI_AGENT_PROVIDER_ID);
+			if (this._store.isDisposed) {
+				return;
+			}
+			if (report.blockedReason) {
+				this._setRepairPhase({ kind: 'failed', detail: report.blockedReason });
+				return;
+			}
+			await this._reviewOrFinish(host, report, new Set());
+		} catch (error) {
+			this._setRepairPhase({ kind: 'failed', detail: getErrorMessage(error) });
+		} finally {
+			this._repairing = false;
+		}
+	}
+
+	/**
+	 * Asks before running anything: first the packages and the host changes that do not
+	 * lower security, then, once those are done, each change that does. A change that
+	 * already ran is never offered again, so one that did not take effect is reported.
+	 */
+	private async _reviewOrFinish(host: IAgentConnection, report: IAgentSandboxRequirementsReport, ran: ReadonlySet<string>): Promise<void> {
+		const hostName = this._isLocalCertificateHost(host) ? undefined : this._getHostName(host);
+		const fixes = hostFixes(report, false).filter(fix => !ran.has(fix.id));
+		if (report.install || fixes.length) {
+			this._setRepairPhase({ kind: 'review', host, install: report.install, fixes, hostName });
+			return;
+		}
+		const securityFixes = hostFixes(report, true).filter(fix => !ran.has(fix.id));
+		if (securityFixes.length) {
+			this._setRepairPhase({ kind: 'reviewSecurity', host, fixes: securityFixes, hostName });
+			return;
+		}
+		await this._finishRepair(host, report);
+	}
+
+	/**
+	 * Runs the reviewed commands, one after another in one terminal on the session's agent
+	 * host, then checks again. The runtime builds every command from its own tables; the
+	 * only prompt is the one `sudo` shows in the terminal.
+	 */
+	private async _runReviewedFixes(): Promise<void> {
+		const phase = this._repairPhase;
+		if (this._repairing || (phase?.kind !== 'review' && phase?.kind !== 'reviewSecurity') || !phase.host.checkSandboxRequirements) {
+			return;
+		}
+		const { host, fixes } = phase;
+		const install = phase.kind === 'review' ? phase.install : undefined;
+		const commands: { readonly argv: readonly string[]; readonly fix?: IRepairHostFix }[] = [
+			...(install ? [{ argv: install.argv }] : []),
+			...fixes.map(fix => ({ argv: fix.argv, fix })),
+		];
+		const ran = new Set<string>();
+		this._repairing = true;
+		this._setRepairPhase({ kind: 'installing', packages: install?.packages ?? [], changes: fixes.map(fix => fix.label) });
+		try {
+			for (const command of commands) {
+				const installWait = this._installWait = new CancellationTokenSource(this._repairLifetime.token);
+				let exitCode: number | undefined;
+				try {
+					// The notification explains the password prompt; a chat prompt would need an in-progress response.
+					({ exitCode } = await this._terminalSandboxService.runSandboxCommand(command.argv, undefined, installWait.token, {
+						// The command may stop at a `sudo` password prompt, so show the terminal it types into.
+						createTerminal: async () => {
+							const instance = await this._getRepairTerminal(host);
+							await this._focusRepairTerminal(instance);
+							return instance;
+						},
+						focusTerminal: terminal => this._focusRepairTerminal(terminal as ITerminalInstance),
+						onDidFinishCommand: terminal => this._agentHostTerminalService.onDidFinishCommand(terminal as ITerminalInstance),
+					}));
+				} finally {
+					if (this._installWait === installWait) {
+						this._installWait = undefined;
+					}
+					installWait.dispose();
+				}
+				// Disposal also cancels the wait above: type nothing more into the terminal.
+				if (this._store.isDisposed) {
+					return;
+				}
+				if (command.fix) {
+					ran.add(command.fix.id);
+				}
+				if (exitCode !== undefined && exitCode !== 0) {
+					this._setRepairPhase({
+						kind: 'failed',
+						detail: command.fix
+							? localize('agentHost.repairSandbox.fixExited', "The command for {0} exited with code {1}. Check the terminal for details.", command.fix.label, exitCode)
+							: localize('agentHost.repairSandbox.installExited', "The install command exited with code {0}. Check the terminal for details.", exitCode),
+					});
+					return;
+				}
+				// An unknown exit code (a host terminal without shell integration, a closed
+				// terminal, or Check Again) means the command may still be running, so the
+				// next one must not be typed into it; checking again settles what is left,
+				// and a later attempt opens a fresh terminal.
+				if (exitCode === undefined) {
+					this._repairTerminal = undefined;
+					break;
+				}
+			}
+			this._setRepairPhase({ kind: 'checking' });
+			const report = await host.checkSandboxRequirements!(COPILOT_CLI_AGENT_PROVIDER_ID);
+			if (this._store.isDisposed) {
+				return;
+			}
+			if (report.install && install) {
+				this._setRepairPhase({ kind: 'failed', detail: localize('agentHost.repairSandbox.stillMissing', "These packages are still missing: {0}. Check the terminal for details.", report.install.packages.join(', ')) });
+				return;
+			}
+			await this._reviewOrFinish(host, report, ran);
+		} catch (error) {
+			this._setRepairPhase({ kind: 'failed', detail: getErrorMessage(error) });
+		} finally {
+			this._repairing = false;
+		}
+	}
+
+	private async _getRepairTerminal(host: IAgentConnection): Promise<ITerminalInstance> {
+		const existing = this._repairTerminal;
+		if (existing && existing.host === host && !existing.instance.isDisposed) {
+			return existing.instance;
+		}
+		const instance = await this._createRepairTerminal(host);
+		this._repairTerminal = { host, instance };
+		return instance;
+	}
+
+	private async _focusRepairTerminal(instance: ITerminalInstance): Promise<void> {
+		this._terminalService.setActiveInstance(instance);
+		await this._terminalService.revealTerminal(instance, true);
+		instance.focus();
+	}
+
+	/** Verifies a host whose packages are installed and offers to restart it. */
+	private async _finishRepair(host: IAgentConnection, report: IAgentSandboxRequirementsReport): Promise<void> {
+		const manual = report.requirements.filter(requirement => requirement.fix === 'manual' && requirement.status !== 'ok');
+		if (manual.length) {
+			this._setRepairPhase({
+				kind: 'failed',
+				message: localize('agentHost.repairSandbox.manual', "Some sandbox requirements need a manual change on the agent host's machine"),
+				detail: manual.map(requirement => requirement.detail ? `${requirement.label}: ${requirement.detail}` : requirement.label).join(' '),
+			});
+			return;
+		}
+		this._setRepairPhase({ kind: 'verifying' });
+		const verification = await host.verifySandboxRequirements!(COPILOT_CLI_AGENT_PROVIDER_ID);
+		if (this._store.isDisposed) {
+			return;
+		}
+		if (!verification.passed) {
+			this._setRepairPhase({
+				kind: 'failed',
+				detail: verification.checks.find(check => !check.passed)?.detail ?? localize('agentHost.repairSandbox.stillUnavailable', "Sandboxing still does not start."),
+			});
+			return;
+		}
+		// Always restart, even when the verification reports that no restart is required: the sandbox
+		// caches its host support for the whole session, so the repair takes effect only after a restart.
+		const isLocal = this._isLocalCertificateHost(host);
+		const hostName = isLocal ? undefined : this._getHostName(host);
+		const restart = isLocal
+			? () => this._agentHostService.restartAgentHost()
+			: host.requestAgentHostRestart && host.agentHostRestartSupported?.get()
+				? () => host.requestAgentHostRestart!()
+				: undefined;
+		this._setRepairPhase({ kind: 'installed', host, isLocal, hostName, restart });
+	}
+
+	private _getHostName(host: IAgentConnection): string | undefined {
+		return this._connectionsService.connections.find(entry => entry.connection === host)?.name
+			?? this._environmentService.remoteAuthority
+			?? this._connectionsService.resolveSessionResource(this._sessionResource)?.connectionAuthority;
+	}
+
+	private async _restartAfterRepair(): Promise<void> {
+		const phase = this._repairPhase;
+		if (phase?.kind !== 'installed' || !phase.restart) {
+			return;
+		}
+		this._setRepairPhase({ kind: 'restarting', isLocal: phase.isLocal, hostName: phase.hostName });
+		try {
+			// A restarted host answers a new handshake, which replaces the connection's initialize result.
+			const before = phase.host.initializeResult.get();
+			await phase.restart();
+			if (this._store.isDisposed) {
+				return;
+			}
+			const cts = new CancellationTokenSource(this._repairLifetime.token);
+			try {
+				const restarted = waitForState(phase.host.initializeResult, result => !!result && result !== before, undefined, cts.token).catch(() => undefined);
+				const result = await raceTimeout(restarted, AGENT_HOST_RESTART_TIMEOUT_MS);
+				if (this._store.isDisposed) {
+					return;
+				}
+				if (result === undefined) {
+					this._setRepairPhase({ kind: 'failed', detail: localize('agentHost.repairSandbox.restartTimedOut', "The agent host did not restart within two minutes.") });
+					return;
+				}
+			} finally {
+				cts.dispose(true);
+			}
+			// The dependencies are installed, so the warning that asked for them is settled.
+			this._repairedReasons = this._reasons;
+			this._clearRepairPhase();
+		} catch (error) {
+			this._setRepairPhase({ kind: 'failed', detail: getErrorMessage(error) });
+		}
+	}
+
+	private _setRepairPhase(phase: RepairPhase): void {
+		// An outstanding repair step can finish after disposal, whose commands are unregistered.
+		if (this._store.isDisposed) {
+			return;
+		}
+		this._repairPhase = phase;
+		const progress = phase.kind === 'checking' || phase.kind === 'installing' || phase.kind === 'verifying' || phase.kind === 'restarting';
+		let message: string;
+		let description: string | MarkdownString | undefined;
+		const actions: IChatInputNotificationAction[] = [];
+		switch (phase.kind) {
+			case 'checking':
+				message = localize('agentHost.repairSandbox.checking', "Checking sandbox dependencies");
+				break;
+			case 'review': {
+				const { install, fixes } = phase;
+				const changes = fixes.map(fix => fix.label).join(', ');
+				message = install && fixes.length
+					? localize('agentHost.repairSandbox.reviewBoth', "Sandboxing needs these packages: {0}, and these host changes: {1}", install.packages.join(', '), changes)
+					: install
+						? localize('agentHost.repairSandbox.review', "Sandboxing needs these packages: {0}", install.packages.join(', '))
+						: localize('agentHost.repairSandbox.reviewChanges', "Sandboxing needs these host changes: {0}", changes);
+				const commands = [...(install ? [install.argv] : []), ...fixes.map(fix => fix.argv)];
+				const button = install
+					? localize('agentHost.repairSandbox.install', "Install")
+					: localize('agentHost.repairSandbox.apply', "Apply");
+				description = new MarkdownString(commands.length === 1
+					? phase.hostName
+						? localize('agentHost.repairSandbox.reviewRemoteDetail', "{0} runs this command in a terminal on {1}. Enter your password there if asked.", button, phase.hostName)
+						: localize('agentHost.repairSandbox.reviewLocalDetail', "{0} runs this command in a terminal on this machine. Enter your password there if asked.", button)
+					: phase.hostName
+						? localize('agentHost.repairSandbox.reviewRemoteDetailMany', "{0} runs these commands in a terminal on {1}. Enter your password there if asked.", button, phase.hostName)
+						: localize('agentHost.repairSandbox.reviewLocalDetailMany', "{0} runs these commands in a terminal on this machine. Enter your password there if asked.", button))
+					.appendCodeblock('sh', commands.map(formatCommand).join('\n'));
+				actions.push({
+					kind: ChatInputNotificationActionKind.Command,
+					label: button,
+					commandId: this._installDependenciesCommandId,
+					primary: true,
+					filled: true,
+					keepOpen: true,
+				}, {
+					kind: ChatInputNotificationActionKind.Command,
+					label: localize('agentHost.repairSandbox.cancel', "Cancel"),
+					commandId: this._cancelRepairCommandId,
+					primary: false,
+					filled: true,
+					keepOpen: true,
+				});
+				break;
+			}
+			case 'reviewSecurity': {
+				message = localize('agentHost.repairSandbox.reviewSecurity', "Sandboxing needs a security setting changed: {0}", phase.fixes.map(fix => fix.label).join(', '));
+				const markdown = new MarkdownString();
+				for (const fix of phase.fixes) {
+					if (fix.detail) {
+						markdown.appendMarkdown(escapeUntrustedMarkdown(fix.detail)).appendMarkdown('\n\n');
+					}
+				}
+				description = markdown
+					.appendMarkdown(phase.hostName
+						? localize('agentHost.repairSandbox.reviewSecurityRemoteDetail', "This lowers a security setting for every program on {0}. Change Setting runs this in a terminal there. Enter your password there if asked.", phase.hostName)
+						: localize('agentHost.repairSandbox.reviewSecurityLocalDetail', "This lowers a security setting for every program on this machine. Change Setting runs this in a terminal. Enter your password there if asked."))
+					.appendCodeblock('sh', phase.fixes.map(fix => formatCommand(fix.argv)).join('\n'));
+				actions.push({
+					kind: ChatInputNotificationActionKind.Command,
+					label: localize('agentHost.repairSandbox.changeSetting', "Change Setting"),
+					commandId: this._installDependenciesCommandId,
+					primary: true,
+					filled: true,
+					keepOpen: true,
+				}, {
+					kind: ChatInputNotificationActionKind.Command,
+					label: localize('agentHost.repairSandbox.cancel', "Cancel"),
+					commandId: this._cancelRepairCommandId,
+					primary: false,
+					filled: true,
+					keepOpen: true,
+				});
+				break;
+			}
+			case 'installing':
+				message = phase.packages.length
+					? localize('agentHost.repairSandbox.installingPackages', "Installing {0}", phase.packages.join(', '))
+					: localize('agentHost.repairSandbox.applyingChanges', "Applying host changes: {0}", phase.changes.join(', '));
+				description = localize('agentHost.repairSandbox.installingDetail', "The install runs in a terminal. Enter your password there if asked, and select Check Again if the install finishes but this does not update.");
+				actions.push({
+					kind: ChatInputNotificationActionKind.Command,
+					label: localize('agentHost.repairSandbox.checkAgain', "Check Again"),
+					commandId: this._checkInstallCommandId,
+					primary: false,
+					filled: true,
+					keepOpen: true,
+				});
+				break;
+			case 'verifying':
+				message = localize('agentHost.repairSandbox.verifying', "Checking that sandboxing works");
+				break;
+			case 'installed':
+				if (phase.restart) {
+					message = phase.isLocal
+						? localize('agentHost.repairSandbox.restartLocalConfirm', "All the dependencies are installed. Restart the local agent host to put the changes into effect.")
+						: localize('agentHost.repairSandbox.restartRemoteConfirm', "All the dependencies are installed. Restart the remote agent host {0} to put the changes into effect.", phase.hostName);
+					description = phase.isLocal
+						? localize('agentHost.repairSandbox.restartLocalDetail', "Restarting stops the chats running in this window.")
+						: localize('agentHost.repairSandbox.restartRemoteDetail', "Restarting stops the chats running on {0}.", phase.hostName);
+					actions.push({
+						kind: ChatInputNotificationActionKind.Command,
+						label: phase.isLocal
+							? localize('agentHost.repairSandbox.restartLocalButton', "Restart Local Agent Host")
+							: localize('agentHost.repairSandbox.restartRemoteButton', "Restart Remote Agent Host"),
+						commandId: this._restartCommandId,
+						primary: true,
+						filled: true,
+						keepOpen: true,
+					});
+				} else {
+					message = localize('agentHost.repairSandbox.installed', "All the dependencies are installed now");
+					description = localize('agentHost.repairSandbox.restartManually', "Restart the agent host on {0} to use them, then reconnect.", phase.hostName);
+				}
+				break;
+			case 'restarting':
+				message = phase.isLocal
+					? localize('agentHost.repairSandbox.restartingLocal', "Restarting the local agent host")
+					: localize('agentHost.repairSandbox.restartingRemote', "Restarting the remote agent host {0}", phase.hostName);
+				break;
+			case 'failed':
+				message = phase.message ?? localize('agentHost.repairSandbox.failed', "Could not repair sandboxing");
+				description = phase.detail;
+				actions.push({
+					kind: ChatInputNotificationActionKind.Command,
+					label: localize('agentHost.repairSandbox.retry', "Try Again"),
+					commandId: this._repairCommandId,
+					primary: true,
+					filled: true,
+					keepOpen: true,
+				}, {
+					kind: ChatInputNotificationActionKind.Command,
+					label: localize('agentHost.sandboxTroubleshooting', "Troubleshooting Guide"),
+					commandId: 'vscode.open',
+					commandArgs: ['https://aka.ms/vscode-sandboxing-troubleshoot'],
+					primary: false,
+					filled: true,
+					keepOpen: true,
+				});
+				break;
+		}
+		this._notificationService.setNotification({
+			id: this._id,
+			severity: phase.kind === 'failed' ? ChatInputNotificationSeverity.Error : ChatInputNotificationSeverity.Info,
+			message,
+			description,
+			actions,
+			progress: progress ? {} : undefined,
+			busy: progress,
+			announcementKey: phase.kind,
+			dismissible: !progress,
+			onDismiss: () => {
+				this._repairPhase = undefined;
+				this._dismissedSessions.add(this._sessionResource);
+				this._notificationService.deleteNotification(this._id);
+			},
+			autoDismissOnMessage: false,
+			sessionResources: [this._sessionResource],
+		}, { inPlace: true });
+	}
+
+	/** Returns the notification to what the session state reports. */
+	private _clearRepairPhase(): void {
+		if (this._store.isDisposed) {
+			return;
+		}
+		this._repairPhase = undefined;
+		this._update(this._subscription.value, true);
 	}
 
 	override dispose(): void {
