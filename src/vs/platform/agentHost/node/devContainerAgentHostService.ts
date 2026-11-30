@@ -132,14 +132,20 @@ function getConnectFailureCause(error: unknown): DevContainerConnectFailureCause
 	if (upErrorCause !== 'other') {
 		return upErrorCause;
 	}
-	const { syscall, code } = error as { readonly syscall?: unknown; readonly code?: unknown };
-	if (typeof syscall === 'string' && syscall.startsWith('spawn')) {
+	if (isSpawnError(error)) {
 		return 'spawn';
 	}
+	const { code } = error as { readonly code?: unknown };
 	if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {
 		return 'system';
 	}
 	return 'other';
+}
+
+/** Whether a process could not be spawned, e.g., because its executable was not found. */
+function isSpawnError(error: object): boolean {
+	const { syscall } = error as { readonly syscall?: unknown };
+	return typeof syscall === 'string' && syscall.startsWith('spawn');
 }
 
 function getSourceKey(source: DevContainerAgentHostSource): string {
@@ -182,7 +188,7 @@ export function waitForDevContainerRelayConnection(
 			webSocket.off('open', onOpen);
 			webSocket.off('error', onError);
 			webSocket.off('close', onWebSocketClose);
-			child.off('error', onError);
+			child.off('error', onChildError);
 			child.off('close', onChildClose);
 			if (error) {
 				reject(error);
@@ -192,6 +198,8 @@ export function waitForDevContainerRelayConnection(
 		};
 		const onOpen = () => finish();
 		const onError = (error: Error) => finish(tagConnectFailure(error, 'relayError'));
+		// A relay process that could not be spawned reports the spawn cause, see `getConnectFailureCause`.
+		const onChildError = (error: Error) => finish(isSpawnError(error) ? error : tagConnectFailure(error, 'relayError'));
 		const onWebSocketClose = (code: number) => finish(tagConnectFailure(new Error(`Dev Container relay WebSocket closed before connecting (code ${code})`), 'relayClosed'));
 		const onChildClose = (code: number | null, signal: NodeJS.Signals | null) => finish(tagConnectFailure(new Error(`Dev Container relay process exited before connecting (exit code ${code ?? 'unknown'}${signal ? `, signal ${signal}` : ''})`), 'relayClosed'));
 		const timeoutHandle = setTimeout(() => finish(tagConnectFailure(new Error(`Timed out waiting for Dev Container relay to connect after ${timeoutMs}ms`), 'timeout')), timeoutMs);
@@ -200,7 +208,7 @@ export function waitForDevContainerRelayConnection(
 		webSocket.once('open', onOpen);
 		webSocket.once('error', onError);
 		webSocket.once('close', onWebSocketClose);
-		child.once('error', onError);
+		child.once('error', onChildError);
 		child.once('close', onChildClose);
 	});
 }

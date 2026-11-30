@@ -1782,6 +1782,12 @@ suite('Dev Container Agent Host Main Service', () => {
 	});
 
 	test('reports the stage and cause of failed connections', async () => {
+		const relayChildError = (error: Error): Promise<IDevContainerRelay> => {
+			const child = new NodeEventEmitter();
+			const connecting = waitForDevContainerRelayConnection(new NodeEventEmitter(), child, CancellationToken.None);
+			child.emit('error', error);
+			return connecting.then(() => { throw new Error('Unexpectedly connected'); });
+		};
 		const scenarios: { name: string; persistUserState?: boolean; setup: (service: TestDevContainerAgentHostMainService) => void | Promise<void> }[] = [
 			{ name: 'connected', setup: () => { } },
 			{ name: 'up', setup: service => { service.upExitCode = 1; } },
@@ -1789,6 +1795,8 @@ suite('Dev Container Agent Host Main Service', () => {
 			{ name: 'userCommands', persistUserState: true, setup: service => { service.userCommandsExitCode = 1; } },
 			{ name: 'agentHostStart', setup: service => { service.unameM = 'sparc64'; } },
 			{ name: 'connect', setup: service => { service.relayResult = Promise.reject(new Error('relay failed')); } },
+			{ name: 'relaySpawn', setup: service => { service.relayResult = relayChildError(Object.assign(new Error('spawn /usr/bin/node EAGAIN'), { code: 'EAGAIN', syscall: 'spawn /usr/bin/node' })); } },
+			{ name: 'relayError', setup: service => { service.relayResult = relayChildError(new Error('relay process failed')); } },
 			{ name: 'timeout', setup: service => { service.relayResult = Promise.reject(new Error('Timed out waiting for Dev Container relay to connect after 30s')); } },
 			{ name: 'stopped', setup: async service => {
 				await service.connect({ connectionId: 'initial', workspaceFolder: '/workspace', name: 'Project' });
@@ -1814,6 +1822,8 @@ suite('Dev Container Agent Host Main Service', () => {
 			userCommands: { failures: ['userCommands:userCommands:lifecycle'], up: ['succeeded:undefined'] },
 			agentHostStart: { failures: ['agentHostStart:agentHostStart:unsupportedPlatform'], up: ['succeeded:undefined'] },
 			connect: { failures: ['connect:connect:other'], up: ['succeeded:undefined'] },
+			relaySpawn: { failures: ['relaySpawn:connect:spawn'], up: ['succeeded:undefined'] },
+			relayError: { failures: ['relayError:connect:relayError'], up: ['succeeded:undefined'] },
 			timeout: { failures: ['timeout:timeout:timeout'], up: ['succeeded:undefined'] },
 			stopped: { failures: ['stopped:readConfig:stopped'], up: [] },
 		});
