@@ -6,6 +6,7 @@
 import * as vscode from 'vscode';
 import { Log } from './logger';
 import { SecretStorageMemento } from './secretStorageMemento';
+import { Sequencer } from './utils';
 
 /**
  * One remembered mapping: the Microsoft account on one side, the GitHub account it resolved to on
@@ -70,10 +71,10 @@ export class AccountLinks {
 	private readonly _unlinkedButStillStored = new Set<string>();
 
 	/**
-	 * The last change to the table this window has started. Each change reads the rows and writes
+	 * The changes to the table this window has started. Each change reads the rows and writes
 	 * them back, so two started together would each write over the other; they run one at a time.
 	 */
-	private _pendingChange: Promise<void> = Promise.resolve();
+	private readonly _changes = new Sequencer();
 
 	constructor(
 		private readonly memento: SecretStorageMemento,
@@ -121,7 +122,7 @@ export class AccountLinks {
 	 * row behind rather than overwriting it; the Microsoft half of the row is what clears that up.
 	 */
 	link(microsoftAccountLabel: string, gitHubAccount: vscode.AuthenticationSessionAccountInformation): Promise<void> {
-		return this.enqueue(async () => {
+		return this._changes.queue(async () => {
 			const links = await this.read();
 			if (!links) {
 				// Writing this row alone over rows that could not be read would drop every other linked
@@ -146,7 +147,7 @@ export class AccountLinks {
 	 * Forgets the row for a GitHub account the user has signed out of.
 	 */
 	unlinkGitHubAccount(gitHubAccountLabel: string): Promise<void> {
-		return this.enqueue(async () => {
+		return this._changes.queue(async () => {
 			const links = await this.read();
 			if (!links) {
 				// Not knowing what is stored is no reason to keep an account the user has just signed out of.
@@ -162,7 +163,7 @@ export class AccountLinks {
 	 * that a mismatch proven through an old row does not remove a row the user has agreed to since.
 	 */
 	unlinkIfLinkedThrough(gitHubAccountLabel: string, microsoftAccountLabel: string): Promise<void> {
-		return this.enqueue(async () => {
+		return this._changes.queue(async () => {
 			const links = await this.read();
 			if (!links) {
 				// This removal depends on what the row says, which is not known; unlike a sign out, nobody
@@ -173,11 +174,6 @@ export class AccountLinks {
 			await this.removeRows(gitHubAccountLabel, links, links.filter(link =>
 				link.gitHubAccountLabel !== gitHubAccountLabel || link.microsoftAccountLabel !== microsoftAccountLabel));
 		});
-	}
-
-	/** Runs a change to the table once every change this window started before it has finished. */
-	private enqueue(step: () => Promise<void>): Promise<void> {
-		return this._pendingChange = this._pendingChange.then(step, step);
 	}
 
 	/** Writes `kept` in place of `links` when it leaves out a row of the GitHub account. */
