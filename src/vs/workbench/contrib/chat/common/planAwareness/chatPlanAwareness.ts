@@ -1013,9 +1013,9 @@ export const enum ChatWelcomeTreatment {
 	InactiveDays = 'chatPlanChatWelcomeInactiveDays',
 }
 
-export const DEFAULT_CHAT_WELCOME_INACTIVE_DAYS = 21;
+export const DEFAULT_CHAT_WELCOME_INACTIVE_DAYS = 14;
 /** Users who sent this many Copilot requests recently use Copilot, so the empty Chat view shows no plan. */
-export const CHAT_WELCOME_ACTIVE_REQUESTS = 2;
+export const CHAT_WELCOME_ACTIVE_REQUESTS = 3;
 
 export interface IChatWelcomeContext {
 	/** Whether the setting shows the plan. */
