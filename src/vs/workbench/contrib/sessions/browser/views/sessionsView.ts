@@ -78,7 +78,7 @@ import { IsPhoneLayoutContext, SessionsListRearrangeContext, SessionWorkspacesEn
 import { ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionsListPresentation } from '../sessionsListPresentation.js';
 import { logSessionsListCompactViewState } from '../../common/sessionsTelemetry.js';
-import { SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../common/sessionConfig.js';
+import { SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../common/sessionConfig.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CustomizationsNavigationState } from '../customizationsNavigationState.js';
@@ -712,7 +712,7 @@ export class SessionsView extends ViewPane {
 		const scopesWindow = this.windowScope.scopesWindow;
 		const phoneLayout = isPhoneLayout(this.layoutService);
 		const showFilterChips = this.showFilterRow;
-		const inboxScopeBar = observableConfigValue<boolean>(SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, false, this.configurationService);
+		const inboxScopeBar = this.windowScope.inboxBarEnabled;
 		const repositories = this.workspaceFolderRepositories;
 		const scope = new SessionsInScope(
 			derived(this, reader => this.scoped?.read(reader) && !scopesWindow.read(reader) ? repositories.folders.read(reader) : undefined),
@@ -879,7 +879,7 @@ export class SessionsView extends ViewPane {
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
 		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;
-			return showFilterChips.read(reader) || this.windowScope.barShown.read(reader) || (inInbox.read(reader) && inboxScopeBar.read(reader) && this.windowScope.isScopeBarWindow.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled));
+			return showFilterChips.read(reader) || this.windowScope.barShown.read(reader) || (inInbox.read(reader) && inboxScopeBar.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled));
 		});
 		this._register(autorun(reader => {
 			if (inboxScope.setVisible(scopeVisible.read(reader) && (!this.searchOpen || !this.filterChipsEnabled))) {

@@ -8383,9 +8383,11 @@ suite('Sessions - SessionsList', () => {
 			const harness = createListHarness(disposables, [ready, otherReady]);
 			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
 			const inboxScopeBar = observableValue('inboxScopeBar', false);
+			const scopePickFixed = observableValue('scopePickFixed', false);
+			const scopeChips = observableValue('scopeChips', false);
 			const container = harness.createContainer();
 			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, container, {
-				grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, inboxScopeBar,
+				grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, inboxScopeBar, scopePickFixed, scopeChips,
 			}));
 			list.layout(800, 320);
 			const state = () => ({
@@ -8400,11 +8402,18 @@ suite('Sessions - SessionsList', () => {
 			list.filters.setInboxEnvironment({ id: 'empty-host', label: 'Empty host' });
 			const shownOnEmptyHost = state();
 			inboxScopeBar.set(false, undefined);
-			assert.deepStrictEqual({ hidden, shown, shownOnEmptyHost, hiddenAgain: state(), kept: list.filters.hasInboxScope }, {
+			const hiddenAgain = state();
+			scopePickFixed.set(true, undefined);
+			const fixed = state();
+			scopePickFixed.set(false, undefined);
+			scopeChips.set(true, undefined);
+			assert.deepStrictEqual({ hidden, shown, shownOnEmptyHost, hiddenAgain, fixed, chips: state(), kept: list.filters.hasInboxScope }, {
 				hidden: { rows: ['other-ready', 'ready'], emptyScope: false, revealsOutside: true },
 				shown: { rows: ['ready'], emptyScope: false },
 				shownOnEmptyHost: { rows: [], emptyScope: true },
 				hiddenAgain: { rows: ['other-ready', 'ready'], emptyScope: false },
+				fixed: { rows: [], emptyScope: true },
+				chips: { rows: [], emptyScope: true },
 				kept: true,
 			});
 		});
