@@ -253,7 +253,7 @@ suite('AgentsModeWorkspaceService', () => {
 		assert.deepStrictEqual({ folders: testObject.getWorkspace().folders.map(f => f.uri.toString()), folderEvents }, { folders: [folder.toString()], folderEvents: [] });
 	}));
 
-	test('names the workspace in the mode after what its folders follow, fires on a change only, and ignores it outside the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+	test('names the workspace in the mode after what its folders follow, fires on a change only, ignores it outside the mode, and never names an empty window the Agents window', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const events: string[] = [];
 		disposables.add(testObject.onDidChangeWorkspaceName(() => events.push(testObject.getWorkspace().name ?? '')));
 		testObject.setWorkspaceName('ignored');
@@ -268,10 +268,12 @@ suite('AgentsModeWorkspaceService', () => {
 
 		assert.deepStrictEqual({ outsideMode, inMode, named, unnamed: testObject.getWorkspace().name, events }, {
 			outsideMode: undefined,
-			inMode: 'Agents Window',
+			// Without a name of its own, an empty window has none in the mode, as outside it
+			inMode: undefined,
 			named: 'VS Code Agent Host',
-			unnamed: 'Agents Window',
-			events: ['Agents Window', 'VS Code Agent Host', 'Agents Window'],
+			unnamed: undefined,
+			// Entering fires too, as the workbench state and workspace file change, though the name stays unset
+			events: ['', 'VS Code Agent Host', ''],
 		});
 	}));
 
@@ -376,6 +378,19 @@ suite('AgentsModeWorkspaceService', () => {
 			after: { workspaceId: 'folder-window', configuration: undefined, folders: [folderUri.toString()], state: WorkbenchState.FOLDER, windowFolders: [folderUri.toString()], folderSetting: 'folder' },
 			folderSettingEvents: ['default', 'folder'],
 		});
+	}));
+
+	test('a folder window in the mode is named by its folder while its folders have no name of their own, never by the Agents window', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folderUri = joinPath(ROOT, 'repo');
+		const folderObject = await createWindowWithFolderSetting({ id: 'folder-window', uri: folderUri }, folderUri);
+
+		await folderObject.setAgentsMode(true);
+		const entered = folderObject.getWorkspace().name;
+		await folderObject.addFolders([{ uri: joinPath(ROOT, 'vscode') }, { uri: joinPath(ROOT, 'agent-host-protocol') }]);
+		folderObject.setWorkspaceName('VS Code Agent Host');
+		folderObject.setWorkspaceName(undefined);
+
+		assert.deepStrictEqual({ entered, unnamed: folderObject.getWorkspace().name }, { entered: 'repo', unnamed: 'repo' });
 	}));
 
 	test('a folder window that followed a chat into a worktree enters the mode with its folder\'s own location as its folder', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

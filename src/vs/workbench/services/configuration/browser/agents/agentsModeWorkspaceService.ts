@@ -225,7 +225,11 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 			if (enabled) {
 				// The mode's workspace keeps the window's current id (it changes when the window enters a workspace), so its storage doesn't move.
 				// Its workspace file is the Agents window's, so consumers that expect a workspace to have one keep working; its settings are never read or written here.
-				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id, configPath: this.services.environmentService.agentSessionsWorkspace }, this.services.uriIdentityService);
+				// Without a name of its own for its folders, the workspace takes the window's name, never the Agents window's: a
+				// folder window is named by its folder, other windows have no name, as outside the mode
+				const editorFolders = this.editor.getWorkspace().folders;
+				const windowName = editorFolders.length === 1 ? editorFolders[0].name : null;
+				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id, configPath: this.services.environmentService.agentSessionsWorkspace }, this.services.uriIdentityService, windowName);
 				this.agents.value = await this.createAgentsDelegates(workspace);
 			}
 			this._onWillChangeAgentsMode.fire({ active: enabled });
