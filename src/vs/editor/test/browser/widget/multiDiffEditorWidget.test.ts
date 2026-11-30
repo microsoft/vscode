@@ -7,10 +7,12 @@ import assert from 'assert';
 import sinon from 'sinon';
 import { Dimension, getWindow } from '../../../../base/browser/dom.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
-import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, installFakeRunWhenIdle, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event, ValueWithChangeEvent } from '../../../../base/common/event.js';
-import { toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, waitForState } from '../../../../base/common/observable.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { autorun, constObservable, waitForState } from '../../../../base/common/observable.js';
+// eslint-disable-next-line local/code-no-deep-import-of-internal
+import { BaseObservable } from '../../../../base/common/observableInternal/observables/baseObservable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -47,6 +49,13 @@ import { createCodeEditorServices } from '../testCodeEditor.js';
 suite('MultiDiffEditorWidget', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	setup(() => {
+		// Unlike test editors, the editors of a multi diff editor have every registered editor contribution, and create most
+		// of them when the window is idle. A run of all test files registers workbench contributions too, which need services
+		// that these tests do not provide.
+		disposables.add(installFakeRunWhenIdle(() => Disposable.None));
+	});
 
 	teardown(() => {
 		sinon.restore();
@@ -415,7 +424,8 @@ suite('MultiDiffEditorWidget', () => {
 			widget.setDiffWordWrap(options.diffWordWrap);
 		}
 		widget.layout(new Dimension(800, 300));
-		const viewModel = widget.createViewModel({ documents: ValueWithChangeEvent.const(documentItems) });
+		const documents = new ValueWithChangeEvent<readonly RefCounted<IDocumentDiffItem>[]>(documentItems);
+		const viewModel = widget.createViewModel({ documents });
 		disposables.add(toDisposable(() => {
 			widget.dispose();
 			viewModel.dispose();
@@ -438,7 +448,7 @@ suite('MultiDiffEditorWidget', () => {
 		const resource = { original: models[1][0].uri, modified: models[1][1].uri };
 		widget.reveal(resource, { highlight: false });
 		await waitForState(widget.getLayoutDebugState(), state => state.items[1]?.hasTemplate === true);
-		return { widget, resource, computeDiffs };
+		return { widget, resource, computeDiffs, documents };
 	}
 
 	/** Returns whether a position is in the visible part of an editor's content. */
@@ -531,6 +541,29 @@ suite('MultiDiffEditorWidget', () => {
 			await timeout(0);
 
 			assert.deepStrictEqual({ highlights: getHighlights(editor), visible: isVisible(editor, new Position(350, 1)) }, { highlights: [new Range(350, 1, 350, 12)], visible: true });
+		} finally {
+			widget.setViewModel(undefined);
+		}
+	}));
+
+	test('stops waiting for the diff of a file that is removed while a range in it waits to be revealed', () => runWithFakedTimers({}, async () => {
+		const lines = Array.from({ length: 300 }, (_, index) => `line ${index + 1}`);
+		const { widget, resource, documents } = await showFileBelowAnother(lines.join('\n'), lines.map((line, index) => index % 3 === 0 ? `changed ${index + 1}` : line).join('\n'), { computeDiffsLater: true });
+
+		try {
+			const viewModel = widget.viewModel.get()!;
+			const item = viewModel.items.get()[1];
+			const isDiffUpToDate = item.diffEditorViewModel.isDiffUpToDate as unknown as BaseObservable<boolean>;
+			widget.reveal(resource, { range: new Range(250, 1, 250, 5), highlight: false });
+			// The other file becomes the active one without a reveal, as when the user focuses it, so that no reveal follows.
+			viewModel.items.get()[0].setIsFocused(constObservable(true), undefined);
+			documents.value = [documents.value[0]];
+			await waitForState(viewModel.items, items => items.length === 1);
+			// The diff view model of the removed file releases its own wait for the diff asynchronously.
+			await timeout(0);
+
+			// The diff of a removed file is never computed, so a wait for it would keep the file.
+			assert.deepStrictEqual({ isAlive: item.isAlive.get(), observers: isDiffUpToDate.debugGetObservers().size }, { isAlive: false, observers: 0 });
 		} finally {
 			widget.setViewModel(undefined);
 		}
@@ -652,6 +685,37 @@ suite('MultiDiffEditorWidget', () => {
 				deleted: revealsWord(152, 'c250'),
 				replaced: revealsWord(153, 'd250'),
 			}, { deleted: true, replaced: true });
+		} finally {
+			widget.setViewModel(undefined);
+		}
+	});
+
+	test('reveals text that a true inline diff shows after wrapped deleted text', async () => {
+		const words = (prefix: string) => Array.from({ length: 300 }, (_, index) => `${prefix}${index}`).join(' ');
+		const lines = Array.from({ length: 400 }, (_, index) => `line ${index + 1}`);
+		const originalLines = [...lines];
+		originalLines[151] = `keep(${words('c')})after`;
+		originalLines[251] = `keep(${words('d')})rest`;
+		const modifiedLines = [...lines];
+		// The words of line 152 are deleted, and those of line 252 replaced.
+		modifiedLines[151] = 'keep()after';
+		modifiedLines[251] = 'keep(ZZZ)rest';
+		const { widget, resource } = await showFileBelowAnother(originalLines.join('\n'), modifiedLines.join('\n'), { renderSideBySide: false, diffWordWrap: 'on', editorOptions: { experimental: { useTrueInlineView: true } } });
+
+		try {
+			const editor = widget.tryGetCodeEditor(resource.modified)!.editor;
+			// The modified editor shows the deleted words in front of the text after them, which starts rows below them.
+			const revealsText = (lineNumber: number, text: string, side: 'original' | 'modified', shownText: string) => {
+				const column = (side === 'original' ? originalLines : modifiedLines)[lineNumber - 1].indexOf(text) + 1;
+				widget.reveal(resource, { range: new Range(lineNumber, column, lineNumber, column + text.length), side, highlight: false });
+				editor.render(true);
+				return [...editor.getDomNode()!.querySelectorAll('.view-line')].some(line => line.textContent?.includes(shownText));
+			};
+
+			assert.deepStrictEqual({
+				textAfterDeletedText: revealsText(152, ')after', 'original', 'after'),
+				replacement: revealsText(252, 'ZZZ', 'modified', 'ZZZ'),
+			}, { textAfterDeletedText: true, replacement: true });
 		} finally {
 			widget.setViewModel(undefined);
 		}
@@ -1094,8 +1158,98 @@ suite('MultiDiffEditorWidget', () => {
 		}
 	}));
 
+	test('restores the diff at the top of the viewport into a new view model of changed files', () => runWithFakedTimers({}, async () => {
+		const services = new ServiceCollection();
+		services.set(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
+		services.set(IActionViewItemService, new NullActionViewItemService());
+		services.set(IEditorProgressService, new class extends mock<IEditorProgressService>() {
+			override show() { return emptyProgressRunner; }
+		}());
+		services.set(IDiffProviderFactoryService, new PendingDiffProviderFactoryService());
+		services.set(IStorageService, disposables.add(new InMemoryStorageService()));
+		services.set(IMenuService, new class extends mock<IMenuService>() {
+			override createMenu(): IMenu {
+				return new class extends mock<IMenu>() {
+					override readonly onDidChange = Event.None;
+					override getActions() { return []; }
+					override dispose(): void { }
+				}();
+			}
+		}());
+		const instantiationService = createCodeEditorServices(disposables, services);
+		const createDocuments = (snapshot: string, names: readonly string[]) => names.map(name => {
+			const originalUri = URI.parse(`inmemory://${snapshot}/original/${name}`);
+			const modifiedUri = URI.parse(`inmemory://${snapshot}/modified/${name}`);
+			const original = disposables.add(instantiateTextModel(instantiationService, '', undefined, undefined, originalUri));
+			const modified = disposables.add(instantiateTextModel(instantiationService, 'const value = 1;', undefined, undefined, modifiedUri));
+			return RefCounted.createOfNonDisposable<IDocumentDiffItem>({
+				original: new DiffItemSource(originalUri, original),
+				modified: new DiffItemSource(modifiedUri, modified),
+				options: { accessibilitySupport: 'off' },
+				key: name,
+			}, { dispose() { } });
+		});
+		const shownDocuments = createDocuments('first', ['a.js', 'b.js', 'c.js', 'd.js', 'e.js', 'f.js']);
+		const restoredDocuments = createDocuments('second', ['b.js', 'c.js', 'd.js', 'e.js', 'f.js']);
+		const container = document.createElement('div');
+		const widget = instantiationService.createInstance(
+			MultiDiffEditorWidget,
+			container,
+			{} satisfies IWorkbenchUIElementFactory,
+			{ variant: 'noCardsNonCompact' },
+		);
+		widget.layout(new Dimension(800, 200));
+		const createViewModel = async (documents: readonly RefCounted<IDocumentDiffItem>[]) => {
+			const viewModel = widget.createViewModel({ documents: ValueWithChangeEvent.const(documents) });
+			await waitForState(viewModel.items, items => items.length === documents.length);
+			return viewModel;
+		};
+		const describeViewport = () => {
+			const state = widget.getLayoutDebugState().get();
+			const top = state.items.find(item => item.layout.visibility === 'visible')!;
+			return {
+				top: top.modifiedUri,
+				offset: state.layout.contentViewport.start - top.layout.contentRange.start,
+				collapsed: state.items.filter(item => item.collapsed).map(item => item.modifiedUri),
+				active: widget.viewModel.get()?.activeDiffItem.get()?.modifiedUri?.toString(),
+			};
+		};
+
+		const shownViewModel = await createViewModel(shownDocuments);
+		// Smaller than the estimated height of diffs that were not rendered yet.
+		for (const item of shownViewModel.items.get()) {
+			item.lastTemplateData.set({ expandedContentHeight: 100, selections: undefined, splitViewRatio: undefined }, undefined);
+		}
+		const restoredViewModel = await createViewModel(restoredDocuments);
+		try {
+			widget.setViewModel(shownViewModel);
+			shownViewModel.items.get()[1].collapsed.set(true, undefined);
+			widget.reveal({ original: shownDocuments[3].object.original!.uri, modified: shownDocuments[3].object.modified!.uri }, { highlight: false });
+			widget.setViewState({ scrollState: { top: widget.getViewState().scrollState.top + 30, left: 0 } });
+			const shown = describeViewport();
+			const viewState = widget.getViewState();
+
+			widget.setViewModel(undefined);
+			widget.setViewModel(restoredViewModel, { viewState });
+
+			assert.deepStrictEqual({ shown, restored: describeViewport() }, {
+				shown: { top: 'inmemory://first/modified/d.js', offset: 30, collapsed: ['inmemory://first/modified/b.js'], active: 'inmemory://first/modified/d.js' },
+				restored: { top: 'inmemory://second/modified/d.js', offset: 30, collapsed: ['inmemory://second/modified/b.js'], active: 'inmemory://second/modified/d.js' },
+			});
+		} finally {
+			widget.setViewModel(undefined);
+			shownViewModel.dispose();
+			restoredViewModel.dispose();
+			widget.dispose();
+			for (const documentItem of [...shownDocuments, ...restoredDocuments]) {
+				documentItem.dispose();
+			}
+		}
+	}));
+
 	test('keeps the split view ratio with its file when templates are recycled', () => runWithFakedTimers({}, async () => {
 		const services = new ServiceCollection();
+		services.set(IConfigurationService, new TestConfigurationService({ [MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING]: false }));
 		services.set(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
 		services.set(IActionViewItemService, new NullActionViewItemService());
 		services.set(IEditorProgressService, new class extends mock<IEditorProgressService>() {

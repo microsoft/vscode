@@ -22,15 +22,13 @@ import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../../browser/work
 import { EditorsVisibleContext, EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsNewChatSessionContext, IsPhoneLayoutContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { canStartNewSessionLike, getNewSessionSources } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
-import { SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionGroupIsComparisonContext, ISessionSection, ISessionGroupItem, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionGroupIsComparisonContext, ISessionGroupItem } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
-import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { SessionsViewId, SessionsView } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
-import { inheritableSessionTarget, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
@@ -41,7 +39,6 @@ import { ICustomViewService } from '../../../../../workbench/contrib/sessions/br
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
-import { WorkspaceSelectionOrigin } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { AICustomizationManagementCommands } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 
 import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
@@ -241,98 +238,6 @@ registerAction2(class NavigateNextSessionAction extends Action2 {
 	}
 });
 
-const SessionGroupingSectionContext = ContextKeyExpr.or(
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'repository'),
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'environment'),
-);
-
-/**
- * Opens a new session that starts in the workspace and environment of `session`, or in the
- * composer's own choice of workspace without one. With `environmentOnly`, it starts in the
- * environment of `session` as choosing it in the Environment picker does.
- */
-async function openNewSessionLike(accessor: ServicesAccessor, session: ISession | undefined, environmentOnly = false): Promise<void> {
-	const sessionsService = accessor.get(ISessionsService);
-	const sessionsManagementService = accessor.get(ISessionsManagementService);
-	const sessionsPartService = accessor.get(ISessionsPartService);
-	const commandService = accessor.get(ICommandService);
-
-	const mainWindowHost = getMainWindowHost(accessor.get(ISessionHostService));
-
-	accessor.get(INewSessionComposerService).notifyUserWorkspaceSelection();
-	await sessionsService.openNewSession();
-
-	const folderUri = session?.workspace.get()?.folders[0]?.root;
-	if (session && environmentOnly) {
-		sessionsPartService.getSessionView(mainWindowHost.session.get()?.sessionId)?.selectEnvironment(session.providerId);
-	} else if (session && folderUri) {
-		const target = inheritableSessionTarget(sessionsManagementService, session, folderUri);
-		sessionsPartService.getSessionView(mainWindowHost.session.get()?.sessionId)?.selectWorkspace(target.folderUri ?? folderUri, { providerId: target.providerId, selectionOrigin: WorkspaceSelectionOrigin.User });
-	}
-
-	// On mobile web, the sidebar drawer covers the viewport; close it so
-	// the new session view becomes visible after creation. Routes through
-	// the drawer-close command to keep the mobile nav/history stack in sync.
-	if (isWeb && isMobile) {
-		commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
-	}
-
-	sessionsService.focusActiveSession();
-}
-
-registerAction2(class NewSessionForWorkspaceAction extends Action2 {
-	constructor() {
-		super({
-			id: NEW_SESSION_FOR_WORKSPACE_ACTION_ID,
-			title: localize2('newSessionForWorkspace', "New Session"),
-			icon: Codicon.plus,
-			menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].flatMap(id => [
-				{
-					id,
-					group: 'navigation',
-					order: 0,
-					when: ContextKeyExpr.and(
-						ChatContextKeys.enabled,
-						SessionSectionHasNonCloudRepositoryContext,
-						SessionGroupingSectionContext)
-				},
-				{
-					id,
-					group: 'navigation',
-					order: 0,
-					when: ContextKeyExpr.and(
-						SessionGroupingSectionContext,
-						ContextKeyExpr.or(
-							ChatContextKeys.enabled.negate(),
-							SessionSectionHasNonCloudRepositoryContext.negate()),
-					),
-				},
-			])
-		});
-	}
-	async run(accessor: ServicesAccessor, context?: ISessionSection): Promise<void> {
-		if (!context || !context.sessions || context.sessions.length === 0) {
-			return;
-		}
-		const sessionsManagementService = accessor.get(ISessionsManagementService);
-		const latest = (sessions: readonly ISession[]) => sessions.reduce<ISession | undefined>((latest, session) => !latest || session.createdAt.getTime() > latest.createdAt.getTime() ? session : latest, undefined);
-		// Sections spanning workspaces start like their most recently created available session.
-		const source = context.repository || context.environment
-			? latest(getNewSessionSources(context.sessions, accessor.get(ISessionsProvidersService), sessionsManagementService).map(({ session }) => session))
-			: undefined;
-		const like = source ?? context.sessions.find(session => canStartNewSessionLike(session, sessionsManagementService));
-		// A workspace or environment section whose sessions have no workspace to start in, such as those of an extension's
-		// host of jobs, still starts in their environment. A repository section spans environments, so it keeps the composer's.
-		return like || context.repository ? openNewSessionLike(accessor, like) : openNewSessionLike(accessor, latest(context.sessions), true);
-	}
-});
-
-CommandsRegistry.registerCommand(NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, (accessor, section: ISessionSection, environment: string) => {
-	const source = getNewSessionSources(section.sessions, accessor.get(ISessionsProvidersService), accessor.get(ISessionsManagementService)).find(source => source.environment.id === environment);
-	return source ? openNewSessionLike(accessor, source.session) : undefined;
-});
-
 const NEW_QUICK_CHAT_COMMAND_ID = 'sessionsView.newQuickChat';
 
 // Gate on AI features being enabled and the local agent host (which serves
@@ -356,15 +261,19 @@ registerAction2(class NewQuickChatAction extends Action2 {
 				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
 				when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext, EditorAreaFocusContext.negate()),
 			},
-			menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({
-				// Sole create affordance for quick chats: the "+" on the
-				// always-visible in-list "Chats" section header. Opens the
-				// composer; the session type is chosen via its inline picker.
+			menu: [...[SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({
+				// The "+" on the always-visible in-list "Chats" section header.
+				// Opens the composer; the session type is chosen via its inline picker.
 				id,
 				group: 'navigation',
 				order: 0,
 				when: ContextKeyExpr.and(QuickChatEnabledContext, ContextKeyExpr.equals(SessionSectionTypeContext.key, 'quickchats')),
-			}))
+			})), {
+				id: Menus.SidebarSessionsNew,
+				group: '1_new',
+				order: 10,
+				when: QuickChatEnabledContext,
+			}]
 		});
 	}
 	override run(accessor: ServicesAccessor): void {

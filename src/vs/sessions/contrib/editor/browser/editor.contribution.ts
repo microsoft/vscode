@@ -39,6 +39,7 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../../../workbench/
 import { resolveCommandsContext } from '../../../../workbench/browser/parts/editor/editorCommandsContext.js';
 import { CHANGES_VIEW_ID } from '../../../../workbench/contrib/sessions/common/changes.js';
 import { ChangesViewPane } from '../../../../workbench/contrib/sessionChanges/browser/changesView.js';
+import { isChangesFileResource } from '../../../../workbench/contrib/sessionChanges/browser/changesViewRenderer.js';
 import { CONNECTED_EDITOR_TABS_CLASS } from '../../../../workbench/browser/parts/editor/editor.js';
 import { IWorkbenchLayoutService, LayoutSettings, ModernUIEditorTabStyle, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IAuxiliaryWindowService } from '../../../../workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.js';
@@ -352,10 +353,16 @@ export class OpenModalEditorInEditorAction extends Action2 {
 		if (navigation) {
 			const view = viewsService.getViewWithId<ChangesViewPane>(CHANGES_VIEW_ID);
 			const changes = changesViewService.activeSessionChangesObs.get();
+			const primaryResource = EditorResourceAccessor.getCanonicalUri(activeGroup.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
+			const secondaryResource = EditorResourceAccessor.getCanonicalUri(activeGroup.activeEditor, { supportSideBySide: SideBySideEditor.SECONDARY });
+			const currentChange = changes?.find(change =>
+				(primaryResource && isChangesFileResource(change, primaryResource))
+				|| (secondaryResource && isChangesFileResource(change, secondaryResource))
+			) ?? (changes && navigation.current < changes.length ? changes[navigation.current] : undefined);
 
-			if (changes && navigation.current < changes.length) {
+			if (currentChange) {
 				// Reopen multi-file diff editor for the current file
-				await view?.openChanges(changes[navigation.current].modifiedUri ?? changes[navigation.current].originalUri);
+				await view?.openChanges(currentChange.modifiedUri ?? currentChange.originalUri);
 
 				// Close the editor in the modal editor (assume that the
 				// multi-file diff editor is the first editor in the modal

@@ -61,9 +61,12 @@ const BANNER_RESTRICTED_MODE_DISMISSED_KEY = 'workbench.banner.restrictedMode.di
  * a folder/workspace also persists trust to the parent VS Code install.
  * Returns `undefined` when not running in the sessions window.
  */
-function getSessionsWindowTrustNote(environmentService: IWorkbenchEnvironmentService, productService: IProductService, isWorkspace: boolean): string | undefined {
+function getSessionsWindowTrustNote(environmentService: IWorkbenchEnvironmentService, productService: IProductService, isWorkspace: boolean, isFolders = false): string | undefined {
 	if (!environmentService.isSessionsWindow) {
 		return undefined;
+	}
+	if (isFolders) {
+		return localize('sessionsWindowFoldersTrustNote', "Trusting these folders will also mark them as trusted in {0}.", productService.nameLong);
 	}
 	if (isWorkspace) {
 		return localize('sessionsWindowWorkspaceTrustNote', "Trusting this workspace will also mark it as trusted in {0}.", productService.nameLong);
@@ -170,26 +173,47 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 		this._register(this.workspaceTrustRequestService.onDidInitiateResourcesTrustRequest(async (options) => {
 			await this.workspaceTrustManagementService.workspaceResolved;
 
+			// The folders not yet trusted, asked for together; the saved workspace file they are in is trusted with them but
+			// listed only when it is all that is left to trust
+			const folders = options.uris ?? [options.uri];
+			const uris = !folders.length && options.workspaceFile ? [options.workspaceFile] : folders;
+			const isWorkspace = uris !== folders;
+			const isFolders = folders.length > 1;
+			const choose = (folder: string, severalFolders: string, workspace: string) => isWorkspace ? workspace : isFolders ? severalFolders : folder;
+
 			// Details
 			const markdownDetails = [
-				options?.message ?? localize('resourcesTrustDetails', "You are trying to open an untrusted folder. Do you trust the authors of this content?"),
+				isWorkspace ? localize('resourcesTrustWorkspaceDetails', "You are trying to open an untrusted workspace. Do you trust the authors of this content?")
+					: (isFolders ? options.pluralMessage : undefined) ?? options?.message ?? (isFolders
+						? localize('resourcesTrustFoldersDetails', "You are trying to open untrusted folders. Do you trust the authors of this content?")
+						: localize('resourcesTrustDetails', "You are trying to open an untrusted folder. Do you trust the authors of this content?")),
 				localize('resourcesTrustLearnMore', "If you don't trust the authors of these files, we recommend not continuing as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more."),
-				`\`${this.labelService.getUriLabel(options.uri)}\``
+				...uris.map(uri => `\`${this.labelService.getUriLabel(uri)}\``)
 			];
 
 			if (options.remoteHostLabel) {
 				const remoteHostLabel = `\`${options.remoteHostLabel.replace(/`/g, '').replace(/\s+/g, ' ').trim()}\``;
-				markdownDetails.push(
+				markdownDetails.push(choose(
 					localize('resourcesTrustRemoteEnvironment', "This folder is hosted on the remote agent environment {0}.", remoteHostLabel),
-					localize('resourcesTrustRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this folder on {1}. It does not change any trust settings on the remote environment.", this.productService.nameLong, remoteHostLabel)
-				);
+					localize('resourcesTrustFoldersRemoteEnvironment', "These folders are hosted on the remote agent environment {0}.", remoteHostLabel),
+					localize('resourcesTrustWorkspaceRemoteEnvironment', "This workspace is hosted on the remote agent environment {0}.", remoteHostLabel)
+				), choose(
+					localize('resourcesTrustRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this folder on {1}. It does not change any trust settings on the remote environment.", this.productService.nameLong, remoteHostLabel),
+					localize('resourcesTrustFoldersRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in these folders on {1}. It does not change any trust settings on the remote environment.", this.productService.nameLong, remoteHostLabel),
+					localize('resourcesTrustWorkspaceRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this workspace on {1}. It does not change any trust settings on the remote environment.", this.productService.nameLong, remoteHostLabel)
+				));
 			} else if (options.uri.scheme === AGENT_HOST_SCHEME) {
-				markdownDetails.push(
+				markdownDetails.push(choose(
 					localize('resourcesTrustUnnamedRemoteEnvironment', "This folder is hosted on a remote agent environment."),
-					localize('resourcesTrustUnnamedRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this folder. It does not change any trust settings on the remote environment.", this.productService.nameLong)
-				);
+					localize('resourcesTrustFoldersUnnamedRemoteEnvironment', "These folders are hosted on a remote agent environment."),
+					localize('resourcesTrustWorkspaceUnnamedRemoteEnvironment', "This workspace is hosted on a remote agent environment.")
+				), choose(
+					localize('resourcesTrustUnnamedRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this folder. It does not change any trust settings on the remote environment.", this.productService.nameLong),
+					localize('resourcesTrustFoldersUnnamedRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in these folders. It does not change any trust settings on the remote environment.", this.productService.nameLong),
+					localize('resourcesTrustWorkspaceUnnamedRemoteScope', "Your decision is saved in {0} on this computer and lets agent sessions read, modify, and run commands in this workspace. It does not change any trust settings on the remote environment.", this.productService.nameLong)
+				));
 			} else {
-				const sessionsTrustNote = getSessionsWindowTrustNote(this.environmentService, this.productService, false);
+				const sessionsTrustNote = getSessionsWindowTrustNote(this.environmentService, this.productService, isWorkspace, isFolders);
 				if (sessionsTrustNote) {
 					markdownDetails.push(sessionsTrustNote);
 				}
@@ -198,10 +222,18 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 			// Dialog
 			await this.dialogService.prompt<void>({
 				type: Severity.Info,
-				message: localize('resourcesTrustMessage', "Do you trust the authors of the files in this folder?"),
+				message: choose(
+					localize('resourcesTrustMessage', "Do you trust the authors of the files in this folder?"),
+					localize('resourcesTrustFoldersMessage', "Do you trust the authors of the files in these folders?"),
+					localize('resourcesTrustWorkspaceMessage', "Do you trust the authors of the files in this workspace?")
+				),
 				buttons: [
 					{
-						label: localize({ key: 'trustResources', comment: ['&& denotes a mnemonic'] }, "&&Trust Folder & Continue"),
+						label: choose(
+							localize({ key: 'trustResources', comment: ['&& denotes a mnemonic'] }, "&&Trust Folder & Continue"),
+							localize({ key: 'trustFoldersResources', comment: ['&& denotes a mnemonic'] }, "&&Trust Folders & Continue"),
+							localize({ key: 'trustWorkspaceResources', comment: ['&& denotes a mnemonic'] }, "&&Trust Workspace & Continue")
+						),
 						run: () => this.workspaceTrustRequestService.completeResourcesTrustRequest(options.uri, WorkspaceTrustUriResponse.Open)
 					}
 				],

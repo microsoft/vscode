@@ -20,6 +20,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
 import { UNKNOWN_SESSION_APPLICATION_ID } from '../../../../services/sessions/common/sessionApplication.js';
 import { getScheduledRequestTimeLabel, renderScheduledRequestTime } from '../../../chat/browser/widget/chatScheduledRequestTime.js';
+import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { SessionsListFilters } from './sessionsListFilters.js';
 import type { SessionListItem } from './sessionsListCommon.js';
 
@@ -53,16 +54,23 @@ export function isPendingSessionItem(item: SessionListItem): item is IPendingSes
 	return 'pendingSession' in item && item.pendingSession === true;
 }
 
-export function matchesPendingSession(item: IPendingSessionItem, filters: SessionsListFilters, inbox: boolean, providerIds?: readonly string[]): boolean {
+export function matchesPendingSession(item: IPendingSessionItem, filters: SessionsListFilters, options: {
+	readonly applyScope: boolean;
+	readonly ignoreEnvironmentExclusions: boolean;
+	readonly providerIds?: readonly string[];
+	/** Knows the folders of a picked workspace row. */
+	readonly workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>;
+}): boolean {
+	const { applyScope, ignoreEnvironmentExclusions, providerIds, workspaces } = options;
 	if (providerIds && (!item.providerId || !providerIds.includes(item.providerId))) {
 		return false;
 	}
 	if (item.harness && filters.isExcluded({ kind: 'harness', id: item.harness })
-		|| !inbox && item.environmentId && filters.isExcluded({ kind: 'environment', id: item.environmentId })
+		|| !ignoreEnvironmentExclusions && item.environmentId && filters.isExcluded({ kind: 'environment', id: item.environmentId })
 		|| item.applicationId && item.applicationId !== UNKNOWN_SESSION_APPLICATION_ID && item.environmentId && filters.isExcluded({ kind: 'application', environment: item.environmentId, id: item.applicationId })) {
 		return false;
 	}
-	if (inbox) {
+	if (applyScope) {
 		const { environment, workspace } = filters.inboxScope;
 		if (environment && item.environmentId !== environment.id) {
 			return false;
@@ -71,8 +79,16 @@ export function matchesPendingSession(item: IPendingSessionItem, filters: Sessio
 			return item.isQuickChat === true;
 		}
 		if (workspace) {
-			return item.isQuickChat !== true && item.environmentId === workspace.environment
-				&& !!item.folderUri && getComparisonKey(item.folderUri) === workspace.resource;
+			if (item.isQuickChat === true || !item.folderUri || !item.environmentId) {
+				return false;
+			}
+			const itemFolder = { environment: item.environmentId, resource: getComparisonKey(item.folderUri) };
+			if (workspace.workspaceRow) {
+				// An unsent item records its folder, not its workspace file: it is of a workspace row when in one of its folders
+				const folders = workspaces?.getWorkspace(URI.parse(workspace.resource))?.folders ?? [];
+				return folders.some(folder => filters.isSameInboxWorkspace(itemFolder, { environment: workspace.environment, resource: getComparisonKey(folder) }));
+			}
+			return filters.isSameInboxWorkspace(itemFolder, workspace);
 		}
 	}
 	return true;
