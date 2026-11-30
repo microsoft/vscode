@@ -473,11 +473,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			return undefined;
 		}
 
-		if (!await this.microsoftAccountStillSignedIn(generation, microsoftAccount.label, `the restored session for ${link.gitHubAccountLabel}`)) {
-			return undefined;
-		}
 		// Not marked as tried: the user agreeing to the account again is enough to mint it.
-		if (!await this.linkStillHolds(link.gitHubAccountLabel, microsoftAccount.label, `the restored session for ${link.gitHubAccountLabel}`)) {
+		if (!await this.mayPublish(generation, link.gitHubAccountLabel, microsoftAccount.label, `the restored session for ${link.gitHubAccountLabel}`)) {
 			return undefined;
 		}
 
@@ -626,10 +623,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			return undefined;
 		}
 
-		if (!await this.microsoftAccountStillSignedIn(generation, microsoftAccount.label, `the renewal of session ${session.id}`)) {
-			return undefined;
-		}
-		if (!await this.linkStillHolds(this.accountName(session.account.label), microsoftAccount.label, `the renewal of session ${session.id}`)) {
+		if (!await this.mayPublish(generation, this.accountName(session.account.label), microsoftAccount.label, `the renewal of session ${session.id}`)) {
 			return undefined;
 		}
 
@@ -639,6 +633,29 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		this._logger.info(`Renewed session ${session.id}.`);
 		this._sessionChangeEmitter.fire({ added: [], removed: [], changed: [next] });
 		return next;
+	}
+
+	/**
+	 * Whether a mint may publish: its Microsoft account is still signed in and its account link still
+	 * names that account, with nothing awaited between the answer and the publish.
+	 *
+	 * The Microsoft account first, then the link, then the generation, because a Microsoft sign out
+	 * removes no row and can be handled while the link is read, so only a generation that did not
+	 * move across both checks shows that none was.
+	 */
+	private async mayPublish(generation: number, gitHubAccountLabel: string, microsoftAccountLabel: string, what: string): Promise<boolean> {
+		while (true) {
+			const noted = this._microsoftGeneration;
+			if (!await this.microsoftAccountStillSignedIn(generation, microsoftAccountLabel, what)) {
+				return false;
+			}
+			if (!await this.linkStillHolds(gitHubAccountLabel, microsoftAccountLabel, what)) {
+				return false;
+			}
+			if (this._microsoftGeneration === noted) {
+				return true;
+			}
+		}
 	}
 
 	/**

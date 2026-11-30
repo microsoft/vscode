@@ -148,9 +148,15 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		_sessionChangeEmitter: { fire(e: vscode.AuthenticationProviderAuthenticationSessionsChangeEvent): void };
 	}
 
+	/** The provider's own methods a test runs directly, the way the provider's events run them. */
+	interface IProviderMethods {
+		evictUnreachable(): Promise<void>;
+	}
+
 	interface IHarness {
 		readonly provider: GitHubSessionEngine;
-		readonly state: IProviderState;
+		readonly state: IProviderState & IProviderMethods;
+		readonly secrets: TestSecretStorage;
 		readonly accountLinks: AccountLinks;
 		/** Every renewal the provider put on the wire, in order. */
 		readonly renewals: IEntraRenewal[];
@@ -186,7 +192,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		const logins: Array<{ scopes: readonly string[]; options: IEntraLoginOptions | undefined }> = [];
 		const renewals: IEntraRenewal[] = [];
 		const announced: string[] = [];
-		const accountLinks = new AccountLinks(new TestSecretStorage(), STORAGE_KEY, logger);
+		const secrets = new TestSecretStorage();
+		const accountLinks = new AccountLinks(secrets, STORAGE_KEY, logger);
 		const transientSessions = new Map<string, ITransientSession>(
 			(overrides.transient ?? []).map(([session, remaining]) => [session.id, { session, expiresAt: Date.now() + remaining }]));
 		let microsoftReads = 0;
@@ -238,7 +245,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		const provider = Object.assign(Object.create(GitHubSessionEngine.prototype), state);
 		return {
 			provider: provider as GitHubSessionEngine,
-			state: provider as IProviderState,
+			state: provider as IProviderState & IProviderMethods,
+			secrets,
 			accountLinks,
 			logins,
 			renewals,
@@ -538,6 +546,113 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		}, {
 			restore: { sessions: 0, announced: [], afterAgreeingAgain: [GITHUB_ACCOUNT_LABEL] },
 			renewal: { sessions: 0, announced: [`removed ${GITHUB_ACCOUNT_LABEL}`], held: [] }
+		});
+	});
+
+	/**
+	 * Holds the next read of the account links open and, while it is, signs out of the Microsoft
+	 * account the way the provider's own event does. The read then answers with the row still
+	 * there, because signing out of Microsoft removes no row. Resolves once the eviction has run.
+	 */
+	function signOutOfMicrosoftDuringNextLinksRead(harness: IHarness, signedIn: vscode.AuthenticationSessionAccountInformation[]): Promise<void> {
+		return new Promise<void>(resolve => {
+			const read = sinon.stub(harness.secrets, 'get').callsFake(async key => {
+				read.restore();
+				const stored = await harness.secrets.get(key);
+				signedIn.length = 0;
+				harness.state._microsoftGeneration++;
+				harness.state._restoresTried.clear();
+				resolve(harness.state.evictUnreachable());
+				return stored;
+			});
+		});
+	}
+
+	/** An exchange after which the account links are read again, as after a change to them. */
+	function renewThenForgetLinks(harness: () => IHarness) {
+		return async (_call: number, renewal: IEntraRenewal): Promise<IEntraRenewedToken> => {
+			harness().accountLinks.forgetStoredRows();
+			return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
+		};
+	}
+
+	test('throws away a restored token when its Microsoft account is signed out while its account link is read', async () => {
+		const signedIn = [MICROSOFT_ACCOUNT];
+		const harness: IHarness = await withLink(createHarness({
+			microsoftAccounts: () => [...signedIn],
+			renew: renewThenForgetLinks(() => harness)
+		}));
+		const signedOut = signOutOfMicrosoftDuringNextLinksRead(harness, signedIn);
+
+		const sessions = await harness.provider.getSessions(SCOPES);
+		await signedOut;
+
+		assert.deepStrictEqual({
+			sessions: sessions.length,
+			announced: harness.announced,
+			held: harness.heldSessions()
+		}, {
+			sessions: 0,
+			announced: [],
+			held: []
+		});
+	});
+
+	test('throws away a renewed token when its Microsoft account is signed out while its account link is read', async () => {
+		const signedIn = [MICROSOFT_ACCOUNT];
+		const harness: IHarness = await withLink(createHarness({
+			transient: [[sessionFor(GITHUB_ACCOUNT.accountName, 'expired', 'gho_stale'), -1]],
+			microsoftAccounts: () => [...signedIn],
+			renew: renewThenForgetLinks(() => harness)
+		}));
+		const signedOut = signOutOfMicrosoftDuringNextLinksRead(harness, signedIn);
+
+		const sessions = await harness.provider.getSessions(SCOPES);
+		await signedOut;
+
+		assert.deepStrictEqual({
+			sessions: sessions.length,
+			announced: harness.announced,
+			held: harness.heldSessions()
+		}, {
+			sessions: 0,
+			// Gone, as the sign out said, and not brought back as a changed session.
+			announced: [`removed ${GITHUB_ACCOUNT_LABEL}`],
+			held: []
+		});
+	});
+
+	test('throws away a restored token whose account link is removed while the Microsoft account list is read', async () => {
+		const harness: IHarness = await withLink(createHarness({
+			renew: async (_call, renewal) => {
+				// The list moved while the exchange was on the wire, so the check after it reads the list.
+				harness.state._microsoftGeneration++;
+				return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
+			}
+		}));
+		let microsoftReads = 0;
+		harness.state._microsoft = {
+			getAccounts: async () => {
+				// The first read is the restore's own; the second is the check after the exchange.
+				if (microsoftReads++ === 1) {
+					await harness.accountLinks.unlinkGitHubAccount(GITHUB_ACCOUNT.accountName);
+				}
+				return [MICROSOFT_ACCOUNT];
+			}
+		};
+
+		const sessions = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			sessions: sessions.length,
+			announced: harness.announced,
+			held: harness.heldSessions(),
+			microsoftReads
+		}, {
+			sessions: 0,
+			announced: [],
+			held: [],
+			microsoftReads: 2
 		});
 	});
 
