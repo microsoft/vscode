@@ -41,6 +41,8 @@ export interface IToolCallMeta {
 	readonly 'vscode.assistedApprovalNotice'?: string;
 	/** The host accepts optional feedback about this Assisted permissions prompt with the user's decision. */
 	readonly 'vscode.assistedApprovalFeedbackAccepted'?: true;
+	/** A user's hook denied this failed call, as correlated by the host. Absent for any other failure, including the host's own denials. */
+	readonly 'vscode.deniedByHook'?: IToolCallHookDenialMeta;
 	/**
 	 * VS Code rendering hint. `terminal` routes the call to the command/output
 	 * renderer, `subagent` to the subagent UI, `search` to the search renderer,
@@ -63,10 +65,19 @@ export interface IToolCallMeta {
 	readonly subagentDescription?: string;
 	/** Agent name for a `subagent` tool call (e.g. "explore"). */
 	readonly subagentAgentName?: string;
-	/** Chat URI of the subagent this tool call spawns, stamped by the host (see {@link buildSubagentChatUri}); the resource may not be registered yet. */
+	/**
+	 * Chat URI of the subagent this tool call spawns, stamped by the host (see {@link buildSubagentChatUri}); the resource may not be registered yet.
+	 * A `modelRouterDecision` call names the chat that holds its decisions, which the catalog records under the first call that named it.
+	 */
 	readonly subagentChatUri?: string;
 	/** Originating MCP server name, when the call came from an MCP server. */
 	readonly mcpServerName?: string;
+	/**
+	 * User-facing label for the originating MCP server (e.g. "Slack" for a
+	 * Connector). Presentation only; {@link mcpServerName} stays the identity.
+	 * When absent, display {@link mcpServerName}.
+	 */
+	readonly 'vscode.mcpServerDisplayName'?: string;
 	/** Originating MCP tool name, when the call came from an MCP server. */
 	readonly mcpToolName?: string;
 	/** MCP App render data, when the call exposes an interactive App surface. */
@@ -89,6 +100,8 @@ const fusionPhaseStatuses = ['running', 'succeeded', 'failed', 'cancelled'] as c
 export type AgentFusionPhaseStatus = typeof fusionPhaseStatuses[number];
 const knownFusionPhaseStatuses: ReadonlySet<string> = new Set(fusionPhaseStatuses);
 
+const maxMcpServerDisplayNameLength = 256;
+
 const toolCallMetaKeys = [
 	imageGenerationToolMetaKey,
 	'vscode.toolCallDurationMs',
@@ -98,8 +111,10 @@ const toolCallMetaKeys = [
 	'vscode.sandboxPathGrant',
 	'vscode.assistedApprovalNotice',
 	'vscode.assistedApprovalFeedbackAccepted',
+	'vscode.deniedByHook',
 	'vscode.terminalWorkingDirectory',
 	'vscode.terminalEnvironment',
+	'vscode.mcpServerDisplayName',
 	'agentHost.sandboxBypass', 'toolKind', 'language', 'subagentDescription', 'subagentAgentName', 'subagentChatUri',
 	'mcpServerName', 'mcpToolName', 'autoApproveBySetting', 'toolSearchCandidates', 'progressMessage', 'fusionPhase',
 ] as const;
@@ -117,6 +132,28 @@ export interface IFusionPhaseMeta {
 	readonly duration?: number;
 }
 
+/** The hook that denied a tool call, under {@link IToolCallMeta}'s `vscode.deniedByHook`. */
+export interface IToolCallHookDenialMeta {
+	/** The agent's hook event name, such as `preToolUse`. */
+	readonly hookType: string;
+	/** The hook that failed and so denied the call. Absent when the hook denied the call itself. */
+	readonly source?: string;
+}
+
+const maxHookDenialFieldLength = 1024;
+
+function readHookDenial(value: unknown): IToolCallHookDenialMeta | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return undefined;
+	}
+	const raw = value as Record<string, unknown>;
+	const isField = (field: unknown): field is string => typeof field === 'string' && field.trim().length > 0 && field.length <= maxHookDenialFieldLength;
+	if (!isField(raw.hookType) || raw.source !== undefined && !isField(raw.source)) {
+		return undefined;
+	}
+	return raw.source === undefined ? { hookType: raw.hookType } : { hookType: raw.hookType, source: raw.source };
+}
+
 /** Minimal metadata needed to embed and rank a deferred tool. */
 export interface IToolSearchCandidate {
 	readonly name: string;
@@ -127,7 +164,7 @@ export interface IToolSearchCandidate {
  * The set of VS Code-recognized tool-call rendering kinds. Add a new value here
  * (and teach the renderer to handle it) rather than matching on tool name.
  */
-export type ToolKind = 'terminal' | 'subagent' | 'fusionPhase' | 'search' | 'read';
+export type ToolKind = 'terminal' | 'subagent' | 'fusionPhase' | 'modelRouterDecision' | 'search' | 'read';
 
 /**
  * MCP App render data carried under {@link IToolCallMeta.ui}. Clients gate
@@ -142,7 +179,7 @@ export interface IToolCallUiMeta {
 }
 
 function isToolKind(value: unknown): value is ToolKind {
-	return value === 'terminal' || value === 'subagent' || value === 'fusionPhase' || value === 'search' || value === 'read';
+	return value === 'terminal' || value === 'subagent' || value === 'fusionPhase' || value === 'modelRouterDecision' || value === 'search' || value === 'read';
 }
 
 function readFusionPhase(value: unknown): IFusionPhaseMeta | undefined {
@@ -225,6 +262,8 @@ export function readToolCallMeta(source: IHasToolCallMeta): IToolCallMeta {
 	const assistedApprovalNotice = meta['vscode.assistedApprovalNotice'];
 	if (typeof assistedApprovalNotice === 'string' && assistedApprovalNotice.trim()) { result['vscode.assistedApprovalNotice'] = assistedApprovalNotice; }
 	if (meta['vscode.assistedApprovalFeedbackAccepted'] === true) { result['vscode.assistedApprovalFeedbackAccepted'] = true; }
+	const deniedByHook = readHookDenial(meta['vscode.deniedByHook']);
+	if (deniedByHook) { result['vscode.deniedByHook'] = deniedByHook; }
 	if (isToolKind(meta.toolKind)) { result.toolKind = meta.toolKind; }
 	if (typeof meta.language === 'string') { result.language = meta.language; }
 	const terminalWorkingDirectory = meta['vscode.terminalWorkingDirectory'];
@@ -235,6 +274,9 @@ export function readToolCallMeta(source: IHasToolCallMeta): IToolCallMeta {
 	if (typeof meta.subagentAgentName === 'string') { result.subagentAgentName = meta.subagentAgentName; }
 	if (typeof meta.subagentChatUri === 'string') { result.subagentChatUri = meta.subagentChatUri; }
 	if (typeof meta.mcpServerName === 'string') { result.mcpServerName = meta.mcpServerName; }
+	const rawMcpServerDisplayName = meta['vscode.mcpServerDisplayName'];
+	const mcpServerDisplayName = typeof rawMcpServerDisplayName === 'string' ? rawMcpServerDisplayName.trim() : undefined;
+	if (mcpServerDisplayName && mcpServerDisplayName.length <= maxMcpServerDisplayNameLength) { result['vscode.mcpServerDisplayName'] = mcpServerDisplayName; }
 	if (typeof meta.mcpToolName === 'string') { result.mcpToolName = meta.mcpToolName; }
 	if (typeof meta.progressMessage === 'string') { result.progressMessage = meta.progressMessage; }
 	const imageGeneration = readImageGenerationToolMetadata(source);
@@ -250,11 +292,13 @@ export function readToolCallMeta(source: IHasToolCallMeta): IToolCallMeta {
 }
 
 /**
- * Identifies tool calls that present progress without executing a tool.
+ * Identifies tool calls that the host adds to show what happened, such as a Fusion phase or a
+ * model router's decision. No agent ran them as a tool, so none is told when they complete.
  * Producers must stamp `_meta.toolKind` on every lifecycle action.
  */
 export function isPresentationOnlyToolCall(source: IHasToolCallMeta): boolean {
-	return readToolCallMeta(source).toolKind === 'fusionPhase';
+	const { toolKind } = readToolCallMeta(source);
+	return toolKind === 'fusionPhase' || toolKind === 'modelRouterDecision';
 }
 
 /**

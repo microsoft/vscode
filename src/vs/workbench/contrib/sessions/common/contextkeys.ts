@@ -4,7 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
-import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { autorun, IObservable } from '../../../../base/common/observable.js';
+import { URI } from '../../../../base/common/uri.js';
+import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { AuxiliaryBarFocusContext, EditorAreaFocusContext } from '../../../common/contextkeys.js';
 
 export function sessionActivityBarChatActionContext(commandId: string): RawContextKey<boolean> {
@@ -38,6 +41,7 @@ export const SessionItemIsMultiSelectionContext = new RawContextKey<boolean>('se
 export const SessionIsCreatedContext = new RawContextKey<boolean>('sessionIsCreated', false, localize('sessionIsCreated', "Whether the session view's session has been created (chat view shown, not new-session view)"));
 export const SessionIsStickyContext = new RawContextKey<boolean>('sessionIsSticky', false, localize('sessionIsSticky', "Whether the session view's session is sticky in the grid"));
 export const SessionIsMaximizedContext = new RawContextKey<boolean>('sessionIsMaximized', false, localize('sessionIsMaximized', "Whether the session view is currently maximized in the sessions part's grid"));
+export const SessionHasSplitChatsContext = new RawContextKey<boolean>('sessionHasSplitChats', false, localize('sessionHasSplitChats', "Whether the session view shows its chats split into more than one group"));
 export const SessionSupportsMultipleChatsContext = new RawContextKey<boolean>('sessionSupportsMultipleChats', false, localize('sessionSupportsMultipleChats', "Whether the session view's session supports multiple chats"));
 export const SessionSupportsForkContext = new RawContextKey<boolean>('sessionSupportsFork', false, localize('sessionSupportsFork', "Whether the session view's session supports forking a chat from a turn into a new peer chat"));
 export const SessionSupportsSideChatContext = new RawContextKey<boolean>('sessionSupportsSideChat', false, localize('sessionSupportsSideChat', "Whether the session view's session supports creating a side chat from a turn (via /btw)"));
@@ -66,10 +70,13 @@ export const SessionHasPullRequestContext = new RawContextKey<boolean>('sessionH
 export const SessionHasIssuesContext = new RawContextKey<boolean>('sessionHasIssues', false, localize('sessionHasIssues', "Whether the session view's session references at least one GitHub issue"));
 export const SessionHasWorkspaceContext = new RawContextKey<boolean>('sessionHasWorkspace', false, localize('sessionHasWorkspace', "Whether the session view's session has an associated workspace folder"));
 export const SessionsChatBackgroundAvailableContext = new RawContextKey<boolean>('sessionsChatBackgroundAvailable', false, localize('sessionsChatBackgroundAvailable', "Whether chat background customization is available for the current color theme"));
+export const SessionWorkspaceEditorIsGroupContext = new RawContextKey<boolean>('sessionWorkspaceEditorIsGroup', false, localize('sessionWorkspaceEditorIsGroup', "Whether the Workspace editor edits a custom group of sessions rather than a workspace"));
+export const SessionWorkspaceEditorFocusedContext = new RawContextKey<boolean>('sessionWorkspaceEditorFocused', false, localize('sessionWorkspaceEditorFocused', "Whether the Workspace editor is focused"));
 export const SessionWorktreeCleanupEditorFocusedContext = new RawContextKey<boolean>('sessionWorktreeCleanupEditorFocused', false, localize('sessionWorktreeCleanupEditorFocused', "Whether the Open worktree cleanup editor is focused"));
 export const SessionsChatBackgroundConfiguredContext = new RawContextKey<boolean>('sessionsChatBackgroundConfigured', false, localize('sessionsChatBackgroundConfigured', "Whether a chat background is configured for the current color theme"));
 export const SessionsChatBackgroundImageConfiguredContext = new RawContextKey<boolean>('sessionsChatBackgroundImageConfigured', false, localize('sessionsChatBackgroundImageConfigured', "Whether a chat background image is configured for the current color theme"));
 export const IsQuickChatSessionContext = new RawContextKey<boolean>('isQuickChatSession', false, localize('isQuickChatSession', "Whether the session in scope is a workspace-less quick chat, or, where a chat of the session is shown, whether that chat is one; a chat of a quick chat that works in a folder of its own is not"));
+export const SessionWorkspacesEnabledContext = new RawContextKey<boolean>('sessionsWorkspacesEnabled', false, localize('sessionsWorkspacesEnabled', "Whether the Agents window offers workspaces: named sets of folders saved as workspace files"));
 
 /** Whether the chat in scope has a workspace, as the Changes and Files tabs of a chat window need. */
 export const SessionWithWorkspaceContext = ContextKeyExpr.and(SessionHasWorkspaceContext, IsQuickChatSessionContext.negate())!;
@@ -146,6 +153,19 @@ export const SessionWorkspacePickerGroupContext = new RawContextKey<string>('ses
 
 //#region < --- New Session Pickers --- >
 
+export const NewSessionFolderPickerOffersNewWorktreeContext = new RawContextKey<boolean>('newSessionFolderPickerOffersNewWorktree', false, localize('newSessionFolderPickerOffersNewWorktree', "Whether the new-session composer offers New Worktree itself, with the folders it is restricted to, such as in the chat area of an editor window, so its agent's isolation picker does not show"));
+/**
+ * Binds {@link NewSessionFolderPickerOffersNewWorktreeContext} for a composer restricted to `allowedFolders`: it offers
+ * New Worktree only while it has folders, so without any its agent's isolation picker still shows.
+ */
+export function bindNewSessionFolderPickerOffersNewWorktree(contextKeyService: IContextKeyService, allowedFolders: IObservable<readonly URI[]> | undefined): IDisposable {
+	const key = NewSessionFolderPickerOffersNewWorktreeContext.bindTo(contextKeyService);
+	const update = allowedFolders && autorun(reader => key.set(allowedFolders.read(reader).length > 0));
+	return toDisposable(() => {
+		update?.dispose();
+		key.reset();
+	});
+}
 export const NewSessionCreationProviderIdContext = new RawContextKey<string>('newSessionCreationProviderId', '', localize('newSessionCreationProviderId', "The provider selected for new session creation before a draft exists"));
 export const SessionWorkspacePickerVisibleContext = new RawContextKey<boolean>('sessionWorkspacePickerVisible', false, localize('sessionWorkspacePickerVisible', "Whether the new-session view's workspace picker is rendered (as opposed to being replaced by the no-agent-host empty state)"));
 export const SessionEnvironmentPickerVisibleContext = new RawContextKey<boolean>('sessionEnvironmentPickerVisible', false, localize('sessionEnvironmentPickerVisible', "Whether the new-session view's environment picker is visible"));
@@ -181,12 +201,13 @@ export const CanGoForwardContext = new RawContextKey<boolean>('sessionsCanGoForw
 
 export const DesktopLayoutContext = new RawContextKey<boolean>('agentSessionsDesktopLayout', false, localize('agentSessionsDesktopLayout', "Whether the Agents window is using the desktop layout"));
 export const DesktopChangesEditorTransitionContext = new RawContextKey<boolean>('agentSessionsDesktopChangesEditorTransition', false, localize('agentSessionsDesktopChangesEditorTransition', "Whether the desktop Changes editor is being replaced during a session switch"));
+export const SessionChangesEditorDrawsHeaderContext = new RawContextKey<boolean>('sessionChangesEditorDrawsHeader', false, localize('sessionChangesEditorDrawsHeader', "Whether the Changes editor draws its own header, where the editor part around it does not, such as in an editor window"));
 export const DesktopDiffEditorInputActiveContext = new RawContextKey<boolean>('agentSessionsDesktopDiffEditorInputActive', false, localize('agentSessionsDesktopDiffEditorInputActive', "Whether the active desktop editor input is a diff, independent of the editor used to render it"));
 
 //#endregion
 
 //#region < --- Mobile Layout --- >
 
-export const IsPhoneLayoutContext = new RawContextKey<boolean>('sessionsIsPhoneLayout', false, localize('sessionsIsPhoneLayout', "Whether the current layout is the phone layout"));
+export { IsPhoneLayoutContext } from '../../../common/contextkeys.js';
 
 //#endregion

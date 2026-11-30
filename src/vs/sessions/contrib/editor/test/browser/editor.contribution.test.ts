@@ -81,7 +81,7 @@ import { EmptyFileEditor, EmptyFileEditorFocusedContext, OPEN_FILE_IN_EMPTY_EDIT
 import '../../browser/emptyFileEditor.contribution.js';
 import { EmptyFileEditorSearch, EmptyFileEditorSearchPickerFocusedContext } from '../../browser/emptyFileEditorSearch.js';
 import { EmptyFileEditorInput, EmptyFileEditorSerializer } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
-import { ActiveEditorContext, AuxiliaryBarVisibleContext, EditorTabsVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext } from '../../../../../workbench/common/contextkeys.js';
+import { ActiveAuxiliaryContext, ActiveEditorContext, AuxiliaryBarVisibleContext, EditorTabsVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext } from '../../../../../workbench/common/contextkeys.js';
 import { createEditorParts, registerTestEditor, TestEnvironmentService, TestFileEditorInput, TestLayoutService, workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { createFileStat } from '../../../../../workbench/test/common/workbenchTestServices.js';
 import { IsQuickChatSessionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -94,6 +94,7 @@ import '../../../../browser/media/workbench.css';
 import '../../../../../workbench/contrib/sessions/browser/parts/media/chatCompositeBar.css';
 import '../../../../browser/parts/media/editorPart.css';
 import { ITestSessionWithChat, stubSessionHostsFromSessionsService, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { SESSIONS_FILES_CONTAINER_ID } from '../../../../../workbench/contrib/files/common/files.js';
 
 /** The editor parts of a Files tab of the main window: no part other than the main part. */
 const noOtherEditorParts = upcastPartial<IEditorGroupsService>({ parts: [] });
@@ -557,6 +558,7 @@ suite('Sessions - Editor Contribution', () => {
 		stubEditorVisibility(instantiationService, true);
 		instantiationService.stub(ISessionChangesService, new class extends mock<ISessionChangesService>() {
 			override readonly activeSessionUncommittedChangesCountObs = constObservable(0);
+			override getChangesEditorFileCount() { return this.activeSessionUncommittedChangesCountObs; }
 			override getSessionResource(): URI | undefined { return undefined; }
 			override getChatResource(): URI | undefined { return undefined; }
 		});
@@ -1585,12 +1587,21 @@ suite('Sessions - Editor Contribution', () => {
 			.filter(([, id]) => (items.find(item => item.command.id === id)?.command.toggled as ContextKeyExpression | undefined)?.evaluate({ getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined } satisfies IContext))
 			.map(([name]) => name);
 		const showing = (editorId: string, editorAreaVisible = true, detailPanelVisible = false) => ({ [ActiveEditorContext.key]: editorId, [MainEditorAreaVisibleContext.key]: editorAreaVisible, [AuxiliaryBarVisibleContext.key]: detailPanelVisible });
+		const restoredFile = (editorId: string, editorAreaVisible = true, detailPanelVisible = true) => ({
+			...showing(editorId, editorAreaVisible, detailPanelVisible),
+			[ActiveAuxiliaryContext.key]: SESSIONS_FILES_CONTAINER_ID,
+		});
 
 		assert.deepStrictEqual({
 			changes: checked(showing(SessionChangesEditorInput.EDITOR_ID)),
 			files: checked(showing(EmptyFileEditorInput.EDITOR_ID)),
 			browser: checked(showing(BrowserEditorInput.EDITOR_ID)),
 			otherEditor: checked(showing('workbench.editors.files.textFileEditor')),
+			restoredTextFile: checked(restoredFile('workbench.editors.files.textFileEditor')),
+			restoredImage: checked(restoredFile('workbench.editor.webview')),
+			restoredDetailsOnly: checked(restoredFile('workbench.editor.webview', false)),
+			hiddenFilesDetails: checked(restoredFile('workbench.editor.webview', true, false)),
+			hiddenRestoredSidePane: checked(restoredFile('workbench.editor.webview', false, false)),
 			detailPanelOnly: checked(showing(EmptyFileEditorInput.EDITOR_ID, false, true)),
 			sidePaneClosed: checked(showing(SessionChangesEditorInput.EDITOR_ID, false)),
 		}, {
@@ -1598,6 +1609,11 @@ suite('Sessions - Editor Contribution', () => {
 			files: ['files'],
 			browser: ['browser'],
 			otherEditor: [],
+			restoredTextFile: ['files'],
+			restoredImage: ['files'],
+			restoredDetailsOnly: ['files'],
+			hiddenFilesDetails: [],
+			hiddenRestoredSidePane: [],
 			detailPanelOnly: ['files'],
 			sidePaneClosed: [],
 		});
@@ -2259,6 +2275,54 @@ suite('Sessions - Editor Contribution', () => {
 
 		test('with navigation through changes, reopens the changes editor at the current change, as before', async () => {
 			assert.deepStrictEqual(await runAllowed({ navigation: true, moved: true }), ['set workbench.editor.useModal some', `show ${Parts.EDITOR_PART}`, 'open changes /changed', 'close first editor', `run ${MOVE_MODAL_EDITOR_TO_MAIN_COMMAND_ID}`, 'maximized true', 'focus']);
+		});
+
+		test('with navigation reordered by Separate Test Files, reopens the active modal file rather than the provider index', async () => {
+			const log: string[] = [];
+			const testUri = URI.file('/workspace/a.test.ts');
+			const regularUri = URI.file('/workspace/z.ts');
+			const modalGroup = new class extends mock<IEditorGroup>() {
+				override readonly id = 2;
+				override readonly editors = [store.add(new TestFileEditorInput(regularUri, 'modalEditorInEditorAreaInput'))];
+				override readonly activeEditor = this.editors[0];
+				override readonly activeEditorPane = new class extends mock<IVisibleEditorPane>() {
+					// Separated order puts z.ts at index 0 while provider order has a.test.ts at index 0.
+					override readonly options = { modal: { navigation: { total: 2, current: 0, navigate: () => { } } } };
+				}();
+				override async closeEditor(): Promise<boolean> { log.push('close first editor'); return true; }
+			}();
+			const modalPart = new class extends mock<IModalEditorPart>() {
+				override readonly activeGroup = modalGroup;
+				override readonly maximized = false;
+				override getGroups() { return [modalGroup]; }
+			}();
+			const mainGroup = new class extends mock<IEditorGroup>() {
+				override readonly id = 1;
+				override focus(): void { log.push('focus'); }
+			}();
+			const mainPart = new class extends mock<IEditorPart>() {
+				override readonly activeGroup = mainGroup;
+			}();
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IEditorGroupsService, new class extends mock<IEditorGroupsService>() {
+				override readonly activeModalEditorPart = modalPart;
+				override readonly mainPart = mainPart;
+				override get activeGroup() { return mainGroup; }
+			}());
+			instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+				override async executeCommand<R>(id: string): Promise<R> { log.push(`run ${id}`); return true as R; }
+			}());
+			stubServices(instantiationService, log, upcastPartial<ChangesViewPane>({ openChanges: async resource => { log.push(`open changes ${resource?.path}`); } }));
+			instantiationService.stub(IChangesViewService, new class extends mock<IChangesViewService>() {
+				override readonly activeSessionChangesObs = constObservable([
+					upcastPartial<ISessionFileChange>({ uri: testUri, modifiedUri: testUri }),
+					upcastPartial<ISessionFileChange>({ uri: regularUri, modifiedUri: regularUri }),
+				]);
+			}());
+
+			await instantiationService.invokeFunction(accessor => new OpenModalEditorInEditorAction().run(accessor));
+
+			assert.deepStrictEqual(log, ['set workbench.editor.useModal some', `show ${Parts.EDITOR_PART}`, 'open changes /workspace/z.ts', 'close first editor', `run ${MOVE_MODAL_EDITOR_TO_MAIN_COMMAND_ID}`, 'focus']);
 		});
 
 		test('neither maximizes nor focuses when the move command refuses after all', async () => {

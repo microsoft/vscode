@@ -8,7 +8,8 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -17,7 +18,7 @@ import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../..
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
@@ -25,23 +26,30 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../pla
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
-import { FocusedViewContext, IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { ChatEntitlementContextKeys } from '../../../../services/chat/common/chatEntitlementService.js';
+import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { SessionsCategories } from '../../common/categories.js';
-import { SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING } from '../../common/sessionConfig.js';
-import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
-import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext } from '../../common/contextkeys.js';
-import { getSessionListChats, isAutomationSession, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsList.js';
+import { AutomationSessionsListMode, SESSIONS_LIST_FILTER_CHIPS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
+import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
+import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
+import { getSessionListChats, getSessionSectionType, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
+import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
 import { getChatCapabilities, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
+import { ISessionsListUndoService } from '../sessionsListUndoService.js';
+import { IPinnedCanvasService, isPinnedCanvasOwnedBy } from '../pinnedCanvases.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
-import { IsWorkspaceGroupCappedContext, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewId, SessionsView, SessionsViewSortingContext } from './sessionsView.js';
-import { Menus, SessionHeaderMenus } from '../menus.js';
+import { ChatViewSessionsListTitleContext, IsWorkspaceGroupCappedContext, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SEPARATE_GROUPS_AND_WORKSPACES_LABEL, SessionsViewSortingContext, sessionsViewOffersGrouping, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsViewFocusedContext, getActiveSessionsView, ISessionsViewLocator, openSessionsView, SessionsView, SessionsViewId } from '../views/sessionsView.js';
+import { Menus, SessionHeaderMenus, SessionsViewShowGroup } from '../menus.js';
+import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_ID } from '../../../../common/chatSessionCommands.js';
+import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { ISideChatPlacementService } from '../sideChatPlacement.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionPresentation, getChatSessionArchiveActionWording, SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { ISessionsPartService } from '../../../../services/sessions/browser/sessionsPartService.js';
-import { ISessionsService } from '../sessionsService.js';
 import { resolveSessionCommandTarget } from '../sessionCommandTarget.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { registerExternalSessionsFilterMenu } from '../../../chat/browser/agentSessions/externalSessionsFilterMenu.js';
@@ -50,14 +58,28 @@ import { AccessibleViewType } from '../../../../../platform/accessibility/browse
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { SessionsListNotificationFocused } from './sessionsListNotification.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxSection, SessionInboxAction, SessionInboxSection } from '../../common/sessionInbox.js';
-import { ISessionAttentionService } from '../../common/sessionAttentionService.js';
+import { ISessionAttentionService, InboxTab } from '../../common/sessionAttentionService.js';
+
+/**
+ * Throws the failures of a batch archive: a single failure as itself, so a cancellation stays
+ * identifiable, and several failures as an `AggregateError` with a concise summary.
+ */
+function throwArchiveErrors(results: readonly PromiseSettledResult<unknown>[]): void {
+	const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason);
+	if (errors.length === 1) {
+		throw errors[0];
+	}
+	if (errors.length > 1) {
+		throw new AggregateError(errors, toErrorMessage(errors));
+	}
+}
 
 async function archiveSessionsWithUndo(
 	sessions: readonly ISession[],
 	wording: ChatSessionArchiveActionWording,
 	sessionsManagementService: ISessionsManagementService,
 	groupsService: ISessionGroupsService,
-	viewsService: IViewsService,
+	undoService: ISessionsListUndoService,
 	comparisonService: ISessionComparisonService,
 ): Promise<void> {
 	const archived: { session: ISession; groupId: string | undefined }[] = [];
@@ -69,20 +91,24 @@ async function archiveSessionsWithUndo(
 		.filter(comparison => comparison.archivedAt === undefined && candidates.some(entry => entry.groupId === comparison.groupId))
 		.map(comparison => [comparison.groupId, comparison.id]));
 	try {
-		for (const entry of candidates) {
-			await sessionsManagementService.archiveSession(entry.session);
-			archived.push(entry);
+		const results = await sessionsManagementService.archiveSessions(candidates.map(entry => entry.session));
+		for (const [index, result] of results.entries()) {
+			if (result.status === 'fulfilled') {
+				archived.push(candidates[index]);
+			}
 		}
+		throwArchiveErrors(results);
 	} finally {
-		// A partially completed batch must remain undoable even when a later archive fails.
+		// A partially completed batch must remain undoable even when another archive fails.
 		if (archived.length > 0) {
 			const removedComparisonGroups = new Map([...comparisonGroups].filter(([groupId]) => !groupsService.getGroup(groupId)));
 			const restoredGroupIds = new Map<string, string>();
-			const message = wording === ChatSessionArchiveActionWording.MarkAsDone
-				? localize('sessionsMarkedDone', "{0} marked done", archived.length)
-				: localize('sessionsArchived', "{0} archived", archived.length);
-			viewsService.getViewWithId<SessionsView>(SessionsViewId)?.listNotification?.show({
-				message,
+			undoService.offerUndo({
+				kind: 'archiveSessions',
+				count: archived.length,
+				message: count => wording === ChatSessionArchiveActionWording.MarkAsDone
+					? localize('sessionsMarkedDone', "{0} marked done", count)
+					: localize('sessionsArchived', "{0} archived", count),
 				help: localize('archiveNoticeHelp', "This notice appears after marking sessions done or archiving them. Undo restores the sessions and their previous custom groups, if those groups still exist. It does not restart stopped requests."),
 				undo: async () => {
 					for (const [groupId, comparisonId] of removedComparisonGroups) {
@@ -96,7 +122,10 @@ async function archiveSessionsWithUndo(
 						const current = sessionsManagementService.getSession(session.resource);
 						if (current?.isArchived.get()) {
 							await sessionsManagementService.unarchiveSession(current);
-							const restoredGroupId = groupId ? restoredGroupIds.get(groupId) ?? groupId : undefined;
+							// A comparison's group may have come back under another id, such as by undoing a later archive.
+							const comparisonId = groupId ? comparisonGroups.get(groupId) : undefined;
+							const comparisonGroupId = comparisonId ? comparisonService.getComparison(comparisonId)?.groupId : undefined;
+							const restoredGroupId = groupId ? restoredGroupIds.get(groupId) ?? comparisonGroupId ?? groupId : undefined;
 							if (restoredGroupId && groupsService.getGroup(restoredGroupId) && !groupsService.getGroupOfSession(current.sessionId)) {
 								groupsService.addToGroup(current.sessionId, restoredGroupId);
 							}
@@ -111,20 +140,32 @@ async function archiveSessionsWithUndo(
 }
 
 /**
- * Deletes a custom group and offers Undo when subgroups or nested sections are affected.
+ * Deletes a custom group and its subgroups, offering Undo. Undo also restores the comparisons whose groups it deleted.
  */
-function deleteSessionGroupWithUndo(groupId: string, groupsService: ISessionGroupsService, viewsService: IViewsService): void {
+function deleteSessionGroupWithUndo(groupId: string, groupsService: ISessionGroupsService, comparisonService: ISessionComparisonService, undoService: ISessionsListUndoService): void {
+	const subtreeIds = new Set(groupsService.getTree().getSubtree(groupId).map(group => group.id));
+	const comparisonIds = comparisonService.comparisons.get()
+		.filter(comparison => comparison.archivedAt === undefined && subtreeIds.has(comparison.groupId))
+		.map(comparison => comparison.id);
 	const deleted = groupsService.deleteGroup(groupId);
-	if (!deleted || (deleted.groups.length < 2 && deleted.sectionMembership.size === 0)) {
+	if (!deleted) {
 		return;
 	}
-	viewsService.getViewWithId<SessionsView>(SessionsViewId)?.listNotification?.show({
-		message: deleted.groups.length === 1
+	undoService.offerUndo({
+		kind: 'deleteSessionGroups',
+		count: deleted.groups.length,
+		message: count => count === 1
 			? localize('sessionGroupDeleted', "Group deleted")
-			: localize('sessionGroupsDeleted', "{0} groups deleted", deleted.groups.length),
-		help: localize('deleteGroupsNoticeHelp', "This notice appears after deleting a group that contains subgroups or nested sections. Undo restores the groups, their order, and their sessions and sections, except sessions that were marked done or items moved to another group since."),
+			: localize('sessionGroupsDeleted', "{0} groups deleted", count),
+		help: localize('deleteGroupsNoticeHelp', "This notice appears after deleting groups. Undo restores the groups, their order, and their sessions and sections, except sessions that were marked done or items moved to another group since."),
 		undo: async () => {
 			groupsService.restoreGroups(deleted);
+			// Deleting a comparison's group archived the comparison.
+			for (const comparisonId of comparisonIds) {
+				if (comparisonService.getComparison(comparisonId)?.archivedAt !== undefined) {
+					comparisonService.restoreComparison(comparisonId);
+				}
+			}
 			status(localize('sessionGroupsRestored', "Groups restored."));
 		},
 	});
@@ -156,28 +197,28 @@ const InboxModeContext = SessionsViewGroupingContext.isEqualTo(SessionsGrouping.
 /** Grouping sections whose New Session starts in a workspace that their sessions work in. */
 const ConfirmArchiveStorageKey = 'sessions.confirmArchive';
 
-function getArchiveSectionConfirmationMessage(context: ISessionSection, wording: ChatSessionArchiveActionWording): string {
+function getArchiveSectionConfirmationMessage(context: ISessionSection, sessions: readonly ISession[], wording: ChatSessionArchiveActionWording): string {
 	if (context.id === 'pinned') {
-		if (context.sessions.length === 1) {
+		if (sessions.length === 1) {
 			return wording === ChatSessionArchiveActionWording.MarkAsDone
 				? localize('markPinnedSectionSessionDone.confirmSingle', "Are you sure you want to mark 1 pinned session as done?")
 				: localize('archivePinnedSectionSession.confirmSingle', "Are you sure you want to archive 1 pinned session?");
 		}
 
 		return wording === ChatSessionArchiveActionWording.MarkAsDone
-			? localize('markPinnedSectionSessionsDone.confirm', "Are you sure you want to mark {0} pinned sessions as done?", context.sessions.length)
-			: localize('archivePinnedSectionSessions.confirm', "Are you sure you want to archive {0} pinned sessions?", context.sessions.length);
+			? localize('markPinnedSectionSessionsDone.confirm', "Are you sure you want to mark {0} pinned sessions as done?", sessions.length)
+			: localize('archivePinnedSectionSessions.confirm', "Are you sure you want to archive {0} pinned sessions?", sessions.length);
 	}
 
-	if (context.sessions.length === 1) {
+	if (sessions.length === 1) {
 		return wording === ChatSessionArchiveActionWording.MarkAsDone
 			? localize('markSectionSessionDone.confirmSingle', "Are you sure you want to mark 1 session from '{0}' as done?", context.label)
 			: localize('archiveSectionSession.confirmSingle', "Are you sure you want to archive 1 session from '{0}'?", context.label);
 	}
 
 	return wording === ChatSessionArchiveActionWording.MarkAsDone
-		? localize('markSectionSessionsDone.confirm', "Are you sure you want to mark {0} sessions from '{1}' as done?", context.sessions.length, context.label)
-		: localize('archiveSectionSessions.confirm', "Are you sure you want to archive {0} sessions from '{1}'?", context.sessions.length, context.label);
+		? localize('markSectionSessionsDone.confirm', "Are you sure you want to mark {0} sessions from '{1}' as done?", sessions.length, context.label)
+		: localize('archiveSectionSessions.confirm', "Are you sure you want to archive {0} sessions from '{1}'?", sessions.length, context.label);
 }
 
 abstract class BaseArchiveSectionAction extends Action2 {
@@ -192,18 +233,24 @@ abstract class BaseArchiveSectionAction extends Action2 {
 				group: id === SessionSectionToolbarMenuId ? 'navigation' : '1_state',
 				order: id === SessionSectionToolbarMenuId ? 1 : 2,
 				// Not on Done itself, and not on the "Chats" (quick chats) section.
-				// Also not on Automations.
+				// Also not on Automations or Canvases.
 				when: ContextKeyExpr.and(
 					InboxModeContext.negate(),
 					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, 'archived'),
 					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, 'quickchats'),
 					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, 'automations'),
+					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, 'canvases'),
+					// Nor on Groups or Workspaces, which hold every custom group's or workspace's sessions
+					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, GROUPS_SECTION_ID),
+					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, WORKSPACES_SECTION_ID),
 				),
 			}))
 		});
 	}
 	async run(accessor: ServicesAccessor, context?: ISessionSection): Promise<void> {
-		if (!context || !context.sessions || context.sessions.length === 0) {
+		// Pinned also covers the sessions of the groups and folders pinned in it, as its header counts them.
+		const sessions = context?.summarySessions ?? context?.sessions;
+		if (!context || !sessions || sessions.length === 0) {
 			return;
 		}
 
@@ -211,13 +258,13 @@ abstract class BaseArchiveSectionAction extends Action2 {
 		const storageService = accessor.get(IStorageService);
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
 		const groupsService = accessor.get(ISessionGroupsService);
-		const viewsService = accessor.get(IViewsService);
+		const undoService = accessor.get(ISessionsListUndoService);
 		const comparisonService = accessor.get(ISessionComparisonService);
 
 		const skipConfirmation = storageService.getBoolean(ConfirmArchiveStorageKey, StorageScope.PROFILE, false);
 		if (!skipConfirmation) {
 			const confirmed = await dialogService.confirm({
-				message: getArchiveSectionConfirmationMessage(context, this.wording),
+				message: getArchiveSectionConfirmationMessage(context, sessions, this.wording),
 				detail: this.wording === ChatSessionArchiveActionWording.MarkAsDone
 					? localize('markSectionSessionsDone.detail', "You can restore sessions later if needed from the sessions view.")
 					: localize('archiveSectionSessions.detail', "You can unarchive sessions later if needed from the sessions view."),
@@ -236,7 +283,7 @@ abstract class BaseArchiveSectionAction extends Action2 {
 			}
 		}
 
-		await archiveSessionsWithUndo(context.sessions, this.wording, sessionsManagementService, groupsService, viewsService, comparisonService);
+		await archiveSessionsWithUndo(sessions, this.wording, sessionsManagementService, groupsService, undoService, comparisonService);
 	}
 }
 
@@ -290,7 +337,7 @@ abstract class BaseArchiveSessionsInGroupAction extends Action2 {
 		const storageService = accessor.get(IStorageService);
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
 		const groupsService = accessor.get(ISessionGroupsService);
-		const viewsService = accessor.get(IViewsService);
+		const undoService = accessor.get(ISessionsListUndoService);
 		const comparisonService = accessor.get(ISessionComparisonService);
 		const comparison = context.comparison ? comparisonService.getComparison(context.comparison.id) : undefined;
 		// A group's sessions include those of its subgroups.
@@ -326,7 +373,7 @@ abstract class BaseArchiveSessionsInGroupAction extends Action2 {
 			}
 		}
 
-		await archiveSessionsWithUndo(sessions, this.wording, sessionsManagementService, groupsService, viewsService, comparisonService);
+		await archiveSessionsWithUndo(sessions, this.wording, sessionsManagementService, groupsService, undoService, comparisonService);
 	}
 }
 
@@ -357,25 +404,27 @@ function getSessionActionTargets(accessor: ServicesAccessor, context?: ISession 
 }
 
 function getFocusedSessionListTargets(accessor: ServicesAccessor): readonly ISession[] | undefined {
-	return accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId)?.sessionsControl?.getFocusedSessions();
+	return getActiveSessionsView(accessor)?.sessionsControl?.getFocusedSessions();
 }
 
-function triageSessions(modelService: ISessionsListModelService, viewsService: IViewsService, sessions: readonly ISession[], action: SessionInboxAction): void {
+function triageSessions(modelService: ISessionsListModelService, undoService: ISessionsListUndoService, sessions: readonly ISession[], action: SessionInboxAction): void {
 	const targets = sessions.filter(session => !session.isArchived.get());
 	if (!targets.length) {
 		return;
 	}
 	const undo = modelService.setInboxState(targets, action);
-	const message = action === undefined ? localize('inboxResumed', "{0} returned to inbox", targets.length)
-		: action === 'done' ? localize('inboxAcknowledged', "{0} acknowledged", targets.length)
-			: action === 'hold' ? localize('inboxHeld', "{0} put on hold", targets.length)
-				: localize('inboxSnoozed', "{0} snoozed", targets.length);
+	const getMessage = (count: number) => action === undefined ? localize('inboxResumed', "{0} returned to inbox", count)
+		: action === 'done' ? localize('inboxAcknowledged', "{0} acknowledged", count)
+			: action === 'hold' ? localize('inboxHeld', "{0} put on hold", count)
+				: localize('inboxSnoozed', "{0} snoozed", count);
 	if (targets.length === 1 || action === 'done') {
-		status(message);
+		status(getMessage(targets.length));
 		return;
 	}
-	viewsService.getViewWithId<SessionsView>(SessionsViewId)?.listNotification?.show({
-		message,
+	undoService.offerUndo({
+		kind: action === undefined ? 'inboxResume' : action === 'hold' ? 'inboxHold' : 'inboxSnooze',
+		count: targets.length,
+		message: getMessage,
 		help: localize('inboxTriageHelp', "This changes only Inbox mode. It does not stop or archive sessions. Undo restores the previous triage state unless it has changed since."),
 		showCountdown: true,
 		undo: async () => { undo(); status(localize('inboxTriageUndone', "Inbox change undone.")); },
@@ -383,7 +432,7 @@ function triageSessions(modelService: ISessionsListModelService, viewsService: I
 }
 
 abstract class BaseArchiveSessionAction extends Action2 {
-	constructor(wording: ChatSessionArchiveActionWording) {
+	constructor(private readonly wording: ChatSessionArchiveActionWording) {
 		const action = getChatSessionArchiveActionPresentation(wording).archive;
 		super({
 			id: ARCHIVE_SESSION_COMMAND_ID,
@@ -416,6 +465,9 @@ abstract class BaseArchiveSessionAction extends Action2 {
 		const configurationService = accessor.get(IConfigurationService);
 		const accessibilityService = accessor.get(IAccessibilityService);
 		const accessibilitySignalService = accessor.get(IAccessibilitySignalService);
+		const groupsService = accessor.get(ISessionGroupsService);
+		const comparisonService = accessor.get(ISessionComparisonService);
+		const undoService = accessor.get(ISessionsListUndoService);
 		if (
 			sessions.length > 0
 			&& configurationService.getValue<boolean>(SESSIONS_MARK_AS_DONE_CONFETTI_SETTING)
@@ -423,9 +475,7 @@ abstract class BaseArchiveSessionAction extends Action2 {
 		) {
 			void accessibilitySignalService.playSignal(AccessibilitySignal.confetti);
 		}
-		for (const session of sessions) {
-			await sessionsManagementService.archiveSession(session);
-		}
+		await archiveSessionsWithUndo(sessions, this.wording, sessionsManagementService, groupsService, undoService, comparisonService);
 	}
 }
 
@@ -531,20 +581,10 @@ abstract class BaseArchiveChatAction extends Action2 {
 		if (!target || target.chat.isArchived.get() || !getChatCapabilities(target.chat, target.session, undefined).canArchive) {
 			return;
 		}
-		const sessionsService = accessor.get(ISessionsService);
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
-		const sessionsPartService = accessor.get(ISessionsPartService);
+		const navigationService = accessor.get(ISessionsNavigationService);
 		await sessionsManagementService.archiveChat(target.session, target.chat);
-
-		// The chat leaves the grid's active pane when that pane shows it.
-		const activePane = sessionsPartService.getActiveSessionView()?.pane.get();
-		const activeSession = activePane?.session.get();
-		if (activePane && activeSession?.sessionId === target.session.sessionId) {
-			const openChat = activePane.tabs.openChats.get().find(chat => isEqual(chat.resource, target.chat.resource));
-			if (openChat) {
-				await sessionsService.closeChat(activeSession, openChat);
-			}
-		}
+		await navigationService.closeArchivedChat(target.session, target.chat);
 	}
 }
 
@@ -614,7 +654,7 @@ abstract class BaseMoveSessionListChatAction extends Action2 {
 			keybinding: {
 				primary: KeyMod.Shift | KeyMod.Alt | (direction === 'up' ? KeyCode.UpArrow : KeyCode.DownArrow),
 				weight: KeybindingWeight.SessionsContrib,
-				when: ContextKeyExpr.and(IsSessionsWindowContext, FocusedViewContext.isEqualTo(SessionsViewId), WorkbenchListFocusContextKey, SessionsListFocusedChatItemContext, ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Created), direction === 'up' ? SessionChatItemCanMoveUpContext : SessionChatItemCanMoveDownContext),
+				when: ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedChatItemContext, ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Created), direction === 'up' ? SessionChatItemCanMoveUpContext : SessionChatItemCanMoveDownContext),
 			},
 			menu: [{
 				id: Menus.SessionChatItemContext,
@@ -626,7 +666,7 @@ abstract class BaseMoveSessionListChatAction extends Action2 {
 	}
 
 	override run(accessor: ServicesAccessor, context?: ISessionChatItem): void {
-		const sessionsList = accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId)?.sessionsControl;
+		const sessionsList = getActiveSessionsView(accessor)?.sessionsControl;
 		const target = context ?? sessionsList?.getFocusedChatItem();
 		if (target) {
 			sessionsList?.moveChat(target, this.direction);
@@ -648,7 +688,7 @@ async function markSessionListTargetsRead(accessor: ServicesAccessor, context: I
 		return;
 	}
 	if (!context) {
-		const chats = accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId)?.sessionsControl?.getFocusedChatItems() ?? [];
+		const chats = getActiveSessionsView(accessor)?.sessionsControl?.getFocusedChatItems() ?? [];
 		if (chats.length > 0) {
 			for (const chat of chats) {
 				await setSessionListChatReadState(sessionsManagementService, chat, isRead);
@@ -758,37 +798,173 @@ export class SessionsArchiveActionsContribution extends Disposable implements IW
 	}
 }
 
+/** The menu items of Mark as Read (`isRead`) or Mark as Unread of the sessions list: of a session, a chat and a session's header. */
+function getSessionsListReadStateMenus(isRead: boolean) {
+	const read = (key: ContextKeyExpression) => isRead ? key.negate() : key;
+	return [{
+		id: SessionItemContextMenuId,
+		group: '1_state',
+		order: 1,
+		when: ContextKeyExpr.and(read(SessionIsReadContext), SessionIsArchivedContext.negate()),
+	}, {
+		id: Menus.SessionChatItemContext,
+		group: '1_state',
+		order: 1,
+		when: ContextKeyExpr.and(SessionChatItemCanSetReadStateContext, read(SessionChatItemIsReadContext), SessionChatItemIsArchivedContext.negate()),
+	}, ...SessionHeaderMenus.map(id => ({
+		id,
+		group: 'secondary/1_state',
+		order: 10,
+		when: ContextKeyExpr.and(SessionIsCreatedContext, read(SessionIsReadContext), SessionIsArchivedContext.negate()),
+	}))];
+}
+
+const SESSIONS_LIST_READ_STATE = [
+	{ id: MARK_SESSION_READ_COMMAND_ID, title: localize2('markRead', "Mark as Read"), primary: KeyMod.Shift | KeyCode.KeyI, isRead: true },
+	{ id: MARK_SESSION_UNREAD_COMMAND_ID, title: localize2('markUnread', "Mark as Unread"), primary: KeyMod.Shift | KeyCode.KeyU, isRead: false },
+] as const;
+
 /**
- * Registers the actions, menu items, keybindings and accessibility help of the sessions list that do not depend on the
- * window it shows in, until the returned disposable is disposed.
- *
- * Call it once per window, from the one module or contribution that owns these registrations: its registrations are
- * global, and registering them twice throws or duplicates them.
+ * Registers Mark as Read and Mark as Unread of the sessions list, until the returned disposable is disposed. Only the
+ * Agents window registers them: they share their command ids with those of the agent sessions of an editor window, so
+ * that keybindings apply to both. An editor window adds their menu items and keybindings with
+ * {@link registerSessionsListReadStateMenus} instead.
  */
-export function registerSessionsListActions(): IDisposable {
+export function registerSessionsListReadStateActions(): IDisposable {
 	const store = new DisposableStore();
 
-	store.add(AccessibleViewRegistry.register({
-		name: 'sessions-list-notification',
-		type: AccessibleViewType.Help,
-		priority: 110,
-		when: SessionsListNotificationFocused,
-		getProvider: accessor => accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId)?.listNotification?.getAccessibilityHelp(),
-	}));
+	store.add(CommandsRegistry.registerCommandAlias('sessionsViewPane.markRead', MARK_SESSION_READ_COMMAND_ID));
+	store.add(CommandsRegistry.registerCommandAlias('sessionsViewPane.markUnread', MARK_SESSION_UNREAD_COMMAND_ID));
+
+	for (const { id, title, primary, isRead } of SESSIONS_LIST_READ_STATE) {
+		store.add(registerAction2(class extends Action2 {
+			constructor() {
+				super({
+					id,
+					title,
+					keybinding: {
+						weight: KeybindingWeight.SessionsContrib,
+						when: ContextKeyExpr.and(IsSessionsWindowContext, SessionsViewFocusedContext, WorkbenchListFocusContextKey),
+						primary,
+					},
+					menu: getSessionsListReadStateMenus(isRead),
+				});
+			}
+			run(accessor: ServicesAccessor, context?: ISession | ISession[] | ISessionChatItem): Promise<void> {
+				return markSessionListTargetsRead(accessor, context, isRead);
+			}
+		}));
+	}
+
+	return store;
+}
+
+/**
+ * Adds the menu items and keybindings of Mark as Read and Mark as Unread to the sessions list of an editor window, until
+ * the returned disposable is disposed. Both run {@link SESSIONS_LIST_MARK_READ_COMMAND_ID} and
+ * {@link SESSIONS_LIST_MARK_UNREAD_COMMAND_ID} directly: the menu items for the session or chat they are shown for, the
+ * keybindings for the sessions of the list that have focus.
+ */
+export function registerSessionsListReadStateMenus(): IDisposable {
+	const store = new DisposableStore();
+	for (const { title, primary, isRead } of SESSIONS_LIST_READ_STATE) {
+		// The list's own commands: the agent sessions' commands expect other arguments and do not know which sessions of the list have focus
+		const commandId = isRead ? SESSIONS_LIST_MARK_READ_COMMAND_ID : SESSIONS_LIST_MARK_UNREAD_COMMAND_ID;
+		for (const { id: menu, ...item } of getSessionsListReadStateMenus(isRead)) {
+			store.add(MenuRegistry.appendMenuItem(menu, { command: { id: commandId, title }, ...item }));
+		}
+		store.add(KeybindingsRegistry.registerKeybindingRule({
+			id: commandId,
+			weight: KeybindingWeight.SessionsContrib,
+			when: ContextKeyExpr.and(IsSessionsWindowContext.negate(), SessionsViewFocusedContext, WorkbenchListFocusContextKey),
+			primary,
+		}));
+	}
+	return store;
+}
+
+/**
+ * Registers the accessibility help of the sessions list's Undo notice until every returned disposable is disposed. Help
+ * registers for good before the window's accessibility help installs what is registered, after which it no longer would:
+ * a window whose list registers its actions only once it shows registers this as it starts.
+ */
+let sessionsListAccessibilityHelpRegistration: { readonly registration: IDisposable; references: number } | undefined;
+export function registerSessionsListAccessibilityHelp(): IDisposable {
+	if (!sessionsListAccessibilityHelpRegistration) {
+		sessionsListAccessibilityHelpRegistration = {
+			registration: AccessibleViewRegistry.register({
+				name: 'sessions-list-notification',
+				type: AccessibleViewType.Help,
+				priority: 110,
+				when: SessionsListNotificationFocused,
+				getProvider: accessor => getActiveSessionsView(accessor)?.listNotification?.getAccessibilityHelp(),
+			}),
+			references: 0,
+		};
+	}
+	const help = sessionsListAccessibilityHelpRegistration;
+	help.references++;
+	let disposed = false;
+	return toDisposable(() => {
+		if (disposed) {
+			return;
+		}
+		disposed = true;
+		if (--help.references === 0) {
+			help.registration.dispose();
+			sessionsListAccessibilityHelpRegistration = undefined;
+		}
+	});
+}
+
+/**
+ * Registers the actions, menu items, keybindings and accessibility help of the sessions list that do not depend on the
+ * window it shows in, until every returned disposable is disposed: the Agents window and the Sessions view of an editor
+ * window share one registration, as its registrations are global.
+ */
+let sessionsListActionsRegistration: { readonly store: DisposableStore; references: number } | undefined;
+export function registerSessionsListActions(): IDisposable {
+	if (!sessionsListActionsRegistration) {
+		sessionsListActionsRegistration = { store: createSessionsListActions(), references: 0 };
+	}
+	const registration = sessionsListActionsRegistration;
+	registration.references++;
+	let disposed = false;
+	return toDisposable(() => {
+		if (disposed) {
+			return;
+		}
+		disposed = true;
+		if (--registration.references === 0) {
+			registration.store.dispose();
+			sessionsListActionsRegistration = undefined;
+		}
+	});
+}
+
+function createSessionsListActions(): DisposableStore {
+	const store = new DisposableStore();
+
+	// What marks the list's targets read or unread, which the commands of either window run
+	store.add(CommandsRegistry.registerCommand(SESSIONS_LIST_MARK_READ_COMMAND_ID, (accessor, context?: ISession | ISession[] | ISessionChatItem) => markSessionListTargetsRead(accessor, context, true)));
+	store.add(CommandsRegistry.registerCommand(SESSIONS_LIST_MARK_UNREAD_COMMAND_ID, (accessor, context?: ISession | ISession[] | ISessionChatItem) => markSessionListTargetsRead(accessor, context, false)));
+
+	store.add(registerSessionsListAccessibilityHelp());
 
 	store.add(CommandsRegistry.registerCommand(ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, (accessor, sessions: readonly ISession[]) => archiveSessionsWithUndo(
 		sessions,
 		getChatSessionArchiveActionWording(accessor.get(IConfigurationService)),
 		accessor.get(ISessionsManagementService),
 		accessor.get(ISessionGroupsService),
-		accessor.get(IViewsService),
+		accessor.get(ISessionsListUndoService),
 		accessor.get(ISessionComparisonService),
 	)));
 
 	store.add(CommandsRegistry.registerCommand(DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, (accessor, groupId: string) => deleteSessionGroupWithUndo(
 		groupId,
 		accessor.get(ISessionGroupsService),
-		accessor.get(IViewsService),
+		accessor.get(ISessionComparisonService),
+		accessor.get(ISessionsListUndoService),
 	)));
 
 	store.add(registerAction2(class ShowSessionApplicationFiltersAction extends Action2 {
@@ -801,47 +977,63 @@ export function registerSessionsListActions(): IDisposable {
 		}
 
 		override async run(accessor: ServicesAccessor): Promise<void> {
-			const view = await accessor.get(IViewsService).openView<SessionsView>(SessionsViewId);
+			const view = await openSessionsView(accessor.get(IViewsService), accessor.get(ISessionsViewLocator));
 			view?.showApplicationFilters();
 		}
 	}));
 
-	store.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsHeader, {
-		submenu: Menus.SessionsViewFilter,
-		title: localize2('filterSessions', "Filter Sessions"),
-		icon: Codicon.filter,
-		group: 'navigation',
-		order: 10,
-	}));
-
-	store.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsHeader, {
-		command: {
-			id: 'sessionsViewPane.find',
-			title: localize2('find', "Find Session"),
-			icon: Codicon.search,
-		},
-		group: 'navigation',
-		order: 20,
-	}));
+	const filterChipsEnabled = ContextKeyExpr.and(ContextKeyExpr.equals(`config.${SESSIONS_LIST_FILTER_CHIPS_SETTING}`, true), IsPhoneLayoutContext.negate())!;
+	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '1_groupBy', title: localize('groupBySection', "Group By") }));
+	store.add(MenuRegistry.appendMenuGroup(Menus.SessionsViewGrouping, { group: '2_orderBy', title: localize('orderBySection', "Order By") }));
+	const groupingMenuEntries = (grouping: SessionsGrouping, order: number) => [
+		{ id: Menus.SessionsViewGrouping, group: '1_group', order, when: ContextKeyExpr.and(sessionsViewOffersGrouping(grouping), filterChipsEnabled.negate()) },
+		{ id: Menus.SessionsViewGrouping, group: '1_groupBy', order, when: ContextKeyExpr.and(sessionsViewOffersGrouping(grouping), filterChipsEnabled) },
+	];
+	for (const menu of [Menus.SidebarSessionsHeader, MenuId.ViewTitle]) {
+		const titleContext = menu === MenuId.ViewTitle ? ChatViewSessionsListTitleContext : undefined;
+		store.add(MenuRegistry.appendMenuItem(menu, {
+			submenu: Menus.SessionsViewGrouping,
+			title: localize2('grouping', "Grouping"),
+			icon: Codicon.groupByRefType,
+			group: 'navigation',
+			order: 10,
+			when: ContextKeyExpr.and(titleContext, filterChipsEnabled),
+		}));
+		store.add(MenuRegistry.appendMenuItem(menu, {
+			submenu: Menus.SessionsViewFilter,
+			title: localize2('filterSessions', "Filter Sessions"),
+			icon: Codicon.filter,
+			group: 'navigation',
+			order: 10,
+			when: ContextKeyExpr.and(titleContext, filterChipsEnabled.negate()),
+		}));
+		store.add(MenuRegistry.appendMenuItem(menu, {
+			command: { id: 'sessionsViewPane.find', title: localize2('find', "Find Session"), icon: Codicon.search },
+			group: 'navigation',
+			order: 20,
+			when: ContextKeyExpr.and(titleContext, filterChipsEnabled.negate()),
+		}));
+	}
 
 	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
 		submenu: Menus.SessionsViewOrdering,
 		title: localize2('ordering', "Ordering"),
 		group: '1_presentation',
 		order: 0,
+		when: filterChipsEnabled.negate(),
 	}));
-
 	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
 		submenu: Menus.SessionsViewGrouping,
 		title: localize2('grouping', "Grouping"),
 		group: '1_presentation',
 		order: 1,
+		when: filterChipsEnabled.negate(),
 	}));
 
+	// Recent and All apply only to groupings that cap their sections; the visibility section below them applies to every grouping
 	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
 		submenu: Menus.SessionsViewShow,
 		title: localize2('showSessions', "Show"),
-		when: GroupedBySectionContext,
 		group: '1_presentation',
 		order: 2,
 	}));
@@ -901,20 +1093,133 @@ export function registerSessionsListActions(): IDisposable {
 		when: ContextKeyExpr.equals(SessionSectionTypeContext.key, 'external'),
 	}));
 
-	store.add(registerAction2(class InboxModeAction extends Action2 {
+	// Opens the root folder of a workspace or repository section in a new editor window; offered in windows that list all
+	// sessions, outside Agents mode. In Agents mode, it opens a new empty window in the mode instead, scoped to the row's
+	// workspace file or root folder, which starts a new session there: only for a row on this computer (a folder, a workspace
+	// file or a repository with a local folder), as the scope of a window in the mode picks among the local sessions
+	const sectionTypes = ContextKeyExpr.or(...['workspace', 'repository'].map(type => ContextKeyExpr.equals(SessionSectionTypeContext.key, type)));
+	store.add(registerAction2(class extends Action2 {
 		constructor() {
 			super({
-				id: 'sessionsViewPane.inboxMode',
-				title: localize2('inboxMode', "Inbox Mode"),
-				category: SessionsCategories.Sessions,
-				f1: true,
-				precondition: ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled),
-				toggled: InboxModeContext,
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 4, when: ChatContextKeys.enabled }],
+				id: OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID,
+				title: localize2('openSectionFolderInNewWindow', "Open in New Window"),
+				precondition: ChatContextKeys.enabled,
+				menu: [{
+					id: Menus.SessionSectionContext,
+					group: 'navigation',
+					order: 1,
+					when: ContextKeyExpr.and(
+						ChatContextKeys.enabled,
+						WorkbenchScopeContext.isEqualTo('all'),
+						WorkbenchModeContext.notEqualsTo('agents'),
+						sectionTypes,
+						SessionSectionHasRootFolderContext,
+					),
+				}, {
+					id: Menus.SessionSectionContext,
+					group: 'navigation',
+					order: 1,
+					when: ContextKeyExpr.and(
+						ChatContextKeys.enabled,
+						WorkbenchModeContext.isEqualTo('agents'),
+						sectionTypes,
+						SessionSectionOpensLocallyContext,
+					),
+				}],
 			});
 		}
+		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
+			const hostService = accessor.get(IHostService);
+			if (accessor.get(IAgentsModeService).isActive) {
+				const sectionType = section && getSessionSectionType(section.id);
+				const agentsModeScope = sectionType === 'workspace' || sectionType === 'repository' ? section?.workspace?.uri ?? section?.rootFolder : undefined;
+				if (agentsModeScope?.scheme === Schemas.file) {
+					await hostService.openWindow({ agentsModeScope });
+				}
+				return;
+			}
+			const folderUri = section?.rootFolder;
+			if (folderUri) {
+				await hostService.openWindow([{ folderUri }], { forceNewWindow: true });
+			}
+		}
+	}));
+
+	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewShow, {
+		submenu: Menus.SessionsViewAutomations,
+		title: localize2('showAutomations', "Show Automations"),
+		group: SessionsViewShowGroup.Visibility,
+		order: 0,
+		when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatAutomationsEnabledContext),
+	}));
+
+	for (const [index, { mode, title }] of [
+		{ mode: AutomationSessionsListMode.Always, title: localize2('showAutomations.always', "Always") },
+		{ mode: AutomationSessionsListMode.AfterReply, title: localize2('showAutomations.afterReply', "After Reply") },
+		{ mode: AutomationSessionsListMode.Never, title: localize2('showAutomations.never', "Never") },
+	].entries()) {
+		store.add(registerAction2(class extends Action2 {
+			constructor() {
+				super({
+					id: `sessionsViewPane.showAutomations.${mode}`,
+					title,
+					toggled: ContextKeyExpr.equals(`config.${SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING}`, mode),
+					menu: { id: Menus.SessionsViewAutomations, group: '1_modes', order: index },
+				});
+			}
+
+			override async run(accessor: ServicesAccessor): Promise<void> {
+				// Without a target, the value is written where it takes effect, such as over a workspace's value
+				await accessor.get(IConfigurationService).updateValue(SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, mode);
+			}
+		}));
+	}
+
+	store.add(registerAction2(class InboxModeAction extends Action2 {
+		constructor() {
+			const available = ContextKeyExpr.and(ChatContextKeys.enabled, ChatEntitlementContextKeys.Setup.hidden.negate(), sessionsViewOffersGrouping(SessionsGrouping.Inbox),
+				ContextKeyExpr.equals(`config.${SESSIONS_LIST_INBOX_ENABLED_SETTING}`, true));
+			super({
+				id: 'sessionsViewPane.inboxMode',
+				title: localize2('toggleInbox', "Toggle Inbox"),
+				icon: Codicon.inbox,
+				category: SessionsCategories.Sessions,
+				f1: true,
+				// In an editor window, only while a view that offers Inbox is there, such as the Chat view's, not before it first shows
+				precondition: ContextKeyExpr.and(ContextKeyExpr.or(IsSessionsWindowContext, ContextKeyExpr.and(EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext)), available),
+				toggled: InboxModeContext,
+				menu: [
+					...[Menus.SidebarSessionsHeader, Menus.MobileSessionsListActions].map(id => ({
+						id, group: 'navigation', order: 5, when: available,
+					})),
+					{ id: MenuId.ViewTitle, group: 'navigation', order: 5, when: ContextKeyExpr.and(available, ChatViewSessionsListTitleContext) },
+				],
+			});
+		}
+		/**
+		 * The Sessions view that offers Inbox: the view registered with its id, else the one that a host embeds. In an editor window,
+		 * only the view the Chat view embeds offers it, not the one of the Agents view.
+		 */
+		private getView(viewsService: IViewsService, locator: ISessionsViewLocator): SessionsView | undefined {
+			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			if (view?.offersGrouping(SessionsGrouping.Inbox)) {
+				return view;
+			}
+			const embedded = locator.getEmbeddedView();
+			return embedded?.offersGrouping(SessionsGrouping.Inbox) ? embedded : undefined;
+		}
+
 		run(accessor: ServicesAccessor): void {
-			accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId)?.setGrouping(SessionsGrouping.Inbox);
+			const view = this.getView(accessor.get(IViewsService), accessor.get(ISessionsViewLocator));
+			if (!view) {
+				return;
+			}
+			// In a host's title, such as the Chat view's, the toggle tells its checked state itself; from the title's overflow or the
+			// Command Palette, the change would be silent. The Agents window's own header keeps telling it as it does.
+			const fromToggle = view.isInboxToggleFocused();
+			if (view.toggleInbox() && view.isHeaderInTitle && !fromToggle) {
+				status(view.grouping === SessionsGrouping.Inbox ? localize('inboxModeOn', "Inbox Mode on.") : localize('inboxModeOff', "Inbox Mode off."));
+			}
 		}
 	}));
 
@@ -925,12 +1230,14 @@ export function registerSessionsListActions(): IDisposable {
 				title: localize2('created', "Created"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Created),
-				menu: [{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 0 }]
+				menu: [
+					{ id: Menus.SessionsViewGrouping, group: '2_orderBy', order: 0, when: filterChipsEnabled },
+					{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 0 },
+				]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.setSorting(SessionsSorting.Created);
 		}
 	}));
@@ -942,12 +1249,14 @@ export function registerSessionsListActions(): IDisposable {
 				title: localize2('updated', "Updated"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Updated),
-				menu: [{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 1 }]
+				menu: [
+					{ id: Menus.SessionsViewGrouping, group: '2_orderBy', order: 1, when: filterChipsEnabled },
+					{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 1 },
+				]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.setSorting(SessionsSorting.Updated);
 		}
 	}));
@@ -959,12 +1268,11 @@ export function registerSessionsListActions(): IDisposable {
 				title: localize2('workspace', "Workspace"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Workspace),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 1 }]
+				menu: groupingMenuEntries(SessionsGrouping.Workspace, 1)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.setGrouping(SessionsGrouping.Workspace);
 		}
 	}));
@@ -976,12 +1284,11 @@ export function registerSessionsListActions(): IDisposable {
 				title: localize2('repository', "Repository"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Repository),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 2 }]
+				menu: groupingMenuEntries(SessionsGrouping.Repository, 2)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.setGrouping(SessionsGrouping.Repository);
 		}
 	}));
@@ -993,12 +1300,11 @@ export function registerSessionsListActions(): IDisposable {
 				title: localize2('time', "Time"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Date),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 0 }]
+				menu: groupingMenuEntries(SessionsGrouping.Date, 0)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.setGrouping(SessionsGrouping.Date);
 		}
 	}));
@@ -1010,11 +1316,11 @@ export function registerSessionsListActions(): IDisposable {
 				title: localize2('groupByEnvironment', "Environment"),
 				category: SessionsCategories.Sessions,
 				toggled: SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Environment),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 3 }],
+				menu: groupingMenuEntries(SessionsGrouping.Environment, 3),
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const view = accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.setGrouping(SessionsGrouping.Environment);
 		}
 	}));
@@ -1030,14 +1336,53 @@ export function registerSessionsListActions(): IDisposable {
 					id: Menus.SidebarSessionsHeader,
 					group: '1_view',
 					order: 0,
-					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate()),
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), filterChipsEnabled.negate()),
+				}, {
+					id: MenuId.ViewTitle,
+					group: '1_view',
+					order: 0,
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext, filterChipsEnabled.negate()),
+				}, {
+					id: Menus.SessionsViewGrouping,
+					group: '3_view',
+					order: 2,
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled),
 				}]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.toggleCompact();
+		}
+	}));
+
+	store.add(registerAction2(class ToggleSeparateGroupsAndWorkspacesAction extends Action2 {
+		constructor() {
+			const when = ContextKeyExpr.and(SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Workspace), SessionWorkspacesEnabledContext, ChatContextKeys.enabled);
+			super({
+				id: 'sessionsViewPane.toggleSeparateGroupsAndWorkspaces',
+				title: SEPARATE_GROUPS_AND_WORKSPACES_LABEL,
+				category: SessionsCategories.Sessions,
+				toggled: SessionsViewSeparateGroupsAndWorkspacesContext,
+				precondition: when,
+				// The Agents window's Sessions view; the phone offers it in its sort and group sheet, and the Chat view's sessions list
+				// does not group by workspace
+				menu: [{
+					id: Menus.SidebarSessionsHeader,
+					group: '1_view',
+					order: 1,
+					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate(), filterChipsEnabled.negate()),
+				}, {
+					id: Menus.SessionsViewGrouping,
+					group: '3_view',
+					order: 0,
+					when: ContextKeyExpr.and(when, filterChipsEnabled),
+				}]
+			});
+		}
+		override run(accessor: ServicesAccessor) {
+			const view = getActiveSessionsView(accessor);
+			view?.toggleSeparateGroupsAndWorkspaces();
 		}
 	}));
 
@@ -1050,15 +1395,14 @@ export function registerSessionsListActions(): IDisposable {
 				toggled: IsWorkspaceGroupCappedContext,
 				menu: [{
 					id: Menus.SessionsViewShow,
-					group: '1_show',
+					group: SessionsViewShowGroup.Capping,
 					order: 0,
 					when: GroupedBySectionContext,
 				}]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.sessionsControl?.setWorkspaceGroupCapped(true);
 			IsWorkspaceGroupCappedContext.bindTo(accessor.get(IContextKeyService)).set(true);
 		}
@@ -1073,15 +1417,14 @@ export function registerSessionsListActions(): IDisposable {
 				toggled: IsWorkspaceGroupCappedContext.negate(),
 				menu: [{
 					id: Menus.SessionsViewShow,
-					group: '1_show',
+					group: SessionsViewShowGroup.Capping,
 					order: 1,
 					when: GroupedBySectionContext,
 				}]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.sessionsControl?.setWorkspaceGroupCapped(false);
 			IsWorkspaceGroupCappedContext.bindTo(accessor.get(IContextKeyService)).set(false);
 		}
@@ -1093,12 +1436,15 @@ export function registerSessionsListActions(): IDisposable {
 				id: 'sessionsViewPane.collapseAllGroups',
 				title: localize2('collapseAllGroups', "Collapse All Groups"),
 				category: SessionsCategories.Sessions,
-				menu: [{ id: Menus.SidebarSessionsHeader, group: '1_view', order: 1, when: ChatContextKeys.enabled }]
+				menu: [
+					{ id: Menus.SidebarSessionsHeader, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled.negate()) },
+					{ id: MenuId.ViewTitle, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatViewSessionsListTitleContext, filterChipsEnabled.negate()) },
+					{ id: Menus.SessionsViewGrouping, group: '3_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, filterChipsEnabled) },
+				]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			view?.sessionsControl?.collapseAllSections();
 		}
 	}));
@@ -1114,8 +1460,7 @@ export function registerSessionsListActions(): IDisposable {
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			return view?.sessionsControl?.refresh();
 		}
 	}));
@@ -1130,15 +1475,14 @@ export function registerSessionsListActions(): IDisposable {
 				keybinding: {
 					// The list has its own find widget, so it takes over the keybindings of the tree's (`list.find`).
 					weight: KeybindingWeight.SessionsContrib,
-					when: ContextKeyExpr.and(FocusedViewContext.isEqualTo(SessionsViewId), WorkbenchListFocusContextKey),
+					when: ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey),
 					primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.KeyF,
 					secondary: [KeyCode.F3],
 				},
 			});
 		}
 		override run(accessor: ServicesAccessor) {
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			return view?.openFind();
 		}
 	}));
@@ -1146,9 +1490,9 @@ export function registerSessionsListActions(): IDisposable {
 	store.add(KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: 'sessionsViewPane.closeFind',
 		weight: KeybindingWeight.SessionsContrib,
-		when: ContextKeyExpr.and(FocusedViewContext.isEqualTo(SessionsViewId), WorkbenchListFocusContextKey, SessionsListSearchOpenContext),
+		when: ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListSearchOpenContext),
 		primary: KeyCode.Escape,
-		handler: accessor => accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId)?.sessionsControl?.closeFind(),
+		handler: accessor => getActiveSessionsView(accessor)?.sessionsControl?.closeFind(),
 	}));
 
 	store.add(registerAction2(class DeleteEmptySessionGroupAction extends Action2 {
@@ -1172,7 +1516,7 @@ export function registerSessionsListActions(): IDisposable {
 			const sessionGroupsService = accessor.get(ISessionGroupsService);
 			const hasSubgroups = sessionGroupsService.getTree().getSubgroups(context.group.id).length > 0;
 			if (!hasSubgroups && sessionGroupsService.getSectionIdsInGroup(context.group.id).length === 0 && sessionGroupsService.getSessionIdsInGroup(context.group.id).length === 0) {
-				sessionGroupsService.deleteGroup(context.group.id);
+				deleteSessionGroupWithUndo(context.group.id, sessionGroupsService, accessor.get(ISessionComparisonService), accessor.get(ISessionsListUndoService));
 			}
 		}
 	}));
@@ -1208,8 +1552,7 @@ export function registerSessionsListActions(): IDisposable {
 				return;
 			}
 			const sessions = Array.isArray(context) ? context : [context];
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			for (const session of sessions) {
 				view?.sessionsControl?.pinSession(session);
 			}
@@ -1247,8 +1590,7 @@ export function registerSessionsListActions(): IDisposable {
 				return;
 			}
 			const sessions = Array.isArray(context) ? context : [context];
-			const viewsService = accessor.get(IViewsService);
-			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			const view = getActiveSessionsView(accessor);
 			for (const session of sessions) {
 				view?.sessionsControl?.unpinSession(session);
 			}
@@ -1260,7 +1602,7 @@ export function registerSessionsListActions(): IDisposable {
 			super({
 				id: ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID,
 				title: localize2('inboxAcknowledge', "Acknowledge"),
-				tooltip: localize('inboxAcknowledgeTooltip', "Acknowledge: Remove from Inbox until new activity"),
+				tooltip: localize('inboxAcknowledgeTooltip', "Acknowledge: Move to Acknowledged until new activity"),
 				icon: Codicon.eye,
 				precondition: ContextKeyExpr.and(ChatContextKeys.enabled, InboxModeContext),
 				menu: [Menus.SessionItemToolbar, SessionItemContextMenuId].map(id => ({
@@ -1273,7 +1615,7 @@ export function registerSessionsListActions(): IDisposable {
 			});
 		}
 		run(accessor: ServicesAccessor, context?: ISession | ISession[]): void {
-			triageSessions(accessor.get(ISessionsListModelService), accessor.get(IViewsService), getSessionActionTargets(accessor, context), 'done');
+			triageSessions(accessor.get(ISessionsListModelService), accessor.get(ISessionsListUndoService), getSessionActionTargets(accessor, context), 'done');
 		}
 	}));
 
@@ -1287,13 +1629,13 @@ export function registerSessionsListActions(): IDisposable {
 				menu: [Menus.SessionItemToolbar, SessionItemContextMenuId].map(id => ({
 					id,
 					group: id === Menus.SessionItemToolbar ? 'navigation' : '1_state',
-					order: 1,
-					when: ContextKeyExpr.and(ChatContextKeys.enabled, InboxModeContext, SessionIsArchivedContext.negate(), SessionItemInboxStateContext.notEqualsTo('')),
+					order: id === Menus.SessionItemToolbar ? 0.5 : 1,
+					when: ContextKeyExpr.and(ChatContextKeys.enabled, InboxModeContext, SessionIsArchivedContext.negate(), IsSessionPinnedContext.negate(), SessionItemInboxStateContext.notEqualsTo('')),
 				})),
 			});
 		}
 		run(accessor: ServicesAccessor, context?: ISession | ISession[]): void {
-			triageSessions(accessor.get(ISessionsListModelService), accessor.get(IViewsService), getSessionActionTargets(accessor, context), undefined);
+			triageSessions(accessor.get(ISessionsListModelService), accessor.get(ISessionsListUndoService), getSessionActionTargets(accessor, context), undefined);
 		}
 	}));
 
@@ -1316,16 +1658,18 @@ export function registerSessionsListActions(): IDisposable {
 			const sessions = getSessionActionTargets(accessor, context);
 			const quickInput = accessor.get(IQuickInputService);
 			const modelService = accessor.get(ISessionsListModelService);
-			const viewsService = accessor.get(IViewsService);
+			const undoService = accessor.get(ISessionsListUndoService);
 			const now = new Date();
 			const morning = (days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 9).getTime();
 			const picked = await quickInput.pick([
+				{ label: localize('snoozeTenMinutes', "In 10 Minutes"), value: now.getTime() + 10 * 60 * 1000 },
+				{ label: localize('snoozeThirtyMinutes', "In 30 Minutes"), value: now.getTime() + 30 * 60 * 1000 },
 				{ label: localize('snoozeHour', "In One Hour"), value: now.getTime() + 60 * 60 * 1000 },
 				{ label: localize('snoozeTomorrow', "Tomorrow Morning"), value: morning(1) },
 				{ label: localize('snoozeWeek', "In One Week"), value: morning(7) },
 				{ label: localize('snoozeActivity', "Until New Activity"), value: 'untilActivity' as const },
 				{ label: localize('snoozeDate', "Pick a Date and Time..."), value: 'custom' as const },
-			], { placeHolder: localize('snoozeReturnPlaceholder', "When should these sessions leave On hold? They will return to Inbox, Working, or Ready to merge based on their activity.") });
+			], { placeHolder: localize('snoozeReturnPlaceholder', "When should these sessions leave On hold? They will return to Inbox or Working based on their activity.") });
 			if (!picked) {
 				return;
 			}
@@ -1351,7 +1695,7 @@ export function registerSessionsListActions(): IDisposable {
 			} else {
 				action = picked.value;
 			}
-			triageSessions(modelService, viewsService, sessions, action);
+			triageSessions(modelService, undoService, sessions, action);
 		}
 	}));
 
@@ -1362,12 +1706,12 @@ export function registerSessionsListActions(): IDisposable {
 				title: localize2('inboxMergePullRequest', "Merge Pull Request"),
 				icon: Codicon.gitMerge,
 				precondition: ContextKeyExpr.and(ChatContextKeys.enabled, InboxModeContext, SessionItemCanMergePullRequestContext, SessionItemIsMultiSelectionContext.negate()),
-				menu: [Menus.SessionItemToolbar, SessionItemContextMenuId].map(id => ({
-					id,
-					group: id === Menus.SessionItemToolbar ? 'navigation' : '1_state',
+				menu: [{
+					id: SessionItemContextMenuId,
+					group: '1_state',
 					order: 0,
 					when: ContextKeyExpr.and(ChatContextKeys.enabled, InboxModeContext, SessionIsArchivedContext.negate(), SessionItemCanMergePullRequestContext),
-				})),
+				}],
 			});
 		}
 		async run(accessor: ServicesAccessor, context?: ISession | ISession[]): Promise<void> {
@@ -1376,7 +1720,8 @@ export function registerSessionsListActions(): IDisposable {
 			const attention = accessor.get(ISessionAttentionService).sessionAttention.get();
 			const model = accessor.get(ISessionsListModelService);
 			const merge = session && !session.isArchived.get()
-				&& getSessionInboxSection(session, model.getInboxState(session), undefined, attention.get(session.sessionId)) === SessionInboxSection.ReadyToMerge
+				&& attention.get(session.sessionId)?.tab === InboxTab.ReadyToMerge
+				&& getSessionInboxSection(session, model.getInboxState(session), undefined, attention.get(session.sessionId)) === SessionInboxSection.ReadyForYou
 				? getInboxPullRequestMergeOperation(session) : undefined;
 			if (!merge) {
 				throw new Error(localize('inboxMergeUnavailable', "This pull request is no longer available to merge."));
@@ -1401,7 +1746,7 @@ export function registerSessionsListActions(): IDisposable {
 			});
 		}
 		run(accessor: ServicesAccessor, context?: ISession | ISession[]): void {
-			triageSessions(accessor.get(ISessionsListModelService), accessor.get(IViewsService), getSessionActionTargets(accessor, context), 'hold');
+			triageSessions(accessor.get(ISessionsListModelService), accessor.get(ISessionsListUndoService), getSessionActionTargets(accessor, context), 'hold');
 		}
 	}));
 
@@ -1459,10 +1804,68 @@ export function registerSessionsListActions(): IDisposable {
 			if (sessions.length === 0) {
 				return;
 			}
-			accessor.get(ISessionsListModelService).hideAutomationSessions(sessions);
-			status(sessions.length === 1
-				? localize('automationSessionHiddenFromList', "{0} is now shown only in Automations.", sessions[0].title.get())
-				: localize('automationSessionsHiddenFromList', "{0} sessions are now shown only in Automations.", sessions.length));
+			const undo = accessor.get(ISessionsListModelService).hideAutomationSessions(sessions);
+			const offered = accessor.get(ISessionsListUndoService).offerUndo({
+				kind: 'hideAutomationSessions',
+				count: sessions.length,
+				message: count => localize('automationSessionsHiddenNotice', "{0} hidden from the Sessions list", count),
+				help: localize('automationSessionsHiddenNoticeHelp', "This notice appears after hiding automation sessions from the Sessions list. They are still shown in Automations. Undo lists them in the Sessions list again, except sessions you have shown or hidden since."),
+				undo: async () => {
+					undo();
+					status(localize('automationSessionsHiddenUndone', "Sessions listed again."));
+				},
+			});
+			if (!offered) {
+				status(sessions.length === 1
+					? localize('automationSessionHiddenFromList', "{0} is now shown only in Automations.", sessions[0].title.get())
+					: localize('automationSessionsHiddenFromList', "{0} sessions are now shown only in Automations.", sessions.length));
+			}
+		}
+	}));
+
+	store.add(registerAction2(class HideCanvasSessionFromListAction extends Action2 {
+		constructor() {
+			super({
+				id: HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID,
+				title: localize2('hideCanvasSessionFromList', "Hide from Sessions List"),
+				menu: [{
+					id: SessionItemContextMenuId,
+					group: SessionItemOrganizeMenuGroup,
+					order: 3,
+					when: ContextKeyExpr.and(
+						ChatContextKeys.enabled,
+						SessionItemHasPinnedCanvasContext,
+						SessionItemIsAutomationContext.negate(),
+						SessionItemIsInSessionsListContext,
+						SessionIsArchivedContext.negate(),
+					),
+				}],
+			});
+		}
+		run(accessor: ServicesAccessor, context?: ISession | ISession[]): void {
+			// A session is hidden only while a canvas of it is in the sidebar, which still lists it.
+			const pinnedCanvases = accessor.get(IPinnedCanvasService).entries.get();
+			const sessions = getSessionActionTargets(accessor, context).filter(session => !isAutomationSession(session) && !session.isArchived.get()
+				&& pinnedCanvases.some(entry => isPinnedCanvasOwnedBy(entry.identity, session)));
+			if (sessions.length === 0) {
+				return;
+			}
+			const undo = accessor.get(ISessionsListModelService).hideCanvasSessions(sessions);
+			const offered = accessor.get(ISessionsListUndoService).offerUndo({
+				kind: 'hideCanvasSessions',
+				count: sessions.length,
+				message: count => localize('canvasSessionsHiddenNotice', "{0} hidden from the Sessions list", count),
+				help: localize('canvasSessionsHiddenNoticeHelp', "This notice appears after hiding sessions whose canvas is in the sidebar from the Sessions list. Their canvases stay in the sidebar. Undo lists them in the Sessions list again, except sessions you have shown or hidden since."),
+				undo: async () => {
+					undo();
+					status(localize('canvasSessionsHiddenUndone', "Sessions listed again."));
+				},
+			});
+			if (!offered) {
+				status(sessions.length === 1
+					? localize('canvasSessionHiddenFromList', "{0} is now shown only through its canvas in the sidebar.", sessions[0].title.get())
+					: localize('canvasSessionsHiddenFromList', "{0} sessions are now shown only through their canvas in the sidebar.", sessions.length));
+			}
 		}
 	}));
 
@@ -1471,7 +1874,7 @@ export function registerSessionsListActions(): IDisposable {
 		weight: KeybindingWeight.SessionsContrib,
 		when: ContextKeyExpr.and(
 			IsSessionsWindowContext,
-			FocusedViewContext.isEqualTo(SessionsViewId),
+			SessionsViewFocusedContext,
 			WorkbenchListFocusContextKey,
 		),
 		primary: KeyCode.Delete,
@@ -1534,7 +1937,7 @@ export function registerSessionsListActions(): IDisposable {
 			if (!context) {
 				return;
 			}
-			accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId)?.sessionsControl?.openSession(context.session);
+			getActiveSessionsView(accessor)?.sessionsControl?.openSession(context.session);
 		}
 	}));
 
@@ -1560,12 +1963,10 @@ export function registerSessionsListActions(): IDisposable {
 				keybinding: {
 					primary: KeyCode.F2,
 					weight: KeybindingWeight.SessionsContrib,
-					when: ContextKeyExpr.and(
-						IsSessionsWindowContext,
-						ContextKeyExpr.or(
-							ContextKeyExpr.and(FocusedViewContext.isEqualTo(SessionsViewId), WorkbenchListFocusContextKey),
-							ContextKeyExpr.and(ChatContextKeys.inChatSession, SessionSupportsRenameContext),
-						),
+					// In the sessions list of either window; in a chat's input only in the Agents window
+					when: ContextKeyExpr.or(
+						ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey),
+						ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.inChatSession, SessionSupportsRenameContext),
 					),
 				},
 				menu: [{
@@ -1583,7 +1984,7 @@ export function registerSessionsListActions(): IDisposable {
 				return;
 			}
 			if (focusedSessions?.includes(session)) {
-				const view = accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId);
+				const view = getActiveSessionsView(accessor);
 				if (view?.sessionsControl?.beginRenameSession(session)) {
 					return;
 				}
@@ -1633,117 +2034,49 @@ export function registerSessionsListActions(): IDisposable {
 
 			const dialogService = accessor.get(IDialogService);
 			const sessionsManagementService = accessor.get(ISessionsManagementService);
+			const navigationService = accessor.get(ISessionsNavigationService);
+			const listModelService = accessor.get(ISessionsListModelService);
+			const undoService = accessor.get(ISessionsListUndoService);
 
+			// Without Undo, such as in the web, the sessions are deleted right away.
+			const undoable = undoService.canOfferUndo({ commits: true });
 			const confirmed = await dialogService.confirm({
 				message: sessions.length === 1
 					? localize('deleteSession.confirm', "Are you sure you want to delete this session?")
 					: localize('deleteSessions.confirm', "Are you sure you want to delete {0} sessions?", sessions.length),
-				detail: localize('deleteSession.detail', "This action cannot be undone."),
+				detail: undoable ? undefined : localize('deleteSession.detail', "This action cannot be undone."),
 				primaryButton: localize('deleteSession.delete', "Delete")
 			});
 			if (!confirmed.confirmed) {
 				return;
 			}
 
-			try {
-				await sessionsManagementService.deleteSessions(sessions);
-			} catch (err) {
-				dialogService.error(sessions.length === 1
-					? localize('deleteSession.error', "Failed to delete the session: {0}", toErrorMessage(err))
-					: localize('deleteSessions.error', "Failed to delete the sessions: {0}", toErrorMessage(err)));
+			// Providers can't restore deleted sessions, so deleting waits until it can no longer be undone.
+			const hidden = listModelService.hideSessionsProvisionally(sessions);
+			const offered = undoService.offerUndo({
+				kind: 'deleteSessions',
+				count: sessions.length,
+				message: count => localize('sessionsDeleted', "{0} deleted", count),
+				help: localize('deleteSessionsNoticeHelp', "This notice appears after deleting sessions. The sessions are deleted when the notice disappears. Undo keeps them."),
+				undo: async () => {
+					hidden.dispose();
+					status(localize('sessionsDeleteUndone', "Sessions restored."));
+				},
+				commit: async () => {
+					try {
+						await sessionsManagementService.deleteSessions(sessions);
+					} catch (err) {
+						dialogService.error(sessions.length === 1
+							? localize('deleteSession.error', "Failed to delete the session: {0}", toErrorMessage(err))
+							: localize('deleteSessions.error', "Failed to delete the sessions: {0}", toErrorMessage(err)));
+					} finally {
+						hidden.dispose();
+					}
+				},
+			});
+			if (offered) {
+				await Promise.all(sessions.map(session => navigationService.closeSession(session)));
 			}
-		}
-	}));
-
-	store.add(CommandsRegistry.registerCommandAlias('sessionsViewPane.markRead', MARK_SESSION_READ_COMMAND_ID));
-
-	store.add(CommandsRegistry.registerCommandAlias('sessionsViewPane.markUnread', MARK_SESSION_UNREAD_COMMAND_ID));
-
-	store.add(registerAction2(class MarkSessionReadAction extends Action2 {
-		constructor() {
-			super({
-				id: MARK_SESSION_READ_COMMAND_ID,
-				title: localize2('markRead', "Mark as Read"),
-				keybinding: {
-					weight: KeybindingWeight.SessionsContrib,
-					when: ContextKeyExpr.and(IsSessionsWindowContext, FocusedViewContext.isEqualTo(SessionsViewId), WorkbenchListFocusContextKey),
-					primary: KeyMod.Shift | KeyCode.KeyI,
-				},
-				menu: [{
-					id: SessionItemContextMenuId,
-					group: '1_state',
-					order: 1,
-					when: ContextKeyExpr.and(
-						SessionIsReadContext.negate(),
-						SessionIsArchivedContext.negate(),
-					),
-				}, {
-					id: Menus.SessionChatItemContext,
-					group: '1_state',
-					order: 1,
-					when: ContextKeyExpr.and(
-						SessionChatItemCanSetReadStateContext,
-						SessionChatItemIsReadContext.negate(),
-						SessionChatItemIsArchivedContext.negate(),
-					),
-				}, ...SessionHeaderMenus.map(id => ({
-					id,
-					group: 'secondary/1_state',
-					order: 10,
-					when: ContextKeyExpr.and(
-						SessionIsCreatedContext,
-						SessionIsReadContext.negate(),
-						SessionIsArchivedContext.negate(),
-					),
-				}))]
-			});
-		}
-		run(accessor: ServicesAccessor, context?: ISession | ISession[] | ISessionChatItem): Promise<void> {
-			return markSessionListTargetsRead(accessor, context, true);
-		}
-	}));
-
-	store.add(registerAction2(class MarkSessionUnreadAction extends Action2 {
-		constructor() {
-			super({
-				id: MARK_SESSION_UNREAD_COMMAND_ID,
-				title: localize2('markUnread', "Mark as Unread"),
-				keybinding: {
-					weight: KeybindingWeight.SessionsContrib,
-					when: ContextKeyExpr.and(IsSessionsWindowContext, FocusedViewContext.isEqualTo(SessionsViewId), WorkbenchListFocusContextKey),
-					primary: KeyMod.Shift | KeyCode.KeyU,
-				},
-				menu: [{
-					id: SessionItemContextMenuId,
-					group: '1_state',
-					order: 1,
-					when: ContextKeyExpr.and(
-						SessionIsReadContext,
-						SessionIsArchivedContext.negate(),
-					),
-				}, {
-					id: Menus.SessionChatItemContext,
-					group: '1_state',
-					order: 1,
-					when: ContextKeyExpr.and(
-						SessionChatItemCanSetReadStateContext,
-						SessionChatItemIsReadContext,
-						SessionChatItemIsArchivedContext.negate(),
-					),
-				}, ...SessionHeaderMenus.map(id => ({
-					id,
-					group: 'secondary/1_state',
-					order: 10,
-					when: ContextKeyExpr.and(
-						SessionIsCreatedContext,
-						SessionIsReadContext,
-						SessionIsArchivedContext.negate(),
-					),
-				}))]
-			});
-		}
-		run(accessor: ServicesAccessor, context?: ISession | ISession[] | ISessionChatItem): Promise<void> {
-			return markSessionListTargetsRead(accessor, context, false);
 		}
 	}));
 
@@ -1767,11 +2100,12 @@ export function registerSessionsListActions(): IDisposable {
 			}
 			const sessions = Array.isArray(context) ? context : [context];
 			const sessionsManagementService = accessor.get(ISessionsManagementService);
+			const hideSideChats = accessor.get(ISideChatPlacementService).inSidePane.get();
 			void Promise.all(sessions.map(session => {
 				if (session.isArchived.get() || session.capabilities.get().supportsIndependentChatReadState !== true) {
 					return;
 				}
-				return sessionsManagementService.markChatsRead(session, getSessionListChats(session).filter(chat => !chat.isRead.get()));
+				return sessionsManagementService.markChatsRead(session, getSessionListChats(session, undefined, false, hideSideChats).filter(chat => !chat.isRead.get()));
 			})).catch(onUnexpectedError);
 		}
 	}));
@@ -1788,48 +2122,6 @@ export function registerSessionsListActions(): IDisposable {
 			when: ContextKeyExpr.and(ChatContextKeys.enabled, IsSessionsWindowContext),
 		}));
 	}
-
-	// Worktree grouping is offered only outside the Agents window, which shares the stored grouping and never shows it
-	const OffersWorktreeGroupingContext = IsSessionsWindowContext.negate();
-	const GroupedByWorktreeContext = ContextKeyExpr.and(OffersWorktreeGroupingContext, SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Worktree));
-
-	store.add(registerAction2(class GroupByWorktreeAction extends Action2 {
-		constructor() {
-			super({
-				id: 'sessionsViewPane.groupByWorktree',
-				title: localize2('groupByWorktree', "Worktree"),
-				category: SessionsCategories.Sessions,
-				toggled: GroupedByWorktreeContext,
-				precondition: OffersWorktreeGroupingContext,
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 3.5, when: OffersWorktreeGroupingContext }],
-			});
-		}
-		override run(accessor: ServicesAccessor) {
-			const view = accessor.get(IViewsService).getViewWithId<SessionsView>(SessionsViewId);
-			view?.setGrouping(SessionsGrouping.Worktree);
-		}
-	}));
-
-	// Worktree grouping caps its sections as the other groupings by section do, which Show switches between Recent and All
-	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
-		submenu: Menus.SessionsViewShow,
-		title: localize2('showSessions', "Show"),
-		when: GroupedByWorktreeContext,
-		group: '1_presentation',
-		order: 2,
-	}));
-	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewShow, {
-		command: { id: 'sessionsViewPane.showRecentSessions', title: localize2('recent', "Recent"), toggled: IsWorkspaceGroupCappedContext },
-		group: '1_show',
-		order: 0,
-		when: GroupedByWorktreeContext,
-	}));
-	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewShow, {
-		command: { id: 'sessionsViewPane.showAllSessions', title: localize2('all', "All"), toggled: IsWorkspaceGroupCappedContext.negate() },
-		group: '1_show',
-		order: 1,
-		when: GroupedByWorktreeContext,
-	}));
 
 	return store;
 }
