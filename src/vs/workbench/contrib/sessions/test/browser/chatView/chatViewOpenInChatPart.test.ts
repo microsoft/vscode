@@ -327,10 +327,10 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		};
 		const setSetting = (value: boolean) => setLocation(openChatIn(value));
 		// As the window enters or leaves the mode, the mode's default of the setting changes before the mode reports the change
-		const setAgentsMode = async (active: boolean, options?: { setting: boolean }) => {
+		const setAgentsMode = async (active: boolean, options?: { setting: boolean | ChatViewSessionsOpenChatIn }) => {
 			agentsModeActive = active;
 			if (options) {
-				await setSetting(options.setting);
+				await setLocation(typeof options.setting === 'boolean' ? openChatIn(options.setting) : options.setting);
 			}
 			agentsModeChanged.fire(active);
 		};
@@ -380,6 +380,30 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			sessionsOnly: true,
 			retained,
 		});
+	});
+
+	test('in Agents mode, switching the Chat Area to Editor Area opens its shown chat in a pinned editor', async () => {
+		const session = URI.parse('agent-host-copilot:/session-1');
+		const fixture = setup({ setting: true, agentsMode: true });
+		fixture.shown.part.set(session, undefined);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await timeout(0);
+		assert.deepStrictEqual({ editors: fixture.editorOpens, handovers: fixture.handovers }, {
+			editors: [{ resource: session, target: ACTIVE_GROUP, pinned: true, revealIfOpened: true }],
+			handovers: ['view opens /session-1', 'part closes /session-1'],
+		});
+	});
+
+	test('entering or leaving Agents mode opens no editor, also as the mode switches the setting to Editor Area', async () => {
+		const session = URI.parse('agent-host-copilot:/session-1');
+		const entering = setup({ chatViewShows: session });
+		await entering.setAgentsMode(true, { setting: ChatViewSessionsOpenChatIn.EditorArea });
+		await timeout(0);
+		const leaving = setup({ setting: true, agentsMode: true });
+		leaving.shown.part.set(session, undefined);
+		await leaving.setAgentsMode(false, { setting: ChatViewSessionsOpenChatIn.EditorArea });
+		await timeout(0);
+		assert.deepStrictEqual({ entering: entering.editorOpens, leaving: leaving.editorOpens }, { entering: [], leaving: [] });
 	});
 
 	test('switching to Editor Area opens the shown session as a pinned editor from either chat host', async () => {

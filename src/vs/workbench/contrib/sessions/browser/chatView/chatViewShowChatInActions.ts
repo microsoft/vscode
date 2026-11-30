@@ -10,6 +10,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../../platf
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ProductQualityContext } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { ChatPartEnabledContext } from '../../../../common/contextkeys.js';
 import { CHAT_CATEGORY } from '../../../chat/browser/actions/chatActions.js';
 import { AgentsModeActive } from '../../../chat/browser/agentSessions/agentsModeActions.js';
@@ -25,12 +26,10 @@ export function registerChatViewShowChatInActions(): IDisposable {
 		AgentsViewAvailable,
 		ProductQualityContext.notEqualsTo('stable'),
 		ChatPartEnabledContext,
-		AgentsModeActive.negate(),
-		ChatContextKeys.agentsViewActive.negate(),
 	);
 	const locationSetting = ChatConfiguration.ChatViewSessionsOpenChatIn;
 	const orientationSetting = ChatConfiguration.ChatViewSessionsOrientation;
-	const stacked = ContextKeyExpr.equals(`config.${orientationSetting}`, 'stacked');
+	const stacked = ContextKeyExpr.and(ContextKeyExpr.equals(`config.${orientationSetting}`, 'stacked'), AgentsModeActive.negate())!;
 	const chatAreaSelected = ContextKeyExpr.equals(`config.${locationSetting}`, ChatViewSessionsOpenChatIn.ChatArea);
 
 	for (const [order, { location, title, menuTitle }] of [
@@ -56,7 +55,7 @@ export function registerChatViewShowChatInActions(): IDisposable {
 			override async run(accessor: ServicesAccessor): Promise<void> {
 				const configurationService = accessor.get(IConfigurationService);
 				const configuredLocation = configurationService.getValue(locationSetting);
-				const isStacked = configurationService.getValue(orientationSetting) === 'stacked';
+				const isStacked = !accessor.get(IAgentsModeService).isActive && configurationService.getValue(orientationSetting) === 'stacked';
 				const effectiveLocation = isStacked && configuredLocation === ChatViewSessionsOpenChatIn.ChatArea
 					? ChatViewSessionsOpenChatIn.ChatPanel : configuredLocation;
 				if (effectiveLocation === location || (location === ChatViewSessionsOpenChatIn.ChatArea && isStacked)) {

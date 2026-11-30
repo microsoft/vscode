@@ -386,7 +386,10 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		}));
 		this._register(runOnChange(state, (value, previous) => {
 			const fromChatPart = previous.configured && !value.configured;
-			const toEditorArea = value.editorArea && !previous.editorArea && !agentsModeService.isActive && (fromChatPart || !this._chatPartService.enabled.get());
+			// In the mode only as the user changes the setting, such as with Show Chat In: not as the mode comes or goes with its settings
+			const inAgentsMode = agentsModeService.isActive;
+			const changedInAgentsMode = inAgentsMode && value.agentsMode && previous.agentsMode;
+			const toEditorArea = value.editorArea && !previous.editorArea && (!inAgentsMode || changedInAgentsMode) && (fromChatPart || !this._chatPartService.enabled.get());
 			const taken = fromChatPart ? this._takeFromChatPart(toEditorArea ? chatPartShown : this._shownChatService.shown.get())
 				: value.configured && !previous.configured ? this._takeFromChatView(chatViewShown) : undefined;
 			const chatPartMove = taken && moveChat(value.configured, taken);
