@@ -102,6 +102,10 @@ export interface TokenInput {
 	strikethrough?: boolean;
 	/** The underline and line-through color; omitted means `foreground`. */
 	decorationColor?: number;
+	/** CSS `text-decoration-style` of the underline and line-through; omitted means `'solid'`. */
+	decorationStyle?: 'solid' | 'dotted';
+	/** Takes no space and draws nothing, as text with `font-size: 0` or `display: none`. */
+	collapsed?: boolean;
 	/** CSS `font-family` when not the editor's. */
 	fontFamily?: string;
 	/** Font size in CSS px when not the editor's. */
@@ -141,6 +145,10 @@ export interface InlineBoxInput {
 	paddingBottom?: number;
 	radii?: [number, number, number, number];
 	verticalAlign?: 'baseline' | 'middle';
+	/** CSS px: top, right, bottom, left, outside the padding. */
+	borderWidths?: [number, number, number, number];
+	/** Paints the border solid; absent leaves only its space. */
+	borderColor?: number;
 }
 
 /** Text drawn after a line's last character; not part of its columns. */

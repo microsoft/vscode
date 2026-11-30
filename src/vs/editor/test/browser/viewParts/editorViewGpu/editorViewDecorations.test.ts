@@ -354,9 +354,14 @@ suite('EditorViewDecorationResolver', () => {
 			return resolved && { ...resolved, id: undefined };
 		};
 		const red = { id: undefined, foreground: 0xff0000ff };
+		const collapsed = { id: undefined, collapsed: true };
 		assert.deepStrictEqual(
 			['chip', 'boxed', 'padded', 'small', 'spaced', 'underlined', 'wavy', 'overlined', 'semibold', 'block', 'before', 'short-ghost', 'ghost-hidden', 'zero-size', 'no-display'].map(style),
-			[red, red, red, { ...red, fontSize: 9 }, red, red, undefined, undefined, { id: undefined, bold: true }, red, undefined, { id: undefined, foreground: 0xffffff80, italic: true }, { id: undefined, opacity: 0 }, undefined, undefined],
+			[
+				red, red, red, { ...red, fontSize: 9 }, red, red, undefined, undefined, { id: undefined, bold: true }, red, undefined,
+				{ id: undefined, foreground: 0xffffff80, italic: true, lines: { underline: true, strikethrough: false, style: 'dotted' } },
+				collapsed, collapsed, collapsed,
+			],
 		);
 	});
 
@@ -448,6 +453,7 @@ suite('EditorViewDecorationResolver', () => {
 			.monaco-editor .other-font { background-color: rgb(40, 40, 40); font-family: Courier; }
 			.monaco-editor .smaller { background-color: rgb(40, 40, 40); font-size: 12px; }
 			.monaco-editor .bordered { background-color: rgb(40, 40, 40); border: 1px solid red; padding: 0 2px; }
+			.monaco-editor .mixed-border { border-left: 2px solid red; border-right: 3px dashed red; border-bottom: 4px double red; }
 			.monaco-editor .faded-box { background-color: rgb(40, 40, 40); opacity: 0.5; }
 			.monaco-editor .hidden-box { background-color: rgb(40, 40, 40); padding-left: 2px; visibility: hidden; }
 			.monaco-editor .gap { width: 4px; display: inline-block; }
@@ -468,6 +474,7 @@ suite('EditorViewDecorationResolver', () => {
 			otherFont: style('other-font'),
 			smaller: style('smaller'),
 			bordered: style('bordered'),
+			mixedBorder: style('mixed-border'),
 			fadedBox: style('faded-box'),
 			hiddenBox: style('hidden-box'),
 		}, {
@@ -479,8 +486,10 @@ suite('EditorViewDecorationResolver', () => {
 			// Drawn in the editor's font.
 			otherFont: { id: undefined, box: { ...box, background: 0x282828ff } },
 			smaller: { id: undefined, box: { ...box, background: 0x282828ff } },
-			// The border isn't drawn, but takes its space.
-			bordered: { id: undefined, box: { ...box, background: 0x282828ff, paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1 } },
+			// A solid border in one color is drawn, outside the padding.
+			bordered: { id: undefined, box: { ...box, background: 0x282828ff, paddingLeft: 2, paddingRight: 2, borderWidths: [1, 1, 1, 1], borderColor: 0xff0000ff } },
+			// Other borders only take their space.
+			mixedBorder: { id: undefined, box: { ...box, borderWidths: [0, 3, 4, 2] } },
 			fadedBox: { id: undefined, opacity: 0.5, box: { ...box, background: 0x28282880 } },
 			hiddenBox: { id: undefined, opacity: 0, box: { ...box, paddingLeft: 2 } },
 		});
