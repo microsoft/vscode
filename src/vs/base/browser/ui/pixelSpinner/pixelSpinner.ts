@@ -5,8 +5,16 @@
 
 import { h } from '../../dom.js';
 import { pauseCSSAnimationsWhenHidden } from '../../animationSync.js';
+import { Codicon } from '../../../common/codicons.js';
 import { IDisposable } from '../../../common/lifecycle.js';
+import { ThemeIcon } from '../../../common/themables.js';
 import './pixelSpinner.css';
+
+/**
+ * Names the pixel spinner where an icon is given rather than rendered, such as for the tab of an editor: an icon label
+ * shows the spinner for it. Elsewhere it is the in-progress icon, standing still.
+ */
+export const pixelSpinnerIcon: ThemeIcon = ThemeIcon.modify(Codicon.sessionInProgress, 'spin');
 
 export interface IPixelSpinnerOptions {
 	/**
