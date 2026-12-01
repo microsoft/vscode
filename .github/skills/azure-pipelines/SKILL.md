@@ -156,7 +156,7 @@ node .github/skills/azure-pipelines/azure-pipeline.ts status --watch 60
 | `--branch <name>` | Filter builds by branch name (shows last 20 builds for branch) |
 | `--reason <reason>` | Filter builds by reason: `manual`, `individualCI`, `batchedCI`, `schedule`, `pullRequest` |
 | `--definition <id>` | Pipeline definition ID (default: 111) |
-| `--watch [seconds]` | Continuously poll status until build completes (default: 30s) |
+| `--watch [seconds]` | Continuously poll status until build completes (default: 30s); exits non-zero unless the build succeeded |
 | `--download-log <id>` | Download a specific log to /tmp |
 | `--download-artifact <name>` | Download artifact to /tmp |
 | `--json` | Output raw JSON for programmatic consumption |

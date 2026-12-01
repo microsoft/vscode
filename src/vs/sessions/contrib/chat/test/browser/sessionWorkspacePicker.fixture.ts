@@ -95,7 +95,6 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 	}();
 	const instantiationService = createEditorServices(disposableStore, { colorTheme: theme, additionalServices: registerWorkbenchServices });
 	instantiationService.set(IConfigurationService, new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }));
-	// Workspaces are Insiders only
 	instantiationService.set(IProductService, new class extends mock<IProductService>() { override readonly quality = 'insider'; }());
 	instantiationService.set(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 		override readonly onDidChangeProviders = Event.None;

@@ -123,10 +123,6 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
 	 */
 	readonly remoteAuthority?: string;
 	readonly forceProfile?: string;
-	/**
-	 * Opens an empty window in Agents mode, showing the sessions of this folder.
-	 */
-	readonly agentsModeScope?: URI;
 	readonly forceTempProfile?: boolean;
 	/**
 	 * A chat session to open in the window that opens the only

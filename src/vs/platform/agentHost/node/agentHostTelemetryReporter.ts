@@ -33,7 +33,12 @@ import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportK
 import { isAgentHostTelemetryService } from './agentHostTelemetryService.js';
 import { toCopilotTelemetryData } from './shared/copilotSkuTelemetry.js';
 import { getCodexAccountTelemetryData, type CodexAccountTelemetryClassification } from './codex/codexAccountTelemetry.js';
+import { MCP_ROUTING_PROXY_NAME_PREFIX } from './copilot/copilotMcpToolRoutingCache.js';
 import { groupAgentHostProviderTimings, sanitizeAgentHostProviderTiming, type AgentHostProviderTimingMeasurement, type AgentHostProviderTimingMeasurements, type IAgentHostProviderTiming } from '../common/agentHostProviderTiming.js';
+
+function toTelemetryToolId(toolId: string): string {
+	return toolId.startsWith(MCP_ROUTING_PROXY_NAME_PREFIX) ? `${MCP_ROUTING_PROXY_NAME_PREFIX}redacted` : toolId;
+}
 
 /* __GDPR__
 	"copilot-chat/conversation.messageText": {
@@ -2088,7 +2093,12 @@ export class AgentHostTelemetryReporter {
 		const session = report.owner;
 		const conversationId = AgentSession.id(session);
 		const chatSessionId = getTelemetryChatSessionId(report.chat);
-		const toolCounts = JSON.stringify(report.toolCounts);
+		const normalizedCounts = new Map<string, number>();
+		for (const [toolId, count] of Object.entries(report.toolCounts)) {
+			const normalizedId = toTelemetryToolId(toolId);
+			normalizedCounts.set(normalizedId, (normalizedCounts.get(normalizedId) ?? 0) + count);
+		}
+		const toolCounts = JSON.stringify(Object.fromEntries(normalizedCounts));
 		this._telemetryService.publicLog2<IAgentHostToolCallDetailsEvent, IAgentHostToolCallDetailsClassification>('toolCallDetails', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
@@ -2125,7 +2135,7 @@ export class AgentHostTelemetryReporter {
 			responseType: report.responseType,
 			...(report.model ? { model: report.model } : {}),
 			toolCounts,
-			availableTools: JSON.stringify(report.availableTools),
+			availableTools: JSON.stringify(report.availableTools.map(toTelemetryToolId)),
 		});
 		const measurements = {
 			numRequests: report.numRequests,
@@ -2153,7 +2163,7 @@ export class AgentHostTelemetryReporter {
 			isSubagentSession: isSubagentSession(session),
 			chatSessionId: agentSessionId,
 			requestId: report.turnId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			confirmKind: report.confirmKind,
@@ -2512,7 +2522,7 @@ export class AgentHostTelemetryReporter {
 			} : {}),
 			initiatorClientConnectionState: report.initiatorClientConnectionState,
 			blockedOn: report.blockedOn,
-			toolId: report.toolId,
+			toolId: report.toolId === undefined ? undefined : toTelemetryToolId(report.toolId),
 			toolSourceKind: report.toolSourceKind,
 			inFlightToolCallCount: report.inFlightToolCallCount,
 			quietTimeMs: report.quietTimeMs,
@@ -2613,7 +2623,7 @@ export class AgentHostTelemetryReporter {
 			...toCopilotTelemetryData(report.telemetryContext),
 			result: report.result,
 			chatSessionId: session,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			...(report.mcpSourceKind ? { mcpSourceKind: report.mcpSourceKind } : {}),
@@ -2632,7 +2642,7 @@ export class AgentHostTelemetryReporter {
 			chatSessionId: getTelemetryChatSessionId(report.session),
 			isSubagentSession: isSubagent,
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			...(report.mcpSourceKind ? { mcpSourceKind: report.mcpSourceKind } : {}),
@@ -2680,7 +2690,7 @@ export class AgentHostTelemetryReporter {
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
 			blockerKind: report.blockerKind,
 			toolCallId: report.toolCallId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolSourceKind: report.toolSourceKind,
 			executorClientConnectionState: report.executorClientConnectionState,
 			stalledTimeMs: report.stalledTimeMs,
@@ -2699,7 +2709,7 @@ export class AgentHostTelemetryReporter {
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
 			blockerKind: report.blockerKind,
 			toolCallId: report.toolCallId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolSourceKind: report.toolSourceKind,
 			executorClientConnectionState: report.executorClientConnectionState,
 			result: report.result,
