@@ -1189,6 +1189,7 @@ class CopilotTurn extends Disposable {
 	readonly toolTitles = new Map<string, string>();
 	readonly toolIntentions = new Map<string, string>();
 	readonly declinedMcpSkillServers = new Set<string>();
+	readonly cancelledMcpAuthToolCalls = new Set<string>();
 
 	/**
 	 * Per-turn tool-call aggregate accumulated across the turn's `assistant.message` rounds (main
@@ -5244,8 +5245,13 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	handleClientToolCallComplete(toolCallId: string, result: ToolCallResult) {
 		this._approvedDuplicablePermissionSignatures.delete(toolCallId);
-		if (!result.success && this._cancelMcpAuthenticationForToolCall(toolCallId)) {
-			this._currentTurn.value?.mcpUsage?.recordToolComplete(toolCallId, result);
+		const turn = this._currentTurn.value;
+		if (!result.success && (this._cancelMcpAuthenticationForToolCall(toolCallId)
+			|| turn?.cancelledMcpAuthToolCalls.has(toolCallId)
+			|| (result.error?.code === 'cancelled' && this._activeToolCalls.get(toolCallId)?.contributor?.kind === ToolCallContributorKind.MCP))) {
+			turn?.cancelledMcpAuthToolCalls.add(toolCallId);
+			this.respondToPermissionRequest(toolCallId, false, { decisionSource: 'host_policy' });
+			turn?.mcpUsage?.recordToolComplete(toolCallId, result);
 			this._activeToolCalls.delete(toolCallId);
 			return;
 		}
@@ -5282,18 +5288,19 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private _cancelMcpAuthenticationForToolCall(toolCallId: string): boolean {
+		let cancelled = false;
 		for (const [requestId, pending] of this._pendingMcpAuthRequests.entries()) {
 			const toolCallIndex = pending.toolCalls.findIndex(toolCall => toolCall.toolCallId === toolCallId);
 			if (toolCallIndex === -1) {
 				continue;
 			}
 			pending.toolCalls.splice(toolCallIndex, 1);
+			cancelled = true;
 			if (pending.toolCalls.length === 0) {
 				this._pendingMcpAuthRequests.respond(requestId, { kind: 'cancelled' });
 			}
-			return true;
 		}
-		return false;
+		return cancelled;
 	}
 
 	/**
@@ -9703,6 +9710,9 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Permission request without toolCallId, auto-denying: kind=${request.kind}`);
 				return attributePermissionResult({ kind: 'reject' }, 'host_policy');
 			}
+			if (this._currentTurn.value?.cancelledMcpAuthToolCalls.has(toolCallId)) {
+				return attributePermissionResult({ kind: 'reject' }, 'host_policy');
+			}
 			if (request.kind === 'custom-tool') {
 				this._clientToolReadyWaits.set(toolCallId, 'permission');
 				const pending = this._waitForClientToolReplacement(request.toolName, toolCallId);
@@ -9881,11 +9891,12 @@ export class CopilotAgentSession extends Disposable {
 			// The runtime records feedback only about a prompt that carries its Assisted permissions review.
 			const acceptsFeedback = this._lastAppliedPermissionMode === 'assisted' && !!promptRequest?.assistedApproval
 				&& !this._isUnattendedAssistedAutopilot() && this._canRecordAssistedApprovalFeedback();
-			const pendingPermission = this._pendingPermissions.register(toolCallId, {
+			const permissionMetadata = {
 				managedApprovalRequired,
 				sandboxPathGrant,
 				...(acceptsFeedback ? { acceptsFeedback } : {}),
-			});
+			};
+			const pendingPermission = this._pendingPermissions.register(toolCallId, permissionMetadata);
 
 			// Auto-approve shell commands that run sandboxed by default, since the
 			// sandbox already contains them. Sandbox escalation requests
@@ -9918,7 +9929,7 @@ export class CopilotAgentSession extends Disposable {
 			// preview, the deferred has already been resolved and the
 			// `pending-edit-content:` entry has been cleaned up. Bail without
 			// firing tool_ready.
-			if (!this._pendingPermissions.has(toolCallId)) {
+			if (this._pendingPermissions.getMetadata(toolCallId) !== permissionMetadata) {
 				return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
 			}
 
@@ -9926,6 +9937,19 @@ export class CopilotAgentSession extends Disposable {
 			// the user; show it now so the confirmation has a row to land on
 			// and its completion can close that same row.
 			this._surfaceProvisionalFusionToolCall(toolCallId);
+
+			// The tool must leave AuthRequired before its permission prompt can be published.
+			while (this._pendingPermissions.getMetadata(toolCallId) === permissionMetadata) {
+				const authentication = [...this._pendingMcpAuthRequests.entries()].flatMap(([, pending]) =>
+					pending.completion && pending.toolCalls.some(call => call.toolCallId === toolCallId) ? [pending.completion] : []);
+				if (authentication.length === 0) {
+					break;
+				}
+				await Promise.race([Promise.allSettled(authentication), pendingPermission]);
+			}
+			if (this._pendingPermissions.getMetadata(toolCallId) !== permissionMetadata) {
+				return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
+			}
 
 			const isNewFile = edits?.items.some(edit => !edit.before && !!edit.after);
 			const trackedToolCall = this._activeToolCalls.get(toolCallId);
@@ -13822,8 +13846,9 @@ export class CopilotAgentSession extends Disposable {
 			this._observeMcpRestart(e.data.serverName, e.data.status);
 			this._noteMcpSdkStatus(e.data.serverName, e.data.status);
 			const requirement = this._lastMcpAuthRequirements.get(e.data.serverName);
-			if (requirement && e.data.status !== 'pending') {
-				this._lastMcpAuthRequirements.set(e.data.serverName, { ...requirement, acceptsTokenCompletion: false });
+			// A connected report during the challenge does not supersede its eventual OAuth completion.
+			if (requirement && e.data.status !== 'pending' && !(e.data.status === 'connected' && this._hasPendingMcpAuthentication(e.data.serverName))) {
+				this._disableMcpTokenCompletion(e.data.serverName, requirement.requestId);
 			}
 			this._logMcpServerLifecycle({ name: e.data.serverName, status: e.data.status, error: e.data.error, origin: 'statusChanged' });
 			const previousEnabled = this._mcpConfiguredEnablement.get(e.data.serverName);
@@ -14303,7 +14328,6 @@ export class CopilotAgentSession extends Disposable {
 
 	/**
 	 * Translates SDK status, preserving actionable authentication while a callback is pending.
-	 * Only a callback-free SDK `pending` update, or `connected` while tools load, can replace a retained challenge with starting.
 	 */
 	private _toSdkMcpServer(server: McpServer): ISdkMcpServer {
 		const hasPendingAuthentication = this._hasPendingMcpAuthentication(server.name);
@@ -14311,7 +14335,7 @@ export class CopilotAgentSession extends Disposable {
 			name: server.name,
 			displayName: this._copilotConnectorServers.get(server.name)?.displayName,
 			state: this._translateSdkMcpStatus(server.name, server.status, server.error, hasPendingAuthentication),
-			...((server.status === 'pending' && !hasPendingAuthentication) || server.status === 'connected' ? { allowAuthRequiredToStarting: true } : {}),
+			...(!hasPendingAuthentication && (server.status === 'pending' || server.status === 'connected') ? { allowAuthRequiredToStarting: true } : {}),
 			enabled: getEffectiveMcpServerEnablement(server.enabled, server.enabled === undefined ? server.status : server.live?.status),
 		};
 	}
@@ -14337,11 +14361,15 @@ export class CopilotAgentSession extends Disposable {
 	/** Translates SDK state while retaining the most recent challenge metadata for `needs-auth`. */
 	private _translateSdkMcpStatus(name: string, status: SdkMcpServerStatus, error: string | undefined, hasPendingAuthentication: boolean): McpServerState {
 		switch (status) {
+			case 'pending':
 			case 'connected': {
-				if (this._mcpToolsLoaded.has(name)) {
+				const previous = this._mcpCustomizations.stateForServer(name);
+				if (hasPendingAuthentication && previous?.kind === McpServerStatus.AuthRequired) {
+					return previous;
+				}
+				if (status === 'connected' && this._mcpToolsLoaded.has(name)) {
 					return { kind: McpServerStatus.Ready };
 				}
-				const previous = this._mcpCustomizations.stateForServer(name);
 				return { kind: McpServerStatus.Starting, blocking: previous?.kind === McpServerStatus.Starting ? previous.blocking ?? true : true };
 			}
 			case 'failed':
@@ -14352,13 +14380,6 @@ export class CopilotAgentSession extends Disposable {
 						message: error ?? 'MCP server failed to start',
 					},
 				};
-			case 'pending': {
-				const previous = this._mcpCustomizations.stateForServer(name);
-				if (hasPendingAuthentication && previous?.kind === McpServerStatus.AuthRequired) {
-					return previous;
-				}
-				return { kind: McpServerStatus.Starting, blocking: previous?.kind === McpServerStatus.Starting ? previous.blocking ?? true : true };
-			}
 			case 'needs-auth': {
 				const previous = this._mcpCustomizations.stateForServer(name);
 				if (hasPendingAuthentication && previous?.kind === McpServerStatus.AuthRequired) {

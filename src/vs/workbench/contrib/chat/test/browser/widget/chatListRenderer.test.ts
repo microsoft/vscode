@@ -17710,8 +17710,6 @@ suite('ChatListRenderer', () => {
 
 		test('keeps agent host MCP confirmations inline while the carousel is enabled', async () => {
 			const context = createConfirmationRenderer();
-			// Agent host protocol tools all carry an internal source; MCP calls are recognizable only by
-			// their `mcp__<server>__<tool>` id, like extension-hosted MCP tools are by their source.
 			const mcpTool = new ChatToolInvocation(
 				{ invocationMessage: 'Query the database', confirmationMessages: { title: 'Run the query?', message: new MarkdownString('Runs a read-only query.') } },
 				{ id: 'mcp__database__query', displayName: 'Query', modelDescription: 'Query', source: ToolDataSource.Internal },
@@ -17727,6 +17725,41 @@ suite('ChatListRenderer', () => {
 				pending: context.carousel?.pendingCount ?? 0,
 				carouselHostsMcp: context.carousel?.hasToolInvocation(mcpTool.toolCallId) ?? false,
 			}, { toolParts: 1, confirmations: 1, pending: 1, carouselHostsMcp: false });
+		});
+
+		test('keeps the second approval for a native MCP tool inline after authentication', async () => {
+			const context = createConfirmationRenderer();
+			context.instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+				override getMcpServers() { return []; }
+			}());
+			const prepared = { invocationMessage: 'Query documentation', confirmationMessages: { title: 'Run the query?', message: 'Allow the MCP tool.' } };
+			const tool = new ChatToolInvocation(
+				prepared,
+				{ id: 'docs-query', displayName: 'Query', modelDescription: 'Query documentation', source: ToolDataSource.AgentHostMcp },
+				'query', undefined, {},
+			);
+			context.model.acceptResponseProgress(context.request, tool);
+			context.render();
+			const snapshot = () => ({
+				inline: [...context.template.value.querySelectorAll('.chat-confirmation-widget2 .monaco-button')].some(button => button.textContent?.trim() === 'Allow Once'),
+				carousel: context.carousel?.hasToolInvocation(tool.toolCallId) ?? false,
+			});
+			const first = snapshot();
+
+			IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction });
+			tool.setAuthenticationRequired({ id: 'docs', name: 'Documentation', resource: 'https://docs.example.com' });
+			context.render();
+			const authentication = context.template.value.textContent?.includes('MCP authentication required');
+			tool.setAuthenticationResolved();
+			tool.requestConfirmation(prepared);
+			await timeout(0);
+			context.render();
+
+			assert.deepStrictEqual({ first, authentication, second: snapshot() }, {
+				first: { inline: true, carousel: false },
+				authentication: true,
+				second: { inline: true, carousel: false },
+			});
 		});
 
 		test('respects read-only rendering and the carousel setting without approving hidden tools', () => {
