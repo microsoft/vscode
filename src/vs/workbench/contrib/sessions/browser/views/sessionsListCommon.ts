@@ -194,11 +194,29 @@ export interface ISessionShowMore {
  */
 export const OTHER_WORKSPACES_SHOW_MORE_ID = 'sessions.otherWorkspaces';
 
-/** The label of the row that switches an Agents-mode window between its own workspace and all workspaces. */
-export function getOtherWorkspacesShowMoreLabel(element: ISessionShowMore): string {
-	return element.mode === 'less'
-		? localize('showOnlyWorkspace', "Show Only {0}", element.sectionLabel)
-		: localize('showAllWorkspaces', "Show All Workspaces");
+/**
+ * The {@link ISessionShowMore.stateId} of the row that switches an editor window in Agents mode between the chats without a
+ * workspace it started and those of all windows.
+ */
+export const WINDOW_CHATS_SHOW_MORE_ID = 'sessions.windowChats';
+
+/**
+ * The label of a row that switches what the list shows of a window between the window's own and all, rather than showing
+ * more of a section ({@link OTHER_WORKSPACES_SHOW_MORE_ID}, {@link WINDOW_CHATS_SHOW_MORE_ID}); its mode is `less` while it
+ * shows all. `undefined` for any other row.
+ */
+export function getScopeToggleLabel(element: ISessionShowMore): string | undefined {
+	if (element.stateId === WINDOW_CHATS_SHOW_MORE_ID) {
+		return element.mode === 'less'
+			? localize('showOnlyWindowChats', "Show Only This Window's Chats")
+			: localize('showAllChats', "Show All Chats");
+	}
+	if (element.stateId === OTHER_WORKSPACES_SHOW_MORE_ID) {
+		return element.mode === 'less'
+			? localize('showOnlyWorkspace', "Show Only {0}", element.sectionLabel)
+			: localize('showAllWorkspaces', "Show All Workspaces");
+	}
+	return undefined;
 }
 
 /** Synthetic muted row shown when a section is empty. */
