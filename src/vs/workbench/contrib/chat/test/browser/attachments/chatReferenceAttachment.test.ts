@@ -16,6 +16,7 @@ import type { IActiveSubscriptionInfo, IAgentSubscription } from '../../../../..
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { AGENT_HOST_CHAT_OWNER_TIMEOUT_MS, resolveAgentHostChatOwner } from '../../../browser/agentSessions/agentHost/agentHostChatOwner.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { buildChatUri, buildDefaultChatUri, SessionStatus, StateComponents, type ComponentToState, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetInstance } from '../../../browser/attachments/chatAttachmentWidgetRegistry.js';
 import { createChatReferenceVariableEntry, IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
@@ -27,6 +28,7 @@ import { ChatReferenceAttachmentWidget } from '../../../browser/attachments/chat
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ILinkPresentationService } from '../../../../../../platform/dataChannel/common/dataChannel.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { AgentHostOpenSessionLinkOpenerContribution } from '../../../browser/agentSessions/agentHost/openSessionLinkOpener.contribution.js';
 import { ISessionSummaryHoverService } from '../../../browser/agentSessions/sessionSummaryHoverService.js';
@@ -163,6 +165,7 @@ suite('ChatReferenceAttachment', () => {
 			readonly onAgentHostExit = Event.None;
 			override readonly resourceUris = identityAgentHostResourceUriMapper;
 			override getActiveSubscriptions(): readonly IActiveSubscriptionInfo[] { return []; }
+			override getSubscriptionUnmanaged<T extends StateComponents>(): IAgentSubscription<ComponentToState[T]> | undefined { return undefined; }
 			override async listSessions(): Promise<IAgentSessionMetadata[]> {
 				return [{ session: URI.parse(shared), provider: 'copilotcli', startTime: 0, modifiedTime: 0, chats: [{ chat: URI.parse(sharedDefault), kind: 'default' }, { chat: URI.parse(sharedPeer), kind: 'peer' }] }];
 			}
@@ -203,6 +206,8 @@ suite('ChatReferenceAttachment', () => {
 				new class extends mock<ISessionSummaryHoverService>() { override registerProvider(): IDisposable { return Disposable.None; } }(),
 				new class extends mock<IPathService>() { }(),
 				connections,
+				new TestConfigurationService(),
+				upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }),
 			));
 			const links: string[] = [];
 			instantiationService.stub(IOpenerService, upcastPartial<IOpenerService>({
@@ -251,7 +256,7 @@ suite('ChatReferenceAttachment', () => {
 			});
 		});
 
-		test('opens the session for the advertised default chat and leaves out an unaddressable default-id peer', async () => {
+		test('opens the session for the advertised default chat and addresses a default-id peer by its full chat URI', async () => {
 			const owner = 'copilotcli:/chip-owner';
 			const recordedDefault = buildChatUri(owner, 'main');
 			const defaultIdPeer = buildDefaultChatUri(owner);
@@ -283,7 +288,7 @@ suite('ChatReferenceAttachment', () => {
 				peer: await linkFor(peer),
 			}, {
 				recordedDefault: ['agent-host-session://copilotcli/chip-owner?connectionAuthority=local'],
-				defaultIdPeer: [],
+				defaultIdPeer: ['agent-host-session://copilotcli/chip-owner?connectionAuthority=local&chat=ahp-chat%3A%2F%2Fdefault%2FY29waWxvdGNsaTovY2hpcC1vd25lcg'],
 				peer: ['agent-host-session://copilotcli/chip-owner?connectionAuthority=local&chat=peer'],
 			});
 		});

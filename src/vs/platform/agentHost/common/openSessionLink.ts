@@ -9,7 +9,7 @@ import { localize } from '../../../nls.js';
 import { ILinkPresentation, ILinkPresentationStatus } from '../../dataChannel/common/dataChannel.js';
 import { AgentSession } from './agent.js';
 import { SessionServerToolName } from './serverToolNames.js';
-import { DEFAULT_CHAT_ID, isAhpChatChannel, parseChatUri } from './state/sessionState.js';
+import { DEFAULT_CHAT_ID, getAgentHostChatId, isAhpChatChannel } from './state/sessionState.js';
 
 /**
  * Dedicated URI scheme for "open this session" links surfaced in agent/tool
@@ -79,6 +79,11 @@ export function isSendMessageTool(toolName: string): boolean {
 	return matchesToolName(toolName, SessionServerToolName.SendMessage);
 }
 
+function encodeOpenSessionLinkQueryValue(value: string): string {
+	// URI parsing precedes query-value decoding, so protect percent escapes and separators.
+	return encodeURIComponent(value.replace(/[%&]/g, character => encodeURIComponent(character)));
+}
+
 /**
  * Builds an {@link AGENT_HOST_SESSION_LINK_SCHEME} link for a backend session URI.
  *
@@ -100,16 +105,16 @@ export function buildOpenSessionLinkUri(backendSession: URI | string, chatId?: s
 	const base = URI.from({ scheme: AGENT_HOST_SESSION_LINK_SCHEME, authority: provider, path: `/${rawId}` }).toString();
 	const query: string[] = [];
 	if (connectionAuthority) {
-		query.push(`connectionAuthority=${encodeURIComponent(connectionAuthority)}`);
+		query.push(`connectionAuthority=${encodeOpenSessionLinkQueryValue(connectionAuthority)}`);
 	}
 	if (session.authority || session.query || session.fragment) {
-		query.push(`session=${encodeURIComponent(session.toString())}`);
+		query.push(`session=${encodeOpenSessionLinkQueryValue(session.toString())}`);
 	}
 	if (chatId && chatId !== DEFAULT_CHAT_ID) {
-		query.push(`chat=${encodeURIComponent(chatId)}`);
+		query.push(`chat=${encodeOpenSessionLinkQueryValue(chatId)}`);
 	}
 	if (turnId) {
-		query.push(`turn=${encodeURIComponent(turnId)}`);
+		query.push(`turn=${encodeOpenSessionLinkQueryValue(turnId)}`);
 	}
 	return query.length > 0 ? `${base}?${query.join('&')}` : base;
 }
@@ -125,7 +130,7 @@ export function buildExternalOpenSessionLinkUri(productUrlProtocol: string, back
 	const sessionLink = link.with({ query: '' }).toString();
 	const encodedTarget = sessionLink.slice(`${AGENT_HOST_SESSION_LINK_SCHEME}://`.length);
 	const chatPath = chatId && chatId !== DEFAULT_CHAT_ID ? `${AGENT_HOST_CHAT_LINK_PATH_SEGMENT}${encodeURIComponent(encodeURIComponent(chatId))}` : '';
-	const queryParts = [sessionLinkText.split('?')[1] ?? '', turnId ? `turn=${encodeURIComponent(turnId)}` : ''].filter(Boolean);
+	const queryParts = [sessionLinkText.split('?')[1] ?? '', turnId ? `turn=${encodeOpenSessionLinkQueryValue(turnId)}` : ''].filter(Boolean);
 	const query = queryParts.length ? `?${queryParts.join('&')}` : '';
 	return `${productUrlProtocol}://${AGENTS_AUTHORITY}${AGENT_HOST_SESSION_LINK_PATH_PREFIX}${encodedTarget}${chatPath}${query}`;
 }
@@ -239,8 +244,7 @@ function readOpenSessionLinkQueryParam(uri: URI | string, name: string): string 
  * recorded owning session `owner`. `defaultChat` is the owner's default chat:
  * it and the bare session get a session-only link, and any other chat carries
  * its chat id so the link opens that specific chat. Returns `undefined` when no
- * link can be built, including for a non-default chat whose id is
- * {@link DEFAULT_CHAT_ID}: the link format reads that id as the default chat.
+ * link can be built.
  * `connectionAuthority` names the client's connection to the host that owns
  * `owner` so the link opens on that connection; it is `undefined` for links a
  * host builds for its own sessions.
@@ -254,11 +258,7 @@ export function buildOpenSessionLinkForChat(owner: URI | string, chatResource: U
 		if (!isAhpChatChannel(resourceStr) || (defaultChat !== undefined && resourceStr === defaultChat.toString())) {
 			return buildOpenSessionLinkUri(owner.toString(), undefined, undefined, connectionAuthority);
 		}
-		const chatId = parseChatUri(resourceStr)?.chatId;
-		if (chatId === DEFAULT_CHAT_ID) {
-			return undefined;
-		}
-		return buildOpenSessionLinkUri(owner.toString(), chatId, undefined, connectionAuthority);
+		return buildOpenSessionLinkUri(owner.toString(), getAgentHostChatId(resourceStr), undefined, connectionAuthority);
 	} catch {
 		return undefined;
 	}
