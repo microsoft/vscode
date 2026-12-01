@@ -4604,7 +4604,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 
 	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value .rendered-markdown .chat-request-text,
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child {
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6):first-child {
 		/* Clamp request text to 2 lines — only in sticky scroll */
 		display: -webkit-box;
 		line-clamp: 2;
@@ -4617,9 +4617,10 @@ have to be updated for changes to the rules above, or to support more deeply nes
 		display: none;
 	}
 
-	/* A code block or a table has no lines of text to clamp, so it is cut off at the height of 2 lines instead. */
+	/* A code block or a table is cut off at the height of 2 lines instead. A line clamp counts the lines of table cells in WebKit, which would cut a table off inside its header row. */
 	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child:not(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
 		max-height: 2lh;
+		overflow: hidden;
 	}
 
 	/* Inside a list or a quote, the clamp skips a code block or a table and would show it in full. */
@@ -4629,7 +4630,12 @@ have to be updated for changes to the rules above, or to support more deeply nes
 
 	/* The clamped block ends with its last line, without the space below it or below the last blocks inside it. */
 	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child,
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child :is(p, li, ul, ol, blockquote):last-child {
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child :is(p, ul, ol, blockquote):last-child {
+		margin-block-end: 0;
+	}
+
+	/* List items are spaced by their top margin alone. WebKit lays the clamped block out as a flexbox, where the margins of adjacent items add up instead of collapsing. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child li {
 		margin-block-end: 0;
 	}
 
