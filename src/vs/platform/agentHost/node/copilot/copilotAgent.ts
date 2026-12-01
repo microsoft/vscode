@@ -144,7 +144,8 @@ import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSe
 import { mapSessionEvents } from './mapSessionEvents.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { addCopilotSandboxPath, createCopilotCliEnvironment, setLocalModelRequestHandlerEnvironment } from './copilotCliEnvironment.js';
-import { COMPUTER_USE_PLUGIN_RELEASE, COMPUTER_USE_PLUGIN_TARGET, ComputerUsePluginInstallError, CopilotComputerUsePlugin, getComputerUseHelperAppPath, readMacAppIcon } from './copilotComputerUsePlugin.js';
+import { COMPUTER_USE_PLUGIN_NAME, COMPUTER_USE_PLUGIN_RELEASE, COMPUTER_USE_PLUGIN_TARGET, ComputerUsePluginInstallError, CopilotComputerUsePlugin, getComputerUseHelperAppPath, readMacAppIcon } from './copilotComputerUsePlugin.js';
+import { CopilotComputerUseAvailability } from './copilotComputerUseAvailability.js';
 import { CopilotComputerUsePermissionSetup } from './copilotComputerUsePermissionSetup.js';
 import { reportComputerUsePluginInstall, type ComputerUsePluginInstallResult } from './copilotComputerUseTelemetry.js';
 import { ILocalModelSetupService } from './localModelBridge/localModelSetupService.js';
@@ -1489,6 +1490,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _computerUseDownload = this._register(new MutableDisposable<DisposableStore>());
 	/** Present while Computer Use is offered by this local macOS Agent Host; shared by all chats. */
 	private readonly _computerUsePermissionSetup = this._register(new MutableDisposable<CopilotComputerUsePermissionSetup>());
+	private readonly _computerUseAvailability: CopilotComputerUseAvailability;
 	/** The platform whose desktop Computer Use operates: the Agent Host's own. */
 	private readonly _hostPlatform: NodeJS.Platform = process.platform;
 	private _clientGeneration = 0;
@@ -1748,6 +1750,28 @@ export class CopilotAgent extends Disposable implements IAgent {
 		});
 		this._lastStartupConfig = this._readClientStartupConfig();
 		this._updateComputerUsePermissionSetup();
+		this._computerUseAvailability = this._register(this._instantiationService.createInstance(CopilotComputerUseAvailability, {
+			isOffered: () => this._lastStartupConfig.computerUse && this._localModelSetupService.isLocalAgentHost,
+			// Publishing never starts the shared client; it refreshes once the client starts.
+			listPlugins: async () => this._client ? (await this._client.rpc.plugins.list()).plugins : undefined,
+			resolveManagedSettings: async () => {
+				const client = this._client;
+				const token = this._githubCredentials.token;
+				// Without the user's token, the runtime resolves another account's or only the device's policy. A Microsoft
+				// account's policy needs a session. A new token resolves the policy again.
+				if (!client || !token || isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+					return undefined;
+				}
+				return (await this._managedSettingsResolver.resolve(client.rpc.managedSettings, token)).resolved;
+			},
+			enablePlugin: () => this._retryAfterClosedConnection('setPluginEnabled', async client => {
+				await client.rpc.plugins.enable({ names: [COMPUTER_USE_PLUGIN_NAME] });
+			}),
+			reloadLiveChats: async () => {
+				await Promise.all(this._allLiveSessions().filter(session => !this._usesScopedClient(session)).map(session =>
+					this._queueChat(session.sessionId, session.sessionId, 'reloadPluginEnablement', () => session.reloadPlugins('enablement'))));
+			},
+		}));
 		this._sessionTelemetryRevoked = !isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService);
 		this._plugins = this._register(this._instantiationService.createInstance(PluginController, () => this._ensureClient()));
 		this._sessionLauncher = this._instantiationService.createInstance(CopilotSessionLauncher);
@@ -2465,6 +2489,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._computerUseDownload.clear();
 		}
 		this._updateComputerUsePermissionSetup();
+		void this._computerUseAvailability.refresh();
 		if (current.proxyTargetChangedFrom(previous)) {
 			this._refreshProxy();
 		}
@@ -2557,6 +2582,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			void this._scheduleConnectorRefresh(session);
 		}
 		queueMicrotask(() => this._closeSessionsWithStaleConnectorSetting());
+		// The runtime handles `/computer on|off` and the agent's card without telling the host.
+		void this._computerUseAvailability.refresh();
 		this._releaseDrainingModelSources();
 		if (this._sessionTelemetryRevoked) {
 			queueMicrotask(() => {
@@ -4378,6 +4405,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._logService.info(`[Copilot] Auth token ${token ? 'updated' : 'cleared'}`);
 		this._forgetAdvertisedAutoTiers();
 		this._managedSettingsResolver.invalidate();
+		void this._computerUseAvailability.refresh({ policy: true });
 		const policySessionRelease = this._customizationInstallations.releasePolicySession();
 		if (policySessionRelease) {
 			await policySessionRelease;
@@ -5782,6 +5810,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._clientStartupAuthentication = { enterpriseHost: startupConfig.enterpriseHost, token: gitHubToken };
 			this._clientStarting = undefined;
 			void this._refreshDisconnectedApprovalModes(client, this._clientGeneration);
+			void this._computerUseAvailability.refresh({ policy: true });
 			// Lets sessions that have not started yet tell the runtime's GitHub MCP server from a user-configured one.
 			this._readUserMcpServers(client).catch(error => this._logService.trace('[Copilot] Failed to read the user MCP configuration', error));
 			return client;

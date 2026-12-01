@@ -797,6 +797,8 @@ Four events from `node/copilot/copilotComputerUseTelemetry.ts` track Computer Us
 - `agentHost.computerUsePluginInstall` is reported for each download of the plugin, with the result, the HTTP status of a refused download, the duration, the pinned version and the build.
 - `agentHost.computerUseSetup` is reported when a macOS permission setup becomes ready or ends, also when Computer Use is turned off while it waits. It has the reason, the permissions missing at its start and at its end, how many times the plugin asked and the duration.
 
+The workbench reports `computerUseTurnOnCommand` with its `outcome` each time its Turn On Computer Use command runs, such as from the link of the Computer Use chat tip. The command asks the local Agent Host only while it publishes `off` in the root transient value `vscode.computerUse.availability`, which is also how the host answers. After a turn-on, the next `agentHost.computerUseState` reports `on`.
+
 #### Artifact telemetry
 
 Recording, promoting and removing artifacts and references is reported without labels, links or URIs:
