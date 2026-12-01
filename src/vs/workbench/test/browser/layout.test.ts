@@ -16,7 +16,7 @@ import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { Layout } from '../../browser/layout.js';
 import { Part, updateSashEndpoints } from '../../browser/part.js';
-import { IPartsLayoutState, LayoutSettings, PanelAlignment, Parts, Position, positionToString } from '../../services/layout/browser/layoutService.js';
+import { IPartsLayoutState, isHorizontal, LayoutSettings, PanelAlignment, Parts, Position, positionToString } from '../../services/layout/browser/layoutService.js';
 import { NullExtensionService } from '../../services/extensions/common/extensions.js';
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
@@ -2125,6 +2125,84 @@ suite('Workbench layout chat part', () => {
 				relayout: 350,
 				lockedWidth: 350,
 			});
+		});
+
+		for (const panelPosition of [Position.BOTTOM, Position.TOP, Position.LEFT, Position.RIGHT]) {
+			test(`restoring a maximized locked ${positionToString(panelPosition)} panel after enlarging the window restores its locked size`, () => {
+				const { layout, resizeWindow } = createResizableLayout({
+					panelPosition,
+					widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+				});
+				const horizontal = isHorizontal(panelPosition);
+				if (!horizontal) {
+					layout.setSize(Parts.PANEL_PART, { width: 450, height: layout.getSize(Parts.PANEL_PART).height });
+				}
+				const panelSize = () => horizontal ? layout.getSize(Parts.PANEL_PART).height : layout.getSize(Parts.PANEL_PART).width;
+				const target = panelSize();
+
+				layout.setPartSizeLocked(Parts.PANEL_PART, true);
+				if (horizontal) {
+					resizeWindow(1600, 200);
+				} else {
+					resizeWindow(650);
+				}
+				const squeezed = panelSize();
+				assert.ok(squeezed < target);
+
+				layout.toggleMaximizedPanel();
+				resizeWindow(1600, 900);
+				layout.toggleMaximizedPanel();
+
+				assert.strictEqual(panelSize(), target);
+				assert.strictEqual(layout.isPartSizeLocked(Parts.PANEL_PART), true);
+			});
+		}
+
+		test('restoring a maximized locked secondary side bar after enlarging the window restores its locked width', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 }
+			});
+
+			layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+			resizeWindow(650);
+			assert.ok(layout.getSize(Parts.AUXILIARYBAR_PART).width < 350);
+
+			layout.setAuxiliaryBarMaximized(true);
+			resizeWindow(1600);
+			layout.setAuxiliaryBarMaximized(false);
+
+			assert.strictEqual(layout.getSize(Parts.AUXILIARYBAR_PART).width, 350);
+			assert.strictEqual(layout.isPartSizeLocked(Parts.AUXILIARYBAR_PART), true);
+		});
+
+		test('restoring a maximized panel or secondary side bar that was unlocked while maximized uses its last non-maximized size', () => {
+			const panelCase = createResizableLayout({
+				panelPosition: Position.BOTTOM,
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+			});
+			const initialPanelHeight = panelCase.layout.getSize(Parts.PANEL_PART).height;
+			panelCase.layout.setPartSizeLocked(Parts.PANEL_PART, true);
+			panelCase.resizeWindow(1600, 200);
+			const squeezedPanelHeight = panelCase.layout.getSize(Parts.PANEL_PART).height;
+			assert.ok(squeezedPanelHeight < initialPanelHeight);
+			panelCase.layout.toggleMaximizedPanel();
+			panelCase.layout.setPartSizeLocked(Parts.PANEL_PART, false);
+			panelCase.resizeWindow(1600, 900);
+			panelCase.layout.toggleMaximizedPanel();
+			assert.strictEqual(panelCase.layout.getSize(Parts.PANEL_PART).height, squeezedPanelHeight);
+
+			const auxCase = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 }
+			});
+			auxCase.layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+			auxCase.resizeWindow(650);
+			const squeezedAuxWidth = auxCase.layout.getSize(Parts.AUXILIARYBAR_PART).width;
+			assert.ok(squeezedAuxWidth < 350);
+			auxCase.layout.setAuxiliaryBarMaximized(true);
+			auxCase.layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, false);
+			auxCase.resizeWindow(1600);
+			auxCase.layout.setAuxiliaryBarMaximized(false);
+			assert.strictEqual(auxCase.layout.getSize(Parts.AUXILIARYBAR_PART).width, squeezedAuxWidth);
 		});
 
 		for (const { name, groupCount, resize } of [

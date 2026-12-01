@@ -3055,7 +3055,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				const widthsBefore = chatPartShowsLast
 					? ([[this.sideBarPartView, Parts.SIDEBAR_PART], [this.panelPartView, Parts.PANEL_PART]] as const)
 						.filter(([, part]) => part !== Parts.PANEL_PART || !isHorizontal(this.getPanelPosition()))
-						.map(([view, part]) => ({ view, part, width: this.workbenchGrid.getViewCachedVisibleSize(view) }))
+						.map(([view, part]) => {
+							const cachedWidth = this.workbenchGrid.getViewCachedVisibleSize(view);
+							return { view, part, width: cachedWidth !== undefined ? (this.getPartViewForLock(part).lockedWidth ?? cachedWidth) : undefined };
+						})
 					: [];
 
 				this.setEditorHidden(!state?.editorVisible);	// this order of updating view visibility
@@ -3068,7 +3071,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 				const size = this.workbenchGrid.getViewSize(this.auxiliaryBarPartView);
 				this.workbenchGrid.resizeView(this.auxiliaryBarPartView, {
-					width: this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_LAST_NON_MAXIMIZED_SIZE),
+					width: this.getPartViewForLock(Parts.AUXILIARYBAR_PART).lockedWidth ?? this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_LAST_NON_MAXIMIZED_SIZE),
 					height: size.height
 				});
 
@@ -3118,9 +3121,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			this.setEditorHidden(false);
 			this.restoreChatPartAfterLayout();
 
+			const panelView = this.getPartViewForLock(Parts.PANEL_PART);
 			this.workbenchGrid.resizeView(this.panelPartView, {
-				width: isHorizontal(panelPosition) ? size.width : this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_WIDTH),
-				height: isHorizontal(panelPosition) ? this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_HEIGHT) : size.height
+				width: isHorizontal(panelPosition) ? size.width : panelView.lockedWidth ?? this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_WIDTH),
+				height: isHorizontal(panelPosition) ? panelView.lockedHeight ?? this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_HEIGHT) : size.height
 			});
 		}
 
