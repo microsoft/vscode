@@ -239,6 +239,8 @@ export interface ISessionsListFixtureHeader {
 	readonly customizationsBadge?: string;
 	/** Opens the New split button's menu. */
 	readonly newMenuOpen?: boolean;
+	/** Opens the menu of the navigation's New Session entry, with {@link navigationShortcuts}. */
+	readonly newSessionMenuOpen?: boolean;
 }
 
 /** Everything a sessions list fixture renders. */
@@ -427,18 +429,27 @@ class SessionsListFixtureMenuService extends MenuService {
 		super(commandService, keybindingService, storageService);
 	}
 
+	/** The New menu's groups, as its contributions fill it: the ways to start a session, then New Workspace... while workspaces are on. */
+	private getNewMenuGroups(contextKeyService: IContextKeyService): [string, MenuItemAction[]][] {
+		const newMenuActions = [
+			{ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add },
+			{ id: 'sessionsView.newQuickChat', title: 'New Quick Chat' },
+			{ id: 'workbench.action.sessions.newSession.pickFolderQuickPick', title: 'New Session in Folder...' },
+		].map(command => new MenuItemAction(command, undefined, undefined, undefined, undefined, contextKeyService, this.commandService));
+		const workspacesOn = SessionWorkspacesEnabledContext.getValue(contextKeyService) && SessionWorkspaceEditorAvailableContext.getValue(contextKeyService);
+		return [
+			['1_new', newMenuActions],
+			...workspacesOn ? [['2_workspace', [new MenuItemAction({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, title: 'New Workspace...' }, undefined, undefined, undefined, undefined, contextKeyService, this.commandService)]] as [string, MenuItemAction[]]] : [],
+		];
+	}
+
 	override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
+		if (id === Menus.SidebarSessionsNew) {
+			return { onDidChange: Event.None, getActions: () => this.getNewMenuGroups(contextKeyService), dispose: () => { } };
+		}
 		if (id === Menus.SidebarSessionsHeader) {
-			const newMenuActions = [
-				{ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add },
-				{ id: 'sessionsView.newQuickChat', title: 'New Quick Chat' },
-				{ id: 'workbench.action.sessions.newSession.pickFolderQuickPick', title: 'New Session in Folder...' },
-			].map(command => new MenuItemAction(command, undefined, undefined, undefined, undefined, contextKeyService, this.commandService));
-			// As the Workspace editor contributes it, apart from the ways to start a session, while workspaces are on
-			const newWorkspaceActions = SessionWorkspacesEnabledContext.getValue(contextKeyService) && SessionWorkspaceEditorAvailableContext.getValue(contextKeyService)
-				? [new Separator(), new MenuItemAction({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, title: 'New Workspace...' }, undefined, undefined, undefined, undefined, contextKeyService, this.commandService)]
-				: [];
-			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New', icon: Codicon.add }, undefined, [...newMenuActions, ...newWorkspaceActions]);
+			const groups = this.getNewMenuGroups(contextKeyService);
+			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New', icon: Codicon.add }, undefined, groups.flatMap(([, actions], index) => index > 0 ? [new Separator(), ...actions] : actions));
 			const menu = super.createMenu(id, contextKeyService, options);
 			return {
 				onDidChange: menu.onDidChange,
@@ -465,6 +476,9 @@ class SessionsListFixtureMenuService extends MenuService {
 	}
 
 	override getMenuActions(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuActionOptions): MenuActionGroups {
+		if (id === Menus.SidebarSessionsNew) {
+			return this.getNewMenuGroups(contextKeyService);
+		}
 		return this.applyArchiveWording(super.getMenuActions(id, contextKeyService, options), contextKeyService, options);
 	}
 
@@ -1111,6 +1125,16 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 		chevron.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
 		if (!container.querySelector('.context-view')) {
 			throw new Error('Expected the New split button\'s menu to open.');
+		}
+	}
+	if (header.newSessionMenuOpen) {
+		const chevron = container.querySelector<HTMLElement>('.session-section-new-session-button .action-item.new-split-button .codicon-drop-down-button');
+		if (!chevron) {
+			throw new Error('Expected the New Session entry\'s menu chevron.');
+		}
+		chevron.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+		if (!container.querySelector('.context-view')) {
+			throw new Error('Expected the New Session entry\'s menu to open.');
 		}
 	}
 }

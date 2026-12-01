@@ -34,6 +34,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId, IMenuService, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { getFlatContextMenuActions } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
@@ -1140,7 +1141,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.navigationList) {
 			this._register(this.navigationList.onDidOpen(e => this.openNavigationSection(e.element, e.sideBySide)));
 			this._register(this.navigationList.onContextMenu(e => {
-				if (e.element?.id === AUTOMATIONS_SECTION_ID) {
+				if (e.element?.id === NEW_SESSION_SECTION_ID) {
+					this.showNewSessionContextMenu(e.anchor);
+				} else if (e.element?.id === AUTOMATIONS_SECTION_ID) {
 					this.showAutomationsContextMenu(e.anchor);
 				} else if (e.element?.pinnedCanvas) {
 					this.showPinnedCanvasContextMenu(e.element.pinnedCanvas, e.anchor);
@@ -4488,7 +4491,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return false;
 		}
 		if (isSessionSection(element)) {
-			return element.id === AUTOMATIONS_SECTION_ID || !!element.pinnedCanvas || !(isShortcutSection(element.id) || element.pendingItems);
+			return element.id === AUTOMATIONS_SECTION_ID || element.id === NEW_SESSION_SECTION_ID || !!element.pinnedCanvas || !(isShortcutSection(element.id) || element.pendingItems);
 		}
 		return true;
 	}
@@ -4522,6 +4525,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			if (element.pinnedCanvas) {
 				this.showPinnedCanvasContextMenu(element.pinnedCanvas, e.anchor);
+				return;
+			}
+			if (element.id === NEW_SESSION_SECTION_ID) {
+				this.showNewSessionContextMenu(e.anchor);
 				return;
 			}
 			if (isShortcutSection(element.id) || element.pendingItems) {
@@ -4740,6 +4747,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 					this.createGroup([]);
 				}
 			},
+		});
+	}
+
+	/** The New menu of the sessions header, which the New Session entry's dropdown opens, for the keyboard too. */
+	private showNewSessionContextMenu(anchor: ITreeContextMenuEvent<SessionListItem | null>['anchor']): void {
+		this.contextMenuService.showContextMenu({
+			getActions: () => getFlatContextMenuActions(this.menuService.getMenuActions(Menus.SidebarSessionsNew, this.contextKeyService)),
+			getAnchor: () => anchor,
 		});
 	}
 
