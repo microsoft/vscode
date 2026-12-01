@@ -20,7 +20,7 @@ import { compareSessionEnvironments, getSessionEnvironments } from './sessionsLi
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { InboxNotificationPriority } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
-import { IRecentSessionWorkspace } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 
 export const NEW_SESSION_SECTION_ID = 'newSession';

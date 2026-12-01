@@ -25,7 +25,7 @@ import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
 import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
-import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../workspaceEditor/sessionWorkspaceAppearance.js';
+import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
 import { fromNow } from '../../../../../base/common/date.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';

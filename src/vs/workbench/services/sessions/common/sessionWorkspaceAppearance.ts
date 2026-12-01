@@ -3,19 +3,19 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Codicon } from '../../../../../base/common/codicons.js';
-import { Color } from '../../../../../base/common/color.js';
-import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { localize } from '../../../../../nls.js';
-import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
-import { foreground } from '../../../../../platform/theme/common/colors/baseColors.js';
-import { editorBackground } from '../../../../../platform/theme/common/colors/editorColors.js';
-import { inputBackground } from '../../../../../platform/theme/common/colors/inputColors.js';
-import { quickInputBackground } from '../../../../../platform/theme/common/colors/quickpickColors.js';
-import { getIconRegistry } from '../../../../../platform/theme/common/iconRegistry.js';
-import { isHighContrast } from '../../../../../platform/theme/common/theme.js';
-import { IColorTheme } from '../../../../../platform/theme/common/themeService.js';
-import { SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { Color } from '../../../../base/common/color.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
+import { localize } from '../../../../nls.js';
+import { asCssVariable } from '../../../../platform/theme/common/colorUtils.js';
+import { foreground } from '../../../../platform/theme/common/colors/baseColors.js';
+import { editorBackground } from '../../../../platform/theme/common/colors/editorColors.js';
+import { inputBackground } from '../../../../platform/theme/common/colors/inputColors.js';
+import { quickInputBackground } from '../../../../platform/theme/common/colors/quickpickColors.js';
+import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
+import { isHighContrast } from '../../../../platform/theme/common/theme.js';
+import { IColorTheme } from '../../../../platform/theme/common/themeService.js';
+import { SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 
 /** A color that a workspace's icon can have. */
 export interface ISessionWorkspaceColor {
@@ -46,7 +46,7 @@ const MIN_ICON_CONTRAST = 3;
  * The CSS color to draw a workspace icon in: a theme color, or a custom color where it is readable on the backgrounds
  * that workspace icons show on, otherwise the foreground. High contrast themes always use the foreground.
  */
-export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme): string | undefined {
+export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, backgrounds: readonly string[] = [SIDE_BAR_BACKGROUND, quickInputBackground, inputBackground, editorBackground]): string | undefined {
 	if (!color) {
 		return undefined;
 	}
@@ -58,7 +58,7 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 	}
 	const value = Color.fromHex(color);
 	const editor = theme.getColor(editorBackground);
-	const readable = [SIDE_BAR_BACKGROUND, quickInputBackground, inputBackground, editorBackground].every(id => {
+	const readable = backgrounds.every(id => {
 		const background = theme.getColor(id);
 		if (!background) {
 			return true;
