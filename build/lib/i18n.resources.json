@@ -871,6 +871,10 @@
 		{
 			"name": "vs/sessions/contrib/worktreeSuggestion",
 			"project": "vscode-sessions"
+		},
+		{
+			"name": "vs/sessions/contrib/sessionPorts",
+			"project": "vscode-sessions"
 		}
 	]
 }
