@@ -294,7 +294,14 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 		experiment: {
 			mode: 'auto'
 		},
-		markdownDescription: localize('agentSandbox.profilesEnabled', "Whether to show sandbox profiles: the **Manage Sandbox Profiles** command and the Sandbox Profile column in Remote Environments. Remote environments keep applying a profile that is already assigned when this is turned off."),
+		markdownDescription: localize('agentSandbox.profilesEnabled', "Whether to show sandbox profiles: the **Manage Sandbox Profiles** command and the Sandbox Profile column in Remote Environments in the Agents window. Remote environments keep applying a profile that is already assigned when this is turned off."),
+	},
+	[AgentSandboxSettingId.AgentSandboxRepairEnabled]: {
+		included: false,
+		type: 'boolean',
+		default: false,
+		tags: ['experimental'],
+		markdownDescription: localize('agentSandbox.repairEnabled', "Whether the sandbox warning offers **Repair**, which installs missing sandbox dependencies on the session's agent host and then restarts it. Requires an agent host whose Copilot runtime can check sandbox requirements."),
 	},
 	[AgentSandboxSettingId.AgentSandboxEnabled]: {
 		managedSettingsPresentation: read => SandboxSettingsResolutionHelper.resolveEnabled(undefined, read(COPILOT_SANDBOX_ENABLED_KEY) === true),

@@ -161,10 +161,26 @@ export interface IChatViewContribution {
 	readonly host?: IChatViewHost;
 	/** A sessions list that the Chat view shows in place of its own. */
 	readonly sessionsList?: IChatViewSessionsListProvider;
+	/** What takes what is dropped on a chat of the window, such as a session that opens there, in the Chat view or a chat editor. */
+	readonly dropTarget?: IChatViewDropTargetProvider;
 	/** Whether the Chat view shows only its sessions while a host replaces it ({@link IChatViewHostService.sessionsOnly}). */
 	readonly sessionsOnly?: boolean;
 	/** Whether the chats open elsewhere, such as in editors, so the Chat view shows only its sessions even while no host replaces it ({@link IChatViewHostService.sessionsOnly}). */
 	readonly chatsOpenElsewhere?: boolean;
+	/** Whether new chats open as editors and the Chat view stays sessions-only even while it holds a draft. */
+	readonly newChatsOpenInEditor?: boolean;
+}
+
+/**
+ * Takes what is dropped on a chat of the window, such as the Chat view's or a chat editor's, ahead of the chat's input around
+ * which it shows, which attaches what is dropped on the input itself.
+ */
+export interface IChatViewDropTargetProvider {
+	/**
+	 * Takes what is dropped on `element`, a chat, until the returned disposable is disposed. `chat` is the chat that it shows
+	 * then; `open` opens the chats of what is dropped, such as of sessions, where the chat says, such as in its place or beside it.
+	 */
+	create(element: HTMLElement, chat: () => URI | undefined, open: (chats: readonly URI[]) => void): IDisposable;
 }
 
 /**
@@ -195,12 +211,15 @@ export interface IChatViewHostService extends IChatViewHost {
 	/**
 	 * The chat that the host that showed a chat last shows: the one that opened or started a chat last, the Chat view for the
 	 * chats the host in use leaves to it, or the one that restored its chat last. None while that host does not report one
-	 * ({@link IChatViewHost.shownSession}).
+	 * ({@link IChatViewHost.shownSession}). Each report of the host is a new object, also of the chat it shows already, and
+	 * passes through as it is: consumers tell reports apart by identity, so a new object only ever marks a new report.
 	 */
 	readonly shownSession: IObservable<IChatViewHostShownSession | undefined>;
 
 	/** The sessions list that the Chat view shows in place of its own: of the contribution registered last that gives one. */
 	readonly sessionsList: IObservable<IChatViewSessionsListProvider | undefined>;
+	/** What takes what is dropped on a chat of the window: of the contribution registered last that gives one. */
+	readonly dropTarget: IObservable<IChatViewDropTargetProvider | undefined>;
 	/**
 	 * Whether a feature is going to give the Chat view a sessions list ({@link sessionsList}) that has not registered yet, such as
 	 * while the window restores. Until it does, the Chat view shows no sessions list, rather than its own that the provided one
@@ -216,6 +235,8 @@ export interface IChatViewHostService extends IChatViewHost {
 	readonly sessionsOnly: IObservable<boolean>;
 	/** Whether a contribution has the chats open elsewhere, such as in editors ({@link IChatViewContribution.chatsOpenElsewhere}). */
 	readonly chatsOpenElsewhere: IObservable<boolean>;
+	/** Whether a contribution routes new chats to editors ({@link IChatViewContribution.newChatsOpenInEditor}). */
+	readonly newChatsOpenInEditor: IObservable<boolean>;
 
 	/**
 	 * Registers what a feature contributes to the Chat view until the returned disposable is disposed. Of each part, the

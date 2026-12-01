@@ -77,6 +77,10 @@ export class SessionsListIndentGuides<T> {
 		private readonly getTree: () => ISessionsListIndentGuidesTree<T>,
 	) { }
 
+	getElement(row: HTMLElement): T | undefined {
+		return this.renderedRows.get(row);
+	}
+
 	/** Wraps a renderer of the tree so that the rows it renders draw their indent guides. */
 	wrapRenderer<TFilterData, TTemplateData>(renderer: ITreeRenderer<T, TFilterData, TTemplateData>): ITreeRenderer<T, TFilterData, IIndentGuidesTemplate<TTemplateData>> {
 		return {
