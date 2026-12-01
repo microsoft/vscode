@@ -15,7 +15,8 @@ import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } fro
 import { NextActionPredictionMessageSource, withNextActionPredictionSteer } from '../../common/meta/agentNextActionPredictionMeta.js';
 import type { ISessionDatabase } from '../../common/sessionDataService.js';
 import { MessageKind, type Message } from '../../common/state/sessionState.js';
-import { AgentHostNextActionPredictionCheckEveryMinutesConfigKey, AgentHostNextActionPredictionCheckEveryRequestsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIntentionConfigKey, AgentHostNextActionPredictionModelConfigKey, AgentHostNextActionPredictionReasoningEffortConfigKey, AgentHostNextActionPredictionReplyConfigKey, AgentHostNextActionPredictionSteerConfigKey, AgentHostNextActionPredictionSummarizerModelConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
+import { equals } from '../../../../base/common/objects.js';
+import { agentHostNextActionPredictionSettingConfigKey, agentHostNextActionPredictionSettings, type AgentHostNextActionPredictionSettingConfigKey, type AgentHostNextActionPredictionSettingName, AgentHostNextActionPredictionCheckEveryMinutesConfigKey, AgentHostNextActionPredictionCheckEveryRequestsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIntentionConfigKey, AgentHostNextActionPredictionModelConfigKey, AgentHostNextActionPredictionReasoningEffortConfigKey, AgentHostNextActionPredictionReplyConfigKey, AgentHostNextActionPredictionSteerConfigKey, AgentHostNextActionPredictionSummarizerModelConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
 import { isFileEditPath } from '../fileEditPath.js';
 import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
@@ -89,7 +90,8 @@ export type NextActionPredictionOptionConfigKey =
 	| typeof AgentHostNextActionPredictionCheckEveryRequestsConfigKey
 	| typeof AgentHostNextActionPredictionCheckEveryMinutesConfigKey
 	| typeof AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey
-	| typeof AgentHostNextActionPredictionHarnessApplySteersConfigKey;
+	| typeof AgentHostNextActionPredictionHarnessApplySteersConfigKey
+	| AgentHostNextActionPredictionSettingConfigKey;
 
 /** Each of the user's settings that writes a typed Next Action Prediction option: its root config key and the option's path. */
 const nextActionPredictionOptionSettings: readonly { readonly key: NextActionPredictionOptionConfigKey; readonly path: readonly string[] }[] = [
@@ -106,6 +108,8 @@ const nextActionPredictionOptionSettings: readonly { readonly key: NextActionPre
 	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, path: ['harness', 'answerQuestions'] },
 	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, path: ['harness', 'applySteers'] },
 ];
+
+const nextActionPredictionSettingNames = Object.keys(agentHostNextActionPredictionSettings) as AgentHostNextActionPredictionSettingName[];
 
 function optionAt(options: object | undefined, path: readonly string[]): unknown {
 	let value: unknown = options;
@@ -137,6 +141,13 @@ export function nextActionPredictionOptions(configured: (key: NextActionPredicti
 			setOptionAt(options, path, value);
 		}
 	}
+	// Every other setting under `settings`, by its 0.6.7 name.
+	for (const name of nextActionPredictionSettingNames) {
+		const value = configured(agentHostNextActionPredictionSettingConfigKey(name))?.value;
+		if (value !== undefined) {
+			setOptionAt(options, ['settings', name], value);
+		}
+	}
 	return options as NextActionPredictionOptions;
 }
 
@@ -153,6 +164,13 @@ export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionO
 		const after = optionAt(now, path);
 		if (before !== after) {
 			setOptionAt(update, path, after ?? null);
+		}
+	}
+	for (const name of nextActionPredictionSettingNames) {
+		const before = applied?.settings?.[name];
+		const after = now.settings?.[name];
+		if (!equals(before, after)) {
+			setOptionAt(update, ['settings', name], after ?? null);
 		}
 	}
 	return Object.keys(update).length ? update as NextActionPredictionOptions : undefined;

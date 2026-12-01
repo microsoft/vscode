@@ -31,7 +31,7 @@ import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
-import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIncludeUnsentInputConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, agentHostNextActionPredictionSettingConfigKey } from '../../common/agentHostSchema.js';
 import { isAnsweredByNextActionPrediction, isNextActionPredictionSteerMessage, readNextActionSuggestionId, withNextActionSuggestionId, withoutAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { normalizeCAPIBilling } from '../../common/meta/vscode/agentModelPricing.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
@@ -509,7 +509,6 @@ class LiveHost {
 		suiteSetup(async () => {
 			({ host, model } = await createHost('client', {
 				[AgentHostNextActionPredictionEnabledConfigKey]: { value: true },
-				[AgentHostNextActionPredictionIncludeUnsentInputConfigKey]: true,
 			}));
 		});
 
@@ -623,7 +622,7 @@ class LiveHost {
 			assert.ok(interactions.length >= 2);
 		});
 
-		test('typed text reaches the runtime only with includeUnsentInput, and a redraft continues it', async () => {
+		test('typed text reaches the runtime, a redraft continues it, and includeUnsentInput is the runtime\'s to apply', async () => {
 			const second = await until('the next hand-back reply', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && !s.applied && s.text && s.id !== reply.id), 120_000);
 			const typed = 'Thanks. Next, please';
 			const since = host.agent.observer.calls.length;
@@ -642,12 +641,20 @@ class LiveHost {
 			assert.ok(prompts.includes(`you kept the agent's edits to ${editedUri}`), 'The edit decision reaches the prompt');
 			assert.ok(prompts.includes(typed), 'The typed text reaches the prompt');
 
-			// Without includeUnsentInput, the same input goes again with its length only.
+			// includeUnsentInput off reaches the runtime as its setting; VS Code still sends the text, which the runtime keeps out.
 			const off = host.agent.observer.calls.length;
-			host.agent.configuration!.updateRootConfig({ [AgentHostNextActionPredictionIncludeUnsentInputConfigKey]: false });
-			const resent = await until('the input again without its text', () => host.agent.observer.callsOf('updateInput', off).at(-1), 30_000);
-			assert.deepStrictEqual({ text: resent.params.text, length: resent.params.length, outcome: await until('the call to settle', () => resent.outcome, 10_000) }, { text: undefined, length: typed.length, outcome: 'ok' });
-			host.agent.configuration!.updateRootConfig({ [AgentHostNextActionPredictionIncludeUnsentInputConfigKey]: true });
+			const includeUnsentInput = agentHostNextActionPredictionSettingConfigKey('context.includeUnsentInput');
+			host.agent.configuration!.updateRootConfig({ [includeUnsentInput]: { value: false } });
+			const update = await until('the setting in an options update', () => host.agent.observer.callsOf('options.update', off).at(-1), 30_000);
+			assert.deepStrictEqual(update.params.execution, { nextActionPrediction: { settings: { 'context.includeUnsentInput': false } } });
+			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: `${typed} again` });
+			const resent = await until('the input again', () => host.agent.observer.callsOf('updateInput', off).at(-1), 30_000);
+			assert.deepStrictEqual({ text: resent.params.text, outcome: await until('the call to settle', () => resent.outcome, 10_000) }, { text: `${typed} again`, outcome: 'ok' });
+			// Reset: null clears it back to the runtime's default.
+			const reset = host.agent.observer.calls.length;
+			host.agent.configuration!.updateRootConfig({ [includeUnsentInput]: {} });
+			const cleared = await until('the reset in an options update', () => host.agent.observer.callsOf('options.update', reset).at(-1), 30_000);
+			assert.deepStrictEqual(cleared.params.execution, { nextActionPrediction: { settings: { 'context.includeUnsentInput': null } } });
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: '' });
 		});
 
