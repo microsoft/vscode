@@ -253,7 +253,7 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 	private save(): void {
 		const state: ISerializedState = { order: this._order, promoted: [...this._promoted] };
 		const userMade = isUserMadeOrderState(state);
-		storeMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, userMade ? JSON.stringify(state) : undefined, userMade);
+		storeMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.PROFILE_STORAGE_KEY, userMade ? JSON.stringify(state) : undefined, userMade);
 	}
 }
 

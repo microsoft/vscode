@@ -850,7 +850,7 @@ suite('SessionGroupsService', () => {
 			afterDeleting,
 			synced: [deviceStorage.get('sessionsListControl.groups', StorageScope.PROFILE), deviceStorage.get('sessionsListControl.sectionOrder', StorageScope.PROFILE)],
 		}, {
-			beforeSync: { group: undefined, order: ['group:work', 'workspace:vscode'], onDevice: ['sessionsListControl.sharedGroups'] },
+			beforeSync: { group: undefined, order: ['group:work', 'workspace:vscode'], onDevice: [] },
 			afterSync: {
 				group: 'work',
 				order: ['workspace:vscode', 'group:work'],
@@ -911,22 +911,24 @@ suite('SessionGroupsService', () => {
 		let orderChanges = 0;
 		disposables.add(orderService.onDidChange(() => orderChanges++));
 
-		// Another window deletes a group, moves a session, and orders the sections.
-		storageService.store('sessionsListControl.sharedGroups', JSON.stringify({ groups: [kept], membership: { s1: kept.id, s3: kept.id } }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+		// This window still sees s4 archived, which the other window unarchived.
+		sessions = [createSession('s4', true)];
+		// Another window deletes a group, moves sessions, and orders the sections.
+		storageService.store('sessionsListControl.sharedGroups', JSON.stringify({ groups: [kept], membership: { s1: kept.id, s3: kept.id, s4: kept.id } }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
 		storageService.store('sessionsListControl.sharedSectionOrder', JSON.stringify({ order: ['workspace:vscode', getSessionGroupSectionId(kept.id)], promoted: [] }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
 
 		assert.deepStrictEqual({
 			groups: service.getGroups().map(group => group.name),
-			membership: ['s1', 's2', 's3'].map(sessionId => service.getGroupOfSession(sessionId)),
+			membership: ['s1', 's2', 's3', 's4'].map(sessionId => service.getGroupOfSession(sessionId)),
 			pending: service.getPendingNewSessionGroup(),
 			events: events.map(event => ({ groupsChanged: event.groupsChanged, membershipChanged: [...event.membershipChanged].sort(), external: event.external })),
 			order: orderService.resolveOrder([getSessionGroupSectionId(kept.id), 'workspace:vscode']),
 			orderChanges,
 		}, {
 			groups: ['Kept'],
-			membership: [kept.id, undefined, kept.id],
+			membership: [kept.id, undefined, kept.id, kept.id],
 			pending: undefined,
-			events: [{ groupsChanged: true, membershipChanged: ['s2', 's3'], external: true }],
+			events: [{ groupsChanged: true, membershipChanged: ['s2', 's3', 's4'], external: true }],
 			order: ['workspace:vscode', getSessionGroupSectionId(kept.id)],
 			orderChanges: 1,
 		});

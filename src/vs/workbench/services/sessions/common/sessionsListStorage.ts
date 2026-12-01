@@ -42,7 +42,7 @@ export function readMachineSessionsListState(storageService: IStorageService, ke
 		return value;
 	}
 	const migrated = migrate(profileValue, value);
-	storeMachineSessionsListState(storageService, key, migrated.value, migrated.userMade);
+	storeMachineSessionsListState(storageService, key, profileKey, migrated.value, migrated.userMade);
 	return migrated.value;
 }
 
@@ -50,16 +50,20 @@ export function readMachineSessionsListState(storageService: IStorageService, ke
  * Stores the state that {@link readMachineSessionsListState} reads, or removes it when `value`
  * is `undefined`. `userMade` tells whether the state holds anything the user made, which makes
  * the device own its state. Bookkeeping alone, such as which sessions left their group, is not
- * user made, and leaves adopting a previous value pending.
+ * user made and leaves adopting a previous value pending. Until the device owns its state, the
+ * window keeps such bookkeeping in its profile under `profileKey`, as older builds did, and
+ * adopting folds it in: storing it in the shared state could replace the state that another
+ * window, starting at the same time, adopts.
  */
-export function storeMachineSessionsListState(storageService: IStorageService, key: string, value: string | undefined, userMade: boolean): void {
+export function storeMachineSessionsListState(storageService: IStorageService, key: string, profileKey: string, value: string | undefined, userMade: boolean): void {
 	if (userMade) {
 		storageService.store(getOwnedKey(key), true, StorageScope.APPLICATION, StorageTarget.MACHINE);
 	}
+	const [storedKey, scope] = userMade || storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false) ? [key, StorageScope.APPLICATION] : [profileKey, StorageScope.PROFILE];
 	if (value === undefined) {
-		storageService.remove(key, StorageScope.APPLICATION);
+		storageService.remove(storedKey, scope);
 	} else {
-		storageService.store(key, value, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		storageService.store(storedKey, value, scope, StorageTarget.MACHINE);
 	}
 }
 
