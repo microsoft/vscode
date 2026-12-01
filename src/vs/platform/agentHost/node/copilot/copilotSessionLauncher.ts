@@ -610,8 +610,9 @@ export function areCopilotCustomAgentHooksTrusted(plan: Pick<CopilotSessionLaunc
 
 /**
  * Whether VS Code's `chat.useHooks` setting lets Copilot sessions run hooks. When it does not, sessions launch without
- * repository hooks, custom agent hooks, and the plugin hooks VS Code runs itself. The runtime still loads user hooks,
- * the hooks of plugins it loads from a folder, and policy hooks, which no session option can skip.
+ * repository hooks, custom agent hooks, the plugin hooks VS Code runs itself, and, through `enableHostHooks`, the user
+ * and plugin hooks the runtime finds itself. Policy hooks and the hooks of plugins that managed policy requires still
+ * run, as do VS Code's own SDK callbacks.
  */
 export function areCopilotHooksEnabled(configurationService: Pick<IAgentConfigurationService, 'getRootValue'>): boolean {
 	return configurationService.getRootValue(platformRootSchema, AgentHostHooksEnabledConfigKey) !== false;
@@ -2001,6 +2002,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			hooks: {
 				// The runtime loads `.github/hooks` whenever this is on and leaves the trust check to the host.
 				enableRepositoryHooks: repositoryHooksEnabled,
+				// User and plugin hooks the runtime finds itself. Folder trust doesn't apply to them, and the runtime
+				// doesn't save this with the session, so every create and resume passes it.
+				enableHostHooks: hooksEnabled,
 				// VS Code's own callbacks stay registered when hooks are off.
 				handlers: toSdkHooks(hooksEnabled ? pluginsWithoutDirs.flatMap(p => p.hooks) : [], {
 					onPreToolUse: input => runtime.handlePreToolUse(input),
