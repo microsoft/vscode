@@ -58,7 +58,8 @@ optional node modules, through `resolveAmdNodeModulePath`: from
   an unsupported package error and returns to DOM rendering instead of drawing
   lines in the wrong place.
 
-The existing `on` renderer is independent of this package and is unchanged.
+`on` renders with `editorView` too, including the fallback to DOM rendering
+above; the older WebGPU renderer is no longer used.
 
 For local development, place the package at `node_modules/@vscode/editor-view`
 without declaring it in `package.json` or `pnpm-lock.yaml`. pnpm does not remove
