@@ -30,7 +30,7 @@ import { IExtUri } from '../../../../../base/common/resources.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
-import { ISessionGroupsService } from '../sessionGroupsService.js';
+import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -39,7 +39,7 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceErr
 import { getSessionWorkspaceIcon } from './sessionWorkspaceAppearance.js';
 import { SessionWorkspaceEditor } from './sessionWorkspaceEditor.js';
 import { SessionGroupEditorAccessibilityHelp, SessionWorkspaceEditorAccessibilityHelp } from './sessionWorkspaceEditorAccessibilityHelp.js';
-import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
+import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from './sessionWorkspaceEditorInput.js';
 import { SessionWorkspaceRenamePlacementContribution } from './sessionWorkspaceRenamePlacement.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -369,8 +369,17 @@ registerAction2(class NewSessionGroupAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(IEditorService).openEditor(new SessionWorkspaceEditorInput({ kind: 'newGroup' }, accessor.get(IUriIdentityService).extUri), { pinned: true });
+	/**
+	 * @param options The sessions the group holds once created, and the group it is nested in.
+	 * @returns The group created once the editor closed, or `undefined` if none was.
+	 */
+	override async run(accessor: ServicesAccessor, options?: INewSessionGroupOptions): Promise<ISessionGroup | undefined> {
+		const sessionIds = Array.isArray(options?.sessionIds) ? options.sessionIds.filter(id => typeof id === 'string') : undefined;
+		const parentId = typeof options?.parentId === 'string' ? options.parentId : undefined;
+		const input = new SessionWorkspaceEditorInput({ kind: 'newGroup', sessionIds, parentId }, accessor.get(IUriIdentityService).extUri);
+		await accessor.get(IEditorService).openEditor(input, { pinned: true });
+		await input.whenClosed();
+		return input.group;
 	}
 });
 

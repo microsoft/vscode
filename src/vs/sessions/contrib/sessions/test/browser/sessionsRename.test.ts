@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -17,6 +17,11 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
+import { SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { IInputOptions, IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
@@ -728,6 +733,58 @@ suite('Sessions rename', () => {
 				});
 			});
 		}
+
+		test('creates groups, subgroups and groups of sessions in the Group editor where the window has it, and offers New Workspace... beside New Group... on empty space', async () => {
+			const session = createTestSession('Session').session;
+			const group = { id: 'group', name: 'Group', createdAt: 1 };
+			const harness = createListHarness(disposables, [session], { groups: [group], pinnedSessionIds: new Set([session.sessionId]) });
+			const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
+			for (const key of [SessionWorkspaceEditorAvailableContext, ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
+				key.bindTo(contextKeyService).set(true);
+			}
+			harness.instantiationService.stub(IContextKeyService, contextKeyService);
+			const inlineEdits: SessionNameKind[] = [];
+			harness.instantiationService.stub(ISessionsListPresentation, 'editName', ((kind: SessionNameKind) => { inlineEdits.push(kind); return true; }) as ISessionsListPresentation['editName']);
+			let menu: IContextMenuDelegate | undefined;
+			harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menu = delegate; });
+			// The editor creates the group the user names
+			harness.commandService.executeCommand = async <T>(commandId: string, ...args: unknown[]) => {
+				harness.commandService.calls.push({ commandId, args });
+				return (commandId === NEW_SESSION_GROUP_COMMAND_ID ? { id: 'created', name: 'Named', createdAt: 2 } : undefined) as T;
+			};
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(), {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+
+			list.createGroupFromSessions([session]);
+			list.createSubgroup(group.id);
+			(list as unknown as { showCreateGroupContextMenu(anchor: HTMLElement): void }).showCreateGroupContextMenu(mainWindow.document.body);
+			const emptySpaceActions = menu?.getActions() ?? [];
+			await emptySpaceActions[0]?.run();
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				commands: harness.commandService.calls.map(({ commandId, args }) => ({ commandId, args })),
+				emptySpace: emptySpaceActions.map(action => action.label),
+				inlineEdits,
+				createdInline: harness.createdGroups,
+				pinChanges: harness.pinChanges,
+			}, {
+				commands: [
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
+					{ commandId: NEW_SESSION_WORKSPACE_COMMAND_ID, args: [] },
+				],
+				emptySpace: ['New Workspace...', 'New Group...'],
+				inlineEdits: [],
+				createdInline: [],
+				// Its sessions leave Pinned for the group created
+				pinChanges: [{ sessionId: session.sessionId, pinned: false }],
+			});
+		});
 
 		test('ignores prompted names after the list is disposed', async () => {
 			const harness = createPresentationHarness();
