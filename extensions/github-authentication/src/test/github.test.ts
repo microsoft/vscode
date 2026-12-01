@@ -1208,6 +1208,45 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			});
 		});
 
+		test('an account confirmed under a login whose earlier link could not be restored, because GitHub answered for another id, is restored at the next request', async () => {
+			const editor = openWindow();
+			const agents = openWindow();
+			const remade = { ...GITHUB_ACCOUNT, id: '99' };
+			// The account was removed and made again under the same login, so GitHub answers with it
+			// whichever id is asked for.
+			sinon.stub(agents.server, 'renewWithMicrosoft').callsFake(async renewal => {
+				agents.renewals.push(renewal);
+				if (renewal.gitHubAccountId !== remade.id) {
+					throw new EntraTokenExchangeError(EntraTokenExchangeFailure.AccountMismatch, 'somebody else');
+				}
+				return { token: `gho_of_${remade.id}`, expiresAfter: 7_200_000, account: remade, scopes: renewal.scopes ?? SCOPES, authorizationServer: vscode.Uri.parse(authorizationServer) };
+			});
+			const mismatched = await answerAfterConfirming(agents, editor, GITHUB_ACCOUNT);
+
+			const restored = await answerAfterConfirming(agents, editor, remade);
+
+			assert.deepStrictEqual({ mismatched, restored, exchanges: agents.renewals.map(renewal => renewal.gitHubAccountId), announced: agents.announced }, {
+				mismatched: [],
+				restored: [`${GITHUB_ACCOUNT_LABEL} gho_of_${remade.id}`],
+				exchanges: [GITHUB_ACCOUNT.id, remade.id],
+				announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+			});
+		});
+
+		test('an account confirmed under a new login after its earlier link could not be restored is restored at the next request', async () => {
+			const editor = openWindow();
+			const agents = openWindow();
+			const exchange = sinon.stub(agents.server, 'renewWithMicrosoft');
+			exchange.onFirstCall().rejects(new EntraTokenExchangeError(EntraTokenExchangeFailure.Network, 'offline'));
+			exchange.resolves({ token: 'gho_renamed', expiresAfter: 7_200_000, account: { ...GITHUB_ACCOUNT, accountName: 'mona_renamed' }, scopes: SCOPES, authorizationServer: vscode.Uri.parse(authorizationServer) });
+			const givenUpOn = await answerAfterConfirming(agents, editor, GITHUB_ACCOUNT);
+
+			// The account was renamed on GitHub, and is confirmed elsewhere under its new login.
+			const restored = await answerAfterConfirming(agents, editor, { id: GITHUB_ACCOUNT.id, accountName: 'mona_renamed' });
+
+			assert.deepStrictEqual({ givenUpOn, restored }, { givenUpOn: [], restored: [`mona_renamed${ACCOUNT_LABEL_SUFFIX} gho_renamed`] });
+		});
+
 		test('requests read the account links once until they change', async () => {
 			const agents = openWindow();
 			const lists = sinon.spy(secrets, 'keys');

@@ -417,9 +417,9 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		return restored;
 	}
 
-	/** Identifies one restore: a GitHub account, the Microsoft account used, and the scopes minted. */
+	/** Identifies one restore: a link, and the scopes minted. */
 	private restoreKey(link: IAccountLink, scopes: readonly string[]): string {
-		return `${link.gitHubAccountLabel}\n${link.microsoftAccountLabel}\n${scopes.join(' ')}`;
+		return `${link.gitHubAccountLabel}\n${link.gitHubAccountId}\n${link.microsoftAccountLabel}\n${scopes.join(' ')}`;
 	}
 
 	/**
