@@ -1275,7 +1275,9 @@ export const platformRootSchema = createSchema({
  * persisted value is a snapshot of one client's settings, so reviving it would
  * re-grant approvals that a user, workspace, or policy tightened while the host
  * was stopped. Falling back to the schema default until the client republishes
- * is the fail-safe direction.
+ * is the fail-safe direction. The one exception is a persisted `true`
+ * {@link AgentHostAutoApprovePolicyRestrictedConfigKey}, which is restored
+ * because keeping a restriction is the fail-safe direction for that key.
  */
 export const clientOwnedApprovalRootConfigKeys: ReadonlySet<string> = new Set([
 	AgentHostGlobalAutoApproveEnabledConfigKey,
