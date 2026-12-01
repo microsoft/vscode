@@ -22,11 +22,11 @@ import { getWindowLocalFolder, WindowHasLocalFolderContext } from './agentHostWi
 import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IsSessionsWindowContext, RemoteNameContext } from '../../../../../common/contextkeys.js';
 import { CHAT_CATEGORY } from '../../actions/chatActions.js';
+import { EditorWindowWorktreeSupportEnabled } from '../agentsModeActions.js';
 import { ChatSessionPosition, getResourceForNewChatSession, openChatSession } from '../../chatSessions/chatSessions.contribution.js';
 import { IChatViewHostService } from '../../chatViewHost.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
-import { ChatConfiguration } from '../../../common/constants.js';
 import { IAgentHostNewSessionFolderService } from './agentHostNewSessionFolderService.js';
 import { getSessionIsolationProperty } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
@@ -165,7 +165,7 @@ export class NewChatInWorktreeAction extends Action2 {
 				// With worktree support, in a window with a single local folder
 				when: ContextKeyExpr.and(
 					localAgentHostWhen,
-					ContextKeyExpr.equals(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, true),
+					EditorWindowWorktreeSupportEnabled,
 					WindowHasLocalFolderContext,
 				),
 			}],

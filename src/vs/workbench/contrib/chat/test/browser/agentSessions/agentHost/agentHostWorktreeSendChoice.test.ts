@@ -18,6 +18,7 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { ContextKeyService } from '../../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../../platform/notification/test/common/testNotificationService.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
@@ -53,7 +54,6 @@ import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { TestDialogService } from '../../../../../../../platform/dialogs/test/common/testDialogService.js';
-import { IAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 
 /** The user's answer in the callout; `abort` where it ends without one, as where it cannot show. */
 type Answer = 'useWorktree' | 'continue' | 'escape' | 'abort';
@@ -77,6 +77,7 @@ suite('Agent host Work in Parallel choice on send', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const configuration = new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true });
 		instantiationService.stub(IConfigurationService, configuration);
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		const contextKeyService = disposables.add(new ContextKeyService(configuration));
 		contextKeyService.createKey(ChatContextKeys.enabled.key, options.ai ?? true);
 		instantiationService.stub(IContextKeyService, contextKeyService);

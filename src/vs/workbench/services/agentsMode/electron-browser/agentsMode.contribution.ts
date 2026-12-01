@@ -9,7 +9,8 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IChatEntitlementService } from '../../chat/common/chatEntitlementService.js';
 import { IWorkspaceEditingService } from '../../workspaces/common/workspaceEditing.js';
-import { AGENT_FIRST_ENABLED_SETTING } from '../../configuration/browser/agents/agentsModeWorkspaceService.js';
+import { AgentsModeFolderLocationContribution } from '../browser/agentsModeFolderLocation.js';
+import { AGENT_FIRST_ENABLED_SETTING } from '../common/agentsModeEnablement.js';
 import { IAgentsModeService } from '../common/agentsMode.js';
 
 /**
@@ -57,3 +58,4 @@ export class AgentsModeSettingContribution extends Disposable implements IWorkbe
 }
 
 registerWorkbenchContribution2(AgentsModeSettingContribution.ID, AgentsModeSettingContribution, WorkbenchPhase.BlockStartup);
+registerWorkbenchContribution2(AgentsModeFolderLocationContribution.ID, AgentsModeFolderLocationContribution, WorkbenchPhase.BlockRestore);
