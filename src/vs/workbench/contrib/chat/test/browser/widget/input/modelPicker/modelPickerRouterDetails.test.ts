@@ -65,7 +65,7 @@ suite('ModelRouterDetails', () => {
 		const keepsItsRoute = snapshot(render(routes, 'first-turn'));
 		assert.deepStrictEqual({ routed: snapshot(routed), link: link?.textContent, keepsItsRoute: { sections: keepsItsRoute.sections, explanation: keepsItsRoute.explanations.at(-1) }, single: snapshot(single), invalid: snapshot(render([])) }, {
 			routed: {
-				sections: ['Routes', 'Route switching: Automatic'],
+				sections: ['Routes', 'Route switching: On'],
 				routes: [
 					{ name: 'build (default)', model: 'Claude Opus 5.5', settings: 'High \u00b7 1M' },
 					{ name: 'quick', model: 'Claude Haiku 5.5', settings: undefined },

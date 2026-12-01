@@ -108,12 +108,12 @@ export class ModelRouterDetails extends Disposable {
 	 * size: what it is, then one word for how it is set.
 	 */
 	private _renderSwitching(card: HTMLElement, switching: ModelRouterSwitching): void {
-		const automatic = switching === 'auto';
-		const section = renderModelCardSection(card, localize('chat.modelPicker.routeSwitching', "Route switching"), automatic
-			? localize('chat.modelPicker.routeSwitchingAutomatic', "Automatic")
+		const on = switching === 'auto';
+		const section = renderModelCardSection(card, localize('chat.modelPicker.routeSwitching', "Route switching"), on
+			? localize('chat.modelPicker.routeSwitchingOn', "On")
 			: localize('chat.modelPicker.routeSwitchingOff', "Off"));
-		this._explain(section, automatic
-			? localize('chat.modelPicker.routeSwitchingAutomaticHover', "A chat moves to another route when a message starts other work, which resets the prompt cache when the model changes.")
+		this._explain(section, on
+			? localize('chat.modelPicker.routeSwitchingOnHover', "A chat moves to another route when a message starts other work, which resets the prompt cache when the model changes.")
 			: localize('chat.modelPicker.routeSwitchingOffHover', "A chat keeps the route picked for its first message."));
 	}
 
