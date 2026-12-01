@@ -228,7 +228,7 @@ function failEditorView(error: unknown): void {
  * are still handled by the regular (DOM) editor underneath.
  *
  * It is only constructed when `editor.experimentalGpuAcceleration` is set to
- * `'editorView'`; with any other value nothing here runs.
+ * `'editorView'` or `'on'`; with `'off'` nothing here runs.
  */
 export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvider, IViewLineHitTestProvider, IViewLines {
 

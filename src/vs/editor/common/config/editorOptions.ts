@@ -1464,13 +1464,15 @@ export class EditorExperimentalGpuAcceleration extends EditorStringEnumOption<Ed
 
 	public override validate(input: unknown): 'off' | 'on' | 'editorView' {
 		const value = super.validate(input);
-		return value === 'editorView' && this._editorViewDisabled ? 'off' : value;
+		// `on` renders with `editorView` too.
+		const renderer = value === 'on' ? 'editorView' : value;
+		return renderer === 'editorView' && this._editorViewDisabled ? 'off' : renderer;
 	}
 
 	/**
-	 * Render editors that ask for `editorView` with the DOM from now on, after
-	 * its renderer failed in this window. The setting keeps its value, and a
-	 * reload tries the renderer again.
+	 * Render editors that ask for `editorView` or `on` with the DOM from now on,
+	 * after its renderer failed in this window. The setting keeps its value, and
+	 * a reload tries the renderer again.
 	 */
 	public disableEditorView(): void {
 		if (!this._editorViewDisabled) {
