@@ -274,9 +274,9 @@ export class AgentsModeService extends Disposable implements IAgentsModeService 
 			this.workspaceService.updateWorkspaceTrust(false);
 		}
 		await this.workspaceService.showWorkspace(identifier, target.folderLocation);
-		if (trusted) {
-			this.workspaceService.updateWorkspaceTrust(true);
-		}
+		// The user may have trusted the folders when showing them prompted for it. The window can stay trusted all along,
+		// so no change of the window's trust brings the settings their trust: apply the folders' trust as it is now
+		this.workspaceService.updateWorkspaceTrust(trusted || await this.resolveTrust(target.trustUris));
 		return true;
 	}
 

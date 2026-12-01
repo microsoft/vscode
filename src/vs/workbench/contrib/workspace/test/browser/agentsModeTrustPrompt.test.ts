@@ -59,7 +59,7 @@ suite('Workspace trust prompt in Agents mode', () => {
 	suiteTeardown(() => configurationRegistry.deregisterConfigurations([configurationNode]));
 
 	/** An editor window on its folder `/window`, with the workbench's prompt to trust folders added to a trusted window. */
-	async function createWindow(trusted: readonly URI[]) {
+	async function createWindow(trusted: readonly URI[], answer = false) {
 		const logService = new NullLogService();
 		const fileService = disposables.add(new FileService(logService));
 		const fileSystemProvider = disposables.add(new InMemoryFileSystemProvider());
@@ -103,7 +103,7 @@ suite('Workspace trust prompt in Agents mode', () => {
 			new class extends mock<IDialogService>() {
 				override async confirm(confirmation: IConfirmation) {
 					prompts.push(confirmation.message);
-					return { confirmed: false };
+					return { confirmed: answer };
 				}
 			},
 			workspaceService,
@@ -149,6 +149,23 @@ suite('Workspace trust prompt in Agents mode', () => {
 			restricted: 'default',
 			restrictedSettingInFolder: true,
 			folderTrusted: false,
+		});
+	}));
+
+	test('applies the restricted settings of an untrusted session folder it shows once the user trusts it, and the window stays trusted', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const untrustedSession = joinPath(ROOT, 'untrusted-session');
+		const window = await createWindow([], true);
+		await window.fileService.writeFile(joinPath(untrustedSession, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [restrictedKey]: 'untrusted' })));
+		await window.agentsModeService.setActive(true);
+
+		await window.agentsModeService.showWorkspace({ folders: [{ uri: untrustedSession }] }, () => true);
+
+		assert.deepStrictEqual({ prompts: window.prompts, trustChanges: window.trustChanges, ...await trustState(window, untrustedSession) }, {
+			prompts: ['Do you trust the authors of the files in this folder?'],
+			trustChanges: [{ uris: [untrustedSession.path], trusted: true }],
+			restricted: 'untrusted',
+			restrictedSettingInFolder: true,
+			folderTrusted: true,
 		});
 	}));
 
