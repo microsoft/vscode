@@ -3295,7 +3295,7 @@ export class WorkspacePicker extends Disposable {
 
 	/**
 	 * The items of a picker restricted to its allowed folders ({@link IWorkspacePickerOptions.allowedFolders}): the folders,
-	 * New Worktree and the worktrees, with no recent workspace, no browse action and no No Workspace. Undefined for a picker that is not.
+	 * New Worktree and the worktrees, and No Workspace when offered, with no recent workspace and no browse action. Undefined for a picker that is not.
 	 */
 	protected _buildRestrictedItems(): IActionListItem<IWorkspacePickerItem>[] | undefined {
 		const allowedFolders = this._getAllowedFolders();
@@ -3305,7 +3305,7 @@ export class WorkspacePicker extends Disposable {
 		this._resolveSelectedAllowedFolder();
 		const folders = this._buildAllowedFolderItems(allowedFolders);
 		if (!folders.some(folder => folder.kind)) {
-			return this._withItemIcons(this._withNewWorktreeItem(folders.map(folder => folder.item)));
+			return this._withItemIcons(this._withNoWorkspaceItem(this._withNewWorktreeItem(folders.map(folder => folder.item))));
 		}
 
 		// The folder and New Worktree first, each with what it does below its name, as the Agents window's isolation picker
@@ -3320,7 +3320,7 @@ export class WorkspacePicker extends Disposable {
 		if (worktrees) {
 			items.push({ kind: ActionListItemKind.Separator, label: worktrees.title }, ...worktrees.items);
 		}
-		return this._withItemIcons(items);
+		return this._withItemIcons(this._withNoWorkspaceItem(items));
 	}
 
 	/** The folders the picker is restricted to; none restrict it. */

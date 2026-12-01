@@ -138,6 +138,11 @@ export interface INewSessionDraftHost {
 	 * otherwise its agent's isolation picker does, as in the Agents window. It does unless the host says otherwise.
 	 */
 	readonly offersNewWorktree?: IObservable<boolean>;
+	/**
+	 * Whether the composer offers a chat without a workspace (Chat) beside its {@link allowedFolders}, as in the Agents window.
+	 * It does not unless the host says so.
+	 */
+	readonly offersQuickChat?: IObservable<boolean>;
 	/** Opens a session the composer started in the background, in the composer's own window. */
 	openStartedSession(session: ISession): Promise<void>;
 	/**

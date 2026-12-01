@@ -3280,12 +3280,15 @@ suite('NewChatWidget', () => {
 			emptyWindowShowingSession: { allowedFolders: [], workbenchScope: URI.file('/shown') },
 			// A folder window in Agents mode showing all workspaces
 			folderWindowShowingAll: { allowedFolders: [], workbenchScope: undefined },
-			// A folder window in Agents mode showing only its own workspace, while it shows a quick chat
-			folderWindowShowingOwn: { allowedFolders: [URI.file('/own')], workbenchScope: undefined },
+			// A folder window in Agents mode showing only its own workspace, while it shows a quick chat: it offers Chat beside it
+			folderWindowShowingOwn: { allowedFolders: [URI.file('/own')], workbenchScope: undefined, offersQuickChat: true },
+			// A folder window in editor mode, which has no chat without a workspace
+			folderWindowInEditorMode: { allowedFolders: [URI.file('/own')], workbenchScope: URI.file('/own'), offersQuickChat: false },
 		};
-		const results = Object.fromEntries(Object.entries(cases).map(([name, composer]) => {
+		const results = Object.fromEntries(Object.entries(cases).map(([name, { offersQuickChat, ...composer }]: [string, { allowedFolders: URI[]; workbenchScope: URI | undefined; offersQuickChat?: boolean }]) => {
 			const widget = Object.assign(Object.create(NewChatWidget.prototype), {
 				_inEditorWindowHost: true,
+				_draftHost: { offersQuickChat: constObservable(offersQuickChat ?? false) },
 				_composesForAllSessions: constObservable(composesForAllSessions({ inEditorWindow: true, inChatArea: true, ...composer })),
 				_environment: constObservable(undefined),
 				_isWorkspacePickerQuickChat: constObservable(false),
@@ -3299,7 +3302,8 @@ suite('NewChatWidget', () => {
 		assert.deepStrictEqual(results, {
 			emptyWindowShowingSession: { composesForAllSessions: true, offersChat: !isWeb },
 			folderWindowShowingAll: { composesForAllSessions: true, offersChat: !isWeb },
-			folderWindowShowingOwn: { composesForAllSessions: false, offersChat: false },
+			folderWindowShowingOwn: { composesForAllSessions: false, offersChat: !isWeb },
+			folderWindowInEditorMode: { composesForAllSessions: false, offersChat: false },
 		});
 	});
 

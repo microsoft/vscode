@@ -1478,7 +1478,7 @@ export class NewChatWidget extends Disposable {
 				this._seedRequestedTarget(target);
 			} else if (folderUri) {
 				void this._createNewSession(folderUri);
-			} else if (this._inEditorWindow) {
+			} else if (this._inEditorWindow && !this._workspacePicker.isNoWorkspaceSelected()) {
 				const windowFolderUri = this._getEditorWindowFolder();
 				if (windowFolderUri) {
 					this._seedRequestedTarget({ folderUri: windowFolderUri });
@@ -2802,8 +2802,8 @@ export class NewChatWidget extends Disposable {
 	}
 
 	selectNoWorkspace(options?: ICreateNewSessionOptions, selectionOptions?: ISelectNoWorkspaceOptions): ISession | undefined {
-		// Only the Agents window has chats without a workspace
-		if (this._inEditorWindow) {
+		// Only the Agents window, and the composers whose host offers one, have chats without a workspace
+		if (this._inEditorWindow && this._draftHost?.offersQuickChat?.get() !== true) {
 			return undefined;
 		}
 		this._pendingPreferredUpgrade.clear();
@@ -2886,7 +2886,7 @@ export class NewChatWidget extends Disposable {
 	}
 
 	private _getNoWorkspaceOption(): IWorkspacePickerNoWorkspaceOption | undefined {
-		if (this._inEditorWindow) {
+		if (this._inEditorWindow && this._draftHost?.offersQuickChat?.get() !== true) {
 			return undefined;
 		}
 		const isWorkspacePickerQuickChat = this._isWorkspacePickerQuickChat.get();
