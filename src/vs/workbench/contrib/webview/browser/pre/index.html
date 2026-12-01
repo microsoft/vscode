@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-8sQ1BG9gIWaxdTjatphdaSY9KeTKogJcnlZYzR82ysE=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-JQzF7adqknOHCBbJgzpAu7m161a+efNHhhiQ/wnc8tU=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -1291,18 +1291,24 @@
 						}
 
 						const isKeyboardContextMenu = Date.now() - lastKeyboardContextMenuRequest < 1000;
-						if (!isKeyboardContextMenu && (e.pointerType === 'touch' || (touchOnly.matches && e.button !== 2))) {
+						if (e.pointerType === 'touch' || (!isKeyboardContextMenu && touchOnly.matches && e.button !== 2)) {
 							// Keep the platform's native text-selection menu on touch devices.
-							// `pointerType === 'touch'` covers a long-press. The media query
-							// check also covers the second `contextmenu` Chrome for Android
-							// fires when a dragged selection handle is released: it reports
-							// `pointerType: 'mouse'` and `button: -1`, so the event itself
-							// carries no touch information. `button !== 2` keeps the workbench
-							// menu for a real right-click from a mouse attached to a touch
-							// device, and a recent ContextMenu-key / Shift+F10 keydown keeps
-							// it for keyboard-invoked menus, which look the same as a handle
-							// release.
+							// `pointerType === 'touch'` covers a long-press, and it wins over
+							// a recent keyboard request: a keyboard-invoked menu never reports
+							// touch input. The media query check also covers the second
+							// `contextmenu` Chrome for Android fires when a dragged selection
+							// handle is released: it reports `pointerType: 'mouse'` and
+							// `button: -1`, so the event itself carries no touch information.
+							// `button !== 2` keeps the workbench menu for a real right-click
+							// from a mouse attached to a touch device, and a recent
+							// ContextMenu-key / Shift+F10 keydown keeps it for
+							// keyboard-invoked menus, which look the same as a handle release.
 							return;
+						}
+						if (isKeyboardContextMenu) {
+							// The keyboard request has been served; forget it so a touch
+							// gesture that follows is not mistaken for keyboard input.
+							lastKeyboardContextMenuRequest = 0;
 						}
 
 						e.preventDefault();
