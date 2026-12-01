@@ -1049,8 +1049,12 @@ suite('SessionsTitleBarWidget', () => {
 	test('ellipsizes long workspace and branch names in the command center, with compact icons', () => {
 		const commandCenter = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		disposables.add(toDisposable(() => commandCenter.remove()));
-		commandCenter.classList.add('command-center');
+		commandCenter.classList.add('monaco-workbench', 'command-center');
 		commandCenter.style.setProperty('--vscode-codiconFontSize-compact', '12px');
+		// The workbench's codicon size, which loads after the title's styles in a window
+		const workbenchCodiconSize = mainWindow.document.head.appendChild(mainWindow.document.createElement('style'));
+		workbenchCodiconSize.textContent = `.monaco-workbench .codicon[class*='codicon-'] { font-size: 16px; }`;
+		disposables.add(toDisposable(() => workbenchCodiconSize.remove()));
 		const container = commandCenter.appendChild(mainWindow.document.createElement('div'));
 		container.classList.add('agent-sessions-titlebar-container');
 		container.style.width = '300px';
