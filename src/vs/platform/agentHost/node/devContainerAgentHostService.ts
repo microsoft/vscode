@@ -1608,8 +1608,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
 		const available = await this._getAvailableEngines();
-		// With one engine, there is no other engine to keep using.
-		const existing = source !== undefined && available.length > 1 ? (await this._findExistingEngine(source, available)).existing : undefined;
+		// With Docker alone, there is no other engine to keep using. A WSLc container is reported even without Docker, since
+		// clients that do not create new WSLc containers still keep using existing ones.
+		const existing = source !== undefined && (available.length > 1 || available.includes('wslc')) ? (await this._findExistingEngine(source, available)).existing : undefined;
 		return { available, ...(existing ? { existing } : {}) };
 	}
 

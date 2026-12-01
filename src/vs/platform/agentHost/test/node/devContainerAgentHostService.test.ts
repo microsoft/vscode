@@ -2205,9 +2205,13 @@ suite('Dev Container Agent Host Main Service', () => {
 			}
 		}());
 		const before = await service.getEngines('/workspace');
+		service.engineExecutables = { wslc: 'C:\\WSL\\wslc.exe' };
+		const wslcOnly = { workspace: await service.getEngines('/workspace'), otherWorkspace: await service.getEngines('/other-workspace') };
 		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
 		assert.deepStrictEqual({
 			dockerOnly: before,
+			// Clients that do not create new WSLc containers keep using an existing one.
+			wslcOnly,
 			available: await service.getEngines(),
 			workspace: await service.getEngines('/workspace'),
 			stateOnlyWorkspace: await service.getEngines('/state-workspace'),
@@ -2217,6 +2221,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			sample: await service.getEngines({ sampleId: 'node' }),
 		}, {
 			dockerOnly: { available: ['docker'] },
+			wslcOnly: { workspace: { available: ['wslc'], existing: 'wslc' }, otherWorkspace: { available: ['wslc'] } },
 			available: { available: ['docker', 'wslc'] },
 			workspace: { available: ['docker', 'wslc'], existing: 'wslc' },
 			stateOnlyWorkspace: { available: ['docker', 'wslc'], existing: 'wslc' },
