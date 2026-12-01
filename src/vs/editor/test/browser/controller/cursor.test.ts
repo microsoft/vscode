@@ -5161,6 +5161,7 @@ suite('Editor Controller', () => {
  				return model.getLineContent(1);
 			});
 			assert.deepStrictEqual(actual, testCases.map(testCase => testCase.expected));
+		});
 	});
 
 	test('issue #6841: Auto closing brackets should balance brackets', () => {
