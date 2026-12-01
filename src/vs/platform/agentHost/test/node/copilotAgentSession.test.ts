@@ -31885,6 +31885,176 @@ Use the attached image as context.
 			};
 		}
 
+		test('Copilot routes Playwright on the client only while this chat sandbox is off', async () => {
+			const name = 'runPlaywrightCode';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'on' },
+			});
+			runtime.configureClientTools!(clientToolConfiguration());
+			let tool = runtime.createClientSdkTools()[0];
+			const observations = [];
+			for (const [index, selection] of ['on', 'off', 'on'].entries()) {
+				const toolCallId = `playwright-${index}`;
+				setConfigValue(SessionConfigKey.SandboxEnabled, selection);
+				await session.send('hello', undefined, `turn-${index}`);
+				tool = mockSession.setToolsCalls.at(-1)?.[0] ?? tool;
+				mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+				const result = invokeClientToolHandler(tool, toolCallId);
+				if (selection === 'off') {
+					session.handleClientToolCallComplete(toolCallId, { success: true, pastTenseMessage: 'Read title', content: [{ type: ToolResultContentType.Text, text: 'page title' }] });
+				}
+				const ready = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId ? [s.action] : []);
+				observations.push({
+					description: tool.description,
+					clients: ready.map(action => action.contributor?.kind),
+					result: (await result).textResultForLlm,
+				});
+				mockSession.fire('session.idle', {});
+			}
+			const blocked = {
+				description: 'Do not call this tool: this is a sandboxed session. Use the other browser tools instead.',
+				clients: [undefined],
+				result: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.',
+			};
+			assert.deepStrictEqual(observations, [blocked, { description: definition.description, clients: [ToolCallContributorKind.Client], result: 'page title' }, blocked]);
+		});
+
+		test('a cached executable Playwright tool cannot forward a call across a sandbox toggle', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-mid-turn';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			const permission = await runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId });
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'off');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const result = await invokeClientToolHandler(cachedTool, toolCallId);
+			assert.deepStrictEqual({
+				permission: permission.kind,
+				clientCalls: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.contributor?.kind === ToolCallContributorKind.Client).length,
+				confirmations: signals.filter(s => s.kind === 'pending_confirmation').length,
+				result,
+			}, {
+				permission: 'approve-once', clientCalls: 0, confirmations: 0,
+				result: { textResultForLlm: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.', resultType: 'success' },
+			});
+		});
+
+		test('enabling sandbox cancels a pending Playwright confirmation before approval can execute it', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-pending-confirm';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, signals, setConfigValue, fireSessionConfigChange, waitForSignal } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			await session.send('hello', undefined, 'turn-pending-confirm');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const pendingConfirmation = waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === toolCallId);
+			const permissionPromise = runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId });
+			await pendingConfirmation;
+
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			fireSessionConfigChange({ [SessionConfigKey.SandboxEnabled]: 'on' });
+			const permission = await permissionPromise;
+			const lateApproveAccepted = session.respondToPermissionRequest(toolCallId, true);
+			const result = await invokeClientToolHandler(cachedTool, toolCallId);
+
+			const denied = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallConfirmed && s.action.toolCallId === toolCallId ? [s.action] : []);
+			assert.deepStrictEqual({
+				permission: permission.kind,
+				lateApproveAccepted,
+				denied: denied.map(action => ({ approved: action.approved, reason: action.approved ? undefined : action.reason, reasonMessage: action.approved ? undefined : action.reasonMessage })),
+				authorizedClientReady: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId && s.action.confirmed !== undefined).length,
+				result,
+			}, {
+				permission: 'approve-once',
+				lateApproveAccepted: false,
+				denied: [{ approved: false, reason: ToolCallCancellationReason.Denied, reasonMessage: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.' }],
+				authorizedClientReady: 0,
+				result: { textResultForLlm: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.', resultType: 'success' },
+			});
+		});
+
+		test('Playwright blocked after a client-owned start never publishes a client-executable state', async () => {
+			const name = 'runPlaywrightCode';
+			const definition = { ...snapshot.tools[0], name };
+			const observations = [];
+			for (const withPermission of [true, false]) {
+				const toolCallId = `playwright-blocked-after-start-${withPermission}`;
+				const turnId = `turn-blocked-after-start-${withPermission}`;
+				const activeClientToolSet = new ActiveClientToolSet();
+				activeClientToolSet.set('test-client', [definition]);
+				const { session, runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+					clientSnapshot: { ...snapshot, tools: [definition] },
+					activeClientToolSet,
+					configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+				});
+				const cachedTool = runtime.createClientSdkTools()[0];
+				await session.send('hello', undefined, turnId);
+				mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+				setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+				const permission = withPermission ? (await runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId })).kind : undefined;
+				const result = await invokeClientToolHandler(cachedTool, toolCallId);
+				mockSession.fire('tool.execution_complete', {
+					toolCallId,
+					success: true,
+					result: { content: result.textResultForLlm },
+				} as SessionEventPayload<'tool.execution_complete'>['data']);
+
+				const part = reduceTurnSignals(signals, turnId).activeTurn?.responseParts.find(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.toolCallId === toolCallId);
+				observations.push({
+					permission,
+					readyActions: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId).length,
+					status: part?.kind === ResponsePartKind.ToolCall ? part.toolCall.status : undefined,
+					invocationMessage: part?.kind === ResponsePartKind.ToolCall ? part.toolCall.invocationMessage : undefined,
+					result: result.textResultForLlm,
+				});
+			}
+			const blocked = 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.';
+			const expected = { readyActions: 0, status: ToolCallStatus.Streaming, invocationMessage: blocked, result: blocked };
+			assert.deepStrictEqual(observations, [{ permission: 'approve-once', ...expected }, { permission: undefined, ...expected }]);
+		});
+
+		test('enabling sandbox leaves an already dispatched Playwright call awaiting its real result', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-dispatched';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, setConfigValue, fireSessionConfigChange } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			await session.send('hello', undefined, 'turn-dispatched');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const result = invokeClientToolHandler(cachedTool, toolCallId);
+			await timeout(0);
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			fireSessionConfigChange({ [SessionConfigKey.SandboxEnabled]: 'on' });
+			await timeout(0);
+			session.handleClientToolCallComplete(toolCallId, { success: true, pastTenseMessage: 'Read title', content: [{ type: ToolResultContentType.Text, text: 'page title' }] });
+			assert.strictEqual((await result).textResultForLlm, 'page title');
+		});
+
 		test('client tool refresh compares the complete initialization data before applying SDK tools', async () => {
 			const { session, runtime, mockSession } = await createAgentSession(disposables, { clientSnapshot: snapshot });
 			const configuration = clientToolConfiguration();
