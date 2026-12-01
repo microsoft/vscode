@@ -115,7 +115,13 @@ end
 # Sent right before executing an interactive command.
 # Marks the beginning of command output.
 function __vsc_cmd_executed --on-event fish_preexec
-	__vsc_esc E (__vsc_escape_value "$argv") $__vsc_nonce
+	set -l value (__vsc_escape_value "$argv")
+	# Leave the nonce off when the sequence would end early, as the nonce would then print as text
+	if __vsc_ends_sequence $value
+		__vsc_esc E $value
+	else
+		__vsc_esc E $value $__vsc_nonce
+	end
 	__vsc_esc C
 
 	# Creates a marker to indicate a command was run.
@@ -133,10 +139,16 @@ function __vsc_escape_value
 	# replacements keep this working without the regex-easyesc feature.
 	if string match --quiet --regex -- '[\x01-\x1f]' $parts
 		for code in 01 02 03 04 05 06 07 08 09 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f
-			set parts (string replace --all -- (printf "\\x$code") "\\x$code" $parts)
+			set parts (string replace --all -- (builtin printf "\\x$code") "\\x$code" $parts)
 		end
 	end
 	string join -- \n $parts
+end
+
+# Whether an escaped value still contains a C1 control, which ends the sequence early. The escaper
+# already hex-encodes the lower control characters.
+function __vsc_ends_sequence
+	string match --quiet --regex -- '[\x{80}-\x{9f}]' $argv
 end
 
 # Sent right after an interactive command has finished executing.
@@ -187,7 +199,7 @@ function __vsc_update_cwd --on-event fish_prompt
 	set -l value (__vsc_escape_value "$PWD")
 	# Leave the nonce off when the sequence would end early, like at a C1 control, as the nonce would
 	# then print as text
-	if string match --quiet --regex -- '[\x07\x18\x1a\x1b\x{80}-\x{9f}]' $value
+	if __vsc_ends_sequence $value
 		__vsc_esc P Cwd=$value
 	else
 		__vsc_esc P Cwd=$value $__vsc_nonce
