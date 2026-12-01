@@ -114,7 +114,7 @@ import { getSessionsTelemetryEnvironmentId, logSessionsInteraction } from '../..
 import { getInboxPullRequestMergeOperation, getSessionInboxDescription, getSessionInboxSection, SessionInboxSection } from '../../common/sessionInbox.js';
 import { getSessionPullRequests } from '../../common/github/sessionGitHubReferences.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
-import { ISessionTagsService } from '../sessionTagsService.js';
+import { ISessionTagsEntry, ISessionTagsService } from '../sessionTagsService.js';
 import { ISessionViewsService } from '../sessionViewsService.js';
 import { getSessionQueryFacts } from '../sessionQueryFacts.js';
 import { isEmptySessionQuery, ISessionQuery, matchesSessionQuery } from '../../common/sessionQuery.js';
@@ -883,7 +883,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			reportExternalApplicationBadgeModeExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING),
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
-			getTagsAndPriority: (session, reader) => this._tagsPrototype.read(reader) ? this._sessionTagsService.getEntry(session.sessionId, reader) : undefined,
+			getTagsAndPriority: (session, reader) => this.getShownTagsAndPriority(session, reader),
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
@@ -1260,6 +1260,15 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
+		// Tags prototype: `#` edits the tags and `!` the priority of the focused sessions, by the typed character so they
+		// work on any keyboard layout, before type-to-navigate sees them.
+		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			if (!this._tagsPrototype.get() || event.isComposing || event.ctrlKey || event.metaKey || (event.key !== '#' && event.key !== '!')) {
+				return;
+			}
+			DOM.EventHelper.stop(event, true);
+			this.commandService.executeCommand(event.key === '#' ? 'sessions.prototype.editTags' : 'sessions.prototype.pickPriority');
+		}, true));
 		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
 			if (!this.isInboxLayout() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
 				|| (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || !DOM.isHTMLElement(event.target)) {
@@ -1655,6 +1664,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._register(autorun(reader => {
 			if (this._tagsPrototype.read(reader)) {
 				this._sessionViewsService.effectiveQuery.read(reader);
+				this._sessionViewsService.activeView.read(reader);
 				this._sessionTagsService.entries.read(reader);
 			}
 			this.scheduleListUpdate();
@@ -1876,6 +1886,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.searchFilter.invalidate();
 
 		const viewQuery = this._tagsPrototype.get() ? this._sessionViewsService.effectiveQuery.get() : undefined;
+		const groupsByPriority = this.isGroupedByPriority();
 		const modelInput: ISessionsListModelInput = {
 			now: Date.now(),
 			sessions: this.sessions,
@@ -1903,7 +1914,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			groupExternalSessions: this.groupExternalSessions,
 			showEmptyDefaultGroups: this.configurationService.getValue<boolean>(SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING) === true,
 			someProviderSupportsQuickChats: this._someProviderSupportsQuickChats(),
-			workspaceGroupCapped: this.workspaceGroupCapped,
+			// A saved view lists every session it matches: capping would hide what the view was made to show.
+			workspaceGroupCapped: this.workspaceGroupCapped && (!viewQuery || isEmptySessionQuery(viewQuery)),
 			sessionGroupLimit: this.sessionGroupLimit.get(),
 			expandedMoreFolders: this.expandedMoreFolders,
 			openWindowSourceFolder: this.openWindowSourceFolder,
@@ -1951,6 +1963,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			hasFindPattern: this.hasFindPattern,
 			expandForSearch,
 			collapseStateToRestore,
+			getSessionPriority: groupsByPriority ? session => this._sessionTagsService.getEntry(session.sessionId)?.priority : undefined,
 			matchesSearch: this.hasFindPattern
 				? (session, searchContext) => !!this.searchFilter.getMatchForSession(session, () => this.getSessionSearchDocument(session, searchContext))
 				: undefined,
@@ -5005,6 +5018,41 @@ export class SessionsList extends Disposable implements ISessionsList {
 	unpinSession(session: ISession): void {
 		this._sessionsListModelService.unpinSession(session);
 		this.revealOpenChatRow(session);
+	}
+
+	/** Whether the active view of the tags prototype sections the list by priority. */
+	private isGroupedByPriority(reader?: IReader): boolean {
+		return this._tagsPrototype.read(reader) && !this.isInboxLayout() && this._sessionViewsService.activeView.read(reader).groupBy === 'priority';
+	}
+
+	/** The tags and priority a row shows: without what its view or section already says, which every row of it has. */
+	private getShownTagsAndPriority(session: ISession, reader: IReader | undefined): ISessionTagsEntry | undefined {
+		if (!this._tagsPrototype.read(reader)) {
+			return undefined;
+		}
+		let entry = this._sessionTagsService.getEntry(session.sessionId, reader);
+		if (entry?.priority !== undefined && this.isGroupedByPriority(reader)) {
+			entry = { tags: entry.tags };
+		}
+		const query = this._sessionViewsService.effectiveQuery.read(reader);
+		const implied = new Set(query.alternatives.length === 1
+			? query.alternatives[0].filter(clause => clause.field === 'tag' && !clause.negated && clause.values.length === 1).map(clause => clause.values[0])
+			: []);
+		return entry && implied.size ? { ...entry, tags: entry.tags.filter(tag => !implied.has(tag)) } : entry;
+	}
+
+	/** How many sessions outside `query` need the user: they wait for input or failed. */
+	countSessionsNeedingInputOutsideQuery(query: ISessionQuery): number {
+		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
+		let count = 0;
+		for (const session of this.sessions) {
+			const status = session.status.get();
+			if ((status === SessionStatus.NeedsInput || status === SessionStatus.Error) && !session.isArchived.get() && this.isSessionInScope(session)
+				&& this.filters.matches(session, ignoreEnvironmentExclusions) && !this.matchesSessionView(session, query)) {
+				count++;
+			}
+		}
+		return count;
 	}
 
 	/** How many sessions the list holds that match `query`, before presentation caps and reveals. */

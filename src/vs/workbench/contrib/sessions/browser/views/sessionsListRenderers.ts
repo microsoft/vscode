@@ -356,21 +356,24 @@ export interface ISessionsTreeDelegateLayoutOptions {
 	readonly getHeaderGap?: (section: ISessionSection) => number;
 }
 
-/** Renders the priority and tags of the tags prototype as small labels, most urgent information first. */
-function renderSessionTagsAndPriority(container: HTMLElement, entry: ISessionTagsEntry): void {
-	if (entry.priority === undefined && entry.tags.length === 0) {
-		return;
-	}
+/** Renders the priority of the tags prototype as a small colored label. */
+function renderSessionPriority(container: HTMLElement, priority: number): void {
+	const element = DOM.append(container, $(`span.session-priority.session-priority-${priority}`, { 'aria-hidden': 'true' }));
+	element.textContent = `P${priority}`;
+	element.style.setProperty('--session-tag-color', asCssVariable(SESSION_PRIORITY_COLORS[priority]));
+}
+
+/** Renders up to two tags of the tags prototype; tags that do not fit wrap onto a hidden line. */
+function renderSessionTags(container: HTMLElement, tags: readonly string[]): void {
 	const element = DOM.append(container, $('span.session-tags', { 'aria-hidden': 'true' }));
-	if (entry.priority !== undefined) {
-		const priority = DOM.append(element, $(`span.session-priority.session-priority-${entry.priority}`));
-		priority.textContent = `P${entry.priority}`;
-		priority.style.setProperty('--session-tag-color', asCssVariable(SESSION_PRIORITY_COLORS[entry.priority]));
-	}
-	for (const tag of entry.tags) {
+	const maxTags = 2;
+	for (const tag of tags.slice(0, maxTags)) {
 		const tagElement = DOM.append(element, $('span.session-tag'));
 		tagElement.textContent = `#${tag}`;
 		tagElement.style.setProperty('--session-tag-color', asCssVariable(getSessionTagColor(tag)));
+	}
+	if (tags.length > maxTags) {
+		DOM.append(element, $('span.session-tag-more', undefined, `+${tags.length - maxTags}`));
 	}
 }
 
@@ -1930,8 +1933,9 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}
 
 			const tagsAndPriority = this.rowConfig.getTagsAndPriority?.(element, reader);
-			if (tagsAndPriority) {
-				renderSessionTagsAndPriority(template.detailsRow, tagsAndPriority);
+			// Only urgent priorities earn a badge; P2 and P3 are the quiet default.
+			if (tagsAndPriority?.priority !== undefined && tagsAndPriority.priority <= 1) {
+				renderSessionPriority(template.detailsRow, tagsAndPriority.priority);
 			}
 
 			if (searchHint) {
@@ -1974,6 +1978,11 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				timeDisposable.value = toDisposable(() => targetWindow.clearInterval(interval));
 			} else {
 				timeDisposable.clear();
+			}
+
+			// Tags come last: those that do not fit drop out whole at the end of the row. Working and waiting rows show their status instead.
+			if (tagsAndPriority?.tags.length && !hideDetails) {
+				renderSessionTags(template.detailsRow, tagsAndPriority.tags);
 			}
 		}));
 

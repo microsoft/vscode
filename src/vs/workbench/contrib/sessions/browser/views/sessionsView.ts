@@ -1103,6 +1103,7 @@ export class SessionsView extends ViewPane {
 		const tagsPrototype = observableConfigValue(SESSIONS_PROTOTYPE_TAGS_SETTING, false, this.configurationService);
 		const bar = this.viewsBar = this._register(this.instantiationService.createInstance(SessionViewsBar, container, {
 			countSessions: query => sessionsControl.countSessionsMatchingQuery(query),
+			countSessionsNeedingInputOutside: query => sessionsControl.countSessionsNeedingInputOutsideQuery(query),
 			onDidChangeSessions: sessionsControl.onDidUpdate,
 			getWorkspaceLabels: () => sessionsControl.getSessionWorkspaceLabels(),
 			focusList: () => sessionsControl.focus(),

@@ -453,6 +453,7 @@ export function groupSessionsForList(
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
 	listedWorkspaceLabels: readonly string[] = [],
 	nowMs?: number,
+	getPriority?: (session: ISession) => number | undefined,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -489,6 +490,9 @@ export function groupSessionsForList(
 	}
 
 	const groupRegular = (): ISessionSection[] => {
+		if (getPriority && grouping !== SessionsGrouping.Inbox) {
+			return groupByPriority(regular, getPriority);
+		}
 		if (grouping === SessionsGrouping.Workspace && workspaces) {
 			return groupByWorkspaces(regular, workspaces);
 		} else if (grouping === SessionsGrouping.Inbox) {
@@ -872,6 +876,31 @@ export function getNewSessionSources(sessions: readonly ISession[], sessionsProv
 		}
 	}
 	return [...sources.values()].sort((a, b) => compareSessionEnvironments(a.environment, b.environment));
+}
+
+/** The sections of priority grouping of the tags prototype, most urgent first. */
+export const PRIORITY_SECTION_IDS: readonly string[] = ['priority:0', 'priority:1', 'priority:2', 'priority:3', 'priority:none'];
+
+function getPrioritySectionLabel(id: string): string {
+	switch (id) {
+		case 'priority:0': return localize('prioritySection0', "P0 · Urgent");
+		case 'priority:1': return localize('prioritySection1', "P1 · High");
+		case 'priority:2': return localize('prioritySection2', "P2 · Medium");
+		case 'priority:3': return localize('prioritySection3', "P3 · Low");
+		default: return localize('prioritySectionNone', "No Priority");
+	}
+}
+
+/** Sections sessions by their priority, keeping their sorted order within each. */
+export function groupByPriority(sessions: readonly ISession[], getPriority: (session: ISession) => number | undefined): ISessionSection[] {
+	const buckets = new Map<string, ISession[]>(PRIORITY_SECTION_IDS.map(id => [id, []]));
+	for (const session of sessions) {
+		const priority = getPriority(session);
+		buckets.get(priority === undefined ? 'priority:none' : `priority:${priority}`)?.push(session);
+	}
+	return PRIORITY_SECTION_IDS
+		.filter(id => buckets.get(id)!.length > 0)
+		.map(id => ({ id, label: getPrioritySectionLabel(id), sessions: buckets.get(id)! }));
 }
 
 /** Maximum number of sessions shown in the "Recent" date section. */

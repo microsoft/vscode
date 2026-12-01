@@ -827,23 +827,32 @@
 			text-overflow: ellipsis;
 		}
 
-		/* Priority and tags of the tags prototype: the priority stays, the tags give way when the row is narrow. */
+		/* Priority and tags of the tags prototype. Labels that do not fit wrap onto a hidden second line, so a narrow row drops whole tags rather than cutting one. */
 		.session-tags {
 			display: flex;
-			gap: var(--vscode-spacing-size40);
+			flex-wrap: wrap;
+			/* Give way long before the status and time do. */
+			flex: 0 1000 auto;
+			gap: 0 var(--vscode-spacing-size40);
 			min-width: 0;
+			height: 15px;
 			overflow: hidden;
 			white-space: nowrap;
 
-			.session-priority,
 			.session-tag {
+				flex-shrink: 0;
 				color: var(--session-tag-color);
 			}
 
-			.session-priority {
+			.session-tag-more {
 				flex-shrink: 0;
-				font-weight: 600;
 			}
+		}
+
+		.session-priority {
+			flex-shrink: 0;
+			color: var(--session-tag-color);
+			font-weight: 600;
 		}
 
 		.session-separator {

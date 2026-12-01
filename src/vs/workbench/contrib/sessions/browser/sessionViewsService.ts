@@ -21,9 +21,12 @@ export interface ISessionView {
 	readonly query: string;
 	/** Codicon id. */
 	readonly icon?: string;
+	/** Sections the list by priority while the view shows, instead of the list's grouping. */
+	readonly groupBy?: 'priority';
 }
 
 export const ALL_SESSIONS_VIEW_ID = 'all';
+export const FOCUS_SESSIONS_VIEW_ID = 'focus';
 
 export const ISessionViewsService = createDecorator<ISessionViewsService>('sessionViewsService');
 
@@ -40,7 +43,7 @@ export interface ISessionViewsService {
 	setActiveView(id: string): void;
 	setDraftQuery(query: string | undefined): void;
 	createView(label: string, query: string, icon?: string): ISessionView;
-	updateView(id: string, change: Partial<Pick<ISessionView, 'label' | 'query' | 'icon'>>): void;
+	updateView(id: string, change: Partial<Pick<ISessionView, 'label' | 'query' | 'icon' | 'groupBy'>>): void;
 	deleteView(id: string): void;
 	moveView(id: string, index: number): void;
 	/** Adds views, such as from a development catalog, when the profile has never changed its views. */
@@ -49,11 +52,18 @@ export interface ISessionViewsService {
 
 function getPresetViews(): ISessionView[] {
 	return [
-		{ id: ALL_SESSIONS_VIEW_ID, label: localize('view.all', "All"), query: '', icon: 'list-flat' },
-		{ id: 'needs-me', label: localize('view.needsMe', "Needs Me"), query: 'status:needs-input,error OR is:unread', icon: 'bell-dot' },
-		{ id: 'focus', label: localize('view.focus', "P0-P1"), query: 'priority:<=p1', icon: 'flame' },
-		{ id: 'untriaged', label: localize('view.untriaged', "Untriaged"), query: 'priority:none -is:quick', icon: 'inbox' },
-		{ id: 'stale', label: localize('view.stale', "Stale"), query: 'updated:>1w', icon: 'history' },
+		{ id: ALL_SESSIONS_VIEW_ID, label: localize('view.all', "All Sessions"), query: '', icon: 'list-flat' },
+		{ id: FOCUS_SESSIONS_VIEW_ID, label: localize('view.focus', "Focus"), query: 'priority:<=p1 OR status:needs-input,error OR is:pinned', icon: 'target', groupBy: 'priority' },
+	];
+}
+
+/** Starting points offered when creating a view, rather than tabs everyone gets. */
+export function getSessionViewTemplates(): readonly Omit<ISessionView, 'id'>[] {
+	return [
+		{ label: localize('template.needsMe', "Needs Me"), query: 'status:needs-input,error OR is:unread', icon: 'bell-dot' },
+		{ label: localize('template.untriaged', "Untriaged"), query: 'priority:none -is:quick updated:<1w', icon: 'inbox' },
+		{ label: localize('template.stale', "Stale"), query: 'updated:>1w -is:pinned', icon: 'history' },
+		{ label: localize('template.prsOpen', "Open Pull Requests"), query: 'pr:open', icon: 'git-pull-request' },
 	];
 }
 
@@ -137,7 +147,7 @@ export class SessionViewsService extends Disposable implements ISessionViewsServ
 		return view;
 	}
 
-	updateView(id: string, change: Partial<Pick<ISessionView, 'label' | 'query' | 'icon'>>): void {
+	updateView(id: string, change: Partial<Pick<ISessionView, 'label' | 'query' | 'icon' | 'groupBy'>>): void {
 		this._writeViews(this._views.get().map(view => view.id === id ? { ...view, ...change } : view));
 	}
 
