@@ -30,6 +30,7 @@ import { ChatEditorView } from '../../../../browser/chatEditor/chatEditor.js';
 import { ChatEditorContent } from '../../../../browser/chatEditor/chatEditorContent.js';
 import { ChatGroupView } from '../../../../browser/parts/chatGroupView.js';
 import { SessionsList } from '../../../../browser/views/sessionsList.js';
+import { SessionChatItemRenderer, SessionItemRenderer } from '../../../../browser/views/sessionsListRenderers.js';
 import { ISessionsViewLocator, SessionsView } from '../../../../browser/views/sessionsView.js';
 import { SessionArchiveNudge } from '../../../../browser/chat/sessionArchiveNudge.js';
 import { SessionChatInputToolbar } from '../../../../browser/chat/sessionChatInputToolbar.js';
@@ -60,9 +61,9 @@ import '../../browser/agentsViewProviders.contribution.js';
  */
 const CORE_SERVICES = new Set([
 	'accessibilityService', 'accessibilitySignalService', 'accountPolicyGateService', 'actionWidgetService', 'actionViewItemService', 'agentHostConnectionsService',
-	'agentHostEnablementService', 'agentHostService', 'agentPluginService', 'agentSessions', 'assignmentService', 'chatAgentNameService', 'chatAgentService', 'chatAttachmentResolveService',
+	'agentHostEnablementService', 'agentHostService', 'agentPluginService', 'agentSessions', 'agentsModeService', 'assignmentService', 'chatAgentNameService', 'chatAgentService', 'chatAttachmentResolveService', 'IContextPickService',
 	'chatEditingService', 'chatEntitlementService', 'chatModeService', 'chatOpenDiagnosticsService', 'chatPetService', 'chatService', 'chatSessionsService', 'chatSideChatService',
-	'chatSlashCommandService', 'chatSubmitRequestHandlerService', 'chatTipService', 'chatViewHostService', 'chatWidgetHistoryService',
+	'chatSlashCommandService', 'chatSubmitRequestHandlerService', 'chatTipService', 'chatViewHostService', 'chatViewSessionsListService', 'chatWidgetHistoryService',
 	'chatWidgetService', 'clipboardService', 'commandService', 'configurationService', 'contextKeyService', 'contextMenuService', 'contextService',
 	'contextViewService', 'defaultAccountService', 'dialogService', 'editorGroupsService', 'editorService', 'environmentService', 'extensionService', 'externalUriOpenerService',
 	'fileDialogService', 'fileService', 'IFileDecorationsService', 'hostService', 'hoverService', 'IAuthenticationService', 'IChatService', 'IChatWidgetHistoryService',
@@ -103,7 +104,7 @@ function editorWindowSessionsSingletons(): readonly IEditorWindowSessionsSinglet
  * their services are checked as they are created, not as the views that create them are.
  */
 const SESSIONS_UI = [
-	SessionsView, SessionsList, ChatView, ChatGroupView, ChatEditorView, ChatEditorContent, NewChatWidget, NewChatInSessionWidget, SharedChatInputComposer, AgentsChatViewHost, EditorWindowChatPartService,
+	SessionsView, SessionsList, SessionItemRenderer, SessionChatItemRenderer, ChatView, ChatGroupView, ChatEditorView, ChatEditorContent, NewChatWidget, NewChatInSessionWidget, SharedChatInputComposer, AgentsChatViewHost, EditorWindowChatPartService,
 	NewChatView, SessionChatInputToolbar, SessionInputBanners, SessionArchiveNudge, SessionStatusIcon, ResponseSelectionSideChatController,
 	SessionHeader, ChatCompositeBar, ChatHeader, ChatViewSessionActivityBar, RemoteHostUnavailableEmptyState, ChatReadOnlyBanner, SessionRemoteConnection,
 	SessionsListNotification, SessionsInboxScope, SessionStorageCleanupNotice, SessionsListFilters,

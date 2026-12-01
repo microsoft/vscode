@@ -60,6 +60,10 @@
 	color: var(--vscode-modernSideBar-foreground, var(--modern-ui-sidebar-foreground, var(--vscode-surface-foreground))) !important;
 }
 
+.monaco-workbench.modern-ui.floating-panels :is(.part.sidebar, .part.auxiliarybar) > .content {
+	background-color: var(--modern-ui-opaque-sidebar-background, var(--vscode-modernSideBar-background, var(--modern-ui-sidebar-background, var(--vscode-sideBar-background))));
+}
+
 /*
  * The primary side bar meets the activity bar rail flush, so the two read as one connected
  * surface: the facing edge drops its gap and its rounded corners, and gives up its border so

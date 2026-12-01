@@ -106,8 +106,6 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_
 | Name | Type | Default | Allowed Values | Description |
 |------|------|---------|----------------|-------------|
 | `VSCODE_QUALITY` | string | `insider` | `exploration`, `insider`, `stable` | Build quality channel |
-| `NPM_REGISTRY` | string | `https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/npm/registry/` | any URL | Custom npm registry |
-| `CARGO_REGISTRY` | string | `sparse+https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/Cargo/index/` | any URL | Custom Cargo registry |
 | `VSCODE_BUILD_WIN32` | boolean | `true` | `true`, `false` | Build Windows x64 |
 | `VSCODE_BUILD_WIN32_ARM64` | boolean | `true` | `true`, `false` | Build Windows arm64 |
 | `VSCODE_BUILD_LINUX` | boolean | `true` | `true`, `false` | Build Linux x64 |
@@ -158,7 +156,7 @@ node .github/skills/azure-pipelines/azure-pipeline.ts status --watch 60
 | `--branch <name>` | Filter builds by branch name (shows last 20 builds for branch) |
 | `--reason <reason>` | Filter builds by reason: `manual`, `individualCI`, `batchedCI`, `schedule`, `pullRequest` |
 | `--definition <id>` | Pipeline definition ID (default: 111) |
-| `--watch [seconds]` | Continuously poll status until build completes (default: 30s) |
+| `--watch [seconds]` | Continuously poll status until build completes (default: 30s); exits non-zero unless the build succeeded |
 | `--download-log <id>` | Download a specific log to /tmp |
 | `--download-artifact <name>` | Download artifact to /tmp |
 | `--json` | Output raw JSON for programmatic consumption |

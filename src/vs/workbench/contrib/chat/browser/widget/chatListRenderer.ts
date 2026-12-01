@@ -95,6 +95,7 @@ import { ChatArtifactActionContentPart, getArtifactRequestPresentation } from '.
 import { ChatAnonymousRateLimitedPart } from './chatContentParts/chatAnonymousRateLimitedPart.js';
 import { ChatAttachmentsContentPart } from './chatContentParts/chatAttachmentsContentPart.js';
 import { ChatAutoModeResolutionContentPart } from './chatContentParts/chatAutoModeResolutionContentPart.js';
+import { ChatModelRouterDecisionContentPart } from './chatContentParts/chatModelRouterDecisionContentPart.js';
 import { ChangesSummaryFileListPool, ChatCheckpointFileChangesSummaryContentPart } from './chatContentParts/chatChangesSummaryPart.js';
 import { ChatTurnPillsContentPart, IChatTurnPillsDisclosureState } from './chatContentParts/chatTurnPillsPart.js';
 import { ChatCodeCitationContentPart } from './chatContentParts/chatCodeCitationContentPart.js';
@@ -353,7 +354,8 @@ function isEditOnlyMarkdown(part: IChatRendererContent): boolean {
 }
 
 function isKeptVisiblePart(part: IChatContentPart | undefined): boolean {
-	return (part instanceof ChatAutoModeResolutionContentPart || part instanceof ChatSystemNotificationContentPart) && part.keepVisible;
+	return part instanceof ChatModelRouterDecisionContentPart
+		|| (part instanceof ChatAutoModeResolutionContentPart || part instanceof ChatSystemNotificationContentPart) && part.keepVisible;
 }
 
 function isSessionCreatedOutcomeTool(part: IChatRendererContent): boolean {
@@ -5533,6 +5535,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				// left to say, so drop it instead of leaving a stuck "Auto routing task".
 				if (!content.resolved && context.element.isComplete) {
 					return this.renderNoContent(other => other.kind === content.kind && !other.resolved);
+				}
+				if (content.resolved && content.decisionChat) {
+					return this.instantiationService.createInstance(ChatModelRouterDecisionContentPart, { ...content, decisionChat: content.decisionChat }, context);
 				}
 				return this.instantiationService.createInstance(ChatAutoModeResolutionContentPart, content, context);
 			}

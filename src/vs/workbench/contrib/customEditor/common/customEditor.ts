@@ -121,6 +121,10 @@ export interface CustomEditorDescriptor {
 	readonly when?: string;
 	/** Maximum size in bytes of resources the editor is used for automatically. */
 	readonly maxFileSize?: number;
+	/**
+	 * Markdown of the accessibility help of the custom editor.
+	 */
+	readonly accessibilityHelpContent?: string;
 }
 
 export class CustomEditorInfo implements CustomEditorDescriptor {
@@ -132,6 +136,7 @@ export class CustomEditorInfo implements CustomEditorDescriptor {
 	public readonly selector: readonly CustomEditorSelector[];
 	public readonly when: string | undefined;
 	public readonly maxFileSize: number | undefined;
+	public readonly accessibilityHelpContent: string | undefined;
 
 	constructor(descriptor: CustomEditorDescriptor) {
 		this.id = descriptor.id;
@@ -141,6 +146,7 @@ export class CustomEditorInfo implements CustomEditorDescriptor {
 		this.selector = descriptor.selector;
 		this.when = descriptor.when;
 		this.maxFileSize = descriptor.maxFileSize;
+		this.accessibilityHelpContent = descriptor.accessibilityHelpContent;
 	}
 
 	matches(resource: URI): boolean {

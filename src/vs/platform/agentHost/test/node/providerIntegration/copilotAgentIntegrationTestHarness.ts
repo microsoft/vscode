@@ -32,6 +32,7 @@ import { SessionDataService } from '../../../node/sessionDataService.js';
 import { createTestAgentHostProxyResolver } from '../agentServiceTestUtils.js';
 import { createIsolatedProviderEnvironment } from '../providerTestEnvironment.js';
 import { isCredentialEnvironmentKey, labelTestCredential } from './copilotCredentialTestUtils.js';
+import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../../node/agentHostClientCommandsRegistry.js';
 
 class TestEnvironmentService extends AbstractNativeEnvironmentService { }
 
@@ -116,6 +117,7 @@ export function createLocalEndpointCopilotAgent(store: DisposableStore, home: st
 		[ISessionDataService, sessionDataService],
 		[ITelemetryService, NullTelemetryService],
 		[IByokLmBridgeRegistry, new NullByokLmBridgeRegistry()],
+		[IAgentHostClientCommandsRegistry, new AgentHostClientCommandsRegistry(false)],
 		[IAgentHostClientConnectionService, store.add(new AgentHostClientConnectionService())],
 	);
 	const localFetch: typeof globalThis.fetch = (input, init) => {

@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue, transaction } from '../../../../base/common/observable.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -44,6 +45,12 @@ export interface IAgentHostEntry {
 	readonly getConnection: () => IAgentConnection | undefined;
 }
 
+/** A registered {@link IAgentHostEntry}. Dispose it to remove the entry. */
+export interface IAgentHostEntryRegistration extends IDisposable {
+	/** Renames the entry's profile, e.g. after its host was renamed. */
+	setName(name: string): void;
+}
+
 export interface IAgentHostTerminalProfileInfo {
 	readonly extensionIdentifier: string;
 	readonly profileId: string;
@@ -65,6 +72,14 @@ interface IAgentHostPtyRegistration extends IDisposable {
 	setPty(pty: AgentHostPty): void;
 }
 
+/**
+ * A command lifecycle event of the pty keyed by {@link key}. `isNew` is false for a command the terminal already
+ * reported, or one replayed from its history when the pty attached.
+ */
+type AgentHostPtyCommandLifecycleEvent =
+	| { readonly kind: 'executed'; readonly key: string; readonly commandId: string; readonly isNew: boolean }
+	| { readonly kind: 'finished'; readonly key: string; readonly commandId: string; readonly exitCode: number | undefined };
+
 /** What is known of an agent host terminal from its creation. */
 interface IAgentHostTerminalRegistration {
 	/** The terminal URI its pty is keyed by. */
@@ -73,6 +88,11 @@ interface IAgentHostTerminalRegistration {
 	readonly clientId: string;
 	/** The working directory it was created to start in, if any. */
 	readonly cwd?: URI;
+}
+
+/** A registered terminal profile with the title it was registered with. */
+interface IAgentHostProfileRegistration extends IDisposable {
+	readonly title: string;
 }
 
 const AGENT_HOST_PROFILE_EXT_ID = 'vscode.agent-host-terminal';
@@ -94,10 +114,9 @@ export interface IAgentHostTerminalService {
 
 	/**
 	 * Registers an agent host entry. The service reconciles entries into
-	 * terminal profiles automatically. Dispose the returned disposable to
-	 * remove the entry.
+	 * terminal profiles automatically.
 	 */
-	registerEntry(entry: IAgentHostEntry): IDisposable;
+	registerEntry(entry: IAgentHostEntry): IAgentHostEntryRegistration;
 
 	/**
 	 * Creates a new interactive terminal on the given agent host connection.
@@ -148,6 +167,14 @@ export interface IAgentHostTerminalService {
 	isCommandExecuting(instance: ITerminalInstance): boolean | undefined;
 
 	/**
+	 * Fires once, with the exit code of the first shell command that starts in the given agent host terminal after
+	 * the caller subscribes, when its host reports that this command finished: these terminals have no command
+	 * detection of their own. Commands replayed from the terminal's history are not taken for it. Returns
+	 * `undefined` when the terminal is not an agent host terminal.
+	 */
+	onDidFinishCommand(instance: ITerminalInstance): Event<number | undefined> | undefined;
+
+	/**
 	 * Records that a command line is about to be submitted to the shell
 	 * prompt of the given agent host terminal, so that
 	 * {@link isCommandExecuting} reports it as busy until the shell reports
@@ -177,7 +204,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 
 	private readonly _entries: IAgentHostEntry[] = [];
 	private readonly _usedHosts = new Set<string>();
-	private readonly _profileRegistrations = this._register(new DisposableMap<string>());
+	private readonly _profileRegistrations = this._register(new DisposableMap<string, IAgentHostProfileRegistration>());
 	private readonly _profiles = observableValue<readonly IAgentHostTerminalProfileInfo[]>('agentHostTerminalProfiles', []);
 	readonly profiles: IObservable<readonly IAgentHostTerminalProfileInfo[]> = this._profiles;
 
@@ -199,6 +226,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	 */
 	private readonly _creatingInstanceKeys = new Map<IShellLaunchConfig, IAgentHostTerminalRegistration>();
 	private readonly _pendingRevives = new Map<string, Promise<ITerminalInstance>>();
+	private readonly _onDidPtyCommandEvent = this._register(new Emitter<AgentHostPtyCommandLifecycleEvent>());
 
 	constructor(
 		@ITerminalService private readonly _terminalService: ITerminalService,
@@ -213,16 +241,28 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 
 	// #region Profile management
 
-	registerEntry(entry: IAgentHostEntry): IDisposable {
-		this._entries.push(entry);
+	registerEntry(entry: IAgentHostEntry): IAgentHostEntryRegistration {
+		let current = entry;
+		this._entries.push(current);
 		this._reconcile();
-		return toDisposable(() => {
-			const idx = this._entries.indexOf(entry);
-			if (idx >= 0) {
-				this._entries.splice(idx, 1);
+		return {
+			setName: name => {
+				const idx = this._entries.indexOf(current);
+				if (idx < 0 || current.name === name) {
+					return;
+				}
+				current = { ...current, name };
+				this._entries[idx] = current;
 				this._reconcile();
-			}
-		});
+			},
+			dispose: () => {
+				const idx = this._entries.indexOf(current);
+				if (idx >= 0) {
+					this._entries.splice(idx, 1);
+					this._reconcile();
+				}
+			},
+		};
 	}
 
 	getProfileForConnection(address: string): IAgentHostTerminalProfileInfo | undefined {
@@ -274,34 +314,41 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 			}
 		}
 
-		// Diff registrations
-		for (const [key, entry] of desiredProfiles) {
-			if (!this._profileRegistrations.has(key)) {
-				this._registerProfile(key, entry, entries);
+		// Diff registrations. Remove stale ones first: a renamed profile is
+		// registered again under the same id, and disposing its old
+		// registration afterwards would remove the new profile provider.
+		for (const [key, registration] of [...this._profileRegistrations]) {
+			const entry = desiredProfiles.get(key);
+			if (!entry || registration.title !== this._getProfileTitle(key, entry)) {
+				this._profileRegistrations.deleteAndDispose(key);
 			}
 		}
-		for (const key of this._profileRegistrations.keys()) {
-			if (!desiredProfiles.has(key)) {
-				this._profileRegistrations.deleteAndDispose(key);
+		for (const [key, entry] of desiredProfiles) {
+			if (!this._profileRegistrations.has(key)) {
+				this._profileRegistrations.set(key, this._registerProfile(key, entry, entries));
 			}
 		}
 
 		// Update observable
 		const infos: IAgentHostTerminalProfileInfo[] = [];
-		for (const [key] of desiredProfiles) {
+		for (const [key, entry] of desiredProfiles) {
 			infos.push({
 				extensionIdentifier: AGENT_HOST_PROFILE_EXT_ID,
 				profileId: key,
-				title: key === '__quickpick__'
-					? localize('agentHostTerminal.pick', "Agent Host\u2026")
-					: localize('agentHostTerminal.profileName', "Agent Host ({0})", desiredProfiles.get(key)!.name),
+				title: this._getProfileTitle(key, entry),
 				address: key,
 			});
 		}
 		transaction(tx => { this._profiles.set(infos, tx); });
 	}
 
-	private _registerProfile(key: string, entry: IAgentHostEntry, allEntries: IAgentHostEntry[]): void {
+	private _getProfileTitle(key: string, entry: IAgentHostEntry): string {
+		return key === '__quickpick__'
+			? localize('agentHostTerminal.pick', "Agent Host\u2026")
+			: localize('agentHostTerminal.profileName', "Agent Host ({0})", entry.name);
+	}
+
+	private _registerProfile(key: string, entry: IAgentHostEntry, allEntries: IAgentHostEntry[]): IAgentHostProfileRegistration {
 		const provider: ITerminalProfileProvider = {
 			createContributedTerminalProfile: async (options) => {
 				let connection: IAgentConnection | undefined;
@@ -335,10 +382,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 			},
 		};
 
-		const title = key === '__quickpick__'
-			? localize('agentHostTerminal.pick', "Agent Host\u2026")
-			: localize('agentHostTerminal.profileName', "Agent Host ({0})", entry.name);
-
+		const title = this._getProfileTitle(key, entry);
 		const store = new DisposableStore();
 		store.add(this._terminalProfileService.registerTerminalProfileProvider(
 			AGENT_HOST_PROFILE_EXT_ID,
@@ -351,7 +395,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 			title,
 			icon: 'remote',
 		}));
-		this._profileRegistrations.set(key, store);
+		return { title, dispose: () => store.dispose() };
 	}
 
 	// #endregion
@@ -485,6 +529,9 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	/** Creates the registration that owns the pty produced for {@link key}. */
 	private _createPtyRegistration(key: string, clientId: string): IAgentHostPtyRegistration {
 		let pty: AgentHostPty | undefined;
+		const commandListeners = new DisposableStore();
+		// Every command id this terminal reported, so a replayed command is not mistaken for one that just started.
+		const knownCommandIds = new Set<string>();
 		let isDisposed = false;
 		return {
 			setPty: value => {
@@ -493,6 +540,13 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					return;
 				}
 				pty = value;
+				commandListeners.clear();
+				commandListeners.add(value.onCommandExecuted(e => {
+					const isNew = e.replay !== 'attach' && !knownCommandIds.has(e.commandId);
+					knownCommandIds.add(e.commandId);
+					this._onDidPtyCommandEvent.fire({ kind: 'executed', key, commandId: e.commandId, isNew });
+				}));
+				commandListeners.add(value.onCommandFinished(e => this._onDidPtyCommandEvent.fire({ kind: 'finished', key, commandId: e.commandId, exitCode: e.exitCode })));
 				this._activePtys.set(key, { pty, clientId });
 			},
 			dispose: () => {
@@ -500,6 +554,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					return;
 				}
 				isDisposed = true;
+				commandListeners.dispose();
 				if (this._activePtys.get(key)?.pty === pty) {
 					this._activePtys.delete(key);
 				}
@@ -568,6 +623,33 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 
 	isCommandExecuting(instance: ITerminalInstance): boolean | undefined {
 		return this._getActivePty(instance)?.isCommandExecuting;
+	}
+
+	onDidFinishCommand(instance: ITerminalInstance): Event<number | undefined> | undefined {
+		const key = this._getRegistration(instance)?.key;
+		if (key === undefined) {
+			return undefined;
+		}
+		// Like the chat terminal tool, take the first command that starts after subscribing as the caller's and match
+		// its completion by command id. The pty may start after the caller subscribes, and reconnection may replace
+		// it, so follow the terminal's key rather than one pty.
+		return (listener, thisArgs, disposables) => {
+			let commandId: string | undefined;
+			let finished = false;
+			return this._onDidPtyCommandEvent.event(e => {
+				if (finished || e.key !== key) {
+					return;
+				}
+				if (e.kind === 'executed') {
+					if (commandId === undefined && e.isNew) {
+						commandId = e.commandId;
+					}
+				} else if (e.commandId === commandId) {
+					finished = true;
+					listener.call(thisArgs, e.exitCode);
+				}
+			}, undefined, disposables);
+		};
 	}
 
 	markCommandPending(instance: ITerminalInstance): void {

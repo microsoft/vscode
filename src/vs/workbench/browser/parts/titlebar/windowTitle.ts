@@ -13,7 +13,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { EditorResourceAccessor, Verbosity, SideBySideEditor } from '../../../common/editor.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../services/environment/browser/environmentService.js';
-import { IWorkspaceContextService, WorkbenchState, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, WorkbenchState, IWorkspaceFolder, isEmptyWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { isWindows, isWeb, isMacintosh, isNative } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { trim } from '../../../../base/common/strings.js';
@@ -33,6 +33,7 @@ import { CodeWindow } from '../../../../base/browser/window.js';
 import { IDecorationsService } from '../../../services/decorations/common/decorations.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { IWorkspaceFolderLocationService } from '../../../../platform/workspace/common/folderLocations.js';
+import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 
 const enum WindowSettingNames {
 	titleSeparator = 'window.titleSeparator',
@@ -82,6 +83,14 @@ export class WindowTitle extends Disposable {
 		const folder = this.contextService.getWorkspace().folders[0];
 		return folder ? this.folderLocationService.getLocation(folder) : undefined;
 	}
+
+	/**
+	 * Whether the window is an empty window in Agents mode. It then shows the folders of a session like a folder or
+	 * workspace window does, so the command center tells it apart. The window title is unchanged.
+	 */
+	get isEmptyWindowInAgentsMode(): boolean {
+		return this.agentsModeService.isActive && isEmptyWorkspaceIdentifier(this.agentsModeService.getWindowWorkspace());
+	}
 	get fileName() {
 		const activeEditor = this.editorService.activeEditor;
 		if (!activeEditor) {
@@ -121,7 +130,7 @@ export class WindowTitle extends Disposable {
 	}
 
 	private title: string | undefined;
-	private folderLocationKey = '';
+	private commandCenterKey = '';
 
 	private titleIncludesFocusedView: boolean = false;
 	private titleIncludesEditorState: boolean = false;
@@ -141,7 +150,8 @@ export class WindowTitle extends Disposable {
 		@IViewsService private readonly viewsService: IViewsService,
 		@IDecorationsService private readonly decorationsService: IDecorationsService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
-		@IWorkspaceFolderLocationService private readonly folderLocationService: IWorkspaceFolderLocationService
+		@IWorkspaceFolderLocationService private readonly folderLocationService: IWorkspaceFolderLocationService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 	) {
 		super();
 
@@ -158,6 +168,7 @@ export class WindowTitle extends Disposable {
 		this._register(this.contextService.onDidChangeWorkspaceFolders(() => this.titleUpdater.schedule()));
 		this._register(this.contextService.onDidChangeWorkbenchState(() => this.titleUpdater.schedule()));
 		this._register(this.folderLocationService.onDidChangeLocation(() => this.titleUpdater.schedule()));
+		this._register(this.agentsModeService.onDidChange(() => this.titleUpdater.schedule()));
 		this._register(this.contextService.onDidChangeWorkspaceName(() => this.titleUpdater.schedule()));
 		this._register(this.labelService.onDidChangeFormatters(() => this.titleUpdater.schedule()));
 		this._register(this.userDataProfileService.onDidChangeCurrentProfile(() => this.titleUpdater.schedule()));
@@ -233,14 +244,16 @@ export class WindowTitle extends Disposable {
 	private doUpdateTitle(): void {
 		const title = this.getFullWindowTitle();
 
-		// The command center renders the folder location itself, so it needs to refresh even if a custom title format leaves the title text unchanged
+		// The command center renders the folder location and the empty window in Agents mode itself, so it needs to refresh
+		// even if the title text is unchanged
 		const folderLocation = this.folderLocationInfo;
 		const folderLocationKey = folderLocation ? `${folderLocation.uri.toString()}|${folderLocation.label}|${folderLocation.description ?? ''}|${folderLocation.icon?.id ?? ''}` : '';
-		const folderLocationChanged = folderLocationKey !== this.folderLocationKey;
-		this.folderLocationKey = folderLocationKey;
+		const commandCenterKey = `${folderLocationKey}|${this.isEmptyWindowInAgentsMode}`;
+		const commandCenterChanged = commandCenterKey !== this.commandCenterKey;
+		this.commandCenterKey = commandCenterKey;
 
 		if (title === this.title) {
-			if (folderLocationChanged) {
+			if (commandCenterChanged) {
 				this.onDidChangeEmitter.fire();
 			}
 		} else {
