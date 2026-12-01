@@ -23,7 +23,7 @@ const SESSION_PORTS_CONTAINER_ID = 'workbench.panel.sessionPortsContainer';
 
 const portsViewContainer = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.ViewContainersRegistry).registerViewContainer({
 	id: SESSION_PORTS_CONTAINER_ID,
-	title: localize2('editorSessionPorts.containerTitle', "Session Ports"),
+	title: localize2('editorSessionPorts.containerTitle', "Agent Ports"),
 	icon: portsViewIcon,
 	order: 6,
 	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [SESSION_PORTS_CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
@@ -34,7 +34,7 @@ const portsViewContainer = Registry.as<IViewContainersRegistry>(ViewContainerExt
 
 Registry.as<IViewsRegistry>(ViewContainerExtensions.ViewsRegistry).registerViews([{
 	id: SESSION_PORTS_VIEW_ID,
-	name: localize2('editorSessionPorts.viewName', "Session Ports"),
+	name: localize2('editorSessionPorts.viewName', "Agent Ports"),
 	containerIcon: portsViewIcon,
 	ctorDescriptor: new SyncDescriptor(SessionPortsView),
 	canToggleVisibility: false,
