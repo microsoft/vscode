@@ -244,6 +244,18 @@ export class OverlayLayoutElement implements IDisposable {
 	public readonly content: HTMLElement;
 
 	/**
+	 * Keep the iframe viewport stable when its anchor is about to be hidden or detached.
+	 * Anchored sizing resumes when {@link setAnchorElement} is called again.
+	 */
+	public preserveSize(): void {
+		const style = getComputedStyle(this.content);
+		const width = style.width;
+		const height = style.height;
+		this.content.style.width = width;
+		this.content.style.height = height;
+	}
+
+	/**
 	 * Position the content over `anchorElement`.
 	 *
 	 * This only needs to be called when the anchor element or the clipping container changes.
@@ -254,6 +266,10 @@ export class OverlayLayoutElement implements IDisposable {
 			readonly clippingContainer?: HTMLElement;
 		},
 	): void {
+		if (anchorElement.isConnected && anchorElement.getClientRects().length > 0) {
+			this.content.style.width = 'anchor-size(width)';
+			this.content.style.height = 'anchor-size(height)';
+		}
 		const parent = this._root.parentElement;
 		if (parent && typeof parent.moveBefore === 'function' && this._root.isConnected && (this._root.compareDocumentPosition(anchorElement) & Node.DOCUMENT_POSITION_FOLLOWING)) {
 			// CSS anchors must precede the overlay; moveBefore preserves iframe state.
