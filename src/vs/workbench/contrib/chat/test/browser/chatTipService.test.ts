@@ -10,7 +10,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { ICommandEvent, ICommandService, CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -22,7 +22,7 @@ import { IStorageService, InMemoryStorageService, StorageScope, StorageTarget } 
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../services/assignment/test/common/nullAssignmentService.js';
 import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
-import { ChatTipService, CREATE_AGENT_INSTRUCTIONS_TRACKING_COMMAND, CREATE_AGENT_TRACKING_COMMAND, CREATE_PROMPT_TRACKING_COMMAND, CREATE_SKILL_TRACKING_COMMAND, FORK_CONVERSATION_TRACKING_COMMAND, IChatTip, IChatTipProvider, ITipDefinition, TipEligibilityTracker, TipTrackingCommands } from '../../browser/chatTipService.js';
+import { ChatTipService, CREATE_AGENT_INSTRUCTIONS_TRACKING_COMMAND, CREATE_AGENT_TRACKING_COMMAND, CREATE_PROMPT_TRACKING_COMMAND, CREATE_SKILL_TRACKING_COMMAND, FORK_CONVERSATION_TRACKING_COMMAND, IChatTip, IChatTipProvider, ITipDefinition, selectWelcomeTip, TipEligibilityTracker, TipTrackingCommands } from '../../browser/chatTipService.js';
 import { IChatMode, IChatModes } from '../../common/chatModes.js';
 import { AgentInstructionFileType, IPromptPath, IPromptsService, IAgentInstructionFile, PromptsStorage } from '../../common/promptSyntax/service/promptsService.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -44,6 +44,7 @@ import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRang
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { localChatSessionType } from '../../common/chatSessionsService.js';
 import { GENERATE_AGENT_INSTRUCTIONS_COMMAND_ID, GENERATE_PROMPT_COMMAND_ID } from '../../browser/actions/chatActions.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -2379,6 +2380,53 @@ suite('ChatTipService', () => {
 		}));
 	});
 
+});
+
+suite('selectWelcomeTip', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const setting = 'chat.testTip.enabled';
+	const experimentTip: ITipDefinition = { id: 'tip.experiment', tier: ChatTipTier.Qol, experimentSetting: setting, buildMessage: () => new MarkdownString('Experiment') };
+	const ordinaryTip: ITipDefinition = { id: 'tip.ordinary', tier: ChatTipTier.Qol, buildMessage: () => new MarkdownString('Ordinary') };
+
+	/** Holds the value an experiment arm assigns to the setting, or that the user set. */
+	class ArmConfigurationService extends TestConfigurationService {
+		constructor(value: boolean, private readonly _userSet: boolean) {
+			super({ [setting]: value });
+		}
+
+		override inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
+			const inspected = super.inspect<T>(key, overrides);
+			return key === setting && !this._userSet ? { ...inspected, userValue: undefined, userLocalValue: undefined } : inspected;
+		}
+	}
+
+	function select(arm: { readonly enabled: boolean; readonly userSet?: boolean }, candidates: readonly ITipDefinition[], dismissed: readonly string[] = []) {
+		const telemetry = new TestExperimentTriggerTelemetryService();
+		const tip = selectWelcomeTip(candidates, new Set(dismissed), tips => tips[0], new ArmConfigurationService(arm.enabled, !!arm.userSet), telemetry);
+		return { tip: tip?.id, triggers: telemetry.triggers };
+	}
+
+	test('logs the trigger in every arm when the selection lands on an experiment tip, and only treatment keeps it', () => {
+		const triggers = [`config.${setting}`];
+		assert.deepStrictEqual({
+			treatment: select({ enabled: true }, [experimentTip, ordinaryTip]),
+			control: select({ enabled: false }, [experimentTip, ordinaryTip]),
+			controlWithoutOtherTips: select({ enabled: false }, [experimentTip]),
+			treatmentAfterDismissal: select({ enabled: true }, [experimentTip, ordinaryTip], [experimentTip.id]),
+			selectedElsewhere: select({ enabled: true }, [ordinaryTip, experimentTip]),
+			userEnabled: select({ enabled: true, userSet: true }, [experimentTip, ordinaryTip]),
+			userDisabled: select({ enabled: false, userSet: true }, [experimentTip, ordinaryTip]),
+		}, {
+			treatment: { tip: 'tip.experiment', triggers },
+			control: { tip: 'tip.ordinary', triggers },
+			controlWithoutOtherTips: { tip: undefined, triggers },
+			treatmentAfterDismissal: { tip: 'tip.ordinary', triggers },
+			selectedElsewhere: { tip: 'tip.ordinary', triggers: [] },
+			userEnabled: { tip: 'tip.experiment', triggers: [] },
+			userDisabled: { tip: 'tip.ordinary', triggers: [] },
+		});
+	});
 });
 
 suite('CreateSlashCommandsUsageTracker', () => {

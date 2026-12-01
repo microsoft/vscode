@@ -113,8 +113,20 @@ export interface ITipDefinition extends ITipExclusionConfig {
 	buildMessage(ctx: ITipBuildContext): MarkdownString;
 	/**
 	 * When clause expression that determines if this tip is eligible to be shown.
+	 * A `config.*` key here gates a rollout without an experiment trigger. Put the setting of an A/B experiment in
+	 * {@link experimentSetting} instead, so that every arm logs the trigger.
 	 */
 	readonly when?: ContextKeyExpression;
+	/**
+	 * A boolean experiment-controlled setting that makes this tip part of an A/B experiment. Everything else about the
+	 * tip, `when` and exclusions included, must be the same in every arm, so don't exclude it on its own link command.
+	 *
+	 * The tip then enters only through the welcome pick, never through navigation or replacement. When the pick lands on
+	 * it, ignoring the setting and the tip's own dismissal, the setting's experiment trigger is logged, unless the user
+	 * configured the setting. The tip shows only while the setting is `true` and the user hasn't dismissed it; otherwise
+	 * the pick is made again without it.
+	 */
+	readonly experimentSetting?: string;
 	/**
 	 * Command IDs that must be registered for this tip to be eligible.
 	 */
