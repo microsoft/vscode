@@ -62,7 +62,7 @@ export function getComputerUseAvailability(plugins: readonly ICopilotRuntimePlug
 export class CopilotComputerUseAvailability extends Disposable {
 
 	private _published: ComputerUseAvailabilityState | undefined;
-	/** From the last policy read; `undefined` while unknown, which publishes nothing. */
+	/** From the last policy read; `undefined` while unknown, which publishes nothing and is read again on the next refresh. */
 	private _turnedOffByPolicy: boolean | undefined;
 	private _policyStale = true;
 	private readonly _seenNonces = new Set<string>();
@@ -102,6 +102,9 @@ export class CopilotComputerUseAvailability extends Disposable {
 		if (this._policyStale) {
 			this._policyStale = false;
 			this._turnedOffByPolicy = await this._readPolicy();
+			if (this._turnedOffByPolicy === undefined) {
+				this._policyStale = true;
+			}
 		}
 		let plugins: readonly ICopilotRuntimePlugin[] | undefined;
 		try {

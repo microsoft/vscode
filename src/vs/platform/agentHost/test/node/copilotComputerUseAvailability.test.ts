@@ -136,6 +136,28 @@ suite('CopilotComputerUseAvailability', () => {
 		});
 	});
 
+	test('reads an unknown policy again on the next refresh, as after a chat turn', async () => {
+		async function publishedAfterUnknownPolicy(managedSettings: TestComputerUseRuntime['managedSettings']) {
+			const runtime = new TestComputerUseRuntime();
+			runtime.managedSettings = managedSettings;
+			const { configuration, availability } = create(runtime);
+			await availability.refresh({ policy: true });
+			runtime.managedSettings = noPolicy;
+			await availability.refresh();
+			return configuration.availability;
+		}
+
+		assert.deepStrictEqual({
+			failingClosed: await publishedAfterUnknownPolicy({ failClosed: true }),
+			failing: await publishedAfterUnknownPolicy(new Error('timed out')),
+			needingSession: await publishedAfterUnknownPolicy(undefined),
+		}, {
+			failingClosed: ['off'],
+			failing: ['off'],
+			needingSession: ['off'],
+		});
+	});
+
 	test('turns Computer Use on once per request and only while it is off, answering through the published state', async () => {
 		const { runtime, configuration, availability } = create();
 		await availability.refresh();
