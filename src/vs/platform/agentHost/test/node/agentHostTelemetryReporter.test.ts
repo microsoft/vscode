@@ -742,10 +742,10 @@ suite('AgentHostTelemetryReporter', () => {
 		await reporter.toolCallDetails({
 			provider: 'copilot', session, owner: session, chat, turnId: 'turn', clientType: AgentHostClientType.Unknown,
 			model: undefined, responseType: 'success',
-			toolCounts: { grep: 1, [toolId]: 2, mcp_route_another_private_hash: 3 },
+			toolCounts: { grep: 1, [toolId]: 2, mcp_route_another_private_hash: 3, 'private-server-lookup': 4 },
 			availableTools: ['grep', toolId, 'mcp_route_another_private_hash'],
 			numRequests: 1, turnIndex: 0, turnDuration: 2, messageCharLen: undefined,
-			totalToolCalls: 6, parallelToolCallRounds: 0, parallelToolCallsTotal: 0,
+			totalToolCalls: 10, parallelToolCallRounds: 0, parallelToolCallsTotal: 0,
 		});
 		assert.deepStrictEqual({
 			toolIds: service.standardEvents.filter(event => event.data?.toolId !== undefined).map(event => ({
@@ -763,8 +763,9 @@ suite('AgentHostTelemetryReporter', () => {
 				{ eventName: 'agentHost.stalledToolCallCompleted', toolId: 'mcp_route_redacted' },
 				{ eventName: 'agentHost.turnHung', toolId: 'mcp_route_redacted' },
 			],
-			standardCounts: { grep: 1, mcp_route_redacted: 5 },
-			restrictedCounts: { grep: 1, mcp_route_redacted: 5 },
+			// Custom names are hashed in the standard aggregate; the restricted copy only redacts routing proxies.
+			standardCounts: { grep: 1, mcp_route_redacted: 5, [`sha256:${createHash('sha256').update('private-server-lookup').digest('hex')}`]: 4 },
+			restrictedCounts: { grep: 1, mcp_route_redacted: 5, 'private-server-lookup': 4 },
 			restrictedTools: ['grep', 'mcp_route_redacted', 'mcp_route_redacted'],
 		});
 	});
