@@ -3,49 +3,51 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Emitter, Event } from 'vs/base/common/event';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from 'vs/base/common/lifecycle';
-import { OutlineConfigCollapseItemsValues, IBreadcrumbsDataSource, IOutline, IOutlineCreator, IOutlineListConfig, IOutlineService, OutlineChangeEvent, OutlineConfigKeys, OutlineTarget, } from 'vs/workbench/services/outline/browser/outline';
-import { IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from 'vs/workbench/common/contributions';
-import { Registry } from 'vs/platform/registry/common/platform';
-import { LifecyclePhase } from 'vs/workbench/services/lifecycle/common/lifecycle';
-import { IEditorPane } from 'vs/workbench/common/editor';
-import { DocumentSymbolComparator, DocumentSymbolAccessibilityProvider, DocumentSymbolRenderer, DocumentSymbolFilter, DocumentSymbolGroupRenderer, DocumentSymbolIdentityProvider, DocumentSymbolNavigationLabelProvider, DocumentSymbolVirtualDelegate } from 'vs/workbench/contrib/codeEditor/browser/outline/documentSymbolsTree';
-import { ICodeEditor, isCodeEditor, isDiffEditor } from 'vs/editor/browser/editorBrowser';
-import { OutlineGroup, OutlineElement, OutlineModel, TreeElement, IOutlineMarker, IOutlineModelService } from 'vs/editor/contrib/documentSymbols/browser/outlineModel';
-import { CancellationToken, CancellationTokenSource } from 'vs/base/common/cancellation';
-import { raceCancellation, TimeoutTimer, timeout, Barrier } from 'vs/base/common/async';
-import { onUnexpectedError } from 'vs/base/common/errors';
-import { URI } from 'vs/base/common/uri';
-import { ITextModel } from 'vs/editor/common/model';
-import { ITextResourceConfigurationService } from 'vs/editor/common/services/textResourceConfiguration';
-import { IInstantiationService } from 'vs/platform/instantiation/common/instantiation';
-import { IPosition } from 'vs/editor/common/core/position';
-import { ScrollType } from 'vs/editor/common/editorCommon';
-import { Range } from 'vs/editor/common/core/range';
-import { IEditorOptions, TextEditorSelectionRevealType } from 'vs/platform/editor/common/editor';
-import { ICodeEditorService } from 'vs/editor/browser/services/codeEditorService';
-import { IModelContentChangedEvent } from 'vs/editor/common/textModelEvents';
-import { IDataSource } from 'vs/base/browser/ui/tree/tree';
-import { IConfigurationService } from 'vs/platform/configuration/common/configuration';
-import { localize } from 'vs/nls';
-import { IMarkerDecorationsService } from 'vs/editor/common/services/markerDecorations';
-import { MarkerSeverity } from 'vs/platform/markers/common/markers';
-import { isEqual } from 'vs/base/common/resources';
-import { ILanguageFeaturesService } from 'vs/editor/common/services/languageFeatures';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { OutlineConfigCollapseItemsValues, IBreadcrumbsDataSource, IBreadcrumbsOutlineElement, IOutline, IOutlineCreator, IOutlineListConfig, IOutlineService, OutlineChangeEvent, OutlineConfigKeys, OutlineTarget, } from '../../../../services/outline/browser/outline.js';
+import { IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../../common/contributions.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
+import { IEditorPane } from '../../../../common/editor.js';
+import { DocumentSymbolComparator, DocumentSymbolAccessibilityProvider, DocumentSymbolRenderer, DocumentSymbolFilter, DocumentSymbolGroupRenderer, DocumentSymbolIdentityProvider, DocumentSymbolNavigationLabelProvider, DocumentSymbolVirtualDelegate, DocumentSymbolDragAndDrop } from './documentSymbolsTree.js';
+import { ICodeEditor, isCodeEditor, isDiffEditor } from '../../../../../editor/browser/editorBrowser.js';
+import { OutlineGroup, OutlineElement, OutlineModel, TreeElement, IOutlineMarker, IOutlineModelService } from '../../../../../editor/contrib/documentSymbols/browser/outlineModel.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { raceCancellation, TimeoutTimer, timeout, Barrier } from '../../../../../base/common/async.js';
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
+import { ITextResourceConfigurationService } from '../../../../../editor/common/services/textResourceConfiguration.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { IPosition } from '../../../../../editor/common/core/position.js';
+import { Range } from '../../../../../editor/common/core/range.js';
+import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
+import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
+import { IModelContentChangedEvent } from '../../../../../editor/common/textModelEvents.js';
+import { IDataSource } from '../../../../../base/browser/ui/tree/tree.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { localize } from '../../../../../nls.js';
+import { IMarkerDecorationsService } from '../../../../../editor/common/services/markerDecorations.js';
+import { MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
+import { isEqual } from '../../../../../base/common/resources.js';
+import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
+import { codeEditorDocumentSymbolAdapter, customTextEditorDocumentSymbolAdapter, IDocumentSymbolEditor } from './documentSymbolEditor.js';
+import { CustomEditorInput } from '../../../customEditor/browser/customEditorInput.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 
 type DocumentSymbolItem = OutlineGroup | OutlineElement;
 
 class DocumentSymbolBreadcrumbsSource implements IBreadcrumbsDataSource<DocumentSymbolItem> {
 
-	private _breadcrumbs: (OutlineGroup | OutlineElement)[] = [];
+	private _breadcrumbs: IBreadcrumbsOutlineElement<DocumentSymbolItem>[] = [];
 
 	constructor(
-		private readonly _editor: ICodeEditor,
+		private readonly _editor: IDocumentSymbolEditor,
 		@ITextResourceConfigurationService private readonly _textResourceConfigurationService: ITextResourceConfigurationService,
 	) { }
 
-	getBreadcrumbElements(): readonly DocumentSymbolItem[] {
+	getBreadcrumbElements(): readonly IBreadcrumbsOutlineElement<DocumentSymbolItem>[] {
 		return this._breadcrumbs;
 	}
 
@@ -55,7 +57,10 @@ class DocumentSymbolBreadcrumbsSource implements IBreadcrumbsDataSource<Document
 
 	update(model: OutlineModel, position: IPosition): void {
 		const newElements = this._computeBreadcrumbs(model, position);
-		this._breadcrumbs = newElements;
+		this._breadcrumbs = newElements.map(element => ({
+			element,
+			label: element instanceof OutlineElement ? element.symbol.name : ''
+		}));
 	}
 
 	private _computeBreadcrumbs(model: OutlineModel, position: IPosition): Array<OutlineGroup | OutlineElement> {
@@ -104,15 +109,16 @@ class DocumentSymbolBreadcrumbsSource implements IBreadcrumbsDataSource<Document
 }
 
 
-class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
+export class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 
 	private readonly _disposables = new DisposableStore();
-	private readonly _onDidChange = new Emitter<OutlineChangeEvent>();
+	private readonly _onDidChange = this._disposables.add(new Emitter<OutlineChangeEvent>());
 
 	readonly onDidChange: Event<OutlineChangeEvent> = this._onDidChange.event;
 
 	private _outlineModel?: OutlineModel;
 	private readonly _outlineDisposables = new DisposableStore();
+	private _contentChangeRequest?: CancellationTokenSource;
 
 	private readonly _breadcrumbsDataSource: DocumentSymbolBreadcrumbsSource;
 
@@ -130,11 +136,10 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 	}
 
 	constructor(
-		private readonly _editor: ICodeEditor,
+		private readonly _editor: IDocumentSymbolEditor,
 		target: OutlineTarget,
 		firstLoadBarrier: Barrier,
 		@ILanguageFeaturesService private readonly _languageFeaturesService: ILanguageFeaturesService,
-		@ICodeEditorService private readonly _codeEditorService: ICodeEditorService,
 		@IOutlineModelService private readonly _outlineModelService: IOutlineModelService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IMarkerDecorationsService private readonly _markerDecorationsService: IMarkerDecorationsService,
@@ -169,7 +174,8 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 				? instantiationService.createInstance(DocumentSymbolFilter, 'outline')
 				: target === OutlineTarget.Breadcrumbs
 					? instantiationService.createInstance(DocumentSymbolFilter, 'breadcrumbs')
-					: undefined
+					: undefined,
+			dnd: instantiationService.createInstance(DocumentSymbolDragAndDrop),
 		};
 
 		this.config = {
@@ -179,7 +185,7 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 			treeDataSource,
 			comparator,
 			options,
-			quickPickDataSource: { getQuickPickElements: () => { throw new Error('not implemented'); } }
+			quickPickDataSource: { getQuickPickElements: () => { throw new Error('not implemented'); } },
 		};
 
 
@@ -194,13 +200,15 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 		this._disposables.add(this._editor.onDidChangeModelContent(event => {
 			const model = this._editor.getModel();
 			if (model) {
+				// the pending request is for an older version, its reply shouldn't land while typing
+				this._contentChangeRequest?.cancel();
 				const timeout = _outlineModelService.getDebounceValue(model);
 				updateSoon.cancelAndSet(() => this._createOutline(event), timeout);
 			}
 		}));
 
 		// stop when editor dies
-		this._disposables.add(this._editor.onDidDispose(() => this._outlineDisposables.clear()));
+		this._disposables.add(this._editor.onDidDispose(() => this.dispose()));
 
 		// initial load
 		this._createOutline().finally(() => firstLoadBarrier.open());
@@ -224,14 +232,7 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 		if (!model || !(entry instanceof OutlineElement)) {
 			return;
 		}
-		await this._codeEditorService.openCodeEditor({
-			resource: model.uri,
-			options: {
-				...options,
-				selection: select ? entry.symbol.range : Range.collapseToStart(entry.symbol.selectionRange),
-				selectionRevealType: TextEditorSelectionRevealType.NearTopIfOutsideViewport,
-			}
-		}, this._editor, sideBySide);
+		await this._editor.reveal(model.uri, entry.symbol.range, select ? entry.symbol.range : Range.collapseToStart(entry.symbol.selectionRange), options, sideBySide);
 	}
 
 	preview(entry: DocumentSymbolItem): IDisposable {
@@ -239,26 +240,11 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 			return Disposable.None;
 		}
 
-		const { symbol } = entry;
-		this._editor.revealRangeInCenterIfOutsideViewport(symbol.range, ScrollType.Smooth);
-		const decorationsCollection = this._editor.createDecorationsCollection([{
-			range: symbol.range,
-			options: {
-				description: 'document-symbols-outline-range-highlight',
-				className: 'rangeHighlight',
-				isWholeLine: true
-			}
-		}]);
-		return toDisposable(() => decorationsCollection.clear());
+		return this._editor.preview(entry.symbol.range);
 	}
 
 	captureViewState(): IDisposable {
-		const viewState = this._editor.saveViewState();
-		return toDisposable(() => {
-			if (viewState) {
-				this._editor.restoreViewState(viewState);
-			}
-		});
+		return this._editor.captureViewState();
 	}
 
 	private async _createOutline(contentChangeEvent?: IModelContentChangedEvent): Promise<void> {
@@ -268,10 +254,10 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 			this._setOutlineModel(undefined);
 		}
 
-		if (!this._editor.hasModel()) {
+		const buffer = this._editor.getModel();
+		if (!buffer) {
 			return;
 		}
-		const buffer = this._editor.getModel();
 		if (!this._languageFeaturesService.documentSymbolProvider.has(buffer)) {
 			return;
 		}
@@ -282,6 +268,9 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 
 		this._outlineDisposables.add(timeoutTimer);
 		this._outlineDisposables.add(toDisposable(() => cts.dispose(true)));
+		if (contentChangeEvent) {
+			this._contentChangeRequest = cts;
+		}
 
 		try {
 			const model = await this._outlineModelService.getOrCreate(buffer, cts.token);
@@ -290,7 +279,7 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 				return;
 			}
 
-			if (TreeElement.empty(model) || !this._editor.hasModel()) {
+			if (TreeElement.empty(model) || !this._editor.getModel()) {
 				// empty -> no outline elements
 				this._setOutlineModel(model);
 				return;
@@ -339,9 +328,9 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 					// outline filtering, problems on/off
 					this._onDidChange.fire({});
 				}
-				if (e.affectsConfiguration('breadcrumbs') && this._editor.hasModel()) {
+				if (e.affectsConfiguration('breadcrumbs')) {
 					// breadcrumbs filtering
-					this._breadcrumbsDataSource.update(model, this._editor.getPosition());
+					this._updateBreadcrumbs(model);
 					this._onDidChange.fire({});
 				}
 			}));
@@ -359,8 +348,8 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 			// feature: update active when cursor changes
 			this._outlineDisposables.add(this._editor.onDidChangeCursorPosition(_ => {
 				timeoutTimer.cancelAndSet(() => {
-					if (!buffer.isDisposed() && versionIdThen === buffer.getVersionId() && this._editor.hasModel()) {
-						this._breadcrumbsDataSource.update(model, this._editor.getPosition());
+					if (!buffer.isDisposed() && versionIdThen === buffer.getVersionId() && this._editor.getModel()) {
+						this._updateBreadcrumbs(model);
 						this._onDidChange.fire({ affectOnlyActiveElement: true });
 					}
 				}, 150);
@@ -372,6 +361,10 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 		} catch (err) {
 			this._setOutlineModel(undefined);
 			onUnexpectedError(err);
+		} finally {
+			if (this._contentChangeRequest === cts) {
+				this._contentChangeRequest = undefined;
+			}
 		}
 	}
 
@@ -391,17 +384,25 @@ class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 	}
 
 	private _setOutlineModel(model: OutlineModel | undefined) {
-		const position = this._editor.getPosition();
-		if (!position || !model) {
+		if (!model) {
 			this._outlineModel = undefined;
 			this._breadcrumbsDataSource.clear();
 		} else {
 			if (!this._outlineModel?.merge(model)) {
 				this._outlineModel = model;
 			}
-			this._breadcrumbsDataSource.update(model, position);
+			this._updateBreadcrumbs(model);
 		}
 		this._onDidChange.fire({});
+	}
+
+	private _updateBreadcrumbs(model: OutlineModel): void {
+		const position = this._editor.getPosition();
+		if (position) {
+			this._breadcrumbsDataSource.update(model, position);
+		} else {
+			this._breadcrumbsDataSource.clear();
+		}
 	}
 }
 
@@ -410,7 +411,10 @@ class DocumentSymbolsOutlineCreator implements IOutlineCreator<IEditorPane, Docu
 	readonly dispose: () => void;
 
 	constructor(
-		@IOutlineService outlineService: IOutlineService
+		@IOutlineService outlineService: IOutlineService,
+		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+		@ICodeEditorService private readonly _codeEditorService: ICodeEditorService,
+		@IEditorService private readonly _editorService: IEditorService,
 	) {
 		const reg = outlineService.registerOutlineCreator(this);
 		this.dispose = () => reg.dispose();
@@ -418,10 +422,10 @@ class DocumentSymbolsOutlineCreator implements IOutlineCreator<IEditorPane, Docu
 
 	matches(candidate: IEditorPane): candidate is IEditorPane {
 		const ctrl = candidate.getControl();
-		return isCodeEditor(ctrl) || isDiffEditor(ctrl);
+		return isCodeEditor(ctrl) || isDiffEditor(ctrl) || (candidate.input instanceof CustomEditorInput && !!candidate.input.navigation);
 	}
 
-	async createOutline(pane: IEditorPane, target: OutlineTarget, _token: CancellationToken): Promise<IOutline<DocumentSymbolItem> | undefined> {
+	async createOutline(pane: IEditorPane, target: OutlineTarget, token: CancellationToken): Promise<IOutline<DocumentSymbolItem> | undefined> {
 		const control = pane.getControl();
 		let editor: ICodeEditor | undefined;
 		if (isCodeEditor(control)) {
@@ -429,12 +433,22 @@ class DocumentSymbolsOutlineCreator implements IOutlineCreator<IEditorPane, Docu
 		} else if (isDiffEditor(control)) {
 			editor = control.getModifiedEditor();
 		}
-		if (!editor) {
+		const input = pane.input instanceof CustomEditorInput ? pane.input : undefined;
+		const adapter = editor
+			? codeEditorDocumentSymbolAdapter(editor, this._codeEditorService)
+			: input?.navigation ? customTextEditorDocumentSymbolAdapter(input.navigation, input.viewType, this._editorService) : undefined;
+		if (!adapter || token.isCancellationRequested) {
 			return undefined;
 		}
 		const firstLoadBarrier = new Barrier();
-		const result = editor.invokeWithinContext(accessor => accessor.get(IInstantiationService).createInstance(DocumentSymbolsOutline, editor, target, firstLoadBarrier));
-		await firstLoadBarrier.wait();
+		const result = editor
+			? editor.invokeWithinContext(accessor => accessor.get(IInstantiationService).createInstance(DocumentSymbolsOutline, adapter, target, firstLoadBarrier))
+			: this._instantiationService.createInstance(DocumentSymbolsOutline, adapter, target, firstLoadBarrier);
+		await raceCancellation(firstLoadBarrier.wait(), token);
+		if (token.isCancellationRequested) {
+			result.dispose();
+			return undefined;
+		}
 		return result;
 	}
 }

@@ -3,18 +3,19 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as nls from 'vs/nls';
-import * as dom from 'vs/base/browser/dom';
-import { Action, IAction } from 'vs/base/common/actions';
-import { URI, UriComponents } from 'vs/base/common/uri';
-import { ActionViewItem } from 'vs/base/browser/ui/actionbar/actionViewItems';
+import * as nls from '../../../../nls.js';
+import * as dom from '../../../../base/browser/dom.js';
+import * as cssJs from '../../../../base/browser/cssValue.js';
+import { Action, IAction } from '../../../../base/common/actions.js';
+import { URI, UriComponents } from '../../../../base/common/uri.js';
+import { ActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 
 export class ToggleReactionsAction extends Action {
 	static readonly ID = 'toolbar.toggle.pickReactions';
 	private _menuActions: IAction[] = [];
 	private toggleDropdownMenu: () => void;
 	constructor(toggleDropdownMenu: () => void, title?: string) {
-		super(ToggleReactionsAction.ID, title || nls.localize('pickReactions', "Pick Reactions..."), 'toggle-reactions', true);
+		super(ToggleReactionsAction.ID, title || nls.localize('pickReactions', "Pick Reactions..."), 'toggle-reactions', false);
 		this.toggleDropdownMenu = toggleDropdownMenu;
 	}
 	override run(): Promise<any> {
@@ -26,6 +27,7 @@ export class ToggleReactionsAction extends Action {
 	}
 	set menuActions(actions: IAction[]) {
 		this._menuActions = actions;
+		this.enabled = actions.length > 0;
 	}
 }
 export class ReactionActionViewItem extends ActionViewItem {
@@ -47,7 +49,7 @@ export class ReactionActionViewItem extends ActionViewItem {
 		} else {
 			const reactionIcon = dom.append(this.label, dom.$('.reaction-icon'));
 			const uri = URI.revive(action.icon);
-			reactionIcon.style.backgroundImage = dom.asCSSUrl(uri);
+			reactionIcon.style.backgroundImage = cssJs.asCSSUrl(uri);
 		}
 		if (action.count) {
 			const reactionCount = dom.append(this.label, dom.$('span.reaction-count'));

@@ -3,14 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IActivityService, IActivity } from 'vs/workbench/services/activity/common/activity';
-import { IDisposable, Disposable, toDisposable } from 'vs/base/common/lifecycle';
-import { InstantiationType, registerSingleton } from 'vs/platform/instantiation/common/extensions';
-import { IViewDescriptorService, ViewContainer } from 'vs/workbench/common/views';
-import { GLOBAL_ACTIVITY_ID, ACCOUNTS_ACTIVITY_ID } from 'vs/workbench/common/activity';
-import { Emitter, Event } from 'vs/base/common/event';
-import { IInstantiationService } from 'vs/platform/instantiation/common/instantiation';
-import { isUndefined } from 'vs/base/common/types';
+import { IActivityService, IActivity, IViewTitleBadge } from '../common/activity.js';
+import { IDisposable, Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+import { IViewDescriptorService, ViewContainer } from '../../../common/views.js';
+import { GLOBAL_ACTIVITY_ID, ACCOUNTS_ACTIVITY_ID } from '../../../common/activity.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 
 class ViewContainerActivityByView extends Disposable {
 
@@ -65,6 +64,12 @@ export class ActivityService extends Disposable implements IActivityService {
 	private readonly _onDidChangeActivity = this._register(new Emitter<string | ViewContainer>());
 	readonly onDidChangeActivity = this._onDidChangeActivity.event;
 
+	private readonly viewTitleBadges = new Map<string, { readonly id: number; readonly badge: IViewTitleBadge }>();
+	private viewTitleBadgeCounter = 0;
+
+	private readonly _onDidChangeViewTitleBadge = this._register(new Emitter<string>());
+	readonly onDidChangeViewTitleBadge = this._onDidChangeViewTitleBadge.event;
+
 	private readonly viewContainerActivities = new Map<string, IActivity[]>();
 	private readonly globalActivities = new Map<string, IActivity[]>();
 
@@ -77,31 +82,31 @@ export class ActivityService extends Disposable implements IActivityService {
 
 	showViewContainerActivity(viewContainerId: string, activity: IActivity): IDisposable {
 		const viewContainer = this.viewDescriptorService.getViewContainerById(viewContainerId);
-		if (viewContainer) {
-			let activities = this.viewContainerActivities.get(viewContainerId);
-			if (!activities) {
-				activities = [];
-				this.viewContainerActivities.set(viewContainerId, activities);
+		if (!viewContainer) {
+			return Disposable.None;
+		}
+
+		let activities = this.viewContainerActivities.get(viewContainerId);
+		if (!activities) {
+			activities = [];
+			this.viewContainerActivities.set(viewContainerId, activities);
+		}
+
+		// add activity
+		activities.push(activity);
+
+		this._onDidChangeActivity.fire(viewContainer);
+
+		return toDisposable(() => {
+			const idx = activities.indexOf(activity);
+			if (idx !== -1) {
+				activities.splice(idx, 1);
 			}
-			for (let i = 0; i <= activities.length; i++) {
-				if (i === activities.length || isUndefined(activity.priority)) {
-					activities.push(activity);
-					break;
-				} else if (isUndefined(activities[i].priority) || activities[i].priority! <= activity.priority) {
-					activities.splice(i, 0, activity);
-					break;
-				}
+			if (activities.length === 0) {
+				this.viewContainerActivities.delete(viewContainerId);
 			}
 			this._onDidChangeActivity.fire(viewContainer);
-			return toDisposable(() => {
-				activities.splice(activities.indexOf(activity), 1);
-				if (activities.length === 0) {
-					this.viewContainerActivities.delete(viewContainerId);
-				}
-				this._onDidChangeActivity.fire(viewContainer);
-			});
-		}
-		return Disposable.None;
+		});
 	}
 
 	getViewContainerActivities(viewContainerId: string): IActivity[] {
@@ -138,6 +143,22 @@ export class ActivityService extends Disposable implements IActivityService {
 		});
 	}
 
+	showViewTitleBadge(viewId: string, badge: IViewTitleBadge): IDisposable {
+		const id = ++this.viewTitleBadgeCounter;
+		this.viewTitleBadges.set(viewId, { id, badge });
+		this._onDidChangeViewTitleBadge.fire(viewId);
+		return toDisposable(() => {
+			if (this.viewTitleBadges.get(viewId)?.id === id) {
+				this.viewTitleBadges.delete(viewId);
+				this._onDidChangeViewTitleBadge.fire(viewId);
+			}
+		});
+	}
+
+	getViewTitleBadge(viewId: string): IViewTitleBadge | undefined {
+		return this.viewTitleBadges.get(viewId)?.badge;
+	}
+
 	showAccountsActivity(activity: IActivity): IDisposable {
 		return this.showActivity(ACCOUNTS_ACTIVITY_ID, activity);
 	}
@@ -159,7 +180,10 @@ export class ActivityService extends Disposable implements IActivityService {
 		activities.push(activity);
 		this._onDidChangeActivity.fire(id);
 		return toDisposable(() => {
-			activities.splice(activities.indexOf(activity), 1);
+			const idx = activities.indexOf(activity);
+			if (idx !== -1) {
+				activities.splice(idx, 1);
+			}
 			if (activities.length === 0) {
 				this.globalActivities.delete(id);
 			}

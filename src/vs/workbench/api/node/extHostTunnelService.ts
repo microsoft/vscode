@@ -3,27 +3,29 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as fs from 'fs';
 import { exec } from 'child_process';
-import { VSBuffer } from 'vs/base/common/buffer';
-import { Emitter } from 'vs/base/common/event';
-import { DisposableStore } from 'vs/base/common/lifecycle';
-import { MovingAverage } from 'vs/base/common/numbers';
-import { isLinux } from 'vs/base/common/platform';
-import * as resources from 'vs/base/common/resources';
-import { URI } from 'vs/base/common/uri';
-import * as pfs from 'vs/base/node/pfs';
-import { ISocket, SocketCloseEventType } from 'vs/base/parts/ipc/common/ipc.net';
-import { ILogService } from 'vs/platform/log/common/log';
-import { ManagedSocket, RemoteSocketHalf, connectManagedSocket } from 'vs/platform/remote/common/managedSocket';
-import { ManagedRemoteConnection } from 'vs/platform/remote/common/remoteAuthorityResolver';
-import { ISignService } from 'vs/platform/sign/common/sign';
-import { isAllInterfaces, isLocalhost } from 'vs/platform/tunnel/common/tunnel';
-import { NodeRemoteTunnel } from 'vs/platform/tunnel/node/tunnelService';
-import { IExtHostInitDataService } from 'vs/workbench/api/common/extHostInitDataService';
-import { IExtHostRpcService } from 'vs/workbench/api/common/extHostRpcService';
-import { ExtHostTunnelService } from 'vs/workbench/api/common/extHostTunnelService';
-import { CandidatePort, parseAddress } from 'vs/workbench/services/remote/common/tunnelModel';
+import { VSBuffer } from '../../../base/common/buffer.js';
+import { Emitter } from '../../../base/common/event.js';
+import { DisposableStore } from '../../../base/common/lifecycle.js';
+import { MovingAverage } from '../../../base/common/numbers.js';
+import { isLinux } from '../../../base/common/platform.js';
+import * as resources from '../../../base/common/resources.js';
+import { URI } from '../../../base/common/uri.js';
+import * as pfs from '../../../base/node/pfs.js';
+import { ISocket, SocketCloseEventType } from '../../../base/parts/ipc/common/ipc.net.js';
+import { ILogService } from '../../../platform/log/common/log.js';
+import { ManagedSocket, RemoteSocketHalf, connectManagedSocket } from '../../../platform/remote/common/managedSocket.js';
+import { ManagedRemoteConnection } from '../../../platform/remote/common/remoteAuthorityResolver.js';
+import { ISignService } from '../../../platform/sign/common/sign.js';
+import { isAllInterfaces, isLocalhost } from '../../../platform/tunnel/common/tunnel.js';
+import { NodeRemoteTunnel } from '../../../platform/tunnel/node/tunnelService.js';
+import { IExtHostInitDataService } from '../common/extHostInitDataService.js';
+import { IExtHostRpcService } from '../common/extHostRpcService.js';
+import { ExtHostTunnelService } from '../common/extHostTunnelService.js';
+import { CandidatePort, parseAddress } from '../../services/remote/common/tunnelModel.js';
 import * as vscode from 'vscode';
+import { IExtHostConfiguration } from '../common/extHostConfiguration.js';
 
 export function getSockets(stdout: string): Record<string, { pid: number; socket: number }> {
 	const lines = stdout.trim().split('\n');
@@ -104,6 +106,9 @@ export function loadConnectionTable(stdout: string): Record<string, string>[] {
 }
 
 function knownExcludeCmdline(command: string): boolean {
+	if (command.length > 500) {
+		return false;
+	}
 	return !!command.match(/.*\.vscode-server-[a-zA-Z]+\/bin.*/)
 		|| (command.indexOf('out/server-main.js') !== -1)
 		|| (command.indexOf('_productName=VSCode') !== -1);
@@ -177,12 +182,14 @@ export class NodeExtHostTunnelService extends ExtHostTunnelService {
 	private _initialCandidates: CandidatePort[] | undefined = undefined;
 	private _foundRootPorts: Map<number, CandidatePort & { ppid: number }> = new Map();
 	private _candidateFindingEnabled: boolean = false;
+	private _managedAuthority: vscode.ManagedResolvedAuthority | undefined;
 
 	constructor(
 		@IExtHostRpcService extHostRpc: IExtHostRpcService,
 		@IExtHostInitDataService private readonly initData: IExtHostInitDataService,
 		@ILogService logService: ILogService,
 		@ISignService private readonly signService: ISignService,
+		@IExtHostConfiguration private readonly configurationService: IExtHostConfiguration,
 	) {
 		super(extHostRpc, initData, logService);
 		if (isLinux && initData.remote.isRemote && initData.remote.authority) {
@@ -243,8 +250,8 @@ export class NodeExtHostTunnelService extends ExtHostTunnelService {
 		let tcp: string = '';
 		let tcp6: string = '';
 		try {
-			tcp = await pfs.Promises.readFile('/proc/net/tcp', 'utf8');
-			tcp6 = await pfs.Promises.readFile('/proc/net/tcp6', 'utf8');
+			tcp = await fs.promises.readFile('/proc/net/tcp', 'utf8');
+			tcp6 = await fs.promises.readFile('/proc/net/tcp6', 'utf8');
 		} catch (e) {
 			// File reading error. No additional handling needed.
 		}
@@ -265,10 +272,10 @@ export class NodeExtHostTunnelService extends ExtHostTunnelService {
 			try {
 				const pid: number = Number(childName);
 				const childUri = resources.joinPath(URI.file('/proc'), childName);
-				const childStat = await pfs.Promises.stat(childUri.fsPath);
+				const childStat = await fs.promises.stat(childUri.fsPath);
 				if (childStat.isDirectory() && !isNaN(pid)) {
-					const cwd = await pfs.Promises.readlink(resources.joinPath(childUri, 'cwd').fsPath);
-					const cmd = await pfs.Promises.readFile(resources.joinPath(childUri, 'cmdline').fsPath, 'utf8');
+					const cwd = await fs.promises.readlink(resources.joinPath(childUri, 'cwd').fsPath);
+					const cmd = await fs.promises.readFile(resources.joinPath(childUri, 'cmdline').fsPath, 'utf8');
 					processes.push({ pid, cwd, cmd });
 				}
 			} catch (e) {
@@ -308,7 +315,18 @@ export class NodeExtHostTunnelService extends ExtHostTunnelService {
 		});
 	}
 
+	private async defaultTunnelHost(): Promise<string> {
+		const settingValue = (await this.configurationService.getConfigProvider()).getConfiguration('remote').get('localPortHost');
+		return (!settingValue || settingValue === 'localhost') ? '127.0.0.1' : '0.0.0.0';
+	}
+
 	protected override makeManagedTunnelFactory(authority: vscode.ManagedResolvedAuthority): vscode.RemoteAuthorityResolver['tunnelFactory'] {
+		// The authority is resolved again when the remote reconnects. Forwarded ports outlive that,
+		// so they must connect through the latest authority rather than the one they were created with.
+		this._managedAuthority = authority;
+		const getAuthority = () => this._managedAuthority ?? authority;
+		// A connection must be made through the authority whose connection token it sends, even if the remote reconnects in between.
+		const connectionAuthorities = new WeakMap<ManagedRemoteConnection, vscode.ManagedResolvedAuthority>();
 		return async (tunnelOptions) => {
 			const t = new NodeRemoteTunnel(
 				{
@@ -320,8 +338,8 @@ export class NodeExtHostTunnelService extends ExtHostTunnelService {
 					// the connection identification that the renderer process uses
 					remoteSocketFactoryService: {
 						_serviceBrand: undefined,
-						async connect(_connectTo: ManagedRemoteConnection, path: string, query: string, debugLabel: string): Promise<ISocket> {
-							const result = await authority.makeConnection();
+						async connect(connectTo: ManagedRemoteConnection, path: string, query: string, debugLabel: string): Promise<ISocket> {
+							const result = await (connectionAuthorities.get(connectTo) ?? getAuthority()).makeConnection();
 							return ExtHostManagedSocket.connect(result, path, query, debugLabel);
 						},
 						register() {
@@ -330,21 +348,29 @@ export class NodeExtHostTunnelService extends ExtHostTunnelService {
 					},
 					addressProvider: {
 						getAddress() {
+							const connectTo = new ManagedRemoteConnection(0);
+							const connectionAuthority = getAuthority();
+							connectionAuthorities.set(connectTo, connectionAuthority);
 							return Promise.resolve({
-								connectTo: new ManagedRemoteConnection(0),
-								connectionToken: authority.connectionToken,
+								connectTo,
+								connectionToken: connectionAuthority.connectionToken,
 							});
 						},
 					},
 					signService: this.signService,
 				},
-				'localhost',
+				await this.defaultTunnelHost(),
 				tunnelOptions.remoteAddress.host || 'localhost',
 				tunnelOptions.remoteAddress.port,
 				tunnelOptions.localAddressPort,
 			);
 
-			await t.waitForReady();
+			try {
+				await t.waitForReady();
+			} catch (error) {
+				t.dispose();
+				throw error;
+			}
 
 			const disposeEmitter = new Emitter<void>();
 
@@ -362,7 +388,7 @@ export class NodeExtHostTunnelService extends ExtHostTunnelService {
 	}
 }
 
-class ExtHostManagedSocket extends ManagedSocket {
+export class ExtHostManagedSocket extends ManagedSocket {
 	public static connect(
 		passing: vscode.ManagedMessagePassing,
 		path: string, query: string, debugLabel: string,

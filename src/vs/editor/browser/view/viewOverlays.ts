@@ -3,37 +3,38 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { FastDomNode, createFastDomNode } from 'vs/base/browser/fastDomNode';
-import { applyFontInfo } from 'vs/editor/browser/config/domFontInfo';
-import { DynamicViewOverlay } from 'vs/editor/browser/view/dynamicViewOverlay';
-import { IVisibleLine, IVisibleLinesHost, VisibleLinesCollection } from 'vs/editor/browser/view/viewLayer';
-import { ViewPart } from 'vs/editor/browser/view/viewPart';
-import { StringBuilder } from 'vs/editor/common/core/stringBuilder';
-import { RenderingContext, RestrictedRenderingContext } from 'vs/editor/browser/view/renderingContext';
-import { ViewContext } from 'vs/editor/common/viewModel/viewContext';
-import * as viewEvents from 'vs/editor/common/viewEvents';
-import { ViewportData } from 'vs/editor/common/viewLayout/viewLinesViewportData';
-import { EditorOption } from 'vs/editor/common/config/editorOptions';
+import { FastDomNode, createFastDomNode } from '../../../base/browser/fastDomNode.js';
+import { applyFontInfo } from '../config/domFontInfo.js';
+import { DynamicViewOverlay } from './dynamicViewOverlay.js';
+import { IVisibleLine, VisibleLinesCollection } from './viewLayer.js';
+import { ViewPart } from './viewPart.js';
+import { StringBuilder } from '../../common/core/stringBuilder.js';
+import { RenderingContext, RestrictedRenderingContext } from './renderingContext.js';
+import { ViewContext } from '../../common/viewModel/viewContext.js';
+import * as viewEvents from '../../common/viewEvents.js';
+import { ViewportData } from '../../common/viewLayout/viewLinesViewportData.js';
+import { EditorOption } from '../../common/config/editorOptions.js';
 
-export class ViewOverlays extends ViewPart implements IVisibleLinesHost<ViewOverlayLine> {
-
+export class ViewOverlays extends ViewPart {
 	private readonly _visibleLines: VisibleLinesCollection<ViewOverlayLine>;
 	protected readonly domNode: FastDomNode<HTMLElement>;
-	private _dynamicOverlays: DynamicViewOverlay[];
-	private _isFocused: boolean;
+	private _dynamicOverlays: DynamicViewOverlay[] = [];
+	private _isFocused: boolean = false;
+	/** See {@link omitLinesWhileEmpty}. */
+	private _omitLinesWhileEmpty = false;
+	private _linesOmitted = false;
 
 	constructor(context: ViewContext) {
 		super(context);
 
-		this._visibleLines = new VisibleLinesCollection<ViewOverlayLine>(this);
+		this._visibleLines = new VisibleLinesCollection(this._context, {
+			createLine: () => new ViewOverlayLine(this._dynamicOverlays)
+		});
 		this.domNode = this._visibleLines.domNode;
 
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
 		applyFontInfo(this.domNode, fontInfo);
-
-		this._dynamicOverlays = [];
-		this._isFocused = false;
 
 		this.domNode.setClassName('view-overlays');
 	}
@@ -67,16 +68,18 @@ export class ViewOverlays extends ViewPart implements IVisibleLinesHost<ViewOver
 		return this.domNode;
 	}
 
-	// ---- begin IVisibleLinesHost
-
-	public createVisibleLine(): ViewOverlayLine {
-		return new ViewOverlayLine(this._dynamicOverlays);
-	}
-
-	// ---- end IVisibleLinesHost
-
 	public addDynamicOverlay(overlay: DynamicViewOverlay): void {
 		this._dynamicOverlays.push(overlay);
+	}
+
+	/**
+	 * Keep no DOM node per visible line while every overlay renders nothing on
+	 * every visible line, instead of empty ones that scrolling adds and removes.
+	 * For layers whose overlays usually have nothing to draw, such as the
+	 * content overlays of the editorView GPU editor, which paints them itself.
+	 */
+	public omitLinesWhileEmpty(): void {
+		this._omitLinesWhileEmpty = true;
 	}
 
 	// ----- event handlers
@@ -136,7 +139,27 @@ export class ViewOverlays extends ViewPart implements IVisibleLinesHost<ViewOver
 	}
 
 	_viewOverlaysRender(ctx: RestrictedRenderingContext): void {
+		if (this._omitLinesWhileEmpty && this._rendersNothing(ctx.viewportData)) {
+			if (!this._linesOmitted) {
+				this._visibleLines.onFlushed(new viewEvents.ViewFlushedEvent(), true);
+				this._linesOmitted = true;
+			}
+			return;
+		}
+		// After omitting, the collection is empty and renders every line.
+		this._linesOmitted = false;
 		this._visibleLines.renderLines(ctx.viewportData);
+	}
+
+	private _rendersNothing(viewportData: ViewportData): boolean {
+		for (let lineNumber = viewportData.startLineNumber; lineNumber <= viewportData.endLineNumber; lineNumber++) {
+			for (const overlay of this._dynamicOverlays) {
+				if (overlay.render(viewportData.startLineNumber, lineNumber) !== '') {
+					return false;
+				}
+			}
+		}
+		return true;
 	}
 }
 
@@ -188,6 +211,8 @@ export class ViewOverlayLine implements IVisibleLine {
 		sb.appendString(String(deltaTop));
 		sb.appendString('px;height:');
 		sb.appendString(String(lineHeight));
+		sb.appendString('px;line-height:');
+		sb.appendString(String(lineHeight));
 		sb.appendString('px;">');
 		sb.appendString(result);
 		sb.appendString('</div>');
@@ -199,6 +224,7 @@ export class ViewOverlayLine implements IVisibleLine {
 		if (this._domNode) {
 			this._domNode.setTop(deltaTop);
 			this._domNode.setHeight(lineHeight);
+			this._domNode.setLineHeight(lineHeight);
 		}
 	}
 }

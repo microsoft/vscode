@@ -3,31 +3,35 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationToken } from 'vs/base/common/cancellation';
-import { IDisposable, toDisposable } from 'vs/base/common/lifecycle';
-import { LinkedList } from 'vs/base/common/linkedList';
-import { ResourceMap, ResourceSet } from 'vs/base/common/map';
-import { URI } from 'vs/base/common/uri';
-import { ICodeEditor, isCodeEditor, isDiffEditor } from 'vs/editor/browser/editorBrowser';
-import { IBulkEditOptions, IBulkEditPreviewHandler, IBulkEditResult, IBulkEditService, ResourceEdit, ResourceFileEdit, ResourceTextEdit } from 'vs/editor/browser/services/bulkEditService';
-import { EditorOption } from 'vs/editor/common/config/editorOptions';
-import { WorkspaceEdit } from 'vs/editor/common/languages';
-import { localize } from 'vs/nls';
-import { IConfigurationService } from 'vs/platform/configuration/common/configuration';
-import { Extensions, IConfigurationRegistry } from 'vs/platform/configuration/common/configurationRegistry';
-import { IDialogService } from 'vs/platform/dialogs/common/dialogs';
-import { InstantiationType, registerSingleton } from 'vs/platform/instantiation/common/extensions';
-import { IInstantiationService } from 'vs/platform/instantiation/common/instantiation';
-import { ILogService } from 'vs/platform/log/common/log';
-import { IProgress, IProgressStep, Progress } from 'vs/platform/progress/common/progress';
-import { Registry } from 'vs/platform/registry/common/platform';
-import { UndoRedoGroup, UndoRedoSource } from 'vs/platform/undoRedo/common/undoRedo';
-import { BulkCellEdits, ResourceNotebookCellEdit } from 'vs/workbench/contrib/bulkEdit/browser/bulkCellEdits';
-import { BulkFileEdits } from 'vs/workbench/contrib/bulkEdit/browser/bulkFileEdits';
-import { BulkTextEdits } from 'vs/workbench/contrib/bulkEdit/browser/bulkTextEdits';
-import { IEditorService } from 'vs/workbench/services/editor/common/editorService';
-import { ILifecycleService, ShutdownReason } from 'vs/workbench/services/lifecycle/common/lifecycle';
-import { IWorkingCopyService } from 'vs/workbench/services/workingCopy/common/workingCopyService';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { LinkedList } from '../../../../base/common/linkedList.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
+import { URI } from '../../../../base/common/uri.js';
+import { ICodeEditor, isCodeEditor, isDiffEditor } from '../../../../editor/browser/editorBrowser.js';
+import { IBulkEditOptions, IBulkEditPreviewHandler, IBulkEditResult, IBulkEditService, IBulkEditStep, ResourceEdit, ResourceFileEdit, ResourceTextEdit } from '../../../../editor/browser/services/bulkEditService.js';
+import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
+import { WorkspaceEdit } from '../../../../editor/common/languages.js';
+import { localize } from '../../../../nls.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { Extensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { canLog, ILogService, LogLevel } from '../../../../platform/log/common/log.js';
+import { IProgress, IProgressStep, Progress } from '../../../../platform/progress/common/progress.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
+import { UndoRedoGroup, UndoRedoSource } from '../../../../platform/undoRedo/common/undoRedo.js';
+import { BulkCellEdits, ResourceNotebookCellEdit } from './bulkCellEdits.js';
+import { BulkFileEdits } from './bulkFileEdits.js';
+import { BulkTextEdits, BulkTextEditSequence, IBulkTextEditStep } from './bulkTextEdits.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { ILifecycleService, ShutdownReason } from '../../../services/lifecycle/common/lifecycle.js';
+import { IUnattendedRestartService } from '../../../services/lifecycle/common/unattendedRestart.js';
+import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
+import { OpaqueEdits, ResourceAttachmentEdit } from './opaqueEdits.js';
+import { TextModelEditSource } from '../../../../editor/common/textModelEditSource.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 
 function liftEdits(edits: ResourceEdit[]): ResourceEdit[] {
 	return edits.map(edit => {
@@ -40,6 +44,11 @@ function liftEdits(edits: ResourceEdit[]): ResourceEdit[] {
 		if (ResourceNotebookCellEdit.is(edit)) {
 			return ResourceNotebookCellEdit.lift(edit);
 		}
+
+		if (ResourceAttachmentEdit.is(edit)) {
+			return ResourceAttachmentEdit.lift(edit);
+		}
+
 		throw new Error('Unsupported edit');
 	});
 }
@@ -56,6 +65,8 @@ class BulkEdit {
 		private readonly _undoRedoGroup: UndoRedoGroup,
 		private readonly _undoRedoSource: UndoRedoSource | undefined,
 		private readonly _confirmBeforeUndo: boolean,
+		private readonly _undoStopBefore: boolean,
+		private readonly _undoStopAfter: boolean,
 		@IInstantiationService private readonly _instaService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 	) {
@@ -88,7 +99,7 @@ class BulkEdit {
 		}
 	}
 
-	async perform(): Promise<readonly URI[]> {
+	async perform(reason?: TextModelEditSource): Promise<readonly URI[]> {
 
 		if (this._edits.length === 0) {
 			return [];
@@ -119,9 +130,12 @@ class BulkEdit {
 			if (group[0] instanceof ResourceFileEdit) {
 				resources.push(await this._performFileEdits(<ResourceFileEdit[]>group, this._undoRedoGroup, this._undoRedoSource, this._confirmBeforeUndo, progress));
 			} else if (group[0] instanceof ResourceTextEdit) {
-				resources.push(await this._performTextEdits(<ResourceTextEdit[]>group, this._undoRedoGroup, this._undoRedoSource, progress));
+				const singleGroup = ranges.length === 1;
+				resources.push(await this._performTextEdits(<ResourceTextEdit[]>group, this._undoRedoGroup, this._undoRedoSource, progress, reason, singleGroup ? this._undoStopBefore : true, singleGroup ? this._undoStopAfter : true));
 			} else if (group[0] instanceof ResourceNotebookCellEdit) {
 				resources.push(await this._performCellEdits(<ResourceNotebookCellEdit[]>group, this._undoRedoGroup, this._undoRedoSource, progress));
+			} else if (group[0] instanceof ResourceAttachmentEdit) {
+				resources.push(await this._performOpaqueEdits(<ResourceAttachmentEdit[]>group, this._undoRedoGroup, this._undoRedoSource, progress));
 			} else {
 				console.log('UNKNOWN EDIT');
 			}
@@ -131,31 +145,45 @@ class BulkEdit {
 		return resources.flat();
 	}
 
+	private _logEdits(operation: string, edits: ResourceEdit[]): void {
+		// avoid serializing (potentially very many) edits when debug logging is off
+		if (canLog(this._logService.getLevel(), LogLevel.Debug)) {
+			this._logService.debug(operation, JSON.stringify(edits));
+		}
+	}
+
 	private async _performFileEdits(edits: ResourceFileEdit[], undoRedoGroup: UndoRedoGroup, undoRedoSource: UndoRedoSource | undefined, confirmBeforeUndo: boolean, progress: IProgress<void>): Promise<readonly URI[]> {
-		this._logService.debug('_performFileEdits', JSON.stringify(edits));
+		this._logEdits('_performFileEdits', edits);
 		const model = this._instaService.createInstance(BulkFileEdits, this._label || localize('workspaceEdit', "Workspace Edit"), this._code || 'undoredo.workspaceEdit', undoRedoGroup, undoRedoSource, confirmBeforeUndo, progress, this._token, edits);
 		return await model.apply();
 	}
 
-	private async _performTextEdits(edits: ResourceTextEdit[], undoRedoGroup: UndoRedoGroup, undoRedoSource: UndoRedoSource | undefined, progress: IProgress<void>): Promise<readonly URI[]> {
-		this._logService.debug('_performTextEdits', JSON.stringify(edits));
-		const model = this._instaService.createInstance(BulkTextEdits, this._label || localize('workspaceEdit', "Workspace Edit"), this._code || 'undoredo.workspaceEdit', this._editor, undoRedoGroup, undoRedoSource, progress, this._token, edits);
-		return await model.apply();
+	private async _performTextEdits(edits: ResourceTextEdit[], undoRedoGroup: UndoRedoGroup, undoRedoSource: UndoRedoSource | undefined, progress: IProgress<void>, reason: TextModelEditSource | undefined, undoStopBefore: boolean, undoStopAfter: boolean): Promise<readonly URI[]> {
+		this._logEdits('_performTextEdits', edits);
+		const model = this._instaService.createInstance(BulkTextEdits, this._label || localize('workspaceEdit', "Workspace Edit"), this._code || 'undoredo.workspaceEdit', this._editor, undoRedoGroup, undoRedoSource, progress, this._token, edits, undoStopBefore, undoStopAfter);
+		return await model.apply(reason);
 	}
 
 	private async _performCellEdits(edits: ResourceNotebookCellEdit[], undoRedoGroup: UndoRedoGroup, undoRedoSource: UndoRedoSource | undefined, progress: IProgress<void>): Promise<readonly URI[]> {
-		this._logService.debug('_performCellEdits', JSON.stringify(edits));
+		this._logEdits('_performCellEdits', edits);
 		const model = this._instaService.createInstance(BulkCellEdits, undoRedoGroup, undoRedoSource, progress, this._token, edits);
+		return await model.apply();
+	}
+
+	private async _performOpaqueEdits(edits: ResourceAttachmentEdit[], undoRedoGroup: UndoRedoGroup, undoRedoSource: UndoRedoSource | undefined, progress: IProgress<void>): Promise<readonly URI[]> {
+		this._logEdits('_performOpaqueEdits', edits);
+		const model = this._instaService.createInstance(OpaqueEdits, undoRedoGroup, undoRedoSource, progress, this._token, edits);
 		return await model.apply();
 	}
 }
 
-export class BulkEditService implements IBulkEditService {
+export class BulkEditService extends Disposable implements IBulkEditService {
 
 	declare readonly _serviceBrand: undefined;
 
 	private readonly _activeUndoRedoGroups = new LinkedList<UndoRedoGroup>();
 	private _previewHandler?: IBulkEditPreviewHandler;
+	private _performingEdits = 0;
 
 	constructor(
 		@IInstantiationService private readonly _instaService: IInstantiationService,
@@ -165,7 +193,15 @@ export class BulkEditService implements IBulkEditService {
 		@IDialogService private readonly _dialogService: IDialogService,
 		@IWorkingCopyService private readonly _workingCopyService: IWorkingCopyService,
 		@IConfigurationService private readonly _configService: IConfigurationService,
-	) { }
+		@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
+	) {
+		super();
+
+		// Shutting down while edits are performed asks for confirmation
+		this._register(unattendedRestartService.registerParticipant({
+			check: () => this._performingEdits > 0 ? 'bulkEdit.inProgress' : undefined
+		}));
+	}
 
 	setPreviewHandler(handler: IBulkEditPreviewHandler): IDisposable {
 		this._previewHandler = handler;
@@ -236,13 +272,16 @@ export class BulkEditService implements IBulkEditService {
 			edits,
 			undoRedoGroup,
 			options?.undoRedoSource,
-			!!options?.confirmBeforeUndo
+			!!options?.confirmBeforeUndo,
+			options?.undoStopBefore ?? true,
+			options?.undoStopAfter ?? true
 		);
 
 		let listener: IDisposable | undefined;
+		this._performingEdits++;
 		try {
 			listener = this._lifecycleService.onBeforeShutdown(e => e.veto(this._shouldVeto(label, e.reason), 'veto.blukEditService'));
-			const resources = await bulkEdit.perform();
+			const resources = await bulkEdit.perform(options?.reason);
 
 			// when enabled (option AND setting) loop over all dirty working copies and trigger save
 			// for those that were involved in this bulk edit operation.
@@ -257,8 +296,79 @@ export class BulkEditService implements IBulkEditService {
 			this._logService.error(err);
 			throw err;
 		} finally {
+			this._performingEdits--;
 			listener?.dispose();
 			undoRedoGroupRemove();
+		}
+	}
+
+	async applySequence(stepsIn: readonly IBulkEditStep[], options?: IBulkEditOptions): Promise<IBulkEditResult> {
+		if (stepsIn.length === 0) {
+			return { ariaSummary: localize('nothing', "Made no edits"), isApplied: false };
+		}
+
+		let resource: URI | undefined;
+		let expectedVersionId: number | undefined;
+		const textSteps: IBulkTextEditStep[] = [];
+		let totalTextEdits = 0;
+
+		for (let i = 0; i < stepsIn.length; i++) {
+			const step = stepsIn[i];
+			const lifted = liftEdits(Array.isArray(step.edits) ? step.edits : step.edits.edits);
+			const textEdits: ResourceTextEdit[] = [];
+			for (const edit of lifted) {
+				if (!(edit instanceof ResourceTextEdit)) {
+					throw new Error('applySequence only supports single-document text edits');
+				}
+				if (!resource) {
+					resource = edit.resource;
+				} else if (resource.toString() !== edit.resource.toString()) {
+					throw new Error('applySequence only supports edits targeting a single document');
+				}
+				if (i === 0 && typeof edit.versionId === 'number') {
+					expectedVersionId = edit.versionId;
+				}
+				textEdits.push(edit);
+				totalTextEdits++;
+			}
+			if (textEdits.length > 0) {
+				textSteps.push({
+					edits: textEdits,
+					undoStopBefore: step.undoStopBefore ?? true,
+					undoStopAfter: step.undoStopAfter ?? true,
+				});
+			}
+		}
+
+		if (!resource || textSteps.length === 0) {
+			return { ariaSummary: localize('nothing', "Made no edits"), isApplied: false };
+		}
+
+		const label = options?.quotableLabel || options?.label || localize('workspaceEdit', "Workspace Edit");
+		const code = options?.code || 'undoredo.workspaceEdit';
+
+		this._performingEdits++;
+		try {
+			const sequence = this._instaService.createInstance(
+				BulkTextEditSequence,
+				label,
+				code,
+				options?.undoRedoSource,
+				options?.token ?? CancellationToken.None,
+				resource,
+				expectedVersionId,
+				textSteps,
+			);
+			const resources = await sequence.apply(options?.reason);
+			return {
+				ariaSummary: localize('summary.n0', "Made {0} text edits in one file", totalTextEdits),
+				isApplied: resources.length > 0,
+			};
+		} catch (err) {
+			this._logService.error(err);
+			throw err;
+		} finally {
+			this._performingEdits--;
 		}
 	}
 
@@ -280,30 +390,24 @@ export class BulkEditService implements IBulkEditService {
 
 	private async _shouldVeto(label: string | undefined, reason: ShutdownReason): Promise<boolean> {
 		let message: string;
-		let primaryButton: string;
 		switch (reason) {
 			case ShutdownReason.CLOSE:
 				message = localize('closeTheWindow.message', "Are you sure you want to close the window?");
-				primaryButton = localize({ key: 'closeTheWindow', comment: ['&& denotes a mnemonic'] }, "&&Close Window");
 				break;
 			case ShutdownReason.LOAD:
 				message = localize('changeWorkspace.message', "Are you sure you want to change the workspace?");
-				primaryButton = localize({ key: 'changeWorkspace', comment: ['&& denotes a mnemonic'] }, "Change &&Workspace");
 				break;
 			case ShutdownReason.RELOAD:
 				message = localize('reloadTheWindow.message', "Are you sure you want to reload the window?");
-				primaryButton = localize({ key: 'reloadTheWindow', comment: ['&& denotes a mnemonic'] }, "&&Reload Window");
 				break;
 			default:
-				message = localize('quit.message', "Are you sure you want to quit?");
-				primaryButton = localize({ key: 'quit', comment: ['&& denotes a mnemonic'] }, "&&Quit");
+				message = isMacintosh ? localize('quitMessageMac', "Are you sure you want to quit?") : localize('quitMessage', "Are you sure you want to exit?");
 				break;
 		}
 
 		const result = await this._dialogService.confirm({
 			message,
 			detail: localize('areYouSureQuiteBulkEdit.detail', "'{0}' is in progress.", label || localize('fileOperation', "File operation")),
-			primaryButton
 		});
 
 		return !result.confirmed;

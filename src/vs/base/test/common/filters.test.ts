@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
-import { anyScore, createMatches, fuzzyScore, fuzzyScoreGraceful, fuzzyScoreGracefulAggressive, FuzzyScorer, IFilter, IMatch, matchesCamelCase, matchesContiguousSubString, matchesPrefix, matchesStrictPrefix, matchesSubString, matchesWords, or } from 'vs/base/common/filters';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
+import { anyScore, createMatches, emptyMatches, fuzzyScore, fuzzyScoreGraceful, fuzzyScoreGracefulAggressive, FuzzyScorer, IFilter, IMatch, matchesBaseContiguousSubString, matchesCamelCase, matchesContiguousSubString, matchesFuzzy, matchesPrefix, matchesStrictPrefix, matchesSubString, matchesWords, or } from '../../common/filters.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from './utils.js';
 
 function filterOk(filter: IFilter, word: string, wordToMatchAgainst: string, highlights?: { start: number; end: number }[]) {
 	const r = filter(word, wordToMatchAgainst);
@@ -21,10 +21,24 @@ function filterNotOk(filter: IFilter, word: string, wordToMatchAgainst: string) 
 suite('Filters', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('empty queries share immutable matches', () => {
+		for (const filter of [matchesFuzzy, matchesContiguousSubString, matchesBaseContiguousSubString]) {
+			const first = filter('', 'first')!;
+			const second = filter('', '')!;
+			assert.strictEqual(first, emptyMatches);
+			assert.strictEqual(second, emptyMatches);
+			assert.throws(() => { first[0].start = 1; }, TypeError);
+			assert.throws(() => { first[0] = { start: 1, end: 2 }; }, TypeError);
+			assert.throws(() => { first.push({ start: 1, end: 2 }); }, TypeError);
+			assert.deepStrictEqual(second, [{ start: 0, end: 0 }]);
+		}
+	});
+
 	test('or', () => {
 		let filter: IFilter;
 		let counters: number[];
 		const newFilter = function (i: number, r: boolean): IFilter {
+			// eslint-disable-next-line local/code-no-any-casts
 			return function (): IMatch[] { counters[i]++; return r as any; };
 		};
 
@@ -157,6 +171,30 @@ suite('Filters', () => {
 		]);
 	});
 
+	test('matchesBaseContiguousSubString', () => {
+		filterOk(matchesBaseContiguousSubString, 'cela', 'cancelAnimationFrame()', [
+			{ start: 3, end: 7 }
+		]);
+		filterOk(matchesBaseContiguousSubString, 'cafe', 'café', [
+			{ start: 0, end: 4 }
+		]);
+		filterOk(matchesBaseContiguousSubString, 'cafe', 'caféBar', [
+			{ start: 0, end: 4 }
+		]);
+		filterOk(matchesBaseContiguousSubString, 'resume', 'résumé', [
+			{ start: 0, end: 6 }
+		]);
+		filterOk(matchesBaseContiguousSubString, 'naïve', 'naïve', [
+			{ start: 0, end: 5 }
+		]);
+		filterOk(matchesBaseContiguousSubString, 'naive', 'naïve', [
+			{ start: 0, end: 5 }
+		]);
+		filterOk(matchesBaseContiguousSubString, 'aeou', 'àéöü', [
+			{ start: 0, end: 4 }
+		]);
+	});
+
 	test('matchesSubString', () => {
 		filterOk(matchesSubString, 'cmm', 'cancelAnimationFrame()', [
 			{ start: 0, end: 1 },
@@ -210,9 +248,6 @@ suite('Filters', () => {
 		filterOk(matchesWords, '.', ':', []);
 		filterOk(matchesWords, '.', '.', [{ start: 0, end: 1 }]);
 
-		// assert.ok(matchesWords('gipu', 'Category: Git: Pull', true) === null);
-		// assert.deepStrictEqual(matchesWords('pu', 'Category: Git: Pull', true), [{ start: 15, end: 17 }]);
-
 		filterOk(matchesWords, 'bar', 'foo-bar');
 		filterOk(matchesWords, 'bar test', 'foo-bar test');
 		filterOk(matchesWords, 'fbt', 'foo-bar test');
@@ -227,6 +262,33 @@ suite('Filters', () => {
 		filterOk(matchesWords, 'foo bar', '123 foo-bar 456');
 		filterOk(matchesWords, 'foo-bar', 'foo bar');
 		filterOk(matchesWords, 'foo:bar', 'foo:bar');
+
+		// Word separators, accented text, Korean alternate characters and contiguous mode
+		filterOk(matchesWords, 'git:pull', 'Git-Pull', [{ start: 0, end: 3 }, { start: 4, end: 8 }]);
+		filterOk(matchesWords, 'cafe', 'Café: Menu', [{ start: 0, end: 4 }]);
+		filterOk(matchesWords, 'café', 'Cafe: Menu', [{ start: 0, end: 4 }]);
+		filterOk(matchesWords, '한국', 'gksrnr', [{ start: 0, end: 6 }]);
+		assert.strictEqual(matchesWords('gipu', 'Category: Git: Pull', true), null);
+		assert.deepStrictEqual(matchesWords('pu', 'Category: Git: Pull', true), [{ start: 15, end: 17 }]);
+	});
+
+	test('matchesWords performance (#309582)', function () {
+		// Searching for a term containing a word separator (e.g. `.`) against
+		// command-id-like targets used to cause catastrophic backtracking and
+		// freeze the Keyboard Shortcuts editor. Without the fix this loop
+		// exceeds Mocha's default test timeout.
+		const targets = [
+			'workbench.action.terminal.focusNextLine',
+			'editor.action.clipboardCopyAction',
+			'workbench.action.editor.changeLanguageMode',
+			'editor.action.smartSelect.expand',
+			'workbench.action.files.saveAll',
+		];
+		for (let i = 0; i < 1000; i++) {
+			for (const t of targets) {
+				matchesWords('editor.action', t);
+			}
+		}
 	});
 
 	function assertMatches(pattern: string, word: string, decoratedWord: string | undefined, filter: FuzzyScorer, opts: { patternPos?: number; wordPos?: number; firstMatchCanBeWeak?: boolean } = {}) {

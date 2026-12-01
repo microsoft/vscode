@@ -3,11 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Readable, ReadableStream, newWriteableStream, listenStream } from 'vs/base/common/stream';
-import { VSBuffer, VSBufferReadable, VSBufferReadableStream } from 'vs/base/common/buffer';
-import { importAMDNodeModule } from 'vs/amdX';
-import { CancellationTokenSource } from 'vs/base/common/cancellation';
-import { coalesce } from 'vs/base/common/arrays';
+import { Readable, ReadableStream, newWriteableStream, listenStream } from '../../../../base/common/stream.js';
+import { VSBuffer, VSBufferReadable, VSBufferReadableStream } from '../../../../base/common/buffer.js';
+import { importAMDNodeModule } from '../../../../amdX.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { coalesce } from '../../../../base/common/arrays.js';
 
 export const UTF8 = 'utf8';
 export const UTF8_with_bom = 'utf8bom';
@@ -117,7 +117,7 @@ class DecoderStream implements IDecoderStream {
 }
 
 export function toDecodeStream(source: VSBufferReadableStream, options: IDecodeStreamOptions): Promise<IDecodeStreamResult> {
-	const minBytesRequiredForDetection = options.minBytesRequiredForDetection ?? options.guessEncoding ? AUTO_ENCODING_GUESS_MIN_BYTES : NO_ENCODING_GUESS_MIN_BYTES;
+	const minBytesRequiredForDetection = options.minBytesRequiredForDetection ?? (options.guessEncoding ? AUTO_ENCODING_GUESS_MIN_BYTES : NO_ENCODING_GUESS_MIN_BYTES);
 
 	return new Promise<IDecodeStreamResult>((resolve, reject) => {
 		const target = newWriteableStream<string>(strings => strings.join(''));
@@ -330,17 +330,17 @@ async function guessEncodingByBuffer(buffer: VSBuffer, candidateGuessEncodings?:
 	// https://github.com/aadsm/jschardet/blob/v2.1.1/src/index.js#L36-L40
 	const binaryString = encodeLatin1(limitedBuffer.buffer);
 
-	// ensure to convert candidate encodings to jschardet encoding names if provided
-	if (candidateGuessEncodings) {
-		candidateGuessEncodings = coalesce(candidateGuessEncodings.map(e => toJschardetEncoding(e)));
-		if (candidateGuessEncodings.length === 0) {
-			candidateGuessEncodings = undefined;
-		}
+	const candidates = coalesce((candidateGuessEncodings ?? []).map(e => toGuessableEncoding(e)));
+
+	let guessed: { encoding: string | undefined } | undefined;
+	try {
+		guessed = jschardet.detect(binaryString, candidates.length > 0 ? { detectEncodings: candidates.map(candidate => candidate.guessableName) } : undefined);
+	} catch (error) {
+		return null; // jschardet throws for unknown encodings (https://github.com/microsoft/vscode/issues/239928)
 	}
 
-	const guessed = jschardet.detect(binaryString, candidateGuessEncodings ? { detectEncodings: candidateGuessEncodings } : undefined);
-	if (!guessed || !guessed.encoding) {
-		return null;
+	if (!guessed?.encoding) {
+		return candidates.length > 0 ? guessEncodingByCandidates(limitedBuffer, candidates.map(candidate => candidate.encoding)) : null;
 	}
 
 	const enc = guessed.encoding.toLowerCase();
@@ -348,12 +348,66 @@ async function guessEncodingByBuffer(buffer: VSBuffer, candidateGuessEncodings?:
 		return null; // see comment above why we ignore some encodings
 	}
 
-	return toIconvLiteEncoding(guessed.encoding);
+	// several encodings share a jschardet name (e.g. GBK and GB18030 are both guessed
+	// as GB2312), so prefer the first configured one that decodes the sample losslessly
+	const guessedName = normalizeEncoding(guessed.encoding);
+	const matches = candidates.filter(candidate => normalizeEncoding(candidate.guessableName) === guessedName).map(candidate => candidate.encoding);
+	if (matches.length > 1) {
+		const [lossless] = await decodeLosslessly(limitedBuffer, matches, true);
+
+		return lossless?.encoding ?? matches[0];
+	}
+
+	return matches[0] ?? toIconvLiteEncoding(guessed.encoding);
+}
+
+async function guessEncodingByCandidates(buffer: VSBuffer, candidates: string[]): Promise<string | null> {
+	try {
+		// The sample may end in the middle of a UTF-8 character.
+		new TextDecoder('utf-8', { fatal: true }).decode(buffer.buffer, { stream: true });
+		return null;
+	} catch (error) {
+		if (!(error instanceof TypeError)) {
+			throw error;
+		}
+	}
+
+	const matches = await decodeLosslessly(buffer, candidates.filter(candidate => !isUTFEncoding(candidate)), false);
+	if (matches.length === 0 || matches.some(match => match.decoded !== matches[0].decoded)) {
+		return null; // candidates that decode the sample differently are ambiguous
+	}
+
+	return matches[0].encoding;
+}
+
+/**
+ * Returns the encodings that decode the buffer losslessly, in the given order.
+ * With `allowIncompleteEnd`, the buffer may end in the middle of a character.
+ */
+async function decodeLosslessly(buffer: VSBuffer, encodings: string[], allowIncompleteEnd: boolean): Promise<{ encoding: string; decoded: string }[]> {
+	const iconv = await importAMDNodeModule<typeof import('@vscode/iconv-lite-umd')>('@vscode/iconv-lite-umd', 'lib/iconv-lite-umd.js');
+	const maxIncompleteBytes = allowIncompleteEnd ? 3 : 0; // GB18030 characters have up to 4 bytes
+
+	const results: { encoding: string; decoded: string }[] = [];
+	for (const encoding of encodings) {
+		// without calling `end()`, the decoder holds back an incomplete character
+		const decoded = iconv.getDecoder(encoding).write(buffer.buffer);
+		const encoded = VSBuffer.wrap(iconv.encode(decoded, encoding));
+		const incompleteBytes = buffer.byteLength - encoded.byteLength;
+		if (incompleteBytes >= 0 && incompleteBytes <= maxIncompleteBytes && encoded.equals(buffer.slice(0, encoded.byteLength))) {
+			results.push({ encoding, decoded });
+		}
+	}
+
+	return results;
 }
 
 const JSCHARDET_TO_ICONV_ENCODINGS: { [name: string]: string } = {
 	'ibm866': 'cp866',
-	'big5': 'cp950'
+	'big5': 'cp950',
+	// jschardet's GB2312 detector also accepts GB18030 sequences, and GB18030
+	// decodes GB2312 and GBK content identically
+	'gb2312': 'gb18030'
 };
 
 function normalizeEncoding(encodingName: string): string {
@@ -367,11 +421,11 @@ function toIconvLiteEncoding(encodingName: string): string {
 	return mapped || normalizedEncodingName;
 }
 
-function toJschardetEncoding(encodingName: string): string | undefined {
-	const normalizedEncodingName = normalizeEncoding(encodingName);
-	const mapped = GUESSABLE_ENCODINGS[normalizedEncodingName];
+function toGuessableEncoding(encodingName: string): { encoding: string; guessableName: string } | undefined {
+	const encoding = normalizeEncoding(encodingName);
+	const guessableName = GUESSABLE_ENCODINGS[encoding]?.guessableName;
 
-	return mapped.guessableName;
+	return guessableName ? { encoding, guessableName } : undefined;
 }
 
 function encodeLatin1(buffer: Uint8Array): string {
@@ -615,151 +669,164 @@ export const SUPPORTED_ENCODINGS: EncodingsMap = {
 		order: 20,
 		guessableName: 'IBM866'
 	},
+	cp1125: {
+		labelLong: 'Cyrillic (CP 1125)',
+		labelShort: 'CP 1125',
+		order: 21,
+		guessableName: 'IBM1125'
+	},
 	iso88595: {
 		labelLong: 'Cyrillic (ISO 8859-5)',
 		labelShort: 'ISO 8859-5',
-		order: 21,
+		order: 22,
 		guessableName: 'ISO-8859-5'
 	},
 	koi8r: {
 		labelLong: 'Cyrillic (KOI8-R)',
 		labelShort: 'KOI8-R',
-		order: 22,
+		order: 23,
 		guessableName: 'KOI8-R'
 	},
 	koi8u: {
 		labelLong: 'Cyrillic (KOI8-U)',
 		labelShort: 'KOI8-U',
-		order: 23
+		order: 24
 	},
 	iso885913: {
 		labelLong: 'Estonian (ISO 8859-13)',
 		labelShort: 'ISO 8859-13',
-		order: 24
+		order: 25
 	},
 	windows1253: {
 		labelLong: 'Greek (Windows 1253)',
 		labelShort: 'Windows 1253',
-		order: 25,
+		order: 26,
 		guessableName: 'windows-1253'
 	},
 	iso88597: {
 		labelLong: 'Greek (ISO 8859-7)',
 		labelShort: 'ISO 8859-7',
-		order: 26,
+		order: 27,
 		guessableName: 'ISO-8859-7'
 	},
 	windows1255: {
 		labelLong: 'Hebrew (Windows 1255)',
 		labelShort: 'Windows 1255',
-		order: 27,
+		order: 28,
 		guessableName: 'windows-1255'
 	},
 	iso88598: {
 		labelLong: 'Hebrew (ISO 8859-8)',
 		labelShort: 'ISO 8859-8',
-		order: 28,
+		order: 29,
 		guessableName: 'ISO-8859-8'
 	},
 	iso885910: {
 		labelLong: 'Nordic (ISO 8859-10)',
 		labelShort: 'ISO 8859-10',
-		order: 29
+		order: 30
 	},
 	iso885916: {
 		labelLong: 'Romanian (ISO 8859-16)',
 		labelShort: 'ISO 8859-16',
-		order: 30
+		order: 31
 	},
 	windows1254: {
 		labelLong: 'Turkish (Windows 1254)',
 		labelShort: 'Windows 1254',
-		order: 31
+		order: 32
 	},
 	iso88599: {
 		labelLong: 'Turkish (ISO 8859-9)',
 		labelShort: 'ISO 8859-9',
-		order: 32
+		order: 33
+	},
+	cp857: {
+		labelLong: 'Turkish (CP 857)',
+		labelShort: 'CP 857',
+		order: 34
 	},
 	windows1258: {
 		labelLong: 'Vietnamese (Windows 1258)',
 		labelShort: 'Windows 1258',
-		order: 33
+		order: 35
 	},
 	gbk: {
 		labelLong: 'Simplified Chinese (GBK)',
 		labelShort: 'GBK',
-		order: 34
+		order: 36,
+		guessableName: 'GB2312'
 	},
 	gb18030: {
 		labelLong: 'Simplified Chinese (GB18030)',
 		labelShort: 'GB18030',
-		order: 35
+		order: 37,
+		guessableName: 'GB2312'
 	},
 	cp950: {
 		labelLong: 'Traditional Chinese (Big5)',
 		labelShort: 'Big5',
-		order: 36,
+		order: 38,
 		guessableName: 'Big5'
 	},
 	big5hkscs: {
 		labelLong: 'Traditional Chinese (Big5-HKSCS)',
 		labelShort: 'Big5-HKSCS',
-		order: 37
+		order: 39
 	},
 	shiftjis: {
 		labelLong: 'Japanese (Shift JIS)',
 		labelShort: 'Shift JIS',
-		order: 38,
+		order: 40,
 		guessableName: 'SHIFT_JIS'
 	},
 	eucjp: {
 		labelLong: 'Japanese (EUC-JP)',
 		labelShort: 'EUC-JP',
-		order: 39,
+		order: 41,
 		guessableName: 'EUC-JP'
 	},
 	euckr: {
 		labelLong: 'Korean (EUC-KR)',
 		labelShort: 'EUC-KR',
-		order: 40,
+		order: 42,
 		guessableName: 'EUC-KR'
 	},
 	windows874: {
 		labelLong: 'Thai (Windows 874)',
 		labelShort: 'Windows 874',
-		order: 41
+		order: 43
 	},
 	iso885911: {
 		labelLong: 'Latin/Thai (ISO 8859-11)',
 		labelShort: 'ISO 8859-11',
-		order: 42
+		order: 44
 	},
 	koi8ru: {
 		labelLong: 'Cyrillic (KOI8-RU)',
 		labelShort: 'KOI8-RU',
-		order: 43
+		order: 45
 	},
 	koi8t: {
 		labelLong: 'Tajik (KOI8-T)',
 		labelShort: 'KOI8-T',
-		order: 44
+		order: 46
 	},
 	gb2312: {
 		labelLong: 'Simplified Chinese (GB 2312)',
 		labelShort: 'GB 2312',
-		order: 45,
+		order: 47,
 		guessableName: 'GB2312'
 	},
 	cp865: {
 		labelLong: 'Nordic DOS (CP 865)',
 		labelShort: 'CP 865',
-		order: 46
+		order: 48
 	},
 	cp850: {
 		labelLong: 'Western European DOS (CP 850)',
 		labelShort: 'CP 850',
-		order: 47
+		order: 49
 	}
 };
 

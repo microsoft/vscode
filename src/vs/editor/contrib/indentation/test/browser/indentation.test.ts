@@ -4,25 +4,28 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DisposableStore, IDisposable } from 'vs/base/common/lifecycle';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
-import { ILanguageConfigurationService } from 'vs/editor/common/languages/languageConfigurationRegistry';
-import { createTextModel } from 'vs/editor/test/common/testTextModel';
-import { TestInstantiationService } from 'vs/platform/instantiation/test/common/instantiationServiceMock';
-import { Range } from 'vs/editor/common/core/range';
-import { Selection } from 'vs/editor/common/core/selection';
-import { MetadataConsts, StandardTokenType } from 'vs/editor/common/encodedTokenAttributes';
-import { EncodedTokenizationResult, IState, ITokenizationSupport, TokenizationRegistry } from 'vs/editor/common/languages';
-import { ILanguageService } from 'vs/editor/common/languages/language';
-import { NullState } from 'vs/editor/common/languages/nullTokenize';
-import { AutoIndentOnPaste, IndentationToSpacesCommand, IndentationToTabsCommand } from 'vs/editor/contrib/indentation/browser/indentation';
-import { withTestCodeEditor } from 'vs/editor/test/browser/testCodeEditor';
-import { testCommand } from 'vs/editor/test/browser/testCommand';
-import { goIndentationRules, htmlIndentationRules, javascriptIndentationRules, latexIndentationRules, luaIndentationRules, phpIndentationRules, rubyIndentationRules } from 'vs/editor/test/common/modes/supports/indentationRules';
-import { cppOnEnterRules, htmlOnEnterRules, javascriptOnEnterRules, phpOnEnterRules } from 'vs/editor/test/common/modes/supports/onEnterRules';
-import { TypeOperations } from 'vs/editor/common/cursor/cursorTypeOperations';
-import { cppBracketRules, goBracketRules, htmlBracketRules, latexBracketRules, luaBracketRules, phpBracketRules, rubyBracketRules, typescriptBracketRules, vbBracketRules } from 'vs/editor/test/common/modes/supports/bracketRules';
-import { latexAutoClosingPairsRules } from 'vs/editor/test/common/modes/supports/autoClosingPairsRules';
+import { DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ILanguageConfigurationService } from '../../../../common/languages/languageConfigurationRegistry.js';
+import { createTextModel } from '../../../../test/common/testTextModel.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { Range } from '../../../../common/core/range.js';
+import { Selection } from '../../../../common/core/selection.js';
+import { MetadataConsts, StandardTokenType } from '../../../../common/encodedTokenAttributes.js';
+import { EncodedTokenizationResult, IState, ITokenizationSupport, TokenizationRegistry } from '../../../../common/languages.js';
+import { ILanguageService } from '../../../../common/languages/language.js';
+import { NullState } from '../../../../common/languages/nullTokenize.js';
+import { AutoIndentOnPaste, IndentationToSpacesCommand, IndentationToTabsCommand } from '../../browser/indentation.js';
+import { withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
+import { testCommand } from '../../../../test/browser/testCommand.js';
+import { goIndentationRules, htmlIndentationRules, javascriptIndentationRules, latexIndentationRules, luaIndentationRules, phpIndentationRules, rubyIndentationRules, vbIndentationRules } from '../../../../test/common/modes/supports/indentationRules.js';
+import { cppOnEnterRules, htmlOnEnterRules, javascriptOnEnterRules, phpOnEnterRules, vbOnEnterRules } from '../../../../test/common/modes/supports/onEnterRules.js';
+import { TypeOperations } from '../../../../common/cursor/cursorTypeOperations.js';
+import { cppBracketRules, goBracketRules, htmlBracketRules, latexBracketRules, luaBracketRules, phpBracketRules, rubyBracketRules, typescriptBracketRules, vbBracketRules } from '../../../../test/common/modes/supports/bracketRules.js';
+import { javascriptAutoClosingPairsRules, latexAutoClosingPairsRules } from '../../../../test/common/modes/supports/autoClosingPairsRules.js';
+import { LanguageService } from '../../../../common/services/languageService.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
+import { TestLanguageConfigurationService } from '../../../../test/common/modes/testLanguageConfigurationService.js';
 
 export enum Language {
 	TypeScript = 'ts-test',
@@ -44,16 +47,11 @@ function testIndentationToTabsCommand(lines: string[], selection: Selection, tab
 	testCommand(lines, null, selection, (accessor, sel) => new IndentationToTabsCommand(sel, tabSize), expectedLines, expectedSelection);
 }
 
-export function registerLanguage(instantiationService: TestInstantiationService, language: Language): IDisposable {
-	const disposables = new DisposableStore();
-	const languageService = instantiationService.get(ILanguageService);
-	disposables.add(registerLanguageConfiguration(instantiationService, language));
-	disposables.add(languageService.registerLanguage({ id: language }));
-	return disposables;
+export function registerLanguage(languageService: ILanguageService, language: Language): IDisposable {
+	return languageService.registerLanguage({ id: language });
 }
 
-export function registerLanguageConfiguration(instantiationService: TestInstantiationService, language: Language): IDisposable {
-	const languageConfigurationService = instantiationService.get(ILanguageConfigurationService);
+export function registerLanguageConfiguration(languageConfigurationService: ILanguageConfigurationService, language: Language): IDisposable {
 	switch (language) {
 		case Language.TypeScript:
 			return languageConfigurationService.register(language, {
@@ -62,6 +60,7 @@ export function registerLanguageConfiguration(instantiationService: TestInstanti
 					lineComment: '//',
 					blockComment: ['/*', '*/']
 				},
+				autoClosingPairs: javascriptAutoClosingPairsRules,
 				indentationRules: javascriptIndentationRules,
 				onEnterRules: javascriptOnEnterRules
 			});
@@ -95,6 +94,8 @@ export function registerLanguageConfiguration(instantiationService: TestInstanti
 		case Language.VB:
 			return languageConfigurationService.register(language, {
 				brackets: vbBracketRules,
+				indentationRules: vbIndentationRules,
+				onEnterRules: vbOnEnterRules,
 			});
 		case Language.Latex:
 			return languageConfigurationService.register(language, {
@@ -108,6 +109,17 @@ export function registerLanguageConfiguration(instantiationService: TestInstanti
 				indentationRules: luaIndentationRules
 			});
 	}
+}
+
+function createTestServiceCollection(disposables: Pick<DisposableStore, 'add'>, language: Language): ServiceCollection {
+	const languageService = disposables.add(new LanguageService());
+	const languageConfigurationService = disposables.add(new TestLanguageConfigurationService());
+	disposables.add(registerLanguage(languageService, language));
+	disposables.add(registerLanguageConfiguration(languageConfigurationService, language));
+	return new ServiceCollection(
+		[ILanguageService, languageService],
+		[ILanguageConfigurationService, languageConfigurationService]
+	);
 }
 
 export interface StandardTokenTypeData {
@@ -133,7 +145,7 @@ export function registerTokenizationSupport(instantiationService: TestInstantiat
 						| (tokensOnLine[i].standardTokenType << MetadataConsts.TOKEN_TYPE_OFFSET)
 					);
 			}
-			return new EncodedTokenizationResult(result, state);
+			return new EncodedTokenizationResult(result, [], state);
 		}
 	};
 	return TokenizationRegistry.register(languageId, tokenizationSupport);
@@ -316,20 +328,11 @@ suite('Change Indentation to Tabs -  TypeScript/Javascript', () => {
 suite('Indent With Tab - TypeScript/JavaScript', () => {
 
 	const languageId = Language.TypeScript;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
-	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('temp issue because there should be at least one passing test in a suite', () => {
-		assert.ok(true);
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
 
 	test.skip('issue #63388: perserve correct indentation on tab 1', () => {
@@ -343,9 +346,7 @@ suite('Indent With Tab - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			editor.setSelection(new Selection(1, 1, 3, 5));
 			editor.executeCommands('editor.action.indentLines', TypeOperations.indent(viewModel.cursorConfig, editor.getModel(), editor.getSelections()));
 			assert.strictEqual(model.getValue(), [
@@ -369,9 +370,7 @@ suite('Indent With Tab - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			editor.setSelection(new Selection(1, 1, 5, 2));
 			editor.executeCommands('editor.action.indentLines', TypeOperations.indent(viewModel.cursorConfig, editor.getModel(), editor.getSelections()));
 			assert.strictEqual(model.getValue(), [
@@ -388,24 +387,19 @@ suite('Indent With Tab - TypeScript/JavaScript', () => {
 suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 
 	const languageId = Language.TypeScript;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('issue #119225: Do not add extra leading space when pasting JSDoc', () => {
 
-		const model = createTextModel("", languageId, {});
+		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			const pasteText = [
 				'/**',
 				' * JSDoc',
@@ -439,7 +433,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 					{ startIndex: 15, standardTokenType: StandardTokenType.Other },
 				]
 			];
-			disposables.add(registerLanguage(instantiationService, languageId));
 			disposables.add(registerTokenizationSupport(instantiationService, tokens, languageId));
 			const autoIndentOnPasteController = editor.registerAndInstantiateContribution(AutoIndentOnPaste.ID, AutoIndentOnPaste);
 			viewModel.paste(pasteText, true, undefined, 'keyboard');
@@ -450,10 +443,10 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 
 	test('issue #167299: Blank line removes indent', () => {
 
-		const model = createTextModel("", languageId, {});
+		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 
 			// no need for tokenization because there are no comments
 			const pasteText = [
@@ -470,7 +463,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 				'}'
 			].join('\n');
 
-			disposables.add(registerLanguage(instantiationService, languageId));
 			const autoIndentOnPasteController = editor.registerAndInstantiateContribution(AutoIndentOnPaste.ID, AutoIndentOnPaste);
 			viewModel.paste(pasteText, true, undefined, 'keyboard');
 			autoIndentOnPasteController.trigger(new Range(1, 1, 11, 2));
@@ -488,8 +480,7 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			editor.setSelection(new Selection(2, 6, 2, 6));
 			const text = ', null';
 			viewModel.paste(text, true, undefined, 'keyboard');
@@ -516,8 +507,7 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			editor.setSelection(new Selection(5, 24, 5, 34));
 			const text = 'IMacLinuxKeyMapping';
 			viewModel.paste(text, true, undefined, 'keyboard');
@@ -541,8 +531,7 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			const text = [
 				'/*----------------',
 				' *  Copyright (c) ',
@@ -569,7 +558,7 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 		const model = createTextModel(initialText, languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			const tokens: StandardTokenTypeData[][] = [
 				[
 					{ startIndex: 0, standardTokenType: StandardTokenType.Other },
@@ -582,7 +571,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 					{ startIndex: 0, standardTokenType: StandardTokenType.String },
 				]
 			];
-			disposables.add(registerLanguage(instantiationService, languageId));
 			disposables.add(registerTokenizationSupport(instantiationService, tokens, languageId));
 
 			editor.setSelection(new Selection(2, 10, 2, 15));
@@ -599,10 +587,10 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 
 		// https://github.com/microsoft/vscode/issues/181065
 
-		const model = createTextModel("", languageId, {});
+		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			const text = [
 				'/**',
 				' * @typedef {',
@@ -634,7 +622,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 					{ startIndex: 3, standardTokenType: StandardTokenType.Other },
 				]
 			];
-			disposables.add(registerLanguage(instantiationService, languageId));
 			disposables.add(registerTokenizationSupport(instantiationService, tokens, languageId));
 			const autoIndentOnPasteController = editor.registerAndInstantiateContribution(AutoIndentOnPaste.ID, AutoIndentOnPaste);
 			viewModel.paste(text, true, undefined, 'keyboard');
@@ -654,7 +641,7 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			editor.setSelection(new Selection(2, 1, 2, 1));
 			const text = [
 				'() => {',
@@ -662,7 +649,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 				'}',
 				''
 			].join('\n');
-			disposables.add(registerLanguage(instantiationService, languageId));
 			const autoIndentOnPasteController = editor.registerAndInstantiateContribution(AutoIndentOnPaste.ID, AutoIndentOnPaste);
 			viewModel.paste(text, true, undefined, 'keyboard');
 			autoIndentOnPasteController.trigger(new Range(2, 1, 5, 1));
@@ -696,7 +682,7 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			editor.setSelection(new Selection(2, 5, 2, 5));
 			const text = [
 				'() => {',
@@ -704,7 +690,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 				'}',
 				' '
 			].join('\n');
-			disposables.add(registerLanguage(instantiationService, languageId));
 			const autoIndentOnPasteController = editor.registerAndInstantiateContribution(AutoIndentOnPaste.ID, AutoIndentOnPaste);
 			viewModel.paste(text, true, undefined, 'keyboard');
 			// todo@aiday-mar, make sure range is correct, and make test work as in real life
@@ -727,7 +712,7 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			editor.setSelection(new Selection(2, 5, 2, 5));
 			const text = [
 				'function makeSub(a,b) {',
@@ -735,7 +720,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 				'return subsent;',
 				'}',
 			].join('\n');
-			disposables.add(registerLanguage(instantiationService, languageId));
 			const autoIndentOnPasteController = editor.registerAndInstantiateContribution(AutoIndentOnPaste.ID, AutoIndentOnPaste);
 			viewModel.paste(text, true, undefined, 'keyboard');
 			// todo@aiday-mar, make sure range is correct, and make test work as in real life
@@ -760,7 +744,7 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'full' }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			const tokens: StandardTokenTypeData[][] = [
 				[
 					{ startIndex: 0, standardTokenType: StandardTokenType.Other },
@@ -791,7 +775,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 					{ startIndex: 0, standardTokenType: StandardTokenType.Other },
 					{ startIndex: 1, standardTokenType: StandardTokenType.Other }]
 			];
-			disposables.add(registerLanguage(instantiationService, languageId));
 			disposables.add(registerTokenizationSupport(instantiationService, tokens, languageId));
 
 			editor.setSelection(new Selection(2, 1, 2, 1));
@@ -799,7 +782,6 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 				'// comment',
 				'const foo = 42',
 			].join('\n');
-			disposables.add(registerLanguage(instantiationService, languageId));
 			const autoIndentOnPasteController = editor.registerAndInstantiateContribution(AutoIndentOnPaste.ID, AutoIndentOnPaste);
 			viewModel.paste(text, true, undefined, 'keyboard');
 			autoIndentOnPasteController.trigger(new Range(2, 1, 3, 15));
@@ -816,17 +798,12 @@ suite('Auto Indent On Paste - TypeScript/JavaScript', () => {
 suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 
 	const languageId = Language.TypeScript;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	// Failing tests from issues...
 
@@ -834,13 +811,12 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 
 		// https://github.com/microsoft/vscode/issues/208215
 
-		const model = createTextModel("", languageId, {});
+		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			viewModel.type('const add1 = (n) =>');
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'const add1 = (n) =>',
 				'    ',
@@ -859,10 +835,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(3, 9, 3, 9));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'const array = [1, 2, 3, 4, 5];',
 				'array.map(',
@@ -876,18 +851,15 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 
 		// https://github.com/microsoft/vscode/issues/116843
 
-		const model = createTextModel("", languageId, {});
+		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
-
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			viewModel.type([
 				'const add1 = (n) =>',
 				'    n + 1;',
 			].join('\n'));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'const add1 = (n) =>',
 				'    n + 1;',
@@ -908,9 +880,7 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(3, 1, 3, 1));
 			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
@@ -939,8 +909,7 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'advanced' }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'advanced', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(7, 6, 7, 6));
 			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(),
@@ -970,8 +939,7 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: 'advanced' }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'advanced', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(1, 4, 1, 4));
 			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(),
@@ -996,10 +964,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 12, 2, 12));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'const array = [1, 2, 3, 4, 5];',
 				'array.map(_',
@@ -1020,11 +987,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 19, 2, 19));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'function f() {',
 				'    if (condition)',
@@ -1032,8 +997,8 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 				'}',
 			].join('\n'));
 
-			viewModel.type("return;");
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('return;');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'function f() {',
 				'    if (condition)',
@@ -1055,9 +1020,7 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			const tokens: StandardTokenTypeData[][] = [
 				[{ startIndex: 0, standardTokenType: StandardTokenType.Comment }],
 				[{ startIndex: 0, standardTokenType: StandardTokenType.Comment }],
@@ -1065,7 +1028,7 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 			];
 			disposables.add(registerTokenizationSupport(instantiationService, tokens, languageId));
 			editor.setSelection(new Selection(2, 23, 2, 23));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'/**',
 				'indentation done for {',
@@ -1073,6 +1036,62 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 				'*/'
 			].join('\n'));
 		});
+	});
+
+	test('issue #209802: allman style braces in JavaScript', () => {
+
+		// https://github.com/microsoft/vscode/issues/209802
+
+		const model = createTextModel([
+			'if (/*condition*/)',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(1, 19, 1, 19));
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'if (/*condition*/)',
+				'    '
+			].join('\n'));
+			viewModel.type('{', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'if (/*condition*/)',
+				'{}'
+			].join('\n'));
+			editor.setSelection(new Selection(2, 2, 2, 2));
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'if (/*condition*/)',
+				'{',
+				'    ',
+				'}'
+			].join('\n'));
+		});
+	});
+
+	test('issue #225916: surrounding with brackets works after arrow function', () => {
+
+		// https://github.com/microsoft/vscode/issues/225916
+
+		const bracketPairs = [['{', '}'], ['[', ']'], ['(', ')']];
+
+		for (const [open, close] of bracketPairs) {
+			const model = createTextModel([
+				'const fn = () =>',
+				'    doSomething()',
+			].join('\n'), languageId, {});
+			disposables.add(model);
+
+			withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+				editor.setSelection(new Selection(2, 5, 2, 18));
+				viewModel.type(open, 'keyboard');
+				assert.strictEqual(model.getValue(), [
+					'const fn = () =>',
+					`    ${open}doSomething()${close}`,
+				].join('\n'), `failed to surround selection with ${open}${close}`);
+			});
+		}
 	});
 
 	// Failing tests...
@@ -1090,10 +1109,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(1, 14, 1, 14));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'const array =',
 				'    '
@@ -1114,10 +1132,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 7, 2, 7));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'const array = [1, 2, 3];',
 				'array.',
@@ -1138,11 +1155,10 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 7, 2, 7));
-			viewModel.type("\n", 'keyboard');
-			viewModel.type(".");
+			viewModel.type('\n', 'keyboard');
+			viewModel.type('.');
 			assert.strictEqual(model.getValue(), [
 				'const array = [1, 2, 3]',
 				'    .'
@@ -1163,10 +1179,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 24, 2, 24));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'const array = [1, 2, 3]',
 				'    .filter(() => true)',
@@ -1189,10 +1204,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(3, 5, 3, 5));
-			viewModel.type(".");
+			viewModel.type('.');
 			assert.strictEqual(model.getValue(), [
 				'const array = [1, 2, 3]',
 				'    .filter(() => true)',
@@ -1213,10 +1227,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 25, 2, 25));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'const array = [1, 2, 3]',
 				'    .filter(() => true);',
@@ -1233,19 +1246,16 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		const model = createTextModel('function foo() {}', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
-
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(1, 17, 1, 17));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'function foo() {',
 				'    ',
 				'}',
 			].join('\n'));
 			editor.setSelection(new Selection(2, 5, 2, 5));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'function foo() {',
 				'    ',
@@ -1267,11 +1277,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(3, 14, 3, 14));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'{',
 				'    for(;;)',
@@ -1295,11 +1303,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(4, 1, 4, 1));
-			viewModel.type("}", 'keyboard');
+			viewModel.type('}', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'if (true) {',
 				'    console.log("a")',
@@ -1319,24 +1325,46 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 5, 2, 5));
-			viewModel.type("{}", 'keyboard');
+			viewModel.type('{}', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'if (true)',
 				'{}',
 			].join('\n'));
-
 			editor.setSelection(new Selection(2, 2, 2, 2));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'if (true)',
 				'{',
 				'    ',
 				'}'
 			].join('\n'));
+		});
+	});
+
+	test('closing brace after braceless if followed by another statement keeps block indentation', () => {
+		const model = createTextModel([
+			'function outer() {',
+			'    if (cond) {',
+			'        if (a)',
+			'            doSomething();',
+			'        doMore();',
+			'        ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(6, 9, 6, 9));
+			viewModel.type('}', 'keyboard');
+			assert.deepStrictEqual(model.getLinesContent(), [
+				'function outer() {',
+				'    if (cond) {',
+				'        if (a)',
+				'            doSomething();',
+				'        doMore();',
+				'    }',
+			]);
 		});
 	});
 
@@ -1350,10 +1378,9 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "keep" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'keep', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 5, 2, 5));
-			viewModel.type("}", 'keyboard');
+			viewModel.type('}', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'foo {',
 				'}',
@@ -1365,40 +1392,32 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 suite('Auto Indent On Type - Ruby', () => {
 
 	const languageId = Language.Ruby;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('issue #198350: in or when incorrectly match non keywords for Ruby', () => {
 
 		// https://github.com/microsoft/vscode/issues/198350
 
-		const model = createTextModel("", languageId, {});
+		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			viewModel.type('def foo\n        i');
+			viewModel.type('n', 'keyboard');
+			assert.strictEqual(model.getValue(), 'def foo\n        in');
+			viewModel.type(' ', 'keyboard');
+			assert.strictEqual(model.getValue(), 'def foo\nin ');
 
-			disposables.add(registerLanguage(instantiationService, languageId));
-
-			viewModel.type("def foo\n        i");
-			viewModel.type("n", 'keyboard');
-			assert.strictEqual(model.getValue(), "def foo\n        in");
-			viewModel.type(" ", 'keyboard');
-			assert.strictEqual(model.getValue(), "def foo\nin ");
-
-			viewModel.model.setValue("");
-			viewModel.type("  # in");
-			assert.strictEqual(model.getValue(), "  # in");
-			viewModel.type(" ", 'keyboard');
-			assert.strictEqual(model.getValue(), "  # in ");
+			viewModel.model.setValue('');
+			viewModel.type('  # in');
+			assert.strictEqual(model.getValue(), '  # in');
+			viewModel.type(' ', 'keyboard');
+			assert.strictEqual(model.getValue(), '  # in ');
 		});
 	});
 
@@ -1409,18 +1428,15 @@ suite('Auto Indent On Type - Ruby', () => {
 		// https://github.com/microsoft/vscode/issues/199846
 		// explanation: happening because the # is detected probably as a comment
 
-		const model = createTextModel("", languageId, {});
+		const model = createTextModel('', languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
-
-			viewModel.type("method('#foo') do");
-			viewModel.type("\n", 'keyboard');
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			viewModel.type(`method('#foo') do`);
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
-				"method('#foo') do",
-				"    "
+				`method('#foo') do`,
+				'    '
 			].join('\n'));
 		});
 	});
@@ -1429,28 +1445,21 @@ suite('Auto Indent On Type - Ruby', () => {
 suite('Auto Indent On Type - PHP', () => {
 
 	const languageId = Language.PHP;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('issue #199050: should not indent after { detected in a string', () => {
 
 		// https://github.com/microsoft/vscode/issues/199050
 
-		const model = createTextModel("preg_replace('{');", languageId, {});
+		const model = createTextModel(`preg_replace('{');`, languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			const tokens: StandardTokenTypeData[][] = [
 				[
 					{ startIndex: 0, standardTokenType: StandardTokenType.Other },
@@ -1460,10 +1469,10 @@ suite('Auto Indent On Type - PHP', () => {
 			];
 			disposables.add(registerTokenizationSupport(instantiationService, tokens, languageId));
 			editor.setSelection(new Selection(1, 54, 1, 54));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
-				"preg_replace('{');",
-				""
+				`preg_replace('{');`,
+				''
 			].join('\n'));
 		});
 	});
@@ -1472,20 +1481,11 @@ suite('Auto Indent On Type - PHP', () => {
 suite('Auto Indent On Paste - Go', () => {
 
 	const languageId = Language.Go;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
-	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('temp issue because there should be at least one passing test in a suite', () => {
-		assert.ok(true);
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
 
 	test.skip('issue #199050: should not indent after { detected in a string', () => {
@@ -1500,8 +1500,7 @@ suite('Auto Indent On Paste - Go', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(3, 1, 3, 1));
 			const text = '  ';
 			const autoIndentOnPasteController = editor.registerAndInstantiateContribution(AutoIndentOnPaste.ID, AutoIndentOnPaste);
@@ -1520,20 +1519,11 @@ suite('Auto Indent On Paste - Go', () => {
 suite('Auto Indent On Type - CPP', () => {
 
 	const languageId = Language.CPP;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
-	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('temp issue because there should be at least one passing test in a suite', () => {
-		assert.ok(true);
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
 
 	test.skip('issue #178334: incorrect outdent of } when signature spans multiple lines', () => {
@@ -1546,10 +1536,9 @@ suite('Auto Indent On Type - CPP', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 20, 2, 20));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'int WINAPI WinMain(bool instance,',
 				'    int nshowcmd) {',
@@ -1569,10 +1558,9 @@ suite('Auto Indent On Type - CPP', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(1, 20, 1, 20));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'if (true) { // jaja',
 				'    ',
@@ -1591,11 +1579,9 @@ suite('Auto Indent On Type - CPP', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "none" }, (editor, viewModel, instantiationService) => {
-
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'none', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 3, 2, 3));
-			viewModel.type("}", 'keyboard');
+			viewModel.type('}', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'int func() {',
 				'		}',
@@ -1608,20 +1594,11 @@ suite('Auto Indent On Type - CPP', () => {
 suite('Auto Indent On Type - HTML', () => {
 
 	const languageId = Language.HTML;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
-	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('temp issue because there should be at least one passing test in a suite', () => {
-		assert.ok(true);
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
 
 	test.skip('issue #61510: incorrect indentation after // in html file', () => {
@@ -1635,10 +1612,9 @@ suite('Auto Indent On Type - HTML', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 48, 2, 48));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'<pre>',
 				'  foo //I press <Enter> at the end of this line',
@@ -1652,42 +1628,623 @@ suite('Auto Indent On Type - HTML', () => {
 suite('Auto Indent On Type - Visual Basic', () => {
 
 	const languageId = Language.VB;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
 
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('temp issue because there should be at least one passing test in a suite', () => {
-		assert.ok(true);
-	});
-
-	test.skip('issue #118932: no indentation in visual basic files', () => {
+	test('issue #118932: no indentation in visual basic files', () => {
 
 		// https://github.com/microsoft/vscode/issues/118932
 
 		const model = createTextModel([
-			'if True then',
+			'If True Then',
 			'    Some code',
-			'    end i',
+			'    End I',
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel, instantiationService) => {
 			editor.setSelection(new Selection(3, 10, 3, 10));
-			viewModel.type("f", 'keyboard');
+			viewModel.type('f', 'keyboard');
 			assert.strictEqual(model.getValue(), [
-				'if True then',
+				'If True Then',
 				'    Some code',
-				'end if',
+				'End If',
 			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after Module declaration', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel('', languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			viewModel.type('Module Test');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after Sub declaration', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Module Test',
+			'    ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(2, 5, 2, 5));
+			viewModel.type('Sub Main()');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Sub Main()',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on End Sub', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Module Test',
+			'    Sub Main()',
+			'        Console.WriteLine("Hello")',
+			'        End Su',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 15, 4, 15));
+			viewModel.type('b', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Sub Main()',
+				'        Console.WriteLine("Hello")',
+				'    End Sub',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on End Module', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+		// When End Module is typed right after Module (no nested blocks), it dedents correctly
+
+		const model = createTextModel([
+			'Module Test',
+			'    Private x As Integer',
+			'    End Modul',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(3, 14, 3, 14));
+			viewModel.type('e', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Private x As Integer',
+				'End Module',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after Function declaration', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Module Test',
+			'    ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(2, 5, 2, 5));
+			viewModel.type('Function Add(a As Integer, b As Integer) As Integer');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Function Add(a As Integer, b As Integer) As Integer',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on End Function', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Module Test',
+			'    Function Add(a, b)',
+			'        Return a + b',
+			'        End Functio',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 20, 4, 20));
+			viewModel.type('n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Function Add(a, b)',
+				'        Return a + b',
+				'    End Function',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after If Then', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(2, 5, 2, 5));
+			viewModel.type('If x > 0 Then');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    If x > 0 Then',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after ElseIf Then', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    If x > 0 Then',
+			'        DoSomething()',
+			'    ElseIf x < 0 Then',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 22, 4, 22));
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    If x > 0 Then',
+				'        DoSomething()',
+				'    ElseIf x < 0 Then',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent and indent on Else', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    If x > 0 Then',
+			'        DoSomething()',
+			'        Els',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 12, 4, 12));
+			viewModel.type('e', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    If x > 0 Then',
+				'        DoSomething()',
+				'    Else',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after While', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(2, 5, 2, 5));
+			viewModel.type('While x > 0');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    While x > 0',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on End While', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    While x > 0',
+			'        x = x - 1',
+			'        End Whil',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 17, 4, 17));
+			viewModel.type('e', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    While x > 0',
+				'        x = x - 1',
+				'    End While',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after For', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(2, 5, 2, 5));
+			viewModel.type('For i = 1 To 10');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    For i = 1 To 10',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on Next', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    For i = 1 To 10',
+			'        DoSomething(i)',
+			'        Nex',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 12, 4, 12));
+			viewModel.type('t', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    For i = 1 To 10',
+				'        DoSomething(i)',
+				'    Next',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after Do', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(2, 5, 2, 5));
+			viewModel.type('Do');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    Do',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on Loop', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    Do',
+			'        x = x + 1',
+			'        Loo',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 12, 4, 12));
+			viewModel.type('p', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    Do',
+				'        x = x + 1',
+				'    Loop',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after Select Case', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(2, 5, 2, 5));
+			viewModel.type('Select Case x');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    Select Case x',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on End Select', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+		// When End Select is typed, it dedents to match Select Case level
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    Select Case x',
+			'        End Selec',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(3, 18, 3, 18));
+			viewModel.type('t', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    Select Case x',
+				'    End Select',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after Try', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(2, 5, 2, 5));
+			viewModel.type('Try');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    Try',
+				'        ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent and indent on Catch', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    Try',
+			'        DoSomething()',
+			'        Catc',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 13, 4, 13));
+			viewModel.type('h', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    Try',
+				'        DoSomething()',
+				'    Catch',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent and indent on Finally', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    Try',
+			'        DoSomething()',
+			'    Catch',
+			'        HandleError()',
+			'        Finall',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(6, 15, 6, 15));
+			viewModel.type('y', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    Try',
+				'        DoSomething()',
+				'    Catch',
+				'        HandleError()',
+				'    Finally',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on End Try', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Sub Test()',
+			'    Try',
+			'        DoSomething()',
+			'    Catch',
+			'        HandleError()',
+			'    Finally',
+			'        Cleanup()',
+			'        End Tr',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(8, 15, 8, 15));
+			viewModel.type('y', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Sub Test()',
+				'    Try',
+				'        DoSomething()',
+				'    Catch',
+				'        HandleError()',
+				'    Finally',
+				'        Cleanup()',
+				'    End Try',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: indent after Class', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel('', languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			viewModel.type('Class MyClass');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Class MyClass',
+				'    ',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: dedent on End Class', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+
+		const model = createTextModel([
+			'Class MyClass',
+			'    Private x As Integer',
+			'    End Clas',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(3, 14, 3, 14));
+			viewModel.type('s', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Class MyClass',
+				'    Private x As Integer',
+				'End Class',
+			].join('\n'));
+		});
+	});
+
+	test('issue #118932: full program indentation flow', () => {
+
+		// https://github.com/microsoft/vscode/issues/118932
+		// Verify the complete flow as described in the verification comment
+		// Note: Auto-indent only triggers on typing the last character that completes a keyword
+		// and only decreases by one indentation level per keyword completion
+
+		const model = createTextModel('', languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			// Type Module Test and press Enter
+			viewModel.type('Module Test');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    ',
+			].join('\n'), 'After Module Test');
+
+			// Type Sub Main() and press Enter
+			viewModel.type('Sub Main()');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Sub Main()',
+				'        ',
+			].join('\n'), 'After Sub Main()');
+
+			// Type Console.WriteLine and press Enter
+			viewModel.type('Console.WriteLine("Hello, World!")');
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Sub Main()',
+				'        Console.WriteLine("Hello, World!")',
+				'        ',
+			].join('\n'), 'After Console.WriteLine');
+
+			// Type End Su then 'b' to complete End Sub (auto-indent triggers on last char)
+			viewModel.type('End Su');
+			viewModel.type('b', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Sub Main()',
+				'        Console.WriteLine("Hello, World!")',
+				'    End Sub',
+			].join('\n'), 'After End Sub');
+
+			// Press Enter - should maintain same indent level after End Sub
+			viewModel.type('\n', 'keyboard');
+			assert.strictEqual(model.getValue(), [
+				'Module Test',
+				'    Sub Main()',
+				'        Console.WriteLine("Hello, World!")',
+				'    End Sub',
+				'    ',
+			].join('\n'), 'After Enter after End Sub');
 		});
 	});
 });
@@ -1696,20 +2253,11 @@ suite('Auto Indent On Type - Visual Basic', () => {
 suite('Auto Indent On Type - Latex', () => {
 
 	const languageId = Language.Latex;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
-	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('temp issue because there should be at least one passing test in a suite', () => {
-		assert.ok(true);
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
 
 	test.skip('issue #178075: no auto closing pair when indentation done', () => {
@@ -1722,10 +2270,9 @@ suite('Auto Indent On Type - Latex', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(2, 9, 2, 9));
-			viewModel.type("{", 'keyboard');
+			viewModel.type('{', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'\\begin{theorem}',
 				'\\end{}',
@@ -1737,20 +2284,11 @@ suite('Auto Indent On Type - Latex', () => {
 suite('Auto Indent On Type - Lua', () => {
 
 	const languageId = Language.Lua;
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let serviceCollection: ServiceCollection;
 
 	setup(() => {
-		disposables = new DisposableStore();
-	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('temp issue because there should be at least one passing test in a suite', () => {
-		assert.ok(true);
+		serviceCollection = createTestServiceCollection(disposables, languageId);
 	});
 
 	test.skip('issue #178075: no auto closing pair when indentation done', () => {
@@ -1762,10 +2300,9 @@ suite('Auto Indent On Type - Lua', () => {
 		].join('\n'), languageId, {});
 		disposables.add(model);
 
-		withTestCodeEditor(model, { autoIndent: "full" }, (editor, viewModel, instantiationService) => {
-			disposables.add(registerLanguage(instantiationService, languageId));
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
 			editor.setSelection(new Selection(1, 28, 1, 28));
-			viewModel.type("\n", 'keyboard');
+			viewModel.type('\n', 'keyboard');
 			assert.strictEqual(model.getValue(), [
 				'print("asdf function asdf")',
 				''

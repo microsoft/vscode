@@ -3,16 +3,16 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationToken } from 'vs/base/common/cancellation';
-import { Emitter, Event } from 'vs/base/common/event';
-import { IDisposable, Disposable } from 'vs/base/common/lifecycle';
-import { OperatingSystem } from 'vs/base/common/platform';
-import { URI } from 'vs/base/common/uri';
-import { IConfigurationService } from 'vs/platform/configuration/common/configuration';
-import { createDecorator } from 'vs/platform/instantiation/common/instantiation';
-import { ILogService } from 'vs/platform/log/common/log';
-import { IAddressProvider } from 'vs/platform/remote/common/remoteAgentConnection';
-import { TunnelPrivacy } from 'vs/platform/remote/common/remoteAuthorityResolver';
+import { CancellationToken } from '../../../base/common/cancellation.js';
+import { Emitter, Event } from '../../../base/common/event.js';
+import { IDisposable, Disposable } from '../../../base/common/lifecycle.js';
+import { OperatingSystem } from '../../../base/common/platform.js';
+import { URI } from '../../../base/common/uri.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { createDecorator } from '../../instantiation/common/instantiation.js';
+import { ILogService } from '../../log/common/log.js';
+import { IAddressProvider } from '../../remote/common/remoteAgentConnection.js';
+import { TunnelPrivacy } from '../../remote/common/remoteAuthorityResolver.js';
 
 export const ITunnelService = createDecorator<ITunnelService>('tunnelService');
 export const ISharedTunnelsService = createDecorator<ISharedTunnelsService>('sharedTunnelsService');
@@ -25,6 +25,11 @@ export interface RemoteTunnel {
 	readonly privacy: string;
 	readonly protocol?: string;
 	dispose(silent?: boolean): Promise<void>;
+}
+
+export function isRemoteTunnel(something: unknown): something is RemoteTunnel {
+	const asTunnel: Partial<RemoteTunnel> = something as Partial<RemoteTunnel>;
+	return !!(asTunnel.tunnelRemotePort && asTunnel.tunnelRemoteHost && asTunnel.localAddress && asTunnel.privacy && asTunnel.dispose);
 }
 
 export interface TunnelOptions {
@@ -107,7 +112,7 @@ export interface ITunnel {
 	/**
 	 * Implementers of Tunnel should fire onDidDispose when dispose is called.
 	 */
-	onDidDispose: Event<void>;
+	readonly onDidDispose: Event<void>;
 
 	dispose(): Promise<void> | void;
 }
@@ -202,7 +207,7 @@ export function isPortPrivileged(port: number, host: string, os: OperatingSystem
 
 export class DisposableTunnel {
 	private _onDispose: Emitter<void> = new Emitter();
-	onDidDispose: Event<void> = this._onDispose.event;
+	readonly onDidDispose: Event<void> = this._onDispose.event;
 
 	constructor(
 		public readonly remoteAddress: { port: number; host: string },
@@ -211,6 +216,7 @@ export class DisposableTunnel {
 
 	dispose(): Promise<void> {
 		this._onDispose.fire();
+		this._onDispose.dispose();
 		return this._dispose();
 	}
 }
@@ -218,11 +224,11 @@ export class DisposableTunnel {
 export abstract class AbstractTunnelService extends Disposable implements ITunnelService {
 	declare readonly _serviceBrand: undefined;
 
-	private _onTunnelOpened: Emitter<RemoteTunnel> = new Emitter();
+	private _onTunnelOpened = this._register(new Emitter<RemoteTunnel>());
 	public onTunnelOpened: Event<RemoteTunnel> = this._onTunnelOpened.event;
-	private _onTunnelClosed: Emitter<{ host: string; port: number }> = new Emitter();
+	private _onTunnelClosed = this._register(new Emitter<{ host: string; port: number }>());
 	public onTunnelClosed: Event<{ host: string; port: number }> = this._onTunnelClosed.event;
-	private _onAddedTunnelProvider: Emitter<void> = new Emitter();
+	private _onAddedTunnelProvider = this._register(new Emitter<void>());
 	public onAddedTunnelProvider: Event<void> = this._onAddedTunnelProvider.event;
 	protected readonly _tunnels = new Map</*host*/ string, Map</* port */ number, { refcount: number; readonly value: Promise<RemoteTunnel | string | undefined> }>>();
 	protected _tunnelProvider: ITunnelProvider | undefined;
@@ -372,11 +378,9 @@ export abstract class AbstractTunnelService extends Disposable implements ITunne
 		return resolvedTunnel.then(tunnel => {
 			if (!tunnel) {
 				this.logService.trace('ForwardedPorts: (TunnelService) New tunnel is undefined.');
-				this.removeEmptyOrErrorTunnelFromMap(remoteHost, remotePort);
 				return undefined;
 			} else if (typeof tunnel === 'string') {
-				this.logService.trace('ForwardedPorts: (TunnelService) The tunnel provider returned an error when creating the tunnel.');
-				this.removeEmptyOrErrorTunnelFromMap(remoteHost, remotePort);
+				this.logService.trace('ForwardedPorts: (TunnelService) There was an error when creating the tunnel.');
 				return tunnel;
 			}
 			this.logService.trace('ForwardedPorts: (TunnelService) New tunnel established.');
@@ -440,21 +444,34 @@ export abstract class AbstractTunnelService extends Disposable implements ITunne
 		}
 	}
 
-	protected addTunnelToMap(remoteHost: string, remotePort: number, tunnel: Promise<RemoteTunnel | string | undefined>) {
+	/**
+	 * Adds a tunnel that is being created, and returns the promise that everything waiting for it must use.
+	 * That promise does not reject: a failure is reported as an error message instead. A tunnel that could not
+	 * be created is removed before anything waiting for it sees that, so that the port can be forwarded again.
+	 */
+	protected addTunnelToMap(remoteHost: string, remotePort: number, tunnel: Promise<RemoteTunnel | string | undefined>): Promise<RemoteTunnel | string | undefined> {
+		const value: Promise<RemoteTunnel | string | undefined> = tunnel.then(result => {
+			if (!result || (typeof result === 'string')) {
+				this.removeTunnelFromMap(remoteHost, remotePort, value);
+			}
+			return result;
+		}, error => {
+			this.logService.error(`ForwardedPorts: (TunnelService) Failed to create the tunnel for ${remoteHost}:${remotePort}.`, error);
+			this.removeTunnelFromMap(remoteHost, remotePort, value);
+			return error instanceof Error ? error.message : undefined;
+		});
 		if (!this._tunnels.has(remoteHost)) {
 			this._tunnels.set(remoteHost, new Map());
 		}
-		this._tunnels.get(remoteHost)!.set(remotePort, { refcount: 1, value: tunnel });
+		this._tunnels.get(remoteHost)!.set(remotePort, { refcount: 1, value });
+		return value;
 	}
 
-	private async removeEmptyOrErrorTunnelFromMap(remoteHost: string, remotePort: number) {
+	private removeTunnelFromMap(remoteHost: string, remotePort: number, value: Promise<RemoteTunnel | string | undefined>): void {
 		const hostMap = this._tunnels.get(remoteHost);
-		if (hostMap) {
-			const tunnel = hostMap.get(remotePort);
-			const tunnelResult = tunnel ? await tunnel.value : undefined;
-			if (!tunnelResult || (typeof tunnelResult === 'string')) {
-				hostMap.delete(remotePort);
-			}
+		// The tunnel may have been closed in the meantime, and another one opened for the same address.
+		if (hostMap?.get(remotePort)?.value === value) {
+			hostMap.delete(remotePort);
 			if (hostMap.size === 0) {
 				this._tunnels.delete(remoteHost);
 			}
@@ -500,14 +517,14 @@ export abstract class AbstractTunnelService extends Disposable implements ITunne
 		const tunnelOptions: TunnelOptions = { remoteAddress: { host: remoteHost, port: remotePort }, localAddressPort: localPort, privacy, public: privacy ? (privacy !== TunnelPrivacyId.Private) : undefined, protocol };
 		const tunnel = tunnelProvider.forwardPort(tunnelOptions, creationInfo);
 		if (tunnel) {
-			this.addTunnelToMap(remoteHost, remotePort, tunnel);
-			tunnel.finally(() => {
+			const value = this.addTunnelToMap(remoteHost, remotePort, tunnel);
+			value.finally(() => {
 				this.logService.trace('ForwardedPorts: (TunnelService) Tunnel created by provider.');
 				this._factoryInProgress.delete(key);
 			});
-		} else {
-			this._factoryInProgress.delete(key);
+			return value;
 		}
+		this._factoryInProgress.delete(key);
 		return tunnel;
 	}
 }

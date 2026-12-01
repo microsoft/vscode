@@ -3,26 +3,28 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
-import { withAsyncTestCodeEditor } from 'vs/editor/test/browser/testCodeEditor';
-import { StickyScrollController } from 'vs/editor/contrib/stickyScroll/browser/stickyScrollController';
-import { ServiceCollection } from 'vs/platform/instantiation/common/serviceCollection';
-import { ILanguageFeaturesService } from 'vs/editor/common/services/languageFeatures';
-import { createTextModel } from 'vs/editor/test/common/testTextModel';
-import { LanguageFeaturesService } from 'vs/editor/common/services/languageFeaturesService';
-import { DocumentSymbol, SymbolKind } from 'vs/editor/common/languages';
-import { StickyLineCandidate, StickyLineCandidateProvider } from 'vs/editor/contrib/stickyScroll/browser/stickyScrollProvider';
-import { EditorOption } from 'vs/editor/common/config/editorOptions';
-import { ILogService, NullLogService } from 'vs/platform/log/common/log';
-import { IContextMenuService } from 'vs/platform/contextview/browser/contextView';
-import { mock } from 'vs/base/test/common/mock';
-import { ILanguageConfigurationService } from 'vs/editor/common/languages/languageConfigurationRegistry';
-import { ILanguageFeatureDebounceService, LanguageFeatureDebounceService } from 'vs/editor/common/services/languageFeatureDebounce';
-import { TestLanguageConfigurationService } from 'vs/editor/test/common/modes/testLanguageConfigurationService';
-import { SyncDescriptor } from 'vs/platform/instantiation/common/descriptors';
-import { runWithFakedTimers } from 'vs/base/test/common/timeTravelScheduler';
-import { IEnvironmentService } from 'vs/platform/environment/common/environment';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
-import { DisposableStore } from 'vs/base/common/lifecycle';
+import { withAsyncTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
+import { StickyScrollController } from '../../browser/stickyScrollController.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
+import { ILanguageFeaturesService } from '../../../../common/services/languageFeatures.js';
+import { createTextModel } from '../../../../test/common/testTextModel.js';
+import { LanguageFeaturesService } from '../../../../common/services/languageFeaturesService.js';
+import { DocumentSymbol, SymbolKind } from '../../../../common/languages.js';
+import { StickyLineCandidate, StickyLineCandidateProvider } from '../../browser/stickyScrollProvider.js';
+import { EditorOption } from '../../../../common/config/editorOptions.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { ILanguageConfigurationService } from '../../../../common/languages/languageConfigurationRegistry.js';
+import { ILanguageFeatureDebounceService, LanguageFeatureDebounceService } from '../../../../common/services/languageFeatureDebounce.js';
+import { TestLanguageConfigurationService } from '../../../../test/common/modes/testLanguageConfigurationService.js';
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { IOutlineModelService, OutlineModelService } from '../../../documentSymbols/browser/outlineModel.js';
 
 suite('Sticky Scroll Tests', () => {
 
@@ -59,8 +61,13 @@ suite('Sticky Scroll Tests', () => {
 
 	setup(() => {
 		disposables.clear();
+		serviceCollection.set(IOutlineModelService, new SyncDescriptor(OutlineModelService));
 	});
 	teardown(() => {
+		const outlineModelService = serviceCollection.get(IOutlineModelService);
+		if (outlineModelService instanceof OutlineModelService) {
+			outlineModelService.dispose();
+		}
 		disposables.clear();
 	});
 
@@ -146,11 +153,55 @@ suite('Sticky Scroll Tests', () => {
 				const languageService = instantiationService.get(ILanguageFeaturesService);
 				const languageConfigurationService = instantiationService.get(ILanguageConfigurationService);
 				disposables.add(languageService.documentSymbolProvider.register('*', documentSymbolProviderForTestModel()));
-				const provider: StickyLineCandidateProvider = new StickyLineCandidateProvider(editor, languageService, languageConfigurationService);
+				const provider: StickyLineCandidateProvider = new StickyLineCandidateProvider(editor, languageService, languageConfigurationService, instantiationService.get(IOutlineModelService));
 				await provider.update();
-				assert.deepStrictEqual(provider.getCandidateStickyLinesIntersecting({ startLineNumber: 1, endLineNumber: 4 }), [new StickyLineCandidate(1, 2, 1)]);
-				assert.deepStrictEqual(provider.getCandidateStickyLinesIntersecting({ startLineNumber: 8, endLineNumber: 10 }), [new StickyLineCandidate(7, 11, 1), new StickyLineCandidate(9, 11, 2), new StickyLineCandidate(10, 10, 3)]);
-				assert.deepStrictEqual(provider.getCandidateStickyLinesIntersecting({ startLineNumber: 10, endLineNumber: 13 }), [new StickyLineCandidate(7, 11, 1), new StickyLineCandidate(9, 11, 2), new StickyLineCandidate(10, 10, 3)]);
+				assert.deepStrictEqual(provider.getCandidateStickyLinesIntersecting({ startLineNumber: 1, endLineNumber: 4 }), [new StickyLineCandidate(1, 2, 0, 19)]);
+				assert.deepStrictEqual(provider.getCandidateStickyLinesIntersecting({ startLineNumber: 8, endLineNumber: 10 }), [new StickyLineCandidate(7, 11, 0, 19), new StickyLineCandidate(9, 11, 19, 19)]);
+				assert.deepStrictEqual(provider.getCandidateStickyLinesIntersecting({ startLineNumber: 10, endLineNumber: 13 }), [new StickyLineCandidate(7, 11, 0, 19), new StickyLineCandidate(9, 11, 19, 19)]);
+
+				provider.dispose();
+				model.dispose();
+			});
+		});
+	});
+
+	test('issue #350683: reuses the document symbols that other consumers requested for the same version', () => {
+		return runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const model = createTextModel(text);
+			await withAsyncTestCodeEditor(model, {
+				stickyScroll: {
+					enabled: true,
+					maxLineCount: 5,
+					defaultModel: 'outlineModel'
+				},
+				envConfig: {
+					outerHeight: 500
+				},
+				serviceCollection
+			}, async (editor, _viewModel, instantiationService) => {
+				const languageService = instantiationService.get(ILanguageFeaturesService);
+				const outlineModelService = instantiationService.get(IOutlineModelService);
+				const symbols = documentSymbolProviderForTestModel();
+				let requests = 0;
+				disposables.add(languageService.documentSymbolProvider.register('*', {
+					provideDocumentSymbols() {
+						requests++;
+						return symbols.provideDocumentSymbols();
+					}
+				}));
+
+				// e.g. breadcrumbs
+				await outlineModelService.getOrCreate(model, CancellationToken.None);
+
+				const provider = new StickyLineCandidateProvider(editor, languageService, instantiationService.get(ILanguageConfigurationService), outlineModelService);
+				await provider.update();
+				assert.deepStrictEqual({
+					requests,
+					candidates: provider.getCandidateStickyLinesIntersecting({ startLineNumber: 1, endLineNumber: 4 })
+				}, {
+					requests: 1,
+					candidates: [new StickyLineCandidate(1, 2, 0, 19)]
+				});
 
 				provider.dispose();
 				model.dispose();

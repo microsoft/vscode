@@ -3,12 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CharCode } from 'vs/base/common/charCode';
-import { Position } from 'vs/editor/common/core/position';
-import { Range } from 'vs/editor/common/core/range';
-import { FindMatch, ITextSnapshot, SearchData } from 'vs/editor/common/model';
-import { NodeColor, SENTINEL, TreeNode, fixInsert, leftest, rbDelete, righttest, updateTreeMetadata } from 'vs/editor/common/model/pieceTreeTextBuffer/rbTreeBase';
-import { Searcher, createFindMatch, isValidMatch } from 'vs/editor/common/model/textModelSearch';
+import { CharCode } from '../../../../base/common/charCode.js';
+import { Position } from '../../core/position.js';
+import { Range } from '../../core/range.js';
+import { FindMatch, ITextSnapshot, SearchData } from '../../model.js';
+import { NodeColor, SENTINEL, TreeNode, fixInsert, leftest, rbDelete, righttest, updateTreeMetadata } from './rbTreeBase.js';
+import { Searcher, createFindMatch, isValidMatch } from '../textModelSearch.js';
 
 // const lfRegex = new RegExp(/\r\n|\r|\n/g);
 const AverageBufferSize = 65535;
@@ -704,7 +704,9 @@ export class PieceTreeBase {
 			offsetInBuffer = (offset: number) => offset + start;
 			searcher.reset(0);
 		} else {
-			searchText = buffer.buffer;
+			// Stop at `end`: the buffer can be much larger than this node (e.g. the change buffer of
+			// an append-only model) and can contain text of other pieces after it.
+			searchText = buffer.buffer.substring(0, end);
 			offsetInBuffer = (offset: number) => offset;
 			searcher.reset(start);
 		}
@@ -1703,7 +1705,7 @@ export class PieceTreeBase {
 			prevNewLength
 		);
 
-		updateTreeMetadata(this, prev, - 1, -1);
+		updateTreeMetadata(this, prev, -1, -1);
 		if (prev.piece.length === 0) {
 			nodesToDel.push(prev);
 		}
@@ -1720,7 +1722,7 @@ export class PieceTreeBase {
 			newLength
 		);
 
-		updateTreeMetadata(this, next, - 1, -1);
+		updateTreeMetadata(this, next, -1, -1);
 		if (next.piece.length === 0) {
 			nodesToDel.push(next);
 		}

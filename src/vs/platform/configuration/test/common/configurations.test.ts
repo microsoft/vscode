@@ -4,27 +4,84 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from 'vs/base/common/event';
-import { equals } from 'vs/base/common/objects';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
-import { Extensions, IConfigurationNode, IConfigurationRegistry } from 'vs/platform/configuration/common/configurationRegistry';
-import { DefaultConfiguration } from 'vs/platform/configuration/common/configurations';
-import { NullLogService } from 'vs/platform/log/common/log';
-import { Registry } from 'vs/platform/registry/common/platform';
+import { Event } from '../../../../base/common/event.js';
+import { equals } from '../../../../base/common/objects.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { allSettings, Extensions, IConfigurationNode, IConfigurationRegistry } from '../../common/configurationRegistry.js';
+import { DefaultConfiguration } from '../../common/configurations.js';
+import { NullLogService } from '../../../log/common/log.js';
+import { Registry } from '../../../registry/common/platform.js';
+import { restoreConfigurationRegistryAfterSuite } from './configurationRegistryTestUtils.js';
 
 suite('DefaultConfiguration', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const configurationRegistry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
+	const reset = restoreConfigurationRegistryAfterSuite();
 
 	setup(() => reset());
 	teardown(() => reset());
 
-	function reset() {
-		configurationRegistry.deregisterConfigurations(configurationRegistry.getConfigurations());
-		const configurationDefaultsOverrides = configurationRegistry.getConfigurationDefaultsOverrides();
-		configurationRegistry.deregisterDefaultConfigurations([...configurationDefaultsOverrides.keys()].map(key => ({ extensionId: configurationDefaultsOverrides.get(key)?.source, overrides: { [key]: configurationDefaultsOverrides.get(key)?.value } })));
-	}
+	test('hidden experimental defaults update and unregister without entering settings schemas', async () => {
+		const key = 'test.hiddenExperimentalDefault';
+		const otherKey = 'test.hiddenNonExperimentalDefault';
+		const configuration: IConfigurationNode = {
+			id: 'test.hiddenDefaults',
+			properties: {
+				[key]: { type: 'boolean', default: false, included: false, experiment: { mode: 'auto' } },
+				[otherKey]: { type: 'boolean', default: true, included: false },
+			},
+		};
+		configurationRegistry.registerConfiguration(configuration);
+		const defaults = disposables.add(new DefaultConfiguration(new NullLogService()));
+		await defaults.initialize();
+		const otherDefault = defaults.configurationModel.getValue(otherKey);
+		const values = [defaults.configurationModel.getValue<boolean | undefined>(key)];
+		const changes: (boolean | undefined)[] = [];
+		disposables.add(defaults.onDidChangeConfiguration(e => {
+			if (e.properties.includes(key)) {
+				changes.push(e.defaults.getValue<boolean | undefined>(key));
+			}
+		}));
+		const override = { overrides: { [key]: true }, source: 'experiments' };
+		configurationRegistry.registerDefaultConfigurations([override]);
+		values.push(defaults.configurationModel.getValue<boolean | undefined>(key));
+		values.push(defaults.reload().getValue<boolean | undefined>(key));
+		const visibleDuringOverride = !!configurationRegistry.getConfigurationProperties()[key] || !!allSettings.properties[key];
+		configurationRegistry.deregisterDefaultConfigurations([override]);
+		values.push(defaults.configurationModel.getValue<boolean | undefined>(key));
+		configurationRegistry.deregisterConfigurations([configuration]);
+		values.push(defaults.configurationModel.getValue<boolean | undefined>(key));
+		assert.deepStrictEqual({
+			values,
+			changes,
+			visibleDuringOverride,
+			otherDefault,
+			excludedAfterRemoval: configurationRegistry.getExcludedConfigurationProperties()[key],
+		}, {
+			values: [false, true, true, false, undefined],
+			changes: [true, false, undefined],
+			visibleDuringOverride: false,
+			otherDefault: undefined,
+			excludedAfterRemoval: undefined,
+		});
+	});
+
+	test('notifies when a hidden experimental setting is registered after initialization', async () => {
+		const defaults = disposables.add(new DefaultConfiguration(new NullLogService()));
+		await defaults.initialize();
+		const key = 'test.lateHiddenExperimentalDefault';
+		const changes: (boolean | undefined)[] = [];
+		disposables.add(defaults.onDidChangeConfiguration(e => {
+			if (e.properties.includes(key)) {
+				changes.push(e.defaults.getValue<boolean | undefined>(key));
+			}
+		}));
+		const configuration = { properties: { [key]: { type: 'boolean' as const, default: false, included: false, experiment: { mode: 'auto' as const } } } };
+		configurationRegistry.registerConfiguration(configuration);
+		configurationRegistry.deregisterConfigurations([configuration]);
+		assert.deepStrictEqual(changes, [false, undefined]);
+	});
 
 	test('Test registering a property before initialize', async () => {
 		const testObject = disposables.add(new DefaultConfiguration(new NullLogService()));
@@ -85,6 +142,22 @@ suite('DefaultConfiguration', () => {
 		assert.deepStrictEqual(properties, ['defaultConfiguration.testSetting1']);
 	});
 
+	test('Test initializing again does not notify more than once', async () => {
+		const testObject = disposables.add(new DefaultConfiguration(new NullLogService()));
+		await testObject.initialize();
+		await testObject.initialize();
+		let changes = 0;
+		disposables.add(testObject.onDidChangeConfiguration(() => changes++));
+		configurationRegistry.registerConfiguration({
+			'id': 'a',
+			'type': 'object',
+			'properties': {
+				'defaultConfiguration.testSetting1': { 'type': 'boolean', 'default': false }
+			}
+		});
+		assert.strictEqual(changes, 1);
+	});
+
 	test('Test registering nested properties', async () => {
 		const testObject = disposables.add(new DefaultConfiguration(new NullLogService()));
 		configurationRegistry.registerConfiguration({
@@ -110,7 +183,7 @@ suite('DefaultConfiguration', () => {
 
 		assert.ok(equals(actual.getValue('a'), { b: { c: '2' } }));
 		assert.ok(equals(actual.contents, { 'a': { b: { c: '2' } } }));
-		assert.deepStrictEqual(actual.keys, ['a.b', 'a.b.c']);
+		assert.deepStrictEqual(actual.keys.sort(), ['a.b', 'a.b.c']);
 	});
 
 	test('Test registering the same property again', async () => {
@@ -158,7 +231,7 @@ suite('DefaultConfiguration', () => {
 		assert.ok(equals(actual.getValue('[a]'), { 'b': true }));
 		assert.ok(equals(actual.contents, { '[a]': { 'b': true } }));
 		assert.ok(equals(actual.overrides, [{ contents: { 'b': true }, identifiers: ['a'], keys: ['b'] }]));
-		assert.deepStrictEqual(actual.keys, ['[a]']);
+		assert.deepStrictEqual(actual.keys.sort(), ['[a]']);
 		assert.strictEqual(actual.getOverrideValue('b', 'a'), true);
 	});
 
@@ -191,7 +264,7 @@ suite('DefaultConfiguration', () => {
 		assert.ok(equals(actual.getValue('[a]'), { 'b': true }));
 		assert.ok(equals(actual.contents, { 'b': false, '[a]': { 'b': true } }));
 		assert.ok(equals(actual.overrides, [{ contents: { 'b': true }, identifiers: ['a'], keys: ['b'] }]));
-		assert.deepStrictEqual(actual.keys, ['b', '[a]']);
+		assert.deepStrictEqual(actual.keys.sort(), ['[a]', 'b']);
 		assert.strictEqual(actual.getOverrideValue('b', 'a'), true);
 	});
 
@@ -227,7 +300,7 @@ suite('DefaultConfiguration', () => {
 		assert.ok(equals(actual.getValue('[a]'), { 'b': true }));
 		assert.ok(equals(actual.contents, { 'b': false, '[a]': { 'b': true } }));
 		assert.ok(equals(actual.overrides, [{ contents: { 'b': true }, identifiers: ['a'], keys: ['b'] }]));
-		assert.deepStrictEqual(actual.keys, ['[a]', 'b']);
+		assert.deepStrictEqual(actual.keys.sort(), ['[a]', 'b']);
 		assert.strictEqual(actual.getOverrideValue('b', 'a'), true);
 		assert.deepStrictEqual(properties, ['b']);
 	});
@@ -263,7 +336,7 @@ suite('DefaultConfiguration', () => {
 		assert.ok(equals(actual.getValue('[a]'), { 'b': true }));
 		assert.ok(equals(actual.contents, { 'b': false, '[a]': { 'b': true } }));
 		assert.ok(equals(actual.overrides, [{ contents: { 'b': true }, identifiers: ['a'], keys: ['b'] }]));
-		assert.deepStrictEqual(actual.keys, ['b', '[a]']);
+		assert.deepStrictEqual(actual.keys.sort(), ['[a]', 'b']);
 		assert.strictEqual(actual.getOverrideValue('b', 'a'), true);
 		assert.deepStrictEqual(properties, ['[a]']);
 	});
@@ -299,7 +372,7 @@ suite('DefaultConfiguration', () => {
 		assert.ok(equals(actual.getValue('[a]'), { 'b': true }));
 		assert.ok(equals(actual.contents, { 'b': false, '[a]': { 'b': true } }));
 		assert.ok(equals(actual.overrides, [{ contents: { 'b': true }, identifiers: ['a'], keys: ['b'] }]));
-		assert.deepStrictEqual(actual.keys, ['b', '[a]']);
+		assert.deepStrictEqual(actual.keys.sort(), ['[a]', 'b']);
 		assert.strictEqual(actual.getOverrideValue('b', 'a'), true);
 	});
 
@@ -360,5 +433,55 @@ suite('DefaultConfiguration', () => {
 		assert.ok(equals(testObject.configurationModel.overrides, []));
 		assert.deepStrictEqual(testObject.configurationModel.keys, ['b']);
 		assert.strictEqual(testObject.configurationModel.getOverrideValue('b', 'a'), undefined);
+	});
+
+	test('Test deregistering a merged language object setting', async () => {
+		const testObject = disposables.add(new DefaultConfiguration(new NullLogService()));
+		configurationRegistry.registerConfiguration({
+			'id': 'b',
+			'order': 1,
+			'title': 'b',
+			'type': 'object',
+			'properties': {
+				'b': {
+					'description': 'b',
+					'type': 'object',
+					'default': {},
+				}
+			}
+		});
+		const node1 = {
+			overrides: {
+				'[a]': {
+					'b': {
+						'aa': '1',
+						'bb': '2'
+					}
+				}
+			},
+			source: { id: 'source1', displayName: 'source1' }
+		};
+
+		const node2 = {
+			overrides: {
+				'[a]': {
+					'b': {
+						'bb': '20',
+						'cc': '30'
+					}
+				}
+			},
+			source: { id: 'source2', displayName: 'source2' }
+		};
+		configurationRegistry.registerDefaultConfigurations([node1]);
+		configurationRegistry.registerDefaultConfigurations([node2]);
+		await testObject.initialize();
+
+		configurationRegistry.deregisterDefaultConfigurations([node1]);
+		assert.ok(equals(testObject.configurationModel.getValue('[a]'), { 'b': { 'bb': '20', 'cc': '30' } }));
+		assert.ok(equals(testObject.configurationModel.contents, { '[a]': { 'b': { 'bb': '20', 'cc': '30' } }, 'b': {} }));
+		assert.ok(equals(testObject.configurationModel.overrides, [{ contents: { 'b': { 'bb': '20', 'cc': '30' } }, identifiers: ['a'], keys: ['b'] }]));
+		assert.deepStrictEqual(testObject.configurationModel.keys.sort(), ['[a]', 'b']);
+		assert.ok(equals(testObject.configurationModel.getOverrideValue('b', 'a'), { 'bb': '20', 'cc': '30' }));
 	});
 });

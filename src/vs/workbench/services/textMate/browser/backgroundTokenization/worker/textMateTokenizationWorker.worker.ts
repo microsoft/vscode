@@ -3,33 +3,29 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { URI, UriComponents } from 'vs/base/common/uri';
-import { LanguageId } from 'vs/editor/common/encodedTokenAttributes';
-import { IModelChangedEvent } from 'vs/editor/common/model/mirrorTextModel';
-import { IWorkerContext } from 'vs/editor/common/services/editorSimpleWorker';
-import { ICreateGrammarResult, TMGrammarFactory } from 'vs/workbench/services/textMate/common/TMGrammarFactory';
-import { IValidEmbeddedLanguagesMap, IValidGrammarDefinition, IValidTokenTypeMap } from 'vs/workbench/services/textMate/common/TMScopeRegistry';
+import { URI, UriComponents } from '../../../../../../base/common/uri.js';
+import { LanguageId } from '../../../../../../editor/common/encodedTokenAttributes.js';
+import { IModelChangedEvent } from '../../../../../../editor/common/model/mirrorTextModel.js';
+import { ICreateGrammarResult, TMGrammarFactory } from '../../../common/TMGrammarFactory.js';
+import { IValidEmbeddedLanguagesMap, IValidGrammarDefinition, IValidTokenTypeMap } from '../../../common/TMScopeRegistry.js';
 import type { IOnigLib, IRawTheme, StackDiff } from 'vscode-textmate';
-import { TextMateWorkerTokenizer } from './textMateWorkerTokenizer';
+import { TextMateWorkerTokenizer } from './textMateWorkerTokenizer.js';
+import { importAMDNodeModule } from '../../../../../../amdX.js';
+import { IWebWorkerServerRequestHandler, IWebWorkerServer } from '../../../../../../base/common/worker/webWorker.js';
+import { TextMateWorkerHost } from './textMateWorkerHost.js';
+import { createTextMateWasmOnigLib, loadTextMateWasm } from '../../textMateWasm.js';
+import { ISerializedAnnotation } from '../../../../../../editor/common/model/tokens/annotations.js';
+import { IFontTokenOption } from '../../../../../../editor/common/textModelEvents.js';
 
-/**
- * Defines the worker entry point. Must be exported and named `create`.
- */
-export function create(ctx: IWorkerContext<ITextMateWorkerHost>, createData: ICreateData): TextMateTokenizationWorker {
-	return new TextMateTokenizationWorker(ctx, createData);
-}
-
-export interface ITextMateWorkerHost {
-	readFile(_resource: UriComponents): Promise<string>;
-	setTokensAndStates(controllerId: number, versionId: number, tokens: Uint8Array, lineEndStateDeltas: StateDeltas[]): Promise<void>;
-	reportTokenizationTime(timeMs: number, languageId: string, sourceExtensionId: string | undefined, lineLength: number, isRandomSample: boolean): void;
+export function create(workerServer: IWebWorkerServer): TextMateTokenizationWorker {
+	return new TextMateTokenizationWorker(workerServer);
 }
 
 export interface ICreateData {
 	grammarDefinitions: IValidGrammarDefinitionDTO[];
-	textmateMainUri: string;
-	onigurumaMainUri: string;
 	onigurumaWASMUri: string;
+	/** When set, tokenize with `vscode-textmate/wasm`, whose `.wasm` is at this URI. */
+	textMateWasmUri?: string;
 }
 
 export interface IValidGrammarDefinitionDTO {
@@ -50,17 +46,30 @@ export interface StateDeltas {
 	stateDeltas: (StackDiff | null)[];
 }
 
-export class TextMateTokenizationWorker {
-	private readonly _host: ITextMateWorkerHost;
+export class TextMateTokenizationWorker implements IWebWorkerServerRequestHandler {
+	_requestHandlerBrand: void = undefined;
+
+	private readonly _host: TextMateWorkerHost;
 	private readonly _models = new Map</* controllerId */ number, TextMateWorkerTokenizer>();
 	private readonly _grammarCache: Promise<ICreateGrammarResult>[] = [];
-	private readonly _grammarFactory: Promise<TMGrammarFactory | null>;
+	private _grammarFactory: Promise<TMGrammarFactory | null> = Promise.resolve(null);
+	private _textMateWasmUri: string | undefined;
+	private _textMateLib: Promise<typeof import('vscode-textmate')> | undefined;
 
-	constructor(
-		ctx: IWorkerContext<ITextMateWorkerHost>,
-		private readonly _createData: ICreateData
-	) {
-		this._host = ctx.host;
+	constructor(workerServer: IWebWorkerServer) {
+		this._host = TextMateWorkerHost.getChannel(workerServer);
+	}
+
+	private _getTextMateLib(): Promise<typeof import('vscode-textmate')> {
+		if (!this._textMateLib) {
+			this._textMateLib = this._textMateWasmUri
+				? loadTextMateWasm(this._textMateWasmUri)
+				: importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js');
+		}
+		return this._textMateLib;
+	}
+
+	public async $init(_createData: ICreateData): Promise<void> {
 		const grammarDefinitions = _createData.grammarDefinitions.map<IValidGrammarDefinition>((def) => {
 			return {
 				location: URI.revive(def.location),
@@ -74,14 +83,23 @@ export class TextMateTokenizationWorker {
 				sourceExtensionId: def.sourceExtensionId,
 			};
 		});
-		this._grammarFactory = this._loadTMGrammarFactory(grammarDefinitions);
+		this._textMateWasmUri = _createData.textMateWasmUri;
+		this._grammarFactory = this._loadTMGrammarFactory(grammarDefinitions, _createData.onigurumaWASMUri);
 	}
 
-	private async _loadTMGrammarFactory(grammarDefinitions: IValidGrammarDefinition[]): Promise<TMGrammarFactory> {
-		const uri = this._createData.textmateMainUri;
-		const vscodeTextmate = await import(uri);
-		const vscodeOniguruma = await import(this._createData.onigurumaMainUri);
-		const response = await fetch(this._createData.onigurumaWASMUri);
+	private async _loadTMGrammarFactory(grammarDefinitions: IValidGrammarDefinition[], onigurumaWASMUri: string): Promise<TMGrammarFactory> {
+		const host = {
+			logTrace: (msg: string) => {/* console.log(msg) */ },
+			logError: (msg: string, err: unknown) => console.error(msg, err),
+			readFile: (resource: URI) => this._host.$readFile(resource)
+		};
+		const vscodeTextmate = await this._getTextMateLib();
+		if (this._textMateWasmUri) {
+			return new TMGrammarFactory(host, grammarDefinitions, vscodeTextmate, createTextMateWasmOnigLib());
+		}
+
+		const vscodeOniguruma = await importAMDNodeModule<typeof import('vscode-oniguruma')>('vscode-oniguruma', 'release/main.js');
+		const response = await fetch(onigurumaWASMUri);
 
 		// Using the response directly only works if the server sets the MIME type 'application/wasm'.
 		// Otherwise, a TypeError is thrown when using the streaming compiler.
@@ -94,16 +112,12 @@ export class TextMateTokenizationWorker {
 			createOnigString: (str) => vscodeOniguruma.createOnigString(str)
 		});
 
-		return new TMGrammarFactory({
-			logTrace: (msg: string) => {/* console.log(msg) */ },
-			logError: (msg: string, err: any) => console.error(msg, err),
-			readFile: (resource: URI) => this._host.readFile(resource)
-		}, grammarDefinitions, vscodeTextmate, onigLib);
+		return new TMGrammarFactory(host, grammarDefinitions, vscodeTextmate, onigLib);
 	}
 
 	// These methods are called by the renderer
 
-	public acceptNewModel(data: IRawModelData): void {
+	public $acceptNewModel(data: IRawModelData): void {
 		const uri = URI.revive(data.uri);
 		const that = this;
 		this._models.set(data.controllerId, new TextMateWorkerTokenizer(uri, data.lines, data.EOL, data.versionId, {
@@ -117,28 +131,31 @@ export class TextMateTokenizationWorker {
 				}
 				return that._grammarCache[encodedLanguageId];
 			},
-			setTokensAndStates(versionId: number, tokens: Uint8Array, stateDeltas: StateDeltas[]): void {
-				that._host.setTokensAndStates(data.controllerId, versionId, tokens, stateDeltas);
+			setTokensAndStates(versionId: number, tokens: Uint8Array, fontTokens: ISerializedAnnotation<IFontTokenOption>[], stateDeltas: StateDeltas[]): void {
+				that._host.$setTokensAndStates(data.controllerId, versionId, tokens, fontTokens, stateDeltas);
 			},
 			reportTokenizationTime(timeMs: number, languageId: string, sourceExtensionId: string | undefined, lineLength: number, isRandomSample: boolean): void {
-				that._host.reportTokenizationTime(timeMs, languageId, sourceExtensionId, lineLength, isRandomSample);
+				that._host.$reportTokenizationTime(timeMs, languageId, sourceExtensionId, lineLength, isRandomSample);
+			},
+			getTextMateLib(): Promise<typeof import('vscode-textmate')> {
+				return that._getTextMateLib();
 			},
 		}, data.languageId, data.encodedLanguageId, data.maxTokenizationLineLength));
 	}
 
-	public acceptModelChanged(controllerId: number, e: IModelChangedEvent): void {
+	public $acceptModelChanged(controllerId: number, e: IModelChangedEvent): void {
 		this._models.get(controllerId)!.onEvents(e);
 	}
 
-	public retokenize(controllerId: number, startLineNumber: number, endLineNumberExclusive: number): void {
+	public $retokenize(controllerId: number, startLineNumber: number, endLineNumberExclusive: number): void {
 		this._models.get(controllerId)!.retokenize(startLineNumber, endLineNumberExclusive);
 	}
 
-	public acceptModelLanguageChanged(controllerId: number, newLanguageId: string, newEncodedLanguageId: LanguageId): void {
+	public $acceptModelLanguageChanged(controllerId: number, newLanguageId: string, newEncodedLanguageId: LanguageId): void {
 		this._models.get(controllerId)!.onLanguageId(newLanguageId, newEncodedLanguageId);
 	}
 
-	public acceptRemovedModel(controllerId: number): void {
+	public $acceptRemovedModel(controllerId: number): void {
 		const model = this._models.get(controllerId);
 		if (model) {
 			model.dispose();
@@ -146,12 +163,12 @@ export class TextMateTokenizationWorker {
 		}
 	}
 
-	public async acceptTheme(theme: IRawTheme, colorMap: string[]): Promise<void> {
+	public async $acceptTheme(theme: IRawTheme, colorMap: string[]): Promise<void> {
 		const grammarFactory = await this._grammarFactory;
 		grammarFactory?.setTheme(theme, colorMap);
 	}
 
-	public acceptMaxTokenizationLineLength(controllerId: number, value: number): void {
+	public $acceptMaxTokenizationLineLength(controllerId: number, value: number): void {
 		this._models.get(controllerId)!.acceptMaxTokenizationLineLength(value);
 	}
 }

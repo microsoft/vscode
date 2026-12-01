@@ -3,32 +3,60 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Schemas } from 'vs/base/common/network';
-import { OperatingSystem } from 'vs/base/common/platform';
-import { URI } from 'vs/base/common/uri';
-import { ICommandService } from 'vs/platform/commands/common/commands';
-import { ITextEditorSelection } from 'vs/platform/editor/common/editor';
-import { IFileService } from 'vs/platform/files/common/files';
-import { IInstantiationService } from 'vs/platform/instantiation/common/instantiation';
-import { IOpenerService } from 'vs/platform/opener/common/opener';
-import { IQuickInputService } from 'vs/platform/quickinput/common/quickInput';
-import { IWorkspaceContextService } from 'vs/platform/workspace/common/workspace';
-import { ITerminalLinkOpener, ITerminalSimpleLink } from 'vs/workbench/contrib/terminalContrib/links/browser/links';
-import { osPathModule, updateLinkWithRelativeCwd } from 'vs/workbench/contrib/terminalContrib/links/browser/terminalLinkHelpers';
-import { ITerminalCapabilityStore, TerminalCapability } from 'vs/platform/terminal/common/capabilities/capabilities';
-import { IEditorService } from 'vs/workbench/services/editor/common/editorService';
-import { IWorkbenchEnvironmentService } from 'vs/workbench/services/environment/common/environmentService';
-import { IHostService } from 'vs/workbench/services/host/browser/host';
-import { QueryBuilder } from 'vs/workbench/services/search/common/queryBuilder';
-import { ISearchService } from 'vs/workbench/services/search/common/search';
-import { IConfigurationService } from 'vs/platform/configuration/common/configuration';
-import { detectLinks, getLinkSuffix } from 'vs/workbench/contrib/terminalContrib/links/browser/terminalLinkParsing';
-import { ITerminalLogService } from 'vs/platform/terminal/common/terminal';
+import { Schemas } from '../../../../../base/common/network.js';
+import { isWindows, OperatingSystem } from '../../../../../base/common/platform.js';
+import { toLocalResource } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ITextEditorSelection } from '../../../../../platform/editor/common/editor.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { extractSelection, IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { getRemoteName } from '../../../../../platform/remote/common/remoteHosts.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { ITerminalLinkOpener, ITerminalSimpleLink, TerminalBuiltinLinkType } from './links.js';
+import { osPathModule, updateLinkWithRelativeCwd } from './terminalLinkHelpers.js';
+import { getTerminalLinkType } from './terminalLocalLinkDetector.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { ITerminalCapabilityStore, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
+import { getWindowMainPart, IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { QueryBuilder } from '../../../../services/search/common/queryBuilder.js';
+import { ISearchService } from '../../../../services/search/common/search.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { detectLinks, getLinkSuffix, ILinkSuffix } from './terminalLinkParsing.js';
+import { IShellLaunchConfig, ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
+
+function getSuffixSelection(suffix: ILinkSuffix | null | undefined): ITextEditorSelection | undefined {
+	return suffix?.row === undefined ? undefined : {
+		startLineNumber: suffix.row,
+		startColumn: suffix.col ?? 1,
+		endLineNumber: suffix.rowEnd,
+		endColumn: suffix.colEnd
+	};
+}
 
 export class TerminalLocalFileLinkOpener implements ITerminalLinkOpener {
 	constructor(
 		@IEditorService private readonly _editorService: IEditorService,
+		@IEditorGroupsService private readonly _editorGroupsService: IEditorGroupsService,
 	) {
+	}
+
+	/**
+	 * The group a file opens in: the active one, unless that is in a part other than the main part of its window, such as a
+	 * part that holds terminals beside a window's main part, where it opens in the main part instead.
+	 */
+	private _getTargetGroup(): IEditorGroup | undefined {
+		const activePart = this._editorGroupsService.getPart(this._editorGroupsService.activeGroup);
+		if (activePart === this._editorGroupsService.activeModalEditorPart) {
+			return undefined;
+		}
+		const mainPart = getWindowMainPart(this._editorGroupsService, activePart.windowId);
+		return mainPart !== activePart ? mainPart.activeGroup : undefined;
 	}
 
 	async open(link: ITerminalSimpleLink): Promise<void> {
@@ -36,19 +64,24 @@ export class TerminalLocalFileLinkOpener implements ITerminalLinkOpener {
 			throw new Error('Tried to open file link without a resolved URI');
 		}
 		const linkSuffix = link.parsedLink ? link.parsedLink.suffix : getLinkSuffix(link.text);
-		let selection: ITextEditorSelection | undefined = link.selection;
-		if (!selection) {
-			selection = linkSuffix?.row === undefined ? undefined : {
-				startLineNumber: linkSuffix.row ?? 1,
-				startColumn: linkSuffix.col ?? 1,
-				endLineNumber: linkSuffix.rowEnd,
-				endColumn: linkSuffix.colEnd
-			};
-		}
+		const selection = link.selection ?? getSuffixSelection(linkSuffix);
 		await this._editorService.openEditor({
 			resource: link.uri,
 			options: { pinned: true, selection, revealIfOpened: true }
-		});
+		}, this._getRevealGroup(link.uri, this._getTargetGroup()));
+	}
+
+	/**
+	 * The group of `target`'s window that shows `resource` already, as the editor service would reveal it without a target,
+	 * else `target`.
+	 */
+	private _getRevealGroup(resource: URI, target: IEditorGroup | undefined): IEditorGroup | number | undefined {
+		if (!target) {
+			return undefined;
+		}
+		const windowId = this._editorGroupsService.getPart(target).windowId;
+		const opened = this._editorService.findEditors(resource).find(({ groupId }) => this._editorGroupsService.getGroup(groupId)?.windowId === windowId);
+		return opened?.groupId ?? target;
 	}
 }
 
@@ -77,7 +110,7 @@ export class TerminalLocalFolderOutsideWorkspaceLinkOpener implements ITerminalL
 }
 
 export class TerminalSearchLinkOpener implements ITerminalLinkOpener {
-	protected _fileQueryBuilder = this._instantiationService.createInstance(QueryBuilder);
+	protected _fileQueryBuilder: QueryBuilder;
 
 	constructor(
 		private readonly _capabilities: ITerminalCapabilityStore,
@@ -86,13 +119,14 @@ export class TerminalSearchLinkOpener implements ITerminalLinkOpener {
 		private readonly _localFolderInWorkspaceOpener: TerminalLocalFolderInWorkspaceLinkOpener,
 		private readonly _getOS: () => OperatingSystem,
 		@IFileService private readonly _fileService: IFileService,
-		@IInstantiationService private readonly _instantiationService: IInstantiationService,
-		@ITerminalLogService private readonly _logService: ITerminalLogService,
+		@IInstantiationService instantiationService: IInstantiationService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
 		@ISearchService private readonly _searchService: ISearchService,
-		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@ITerminalLogService private readonly _logService: ITerminalLogService,
 		@IWorkbenchEnvironmentService private readonly _workbenchEnvironmentService: IWorkbenchEnvironmentService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 	) {
+		this._fileQueryBuilder = instantiationService.createInstance(QueryBuilder);
 	}
 
 	async open(link: ITerminalSimpleLink): Promise<void> {
@@ -106,14 +140,24 @@ export class TerminalSearchLinkOpener implements ITerminalLinkOpener {
 		// Try extract any trailing line and column numbers by matching the text against parsed
 		// links. This will give a search link `foo` on a line like `"foo", line 10` to open the
 		// quick pick with `foo:10` as the contents.
+		//
+		// This also normalizes the path to remove suffixes like :10 or :5.0-4
 		if (link.contextLine) {
-			const parsedLinks = detectLinks(link.contextLine, this._getOS());
-			const matchingParsedLink = parsedLinks.find(parsedLink => parsedLink.suffix && link.text === parsedLink.path.text);
-			if (matchingParsedLink) {
-				if (matchingParsedLink.suffix?.row !== undefined) {
-					text += `:${matchingParsedLink.suffix.row}`;
-					if (matchingParsedLink.suffix?.col !== undefined) {
-						text += `:${matchingParsedLink.suffix.col}`;
+			// Skip suffix parsing if the text looks like it contains an ISO 8601 timestamp format
+			const iso8601Pattern = /:\d{2}:\d{2}[+-]\d{2}:\d{2}\.[a-z]+/;
+			if (!iso8601Pattern.test(link.text)) {
+				const parsedLinks = detectLinks(link.contextLine, this._getOS());
+				// Optimistically check that the link _starts with_ the parsed link text. If so,
+				// continue to use the parsed link
+				const matchingParsedLink = parsedLinks.find(parsedLink => parsedLink.suffix && link.text.startsWith(parsedLink.path.text));
+				if (matchingParsedLink) {
+					if (matchingParsedLink.suffix?.row !== undefined) {
+						// Normalize the path based on the parsed link
+						text = matchingParsedLink.path.text;
+						text += `:${matchingParsedLink.suffix.row}`;
+						if (matchingParsedLink.suffix?.col !== undefined) {
+							text += `:${matchingParsedLink.suffix.col}`;
+						}
 					}
 				}
 			}
@@ -268,23 +312,72 @@ interface IResourceMatch {
 }
 
 export class TerminalUrlLinkOpener implements ITerminalLinkOpener {
+	private readonly _fileRemoteAuthority: string | undefined;
+
 	constructor(
-		private readonly _isRemote: boolean,
+		private readonly _remoteAuthority: string | undefined,
+		shellLaunchConfig: IShellLaunchConfig | undefined,
+		private readonly _localFileOpener: TerminalLocalFileLinkOpener,
+		private readonly _localFolderInWorkspaceOpener: TerminalLocalFolderInWorkspaceLinkOpener,
+		private readonly _localFolderOutsideWorkspaceOpener: TerminalLocalFolderOutsideWorkspaceLinkOpener,
 		@IOpenerService private readonly _openerService: IOpenerService,
-		@IConfigurationService private readonly _configurationService: IConfigurationService
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IFileService private readonly _fileService: IFileService,
+		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@ITerminalLogService private readonly _logService: ITerminalLogService,
 	) {
+		// Shared task scrollback can contain output from both local custom ptys and remote shells.
+		const isTask = shellLaunchConfig?.type === 'Task' || shellLaunchConfig?.attachPersistentProcess?.reconnectionProperties?.ownerId === 'Task';
+		if (shellLaunchConfig && !shellLaunchConfig.customPtyImplementation && !shellLaunchConfig.isFeatureTerminal && !isTask) {
+			this._fileRemoteAuthority = _remoteAuthority;
+		}
 	}
 
 	async open(link: ITerminalSimpleLink): Promise<void> {
 		if (!link.uri) {
 			throw new Error('Tried to open a url without a resolved URI');
 		}
+		// Handle file:// URIs by delegating to appropriate file/folder openers
+		if (link.uri.scheme === Schemas.file) {
+			const remoteAuthority = this._fileRemoteAuthority;
+			const isWslInteropPath = isWindows && getRemoteName(remoteAuthority) === 'wsl' && /^\/[a-zA-Z]:(?:\/|$)/.test(link.uri.path);
+			if (remoteAuthority && !link.uri.authority && !isWslInteropPath) {
+				const resource = toLocalResource(link.uri, remoteAuthority, Schemas.vscodeRemote);
+				const suffix = resource.fragment ? getLinkSuffix(`#${resource.fragment}`) : undefined;
+				const { uri, selection } = suffix?.suffix.index === 0
+					? { uri: resource.with({ fragment: '' }), selection: getSuffixSelection(suffix) }
+					: extractSelection(resource);
+				return this._openFileSchemeLink({ ...link, uri, selection: link.selection ?? selection });
+			}
+			try {
+				return await this._openFileSchemeLink(link);
+			} catch {
+				this._logService.warn('Open file via native file explorer');
+			}
+		}
 		// It's important to use the raw string value here to avoid converting pre-encoded values
 		// from the URL like `%2B` -> `+`.
-		this._openerService.open(link.text, {
-			allowTunneling: this._isRemote && this._configurationService.getValue('remote.forwardOnOpen'),
+		await this._openerService.open(link.text, {
+			allowTunneling: !!this._remoteAuthority && this._configurationService.getValue('remote.forwardOnOpen'),
 			allowContributedOpeners: true,
 			openExternal: true
 		});
+	}
+
+	private async _openFileSchemeLink(link: ITerminalSimpleLink): Promise<void> {
+		if (!link.uri) {
+			return;
+		}
+
+		const stat = await this._fileService.stat(link.uri);
+		switch (getTerminalLinkType(link.uri, stat.isDirectory, this._uriIdentityService, this._workspaceContextService)) {
+			case TerminalBuiltinLinkType.LocalFile:
+				return this._localFileOpener.open(link);
+			case TerminalBuiltinLinkType.LocalFolderInWorkspace:
+				return this._localFolderInWorkspaceOpener.open(link);
+			case TerminalBuiltinLinkType.LocalFolderOutsideWorkspace:
+				return this._localFolderOutsideWorkspaceOpener.open(link);
+		}
 	}
 }

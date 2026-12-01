@@ -3,13 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CharCode } from 'vs/base/common/charCode';
-import { compareAnything } from 'vs/base/common/comparers';
-import { createMatches as createFuzzyMatches, fuzzyScore, IMatch, isUpper, matchesPrefix } from 'vs/base/common/filters';
-import { hash } from 'vs/base/common/hash';
-import { sep } from 'vs/base/common/path';
-import { isLinux, isWindows } from 'vs/base/common/platform';
-import { equalsIgnoreCase, stripWildcards } from 'vs/base/common/strings';
+import { CharCode } from './charCode.js';
+import { compareAnything } from './comparers.js';
+import { isPathSeparator } from './extpath.js';
+import { createMatches as createFuzzyMatches, fuzzyScore, IMatch, isUpper, matchesPrefix } from './filters.js';
+import { ARRAY_HASH_SEED, ConstantStringHash, doHash, numberHash, OBJECT_HASH_SEED, stringHash } from './hash.js';
+import { sep } from './path.js';
+import { isLinux, isWindows } from './platform.js';
+import { equalsIgnoreCase } from './strings.js';
 
 //#region Fuzzy scorer
 
@@ -39,6 +40,18 @@ export function scoreFuzzy(target: string, query: string, queryLower: string, al
 	// }
 
 	const targetLower = target.toLowerCase();
+
+	// Keep the matrix bounds even when lowercasing expands a character.
+	let queryIndex = 0;
+	for (let targetIndex = 0; targetIndex < targetLength && queryIndex < queryLength; targetIndex++) {
+		if (considerAsEqual(queryLower[queryIndex], targetLower[targetIndex])) {
+			queryIndex++;
+		}
+	}
+	if (queryIndex < queryLength) {
+		return NO_SCORE;
+	}
+
 	const res = doScoreFuzzy(query, queryLower, queryLength, target, targetLower, targetLength, allowNonContiguousMatches);
 
 	// if (DEBUG) {
@@ -49,9 +62,22 @@ export function scoreFuzzy(target: string, query: string, queryLower: string, al
 	return res;
 }
 
+const maxCachedMatrixCells = 64 * 1024; // 512 KiB across both buffers
+let cachedMatrix = { scores: new Int32Array(0), matches: new Int32Array(0) };
+
+function getScoreMatrix(size: number) {
+	if (size > maxCachedMatrixCells) {
+		// Don't retain oversized matrices; long contiguous matches can also exceed a 32-bit score.
+		return { scores: new Float64Array(size), matches: new Int32Array(size) };
+	}
+	if (cachedMatrix.scores.length < size) {
+		cachedMatrix = { scores: new Int32Array(size), matches: new Int32Array(size) };
+	}
+	return cachedMatrix;
+}
+
 function doScoreFuzzy(query: string, queryLower: string, queryLength: number, target: string, targetLower: string, targetLength: number, allowNonContiguousMatches: boolean): FuzzyScore {
-	const scores: number[] = [];
-	const matches: number[] = [];
+	const { scores, matches } = getScoreMatrix(queryLength * targetLength);
 
 	//
 	// Build Scorer Matrix:
@@ -75,7 +101,8 @@ function doScoreFuzzy(query: string, queryLower: string, queryLength: number, ta
 		const queryIndexGtNull = queryIndex > 0;
 
 		const queryCharAtIndex = query[queryIndex];
-		const queryLowerCharAtIndex = queryLower[queryIndex];
+		const queryLowerCode = queryLower.charCodeAt(queryIndex);
+		const queryIsPathSeparator = isPathSeparator(queryLowerCode);
 
 		for (let targetIndex = 0; targetIndex < targetLength; targetIndex++) {
 			const targetIndexGtNull = targetIndex > 0;
@@ -85,27 +112,22 @@ function doScoreFuzzy(query: string, queryLower: string, queryLength: number, ta
 			const diagIndex = queryIndexPreviousOffset + targetIndex - 1;
 
 			const leftScore = targetIndexGtNull ? scores[leftIndex] : 0;
-			const diagScore = queryIndexGtNull && targetIndexGtNull ? scores[diagIndex] : 0;
+			scores[currentIndex] = leftScore;
+			matches[currentIndex] = NO_MATCH;
 
-			const matchesSequenceLength = queryIndexGtNull && targetIndexGtNull ? matches[diagIndex] : 0;
-
-			// If we are not matching on the first query character any more, we only produce a
-			// score if we had a score previously for the last query index (by looking at the diagScore).
-			// This makes sure that the query always matches in sequence on the target. For example
-			// given a target of "ede" and a query of "de", we would otherwise produce a wrong high score
-			// for query[1] ("e") matching on target[0] ("e") because of the "beginning of word" boost.
-			let score: number;
-			if (!diagScore && queryIndexGtNull) {
-				score = 0;
-			} else {
-				score = computeCharScore(queryCharAtIndex, queryLowerCharAtIndex, target, targetLower, targetIndex, matchesSequenceLength);
+			const targetLowerCode = targetLower.charCodeAt(targetIndex);
+			if (queryLowerCode !== targetLowerCode && !(queryIsPathSeparator && isPathSeparator(targetLowerCode))) {
+				continue;
 			}
 
-			// We have a score and its equal or larger than the left score
-			// Match: sequence continues growing from previous diag value
-			// Score: increases by diag score value
-			const isValidScore = score && diagScore + score >= leftScore;
-			if (isValidScore && (
+			const diagScore = queryIndexGtNull && targetIndexGtNull ? scores[diagIndex] : 0;
+			if (queryIndexGtNull && !diagScore) {
+				continue; // The preceding query characters must already have matched.
+			}
+
+			const matchesSequenceLength = queryIndexGtNull && targetIndexGtNull ? matches[diagIndex] : 0;
+			const score = diagScore + computeCharScore(queryCharAtIndex, target, targetIndex, matchesSequenceLength);
+			if (score >= leftScore && (
 				// We don't need to check if it's contiguous if we allow non-contiguous matches
 				allowNonContiguousMatches ||
 				// We must be looking for a contiguous match.
@@ -116,15 +138,7 @@ function doScoreFuzzy(query: string, queryLower: string, queryLength: number, ta
 				targetLower.startsWith(queryLower, targetIndex)
 			)) {
 				matches[currentIndex] = matchesSequenceLength + 1;
-				scores[currentIndex] = diagScore + score;
-			}
-
-			// We either have no score or the score is lower than the left score
-			// Match: reset to 0
-			// Score: pick up from left hand side
-			else {
-				matches[currentIndex] = NO_MATCH;
-				scores[currentIndex] = leftScore;
+				scores[currentIndex] = score;
 			}
 		}
 	}
@@ -155,15 +169,11 @@ function doScoreFuzzy(query: string, queryLower: string, queryLength: number, ta
 	return [scores[queryLength * targetLength - 1], positions.reverse()];
 }
 
-function computeCharScore(queryCharAtIndex: string, queryLowerCharAtIndex: string, target: string, targetLower: string, targetIndex: number, matchesSequenceLength: number): number {
+function computeCharScore(queryCharAtIndex: string, target: string, targetIndex: number, matchesSequenceLength: number): number {
 	let score = 0;
 
-	if (!considerAsEqual(queryLowerCharAtIndex, targetLower[targetIndex])) {
-		return score; // no match of characters
-	}
-
 	// if (DEBUG) {
-	// 	console.groupCollapsed(`%cFound a match of char: ${queryLowerCharAtIndex} at index ${targetIndex}`, 'font-weight: normal');
+	// 	console.groupCollapsed(`%cFound a match of char: ${queryCharAtIndex} at index ${targetIndex}`, 'font-weight: normal');
 	// }
 
 	// Character match bonus
@@ -173,9 +183,11 @@ function computeCharScore(queryCharAtIndex: string, queryLowerCharAtIndex: strin
 	// 	console.log(`%cCharacter match bonus: +1`, 'font-weight: normal');
 	// }
 
-	// Consecutive match bonus
+	// Consecutive match bonus: sequences up to 3 get the full bonus (6)
+	// and the remainder gets half the bonus (3). This helps reduce the
+	// overall boost for long sequence matches.
 	if (matchesSequenceLength > 0) {
-		score += (matchesSequenceLength * 5);
+		score += (Math.min(matchesSequenceLength, 3) * 6) + (Math.max(0, matchesSequenceLength - 3) * 3);
 
 		// if (DEBUG) {
 		// 	console.log(`Consecutive match bonus: +${matchesSequenceLength * 5}`);
@@ -264,7 +276,7 @@ function scoreSeparatorAtPos(charCode: number): number {
 	}
 }
 
-// function printMatrix(query: string, target: string, matches: number[], scores: number[]): void {
+// function printMatrix(query: string, target: string, matches: ArrayLike<number>, scores: ArrayLike<number>): void {
 // 	console.log('\t' + target.split('').join('\t'));
 // 	for (let queryIndex = 0; queryIndex < query.length; queryIndex++) {
 // 		let line = query[queryIndex] + '\t';
@@ -320,7 +332,7 @@ function doScoreFuzzy2Multiple(target: string, query: IPreparedQueryPiece[], pat
 }
 
 function doScoreFuzzy2Single(target: string, query: IPreparedQueryPiece, patternStart: number, wordStart: number): FuzzyScore2 {
-	const score = fuzzyScore(query.original, query.originalLowercase, patternStart, target, target.toLowerCase(), wordStart, { firstMatchCanBeWeak: true, boostFullMatch: true });
+	const score = fuzzyScore(query.normalized, query.normalizedLowercase, patternStart, target, target.toLowerCase(), wordStart, { firstMatchCanBeWeak: true, boostFullMatch: true });
 	if (!score) {
 		return NO_SCORE2;
 	}
@@ -378,17 +390,42 @@ const PATH_IDENTITY_SCORE = 1 << 18;
 const LABEL_PREFIX_SCORE_THRESHOLD = 1 << 17;
 const LABEL_SCORE_THRESHOLD = 1 << 16;
 
-function getCacheHash(label: string, description: string | undefined, allowNonContiguousMatches: boolean, query: IPreparedQuery) {
+const ALLOW_NON_CONTIGUOUS_MATCHES_KEY_HASH = new ConstantStringHash('allowNonContiguousMatches');
+const DESCRIPTION_KEY_HASH = new ConstantStringHash('description');
+const LABEL_KEY_HASH = new ConstantStringHash('label');
+const VALUES_KEY_HASH = new ConstantStringHash('values');
+const EXPECT_CONTIGUOUS_MATCH_KEY_HASH = new ConstantStringHash('expectContiguousMatch');
+const VALUE_KEY_HASH = new ConstantStringHash('value');
+
+/** Reproduces the generic cache-key hash without constructing its nested object shape. */
+function getCacheHash(label: string, description: string | undefined, allowNonContiguousMatches: boolean, query: IPreparedQuery): number {
+	let hashVal = numberHash(OBJECT_HASH_SEED, 0);
+	hashVal = stringHash(query.normalized, hashVal);
+
+	// Preserve objectHash's sorted property order, including the per-query-piece fields.
+	hashVal = numberHash(OBJECT_HASH_SEED, hashVal);
+
+	hashVal = ALLOW_NON_CONTIGUOUS_MATCHES_KEY_HASH.apply(hashVal);
+	hashVal = doHash(allowNonContiguousMatches, hashVal);
+
+	hashVal = DESCRIPTION_KEY_HASH.apply(hashVal);
+	hashVal = doHash(description, hashVal);
+
+	hashVal = LABEL_KEY_HASH.apply(hashVal);
+	hashVal = doHash(label, hashVal);
+
+	hashVal = VALUES_KEY_HASH.apply(hashVal);
+	hashVal = numberHash(ARRAY_HASH_SEED, hashVal);
 	const values = query.values ? query.values : [query];
-	const cacheHash = hash({
-		[query.normalized]: {
-			values: values.map(v => ({ value: v.normalized, expectContiguousMatch: v.expectContiguousMatch })),
-			label,
-			description,
-			allowNonContiguousMatches
-		}
-	});
-	return cacheHash;
+	for (const value of values) {
+		hashVal = numberHash(OBJECT_HASH_SEED, hashVal);
+		hashVal = EXPECT_CONTIGUOUS_MATCH_KEY_HASH.apply(hashVal);
+		hashVal = doHash(value.expectContiguousMatch, hashVal);
+		hashVal = VALUE_KEY_HASH.apply(hashVal);
+		hashVal = doHash(value.normalized, hashVal);
+	}
+
+	return hashVal;
 }
 
 export function scoreItemFuzzy<T>(item: T, query: IPreparedQuery, allowNonContiguousMatches: boolean, accessor: IItemAccessor<T>, cache: FuzzyScorerCache): IItemScore {
@@ -622,6 +659,34 @@ export function compareItemsByFuzzyScore<T>(itemA: T, itemB: T, query: IPrepared
 	const itemScoreA = scoreItemFuzzy(itemA, query, allowNonContiguousMatches, accessor, cache);
 	const itemScoreB = scoreItemFuzzy(itemB, query, allowNonContiguousMatches, accessor, cache);
 
+	return compareItemScores(itemA, itemB, itemScoreA, itemScoreB, query, accessor);
+}
+
+/**
+ * Creates a comparator that orders items like {@link compareItemsByFuzzyScore}, but scores
+ * every item only once. Use it for a single sort only: items and query must not change while
+ * it is in use.
+ */
+export function createItemsByFuzzyScoreComparator<T>(query: IPreparedQuery, allowNonContiguousMatches: boolean, accessor: IItemAccessor<T>, cache: FuzzyScorerCache): (itemA: T, itemB: T) => number {
+	if (!query.normalized) {
+		return (itemA, itemB) => compareItemsByFuzzyScore(itemA, itemB, query, allowNonContiguousMatches, accessor, cache);
+	}
+
+	const itemScores = new Map<T, IItemScore>();
+	const getItemScore = (item: T) => {
+		let itemScore = itemScores.get(item);
+		if (itemScore === undefined) {
+			itemScore = scoreItemFuzzy(item, query, allowNonContiguousMatches, accessor, cache);
+			itemScores.set(item, itemScore);
+		}
+
+		return itemScore;
+	};
+
+	return (itemA, itemB) => compareItemScores(itemA, itemB, getItemScore(itemA), getItemScore(itemB), query, accessor);
+}
+
+function compareItemScores<T>(itemA: T, itemB: T, itemScoreA: IItemScore, itemScoreB: IItemScore, query: IPreparedQuery, accessor: IItemAccessor<T>): number {
 	const scoreA = itemScoreA.score;
 	const scoreB = itemScoreB.score;
 
@@ -681,25 +746,25 @@ export function compareItemsByFuzzyScore<T>(itemA: T, itemB: T, query: IPrepared
 }
 
 function computeLabelAndDescriptionMatchDistance<T>(item: T, score: IItemScore, accessor: IItemAccessor<T>): number {
-	let matchStart: number = -1;
-	let matchEnd: number = -1;
+	let matchStart = -1;
+	let matchEnd = -1;
 
 	// If we have description matches, the start is first of description match
-	if (score.descriptionMatch && score.descriptionMatch.length) {
+	if (score.descriptionMatch?.length) {
 		matchStart = score.descriptionMatch[0].start;
 	}
 
 	// Otherwise, the start is the first label match
-	else if (score.labelMatch && score.labelMatch.length) {
+	else if (score.labelMatch?.length) {
 		matchStart = score.labelMatch[0].start;
 	}
 
 	// If we have label match, the end is the last label match
 	// If we had a description match, we add the length of the description
 	// as offset to the end to indicate this.
-	if (score.labelMatch && score.labelMatch.length) {
+	if (score.labelMatch?.length) {
 		matchEnd = score.labelMatch[score.labelMatch.length - 1].end;
-		if (score.descriptionMatch && score.descriptionMatch.length) {
+		if (score.descriptionMatch?.length) {
 			const itemDescription = accessor.getItemDescription(item);
 			if (itemDescription) {
 				matchEnd += itemDescription.length;
@@ -708,7 +773,7 @@ function computeLabelAndDescriptionMatchDistance<T>(item: T, score: IItemScore, 
 	}
 
 	// If we have just a description match, the end is the last description match
-	else if (score.descriptionMatch && score.descriptionMatch.length) {
+	else if (score.descriptionMatch?.length) {
 		matchEnd = score.descriptionMatch[score.descriptionMatch.length - 1].end;
 	}
 
@@ -716,15 +781,15 @@ function computeLabelAndDescriptionMatchDistance<T>(item: T, score: IItemScore, 
 }
 
 function compareByMatchLength(matchesA?: IMatch[], matchesB?: IMatch[]): number {
-	if ((!matchesA && !matchesB) || ((!matchesA || !matchesA.length) && (!matchesB || !matchesB.length))) {
+	if ((!matchesA && !matchesB) || ((!matchesA?.length) && (!matchesB?.length))) {
 		return 0; // make sure to not cause bad comparing when matches are not provided
 	}
 
-	if (!matchesB || !matchesB.length) {
+	if (!matchesB?.length) {
 		return -1;
 	}
 
-	if (!matchesA || !matchesA.length) {
+	if (!matchesA?.length) {
 		return 1;
 	}
 
@@ -809,7 +874,7 @@ export interface IPreparedQueryPiece {
 
 	/**
 	 * In addition to the normalized path, will have
-	 * whitespace and wildcards removed.
+	 * whitespace, wildcards, quotes, ellipsis, and trailing hash characters removed.
 	 */
 	normalized: string;
 	normalizedLowercase: string;
@@ -898,8 +963,13 @@ function normalizeQuery(original: string): { pathNormalized: string; normalized:
 		pathNormalized = original.replace(/\\/g, sep); // Help macOS/Linux users to search for paths when using backslash
 	}
 
-	// we remove quotes here because quotes are used for exact match search
-	const normalized = stripWildcards(pathNormalized).replace(/\s|"/g, '');
+	// remove certain characters that help find better results:
+	// - quotes: are used for exact match search
+	// - wildcards: are used for fuzzy matching
+	// - whitespace: are used to separate queries
+	// - ellipsis: sometimes used to indicate any path segments
+	// - trailing hash: used by some language servers (e.g. rust-analyzer) as query modifiers
+	const normalized = pathNormalized.replace(/[\*\u2026\s"]/g, '').replace(/(?<=.)#$/, '');
 
 	return {
 		pathNormalized,

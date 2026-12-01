@@ -4,10 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { KeyChord, KeyCode, KeyMod } from 'vs/base/common/keyCodes';
-import { OperatingSystem } from 'vs/base/common/platform';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
-import { createUSLayoutResolvedKeybinding } from 'vs/platform/keybinding/test/common/keybindingsTestUtils';
+import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+import { OperatingSystem } from '../../../../base/common/platform.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { createUSLayoutResolvedKeybinding } from './keybindingsTestUtils.js';
 
 suite('KeybindingLabels', () => {
 
@@ -131,7 +131,8 @@ suite('KeybindingLabels', () => {
 	test('Electron Accelerator label', () => {
 		function assertElectronAcceleratorLabel(OS: OperatingSystem, keybinding: number, expected: string | null): void {
 			const usResolvedKeybinding = createUSLayoutResolvedKeybinding(keybinding, OS)!;
-			assert.strictEqual(usResolvedKeybinding.getElectronAccelerator(), expected);
+			assert.strictEqual(usResolvedKeybinding.getElectronGlobalShortcutAccelerator(), expected);
+			assert.strictEqual(usResolvedKeybinding.getElectronMenuAccelerator(), expected);
 		}
 
 		assertElectronAcceleratorLabel(OperatingSystem.Windows, KeyMod.CtrlCmd | KeyMod.Shift | KeyMod.Alt | KeyMod.WinCtrl | KeyCode.KeyA, 'Ctrl+Shift+Alt+Super+A');
@@ -147,6 +148,10 @@ suite('KeybindingLabels', () => {
 		assertElectronAcceleratorLabel(OperatingSystem.Windows, KeyCode.Numpad1, null);
 		assertElectronAcceleratorLabel(OperatingSystem.Linux, KeyCode.Numpad1, null);
 		assertElectronAcceleratorLabel(OperatingSystem.Macintosh, KeyCode.Numpad1, null);
+
+		assertElectronAcceleratorLabel(OperatingSystem.Windows, KeyMod.Shift | KeyCode.Shift, null);
+		assertElectronAcceleratorLabel(OperatingSystem.Linux, KeyMod.Shift | KeyCode.Shift, null);
+		assertElectronAcceleratorLabel(OperatingSystem.Macintosh, KeyMod.Shift | KeyCode.Shift, null);
 
 		// special
 		assertElectronAcceleratorLabel(OperatingSystem.Macintosh, KeyCode.LeftArrow, 'Left');

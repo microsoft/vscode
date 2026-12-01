@@ -8,7 +8,9 @@
 			"dark_vs": "keyword.control: #569CD6",
 			"light_vs": "keyword.control: #0000FF",
 			"hc_black": "keyword.control: #C586C0",
+			"2026-dark": "keyword.control: #569CD6",
 			"dark_modern": "keyword.control: #C586C0",
+			"2026-light": "keyword.control: #0550AE",
 			"hc_light": "keyword.control: #B5200D",
 			"light_modern": "keyword.control: #AF00DB"
 		}
@@ -22,7 +24,9 @@
 			"dark_vs": "keyword.control: #569CD6",
 			"light_vs": "keyword.control: #0000FF",
 			"hc_black": "keyword.control: #C586C0",
+			"2026-dark": "keyword.control: #569CD6",
 			"dark_modern": "keyword.control: #C586C0",
+			"2026-light": "keyword.control: #0550AE",
 			"hc_light": "keyword.control: #B5200D",
 			"light_modern": "keyword.control: #AF00DB"
 		}
@@ -36,7 +40,9 @@
 			"dark_vs": "meta.preprocessor: #569CD6",
 			"light_vs": "meta.preprocessor: #0000FF",
 			"hc_black": "meta.preprocessor: #569CD6",
+			"2026-dark": "meta.preprocessor: #569CD6",
 			"dark_modern": "meta.preprocessor: #569CD6",
+			"2026-light": "meta.preprocessor: #0000FF",
 			"hc_light": "meta.preprocessor: #0F4A85",
 			"light_modern": "meta.preprocessor: #0000FF"
 		}
@@ -50,7 +56,9 @@
 			"dark_vs": "entity.name.function.preprocessor: #569CD6",
 			"light_vs": "entity.name.function.preprocessor: #0000FF",
 			"hc_black": "entity.name.function: #DCDCAA",
+			"2026-dark": "entity.name.function.preprocessor: #569CD6",
 			"dark_modern": "entity.name.function.preprocessor: #569CD6",
+			"2026-light": "entity.name.function.preprocessor: #0000FF",
 			"hc_light": "entity.name.function.preprocessor: #0F4A85",
 			"light_modern": "entity.name.function.preprocessor: #0000FF"
 		}
@@ -64,7 +72,9 @@
 			"dark_vs": "meta.preprocessor: #569CD6",
 			"light_vs": "meta.preprocessor: #0000FF",
 			"hc_black": "meta.preprocessor: #569CD6",
+			"2026-dark": "meta.preprocessor: #569CD6",
 			"dark_modern": "meta.preprocessor: #569CD6",
+			"2026-light": "meta.preprocessor: #0000FF",
 			"hc_light": "meta.preprocessor: #0F4A85",
 			"light_modern": "meta.preprocessor: #0000FF"
 		}
@@ -78,7 +88,9 @@
 			"dark_vs": "keyword.control: #569CD6",
 			"light_vs": "keyword.control: #0000FF",
 			"hc_black": "keyword.control: #C586C0",
+			"2026-dark": "keyword.control: #569CD6",
 			"dark_modern": "keyword.control: #C586C0",
+			"2026-light": "keyword.control: #0550AE",
 			"hc_light": "keyword.control: #B5200D",
 			"light_modern": "keyword.control: #AF00DB"
 		}
@@ -92,7 +104,9 @@
 			"dark_vs": "keyword.control: #569CD6",
 			"light_vs": "keyword.control: #0000FF",
 			"hc_black": "keyword.control: #C586C0",
+			"2026-dark": "keyword.control: #569CD6",
 			"dark_modern": "keyword.control: #C586C0",
+			"2026-light": "keyword.control: #0550AE",
 			"hc_light": "keyword.control: #B5200D",
 			"light_modern": "keyword.control: #AF00DB"
 		}
@@ -106,7 +120,9 @@
 			"dark_vs": "meta.preprocessor: #569CD6",
 			"light_vs": "meta.preprocessor: #0000FF",
 			"hc_black": "meta.preprocessor: #569CD6",
+			"2026-dark": "meta.preprocessor: #569CD6",
 			"dark_modern": "meta.preprocessor: #569CD6",
+			"2026-light": "meta.preprocessor: #0000FF",
 			"hc_light": "meta.preprocessor: #0F4A85",
 			"light_modern": "meta.preprocessor: #0000FF"
 		}
@@ -120,7 +136,9 @@
 			"dark_vs": "entity.name.function.preprocessor: #569CD6",
 			"light_vs": "entity.name.function.preprocessor: #0000FF",
 			"hc_black": "entity.name.function: #DCDCAA",
+			"2026-dark": "entity.name.function.preprocessor: #569CD6",
 			"dark_modern": "entity.name.function.preprocessor: #569CD6",
+			"2026-light": "entity.name.function.preprocessor: #0000FF",
 			"hc_light": "entity.name.function.preprocessor: #0F4A85",
 			"light_modern": "entity.name.function.preprocessor: #0000FF"
 		}
@@ -134,7 +152,9 @@
 			"dark_vs": "keyword.control: #569CD6",
 			"light_vs": "keyword.control: #0000FF",
 			"hc_black": "keyword.control: #C586C0",
+			"2026-dark": "keyword.control: #569CD6",
 			"dark_modern": "keyword.control: #C586C0",
+			"2026-light": "keyword.control: #0550AE",
 			"hc_light": "keyword.control: #B5200D",
 			"light_modern": "keyword.control: #AF00DB"
 		}
@@ -148,7 +168,9 @@
 			"dark_vs": "keyword.control: #569CD6",
 			"light_vs": "keyword.control: #0000FF",
 			"hc_black": "keyword.control: #C586C0",
+			"2026-dark": "keyword.control: #569CD6",
 			"dark_modern": "keyword.control: #C586C0",
+			"2026-light": "keyword.control: #0550AE",
 			"hc_light": "keyword.control: #B5200D",
 			"light_modern": "keyword.control: #AF00DB"
 		}

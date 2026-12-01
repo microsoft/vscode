@@ -3,9 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { illegalArgument } from 'vs/base/common/errors';
-import { KeyCode, ScanCode } from 'vs/base/common/keyCodes';
-import { OperatingSystem } from 'vs/base/common/platform';
+import { illegalArgument } from './errors.js';
+import { KeyCode, ScanCode } from './keyCodes.js';
+import { OperatingSystem } from './platform.js';
 
 /**
  * Binary encoding strategy:
@@ -247,10 +247,16 @@ export abstract class ResolvedKeybinding {
 	 */
 	public abstract getAriaLabel(): string | null;
 	/**
-	 * This prints the binding in a format suitable for electron's accelerators.
+	 * This prints the binding in a format suitable for Electron's globalShortcut API.
 	 * See https://github.com/electron/electron/blob/master/docs/api/accelerator.md
 	 */
-	public abstract getElectronAccelerator(): string | null;
+	public abstract getElectronGlobalShortcutAccelerator(): string | null;
+	/**
+	 * This prints the binding in a format suitable for accelerators of Electron's native menus.
+	 * Unlike {@link getElectronGlobalShortcutAccelerator}, it may use layout-dependent characters, which
+	 * native menus match but which cannot preserve physical key/modifier matching for global shortcuts.
+	 */
+	public abstract getElectronMenuAccelerator(): string | null;
 	/**
 	 * This prints the binding in a format suitable for user settings.
 	 */

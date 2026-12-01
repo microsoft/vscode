@@ -4,10 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
-import { Range } from 'vs/editor/common/core/range';
-import { UnicodeHighlighterOptions, UnicodeTextModelHighlighter } from 'vs/editor/common/services/unicodeTextModelHighlighter';
-import { createTextModel } from 'vs/editor/test/common/testTextModel';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { Range } from '../../../common/core/range.js';
+import { UnicodeHighlighterOptions, UnicodeTextModelHighlighter } from '../../../common/services/unicodeTextModelHighlighter.js';
+import { createTextModel } from '../testTextModel.js';
 
 suite('UnicodeTextModelHighlighter', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -47,6 +47,48 @@ suite('UnicodeTextModelHighlighter', () => {
 					'[2,10 -> 2,11]',
 					'[2,13 -> 2,14]'
 				]
+			}
+		);
+	});
+
+	test('matches whole code points when highlighting non-basic ASCII (#269591)', () => {
+		assert.deepStrictEqual(
+			t(['𝑈', '𝑈a', '𝑈𝜃', '‘°', '𝑈😀😀', '\uD835a\uDC48'].join('\n'), {
+				allowedCodePoints: [0x1D448, 0x1D703, 0x2018, 0x00B0],
+				allowedLocales: [],
+				ambiguousCharacters: true,
+				invisibleCharacters: true,
+				includeComments: true,
+				includeStrings: true,
+				nonBasicASCII: true
+			}),
+			{
+				ambiguousCharacterCount: 0,
+				hasMore: false,
+				invisibleCharacterCount: 0,
+				nonBasicAsciiCharacterCount: 4,
+				ranges: ['[5,3 -> 5,5]', '[5,5 -> 5,7]', '[6,1 -> 6,2]', '[6,3 -> 6,4]']
+			}
+		);
+	});
+
+	test('matches supplementary ambiguous characters once in the candidate scan', () => {
+		assert.deepStrictEqual(
+			t('a𝑈𝐀b', {
+				allowedCodePoints: [0x1D448],
+				allowedLocales: [],
+				ambiguousCharacters: true,
+				invisibleCharacters: false,
+				includeComments: true,
+				includeStrings: true,
+				nonBasicASCII: false
+			}),
+			{
+				ambiguousCharacterCount: 1,
+				hasMore: false,
+				invisibleCharacterCount: 0,
+				nonBasicAsciiCharacterCount: 0,
+				ranges: ['[1,4 -> 1,6]']
 			}
 		);
 	});

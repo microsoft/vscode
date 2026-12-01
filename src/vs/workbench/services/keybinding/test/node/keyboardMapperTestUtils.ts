@@ -3,13 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as fs from 'fs';
 import assert from 'assert';
-import * as path from 'vs/base/common/path';
-import { SingleModifierChord, ResolvedKeybinding, Keybinding } from 'vs/base/common/keybindings';
-import { Promises } from 'vs/base/node/pfs';
-import { IKeyboardEvent } from 'vs/platform/keybinding/common/keybinding';
-import { IKeyboardMapper } from 'vs/platform/keyboardLayout/common/keyboardMapper';
-import { FileAccess } from 'vs/base/common/network';
+import * as path from '../../../../../base/common/path.js';
+import { SingleModifierChord, ResolvedKeybinding, Keybinding } from '../../../../../base/common/keybindings.js';
+import { Promises } from '../../../../../base/node/pfs.js';
+import { IKeyboardEvent } from '../../../../../platform/keybinding/common/keybinding.js';
+import { IKeyboardMapper } from '../../../../../platform/keyboardLayout/common/keyboardMapper.js';
+import { FileAccess } from '../../../../../base/common/network.js';
 
 export interface IResolvedKeybinding {
 	label: string | null;
@@ -26,7 +27,7 @@ function toIResolvedKeybinding(kb: ResolvedKeybinding): IResolvedKeybinding {
 	return {
 		label: kb.getLabel(),
 		ariaLabel: kb.getAriaLabel(),
-		electronAccelerator: kb.getElectronAccelerator(),
+		electronAccelerator: kb.getElectronGlobalShortcutAccelerator(),
 		userSettingsLabel: kb.getUserSettingsLabel(),
 		isWYSIWYG: kb.isWYSIWYG(),
 		isMultiChord: kb.hasMultipleChords(),
@@ -46,8 +47,12 @@ export function assertResolveKeybinding(mapper: IKeyboardMapper, keybinding: Key
 }
 
 export function readRawMapping<T>(file: string): Promise<T> {
-	return Promises.readFile(FileAccess.asFileUri(`vs/workbench/services/keybinding/test/node/${file}.js`).fsPath).then((buff) => {
+	const isJSON = file.endsWith('.json');
+	return fs.promises.readFile(FileAccess.asFileUri(`vs/workbench/services/keybinding/test/node/${file}${isJSON ? '' : '.js'}`).fsPath).then((buff) => {
 		const contents = buff.toString();
+		if (isJSON) {
+			return JSON.parse(contents);
+		}
 		const func = new Function('define', contents);// CodeQL [SM01632] This is used in tests and we read the files as JS to avoid slowing down TS compilation
 		let rawMappings: T | null = null;
 		func(function (value: T) {
@@ -60,7 +65,7 @@ export function readRawMapping<T>(file: string): Promise<T> {
 export function assertMapping(writeFileIfDifferent: boolean, mapper: IKeyboardMapper, file: string): Promise<void> {
 	const filePath = path.normalize(FileAccess.asFileUri(`vs/workbench/services/keybinding/test/node/${file}`).fsPath);
 
-	return Promises.readFile(filePath).then((buff) => {
+	return fs.promises.readFile(filePath).then((buff) => {
 		const expected = buff.toString().replace(/\r\n/g, '\n');
 		const actual = mapper.dumpDebugInfo().replace(/\r\n/g, '\n');
 		if (actual !== expected && writeFileIfDifferent) {

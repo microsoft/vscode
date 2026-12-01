@@ -3,29 +3,30 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { dispose, IDisposable, IReference } from 'vs/base/common/lifecycle';
-import { URI } from 'vs/base/common/uri';
-import { ICodeEditor } from 'vs/editor/browser/editorBrowser';
-import { EditOperation, ISingleEditOperation } from 'vs/editor/common/core/editOperation';
-import { Range } from 'vs/editor/common/core/range';
-import { Selection } from 'vs/editor/common/core/selection';
-import { EndOfLineSequence, ITextModel } from 'vs/editor/common/model';
-import { ITextModelService, IResolvedTextEditorModel } from 'vs/editor/common/services/resolverService';
-import { IProgress } from 'vs/platform/progress/common/progress';
-import { IEditorWorkerService } from 'vs/editor/common/services/editorWorker';
-import { IUndoRedoService, UndoRedoGroup, UndoRedoSource } from 'vs/platform/undoRedo/common/undoRedo';
-import { SingleModelEditStackElement, MultiModelEditStackElement } from 'vs/editor/common/model/editStack';
-import { ResourceMap } from 'vs/base/common/map';
-import { IModelService } from 'vs/editor/common/services/model';
-import { ResourceTextEdit } from 'vs/editor/browser/services/bulkEditService';
-import { CancellationToken } from 'vs/base/common/cancellation';
-import { SnippetController2 } from 'vs/editor/contrib/snippet/browser/snippetController2';
-import { SnippetParser } from 'vs/editor/contrib/snippet/browser/snippetParser';
-import { ISnippetEdit } from 'vs/editor/contrib/snippet/browser/snippetSession';
+import { dispose, IDisposable, IReference } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
+import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { EditOperation, ISingleEditOperation } from '../../../../editor/common/core/editOperation.js';
+import { Range } from '../../../../editor/common/core/range.js';
+import { Selection } from '../../../../editor/common/core/selection.js';
+import { EndOfLineSequence, ITextModel } from '../../../../editor/common/model.js';
+import { ITextModelService, IResolvedTextEditorModel } from '../../../../editor/common/services/resolverService.js';
+import { IProgress } from '../../../../platform/progress/common/progress.js';
+import { IEditorWorkerService } from '../../../../editor/common/services/editorWorker.js';
+import { IUndoRedoService, UndoRedoGroup, UndoRedoSource } from '../../../../platform/undoRedo/common/undoRedo.js';
+import { SingleModelEditStackElement, MultiModelEditStackElement } from '../../../../editor/common/model/editStack.js';
+import { ResourceMap } from '../../../../base/common/map.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
+import { ResourceTextEdit } from '../../../../editor/browser/services/bulkEditService.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { SnippetController2 } from '../../../../editor/contrib/snippet/browser/snippetController2.js';
+import { SnippetParser } from '../../../../editor/contrib/snippet/browser/snippetParser.js';
+import { ISnippetEdit } from '../../../../editor/contrib/snippet/browser/snippetSession.js';
+import { TextModelEditSource } from '../../../../editor/common/textModelEditSource.js';
 
 type ValidationResult = { canApply: true } | { canApply: false; reason: URI };
 
-type ISingleSnippetEditOperation = ISingleEditOperation & { insertAsSnippet?: boolean };
+type ISingleSnippetEditOperation = ISingleEditOperation & { insertAsSnippet?: boolean; keepWhitespace?: boolean };
 
 class ModelEditTask implements IDisposable {
 
@@ -80,7 +81,7 @@ class ModelEditTask implements IDisposable {
 		} else {
 			range = Range.lift(textEdit.range);
 		}
-		this._edits.push({ ...EditOperation.replaceMove(range, textEdit.text), insertAsSnippet: textEdit.insertAsSnippet });
+		this._edits.push({ ...EditOperation.replaceMove(range, textEdit.text), insertAsSnippet: textEdit.insertAsSnippet, keepWhitespace: textEdit.keepWhitespace });
 	}
 
 	validate(): ValidationResult {
@@ -94,12 +95,12 @@ class ModelEditTask implements IDisposable {
 		return null;
 	}
 
-	apply(): void {
+	apply(reason?: TextModelEditSource): void {
 		if (this._edits.length > 0) {
 			this._edits = this._edits
 				.map(this._transformSnippetStringToInsertText, this) // no editor -> no snippet mode
 				.sort((a, b) => Range.compareRangesUsingStarts(a.range, b.range));
-			this.model.pushEditOperations(null, this._edits, () => null);
+			this.model.pushEditOperations(null, this._edits, () => null, undefined, reason);
 		}
 		if (this._newEol !== undefined) {
 			this.model.pushEOL(this._newEol);
@@ -134,7 +135,7 @@ class EditorEditTask extends ModelEditTask {
 		return this._canUseEditor() ? this._editor.getSelections() : null;
 	}
 
-	override apply(): void {
+	override apply(reason?: TextModelEditSource): void {
 
 		// Check that the editor is still for the wanted model. It might have changed in the
 		// meantime and that means we cannot use the editor anymore (instead we perform the edit through the model)
@@ -152,7 +153,8 @@ class EditorEditTask extends ModelEditTask {
 					if (edit.range && edit.text !== null) {
 						snippetEdits.push({
 							range: Range.lift(edit.range),
-							template: edit.insertAsSnippet ? edit.text : SnippetParser.escape(edit.text)
+							template: edit.insertAsSnippet ? edit.text : SnippetParser.escape(edit.text),
+							keepWhitespace: edit.keepWhitespace
 						});
 					}
 				}
@@ -163,7 +165,7 @@ class EditorEditTask extends ModelEditTask {
 				this._edits = this._edits
 					.map(this._transformSnippetStringToInsertText, this) // mixed edits (snippet and normal) -> no snippet mode
 					.sort((a, b) => Range.compareRangesUsingStarts(a.range, b.range));
-				this._editor.executeEdits('', this._edits);
+				this._editor.executeEdits(reason, this._edits);
 			}
 		}
 		if (this._newEol !== undefined) {
@@ -175,6 +177,105 @@ class EditorEditTask extends ModelEditTask {
 
 	private _canUseEditor(): boolean {
 		return this._editor?.getModel()?.uri.toString() === this.model.uri.toString();
+	}
+}
+
+function applySingleModelEditWithUndoStops(
+	model: ITextModel,
+	label: string,
+	code: string,
+	beforeCursorState: Selection[] | null,
+	undoRedoService: IUndoRedoService,
+	undoRedoGroup: UndoRedoGroup,
+	undoRedoSource: UndoRedoSource | undefined,
+	undoStopBefore: boolean,
+	undoStopAfter: boolean,
+	applyEdits: () => void,
+): void {
+	if (undoStopBefore) {
+		model.pushStackElement();
+	}
+	const lastElement = !undoStopBefore ? undoRedoService.getLastElement(model.uri) : null;
+	let singleModelEditStackElement: SingleModelEditStackElement;
+	if (lastElement instanceof SingleModelEditStackElement && lastElement.canAppend(model)) {
+		singleModelEditStackElement = lastElement;
+	} else {
+		singleModelEditStackElement = new SingleModelEditStackElement(label, code, model, beforeCursorState);
+		undoRedoService.pushElement(singleModelEditStackElement, undoRedoGroup, undoRedoSource);
+	}
+	applyEdits();
+	if (undoStopAfter) {
+		singleModelEditStackElement.close();
+	}
+}
+
+export interface IBulkTextEditStep {
+	readonly edits: readonly ResourceTextEdit[];
+	readonly undoStopBefore: boolean;
+	readonly undoStopAfter: boolean;
+}
+
+export class BulkTextEditSequence {
+
+	constructor(
+		private readonly _label: string,
+		private readonly _code: string,
+		private readonly _undoRedoSource: UndoRedoSource | undefined,
+		private readonly _token: CancellationToken,
+		private readonly _resource: URI,
+		private readonly _expectedVersionId: number | undefined,
+		private readonly _steps: readonly IBulkTextEditStep[],
+		@IModelService private readonly _modelService: IModelService,
+		@ITextModelService private readonly _textModelResolverService: ITextModelService,
+		@IUndoRedoService private readonly _undoRedoService: IUndoRedoService,
+	) { }
+
+	async apply(reason?: TextModelEditSource): Promise<readonly URI[]> {
+		if (typeof this._expectedVersionId === 'number') {
+			const existing = this._modelService.getModel(this._resource);
+			if (existing && existing.getVersionId() !== this._expectedVersionId) {
+				throw new Error(`${existing.uri.toString()} has changed in the meantime`);
+			}
+		}
+
+		const ref = await this._textModelResolverService.createModelReference(this._resource);
+		try {
+			if (this._token.isCancellationRequested) {
+				return [];
+			}
+
+			const model = ref.object.textEditorModel;
+			if (typeof this._expectedVersionId === 'number' && model.getVersionId() !== this._expectedVersionId) {
+				throw new Error(`${model.uri.toString()} has changed in the meantime`);
+			}
+
+			let appliedAny = false;
+			for (const step of this._steps) {
+				const task = new ModelEditTask({ object: ref.object, dispose: () => { } });
+				for (const edit of step.edits) {
+					task.addEdit(edit);
+				}
+				if (task.isNoOp()) {
+					continue;
+				}
+				applySingleModelEditWithUndoStops(
+					model,
+					this._label,
+					this._code,
+					task.getBeforeCursorState(),
+					this._undoRedoService,
+					UndoRedoGroup.None,
+					this._undoRedoSource,
+					step.undoStopBefore,
+					step.undoStopAfter,
+					() => task.apply(reason),
+				);
+				appliedAny = true;
+			}
+			return appliedAny ? [model.uri] : [];
+		} finally {
+			ref.dispose();
+		}
 	}
 }
 
@@ -191,6 +292,8 @@ export class BulkTextEdits {
 		private readonly _progress: IProgress<void>,
 		private readonly _token: CancellationToken,
 		edits: ResourceTextEdit[],
+		private readonly _undoStopBefore: boolean,
+		private readonly _undoStopAfter: boolean,
 		@IEditorWorkerService private readonly _editorWorker: IEditorWorkerService,
 		@IModelService private readonly _modelService: IModelService,
 		@ITextModelService private readonly _textModelResolverService: ITextModelService,
@@ -253,7 +356,10 @@ export class BulkTextEdits {
 					if (!newEdits) {
 						oldEdits.forEach(task.addEdit, task);
 					} else {
-						newEdits.forEach(edit => task.addEdit(new ResourceTextEdit(ref.object.textEditorModel.uri, edit, undefined, undefined)));
+						// All edits in the group have the same version id since we group the edits
+						// in the constructor by the resource URI.
+						const versionId = oldEdits[0]?.versionId;
+						newEdits.forEach(edit => task.addEdit(new ResourceTextEdit(ref.object.textEditorModel.uri, edit, versionId, undefined)));
 					}
 				};
 
@@ -286,7 +392,7 @@ export class BulkTextEdits {
 		return { canApply: true };
 	}
 
-	async apply(): Promise<readonly URI[]> {
+	async apply(reason?: TextModelEditSource): Promise<readonly URI[]> {
 
 		this._validateBeforePrepare();
 		const tasks = await this._createEditsTasks();
@@ -305,15 +411,26 @@ export class BulkTextEdits {
 				// This edit touches a single model => keep things simple
 				const task = tasks[0];
 				if (!task.isNoOp()) {
-					const singleModelEditStackElement = new SingleModelEditStackElement(this._label, this._code, task.model, task.getBeforeCursorState());
-					this._undoRedoService.pushElement(singleModelEditStackElement, this._undoRedoGroup, this._undoRedoSource);
-					task.apply();
-					singleModelEditStackElement.close();
+					applySingleModelEditWithUndoStops(
+						task.model,
+						this._label,
+						this._code,
+						task.getBeforeCursorState(),
+						this._undoRedoService,
+						this._undoRedoGroup,
+						this._undoRedoSource,
+						this._undoStopBefore,
+						this._undoStopAfter,
+						() => task.apply(reason),
+					);
 					resources.push(task.model.uri);
 				}
 				this._progress.report(undefined);
 			} else {
 				// prepare multi model undo element
+				for (const task of tasks) {
+					task.model.pushStackElement();
+				}
 				const multiModelEditStackElement = new MultiModelEditStackElement(
 					this._label,
 					this._code,

@@ -5,11 +5,12 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { AiRelatedInformationService } from 'vs/workbench/services/aiRelatedInformation/common/aiRelatedInformationService';
-import { NullLogService } from 'vs/platform/log/common/log';
-import { CommandInformationResult, IAiRelatedInformationProvider, RelatedInformationType, SettingInformationResult } from 'vs/workbench/services/aiRelatedInformation/common/aiRelatedInformation';
-import { CancellationToken } from 'vs/base/common/cancellation';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
+import { AiRelatedInformationService } from '../../common/aiRelatedInformationService.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { CommandInformationResult, IAiRelatedInformationProvider, RelatedInformationType, SettingInformationResult } from '../../common/aiRelatedInformation.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 
 suite('AiRelatedInformationService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -82,13 +83,10 @@ suite('AiRelatedInformationService', () => {
 
 		service.registerAiRelatedInformationProvider(RelatedInformationType.CommandInformation, provider);
 
-		try {
-			const promise = service.getRelatedInformation('query', [RelatedInformationType.CommandInformation], CancellationToken.None);
-			clock.tick(AiRelatedInformationService.DEFAULT_TIMEOUT + 200);
-			const result = await promise;
-			assert.strictEqual(result.length, 0);
-		} finally {
-			clock.restore();
-		}
+		store.add(toDisposable(() => clock.restore()));
+		const promise = service.getRelatedInformation('query', [RelatedInformationType.CommandInformation], CancellationToken.None);
+		clock.tick(AiRelatedInformationService.DEFAULT_TIMEOUT + 200);
+		const result = await promise;
+		assert.strictEqual(result.length, 0);
 	});
 });

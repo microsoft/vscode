@@ -3,15 +3,30 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IDisposable } from 'vs/base/common/lifecycle';
-import { createDecorator } from 'vs/platform/instantiation/common/instantiation';
-import { ThemeIcon } from 'vs/base/common/themables';
-import { Event } from 'vs/base/common/event';
-import { ViewContainer } from 'vs/workbench/common/views';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { Color } from '../../../../base/common/color.js';
+import { Event } from '../../../../base/common/event.js';
+import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { activityErrorBadgeBackground, activityErrorBadgeForeground, activityWarningBadgeBackground, activityWarningBadgeForeground } from '../../../../platform/theme/common/colors/miscColors.js';
+import { IColorTheme } from '../../../../platform/theme/common/themeService.js';
+import { ViewContainer } from '../../../common/views.js';
 
 export interface IActivity {
 	readonly badge: IBadge;
-	readonly priority?: number;
+}
+
+/**
+ * A pill that follows the title of a view, in its header or, while it is the only view of its container, in the
+ * container's title.
+ */
+export interface IViewTitleBadge {
+	readonly icon: ThemeIcon;
+	readonly label: string;
+	readonly tooltip: string;
+	/** Read with the title, as the pill itself is hidden from screen readers. */
+	readonly ariaLabel: string;
 }
 
 export const IActivityService = createDecorator<IActivityService>('activityService');
@@ -41,6 +56,21 @@ export interface IActivityService {
 	showViewActivity(viewId: string, badge: IActivity): IDisposable;
 
 	/**
+	 * Emitted with the id of the view whose title badge changed.
+	 */
+	readonly onDidChangeViewTitleBadge: Event<string>;
+
+	/**
+	 * Show the given badge after the title of the given view. The last one shown wins.
+	 */
+	showViewTitleBadge(viewId: string, badge: IViewTitleBadge): IDisposable;
+
+	/**
+	 * Returns the badge shown after the title of the given view
+	 */
+	getViewTitleBadge(viewId: string): IViewTitleBadge | undefined;
+
+	/**
 	 * Show accounts activity
 	 */
 	showAccountsActivity(activity: IActivity): IDisposable;
@@ -58,23 +88,36 @@ export interface IActivityService {
 
 export interface IBadge {
 	getDescription(): string;
+	getColors(theme: IColorTheme): IBadgeStyles | undefined;
 }
 
-class BaseBadge implements IBadge {
+export interface IBadgeStyles {
+	readonly badgeBackground: Color | undefined;
+	readonly badgeForeground: Color | undefined;
+	readonly badgeBorder: Color | undefined;
+}
 
-	constructor(readonly descriptorFn: (arg: any) => string) {
-		this.descriptorFn = descriptorFn;
+class BaseBadge<T = unknown> implements IBadge {
+
+	constructor(
+		protected readonly descriptorFn: (arg: T) => string,
+		private readonly stylesFn: ((theme: IColorTheme) => IBadgeStyles | undefined) | undefined,
+	) {
 	}
 
 	getDescription(): string {
-		return this.descriptorFn(null);
+		return this.descriptorFn(null as T);
+	}
+
+	getColors(theme: IColorTheme): IBadgeStyles | undefined {
+		return this.stylesFn?.(theme);
 	}
 }
 
-export class NumberBadge extends BaseBadge {
+export class NumberBadge extends BaseBadge<number> {
 
 	constructor(readonly number: number, descriptorFn: (num: number) => string) {
-		super(descriptorFn);
+		super(descriptorFn, undefined);
 
 		this.number = number;
 	}
@@ -84,10 +127,38 @@ export class NumberBadge extends BaseBadge {
 	}
 }
 
-export class IconBadge extends BaseBadge {
-	constructor(readonly icon: ThemeIcon, descriptorFn: () => string) {
-		super(descriptorFn);
+export class IconBadge extends BaseBadge<void> {
+	constructor(
+		readonly icon: ThemeIcon,
+		descriptorFn: () => string,
+		stylesFn?: (theme: IColorTheme) => IBadgeStyles | undefined,
+	) {
+		super(descriptorFn, stylesFn);
 	}
 }
 
-export class ProgressBadge extends BaseBadge { }
+export class ProgressBadge extends BaseBadge<void> {
+	constructor(descriptorFn: () => string) {
+		super(descriptorFn, undefined);
+	}
+}
+
+export class WarningBadge extends IconBadge {
+	constructor(descriptorFn: () => string) {
+		super(Codicon.warning, descriptorFn, (theme: IColorTheme) => ({
+			badgeBackground: theme.getColor(activityWarningBadgeBackground),
+			badgeForeground: theme.getColor(activityWarningBadgeForeground),
+			badgeBorder: undefined,
+		}));
+	}
+}
+
+export class ErrorBadge extends IconBadge {
+	constructor(descriptorFn: () => string) {
+		super(Codicon.error, descriptorFn, (theme: IColorTheme) => ({
+			badgeBackground: theme.getColor(activityErrorBadgeBackground),
+			badgeForeground: theme.getColor(activityErrorBadgeForeground),
+			badgeBorder: undefined,
+		}));
+	}
+}

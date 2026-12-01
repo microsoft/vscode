@@ -3,10 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CharCode } from 'vs/base/common/charCode';
-import { LRUCache } from 'vs/base/common/map';
-import { getKoreanAltChars } from 'vs/base/common/naturalLanguage/korean';
-import * as strings from 'vs/base/common/strings';
+import { CharCode } from './charCode.js';
+import { LRUCache } from './map.js';
+import { getKoreanAltChars } from './naturalLanguage/korean.js';
+import { tryNormalizeToBase } from './normalization.js';
+import * as strings from './strings.js';
 
 export interface IFilter {
 	// Returns null if word doesn't match.
@@ -17,6 +18,10 @@ export interface IMatch {
 	start: number;
 	end: number;
 }
+
+/** Shared matches for an empty query. Neither the array nor its position may be mutated. */
+export const emptyMatches: IMatch[] = [Object.freeze({ start: 0, end: 0 })];
+Object.freeze(emptyMatches);
 
 // Combined filters
 
@@ -65,7 +70,34 @@ function _matchesPrefix(ignoreCase: boolean, word: string, wordToMatchAgainst: s
 // Contiguous Substring
 
 export function matchesContiguousSubString(word: string, wordToMatchAgainst: string): IMatch[] | null {
+	if (word.length === 0) {
+		return emptyMatches;
+	}
+
+	if (word.length > wordToMatchAgainst.length) {
+		return null;
+	}
+
 	const index = wordToMatchAgainst.toLowerCase().indexOf(word.toLowerCase());
+	if (index === -1) {
+		return null;
+	}
+
+	return [{ start: index, end: index + word.length }];
+}
+
+export function matchesBaseContiguousSubString(word: string, wordToMatchAgainst: string): IMatch[] | null {
+	if (word.length === 0) {
+		return emptyMatches;
+	}
+
+	if (word.length > wordToMatchAgainst.length) {
+		return null;
+	}
+
+	word = tryNormalizeToBase(word);
+	wordToMatchAgainst = tryNormalizeToBase(wordToMatchAgainst);
+	const index = wordToMatchAgainst.indexOf(word);
 	if (index === -1) {
 		return null;
 	}
@@ -76,6 +108,10 @@ export function matchesContiguousSubString(word: string, wordToMatchAgainst: str
 // Substring
 
 export function matchesSubString(word: string, wordToMatchAgainst: string): IMatch[] | null {
+	if (word.length > wordToMatchAgainst.length) {
+		return null;
+	}
+
 	return _matchesSubString(word.toLowerCase(), wordToMatchAgainst.toLowerCase(), 0, 0);
 }
 
@@ -121,7 +157,7 @@ function isWhitespace(code: number): boolean {
 }
 
 const wordSeparators = new Set<number>();
-// These are chosen as natural word separators based on writen text.
+// These are chosen as natural word separators based on written text.
 // It is a subset of the word separators used by the monaco editor.
 '()[]{}<>`\'"-/;:,.?!'
 	.split('')
@@ -319,10 +355,18 @@ export function matchesWords(word: string, target: string, contiguous: boolean =
 	let result: IMatch[] | null = null;
 	let targetIndex = 0;
 
-	word = word.toLowerCase();
-	target = target.toLowerCase();
+	word = tryNormalizeToBase(word);
+	target = tryNormalizeToBase(target);
+	if (!canMatchWords(word, target)) {
+		return null;
+	}
+	// Memoize recursive calls within a single top-level invocation. Because word
+	// separators are treated as an equivalence class by `charactersMatch`, the
+	// recursion in `_matchesWords` can otherwise explode exponentially for inputs
+	// like `editor.action` against targets that contain many separators.
+	const memo = new Map<number, IMatch[] | null>();
 	while (targetIndex < target.length) {
-		result = _matchesWords(word, target, 0, targetIndex, contiguous);
+		result = _matchesWords(word, target, 0, targetIndex, contiguous, memo);
 		if (result !== null) {
 			break;
 		}
@@ -332,14 +376,71 @@ export function matchesWords(word: string, target: string, contiguous: boolean =
 	return result;
 }
 
-function _matchesWords(word: string, target: string, wordIndex: number, targetIndex: number, contiguous: boolean): IMatch[] | null {
-	let targetIndexOffset = 0;
+/**
+ * Cheap pre-check for {@link matchesWords}: returns `false` only for inputs that
+ * `_matchesWords` can't match either. Each ASCII lowercase letter and digit of
+ * `word` must appear in `target`, in order. Any other character (a word separator
+ * or a Korean character matched by its alternate codes) skips one target character,
+ * because every matched word character uses at least one target character.
+ */
+function canMatchWords(word: string, target: string): boolean {
+	const wordLen = word.length;
+	const targetLen = target.length;
+	if (wordLen > targetLen) {
+		return false;
+	}
 
+	let targetIndex = 0;
+	for (let wordIndex = 0; wordIndex < wordLen; wordIndex++) {
+		const code = word.charCodeAt(wordIndex);
+		if (isLower(code) || isNumber(code)) {
+			while (targetIndex < targetLen && target.charCodeAt(targetIndex) !== code) {
+				targetIndex++;
+			}
+			if (targetIndex >= targetLen) {
+				return false;
+			}
+		}
+		targetIndex++;
+	}
+
+	return true;
+}
+
+function cloneMatches(matches: IMatch[] | null): IMatch[] | null {
+	if (matches === null) {
+		return null;
+	}
+	const result: IMatch[] = [];
+	for (const m of matches) {
+		result.push({ start: m.start, end: m.end });
+	}
+	return result;
+}
+
+function _matchesWords(word: string, target: string, wordIndex: number, targetIndex: number, contiguous: boolean, memo: Map<number, IMatch[] | null>): IMatch[] | null {
 	if (wordIndex === word.length) {
 		return [];
 	} else if (targetIndex === target.length) {
 		return null;
-	} else if (!charactersMatch(word.charCodeAt(wordIndex), target.charCodeAt(targetIndex))) {
+	}
+
+	const memoKey = wordIndex * (target.length + 1) + targetIndex;
+	const cached = memo.get(memoKey);
+	if (cached !== undefined) {
+		// Caller (`join`) mutates the returned array, so always return a clone.
+		return cloneMatches(cached);
+	}
+
+	const computed = _matchesWordsCompute(word, target, wordIndex, targetIndex, contiguous, memo);
+	memo.set(memoKey, cloneMatches(computed));
+	return computed;
+}
+
+function _matchesWordsCompute(word: string, target: string, wordIndex: number, targetIndex: number, contiguous: boolean, memo: Map<number, IMatch[] | null>): IMatch[] | null {
+	let targetIndexOffset = 0;
+
+	if (!charactersMatch(word.charCodeAt(wordIndex), target.charCodeAt(targetIndex))) {
 		// Verify alternate characters before exiting
 		const altChars = getAlternateCodes(word.charCodeAt(wordIndex));
 		if (!altChars) {
@@ -355,10 +456,10 @@ function _matchesWords(word: string, target: string, wordIndex: number, targetIn
 
 	let result: IMatch[] | null = null;
 	let nextWordIndex = targetIndex + targetIndexOffset + 1;
-	result = _matchesWords(word, target, wordIndex + 1, nextWordIndex, contiguous);
+	result = _matchesWords(word, target, wordIndex + 1, nextWordIndex, contiguous, memo);
 	if (!contiguous) {
 		while (!result && (nextWordIndex = nextWord(target, nextWordIndex)) < target.length) {
-			result = _matchesWords(word, target, wordIndex + 1, nextWordIndex, contiguous);
+			result = _matchesWords(word, target, wordIndex + 1, nextWordIndex, contiguous, memo);
 			nextWordIndex++;
 		}
 	}
@@ -404,6 +505,9 @@ const fuzzyRegExpCache = new LRUCache<string, RegExp>(10000); // bounded to 1000
 export function matchesFuzzy(word: string, wordToMatchAgainst: string, enableSeparateSubstringMatching = false): IMatch[] | null {
 	if (typeof word !== 'string' || typeof wordToMatchAgainst !== 'string') {
 		return null; // return early for invalid input
+	}
+	if (word.length === 0) {
+		return emptyMatches;
 	}
 
 	// Form RegExp for wildcard matches
@@ -675,7 +779,7 @@ export function fuzzyScore(pattern: string, patternLow: string, patternStart: nu
 			}
 
 			let diagScore = 0;
-			if (score !== Number.MAX_SAFE_INTEGER) {
+			if (score !== Number.MIN_SAFE_INTEGER) {
 				canComeDiag = true;
 				diagScore = score + _table[row - 1][column - 1];
 			}

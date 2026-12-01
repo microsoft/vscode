@@ -3,48 +3,41 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Event, IValueWithChangeEvent } from 'vs/base/common/event';
-import { IDiffEditorOptions } from 'vs/editor/common/config/editorOptions';
-import { ITextModel } from 'vs/editor/common/model';
-import { ContextKeyValue } from 'vs/platform/contextkey/common/contextkey';
+import { Event, IValueWithChangeEvent } from '../../../../base/common/event.js';
+import { URI } from '../../../../base/common/uri.js';
+import { RefCounted } from '../diffEditor/utils.js';
+import { IDiffEditorOptions } from '../../../common/config/editorOptions.js';
+import { ITextModel } from '../../../common/model.js';
+import { ContextKeyValue } from '../../../../platform/contextkey/common/contextkey.js';
 
 export interface IMultiDiffEditorModel {
-	readonly documents: IValueWithChangeEvent<readonly LazyPromise<IDocumentDiffItem>[]>;
+	readonly documents: IValueWithChangeEvent<readonly RefCounted<IDocumentDiffItem>[] | 'loading'>;
 	readonly contextKeys?: Record<string, ContextKeyValue>;
 }
 
-export interface LazyPromise<T> {
-	request(): Promise<T>;
-	readonly value: T | undefined;
-	readonly onHasValueDidChange: Event<void>;
-}
-
-export class ConstLazyPromise<T> implements LazyPromise<T> {
-	public readonly onHasValueDidChange = Event.None;
-
+/**
+ * A resource participating on one side of a document diff.
+ */
+export class DiffItemSource {
 	constructor(
-		private readonly _value: T
+		public readonly uri: URI,
+		public readonly textModel: ITextModel | undefined,
 	) { }
-
-	public request(): Promise<T> {
-		return Promise.resolve(this._value);
-	}
-
-	public get value(): T {
-		return this._value;
-	}
 }
 
 export interface IDocumentDiffItem {
 	/**
 	 * undefined if the file was created.
 	 */
-	readonly original: ITextModel | undefined;
+	readonly original: DiffItemSource | undefined;
 
 	/**
 	 * undefined if the file was deleted.
 	 */
-	readonly modified: ITextModel | undefined;
+	readonly modified: DiffItemSource | undefined;
 	readonly options?: IDiffEditorOptions;
 	readonly onOptionsDidChange?: Event<void>;
+	readonly contextKeys?: Record<string, ContextKeyValue>;
+	/** Identifies the diff while its resources change, such as between snapshots of a file. Defaults to its resources. */
+	readonly key?: string;
 }

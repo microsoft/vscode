@@ -2,17 +2,17 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { Disposable, DisposableStore } from 'vs/base/common/lifecycle';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
-import { EditorAutoIndentStrategy } from 'vs/editor/common/config/editorOptions';
-import { Selection } from 'vs/editor/common/core/selection';
-import { ILanguageService } from 'vs/editor/common/languages/language';
-import { IndentationRule } from 'vs/editor/common/languages/languageConfiguration';
-import { ILanguageConfigurationService } from 'vs/editor/common/languages/languageConfigurationRegistry';
-import { LanguageService } from 'vs/editor/common/services/languageService';
-import { MoveLinesCommand } from 'vs/editor/contrib/linesOperations/browser/moveLinesCommand';
-import { testCommand } from 'vs/editor/test/browser/testCommand';
-import { TestLanguageConfigurationService } from 'vs/editor/test/common/modes/testLanguageConfigurationService';
+import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { EditorAutoIndentStrategy } from '../../../../common/config/editorOptions.js';
+import { Selection } from '../../../../common/core/selection.js';
+import { ILanguageService } from '../../../../common/languages/language.js';
+import { IndentationRule } from '../../../../common/languages/languageConfiguration.js';
+import { ILanguageConfigurationService } from '../../../../common/languages/languageConfigurationRegistry.js';
+import { LanguageService } from '../../../../common/services/languageService.js';
+import { MoveLinesCommand } from '../../browser/moveLinesCommand.js';
+import { testCommand } from '../../../../test/browser/testCommand.js';
+import { TestLanguageConfigurationService } from '../../../../test/common/modes/testLanguageConfigurationService.js';
 
 const enum MoveLinesDirection {
 	Up,
@@ -312,6 +312,43 @@ suite('Editor contrib - Move Lines Command honors Indentation Rules', () => {
 		indentNextLinePattern: /^\s*(for|while|if|else)\b(?!.*[;{}]\s*(\/\/.*|\/[*].*[*]\/\s*)?$)/,
 		unIndentedLinePattern: /^(?!.*([;{}]|\S:)\s*(\/\/.*|\/[*].*[*]\/\s*)?$)(?!.*(\{[^}"']*|\([^)"']*|\[[^\]"']*|^\s*(\{\}|\(\)|\[\]|(case\b.*|default):))\s*(\/\/.*|\/[*].*[*]\/\s*)?$)(?!^\s*((?!\S.*\/[*]).*[*]\/\s*)?[})\]]|^\s*(case\b.*|default):\s*(\/\/.*|\/[*].*[*]\/\s*)?$)(?!^\s*(for|while|if|else)\b(?!.*[;{}]\s*(\/\/.*|\/[*].*[*]\/\s*)?$))/
 	};
+
+	test('issue #117255: moving lines preserves a selection ending at the next line', () => {
+		const disposables = new DisposableStore();
+		const languageService = disposables.add(new LanguageService());
+		const languageConfigurationService = disposables.add(new TestLanguageConfigurationService());
+		const mode = disposables.add(new IndentRulesMode(indentRules, languageService, languageConfigurationService));
+		const originalLines = ['foo;', '', 'foo: {', '}'];
+		const movedLines = ['foo: {', '    foo;', '    ', '}'];
+
+		for (const [originalSelection, movedSelection] of [
+			[new Selection(1, 1, 3, 1), new Selection(2, 5, 4, 1)],
+			[new Selection(3, 1, 1, 1), new Selection(4, 1, 2, 5)]
+		]) {
+			testMoveLinesDownWithIndentCommand(mode.languageId, originalLines, originalSelection, movedLines, movedSelection, languageConfigurationService);
+			testMoveLinesUpWithIndentCommand(mode.languageId, movedLines, movedSelection, originalLines, originalSelection, languageConfigurationService);
+		}
+
+		disposables.dispose();
+	});
+
+	test('moving lines preserves a selection ending within removed indentation', () => {
+		const disposables = new DisposableStore();
+		const languageService = disposables.add(new LanguageService());
+		const languageConfigurationService = disposables.add(new TestLanguageConfigurationService());
+		const mode = disposables.add(new IndentRulesMode(indentRules, languageService, languageConfigurationService));
+
+		testMoveLinesUpWithIndentCommand(
+			mode.languageId,
+			['if (true) {', '    foo;', '    bar;', '}'],
+			new Selection(2, 5, 3, 3),
+			['foo;', 'bar;', 'if (true) {', '}'],
+			new Selection(1, 1, 2, 2),
+			languageConfigurationService
+		);
+
+		disposables.dispose();
+	});
 
 	// https://github.com/microsoft/vscode/issues/28552#issuecomment-307862797
 	test('first line indentation adjust to 0', () => {

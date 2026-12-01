@@ -3,11 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as nls from 'vs/nls';
-import { IConfigurationService } from 'vs/platform/configuration/common/configuration';
-import { OS, OperatingSystem } from 'vs/base/common/platform';
-import { ConfigurationScope, Extensions as ConfigExtensions, IConfigurationNode, IConfigurationRegistry } from 'vs/platform/configuration/common/configurationRegistry';
-import { Registry } from 'vs/platform/registry/common/platform';
+import * as nls from '../../../nls.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { OS, OperatingSystem } from '../../../base/common/platform.js';
+import { ConfigurationScope, Extensions as ConfigExtensions, IConfigurationNode, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
+import { Registry } from '../../registry/common/platform.js';
+import { WAYLAND_KEYMAP_SETTING_ID } from './keyboardLayoutService.js';
 
 export const enum DispatchConfig {
 	Code,
@@ -20,7 +21,7 @@ export interface IKeyboardConfig {
 }
 
 export function readKeyboardConfig(configurationService: IConfigurationService): IKeyboardConfig {
-	const keyboard = configurationService.getValue<{ dispatch: any; mapAltGrToCtrlAlt: any } | undefined>('keyboard');
+	const keyboard = configurationService.getValue<{ dispatch: string; mapAltGrToCtrlAlt: boolean } | undefined>('keyboard');
 	const dispatch = (keyboard?.dispatch === 'keyCode' ? DispatchConfig.KeyCode : DispatchConfig.Code);
 	const mapAltGrToCtrlAlt = Boolean(keyboard?.mapAltGrToCtrlAlt);
 	return { dispatch, mapAltGrToCtrlAlt };
@@ -47,6 +48,17 @@ const keyboardConfiguration: IConfigurationNode = {
 			default: false,
 			markdownDescription: nls.localize('mapAltGrToCtrlAlt', "Controls if the AltGraph+ modifier should be treated as Ctrl+Alt+."),
 			included: OS === OperatingSystem.Windows
+		},
+		[WAYLAND_KEYMAP_SETTING_ID]: {
+			scope: ConfigurationScope.APPLICATION,
+			type: 'boolean',
+			default: true,
+			tags: ['experimental'],
+			experiment: {
+				mode: 'startup'
+			},
+			markdownDescription: nls.localize('waylandKeymap', "Controls whether the keyboard layout is read from the Wayland compositor, when one is available, instead of from the X server. Changes take effect after a restart."),
+			included: OS === OperatingSystem.Linux
 		}
 	}
 };

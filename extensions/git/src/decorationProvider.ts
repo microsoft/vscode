@@ -3,33 +3,67 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { window, workspace, Uri, Disposable, Event, EventEmitter, FileDecoration, FileDecorationProvider, ThemeColor, l10n } from 'vscode';
+import { window, workspace, Uri, Disposable, Event, EventEmitter, FileDecoration, FileDecorationProvider, ThemeColor, l10n, SourceControlHistoryItemRef } from 'vscode';
 import * as path from 'path';
-import { Repository, GitResourceGroup } from './repository';
+import { Repository, Resource } from './repository';
 import { Model } from './model';
 import { debounce } from './decorators';
-import { filterEvent, dispose, anyEvent, fireEvent, PromiseSource, combinedDisposable, runAndSubscribeEvent } from './util';
-import { Change, GitErrorCodes, Status } from './api/git';
+import { filterEvent, dispose, anyEvent, PromiseSource, combinedDisposable, runAndSubscribeEvent } from './util';
+import type { Change } from './api/git';
+import { GitErrorCodes, Status } from './api/git.constants';
 
-class GitIgnoreDecorationProvider implements FileDecorationProvider {
+function equalSourceControlHistoryItemRefs(ref1?: SourceControlHistoryItemRef, ref2?: SourceControlHistoryItemRef): boolean {
+	if (ref1 === ref2) {
+		return true;
+	}
+
+	return ref1?.id === ref2?.id &&
+		ref1?.name === ref2?.name &&
+		ref1?.revision === ref2?.revision;
+}
+
+export class GitIgnoreDecorationProvider implements FileDecorationProvider {
 
 	private static Decoration: FileDecoration = { color: new ThemeColor('gitDecoration.ignoredResourceForeground') };
 
-	readonly onDidChangeFileDecorations: Event<Uri[]>;
+	private readonly _onDidChangeDecorations = new EventEmitter<undefined | Uri | Uri[]>();
+	readonly onDidChangeFileDecorations: Event<undefined | Uri | Uri[]> = this._onDidChangeDecorations.event;
+
 	private queue = new Map<string, { repository: Repository; queue: Map<string, PromiseSource<FileDecoration | undefined>> }>();
 	private disposables: Disposable[] = [];
 
-	constructor(private model: Model) {
-		this.onDidChangeFileDecorations = fireEvent(anyEvent<any>(
+	constructor(private model: Pick<Model, 'getRepository' | 'onDidOpenRepository' | 'onDidCloseRepository'>) {
+		const onDidChangeRepository = anyEvent<unknown>(
 			filterEvent(workspace.onDidSaveTextDocument, e => /\.gitignore$|\.git\/info\/exclude$/.test(e.uri.path)),
 			model.onDidOpenRepository,
 			model.onDidCloseRepository
-		));
-
+		);
+		this.disposables.push(onDidChangeRepository(() => this._onDidChangeDecorations.fire(undefined)));
+		this.disposables.push(model.onDidCloseRepository(repository => this.onDidCloseRepository(repository)));
 		this.disposables.push(window.registerFileDecorationProvider(this));
 	}
 
+	private onDidCloseRepository(repository: Repository): void {
+		// Drop pending checks so the debounced `git check-ignore` does not run
+		// for a closed repository, whose folder may already have been deleted.
+		const item = this.queue.get(repository.root);
+
+		if (item?.repository !== repository) {
+			return;
+		}
+
+		this.queue.delete(repository.root);
+
+		for (const [, promiseSource] of item.queue) {
+			promiseSource.resolve(undefined);
+		}
+	}
+
 	async provideFileDecoration(uri: Uri): Promise<FileDecoration | undefined> {
+		if (uri.scheme !== 'file') {
+			return;
+		}
+
 		const repository = this.model.getRepository(uri);
 
 		if (!repository) {
@@ -108,19 +142,19 @@ class GitDecorationProvider implements FileDecorationProvider {
 	private onDidRunGitStatus(): void {
 		const newDecorations = new Map<string, FileDecoration>();
 
+		this.collectDecorationData(this.repository.indexChanges, newDecorations);
+		this.collectDecorationData(this.repository.untrackedChanges, newDecorations);
+		this.collectDecorationData(this.repository.workingTreeChanges, newDecorations);
+		this.collectDecorationData(this.repository.mergeChanges, newDecorations);
 		this.collectSubmoduleDecorationData(newDecorations);
-		this.collectDecorationData(this.repository.indexGroup, newDecorations);
-		this.collectDecorationData(this.repository.untrackedGroup, newDecorations);
-		this.collectDecorationData(this.repository.workingTreeGroup, newDecorations);
-		this.collectDecorationData(this.repository.mergeGroup, newDecorations);
 
 		const uris = new Set([...this.decorations.keys()].concat([...newDecorations.keys()]));
 		this.decorations = newDecorations;
 		this._onDidChangeDecorations.fire([...uris.values()].map(value => Uri.parse(value, true)));
 	}
 
-	private collectDecorationData(group: GitResourceGroup, bucket: Map<string, FileDecoration>): void {
-		for (const r of group.resourceStates) {
+	private collectDecorationData(resources: readonly Resource[], bucket: Map<string, FileDecoration>): void {
+		for (const r of resources) {
 			const decoration = r.resourceDecoration;
 
 			if (decoration) {
@@ -158,22 +192,37 @@ class GitIncomingChangesFileDecorationProvider implements FileDecorationProvider
 	private readonly _onDidChangeDecorations = new EventEmitter<Uri[]>();
 	readonly onDidChangeFileDecorations: Event<Uri[]> = this._onDidChangeDecorations.event;
 
-	private decorations = new Map<string, FileDecoration>();
+	private _currentHistoryItemRef: SourceControlHistoryItemRef | undefined;
+	private _currentHistoryItemRemoteRef: SourceControlHistoryItemRef | undefined;
+
+	private _decorations = new Map<string, FileDecoration>();
 	private readonly disposables: Disposable[] = [];
 
 	constructor(private readonly repository: Repository) {
 		this.disposables.push(
 			window.registerFileDecorationProvider(this),
-			runAndSubscribeEvent(repository.historyProvider.onDidChangeCurrentHistoryItemGroup, () => this.onDidChangeCurrentHistoryItemGroup())
+			runAndSubscribeEvent(repository.historyProvider.onDidChangeCurrentHistoryItemRefs, () => this.onDidChangeCurrentHistoryItemRefs())
 		);
 	}
 
-	private async onDidChangeCurrentHistoryItemGroup(): Promise<void> {
-		const newDecorations = new Map<string, FileDecoration>();
-		await this.collectIncomingChangesFileDecorations(newDecorations);
-		const uris = new Set([...this.decorations.keys()].concat([...newDecorations.keys()]));
+	private async onDidChangeCurrentHistoryItemRefs(): Promise<void> {
+		const historyProvider = this.repository.historyProvider;
+		const currentHistoryItemRef = historyProvider.currentHistoryItemRef;
+		const currentHistoryItemRemoteRef = historyProvider.currentHistoryItemRemoteRef;
 
-		this.decorations = newDecorations;
+		if (equalSourceControlHistoryItemRefs(this._currentHistoryItemRef, currentHistoryItemRef) &&
+			equalSourceControlHistoryItemRefs(this._currentHistoryItemRemoteRef, currentHistoryItemRemoteRef)) {
+			return;
+		}
+
+		const decorations = new Map<string, FileDecoration>();
+		await this.collectIncomingChangesFileDecorations(decorations);
+		const uris = new Set([...this._decorations.keys()].concat([...decorations.keys()]));
+
+		this._decorations = decorations;
+		this._currentHistoryItemRef = currentHistoryItemRef;
+		this._currentHistoryItemRemoteRef = currentHistoryItemRemoteRef;
+
 		this._onDidChangeDecorations.fire([...uris.values()].map(value => Uri.parse(value, true)));
 	}
 
@@ -218,18 +267,19 @@ class GitIncomingChangesFileDecorationProvider implements FileDecorationProvider
 	private async getIncomingChanges(): Promise<Change[]> {
 		try {
 			const historyProvider = this.repository.historyProvider;
-			const currentHistoryItemGroup = historyProvider.currentHistoryItemGroup;
+			const currentHistoryItemRef = historyProvider.currentHistoryItemRef;
+			const currentHistoryItemRemoteRef = historyProvider.currentHistoryItemRemoteRef;
 
-			if (!currentHistoryItemGroup?.base) {
+			if (!currentHistoryItemRef || !currentHistoryItemRemoteRef) {
 				return [];
 			}
 
-			const ancestor = await historyProvider.resolveHistoryItemGroupCommonAncestor(currentHistoryItemGroup.id, currentHistoryItemGroup.base.id);
+			const ancestor = await historyProvider.resolveHistoryItemRefsCommonAncestor([currentHistoryItemRef.id, currentHistoryItemRemoteRef.id]);
 			if (!ancestor) {
 				return [];
 			}
 
-			const changes = await this.repository.diffBetween(ancestor.id, currentHistoryItemGroup.base.id);
+			const changes = await this.repository.diffBetween(ancestor, currentHistoryItemRemoteRef.id);
 			return changes;
 		} catch (err) {
 			return [];
@@ -237,7 +287,7 @@ class GitIncomingChangesFileDecorationProvider implements FileDecorationProvider
 	}
 
 	provideFileDecoration(uri: Uri): FileDecoration | undefined {
-		return this.decorations.get(uri.toString());
+		return this._decorations.get(uri.toString());
 	}
 
 	dispose(): void {
@@ -247,6 +297,7 @@ class GitIncomingChangesFileDecorationProvider implements FileDecorationProvider
 
 export class GitDecorations {
 
+	private enabled = false;
 	private disposables: Disposable[] = [];
 	private modelDisposables: Disposable[] = [];
 	private providers = new Map<Repository, Disposable>();
@@ -260,13 +311,19 @@ export class GitDecorations {
 	}
 
 	private update(): void {
-		const enabled = workspace.getConfiguration('git').get('decorations.enabled');
+		const config = workspace.getConfiguration('git');
+		const enabled = config.get<boolean>('decorations.enabled') === true;
+		if (this.enabled === enabled) {
+			return;
+		}
 
 		if (enabled) {
 			this.enable();
 		} else {
 			this.disable();
 		}
+
+		this.enabled = enabled;
 	}
 
 	private enable(): void {

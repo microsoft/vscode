@@ -3,14 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Position } from 'vs/editor/common/core/position';
-import { Range } from 'vs/editor/common/core/range';
-import { ViewportData } from 'vs/editor/common/viewLayout/viewLinesViewportData';
-import { IViewLayout, ViewModelDecoration } from 'vs/editor/common/viewModel';
+import { Position } from '../../common/core/position.js';
+import { Range } from '../../common/core/range.js';
+import { ViewportData } from '../../common/viewLayout/viewLinesViewportData.js';
+import { IViewLayout } from '../../common/viewModel.js';
+import { ViewModelDecoration } from '../../common/viewModel/viewModelDecoration.js';
 
 export interface IViewLines {
 	linesVisibleRangesForRange(range: Range, includeNewLines: boolean): LineVisibleRanges[] | null;
 	visibleRangeForPosition(position: Position): HorizontalPosition | null;
+	/**
+	 * {@link linesVisibleRangesForRange} for each request, for lines that
+	 * measure several ranges together faster than one at a time.
+	 */
+	linesVisibleRangesForRanges?(requests: readonly ILinesVisibleRangesRequest[]): (LineVisibleRanges[] | null)[];
+}
+
+export interface ILinesVisibleRangesRequest {
+	readonly range: Range;
+	readonly includeNewLines: boolean;
 }
 
 export abstract class RestrictedRenderingContext {
@@ -61,6 +72,10 @@ export abstract class RestrictedRenderingContext {
 		return this._viewLayout.getVerticalOffsetAfterLineNumber(lineNumber, includeViewZones);
 	}
 
+	public getLineHeightForLineNumber(lineNumber: number): number {
+		return this._viewLayout.getLineHeightForLineNumber(lineNumber);
+	}
+
 	public getDecorationsInViewport(): ViewModelDecoration[] {
 		return this.viewportData.getDecorationsInViewport();
 	}
@@ -71,19 +86,53 @@ export class RenderingContext extends RestrictedRenderingContext {
 	_renderingContextBrand: void = undefined;
 
 	private readonly _viewLines: IViewLines;
+	private readonly _viewLinesGpu?: IViewLines;
 
-	constructor(viewLayout: IViewLayout, viewportData: ViewportData, viewLines: IViewLines) {
+	constructor(viewLayout: IViewLayout, viewportData: ViewportData, viewLines: IViewLines, viewLinesGpu?: IViewLines) {
 		super(viewLayout, viewportData);
 		this._viewLines = viewLines;
+		this._viewLinesGpu = viewLinesGpu;
 	}
 
 	public linesVisibleRangesForRange(range: Range, includeNewLines: boolean): LineVisibleRanges[] | null {
-		return this._viewLines.linesVisibleRangesForRange(range, includeNewLines);
+		const domRanges = this._viewLines.linesVisibleRangesForRange(range, includeNewLines);
+		if (!this._viewLinesGpu) {
+			return domRanges;
+		}
+		return mergeLinesVisibleRanges(domRanges, this._viewLinesGpu.linesVisibleRangesForRange(range, includeNewLines));
+	}
+
+	/**
+	 * {@link linesVisibleRangesForRange} for each request. Lines that can
+	 * measure the ranges together do, in one call: GPU lines, and `ViewLines`
+	 * while another renderer paints the text.
+	 */
+	public linesVisibleRangesForRanges(requests: readonly ILinesVisibleRangesRequest[]): (LineVisibleRanges[] | null)[] {
+		const viewLinesGpu = this._viewLinesGpu;
+		const domBatch = this._viewLines.linesVisibleRangesForRanges?.(requests);
+		const gpuRanges = viewLinesGpu?.linesVisibleRangesForRanges?.(requests);
+		return requests.map((request, i) => {
+			const domRanges = domBatch ? domBatch[i] : this._viewLines.linesVisibleRangesForRange(request.range, request.includeNewLines);
+			if (!viewLinesGpu) {
+				return domRanges;
+			}
+			return mergeLinesVisibleRanges(domRanges, gpuRanges ? gpuRanges[i] : viewLinesGpu.linesVisibleRangesForRange(request.range, request.includeNewLines));
+		});
 	}
 
 	public visibleRangeForPosition(position: Position): HorizontalPosition | null {
-		return this._viewLines.visibleRangeForPosition(position);
+		return this._viewLines.visibleRangeForPosition(position) ?? this._viewLinesGpu?.visibleRangeForPosition(position) ?? null;
 	}
+}
+
+function mergeLinesVisibleRanges(domRanges: LineVisibleRanges[] | null, gpuRanges: LineVisibleRanges[] | null): LineVisibleRanges[] | null {
+	if (!domRanges) {
+		return gpuRanges;
+	}
+	if (!gpuRanges) {
+		return domRanges;
+	}
+	return domRanges.concat(gpuRanges).sort((a, b) => a.lineNumber - b.lineNumber);
 }
 
 export class LineVisibleRanges {

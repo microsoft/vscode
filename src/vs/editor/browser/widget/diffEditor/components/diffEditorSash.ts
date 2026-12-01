@@ -3,30 +3,37 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IBoundarySashes, ISashEvent, Orientation, Sash, SashState } from 'vs/base/browser/ui/sash/sash';
-import { Disposable } from 'vs/base/common/lifecycle';
-import { IObservable, IReader, ISettableObservable, autorun, observableValue } from 'vs/base/common/observable';
-import { DiffEditorOptions } from '../diffEditorOptions';
-import { derivedWithSetter } from 'vs/base/common/observableInternal/derived';
+import { IBoundarySashes, ISashEvent, Orientation, Sash, SashState } from '../../../../../base/browser/ui/sash/sash.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { IObservable, IReader, ISettableObservable, autorun, derivedWithSetter, observableValue } from '../../../../../base/common/observable.js';
+import { DiffEditorOptions } from '../diffEditorOptions.js';
 
 export class SashLayout {
 	public readonly sashLeft = derivedWithSetter(this, reader => {
-		const ratio = this._sashRatio.read(reader) ?? this._options.splitViewDefaultRatio.read(reader);
+		const ratio = this.sashRatio.read(reader) ?? this._options.splitViewDefaultRatio.read(reader);
 		return this._computeSashLeft(ratio, reader);
 	}, (value, tx) => {
 		const contentWidth = this.dimensions.width.get();
-		this._sashRatio.set(value / contentWidth, tx);
+		this.sashRatio.set(value / contentWidth, tx);
+		this._onDidResizeByUser();
 	});
 
-	private readonly _sashRatio = observableValue<number | undefined>(this, undefined);
+	/** The user-chosen ratio of the original side, or `undefined` to use the default ratio. */
+	public readonly sashRatio = observableValue<number | undefined>(this, undefined);
 
 	public resetSash(): void {
-		this._sashRatio.set(undefined, undefined);
+		this.sashRatio.set(undefined, undefined);
+		this._onDidResizeByUser();
 	}
 
+	/**
+	 * @param _onDidResizeByUser Called after the user drags or resets a sash,
+	 * but not when {@link sashRatio} is set directly.
+	 */
 	constructor(
 		private readonly _options: DiffEditorOptions,
 		public readonly dimensions: { height: IObservable<number>; width: IObservable<number> },
+		private readonly _onDidResizeByUser: () => void = () => { },
 	) {
 	}
 
@@ -51,23 +58,25 @@ export class SashLayout {
 }
 
 export class DiffEditorSash extends Disposable {
-	private readonly _sash = this._register(new Sash(this._domNode, {
-		getVerticalSashTop: (_sash: Sash): number => 0,
-		getVerticalSashLeft: (_sash: Sash): number => this.sashLeft.get(),
-		getVerticalSashHeight: (_sash: Sash): number => this._dimensions.height.get(),
-	}, { orientation: Orientation.VERTICAL }));
+	private readonly _sash;
 
-	private _startSashPosition: number | undefined = undefined;
+	private _startSashPosition: number | undefined;
 
 	constructor(
 		private readonly _domNode: HTMLElement,
 		private readonly _dimensions: { height: IObservable<number>; width: IObservable<number> },
 		private readonly _enabled: IObservable<boolean>,
-		private readonly _boundarySashes: IObservable<IBoundarySashes | undefined, void>,
+		private readonly _boundarySashes: IObservable<IBoundarySashes | undefined>,
 		public readonly sashLeft: ISettableObservable<number>,
 		private readonly _resetSash: () => void,
 	) {
 		super();
+		this._sash = this._register(new Sash(this._domNode, {
+			getVerticalSashTop: (_sash: Sash): number => 0,
+			getVerticalSashLeft: (_sash: Sash): number => this.sashLeft.get(),
+			getVerticalSashHeight: (_sash: Sash): number => this._dimensions.height.get(),
+		}, { orientation: Orientation.VERTICAL }));
+		this._startSashPosition = undefined;
 
 		this._register(this._sash.onDidStart(() => {
 			this._startSashPosition = this.sashLeft.get();

@@ -3,15 +3,16 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { assertNever } from 'vs/base/common/assert';
-import { RunOnceScheduler } from 'vs/base/common/async';
-import { Color } from 'vs/base/common/color';
-import { Emitter, Event } from 'vs/base/common/event';
-import { IJSONSchema, IJSONSchemaSnippet } from 'vs/base/common/jsonSchema';
-import { IJSONContributionRegistry, Extensions as JSONExtensions } from 'vs/platform/jsonschemas/common/jsonContributionRegistry';
-import * as platform from 'vs/platform/registry/common/platform';
-import { IColorTheme } from 'vs/platform/theme/common/themeService';
-import * as nls from 'vs/nls';
+import { assertNever } from '../../../base/common/assert.js';
+import { RunOnceScheduler } from '../../../base/common/async.js';
+import { Color, RGBA } from '../../../base/common/color.js';
+import { Emitter, Event } from '../../../base/common/event.js';
+import { IJSONSchema, IJSONSchemaSnippet } from '../../../base/common/jsonSchema.js';
+import { IJSONContributionRegistry, Extensions as JSONExtensions } from '../../jsonschemas/common/jsonContributionRegistry.js';
+import * as platform from '../../registry/common/platform.js';
+import { IColorTheme } from './themeService.js';
+import * as nls from '../../../nls.js';
+import { Disposable } from '../../../base/common/lifecycle.js';
 
 //  ------ API types
 
@@ -20,7 +21,7 @@ export type ColorIdentifier = string;
 export interface ColorContribution {
 	readonly id: ColorIdentifier;
 	readonly description: string;
-	readonly defaults: ColorDefaults | null;
+	readonly defaults: ColorDefaults | ColorValue | null;
 	readonly needsTransparency: boolean;
 	readonly deprecationMessage: string | undefined;
 }
@@ -50,21 +51,23 @@ export const enum ColorTransformType {
 	Opaque,
 	OneOf,
 	LessProminent,
-	IfDefinedThenElse
+	IfDefinedThenElse,
+	Mix,
+	Opacity,
+	ThemeColor,
 }
 
 export type ColorTransform =
 	| { op: ColorTransformType.Darken; value: ColorValue; factor: number }
 	| { op: ColorTransformType.Lighten; value: ColorValue; factor: number }
 	| { op: ColorTransformType.Transparent; value: ColorValue; factor: number }
+	| { op: ColorTransformType.Opacity; value: ColorValue; opacity: number }
 	| { op: ColorTransformType.Opaque; value: ColorValue; background: ColorValue }
 	| { op: ColorTransformType.OneOf; values: readonly ColorValue[] }
 	| { op: ColorTransformType.LessProminent; value: ColorValue; background: ColorValue; factor: number; transparency: number }
-	| { op: ColorTransformType.IfDefinedThenElse; if: ColorIdentifier; then: ColorValue; else: ColorValue };
-
-export function isColorTransform(value: unknown): value is ColorTransform {
-	return typeof value === 'object' && !!value && 'op' in value && typeof value.op === 'number';
-}
+	| { op: ColorTransformType.IfDefinedThenElse; if: ColorIdentifier; then: ColorValue; else: ColorValue }
+	| { op: ColorTransformType.Mix; color: ColorValue; with: ColorValue; ratio?: number }
+	| { op: ColorTransformType.ThemeColor; color: ColorIdentifier };
 
 export interface ColorDefaults {
 	light: ColorValue | null;
@@ -73,15 +76,14 @@ export interface ColorDefaults {
 	hcLight: ColorValue | null;
 }
 
+export function isColorDefaults(value: unknown): value is ColorDefaults {
+	return value !== null && typeof value === 'object' && 'light' in value && 'dark' in value;
+}
 
 /**
  * A Color Value is either a color literal, a reference to an other color or a derived color
  */
 export type ColorValue = Color | string | ColorIdentifier | ColorTransform;
-
-export function isColorValue(value: unknown): value is ColorValue {
-	return typeof value === 'string' || value instanceof Color || isColorTransform(value);
-}
 
 // color registry
 export const Extensions = {
@@ -129,6 +131,11 @@ export interface IColorRegistry {
 	getColorReferenceSchema(): IJSONSchema;
 
 	/**
+	 * Update the default color of a color identifier.
+	 */
+	updateDefaultColor(id: string, defaults: ColorDefaults | ColorValue | null): void;
+
+	/**
 	 * Notify when the color theme or settings change.
 	 */
 	notifyThemeUpdate(theme: IColorTheme): void;
@@ -138,33 +145,36 @@ export interface IColorRegistry {
 type IJSONSchemaForColors = IJSONSchema & { properties: { [name: string]: { oneOf: [IJSONSchemaWithSnippets, IJSONSchema] } } };
 type IJSONSchemaWithSnippets = IJSONSchema & { defaultSnippets: IJSONSchemaSnippet[] };
 
-class ColorRegistry implements IColorRegistry {
+class ColorRegistry extends Disposable implements IColorRegistry {
 
-	private readonly _onDidChangeSchema = new Emitter<void>();
+	private readonly _onDidChangeSchema = this._register(new Emitter<void>());
 	readonly onDidChangeSchema: Event<void> = this._onDidChangeSchema.event;
 
 	private colorsById: { [key: string]: ColorContribution };
+	private readonly defaultColorSchema: IJSONSchema;
 	private colorSchema: IJSONSchemaForColors = { type: 'object', properties: {} };
 	private colorReferenceSchema: IJSONSchema & { enum: string[]; enumDescriptions: string[] } = { type: 'string', enum: [], enumDescriptions: [] };
 
 	constructor() {
+		super();
 		this.colorsById = {};
+		this.defaultColorSchema = { type: 'string', const: DEFAULT_COLOR_CONFIG_VALUE, description: nls.localize('useDefault', 'Use the default color.') };
 	}
 
 	public notifyThemeUpdate(colorThemeData: IColorTheme) {
 		for (const key of Object.keys(this.colorsById)) {
 			const color = colorThemeData.getColor(key);
 			if (color) {
-				this.colorSchema.properties[key].oneOf[0].defaultSnippets[0].body = `\${1:${color.toString()}}`;
+				this.colorSchema.properties[key].oneOf[0].defaultSnippets[0].body = `\${1:${Color.Format.CSS.formatHexA(color, true)}}`;
 			}
 		}
 		this._onDidChangeSchema.fire();
 	}
 
-	public registerColor(id: string, defaults: ColorDefaults | null, description: string, needsTransparency = false, deprecationMessage?: string): ColorIdentifier {
+	public registerColor(id: string, defaults: ColorDefaults | ColorValue | null, description: string, needsTransparency = false, deprecationMessage?: string): ColorIdentifier {
 		const colorContribution: ColorContribution = { id, description, defaults, needsTransparency, deprecationMessage };
 		this.colorsById[id] = colorContribution;
-		const propertySchema: IJSONSchemaWithSnippets = { type: 'string', description, format: 'color-hex', defaultSnippets: [{ body: '${1:#ff0000}' }] };
+		const propertySchema: IJSONSchemaWithSnippets = { type: 'string', format: 'color-hex', defaultSnippets: [{ body: '${1:#ff0000}' }] };
 		if (deprecationMessage) {
 			propertySchema.deprecationMessage = deprecationMessage;
 		}
@@ -173,9 +183,10 @@ class ColorRegistry implements IColorRegistry {
 			propertySchema.patternErrorMessage = nls.localize('transparecyRequired', 'This color must be transparent or it will obscure content');
 		}
 		this.colorSchema.properties[id] = {
+			description,
 			oneOf: [
 				propertySchema,
-				{ type: 'string', const: DEFAULT_COLOR_CONFIG_VALUE, description: nls.localize('useDefault', 'Use the default color.') }
+				this.defaultColorSchema
 			]
 		};
 		this.colorReferenceSchema.enum.push(id);
@@ -185,6 +196,13 @@ class ColorRegistry implements IColorRegistry {
 		return id;
 	}
 
+
+	public updateDefaultColor(id: string, defaults: ColorDefaults | ColorValue | null): void {
+		const existing = this.colorsById[id];
+		if (existing) {
+			this.colorsById[id] = { ...existing, defaults };
+		}
+	}
 
 	public deregisterColor(id: string): void {
 		delete this.colorsById[id];
@@ -203,8 +221,8 @@ class ColorRegistry implements IColorRegistry {
 
 	public resolveDefaultColor(id: ColorIdentifier, theme: IColorTheme): Color | undefined {
 		const colorDesc = this.colorsById[id];
-		if (colorDesc && colorDesc.defaults) {
-			const colorValue = colorDesc.defaults[theme.type];
+		if (colorDesc?.defaults) {
+			const colorValue = isColorDefaults(colorDesc.defaults) ? colorDesc.defaults[theme.type] : colorDesc.defaults;
 			return resolveColorValue(colorValue, theme);
 		}
 		return undefined;
@@ -218,7 +236,7 @@ class ColorRegistry implements IColorRegistry {
 		return this.colorReferenceSchema;
 	}
 
-	public toString() {
+	public override toString() {
 		const sorter = (a: string, b: string) => {
 			const cat1 = a.indexOf('.') === -1 ? 0 : 1;
 			const cat2 = b.indexOf('.') === -1 ? 0 : 1;
@@ -238,14 +256,6 @@ platform.Registry.add(Extensions.ColorContribution, colorRegistry);
 
 
 export function registerColor(id: string, defaults: ColorDefaults | ColorValue | null, description: string, needsTransparency?: boolean, deprecationMessage?: string): ColorIdentifier {
-	if (isColorValue(defaults)) {
-		defaults = {
-			dark: defaults,
-			light: defaults,
-			hcDark: defaults,
-			hcLight: defaults
-		} satisfies ColorDefaults;
-	}
 	return colorRegistry.registerColor(id, defaults, description, needsTransparency, deprecationMessage);
 }
 
@@ -266,6 +276,17 @@ export function executeTransform(transform: ColorTransform, theme: IColorTheme):
 		case ColorTransformType.Transparent:
 			return resolveColorValue(transform.value, theme)?.transparent(transform.factor);
 
+		case ColorTransformType.Opacity: {
+			const rgba = resolveColorValue(transform.value, theme)?.rgba;
+			return rgba ? new Color(new RGBA(rgba.r, rgba.g, rgba.b, transform.opacity)) : undefined;
+		}
+
+		case ColorTransformType.Mix: {
+			const primaryColor = resolveColorValue(transform.color, theme) || Color.transparent;
+			const otherColor = resolveColorValue(transform.with, theme) || Color.transparent;
+			return primaryColor.mix(otherColor, transform.ratio);
+		}
+
 		case ColorTransformType.Opaque: {
 			const backgroundColor = resolveColorValue(transform.background, theme);
 			if (!backgroundColor) {
@@ -285,6 +306,9 @@ export function executeTransform(transform: ColorTransform, theme: IColorTheme):
 
 		case ColorTransformType.IfDefinedThenElse:
 			return resolveColorValue(theme.defines(transform.if) ? transform.then : transform.else, theme);
+
+		case ColorTransformType.ThemeColor:
+			return theme.getColor(transform.color, true, true);
 
 		case ColorTransformType.LessProminent: {
 			const from = resolveColorValue(transform.value, theme);
@@ -318,12 +342,22 @@ export function transparent(colorValue: ColorValue, factor: number): ColorTransf
 	return { op: ColorTransformType.Transparent, value: colorValue, factor };
 }
 
+/** Sets a color's opacity without scaling its existing alpha. */
+export function withOpacity(colorValue: ColorValue, opacity: number): ColorTransform {
+	return { op: ColorTransformType.Opacity, value: colorValue, opacity };
+}
+
 export function opaque(colorValue: ColorValue, background: ColorValue): ColorTransform {
 	return { op: ColorTransformType.Opaque, value: colorValue, background };
 }
 
 export function oneOf(...colorValues: ColorValue[]): ColorTransform {
 	return { op: ColorTransformType.OneOf, values: colorValues };
+}
+
+/** Resolves a theme color without user or transient overrides of that color. */
+export function themeColor(color: ColorIdentifier): ColorTransform {
+	return { op: ColorTransformType.ThemeColor, color };
 }
 
 export function ifDefinedThenElse(ifArg: ColorIdentifier, thenArg: ColorValue, elseArg: ColorValue): ColorTransform {

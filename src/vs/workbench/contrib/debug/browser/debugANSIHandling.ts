@@ -3,28 +3,40 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { LinkDetector } from 'vs/workbench/contrib/debug/browser/linkDetector';
-import { RGBA, Color } from 'vs/base/common/color';
-import { IThemeService } from 'vs/platform/theme/common/themeService';
-import { ansiColorIdentifiers } from 'vs/workbench/contrib/terminal/common/terminalColorRegistry';
-import { IWorkspaceFolder } from 'vs/platform/workspace/common/workspace';
+import { IHighlight } from '../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
+import { CharCode } from '../../../../base/common/charCode.js';
+import { Color, RGBA } from '../../../../base/common/color.js';
+import { Ellipsis, isHighSurrogate, isLowSurrogate } from '../../../../base/common/strings.js';
+import { isDefined } from '../../../../base/common/types.js';
+import { editorHoverBackground, listActiveSelectionBackground, listFocusBackground, listInactiveFocusBackground, listInactiveSelectionBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
+import { IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
+import { getModernSideBarBackground, PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
+import { ansiColorIdentifiers } from '../../terminal/common/terminalColorRegistry.js';
+import { DebugLinkHoverBehaviorTypeData, ILinkDetector } from './linkDetector.js';
 
 /**
  * @param text The content to stylize.
+ * @param maxLineLength If set, each line shows at most this many characters, followed by an ellipsis. Escape sequences in the text that is cut off still apply.
  * @returns An {@link HTMLSpanElement} that contains the potentially stylized text.
  */
-export function handleANSIOutput(text: string, linkDetector: LinkDetector, themeService: IThemeService, workspaceFolder: IWorkspaceFolder | undefined): HTMLSpanElement {
+export function handleANSIOutput(text: string, linkDetector: ILinkDetector, workspaceFolder: IWorkspaceFolder | undefined, highlights: IHighlight[] | undefined, hoverBehavior: DebugLinkHoverBehaviorTypeData, maxLineLength?: number): HTMLSpanElement {
 
 	const root: HTMLSpanElement = document.createElement('span');
 	const textLength: number = text.length;
 
 	let styleNames: string[] = [];
-	let customFgColor: RGBA | undefined;
-	let customBgColor: RGBA | undefined;
-	let customUnderlineColor: RGBA | undefined;
+	let customFgColor: RGBA | string | undefined;
+	let customBgColor: RGBA | string | undefined;
+	let customUnderlineColor: RGBA | string | undefined;
 	let colorsInverted: boolean = false;
 	let currentPos: number = 0;
+	let unprintedChars = 0;
 	let buffer: string = '';
+	let lineLength = 0;
+	let lineTruncated = false;
+	let nextEscape = -1;
+	let nextLineBreak = -1;
 
 	while (currentPos < textLength) {
 
@@ -55,9 +67,10 @@ export function handleANSIOutput(text: string, linkDetector: LinkDetector, theme
 
 			if (sequenceFound) {
 
-				// Flush buffer with previous styles.
-				appendStylizedStringToContainer(root, buffer, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor);
+				unprintedChars += 2 + ansiSequence.length;
 
+				// Flush buffer with previous styles.
+				appendStylizedStringToContainer(root, buffer, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor, highlights, currentPos - buffer.length - unprintedChars, hoverBehavior);
 				buffer = '';
 
 				/*
@@ -95,17 +108,81 @@ export function handleANSIOutput(text: string, linkDetector: LinkDetector, theme
 		}
 
 		if (sequenceFound === false) {
-			buffer += text.charAt(currentPos);
-			currentPos++;
+			if (maxLineLength === undefined || keepCharacter(maxLineLength)) {
+				buffer += text.charAt(currentPos);
+				currentPos++;
+			} else {
+				currentPos = endOfDroppedText();
+			}
 		}
 	}
 
 	// Flush remaining text buffer if not empty.
 	if (buffer) {
-		appendStylizedStringToContainer(root, buffer, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor);
+		appendStylizedStringToContainer(root, buffer, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor, highlights, currentPos - buffer.length, hoverBehavior);
 	}
 
 	return root;
+
+	/**
+	 * Counts the character at the current position against the length of its line.
+	 * When the line reaches the limit, flushes the buffer and appends an ellipsis with the current styles.
+	 * @param limit The number of characters a line may show.
+	 * @returns Whether to show the character.
+	 */
+	function keepCharacter(limit: number): boolean {
+		const charCode = text.charCodeAt(currentPos);
+		if (charCode === CharCode.LineFeed) {
+			lineLength = 0;
+			lineTruncated = false;
+			return true;
+		}
+		if (charCode === CharCode.CarriageReturn && text.charCodeAt(currentPos + 1) === CharCode.LineFeed) {
+			return true;
+		}
+		if (lineTruncated) {
+			return false;
+		}
+		if (isLowSurrogate(charCode) && currentPos > 0 && isHighSurrogate(text.charCodeAt(currentPos - 1))) {
+			// The high surrogate before it counted the whole pair.
+			return true;
+		}
+		const length = isHighSurrogate(charCode) && isLowSurrogate(text.charCodeAt(currentPos + 1)) ? 2 : 1;
+		if (lineLength + length <= limit) {
+			lineLength += length;
+			return true;
+		}
+
+		lineTruncated = true;
+		appendStylizedStringToContainer(root, buffer, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor, highlights, currentPos - buffer.length - unprintedChars, hoverBehavior);
+		buffer = '';
+		// Appended on its own, so that it never becomes part of a link.
+		appendStylizedStringToContainer(root, Ellipsis, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor, highlights, currentPos - unprintedChars, hoverBehavior);
+		return false;
+	}
+
+	/**
+	 * The text that a truncated line drops ends at the next escape character, since escape sequences
+	 * still apply, or at the line break. Both positions are cached, so that the whole pass stays linear.
+	 * @returns The position to continue at, after the current one.
+	 */
+	function endOfDroppedText(): number {
+		if (nextEscape <= currentPos) {
+			nextEscape = text.indexOf('\x1b', currentPos + 1);
+			if (nextEscape === -1) {
+				nextEscape = textLength;
+			}
+		}
+		if (nextLineBreak <= currentPos) {
+			nextLineBreak = text.indexOf('\n', currentPos + 1);
+			if (nextLineBreak === -1) {
+				nextLineBreak = textLength;
+			} else if (nextLineBreak > currentPos + 1 && text.charCodeAt(nextLineBreak - 1) === CharCode.CarriageReturn) {
+				nextLineBreak--;
+			}
+		}
+		return Math.min(nextEscape, nextLineBreak);
+	}
 
 	/**
 	 * Change the foreground or background color by clearing the current color
@@ -116,7 +193,7 @@ export function handleANSIOutput(text: string, linkDetector: LinkDetector, theme
 	 * @param color Color to change to. If `undefined` or not provided,
 	 * will clear current color without adding a new one.
 	 */
-	function changeColor(colorType: 'foreground' | 'background' | 'underline', color?: RGBA | undefined): void {
+	function changeColor(colorType: 'foreground' | 'background' | 'underline', color?: RGBA | string): void {
 		if (colorType === 'foreground') {
 			customFgColor = color;
 		} else if (colorType === 'background') {
@@ -135,7 +212,7 @@ export function handleANSIOutput(text: string, linkDetector: LinkDetector, theme
 	 * [] flag to make sure it is appropriate to turn ON or OFF (if it is already inverted don't call
 	 */
 	function reverseForegroundAndBackgroundColors(): void {
-		const oldFgColor: RGBA | undefined = customFgColor;
+		const oldFgColor = customFgColor;
 		changeColor('foreground', customBgColor);
 		changeColor('background', oldFgColor);
 	}
@@ -334,12 +411,8 @@ export function handleANSIOutput(text: string, linkDetector: LinkDetector, theme
 		} else if (colorNumber >= 0 && colorNumber <= 15) {
 			if (colorType === 'underline') {
 				// for underline colors we just decode the 0-15 color number to theme color, set and return
-				const theme = themeService.getColorTheme();
 				const colorName = ansiColorIdentifiers[colorNumber];
-				const color = theme.getColor(colorName);
-				if (color) {
-					changeColor(colorType, color.rgba);
-				}
+				changeColor(colorType, `--vscode-debug-ansi-${colorName}`);
 				return;
 			}
 			// Need to map to one of the four basic color ranges (30-37, 90-97, 40-47, 100-107)
@@ -364,7 +437,6 @@ export function handleANSIOutput(text: string, linkDetector: LinkDetector, theme
 	 * nothing.
 	 */
 	function setBasicColor(styleCode: number): void {
-		const theme = themeService.getColorTheme();
 		let colorType: 'foreground' | 'background' | undefined;
 		let colorIndex: number | undefined;
 
@@ -384,10 +456,7 @@ export function handleANSIOutput(text: string, linkDetector: LinkDetector, theme
 
 		if (colorIndex !== undefined && colorType) {
 			const colorName = ansiColorIdentifiers[colorIndex];
-			const color = theme.getColor(colorName);
-			if (color) {
-				changeColor(colorType, color.rgba);
-			}
+			changeColor(colorType, `--vscode-debug-ansi-${colorName.replaceAll('.', '-')}`);
 		}
 	}
 }
@@ -396,40 +465,54 @@ export function handleANSIOutput(text: string, linkDetector: LinkDetector, theme
  * @param root The {@link HTMLElement} to append the content to.
  * @param stringContent The text content to be appended.
  * @param cssClasses The list of CSS styles to apply to the text content.
- * @param linkDetector The {@link LinkDetector} responsible for generating links from {@param stringContent}.
+ * @param linkDetector The {@link ILinkDetector} responsible for generating links from {@param stringContent}.
  * @param customTextColor If provided, will apply custom color with inline style.
  * @param customBackgroundColor If provided, will apply custom backgroundColor with inline style.
  * @param customUnderlineColor If provided, will apply custom textDecorationColor with inline style.
+ * @param highlights The ranges to highlight.
+ * @param offset The starting index of the stringContent in the original text.
+ * @param hoverBehavior hover behavior with disposable store for managing event listeners.
  */
 export function appendStylizedStringToContainer(
 	root: HTMLElement,
 	stringContent: string,
 	cssClasses: string[],
-	linkDetector: LinkDetector,
+	linkDetector: ILinkDetector,
 	workspaceFolder: IWorkspaceFolder | undefined,
-	customTextColor?: RGBA,
-	customBackgroundColor?: RGBA,
-	customUnderlineColor?: RGBA
+	customTextColor: RGBA | string | undefined,
+	customBackgroundColor: RGBA | string | undefined,
+	customUnderlineColor: RGBA | string | undefined,
+	highlights: IHighlight[] | undefined,
+	offset: number,
+	hoverBehavior: DebugLinkHoverBehaviorTypeData,
 ): void {
 	if (!root || !stringContent) {
 		return;
 	}
 
-	const container = linkDetector.linkify(stringContent, true, workspaceFolder);
+	const container = linkDetector.linkify(
+		stringContent,
+		hoverBehavior,
+		true,
+		workspaceFolder,
+		undefined,
+		highlights?.map(h => ({ start: h.start - offset, end: h.end - offset, extraClasses: h.extraClasses })),
+	);
 
 	container.className = cssClasses.join(' ');
 	if (customTextColor) {
 		container.style.color =
-			Color.Format.CSS.formatRGB(new Color(customTextColor));
+			typeof customTextColor === 'string' ? `var(${customTextColor})` : Color.Format.CSS.formatRGB(new Color(customTextColor));
 	}
 	if (customBackgroundColor) {
 		container.style.backgroundColor =
-			Color.Format.CSS.formatRGB(new Color(customBackgroundColor));
+			typeof customBackgroundColor === 'string' ? `var(${customBackgroundColor})` : Color.Format.CSS.formatRGB(new Color(customBackgroundColor));
 	}
 	if (customUnderlineColor) {
 		container.style.textDecorationColor =
-			Color.Format.CSS.formatRGB(new Color(customUnderlineColor));
+			typeof customUnderlineColor === 'string' ? `var(${customUnderlineColor})` : Color.Format.CSS.formatRGB(new Color(customUnderlineColor));
 	}
+
 	root.appendChild(container);
 }
 
@@ -471,3 +554,34 @@ export function calcANSI8bitColor(colorNumber: number): RGBA | undefined {
 		return;
 	}
 }
+
+registerThemingParticipant((theme, collector) => {
+	const areas = [
+		{ selector: '.monaco-workbench .sidebar, .monaco-workbench .auxiliarybar', bg: theme.getColor(SIDE_BAR_BACKGROUND) },
+		{ selector: '.monaco-workbench .panel', bg: theme.getColor(PANEL_BACKGROUND) },
+		{ selector: '.monaco-workbench .monaco-list-row.selected', bg: theme.getColor(listInactiveSelectionBackground) },
+		{ selector: '.monaco-workbench .monaco-list-row.focused', bg: theme.getColor(listInactiveFocusBackground) },
+		{ selector: '.monaco-workbench .monaco-list:focus .monaco-list-row.focused', bg: theme.getColor(listFocusBackground) },
+		{ selector: '.monaco-workbench .monaco-list:focus .monaco-list-row.selected', bg: theme.getColor(listActiveSelectionBackground) },
+		{ selector: '.debug-hover-widget', bg: theme.getColor(editorHoverBackground) },
+	];
+	const modernSideBarBackground = getModernSideBarBackground(theme);
+	if (modernSideBarBackground) {
+		areas.splice(1, 0, { selector: '.monaco-workbench.modern-ui :is(.sidebar, .auxiliarybar)', bg: modernSideBarBackground });
+	}
+
+	for (const { selector, bg } of areas) {
+		const content = ansiColorIdentifiers
+			.map(color => {
+				const actual = theme.getColor(color);
+				if (!actual) { return undefined; }
+				// this uses the default contrast ratio of 4 (from the terminal),
+				// we may want to make this configurable in the future, but this is
+				// good to keep things sane to start with.
+				return `--vscode-debug-ansi-${color.replaceAll('.', '-')}:${bg ? bg.ensureConstrast(actual, 4) : actual}`;
+			})
+			.filter(isDefined);
+
+		collector.addRule(`${selector} { ${content.join(';')} }`);
+	}
+});

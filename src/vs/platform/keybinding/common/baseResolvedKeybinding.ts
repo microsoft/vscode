@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { illegalArgument } from 'vs/base/common/errors';
-import { AriaLabelProvider, ElectronAcceleratorLabelProvider, UILabelProvider, UserSettingsLabelProvider } from 'vs/base/common/keybindingLabels';
-import { Chord, SingleModifierChord, ResolvedKeybinding, ResolvedChord } from 'vs/base/common/keybindings';
-import { OperatingSystem } from 'vs/base/common/platform';
+import { illegalArgument } from '../../../base/common/errors.js';
+import { AriaLabelProvider, ElectronAcceleratorLabelProvider, UILabelProvider, UserSettingsLabelProvider } from '../../../base/common/keybindingLabels.js';
+import { Chord, SingleModifierChord, ResolvedKeybinding, ResolvedChord } from '../../../base/common/keybindings.js';
+import { OperatingSystem } from '../../../base/common/platform.js';
 
 export abstract class BaseResolvedKeybinding<T extends Chord> extends ResolvedKeybinding {
 
@@ -30,7 +30,15 @@ export abstract class BaseResolvedKeybinding<T extends Chord> extends ResolvedKe
 		return AriaLabelProvider.toLabel(this._os, this._chords, (keybinding) => this._getAriaLabel(keybinding));
 	}
 
-	public getElectronAccelerator(): string | null {
+	public getElectronGlobalShortcutAccelerator(): string | null {
+		return this._toElectronAccelerator(keybinding => this._getElectronGlobalShortcutAccelerator(keybinding));
+	}
+
+	public getElectronMenuAccelerator(): string | null {
+		return this._toElectronAccelerator(keybinding => this._getElectronMenuAccelerator(keybinding));
+	}
+
+	private _toElectronAccelerator(getChordAccelerator: (keybinding: T) => string | null): string | null {
 		if (this._chords.length > 1) {
 			// [Electron Accelerators] Electron cannot handle chords
 			return null;
@@ -40,7 +48,7 @@ export abstract class BaseResolvedKeybinding<T extends Chord> extends ResolvedKe
 			// e.g. "shift shift"
 			return null;
 		}
-		return ElectronAcceleratorLabelProvider.toLabel(this._os, this._chords, (keybinding) => this._getElectronAccelerator(keybinding));
+		return ElectronAcceleratorLabelProvider.toLabel(this._os, this._chords, getChordAccelerator);
 	}
 
 	public getUserSettingsLabel(): string | null {
@@ -80,7 +88,10 @@ export abstract class BaseResolvedKeybinding<T extends Chord> extends ResolvedKe
 
 	protected abstract _getLabel(keybinding: T): string | null;
 	protected abstract _getAriaLabel(keybinding: T): string | null;
-	protected abstract _getElectronAccelerator(keybinding: T): string | null;
+	protected abstract _getElectronGlobalShortcutAccelerator(keybinding: T): string | null;
+	protected _getElectronMenuAccelerator(keybinding: T): string | null {
+		return this._getElectronGlobalShortcutAccelerator(keybinding);
+	}
 	protected abstract _getUserSettingsLabel(keybinding: T): string | null;
 	protected abstract _isWYSIWYG(keybinding: T): boolean;
 	protected abstract _getChordDispatch(keybinding: T): string | null;

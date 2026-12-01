@@ -4,24 +4,24 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { promiseWithResolvers } from 'vs/base/common/async';
-import { CancellationToken } from 'vs/base/common/cancellation';
-import { DisposableStore } from 'vs/base/common/lifecycle';
-import { URI } from 'vs/base/common/uri';
-import { runWithFakedTimers } from 'vs/base/test/common/timeTravelScheduler';
-import { ensureNoDisposablesAreLeakedInTestSuite } from 'vs/base/test/common/utils';
-import { Position } from 'vs/editor/common/core/position';
-import { Handler } from 'vs/editor/common/editorCommon';
-import { LanguageFeatureRegistry } from 'vs/editor/common/languageFeatureRegistry';
-import * as languages from 'vs/editor/common/languages';
-import { ITextModel } from 'vs/editor/common/model';
-import { ParameterHintsModel } from 'vs/editor/contrib/parameterHints/browser/parameterHintsModel';
-import { createTestCodeEditor } from 'vs/editor/test/browser/testCodeEditor';
-import { createTextModel } from 'vs/editor/test/common/testTextModel';
-import { ServiceCollection } from 'vs/platform/instantiation/common/serviceCollection';
-import { InMemoryStorageService, IStorageService } from 'vs/platform/storage/common/storage';
-import { ITelemetryService } from 'vs/platform/telemetry/common/telemetry';
-import { NullTelemetryService } from 'vs/platform/telemetry/common/telemetryUtils';
+import { promiseWithResolvers } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { Position } from '../../../../common/core/position.js';
+import { Handler } from '../../../../common/editorCommon.js';
+import { LanguageFeatureRegistry } from '../../../../common/languageFeatureRegistry.js';
+import * as languages from '../../../../common/languages.js';
+import { ITextModel } from '../../../../common/model.js';
+import { ParameterHintsModel } from '../../browser/parameterHintsModel.js';
+import { createTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
+import { createTextModel } from '../../../../test/common/testTextModel.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 
 const mockFile = URI.parse('test:somefile.ttt');
 const mockFileSelector = { scheme: 'test' };
@@ -76,7 +76,7 @@ suite('ParameterHintsModel', () => {
 		});
 	}
 
-	test('Provider should get trigger character on type', async () => {
+	test('Provider should get trigger character on type', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { promise: donePromise, resolve: done } = promiseWithResolvers<void>();
 
 		const triggerChar = '(';
@@ -96,13 +96,11 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			editor.trigger('keyboard', Handler.Type, { text: triggerChar });
-			await donePromise;
-		});
-	});
+		editor.trigger('keyboard', Handler.Type, { text: triggerChar });
+		await donePromise;
+	}));
 
-	test('Provider should be retriggered if already active', async () => {
+	test('Provider should be retriggered if already active', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { promise: donePromise, resolve: done } = promiseWithResolvers<void>();
 
 		const triggerChar = '(';
@@ -143,13 +141,11 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			editor.trigger('keyboard', Handler.Type, { text: triggerChar });
-			await donePromise;
-		});
-	});
+		editor.trigger('keyboard', Handler.Type, { text: triggerChar });
+		await donePromise;
+	}));
 
-	test('Provider should not be retriggered if previous help is canceled first', async () => {
+	test('Provider should not be retriggered if previous help is canceled first', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { promise: donePromise, resolve: done } = promiseWithResolvers<void>();
 
 		const triggerChar = '(';
@@ -190,13 +186,11 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, () => {
-			editor.trigger('keyboard', Handler.Type, { text: triggerChar });
-			return donePromise;
-		});
-	});
+		editor.trigger('keyboard', Handler.Type, { text: triggerChar });
+		return donePromise;
+	}));
 
-	test('Provider should get last trigger character when triggered multiple times and only be invoked once', async () => {
+	test('Provider should get last trigger character when triggered multiple times and only be invoked once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { promise: donePromise, resolve: done } = promiseWithResolvers<void>();
 
 		const editor = createMockEditor('');
@@ -229,16 +223,14 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			editor.trigger('keyboard', Handler.Type, { text: 'a' });
-			editor.trigger('keyboard', Handler.Type, { text: 'b' });
-			editor.trigger('keyboard', Handler.Type, { text: 'c' });
+		editor.trigger('keyboard', Handler.Type, { text: 'a' });
+		editor.trigger('keyboard', Handler.Type, { text: 'b' });
+		editor.trigger('keyboard', Handler.Type, { text: 'c' });
 
-			await donePromise;
-		});
-	});
+		await donePromise;
+	}));
 
-	test('Provider should be retriggered if already active', async () => {
+	test('Provider should be retriggered if already active', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { promise: donePromise, resolve: done } = promiseWithResolvers<void>();
 
 		const editor = createMockEditor('');
@@ -276,14 +268,11 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, () => {
-			editor.trigger('keyboard', Handler.Type, { text: 'a' });
-			return donePromise;
-		});
-	});
+		editor.trigger('keyboard', Handler.Type, { text: 'a' });
+		return donePromise;
+	}));
 
-	test('Should cancel existing request when new request comes in', async () => {
-
+	test('Should cancel existing request when new request comes in', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const editor = createMockEditor('abc def');
 		const hintsModel = disposables.add(new ParameterHintsModel(editor, registry));
 
@@ -328,25 +317,22 @@ suite('ParameterHintsModel', () => {
 
 		disposables.add(registry.register(mockFileSelector, longRunningProvider));
 
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
+		hintsModel.trigger({ triggerKind: languages.SignatureHelpTriggerKind.Invoke }, 0);
+		assert.strictEqual(-1, didRequestCancellationOf);
 
-			hintsModel.trigger({ triggerKind: languages.SignatureHelpTriggerKind.Invoke }, 0);
-			assert.strictEqual(-1, didRequestCancellationOf);
+		return new Promise<void>((resolve, reject) =>
+			disposables.add(hintsModel.onChangedHints(newParamterHints => {
+				try {
+					assert.strictEqual(0, didRequestCancellationOf);
+					assert.strictEqual('1', newParamterHints!.signatures[0].label);
+					resolve();
+				} catch (e) {
+					reject(e);
+				}
+			})));
+	}));
 
-			return new Promise<void>((resolve, reject) =>
-				disposables.add(hintsModel.onChangedHints(newParamterHints => {
-					try {
-						assert.strictEqual(0, didRequestCancellationOf);
-						assert.strictEqual('1', newParamterHints!.signatures[0].label);
-						resolve();
-					} catch (e) {
-						reject(e);
-					}
-				})));
-		});
-	});
-
-	test('Provider should be retriggered by retrigger character', async () => {
+	test('Provider should be retriggered by retrigger character', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { promise: donePromise, resolve: done } = promiseWithResolvers<void>();
 
 		const triggerChar = 'a';
@@ -386,18 +372,16 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			// This should not trigger anything
-			editor.trigger('keyboard', Handler.Type, { text: retriggerChar });
+		// This should not trigger anything
+		editor.trigger('keyboard', Handler.Type, { text: retriggerChar });
 
-			// But a trigger character should
-			editor.trigger('keyboard', Handler.Type, { text: triggerChar });
+		// But a trigger character should
+		editor.trigger('keyboard', Handler.Type, { text: triggerChar });
 
-			return donePromise;
-		});
-	});
+		return donePromise;
+	}));
 
-	test('should use first result from multiple providers', async () => {
+	test('should use first result from multiple providers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const triggerChar = 'a';
 		const firstProviderId = 'firstProvider';
 		const secondProviderId = 'secondProvider';
@@ -462,22 +446,20 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			editor.trigger('keyboard', Handler.Type, { text: triggerChar });
+		editor.trigger('keyboard', Handler.Type, { text: triggerChar });
 
-			const firstHint = (await getNextHint(model))!.value;
-			assert.strictEqual(firstHint.signatures[0].label, firstProviderId);
-			assert.strictEqual(firstHint.activeSignature, 0);
-			assert.strictEqual(firstHint.signatures[0].parameters[0].label, paramterLabel);
+		const firstHint = (await getNextHint(model))!.value;
+		assert.strictEqual(firstHint.signatures[0].label, firstProviderId);
+		assert.strictEqual(firstHint.activeSignature, 0);
+		assert.strictEqual(firstHint.signatures[0].parameters[0].label, paramterLabel);
 
-			const secondHint = (await getNextHint(model))!.value;
-			assert.strictEqual(secondHint.signatures[0].label, secondProviderId);
-			assert.strictEqual(secondHint.activeSignature, 1);
-			assert.strictEqual(secondHint.signatures[0].parameters[0].label, paramterLabel);
-		});
-	});
+		const secondHint = (await getNextHint(model))!.value;
+		assert.strictEqual(secondHint.signatures[0].label, secondProviderId);
+		assert.strictEqual(secondHint.activeSignature, 1);
+		assert.strictEqual(secondHint.signatures[0].parameters[0].label, paramterLabel);
+	}));
 
-	test('Quick typing should use the first trigger character', async () => {
+	test('Quick typing should use the first trigger character', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const editor = createMockEditor('');
 		const model = disposables.add(new ParameterHintsModel(editor, registry, 50));
 
@@ -507,15 +489,13 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			editor.trigger('keyboard', Handler.Type, { text: triggerCharacter });
-			editor.trigger('keyboard', Handler.Type, { text: 'x' });
+		editor.trigger('keyboard', Handler.Type, { text: triggerCharacter });
+		editor.trigger('keyboard', Handler.Type, { text: 'x' });
 
-			await getNextHint(model);
-		});
-	});
+		await getNextHint(model);
+	}));
 
-	test('Retrigger while a pending resolve is still going on should preserve last active signature #96702', async () => {
+	test('Retrigger while a pending resolve is still going on should preserve last active signature #96702', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { promise: donePromise, resolve: done } = promiseWithResolvers<void>();
 
 		const editor = createMockEditor('');
@@ -558,14 +538,11 @@ suite('ParameterHintsModel', () => {
 			}
 		}));
 
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
+		editor.trigger('keyboard', Handler.Type, { text: triggerCharacter });
 
-			editor.trigger('keyboard', Handler.Type, { text: triggerCharacter });
+		await getNextHint(model);
+		await getNextHint(model);
 
-			await getNextHint(model);
-			await getNextHint(model);
-
-			await donePromise;
-		});
-	});
+		await donePromise;
+	}));
 });

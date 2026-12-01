@@ -3,25 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { binarySearch, coalesceInPlace, equals } from 'vs/base/common/arrays';
-import { CancellationToken, CancellationTokenSource } from 'vs/base/common/cancellation';
-import { onUnexpectedExternalError } from 'vs/base/common/errors';
-import { Iterable } from 'vs/base/common/iterator';
-import { LRUCache } from 'vs/base/common/map';
-import { commonPrefixLength } from 'vs/base/common/strings';
-import { URI } from 'vs/base/common/uri';
-import { IPosition, Position } from 'vs/editor/common/core/position';
-import { IRange, Range } from 'vs/editor/common/core/range';
-import { ITextModel } from 'vs/editor/common/model';
-import { DocumentSymbol, DocumentSymbolProvider } from 'vs/editor/common/languages';
-import { MarkerSeverity } from 'vs/platform/markers/common/markers';
-import { IFeatureDebounceInformation, ILanguageFeatureDebounceService } from 'vs/editor/common/services/languageFeatureDebounce';
-import { createDecorator } from 'vs/platform/instantiation/common/instantiation';
-import { InstantiationType, registerSingleton } from 'vs/platform/instantiation/common/extensions';
-import { IModelService } from 'vs/editor/common/services/model';
-import { DisposableStore } from 'vs/base/common/lifecycle';
-import { LanguageFeatureRegistry } from 'vs/editor/common/languageFeatureRegistry';
-import { ILanguageFeaturesService } from 'vs/editor/common/services/languageFeatures';
+import { binarySearch, equals } from '../../../../base/common/arrays.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { onUnexpectedExternalError } from '../../../../base/common/errors.js';
+import { Iterable } from '../../../../base/common/iterator.js';
+import { LRUCache } from '../../../../base/common/map.js';
+import { commonPrefixLength } from '../../../../base/common/strings.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IPosition, Position } from '../../../common/core/position.js';
+import { IRange, Range } from '../../../common/core/range.js';
+import { ITextModel } from '../../../common/model.js';
+import { DocumentSymbol, DocumentSymbolProvider } from '../../../common/languages.js';
+import { MarkerSeverity } from '../../../../platform/markers/common/markers.js';
+import { IFeatureDebounceInformation, ILanguageFeatureDebounceService } from '../../../common/services/languageFeatureDebounce.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+import { IModelService } from '../../../common/services/model.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { LanguageFeatureRegistry } from '../../../common/languageFeatureRegistry.js';
+import { ILanguageFeaturesService } from '../../../common/services/languageFeatures.js';
 
 export abstract class TreeElement {
 
@@ -66,6 +66,7 @@ export abstract class TreeElement {
 			return undefined;
 		}
 		for (const [, child] of element.children) {
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			const candidate = TreeElement.getElementById(id, child);
 			if (candidate) {
 				return candidate;
@@ -160,15 +161,22 @@ export class OutlineGroup extends TreeElement {
 		const myMarkers: IOutlineMarker[] = [];
 		let myTopSev: MarkerSeverity | undefined;
 
+		const first = start;
 		for (; start < markers.length && Range.areIntersecting(item.symbol.range, markers[start]); start++) {
-			// remove markers intersecting with this outline element
-			// and store them in a 'private' array.
+			// markers intersecting with this outline element
+			// are stored in a 'private' array.
 			const marker = markers[start];
 			myMarkers.push(marker);
-			(markers as Array<IOutlineMarker | undefined>)[start] = undefined;
 			if (!myTopSev || marker.severity > myTopSev) {
 				myTopSev = marker.severity;
 			}
+		}
+
+		// remove them from the shared array, they are one contiguous run.
+		// Elements without markers leave the array alone, so that siblings
+		// before the markers don't each pay a pass over all markers.
+		if (myMarkers.length > 0) {
+			markers.splice(first, myMarkers.length);
 		}
 
 		// Recurse into children and let them match markers that have matched
@@ -185,8 +193,6 @@ export class OutlineGroup extends TreeElement {
 				topSev: myTopSev
 			};
 		}
-
-		coalesceInPlace(markers);
 	}
 }
 
@@ -204,8 +210,11 @@ export class OutlineModel extends TreeElement {
 
 
 			return Promise.resolve(provider.provideDocumentSymbols(textModel, cts.token)).then(result => {
-				for (const info of result || []) {
-					OutlineModel._makeOutlineElement(info, group);
+				// a reply can arrive after cancellation, nobody uses its tree
+				if (!cts.token.isCancellationRequested) {
+					for (const info of result || []) {
+						OutlineModel._makeOutlineElement(info, group);
+					}
 				}
 				return group;
 			}, err => {
@@ -333,6 +342,7 @@ export class OutlineModel extends TreeElement {
 	}
 
 	getItemById(id: string): TreeElement | undefined {
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		return TreeElement.getElementById(id, this);
 	}
 
@@ -395,6 +405,7 @@ export interface IOutlineModelService {
 	_serviceBrand: undefined;
 	getOrCreate(model: ITextModel, token: CancellationToken): Promise<OutlineModel>;
 	getDebounceValue(textModel: ITextModel): number;
+	getCachedModels(): Iterable<OutlineModel>;
 }
 
 interface CacheEntry {
@@ -413,7 +424,7 @@ export class OutlineModelService implements IOutlineModelService {
 
 	private readonly _disposables = new DisposableStore();
 	private readonly _debounceInformation: IFeatureDebounceInformation;
-	private readonly _cache = new LRUCache<string, CacheEntry>(10, 0.7);
+	private readonly _cache = new LRUCache<string, CacheEntry>(15, 0.7);
 
 	constructor(
 		@ILanguageFeaturesService private readonly _languageFeaturesService: ILanguageFeaturesService,
@@ -455,7 +466,7 @@ export class OutlineModelService implements IOutlineModelService {
 				data!.model = outlineModel;
 				this._debounceInformation.update(textModel, Date.now() - now);
 			}).catch(_err => {
-				this._cache.delete(textModel.id);
+				this._deleteCacheEntry(textModel, data!);
 			});
 		}
 
@@ -471,7 +482,7 @@ export class OutlineModelService implements IOutlineModelService {
 			// last -> cancel provider request, remove cached promise
 			if (--data.promiseCnt === 0) {
 				data.source.cancel();
-				this._cache.delete(textModel.id);
+				this._deleteCacheEntry(textModel, data);
 			}
 		});
 
@@ -482,8 +493,19 @@ export class OutlineModelService implements IOutlineModelService {
 		}
 	}
 
+	private _deleteCacheEntry(textModel: ITextModel, entry: CacheEntry): void {
+		// a newer version may have replaced the entry, keep that one
+		if (this._cache.peek(textModel.id) === entry) {
+			this._cache.delete(textModel.id);
+		}
+	}
+
 	getDebounceValue(textModel: ITextModel): number {
 		return this._debounceInformation.get(textModel);
+	}
+
+	getCachedModels(): Iterable<OutlineModel> {
+		return Iterable.filter<OutlineModel | undefined, OutlineModel>(Iterable.map(this._cache.values(), entry => entry.model), model => model !== undefined);
 	}
 }
 

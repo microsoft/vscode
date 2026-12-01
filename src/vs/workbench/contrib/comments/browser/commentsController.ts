@@ -3,49 +3,58 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Action, IAction } from 'vs/base/common/actions';
-import { coalesce } from 'vs/base/common/arrays';
-import { findFirstIdxMonotonousOrArrLen } from 'vs/base/common/arraysFind';
-import { CancelablePromise, createCancelablePromise, Delayer } from 'vs/base/common/async';
-import { onUnexpectedError } from 'vs/base/common/errors';
-import { DisposableStore, dispose, IDisposable } from 'vs/base/common/lifecycle';
-import 'vs/css!./media/review';
-import { ICodeEditor, IEditorMouseEvent, isCodeEditor, isDiffEditor } from 'vs/editor/browser/editorBrowser';
-import { ICodeEditorService } from 'vs/editor/browser/services/codeEditorService';
-import { IRange, Range } from 'vs/editor/common/core/range';
-import { EditorType, IDiffEditor, IEditor, IEditorContribution, IModelChangedEvent } from 'vs/editor/common/editorCommon';
-import { IModelDecorationOptions, IModelDeltaDecoration } from 'vs/editor/common/model';
-import { ModelDecorationOptions, TextModel } from 'vs/editor/common/model/textModel';
-import * as languages from 'vs/editor/common/languages';
-import * as nls from 'vs/nls';
-import { IContextMenuService } from 'vs/platform/contextview/browser/contextView';
-import { IInstantiationService } from 'vs/platform/instantiation/common/instantiation';
-import { IQuickInputService, IQuickPickItem, QuickPickInput } from 'vs/platform/quickinput/common/quickInput';
-import { CommentGlyphWidget } from 'vs/workbench/contrib/comments/browser/commentGlyphWidget';
-import { ICommentInfo, ICommentService } from 'vs/workbench/contrib/comments/browser/commentService';
-import { CommentWidgetFocus, isMouseUpEventDragFromMouseDown, parseMouseDownInfoFromEvent, ReviewZoneWidget } from 'vs/workbench/contrib/comments/browser/commentThreadZoneWidget';
-import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from 'vs/workbench/services/editor/common/editorService';
-import { EmbeddedCodeEditorWidget } from 'vs/editor/browser/widget/codeEditor/embeddedCodeEditorWidget';
-import { EditorOption } from 'vs/editor/common/config/editorOptions';
-import { IViewsService } from 'vs/workbench/services/views/common/viewsService';
-import { COMMENTS_VIEW_ID } from 'vs/workbench/contrib/comments/browser/commentsTreeViewer';
-import { IConfigurationService } from 'vs/platform/configuration/common/configuration';
-import { COMMENTS_SECTION, ICommentsConfiguration } from 'vs/workbench/contrib/comments/common/commentsConfiguration';
-import { COMMENTEDITOR_DECORATION_KEY } from 'vs/workbench/contrib/comments/browser/commentReply';
-import { Emitter } from 'vs/base/common/event';
-import { IContextKey, IContextKeyService } from 'vs/platform/contextkey/common/contextkey';
-import { Position } from 'vs/editor/common/core/position';
-import { CommentThreadRangeDecorator } from 'vs/workbench/contrib/comments/browser/commentThreadRangeDecorator';
-import { ICursorSelectionChangedEvent } from 'vs/editor/common/cursorEvents';
-import { CommentsPanel } from 'vs/workbench/contrib/comments/browser/commentsView';
-import { status } from 'vs/base/browser/ui/aria/aria';
-import { CommentContextKeys } from 'vs/workbench/contrib/comments/common/commentContextKeys';
-import { AccessibilityVerbositySettingId } from 'vs/workbench/contrib/accessibility/browser/accessibilityConfiguration';
-import { AccessibilityCommandId } from 'vs/workbench/contrib/accessibility/common/accessibilityCommands';
-import { IKeybindingService } from 'vs/platform/keybinding/common/keybinding';
-import { IAccessibilityService } from 'vs/platform/accessibility/common/accessibility';
-import { URI } from 'vs/base/common/uri';
-import { IUriIdentityService } from 'vs/platform/uriIdentity/common/uriIdentity';
+import { Action, IAction } from '../../../../base/common/actions.js';
+import { coalesce } from '../../../../base/common/arrays.js';
+import { findFirstIdxMonotonousOrArrLen } from '../../../../base/common/arraysFind.js';
+import { CancelablePromise, createCancelablePromise, Delayer } from '../../../../base/common/async.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { combinedDisposable, Disposable, DisposableStore, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { LRUCache } from '../../../../base/common/map.js';
+import './media/review.css';
+import { ICodeEditor, IEditorMouseEvent, isCodeEditor, isDiffEditor } from '../../../../editor/browser/editorBrowser.js';
+import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
+import { IRange, Range } from '../../../../editor/common/core/range.js';
+import { EditorType, IDiffEditor, IEditor, IEditorContribution, IModelChangedEvent } from '../../../../editor/common/editorCommon.js';
+import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
+import { IModelDecorationOptions, IModelDeltaDecoration } from '../../../../editor/common/model.js';
+import { ModelDecorationOptions, TextModel } from '../../../../editor/common/model/textModel.js';
+import * as languages from '../../../../editor/common/languages.js';
+import * as nls from '../../../../nls.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../platform/quickinput/common/quickInput.js';
+import { CommentGlyphWidget } from './commentGlyphWidget.js';
+import { ICommentInfo, ICommentService } from './commentService.js';
+import { isMouseUpEventDragFromMouseDown, parseMouseDownInfoFromEvent, ReviewZoneWidget } from './commentThreadZoneWidget.js';
+import { CommentWidgetFocus, ICommentThreadEditorWidget } from './commentThreadEditorWidget.js';
+import { ICommentThreadFloatingWidgetHost, ReviewFloatingWidget } from './commentThreadFloatingWidget.js';
+import { FloatingWidgetRoom } from './commentThreadFloatingWidgetRoom.js';
+import { ICommentThreadFloatingWidgetLayout, IFloatingWidgetChosenSize } from './commentThreadFloatingWidgetLayout.js';
+import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
+import { EmbeddedCodeEditorWidget } from '../../../../editor/browser/widget/codeEditor/embeddedCodeEditorWidget.js';
+import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
+import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { COMMENTS_VIEW_ID } from './commentsTreeViewer.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, COMMENTS_SECTION, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING, CommentThreadStyle, ICommentsConfiguration } from '../common/commentsConfiguration.js';
+import { COMMENTEDITOR_DECORATION_KEY } from './commentReply.js';
+import { Emitter } from '../../../../base/common/event.js';
+import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { Position } from '../../../../editor/common/core/position.js';
+import { CommentThreadRangeDecorator } from './commentThreadRangeDecorator.js';
+import { ICursorSelectionChangedEvent } from '../../../../editor/common/cursorEvents.js';
+import { CommentsPanel } from './commentsView.js';
+import { status } from '../../../../base/browser/ui/aria/aria.js';
+import { CommentContextKeys } from '../common/commentContextKeys.js';
+import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
+import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
+import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
+import { threadHasMeaningfulComments } from './commentsModel.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
 
 export const ID = 'editor.contrib.review';
 
@@ -107,6 +116,7 @@ class CommentingRangeDecoration implements IModelDeltaDecoration {
 class CommentingRangeDecorator {
 	public static description = 'commenting-range-decorator';
 	private decorationOptions: ModelDecorationOptions;
+	private hiddenDecorationOptions: ModelDecorationOptions;
 	private hoverDecorationOptions: ModelDecorationOptions;
 	private multilineDecorationOptions: ModelDecorationOptions;
 	private commentingRangeDecorations: CommentingRangeDecoration[] = [];
@@ -123,15 +133,22 @@ class CommentingRangeDecorator {
 		const decorationOptions: IModelDecorationOptions = {
 			description: CommentingRangeDecorator.description,
 			isWholeLine: true,
-			linesDecorationsClassName: 'comment-range-glyph comment-diff-added'
+			linesDecorationsClassName: 'comment-range-glyph comment-diff-added',
+			firstLineDecorationClassName: 'comment-range-glyph comment-diff-added-glyph'
 		};
 
 		this.decorationOptions = ModelDecorationOptions.createDynamic(decorationOptions);
 
+		this.hiddenDecorationOptions = ModelDecorationOptions.createDynamic({
+			description: CommentingRangeDecorator.description,
+			isWholeLine: true,
+		});
+
 		const hoverDecorationOptions: IModelDecorationOptions = {
 			description: CommentingRangeDecorator.description,
 			isWholeLine: true,
-			linesDecorationsClassName: `comment-range-glyph line-hover`
+			linesDecorationsClassName: 'comment-range-glyph comment-diff-added',
+			firstLineDecorationClassName: 'comment-range-glyph line-hover'
 		};
 
 		this.hoverDecorationOptions = ModelDecorationOptions.createDynamic(hoverDecorationOptions);
@@ -186,6 +203,8 @@ class CommentingRangeDecorator {
 
 		const commentingRangeDecorations: CommentingRangeDecoration[] = [];
 		for (const info of commentInfos) {
+			const decorationOptions = info.commentingRanges.showRangeBar === false ? this.hiddenDecorationOptions : this.decorationOptions;
+			const multilineDecorationOptions = info.commentingRanges.showRangeBar === false ? this.hiddenDecorationOptions : this.multilineDecorationOptions;
 			info.commentingRanges.ranges.forEach(range => {
 				const rangeObject = new Range(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn);
 				let intersectingSelectionRange = selectionRange ? rangeObject.intersectRanges(selectionRange) : undefined;
@@ -204,7 +223,7 @@ class CommentingRangeDecorator {
 						intersectingEmphasisRange = new Range(intersectingSelectionRange.endLineNumber, 1, intersectingSelectionRange.endLineNumber, 1);
 						intersectingSelectionRange = new Range(intersectingSelectionRange.startLineNumber, 1, intersectingSelectionRange.endLineNumber - 1, 1);
 					}
-					commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, intersectingSelectionRange, this.multilineDecorationOptions, info.commentingRanges, true));
+					commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, intersectingSelectionRange, multilineDecorationOptions, info.commentingRanges, true));
 
 					if (!this._lineHasThread(editor, intersectingEmphasisRange)) {
 						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, intersectingEmphasisRange, this.hoverDecorationOptions, info.commentingRanges, true));
@@ -216,16 +235,16 @@ class CommentingRangeDecorator {
 					const hasAfterRange = rangeObject.endLineNumber >= afterRangeStartLine;
 					if (hasBeforeRange) {
 						const beforeRange = new Range(range.startLineNumber, 1, beforeRangeEndLine, 1);
-						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, beforeRange, this.decorationOptions, info.commentingRanges, true));
+						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, beforeRange, decorationOptions, info.commentingRanges, true));
 					}
 					if (hasAfterRange) {
 						const afterRange = new Range(afterRangeStartLine, 1, range.endLineNumber, 1);
-						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, afterRange, this.decorationOptions, info.commentingRanges, true));
+						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, afterRange, decorationOptions, info.commentingRanges, true));
 					}
 				} else if ((rangeObject.startLineNumber <= emphasisLine) && (emphasisLine <= rangeObject.endLineNumber)) {
 					if (rangeObject.startLineNumber < emphasisLine) {
 						const beforeRange = new Range(range.startLineNumber, 1, emphasisLine - 1, 1);
-						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, beforeRange, this.decorationOptions, info.commentingRanges, true));
+						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, beforeRange, decorationOptions, info.commentingRanges, true));
 					}
 					const emphasisRange = new Range(emphasisLine, 1, emphasisLine, 1);
 					if (!this._lineHasThread(editor, emphasisRange)) {
@@ -233,10 +252,10 @@ class CommentingRangeDecorator {
 					}
 					if (emphasisLine < rangeObject.endLineNumber) {
 						const afterRange = new Range(emphasisLine + 1, 1, range.endLineNumber, 1);
-						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, afterRange, this.decorationOptions, info.commentingRanges, true));
+						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, afterRange, decorationOptions, info.commentingRanges, true));
 					}
 				} else {
-					commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, range, this.decorationOptions, info.commentingRanges));
+					commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, range, decorationOptions, info.commentingRanges));
 				}
 			});
 		}
@@ -363,8 +382,37 @@ class CommentingRangeDecorator {
 	}
 
 	public dispose(): void {
+		this._onDidChangeDecorationsCount.dispose();
 		this.commentingRangeDecorations = [];
 	}
+}
+
+/**
+* Navigate to the next or previous comment in the current thread.
+* @param type
+*/
+export function moveToNextCommentInThread(commentInfo: { thread: languages.CommentThread<IRange>; comment?: languages.Comment } | undefined, type: 'next' | 'previous') {
+	if (!commentInfo?.comment || !commentInfo?.thread?.comments) {
+		return;
+	}
+	const currentIndex = commentInfo.thread.comments?.indexOf(commentInfo.comment);
+	if (currentIndex === undefined || currentIndex < 0) {
+		return;
+	}
+	if (type === 'previous' && currentIndex === 0) {
+		return;
+	}
+	if (type === 'next' && currentIndex === commentInfo.thread.comments.length - 1) {
+		return;
+	}
+	const comment = commentInfo.thread.comments?.[type === 'previous' ? currentIndex - 1 : currentIndex + 1];
+	if (!comment) {
+		return;
+	}
+	return {
+		...commentInfo,
+		comment,
+	};
 }
 
 export function revealCommentThread(commentService: ICommentService, editorService: IEditorService, uriIdentityService: IUriIdentityService,
@@ -418,11 +466,29 @@ export function revealCommentThread(commentService: ICommentService, editorServi
 	});
 }
 
-export class CommentController implements IEditorContribution {
-	private readonly globalToDispose = new DisposableStore();
-	private readonly localToDispose = new DisposableStore();
+export class CommentController extends Disposable implements IEditorContribution {
+	/**
+	 * Where floating comment thread widgets were placed, so that they come back at the same place when
+	 * they are recreated during the window session.
+	 */
+	private static readonly _floatingWidgetLayouts = new LRUCache<string, ICommentThreadFloatingWidgetLayout>(500);
+	/**
+	 * The size that the user last resized a floating comment thread widget to, which the widgets that are placed after
+	 * that start out at during the window session.
+	 */
+	private static _floatingWidgetChosenSize: IFloatingWidgetChosenSize = {};
+
+	private readonly localToDispose: DisposableStore = this._register(new DisposableStore());
 	private editor: ICodeEditor | undefined;
-	private _commentWidgets: ReviewZoneWidget[];
+	private _commentWidgets: ICommentThreadEditorWidget[];
+	/**
+	 * Changes whenever the comment widgets are replaced, such as for newer comments. Displaying the threads of some
+	 * comments is asynchronous, so a widget that finishes displaying after the widgets were replaced again belongs to
+	 * comments that are no longer shown.
+	 */
+	private _commentWidgetsGeneration = 0;
+	/** The threads whose widgets are being displayed, and whether they changed meanwhile, which their widgets miss. */
+	private readonly _displayingThreads = new Map<languages.CommentThread, boolean>();
 	private _commentInfos: ICommentInfo[];
 	private _commentingRangeDecorator!: CommentingRangeDecorator;
 	private _commentThreadRangeDecorator!: CommentThreadRangeDecorator;
@@ -433,15 +499,32 @@ export class CommentController implements IEditorContribution {
 	private _computeAndSetPromise: Promise<void> | undefined;
 	private _addInProgress!: boolean;
 	private _emptyThreadsToAddQueue: [Range | undefined, IEditorMouseEvent | undefined][] = [];
-	private _computeCommentingRangePromise!: CancelablePromise<ICommentInfo[]> | null;
 	private _computeCommentingRangeScheduler!: Delayer<Array<ICommentInfo | null>> | null;
-	private _pendingNewCommentCache: { [key: string]: { [key: string]: string } };
-	private _pendingEditsCache: { [key: string]: { [key: string]: { [key: number]: string } } }; // uniqueOwner -> threadId -> uniqueIdInThread -> pending comment
+	private _pendingNewCommentCache: { [key: string]: { [key: string]: languages.PendingComment } };
+	private _pendingEditsCache: { [key: string]: { [key: string]: { [key: number]: languages.PendingComment } } }; // uniqueOwner -> threadId -> uniqueIdInThread -> pending comment
 	private _inProcessContinueOnComments: Map<string, languages.PendingCommentThread[]> = new Map();
 	private _editorDisposables: IDisposable[] = [];
 	private _activeCursorHasCommentingRange: IContextKey<boolean>;
+	private _activeCursorHasComment: IContextKey<boolean>;
 	private _activeEditorHasCommentingRange: IContextKey<boolean>;
+	private _commentWidgetVisible: IContextKey<boolean>;
 	private _hasRespondedToEditorChange: boolean = false;
+	private readonly _floatingWidgets = new Set<ReviewFloatingWidget>();
+	private _floatingWidgetRoom: FloatingWidgetRoom | undefined;
+	private readonly _floatingWidgetHost: ICommentThreadFloatingWidgetHost = {
+		getLayout: widget => CommentController._floatingWidgetLayouts.get(this._getFloatingWidgetLayoutKey(widget)),
+		setLayout: (widget, layout) => CommentController._floatingWidgetLayouts.set(this._getFloatingWidgetLayoutKey(widget), layout),
+		getLastChosenSize: () => CommentController._floatingWidgetChosenSize,
+		setLastChosenSize: size => {
+			CommentController._floatingWidgetChosenSize = size;
+		},
+		addWidget: widget => {
+			this._floatingWidgets.add(widget);
+			return toDisposable(() => this._floatingWidgets.delete(widget));
+		},
+		getOtherWidgets: widget => Array.from(this._floatingWidgets).filter(other => other !== widget),
+		getRoom: () => this._floatingWidgetRoom
+	};
 
 	constructor(
 		editor: ICodeEditor,
@@ -455,24 +538,58 @@ export class CommentController implements IEditorContribution {
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
-		@IAccessibilityService private readonly accessibilityService: IAccessibilityService
+		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService
 	) {
+		super();
 		this._commentInfos = [];
 		this._commentWidgets = [];
 		this._pendingNewCommentCache = {};
 		this._pendingEditsCache = {};
 		this._computePromise = null;
 		this._activeCursorHasCommentingRange = CommentContextKeys.activeCursorHasCommentingRange.bindTo(contextKeyService);
+		this._activeCursorHasComment = CommentContextKeys.activeCursorHasComment.bindTo(contextKeyService);
 		this._activeEditorHasCommentingRange = CommentContextKeys.activeEditorHasCommentingRange.bindTo(contextKeyService);
+		this._commentWidgetVisible = CommentContextKeys.commentWidgetVisible.bindTo(contextKeyService);
 
 		if (editor instanceof EmbeddedCodeEditorWidget) {
 			return;
 		}
 
-		this.editor = editor;
+		const isInMultiDiffEditor = !!EditorContextKeys.inMultiDiffEditor.getValue(contextKeyService);
+		if (!IsSessionsWindowContext.getValue(contextKeyService)) {
+			this._register(this.attach(editor, isInMultiDiffEditor));
+			return;
+		}
 
-		this._commentingRangeDecorator = new CommentingRangeDecorator();
-		this.globalToDispose.add(this._commentingRangeDecorator.onDidChangeDecorationsCount(count => {
+		// The Agents window shows comment widgets only while its setting opts in.
+		const attachment = this._register(new MutableDisposable());
+		const updateAttachment = () => {
+			if (!this.configurationService.getValue<boolean>(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)) {
+				attachment.clear();
+			} else if (!attachment.value) {
+				attachment.value = combinedDisposable(toDisposable(() => this.detach(editor)), this.attach(editor, isInMultiDiffEditor));
+			}
+		};
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)) {
+				updateAttachment();
+			}
+		}));
+		updateAttachment();
+	}
+
+	private attach(editor: ICodeEditor, isInMultiDiffEditor: boolean): IDisposable {
+		const store = new DisposableStore();
+		this.editor = editor;
+		if (isInMultiDiffEditor) {
+			// The editors of the multi diff editor are as tall as their content, so they grow to fit the floating widgets.
+			this._floatingWidgetRoom = store.add(new FloatingWidgetRoom(editor, () => Array.from(this._floatingWidgets, widget => widget.getDocumentRect())));
+		}
+
+		this._commentingRangeDecorator = store.add(new CommentingRangeDecorator());
+		store.add(this._commentingRangeDecorator.onDidChangeDecorationsCount(count => {
 			if (count === 0) {
 				this.clearEditorListeners();
 			} else if (this._editorDisposables.length === 0) {
@@ -480,9 +597,10 @@ export class CommentController implements IEditorContribution {
 			}
 		}));
 
-		this.globalToDispose.add(this._commentThreadRangeDecorator = new CommentThreadRangeDecorator(this.commentService));
+		store.add(this._commentThreadRangeDecorator = new CommentThreadRangeDecorator(this.commentService,
+			() => this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING) !== 'floating'));
 
-		this.globalToDispose.add(this.commentService.onDidDeleteDataProvider(ownerId => {
+		store.add(this.commentService.onDidDeleteDataProvider(ownerId => {
 			if (ownerId) {
 				delete this._pendingNewCommentCache[ownerId];
 				delete this._pendingEditsCache[ownerId];
@@ -492,17 +610,17 @@ export class CommentController implements IEditorContribution {
 			}
 			this.beginCompute();
 		}));
-		this.globalToDispose.add(this.commentService.onDidSetDataProvider(_ => this.beginComputeAndHandleEditorChange()));
-		this.globalToDispose.add(this.commentService.onDidUpdateCommentingRanges(_ => this.beginComputeAndHandleEditorChange()));
+		store.add(this.commentService.onDidSetDataProvider(_ => this.beginComputeAndHandleEditorChange()));
+		store.add(this.commentService.onDidUpdateCommentingRanges(_ => this.beginComputeAndHandleEditorChange()));
 
-		this.globalToDispose.add(this.commentService.onDidSetResourceCommentInfos(async e => {
+		store.add(this.commentService.onDidSetResourceCommentInfos(async e => {
 			const editorURI = this.editor && this.editor.hasModel() && this.editor.getModel().uri;
 			if (editorURI && editorURI.toString() === e.resource.toString()) {
 				await this.setComments(e.commentInfos.filter(commentInfo => commentInfo !== null));
 			}
 		}));
 
-		this.globalToDispose.add(this.commentService.onDidChangeCommentingEnabled(e => {
+		store.add(this.commentService.onDidChangeCommentingEnabled(e => {
 			if (e) {
 				this.registerEditorListeners();
 				this.beginCompute();
@@ -516,17 +634,17 @@ export class CommentController implements IEditorContribution {
 			}
 		}));
 
-		this.globalToDispose.add(this.editor.onWillChangeModel(e => this.onWillChangeModel(e)));
-		this.globalToDispose.add(this.editor.onDidChangeModel(_ => this.onModelChanged()));
-		this.globalToDispose.add(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration('diffEditor.renderSideBySide')) {
+		store.add(editor.onWillChangeModel(e => this.onWillChangeModel(e)));
+		store.add(editor.onDidChangeModel(_ => this.onModelChanged()));
+		store.add(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('diffEditor.renderSideBySide') || e.affectsConfiguration(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING)) {
 				this.beginCompute();
 			}
 		}));
 
 		this.onModelChanged();
-		this.codeEditorService.registerDecorationType('comment-controller', COMMENTEDITOR_DECORATION_KEY, {});
-		this.globalToDispose.add(
+		store.add(this.codeEditorService.registerDecorationType('comment-controller', COMMENTEDITOR_DECORATION_KEY, {}));
+		store.add(
 			this.commentService.registerContinueOnCommentProvider({
 				provideContinueOnComments: () => {
 					const pendingComments: languages.PendingCommentThread[] = [];
@@ -547,12 +665,12 @@ export class CommentController implements IEditorContribution {
 								}
 							}
 
-							if (pendingNewComment !== lastCommentBody) {
+							if (pendingNewComment.body !== lastCommentBody) {
 								pendingComments.push({
 									uniqueOwner: zone.uniqueOwner,
 									uri: zone.editor.getModel()!.uri,
 									range: zone.commentThread.range,
-									body: pendingNewComment,
+									comment: pendingNewComment,
 									isReply: (zone.commentThread.comments !== undefined) && (zone.commentThread.comments.length > 0)
 								});
 							}
@@ -562,7 +680,26 @@ export class CommentController implements IEditorContribution {
 				}
 			})
 		);
+		return store;
+	}
 
+	/**
+	 * Removes everything {@link attach} shows in the editor, keeping pending comments for when it is attached again.
+	 */
+	private detach(editor: ICodeEditor): void {
+		this.localToDispose.clear();
+		this.clearEditorListeners();
+		this.removeCommentWidgetsAndStoreCache();
+		this._commentInfos = [];
+		this._commentingRangeDecorator.update(editor, []);
+		this._commentThreadRangeDecorator.update(editor, []);
+		this.releaseReservedSpace(editor);
+		this._activeCursorHasCommentingRange.set(false);
+		this._activeCursorHasComment.set(false);
+		this._activeEditorHasCommentingRange.set(false);
+		this._commentWidgetVisible.set(false);
+		this._floatingWidgetRoom = undefined;
+		this.editor = undefined;
 	}
 
 	private registerEditorListeners() {
@@ -604,7 +741,11 @@ export class CommentController implements IEditorContribution {
 	}
 
 	private onEditorChangeCursorPosition(e: Position | null) {
-		const decorations = e ? this.editor?.getDecorationsInRange(Range.fromPositions(e, { column: -1, lineNumber: e.lineNumber })) : undefined;
+		if (!e) {
+			return;
+		}
+		const range = Range.fromPositions(e, { column: -1, lineNumber: e.lineNumber });
+		const decorations = this.editor?.getDecorationsInRange(range);
 		let hasCommentingRange = false;
 		if (decorations) {
 			for (const decoration of decorations) {
@@ -618,6 +759,7 @@ export class CommentController implements IEditorContribution {
 			}
 		}
 		this._activeCursorHasCommentingRange.set(hasCommentingRange);
+		this._activeCursorHasComment.set(this.getCommentsAtLine(range).length > 0);
 	}
 
 	private isEditorInlineOriginal(testEditor: ICodeEditor): boolean {
@@ -656,11 +798,6 @@ export class CommentController implements IEditorContribution {
 
 	private beginComputeCommentingRanges() {
 		if (this._computeCommentingRangeScheduler) {
-			if (this._computeCommentingRangePromise) {
-				this._computeCommentingRangePromise.cancel();
-				this._computeCommentingRangePromise = null;
-			}
-
 			this._computeCommentingRangeScheduler.trigger(() => {
 				const editorURI = this.editor && this.editor.hasModel() && this.editor.getModel().uri;
 
@@ -704,8 +841,30 @@ export class CommentController implements IEditorContribution {
 
 	public collapseAll(): void {
 		for (const widget of this._commentWidgets) {
-			widget.collapse();
+			widget.collapse(true);
 		}
+	}
+
+	public async collapseVisibleComments(): Promise<void> {
+		if (!this.editor) {
+			return;
+		}
+		const visibleRanges = this.editor.getVisibleRanges();
+		for (const widget of this._commentWidgets) {
+			if (widget.expanded && widget.commentThread.range) {
+				const isVisible = visibleRanges.some(visibleRange =>
+					Range.areIntersectingOrTouching(visibleRange, widget.commentThread.range!)
+				);
+				if (isVisible) {
+					await widget.collapse(true);
+				}
+			}
+		}
+	}
+
+	private _updateCommentWidgetVisibleContext(): void {
+		const hasExpanded = this._commentWidgets.some(widget => widget.expanded);
+		this._commentWidgetVisible.set(hasExpanded);
 	}
 
 	public expandAll(): void {
@@ -722,11 +881,11 @@ export class CommentController implements IEditorContribution {
 		}
 	}
 
-	public nextCommentThread(): void {
-		this._findNearestCommentThread();
+	public nextCommentThread(focusThread: boolean): void {
+		this._findNearestCommentThread(focusThread);
 	}
 
-	private _findNearestCommentThread(reverse?: boolean): void {
+	private _findNearestCommentThread(focusThread: boolean, reverse?: boolean): void {
 		if (!this._commentWidgets.length || !this.editor?.hasModel()) {
 			return;
 		}
@@ -782,18 +941,15 @@ export class CommentController implements IEditorContribution {
 			return false;
 		});
 
-		let nextWidget: ReviewZoneWidget;
-		if (idx === this._commentWidgets.length) {
-			nextWidget = this._commentWidgets[0];
-		} else {
-			nextWidget = sortedWidgets[idx];
+		const nextWidget: ICommentThreadEditorWidget | undefined = sortedWidgets[idx];
+		if (nextWidget !== undefined) {
+			this.editor.setSelection(nextWidget.commentThread.range ?? new Range(1, 1, 1, 1));
+			nextWidget.reveal(undefined, focusThread ? CommentWidgetFocus.Widget : CommentWidgetFocus.None);
 		}
-		this.editor.setSelection(nextWidget.commentThread.range ?? new Range(1, 1, 1, 1));
-		nextWidget.reveal(undefined, CommentWidgetFocus.Widget);
 	}
 
-	public previousCommentThread(): void {
-		this._findNearestCommentThread(true);
+	public previousCommentThread(focusThread: boolean): void {
+		this._findNearestCommentThread(focusThread, true);
 	}
 
 	private _findNearestCommentingRange(reverse?: boolean): void {
@@ -826,9 +982,8 @@ export class CommentController implements IEditorContribution {
 		this._findNearestCommentingRange(true);
 	}
 
-	public dispose(): void {
-		this.globalToDispose.dispose();
-		this.localToDispose.dispose();
+	public override dispose(): void {
+		super.dispose();
 		dispose(this._editorDisposables);
 		dispose(this._commentWidgets);
 
@@ -863,7 +1018,7 @@ export class CommentController implements IEditorContribution {
 		});
 		let continueOnCommentText: string | undefined;
 		if ((continueOnCommentIndex !== undefined) && continueOnCommentIndex >= 0) {
-			continueOnCommentText = this._inProcessContinueOnComments.get(uniqueOwner)?.splice(continueOnCommentIndex, 1)[0].body;
+			continueOnCommentText = this._inProcessContinueOnComments.get(uniqueOwner)?.splice(continueOnCommentIndex, 1)[0].comment.body;
 		}
 
 		const pendingCommentText = (this._pendingNewCommentCache[uniqueOwner] && this._pendingNewCommentCache[uniqueOwner][thread.threadId])
@@ -918,10 +1073,10 @@ export class CommentController implements IEditorContribution {
 				return;
 			}
 
-			const added = e.added.filter(thread => thread.resource && thread.resource === editorURI.toString());
-			const removed = e.removed.filter(thread => thread.resource && thread.resource === editorURI.toString());
-			const changed = e.changed.filter(thread => thread.resource && thread.resource === editorURI.toString());
-			const pending = e.pending.filter(pending => pending.uri.toString() === editorURI.toString());
+			const added = e.added.filter(thread => thread.resource && this.uriIdentityService.extUri.isEqual(URI.parse(thread.resource), editorURI));
+			const removed = e.removed.filter(thread => thread.resource && this.uriIdentityService.extUri.isEqual(URI.parse(thread.resource), editorURI));
+			const changed = e.changed.filter(thread => thread.resource && this.uriIdentityService.extUri.isEqual(URI.parse(thread.resource), editorURI));
+			const pending = e.pending.filter(pending => this.uriIdentityService.extUri.isEqual(pending.uri, editorURI));
 
 			removed.forEach(thread => {
 				const matchedZones = this._commentWidgets.filter(zoneWidget => zoneWidget.uniqueOwner === e.uniqueOwner && zoneWidget.commentThread.threadId === thread.threadId && zoneWidget.commentThread.threadId !== '');
@@ -942,6 +1097,9 @@ export class CommentController implements IEditorContribution {
 
 			for (const thread of changed) {
 				const matchedZones = this._commentWidgets.filter(zoneWidget => zoneWidget.uniqueOwner === e.uniqueOwner && zoneWidget.commentThread.threadId === thread.threadId);
+				if (!matchedZones.length && this._displayingThreads.has(thread)) {
+					this._displayingThreads.set(thread, true);
+				}
 				if (matchedZones.length) {
 					const matchedZone = matchedZones[0];
 					matchedZone.update(thread);
@@ -949,6 +1107,7 @@ export class CommentController implements IEditorContribution {
 				}
 			}
 			const editorId = this.editor?.getId();
+			this.sortThreadsForDisplay(added, thread => thread.range);
 			for (const thread of added) {
 				await this.handleCommentAdded(editorId, e.uniqueOwner, thread);
 			}
@@ -966,18 +1125,18 @@ export class CommentController implements IEditorContribution {
 		const matchedZones = this._commentWidgets.filter(zoneWidget => zoneWidget.uniqueOwner === thread.uniqueOwner && Range.lift(zoneWidget.commentThread.range)?.equalsRange(thread.range));
 		if (thread.isReply && matchedZones.length) {
 			this.commentService.removeContinueOnComment({ uniqueOwner: thread.uniqueOwner, uri: editorURI, range: thread.range, isReply: true });
-			matchedZones[0].setPendingComment(thread.body);
+			matchedZones[0].setPendingComment(thread.comment);
 		} else if (matchedZones.length) {
 			this.commentService.removeContinueOnComment({ uniqueOwner: thread.uniqueOwner, uri: editorURI, range: thread.range, isReply: false });
 			const existingPendingComment = matchedZones[0].getPendingComments().newComment;
 			// We need to try to reconcile the existing pending comment with the incoming pending comment
-			let pendingComment: string;
-			if (!existingPendingComment || thread.body.includes(existingPendingComment)) {
-				pendingComment = thread.body;
-			} else if (existingPendingComment.includes(thread.body)) {
+			let pendingComment: languages.PendingComment;
+			if (!existingPendingComment || thread.comment.body.includes(existingPendingComment.body)) {
+				pendingComment = thread.comment;
+			} else if (existingPendingComment.body.includes(thread.comment.body)) {
 				pendingComment = existingPendingComment;
 			} else {
-				pendingComment = `${existingPendingComment}\n${thread.body}`;
+				pendingComment = { body: `${existingPendingComment}\n${thread.comment.body}`, cursor: thread.comment.cursor };
 			}
 			matchedZones[0].setPendingComment(pendingComment);
 		} else if (!thread.isReply) {
@@ -1015,7 +1174,7 @@ export class CommentController implements IEditorContribution {
 	}
 
 	private async openCommentsView(thread: languages.CommentThread) {
-		if (thread.comments && (thread.comments.length > 0)) {
+		if (thread.comments && (thread.comments.length > 0) && threadHasMeaningfulComments(thread)) {
 			const openViewState = this.configurationService.getValue<ICommentsConfiguration>(COMMENTS_SECTION).openView;
 			if (openViewState === 'file') {
 				return this.viewsService.openView(COMMENTS_VIEW_ID);
@@ -1029,7 +1188,11 @@ export class CommentController implements IEditorContribution {
 		return undefined;
 	}
 
-	private async displayCommentThread(uniqueOwner: string, thread: languages.CommentThread, shouldReveal: boolean, pendingComment: string | undefined, pendingEdits: { [key: number]: string } | undefined): Promise<void> {
+	/**
+	 * @param generation The {@link _commentWidgetsGeneration} of the comments that the thread is displayed for, which
+	 * drops its widget when the widgets were removed while it was being displayed.
+	 */
+	private async displayCommentThread(uniqueOwner: string, thread: languages.CommentThread, shouldReveal: boolean, pendingComment: languages.PendingComment | undefined, pendingEdits: { [key: number]: languages.PendingComment } | undefined, generation?: number): Promise<void> {
 		const editor = this.editor?.getModel();
 		if (!editor) {
 			return;
@@ -1042,14 +1205,55 @@ export class CommentController implements IEditorContribution {
 		if (thread.range && !pendingComment) {
 			continueOnCommentReply = this.commentService.removeContinueOnComment({ uniqueOwner, uri: editor.uri, range: thread.range, isReply: true });
 		}
-		const zoneWidget = this.instantiationService.createInstance(ReviewZoneWidget, this.editor, uniqueOwner, thread, pendingComment ?? continueOnCommentReply?.body, pendingEdits);
-		await zoneWidget.display(thread.range, shouldReveal);
-		this._commentWidgets.push(zoneWidget);
+		const threadStyle = this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING);
+		const pending = pendingComment ?? continueOnCommentReply?.comment;
+		const commentWidget: ICommentThreadEditorWidget = threadStyle === 'floating'
+			? this.instantiationService.createInstance(ReviewFloatingWidget, this.editor, uniqueOwner, thread, pending, pendingEdits, this._floatingWidgetHost)
+			: this.instantiationService.createInstance(ReviewZoneWidget, this.editor, uniqueOwner, thread, pending, pendingEdits);
+		this._displayingThreads.set(thread, false);
+		await commentWidget.display(thread.range, shouldReveal);
+		const isChangedWhileDisplaying = this._displayingThreads.get(thread);
+		this._displayingThreads.delete(thread);
+		const isReplaced = generation !== undefined && generation !== this._commentWidgetsGeneration;
+		// A full and an incremental update can display the same thread at the same time.
+		const replacement = this._commentWidgets.find(widget => widget.uniqueOwner === uniqueOwner && (widget.commentThread === thread || widget.commentThread.threadId === thread.threadId));
+		if (isReplaced || replacement) {
+			// The reply being written, such as one restored from another window, goes to the widget that shows the thread instead.
+			const newComment = commentWidget.getPendingComments().newComment;
+			if (newComment && replacement && !replacement.getPendingComments().newComment) {
+				replacement.setPendingComment(newComment);
+			} else if (newComment && !replacement) {
+				(this._pendingNewCommentCache[uniqueOwner] ??= {})[thread.threadId] = newComment;
+			}
+			commentWidget.dispose();
+			return;
+		}
+		this._commentWidgets.push(commentWidget);
+		if (isChangedWhileDisplaying) {
+			await commentWidget.update(thread);
+		}
+		this.localToDispose.add(commentWidget.onDidChangeExpandedState(() => this._updateCommentWidgetVisibleContext()));
+		this.localToDispose.add(commentWidget.onDidClose(() => this._updateCommentWidgetVisibleContext()));
 		this.openCommentsView(thread);
 	}
 
+	private _getFloatingWidgetLayoutKey(widget: ReviewFloatingWidget): string {
+		return JSON.stringify([widget.editor.getModel()?.uri.toString(), widget.uniqueOwner, widget.commentThread.threadId]);
+	}
+
+	/**
+	 * Sorts threads that are about to be displayed by where their code starts when they are shown in floating widgets.
+	 * A floating widget moves the widgets for later code that are in its way, so showing them in the order of their code
+	 * places each one once.
+	 */
+	private sortThreadsForDisplay<T>(threads: T[], getRange: (thread: T) => IRange | undefined): void {
+		if (this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING) === 'floating') {
+			threads.sort((a, b) => Range.compareRangesUsingStarts(getRange(a), getRange(b)));
+		}
+	}
+
 	private onEditorMouseDown(e: IEditorMouseEvent): void {
-		this.mouseDownInfo = parseMouseDownInfoFromEvent(e);
+		this.mouseDownInfo = (e.target.element?.className.indexOf('comment-range-glyph') ?? -1) >= 0 ? parseMouseDownInfoFromEvent(e) : null;
 	}
 
 	private onEditorMouseUp(e: IEditorMouseEvent): void {
@@ -1088,16 +1292,20 @@ export class CommentController implements IEditorContribution {
 		}
 	}
 
+	public getCommentsAtLine(commentRange: Range | undefined): ICommentThreadEditorWidget[] {
+		return this._commentWidgets.filter(widget => widget.getGlyphPosition() === (commentRange ? commentRange.endLineNumber : 0));
+	}
+
 	public async addOrToggleCommentAtLine(commentRange: Range | undefined, e: IEditorMouseEvent | undefined): Promise<void> {
 		// If an add is already in progress, queue the next add and process it after the current one finishes to
 		// prevent empty comment threads from being added to the same line.
 		if (!this._addInProgress) {
 			this._addInProgress = true;
 			// The widget's position is undefined until the widget has been displayed, so rely on the glyph position instead
-			const existingCommentsAtLine = this._commentWidgets.filter(widget => widget.getGlyphPosition() === (commentRange ? commentRange.endLineNumber : 0));
+			const existingCommentsAtLine = this.getCommentsAtLine(commentRange);
 			if (existingCommentsAtLine.length) {
 				const allExpanded = existingCommentsAtLine.every(widget => widget.expanded);
-				existingCommentsAtLine.forEach(allExpanded ? widget => widget.collapse() : widget => widget.expand());
+				existingCommentsAtLine.forEach(allExpanded ? widget => widget.collapse(true) : widget => widget.expand(true));
 				this.processNextThreadToAdd();
 				return;
 			} else {
@@ -1126,12 +1334,25 @@ export class CommentController implements IEditorContribution {
 		return userRange;
 	}
 
+	/**
+	 * The owners of the comment controllers that take a new comment at a range. When there are several, the user picks
+	 * which of them to add the comment with.
+	 */
+	public getCommentingOwners(range: Range): string[] {
+		// An editor that doesn't show comments, such as an embedded one, has no commenting ranges.
+		return this._commentingRangeDecorator?.getMatchedCommentAction(range).map(({ action }) => action.ownerId) ?? [];
+	}
+
 	public addCommentAtLine(range: Range | undefined, e: IEditorMouseEvent | undefined): Promise<void> {
 		const newCommentInfos = this._commentingRangeDecorator.getMatchedCommentAction(range);
 		if (!newCommentInfos.length || !this.editor?.hasModel()) {
 			this._addInProgress = false;
 			if (!newCommentInfos.length) {
-				throw new Error(`There are no commenting ranges at the current position (${range ? 'with range' : 'without range'}).`);
+				if (range) {
+					this.notificationService.error(nls.localize('comments.addCommand.error', "The cursor must be within a commenting range to add a comment."));
+				} else {
+					this.notificationService.error(nls.localize('comments.addFileCommentCommand.error', "File comments are not allowed on this file."));
+				}
 			}
 			return Promise.resolve();
 		}
@@ -1165,7 +1386,7 @@ export class CommentController implements IEditorContribution {
 				});
 			}
 		} else {
-			const { ownerId } = newCommentInfos[0]!.action;
+			const { ownerId } = newCommentInfos[0].action;
 			const clippedRange = range && newCommentInfos[0].range ? this.clipUserRangeToCommentRange(range, newCommentInfos[0].range) : range;
 			this.addCommentAtLine2(clippedRange, ownerId);
 		}
@@ -1296,12 +1517,19 @@ export class CommentController implements IEditorContribution {
 			} else {
 				this.ensureCommentingRangeReservedAmount(this.editor);
 			}
-		} else if ((!hasCommentsOrRanges || !this.commentService.isCommentingEnabled) && this._commentingRangeSpaceReserved) {
-			this._commentingRangeSpaceReserved = false;
-			const { lineDecorationsWidth, extraEditorClassName } = this.getExistingCommentEditorOptions(this.editor);
-			const newOptions = this.getWithoutCommentsEditorOptions(this.editor, extraEditorClassName, lineDecorationsWidth);
-			this.updateEditorLayoutOptions(this.editor, newOptions.extraEditorClassName, newOptions.lineDecorationsWidth);
+		} else {
+			this.releaseReservedSpace(this.editor);
 		}
+	}
+
+	private releaseReservedSpace(editor: ICodeEditor): void {
+		if (!this._commentingRangeSpaceReserved) {
+			return;
+		}
+		this._commentingRangeSpaceReserved = false;
+		const { lineDecorationsWidth, extraEditorClassName } = this.getExistingCommentEditorOptions(editor);
+		const newOptions = this.getWithoutCommentsEditorOptions(editor, extraEditorClassName, lineDecorationsWidth);
+		this.updateEditorLayoutOptions(editor, newOptions.extraEditorClassName, newOptions.lineDecorationsWidth);
 	}
 
 	private async setComments(commentInfos: ICommentInfo[]): Promise<void> {
@@ -1311,33 +1539,55 @@ export class CommentController implements IEditorContribution {
 
 		this._commentInfos = commentInfos;
 		this.tryUpdateReservedSpace();
-		// create viewzones
-		this.removeCommentWidgetsAndStoreCache();
 
 		let hasCommentingRanges = false;
+		const threadsByOwner = new Map<string, ReadonlySet<languages.CommentThread>>();
 		for (const info of this._commentInfos) {
 			if (!hasCommentingRanges && (info.commentingRanges.ranges.length > 0 || info.commentingRanges.fileComments)) {
 				hasCommentingRanges = true;
 			}
+			info.threads = info.threads.filter(thread => !thread.isDisposed);
+			threadsByOwner.set(info.uniqueOwner, new Set(info.threads));
+		}
 
+		// A thread that is still shown keeps its widget, which stays where it is, with what is being written in it. The
+		// widgets of threads that are gone, or that are shown in another way now, are created again or removed.
+		const isFloating = this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING) === 'floating';
+		const isInlineOriginal = this._commentWidgets.length > 0 && this.isEditorInlineOriginal(this.editor);
+		const keptWidgets = this.removeCommentWidgetsAndStoreCache(widget => !isInlineOriginal
+			&& (widget instanceof ReviewFloatingWidget) === isFloating
+			&& !!threadsByOwner.get(widget.uniqueOwner)?.has(widget.commentThread));
+		const generation = this._commentWidgetsGeneration;
+		for (const widget of keptWidgets) {
+			// Providers can change a thread when the comments are computed again, without reporting the change.
+			await widget.update(widget.commentThread);
+			if (generation !== this._commentWidgetsGeneration) {
+				return;
+			}
+		}
+
+		const threadsToDisplay: { uniqueOwner: string; thread: languages.CommentThread; pendingComment: languages.PendingComment | undefined; pendingEdits: { [key: number]: languages.PendingComment } | undefined }[] = [];
+		const keptThreads = new Set(keptWidgets.map(widget => widget.commentThread));
+		for (const info of this._commentInfos) {
 			const providerCacheStore = this._pendingNewCommentCache[info.uniqueOwner];
 			const providerEditsCacheStore = this._pendingEditsCache[info.uniqueOwner];
-			info.threads = info.threads.filter(thread => !thread.isDisposed);
 			for (const thread of info.threads) {
-				let pendingComment: string | undefined = undefined;
-				if (providerCacheStore) {
-					pendingComment = providerCacheStore[thread.threadId];
+				if (!keptThreads.has(thread)) {
+					threadsToDisplay.push({ uniqueOwner: info.uniqueOwner, thread, pendingComment: providerCacheStore?.[thread.threadId], pendingEdits: providerEditsCacheStore?.[thread.threadId] });
 				}
-
-				let pendingEdits: { [key: number]: string } | undefined = undefined;
-				if (providerEditsCacheStore) {
-					pendingEdits = providerEditsCacheStore[thread.threadId];
-				}
-
-				await this.displayCommentThread(info.uniqueOwner, thread, false, pendingComment, pendingEdits);
 			}
+		}
+		this.sortThreadsForDisplay(threadsToDisplay, ({ thread }) => thread.range);
+		for (const { uniqueOwner, thread, pendingComment, pendingEdits } of threadsToDisplay) {
+			await this.displayCommentThread(uniqueOwner, thread, false, pendingComment, pendingEdits, generation);
+			if (generation !== this._commentWidgetsGeneration) {
+				// Newer comments replaced these while a thread was being displayed, and show their own threads.
+				return;
+			}
+		}
+		for (const info of this._commentInfos) {
 			for (const thread of info.pendingCommentThreads ?? []) {
-				this.resumePendingComment(this.editor!.getModel()!.uri, thread);
+				this.resumePendingComment(this.editor.getModel()!.uri, thread);
 			}
 		}
 
@@ -1351,17 +1601,24 @@ export class CommentController implements IEditorContribution {
 		}
 	}
 
-	public closeWidget(): void {
-		this._commentWidgets?.forEach(widget => widget.hide());
-		if (this.editor) {
-			this.editor.focus();
-			this.editor.revealRangeInCenter(this.editor.getSelection()!);
-		}
+	public collapseAndFocusRange(threadId: string): void {
+		this._commentWidgets?.find(widget => widget.commentThread.threadId === threadId)?.collapseAndFocusRange();
 	}
 
-	private removeCommentWidgetsAndStoreCache() {
+	/**
+	 * Removes the comment widgets, keeping what is being written in them for when their threads are shown again.
+	 * @param keep Which widgets to keep instead.
+	 * @returns The widgets that are kept.
+	 */
+	private removeCommentWidgetsAndStoreCache(keep?: (widget: ICommentThreadEditorWidget) => boolean): ICommentThreadEditorWidget[] {
+		this._commentWidgetsGeneration++;
+		const keptWidgets: ICommentThreadEditorWidget[] = [];
 		if (this._commentWidgets) {
 			this._commentWidgets.forEach(zone => {
+				if (keep?.(zone)) {
+					keptWidgets.push(zone);
+					return;
+				}
 				const pendingComments = zone.getPendingComments();
 				const pendingNewComment = pendingComments.newComment;
 				const providerNewCommentCacheStore = this._pendingNewCommentCache[zone.uniqueOwner];
@@ -1375,7 +1632,7 @@ export class CommentController implements IEditorContribution {
 						lastCommentBody = lastComment.body.value;
 					}
 				}
-				if (pendingNewComment && (pendingNewComment !== lastCommentBody)) {
+				if (pendingNewComment && (pendingNewComment.body !== lastCommentBody)) {
 					if (!providerNewCommentCacheStore) {
 						this._pendingNewCommentCache[zone.uniqueOwner] = {};
 					}
@@ -1402,6 +1659,7 @@ export class CommentController implements IEditorContribution {
 			});
 		}
 
-		this._commentWidgets = [];
+		this._commentWidgets = keptWidgets;
+		return keptWidgets;
 	}
 }

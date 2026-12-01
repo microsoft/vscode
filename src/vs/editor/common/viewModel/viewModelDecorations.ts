@@ -3,26 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IDisposable } from 'vs/base/common/lifecycle';
-import { Position } from 'vs/editor/common/core/position';
-import { Range } from 'vs/editor/common/core/range';
-import { IEditorConfiguration } from 'vs/editor/common/config/editorConfiguration';
-import { IModelDecoration, ITextModel, PositionAffinity } from 'vs/editor/common/model';
-import { IViewModelLines } from 'vs/editor/common/viewModel/viewModelLines';
-import { ICoordinatesConverter, InlineDecoration, InlineDecorationType, ViewModelDecoration } from 'vs/editor/common/viewModel';
-import { filterValidationDecorations } from 'vs/editor/common/config/editorOptions';
-import { StandardTokenType } from 'vs/editor/common/encodedTokenAttributes';
-
-export interface IDecorationsViewportData {
-	/**
-	 * decorations in the viewport.
-	 */
-	readonly decorations: ViewModelDecoration[];
-	/**
-	 * inline decorations grouped by each line in the viewport.
-	 */
-	readonly inlineDecorations: InlineDecoration[][];
-}
+import { IDisposable } from '../../../base/common/lifecycle.js';
+import { Range } from '../core/range.js';
+import { IEditorConfiguration } from '../config/editorConfiguration.js';
+import { ITextModel, IModelDecoration } from '../model.js';
+import { IViewModelLines } from './viewModelLines.js';
+import { ViewModelDecoration } from './viewModelDecoration.js';
+import { IViewDecorationsCollection, IInlineModelDecorationsComputerContext, InlineModelDecorationsComputer } from './inlineDecorations.js';
+import { ICoordinatesConverter } from '../coordinatesConverter.js';
+import { filterFontDecorations, filterValidationDecorations } from '../config/editorOptions.js';
 
 export class ViewModelDecorations implements IDisposable {
 
@@ -30,207 +19,175 @@ export class ViewModelDecorations implements IDisposable {
 	private readonly model: ITextModel;
 	private readonly configuration: IEditorConfiguration;
 	private readonly _linesCollection: IViewModelLines;
-	private readonly _coordinatesConverter: ICoordinatesConverter;
 
-	private _decorationsCache: { [decorationId: string]: ViewModelDecoration };
+	private readonly _inlineDecorationsComputer: InlineModelDecorationsComputer;
 
-	private _cachedModelDecorationsResolver: IDecorationsViewportData | null;
+	private _cachedModelDecorationsResolver: IViewDecorationsCollection | null;
 	private _cachedModelDecorationsResolverViewRange: Range | null;
+	private _cachedWiderModelDecorations: WiderRangeModelDecorations | null;
 
 	constructor(editorId: number, model: ITextModel, configuration: IEditorConfiguration, linesCollection: IViewModelLines, coordinatesConverter: ICoordinatesConverter) {
 		this.editorId = editorId;
 		this.model = model;
 		this.configuration = configuration;
 		this._linesCollection = linesCollection;
-		this._coordinatesConverter = coordinatesConverter;
-		this._decorationsCache = Object.create(null);
+		const context: IInlineModelDecorationsComputerContext = {
+			getModelDecorations: (viewRange: Range, onlyMinimapDecorations: boolean, onlyMarginDecorations: boolean) => this._linesCollection.getDecorationsInRange(viewRange, this.editorId, filterValidationDecorations(this.configuration.options), filterFontDecorations(this.configuration.options), onlyMinimapDecorations, onlyMarginDecorations)
+		};
+		this._inlineDecorationsComputer = new InlineModelDecorationsComputer(context, model, coordinatesConverter);
 		this._cachedModelDecorationsResolver = null;
 		this._cachedModelDecorationsResolverViewRange = null;
+		this._cachedWiderModelDecorations = null;
 	}
 
 	private _clearCachedModelDecorationsResolver(): void {
 		this._cachedModelDecorationsResolver = null;
 		this._cachedModelDecorationsResolverViewRange = null;
+		this._cachedWiderModelDecorations = null;
 	}
 
 	public dispose(): void {
-		this._decorationsCache = Object.create(null);
+		this._inlineDecorationsComputer.reset();
 		this._clearCachedModelDecorationsResolver();
 	}
 
 	public reset(): void {
-		this._decorationsCache = Object.create(null);
+		this._inlineDecorationsComputer.reset();
 		this._clearCachedModelDecorationsResolver();
 	}
 
 	public onModelDecorationsChanged(): void {
-		this._decorationsCache = Object.create(null);
+		this._inlineDecorationsComputer.onModelDecorationsChanged();
 		this._clearCachedModelDecorationsResolver();
 	}
 
 	public onLineMappingChanged(): void {
-		this._decorationsCache = Object.create(null);
+		this._inlineDecorationsComputer.onLineMappingChanged();
 
 		this._clearCachedModelDecorationsResolver();
 	}
 
-	private _getOrCreateViewModelDecoration(modelDecoration: IModelDecoration): ViewModelDecoration {
-		const id = modelDecoration.id;
-		let r = this._decorationsCache[id];
-		if (!r) {
-			const modelRange = modelDecoration.range;
-			const options = modelDecoration.options;
-			let viewRange: Range;
-			if (options.isWholeLine) {
-				const start = this._coordinatesConverter.convertModelPositionToViewPosition(new Position(modelRange.startLineNumber, 1), PositionAffinity.Left, false, true);
-				const end = this._coordinatesConverter.convertModelPositionToViewPosition(new Position(modelRange.endLineNumber, this.model.getLineMaxColumn(modelRange.endLineNumber)), PositionAffinity.Right);
-				viewRange = new Range(start.lineNumber, start.column, end.lineNumber, end.column);
-			} else {
-				// For backwards compatibility reasons, we want injected text before any decoration.
-				// Thus, move decorations to the right.
-				viewRange = this._coordinatesConverter.convertModelRangeToViewRange(modelRange, PositionAffinity.Right);
-			}
-			r = new ViewModelDecoration(viewRange, options);
-			this._decorationsCache[id] = r;
-		}
-		return r;
-	}
-
 	public getMinimapDecorationsInRange(range: Range): ViewModelDecoration[] {
-		return this._getDecorationsInRange(range, true, false).decorations;
+		return this._inlineDecorationsComputer.getDecorations(range, true, false).decorations;
 	}
 
-	public getDecorationsViewportData(viewRange: Range): IDecorationsViewportData {
+	public getDecorationsViewportData(viewRange: Range): IViewDecorationsCollection {
 		let cacheIsValid = (this._cachedModelDecorationsResolver !== null);
 		cacheIsValid = cacheIsValid && (viewRange.equalsRange(this._cachedModelDecorationsResolverViewRange));
 		if (!cacheIsValid) {
-			this._cachedModelDecorationsResolver = this._getDecorationsInRange(viewRange, false, false);
+			const modelDecorations = this._getModelDecorationsFromWiderRange(viewRange);
+			this._cachedModelDecorationsResolver = (modelDecorations
+				? this._inlineDecorationsComputer.getDecorationsFromModelDecorations(viewRange, modelDecorations)
+				: this._inlineDecorationsComputer.getDecorations(viewRange, false, false)
+			);
 			this._cachedModelDecorationsResolverViewRange = viewRange;
 		}
 		return this._cachedModelDecorationsResolver!;
 	}
 
-	public getInlineDecorationsOnLine(lineNumber: number, onlyMinimapDecorations: boolean = false, onlyMarginDecorations: boolean = false): InlineDecoration[] {
+	/**
+	 * Scrolling asks for the decorations of a different viewport on every frame. So when only the viewport moved
+	 * since the last query, this reads the model decorations of a range one viewport height beyond each side of it,
+	 * and answers the next viewports inside that range from them, without querying the model again.
+	 * Returns the model decorations of `viewRange`, or `null` to read them from the model for exactly `viewRange`:
+	 * after decorations or the line mapping changed (typing), so that changes don't pay for the wider range.
+	 */
+	private _getModelDecorationsFromWiderRange(viewRange: Range): IModelDecoration[] | null {
+		const modelRange = this._linesCollection.getDecorationsModelRange(viewRange);
+		if (!modelRange) {
+			return null;
+		}
+		const filterOutValidation = filterValidationDecorations(this.configuration.options);
+		const filterFonts = filterFontDecorations(this.configuration.options);
+		if (this._cachedWiderModelDecorations?.covers(modelRange, filterOutValidation, filterFonts)) {
+			return this._cachedWiderModelDecorations.getDecorationsInRange(modelRange);
+		}
+
+		const previousViewRange = this._cachedModelDecorationsResolverViewRange;
+		if (!previousViewRange || viewRange.startLineNumber > previousViewRange.endLineNumber || viewRange.endLineNumber < previousViewRange.startLineNumber) {
+			// Something changed since the last query, or the viewport jumped by more than its height.
+			return null;
+		}
+		const viewportLineCount = viewRange.endLineNumber - viewRange.startLineNumber + 1;
+		const startLineNumber = Math.max(1, viewRange.startLineNumber - viewportLineCount);
+		const endLineNumber = Math.min(this._linesCollection.getViewLineCount(), viewRange.endLineNumber + viewportLineCount);
+		const widerViewRange = new Range(startLineNumber, this._linesCollection.getViewLineMinColumn(startLineNumber), endLineNumber, this._linesCollection.getViewLineMaxColumn(endLineNumber));
+		const widerModelRange = this._linesCollection.getDecorationsModelRange(widerViewRange);
+		if (!widerModelRange || !widerModelRange.containsRange(modelRange)) {
+			this._cachedWiderModelDecorations = null;
+			return null;
+		}
+		const modelDecorations = this._linesCollection.getDecorationsInRange(widerViewRange, this.editorId, filterOutValidation, filterFonts, false, false);
+		this._cachedWiderModelDecorations = new WiderRangeModelDecorations(this.model, widerModelRange, modelDecorations, filterOutValidation, filterFonts);
+		return this._cachedWiderModelDecorations.getDecorationsInRange(modelRange);
+	}
+
+	public getDecorationsOnLine(lineNumber: number, onlyMinimapDecorations: boolean = false, onlyMarginDecorations: boolean = false): IViewDecorationsCollection {
 		const range = new Range(lineNumber, this._linesCollection.getViewLineMinColumn(lineNumber), lineNumber, this._linesCollection.getViewLineMaxColumn(lineNumber));
-		return this._getDecorationsInRange(range, onlyMinimapDecorations, onlyMarginDecorations).inlineDecorations[0];
+		return this._inlineDecorationsComputer.getDecorations(range, onlyMinimapDecorations, onlyMarginDecorations);
 	}
-
-	private _getDecorationsInRange(viewRange: Range, onlyMinimapDecorations: boolean, onlyMarginDecorations: boolean): IDecorationsViewportData {
-		const modelDecorations = this._linesCollection.getDecorationsInRange(viewRange, this.editorId, filterValidationDecorations(this.configuration.options), onlyMinimapDecorations, onlyMarginDecorations);
-		const startLineNumber = viewRange.startLineNumber;
-		const endLineNumber = viewRange.endLineNumber;
-
-		const decorationsInViewport: ViewModelDecoration[] = [];
-		let decorationsInViewportLen = 0;
-		const inlineDecorations: InlineDecoration[][] = [];
-		for (let j = startLineNumber; j <= endLineNumber; j++) {
-			inlineDecorations[j - startLineNumber] = [];
-		}
-
-		for (let i = 0, len = modelDecorations.length; i < len; i++) {
-			const modelDecoration = modelDecorations[i];
-			const decorationOptions = modelDecoration.options;
-
-			if (!isModelDecorationVisible(this.model, modelDecoration)) {
-				continue;
-			}
-
-			const viewModelDecoration = this._getOrCreateViewModelDecoration(modelDecoration);
-			const viewRange = viewModelDecoration.range;
-
-			decorationsInViewport[decorationsInViewportLen++] = viewModelDecoration;
-
-			if (decorationOptions.inlineClassName) {
-				const inlineDecoration = new InlineDecoration(viewRange, decorationOptions.inlineClassName, decorationOptions.inlineClassNameAffectsLetterSpacing ? InlineDecorationType.RegularAffectingLetterSpacing : InlineDecorationType.Regular);
-				const intersectedStartLineNumber = Math.max(startLineNumber, viewRange.startLineNumber);
-				const intersectedEndLineNumber = Math.min(endLineNumber, viewRange.endLineNumber);
-				for (let j = intersectedStartLineNumber; j <= intersectedEndLineNumber; j++) {
-					inlineDecorations[j - startLineNumber].push(inlineDecoration);
-				}
-			}
-			if (decorationOptions.beforeContentClassName) {
-				if (startLineNumber <= viewRange.startLineNumber && viewRange.startLineNumber <= endLineNumber) {
-					const inlineDecoration = new InlineDecoration(
-						new Range(viewRange.startLineNumber, viewRange.startColumn, viewRange.startLineNumber, viewRange.startColumn),
-						decorationOptions.beforeContentClassName,
-						InlineDecorationType.Before
-					);
-					inlineDecorations[viewRange.startLineNumber - startLineNumber].push(inlineDecoration);
-				}
-			}
-			if (decorationOptions.afterContentClassName) {
-				if (startLineNumber <= viewRange.endLineNumber && viewRange.endLineNumber <= endLineNumber) {
-					const inlineDecoration = new InlineDecoration(
-						new Range(viewRange.endLineNumber, viewRange.endColumn, viewRange.endLineNumber, viewRange.endColumn),
-						decorationOptions.afterContentClassName,
-						InlineDecorationType.After
-					);
-					inlineDecorations[viewRange.endLineNumber - startLineNumber].push(inlineDecoration);
-				}
-			}
-		}
-
-		return {
-			decorations: decorationsInViewport,
-			inlineDecorations: inlineDecorations
-		};
-	}
-}
-
-export function isModelDecorationVisible(model: ITextModel, decoration: IModelDecoration): boolean {
-	if (decoration.options.hideInCommentTokens && isModelDecorationInComment(model, decoration)) {
-		return false;
-	}
-
-	if (decoration.options.hideInStringTokens && isModelDecorationInString(model, decoration)) {
-		return false;
-	}
-
-	return true;
-}
-
-export function isModelDecorationInComment(model: ITextModel, decoration: IModelDecoration): boolean {
-	return testTokensInRange(
-		model,
-		decoration.range,
-		(tokenType) => tokenType === StandardTokenType.Comment
-	);
-}
-
-export function isModelDecorationInString(model: ITextModel, decoration: IModelDecoration): boolean {
-	return testTokensInRange(
-		model,
-		decoration.range,
-		(tokenType) => tokenType === StandardTokenType.String
-	);
 }
 
 /**
- * Calls the callback for every token that intersects the range.
- * If the callback returns `false`, iteration stops and `false` is returned.
- * Otherwise, `true` is returned.
+ * The model decorations of a model range, from which those of the model ranges inside it are read without querying the model.
+ * Like the decorations of the last viewport, these are not refreshed when the model moves its tracked ranges, which it does
+ * without notifying, and which render nothing.
  */
-function testTokensInRange(model: ITextModel, range: Range, callback: (tokenType: StandardTokenType) => boolean): boolean {
-	for (let lineNumber = range.startLineNumber; lineNumber <= range.endLineNumber; lineNumber++) {
-		const lineTokens = model.tokenization.getLineTokens(lineNumber);
-		const isFirstLine = lineNumber === range.startLineNumber;
-		const isEndLine = lineNumber === range.endLineNumber;
+class WiderRangeModelDecorations {
 
-		let tokenIdx = isFirstLine ? lineTokens.findTokenIndexAtOffset(range.startColumn - 1) : 0;
-		while (tokenIdx < lineTokens.getCount()) {
-			if (isEndLine) {
-				const startOffset = lineTokens.getStartOffset(tokenIdx);
-				if (startOffset > range.endColumn - 1) {
-					break;
-				}
-			}
+	private readonly _versionId: number;
 
-			const callbackResult = callback(lineTokens.getStandardTokenType(tokenIdx));
-			if (!callbackResult) {
-				return false;
-			}
-			tokenIdx++;
-		}
+	constructor(
+		private readonly _model: ITextModel,
+		private readonly _modelRange: Range,
+		private readonly _modelDecorations: IModelDecoration[],
+		private readonly _filterOutValidation: boolean,
+		private readonly _filterFontDecorations: boolean,
+	) {
+		this._versionId = _model.getVersionId();
 	}
-	return true;
+
+	/**
+	 * Whether these can tell the decorations of `modelRange`: the model's text did not change since they were read
+	 * (edits notify decoration changes only after the content change), they were read with the same filters,
+	 * and `modelRange` is inside the range they were read for.
+	 */
+	public covers(modelRange: Range, filterOutValidation: boolean, filterFontDecorations: boolean): boolean {
+		return (
+			this._model.getVersionId() === this._versionId
+			&& filterOutValidation === this._filterOutValidation
+			&& filterFontDecorations === this._filterFontDecorations
+			&& this._modelRange.containsRange(modelRange)
+		);
+	}
+
+	/**
+	 * The decorations that the model returns for `modelRange`, a range this {@link covers}, in the same order:
+	 * those that intersect or touch it. `null` when the model's sources of decorations could disagree on it.
+	 */
+	public getDecorationsInRange(modelRange: Range): IModelDecoration[] | null {
+		const { startLineNumber, startColumn, endLineNumber, endColumn } = modelRange;
+		const endsInsideLine = (endColumn < this._model.getLineMaxColumn(endLineNumber));
+		const result: IModelDecoration[] = [];
+		for (const decoration of this._modelDecorations) {
+			const range = decoration.range;
+			if (range.startLineNumber > endLineNumber || (range.startLineNumber === endLineNumber && range.startColumn > endColumn)) {
+				continue;
+			}
+			if (range.endLineNumber < startLineNumber || (range.endLineNumber === startLineNumber && range.endColumn < startColumn)) {
+				continue;
+			}
+			if (endsInsideLine && range.startLineNumber === endLineNumber && range.startColumn === endColumn) {
+				// Bracket pair colorization stops at the first node that reaches the end of the range,
+				// so it may leave out a bracket that starts exactly there (at a wrapped line's end).
+				return null;
+			}
+			if (range.endLineNumber === startLineNumber && range.endColumn === startColumn && !range.isEmpty()) {
+				// Font token decorations leave out those that end exactly at the start of the range.
+				return null;
+			}
+			result.push(decoration);
+		}
+		return result;
+	}
 }

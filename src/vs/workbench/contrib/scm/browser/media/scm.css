@@ -38,6 +38,7 @@
 	height: 100%;
 	align-items: center;
 	flex-flow: nowrap;
+	box-shadow: var(--vscode-shadow-sm);
 }
 
 .scm-view.hide-provider-counts .scm-provider > .count,
@@ -45,26 +46,35 @@
 	display: none;
 }
 
-.scm-view .scm-provider > .label {
-	flex: 1;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	min-width: 50px;
+.scm-view .scm-provider > .codicon {
+	padding-right: 2px;
 }
 
-.scm-view .scm-provider > .label > .name {
+.scm-view .scm-provider > .monaco-icon-label {
+	min-width: 0;
+	flex: 0 1 auto;
+}
+
+.scm-view .scm-provider > .monaco-icon-label .monaco-icon-name-container {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.scm-view .scm-provider .monaco-highlighted-label {
+	display: flex;
+	align-items: center;
 	font-weight: bold;
 }
 
-.scm-view .scm-provider > .label > .description {
-	opacity: 0.7;
-	margin-left: 0.5em;
-	font-size: 0.9em;
+.scm-view .scm-provider > .actions {
+	min-width: 24px;
+	flex: 1 10000 auto;
+	overflow: hidden;
 }
 
-.scm-view .scm-provider > .actions {
-	overflow: hidden;
-	justify-content: flex-end;
+.scm-view .scm-provider > .actions .actions-container {
+	justify-content: end;
 }
 
 /**
@@ -77,8 +87,22 @@
 	align-items: center;
 }
 
-.scm-view .scm-provider > .actions > .monaco-toolbar > .monaco-action-bar > .actions-container > .action-item:nth-child(1) {
-	min-width: 20px;
+.scm-view .scm-provider > .actions > .monaco-toolbar > .monaco-action-bar > .actions-container > .action-item.scm-status-bar-action {
+	.action-label > span:not(.codicon) {
+		margin-left: 2px;
+	}
+}
+
+.scm-view .scm-provider > .actions > .monaco-toolbar > .monaco-action-bar > .actions-container > .action-item.scm-status-bar-action > .action-label > .codicon {
+	display: inline-block;
+	vertical-align: middle;
+}
+
+.scm-view .scm-provider > .actions > .monaco-toolbar > .monaco-action-bar > .actions-container > .action-item.scm-status-bar-action > .action-label > span:not(.codicon) {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
 }
 
 .scm-view .scm-provider > .actions > .monaco-toolbar > .monaco-action-bar > .actions-container  > .action-item > .action-label,
@@ -90,7 +114,6 @@
 }
 
 .scm-view .scm-provider > .actions > .monaco-toolbar > .monaco-action-bar > .actions-container  > .action-item > .action-label > .codicon {
-	font-size: 12px;
 	justify-content: center;
 }
 
@@ -110,15 +133,16 @@
 	line-height: 22px;
 }
 
-.scm-view .monaco-list-row .history,
-.scm-view .monaco-list-row .history-item-group,
+.scm-view .monaco-list-row .monaco-icon-label-container {
+	height: 22px;
+}
+
 .scm-view .monaco-list-row .resource-group {
 	display: flex;
 	height: 100%;
 	align-items: center;
 }
 
-.scm-view .monaco-list-row .history-item-group .monaco-icon-label,
 .scm-view .monaco-list-row .history-item .monaco-icon-label {
 	flex-grow: 1;
 	align-items: center;
@@ -129,49 +153,100 @@
 	align-items: center;
 }
 
-.scm-view .monaco-list-row .history-item .stats-container {
+.scm-view .monaco-list-row .monaco-tl-twistie:not(.collapsed) + .monaco-tl-contents > .history-item > .graph-container > svg > path:last-of-type {
+	stroke-width: 3px;
+}
+
+.scm-view .monaco-list-row .history-item > .graph-container {
 	display: flex;
-	font-size: 11px;
-	line-height: 11px;
-	margin-left: 6px;
+	flex-shrink: 0;
+	height: 22px;
+}
+
+.scm-view .monaco-list-row .history-item > .graph-container.current > .graph > circle:last-child,
+.scm-view .monaco-list-row .history-item > .graph-container.incoming-changes > .graph > circle:last-child,
+.scm-view .monaco-list-row .history-item > .graph-container.outgoing-changes > .graph > circle:last-child {
+	fill: var(--vscode-sideBar-background);
+}
+
+.scm-view .monaco-list-row:hover .history-item > .graph-container.current > .graph > circle:last-child,
+.scm-view .monaco-list-row:hover .history-item > .graph-container.incoming-changes > .graph > circle:last-child,
+.scm-view .monaco-list-row:hover .history-item > .graph-container.outgoing-changes > .graph > circle:last-child {
+	fill: var(--vscode-list-hoverBackground);
+}
+
+.scm-view .monaco-list-row .history-item > .graph-container > .graph > circle {
+	stroke: var(--vscode-sideBar-background);
+}
+
+.scm-view .monaco-list-row:hover .history-item > .graph-container > .graph > circle:first-of-type {
+	stroke: transparent;
+}
+
+.scm-view .monaco-list-row:hover .history-item > .graph-container > .graph > circle:nth-of-type(2) {
+	stroke: var(--vscode-list-hoverBackground);
+}
+
+.scm-view .monaco-list-row.focused.selected .history-item > .graph-container > .graph > circle:first-of-type {
+	stroke: transparent !important;
+}
+
+.scm-view.scm-history-view > .monaco-list:focus .monaco-list-row.selected .history-item > .graph-container > .graph > circle:nth-of-type(2) {
+	stroke: var(--vscode-list-activeSelectionBackground);
+}
+
+.scm-view.scm-history-view > .monaco-list:focus .monaco-list-row.selected .history-item > .graph-container.incoming-changes > .graph > circle:last-child,
+.scm-view.scm-history-view > .monaco-list:focus .monaco-list-row.selected .history-item > .graph-container.outgoing-changes > .graph > circle:last-child {
+	fill: var(--vscode-list-activeSelectionBackground);
+}
+
+.scm-view.scm-history-view > .monaco-list .monaco-list-row.focused .history-item > .graph-container > .graph > circle:nth-of-type(2) {
+	stroke: var(--vscode-list-inactiveSelectionBackground);
+}
+
+.scm-view.scm-history-view > .monaco-list .monaco-list-row.focused .history-item > .graph-container.incoming-changes > .graph > circle:last-child,
+.scm-view.scm-history-view > .monaco-list .monaco-list-row.focused .history-item > .graph-container.outgoing-changes > .graph > circle:last-child {
+	fill: var(--vscode-list-inactiveSelectionBackground);
+}
+
+.scm-view .monaco-list-row .history-item > .label-container {
+	display: flex;
+	flex-shrink: 0;
+	margin-left: 4px;
 	gap: 4px;
 }
 
-.scm-view .monaco-list-row .history-item .stats-container {
-	min-height: 18px;
-	padding: 0 4px;
-	border-radius: 2px;
-	border: 1px solid var(--vscode-scm-historyItemStatisticsBorder);
-}
-
-.scm-view .monaco-list-row.focused .history-item .stats-container,
-.scm-view .monaco-list-row.selected .history-item .stats-container {
-	border: 1px solid var(--vscode-scm-historyItemSelectedStatisticsBorder);
-}
-
-.scm-view .monaco-list-row .history-item .stats-container > .files-label,
-.scm-view .monaco-list-row .history-item .stats-container > .insertions-label,
-.scm-view .monaco-list-row .history-item .stats-container > .deletions-label {
+.scm-view .monaco-list-row .history-item > .label-container > .label {
 	display: flex;
 	align-items: center;
-	opacity: 0.75;
+	border-radius: 10px;
+	line-height: 18px;
 }
 
-.scm-view .monaco-list-row .history-item .stats-container > .insertions-label {
-	color: var(--vscode-scm-historyItemAdditionsForeground);
+.scm-view .monaco-list-row .history-item > .label-container > .label > .count {
+	font-size: 12px;
+	margin-left: 0;
+	padding-left: 4px;
 }
 
-.scm-view .monaco-list-row .history-item .stats-container > .deletions-label {
-	color: var(--vscode-scm-historyItemDeletionsForeground);
+.scm-view .monaco-list-row .history-item > .label-container > .label > .codicon {
+	color: inherit !important;
+	padding: 1px;
 }
 
-.scm-view .monaco-list-row .history-item .stats-container.hidden,
-.scm-view .monaco-list-row .history-item .stats-container > .insertions-label.hidden,
-.scm-view .monaco-list-row .history-item .stats-container > .deletions-label.hidden {
-	display: none;
+.scm-view .monaco-list-row .history-item > .label-container > .label > .codicon.codicon-git-branch {
+	font-size: 12px;
+	padding: 3px;
 }
 
-.scm-view .monaco-list-row .history-item-group .monaco-icon-label .icon-container,
+.scm-view .monaco-list-row .history-item > .label-container > .label > .description {
+	font-size: 12px;
+	padding-right: 4px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100px;
+}
+
 .scm-view .monaco-list-row .history-item .monaco-icon-label .icon-container {
 	display: flex;
 	padding-right: 4px;
@@ -183,35 +258,18 @@
 	border-radius: 14px;
 }
 
-.scm-view .monaco-list-row .separator-container {
-	display: flex;
-	align-items: center;
-	padding-left: 11px;
+.scm-view .monaco-list-row .history-item .monaco-icon-label.history-item-current .label-name {
+	font-weight: 600;
 }
 
-.scm-view .monaco-list-row .separator-container .label-name {
-	font-size: 10px;
+.scm-view .monaco-list-row .history-item .monaco-icon-label.history-item-current .label-description {
+	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.scm-view .monaco-list-row.focused .separator-container .label-name,
-.scm-view .monaco-list-row.selected .separator-container .label-name {
-	color: var(--vscode-foreground);
+.scm-view .monaco-list-row .history-item > .actions {
+	margin-left: 4px;
 }
 
-.scm-view .monaco-list-row .separator-container .separator {
-	display: flex;
-	flex-grow: 1;
-	height: 0;
-	margin-left: 6px;
-	border-top: 1px solid var(--vscode-sideBar-border);
-}
-
-.scm-view .monaco-list-row .separator-container .actions {
-	padding-left: 6px;
-}
-
-.scm-view .monaco-list-row .history > .name,
-.scm-view .monaco-list-row .history-item-group > .name,
 .scm-view .monaco-list-row .resource-group > .name {
 	flex: 1;
 	overflow: hidden;
@@ -232,8 +290,66 @@
 	overflow: hidden;
 }
 
-.scm-view .monaco-list-row .resource > .name > .monaco-icon-label::after {
+/* Like the file badges in iconlabel.css, status letters are dimmed and use the selection foreground in a focused list. */
+.scm-view .scm-structural-change-status {
+	opacity: 0.75;
+}
+
+.scm-view .monaco-list:focus .monaco-list-row.selected .scm-structural-change-status {
+	color: inherit;
+}
+
+/*
+ * Center the final status letter and count digit on the trailing control column.
+ * See https://github.com/microsoft/vscode/issues/346073
+ */
+.scm-view .monaco-list-row .resource > .name > .monaco-icon-label::after,
+.scm-view .monaco-list-row .resource > .name > .monaco-icon-label > .monaco-decoration-badge-content,
+.scm-view .monaco-list-row .history-item-change > .label-container > .monaco-icon-label::after,
+.scm-view .scm-structural-change-status,
+.scm-view .monaco-list-row .resource-group > .count {
 	margin-right: 3px;
+}
+
+.scm-view .monaco-list-row .resource-group > .count > .monaco-count-badge {
+	position: relative;
+	isolation: isolate;
+	min-width: 0;
+	padding-inline: calc((var(--vscode-spacing-size160) - 1ch) / 2);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Keep the minimum badge circular without shifting its centered text. */
+.scm-view .monaco-list-row .resource-group > .count > .monaco-count-badge::before {
+	content: '';
+	position: absolute;
+	z-index: -1;
+	top: 0;
+	left: 50%;
+	transform: translateX(-50%);
+	height: 100%;
+	min-width: 100%;
+	aspect-ratio: 1;
+	border-radius: inherit;
+	background-color: var(--vscode-badge-background);
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.scm-view .monaco-list-row .resource > .name > .monaco-icon-label.monaco-decoration-text-badge::after,
+.scm-view .monaco-list-row .resource > .name > .monaco-icon-label > .monaco-decoration-badge-content,
+.scm-view .scm-structural-change-status {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	flex-shrink: 0;
+	min-width: var(--vscode-spacing-size160);
+	height: var(--vscode-spacing-size160);
+	margin-block: auto;
+	white-space: nowrap;
+	font-size: var(--vscode-fontSize-label2);
+	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
 .scm-view .monaco-list-row .resource > .decoration-icon {
@@ -255,9 +371,8 @@
 
 .scm-view .monaco-list .monaco-list-row .resource-group > .actions,
 .scm-view .monaco-list .monaco-list-row .resource > .name > .monaco-icon-label > .actions,
-.scm-view .monaco-list .monaco-list-row .separator-container > .actions,
-.scm-view .monaco-list .monaco-list-row .history-item-group > .actions,
-.scm-view .monaco-list .monaco-list-row .history-item > .actions {
+.scm-view .monaco-list .monaco-list-row .history-item > .actions,
+.scm-view .monaco-list .monaco-list-row .history-item-change > .label-container > .monaco-icon-label > .actions {
 	display: none;
 	max-width: fit-content;
 }
@@ -267,12 +382,10 @@
 .scm-view .monaco-list .monaco-list-row:hover .resource > .name > .monaco-icon-label > .actions,
 .scm-view .monaco-list .monaco-list-row.focused .resource > .name > .monaco-icon-label > .actions,
 .scm-view .monaco-list:not(.selection-multiple) .monaco-list-row .resource:hover > .actions,
-.scm-view .monaco-list .monaco-list-row:hover .separator-container > .actions,
-.scm-view .monaco-list .monaco-list-row.focused .separator-container > .actions,
-.scm-view .monaco-list .monaco-list-row:hover .history-item-group > .actions,
-.scm-view .monaco-list .monaco-list-row.focused .history-item-group > .actions,
 .scm-view .monaco-list .monaco-list-row:hover .history-item > .actions,
-.scm-view .monaco-list .monaco-list-row.focused .history-item > .actions {
+.scm-view .monaco-list .monaco-list-row.focused .history-item > .actions,
+.scm-view .monaco-list .monaco-list-row:hover .history-item-change > .label-container > .monaco-icon-label > .actions,
+.scm-view .monaco-list .monaco-list-row.focused .history-item-change > .label-container > .monaco-icon-label > .actions {
 	display: block;
 }
 
@@ -291,8 +404,6 @@
 .scm-view.show-actions > .monaco-list .monaco-list-row .scm-input > .scm-editor > .actions,
 .scm-view.show-actions > .monaco-list .monaco-list-row .resource-group > .actions,
 .scm-view.show-actions > .monaco-list .monaco-list-row .resource > .name > .monaco-icon-label > .actions,
-.scm-view.show-actions > .monaco-list .monaco-list-row .separator-container > .actions,
-.scm-view.show-actions > .monaco-list .monaco-list-row .history-item-group > .actions,
 .scm-view.show-actions > .monaco-list .monaco-list-row .history-item > .actions {
 	display: block;
 }
@@ -325,24 +436,11 @@
 }
 
 .scm-view .scm-editor-container .monaco-editor {
-	border-radius: 2px;
+	border-radius: 4px;
 }
 
-.scm-view .scm-editor-container .monaco-editor .selected-text {
-	background-color: rgba(var(--vscode-input-background), 0.4);
-	border-radius: 0;
-}
-
-.scm-view .scm-editor-container .monaco-editor .focused .selected-text {
-	background-color: var(--vscode-selection-background, var(--vscode-editor-selectionBackground));
-}
-
-.scm-view .scm-editor-container .monaco-editor .view-line span.inline-selected-text {
-	color: var(--vscode-input-foreground);
-}
-
-.scm-view .scm-editor-container .monaco-editor-background {
-	background-color: var(--vscode-input-background);
+.scm-view .scm-editor-container .monaco-editor .overflow-guard {
+	border-radius: 4px;
 }
 
 .scm-view .scm-editor {
@@ -353,7 +451,100 @@
 	box-sizing: border-box;
 	border: 1px solid var(--vscode-input-border, transparent);
 	background-color: var(--vscode-input-background);
-	border-radius: 2px;
+	border-radius: 4px;
+}
+
+/* Repository notice: a neutral card above the input, bordered like the input, with its
+	close action at the top right and its action at the bottom right */
+.scm-view .scm-repository-notice-container {
+	box-sizing: border-box;
+	padding: var(--vscode-spacing-size40) 0 var(--vscode-spacing-size40) 11px;
+}
+
+.scm-view .scm-repository-notice {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	grid-template-areas:
+		"icon message dismiss"
+		"action action action";
+	column-gap: var(--vscode-spacing-size80);
+	row-gap: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size100);
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+	line-height: 18px;
+	white-space: normal;
+}
+
+/* One line tall, so the icon centers on the first line of the message */
+.scm-view .scm-repository-notice-icon {
+	grid-area: icon;
+	display: flex;
+	align-items: center;
+	height: 1lh;
+	color: var(--vscode-icon-foreground);
+}
+
+.scm-view .scm-repository-notice-message {
+	grid-area: message;
+	min-width: 0;
+	overflow-wrap: break-word;
+}
+
+.scm-view .scm-repository-notice-message p {
+	margin: 0;
+}
+
+.scm-view .scm-repository-notice-message strong {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.scm-view .scm-repository-notice-dismiss {
+	grid-area: dismiss;
+	align-self: start;
+	margin-right: calc(-1 * var(--vscode-spacing-size40));
+}
+
+/* A compact close button, one line tall so it lines up with the first line of the message */
+.scm-view .scm-repository-notice-dismiss .action-label {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--vscode-spacing-size200);
+	height: 1lh;
+	padding: 0;
+	border-radius: var(--vscode-cornerRadius-small);
+	color: var(--vscode-descriptionForeground);
+}
+
+.scm-view .scm-repository-notice-dismiss .action-label:hover {
+	color: var(--vscode-foreground);
+}
+
+/* `.monaco-workbench .codicon` sizes the glyph directly, so this out-ranks it. The glyph is the button itself, so it keeps the line height of the message to stay one line tall */
+.monaco-workbench .scm-view .scm-repository-notice-dismiss .codicon[class*='codicon-'] {
+	font-size: var(--vscode-codiconFontSize-compact);
+	line-height: inherit;
+	color: inherit;
+}
+
+.scm-view .scm-repository-notice-action {
+	grid-area: action;
+	justify-self: end;
+}
+
+.scm-view .scm-repository-notice-action .monaco-button {
+	width: auto;
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size100);
+	white-space: nowrap;
+}
+
+.monaco-workbench.hc-black .scm-view .scm-repository-notice,
+.monaco-workbench.hc-light .scm-view .scm-repository-notice {
+	border-color: var(--vscode-contrastBorder);
+	background-color: transparent;
 }
 
 .scm-view .button-container {
@@ -484,22 +675,6 @@
 	margin-top: 1px;
 }
 
-.scm-view .scm-editor-placeholder {
-	position: absolute;
-	pointer-events: none;
-	z-index: 1;
-	padding: 2px 6px;
-	box-sizing: border-box;
-	overflow: hidden;
-	white-space: nowrap;
-	text-overflow: ellipsis;
-	color: var(--vscode-input-placeholderForeground);
-}
-
-.scm-view .scm-editor-placeholder.hidden {
-	display: none;
-}
-
 .scm-view .scm-editor-container .monaco-editor-background,
 .scm-view .scm-editor-container .monaco-editor,
 .scm-view .scm-editor-container .monaco-editor .margin,
@@ -514,13 +689,293 @@
 	color: var(--vscode-input-foreground);
 }
 
+.scm-view .scm-editor-container .placeholder-text.mtk1 {
+	color: var(--vscode-input-placeholderForeground);
+}
+
 /* Repositories */
 
-.scm-repositories-view .scm-provider {
-	margin: 0 12px 0 20px;
+.scm-repositories-view .monaco-list .monaco-list-row .scm-artifact-group > .actions,
+.scm-repositories-view .monaco-list .monaco-list-row .scm-artifact > .actions {
+	display: none;
+	max-width: fit-content;
+}
+
+.scm-repositories-view .monaco-list .monaco-list-row:hover .scm-artifact-group > .actions,
+.scm-repositories-view .monaco-list .monaco-list-row.focused .scm-artifact-group > .actions,
+.scm-repositories-view .monaco-list .monaco-list-row:hover .scm-artifact > .actions,
+.scm-repositories-view .monaco-list .monaco-list-row.focused .scm-artifact > .actions {
+	display: block;
+}
+
+.scm-view.scm-repositories-view .monaco-highlighted-label {
+	font-weight: normal;
+}
+
+.scm-repositories-view .scm-artifact-group,
+.scm-repositories-view .scm-artifact {
+	display: flex;
+	align-items: center;
+
+	.icon {
+		margin-right: 2px;
+	}
+}
+
+.scm-repositories-view .scm-artifact-group .monaco-icon-label,
+.scm-repositories-view .scm-artifact .monaco-icon-label {
+	flex-grow: 1;
+}
+
+.scm-repositories-view .scm-artifact-group .monaco-highlighted-label,
+.scm-repositories-view .scm-artifact .monaco-highlighted-label {
+	display: flex;
+	align-items: center;
+}
+
+.scm-repositories-view .scm-artifact .monaco-icon-description-container {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.scm-repositories-view .scm-artifact .timestamp-container {
+	flex-shrink: 0;
+	margin-left: 2px;
+	margin-right: 4px;
+	opacity: 0.5;
+}
+
+.scm-repositories-view .scm-artifact .timestamp-container.duplicate {
+	height: 22px;
+	min-width: 6px;
+	border-left: 1px solid currentColor;
+	opacity: 0.25;
+
+	.timestamp {
+		display: none;
+	}
+}
+
+.scm-repositories-view .monaco-list .monaco-list-row:hover .scm-artifact .timestamp-container.duplicate {
+	border-left: 0;
+	opacity: 0.5;
+
+	.timestamp {
+		display: block;
+	}
+}
+
+/* History item hover */
+
+.monaco-hover.history-item-hover .history-item-hover-container > .rendered-markdown:first-child > p {
+	margin-top: 4px;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container > .rendered-markdown:last-child p {
+	margin-bottom: 2px !important;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container > .rendered-markdown:last-child p span:not(.codicon) {
+	padding: 2px 0;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container > .rendered-markdown hr {
+	margin-top: 4px;
+	margin-bottom: 4px;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container > .rendered-markdown > p {
+	margin: 4px 0;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container > .history-item-hover-references > p {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container > .history-item-hover-references > p > span {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container span:not(.codicon) {
+	margin-bottom: 0 !important;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container p > span > span.codicon.codicon-git-branch {
+	font-size: 12px;
+	margin-bottom: 2px !important;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container p > span > span.codicon.codicon-tag,
+.monaco-hover.history-item-hover .history-item-hover-container p > span > span.codicon.codicon-target {
+	font-size: 14px;
+	margin-bottom: 2px !important;
+}
+
+.monaco-hover.history-item-hover .history-item-hover-container p > span > span.codicon.codicon-cloud {
+	font-size: 14px;
+	margin-bottom: 1px !important;
+}
+
+/* Graph */
+
+.pane-header .scm-graph-view-badge-container {
+	display: flex;
+	align-items: center;
+	min-width: fit-content;
+}
+
+.pane-header .scm-graph-view-badge-container > .scm-graph-view-badge.monaco-count-badge.long {
+	background-color: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	border: 1px solid var(--vscode-contrastBorder);
+	margin: 0 6px;
+	padding: 2px 4px;
+}
+
+.monaco-workbench .part.sidebar > .title > .title-actions .action-label.scm-graph-repository-picker,
+.monaco-workbench .part.sidebar > .title > .title-actions .action-label.scm-graph-history-item-picker,
+.monaco-workbench .part.auxiliarybar > .title > .title-actions .action-label.scm-graph-repository-picker,
+.monaco-workbench .part.auxiliarybar > .title > .title-actions .action-label.scm-graph-history-item-picker,
+.monaco-workbench .part.panel > .title > .title-actions .action-label.scm-graph-repository-picker,
+.monaco-workbench .part.panel > .title > .title-actions .action-label.scm-graph-history-item-picker {
+	display: flex;
+}
+
+.monaco-toolbar .action-item > .action-label.scm-graph-repository-picker,
+.monaco-toolbar .action-item > .action-label.scm-graph-history-item-picker {
+	color: var(--vscode-icon-foreground);
+	align-items: center;
+	font-weight: normal;
+	line-height: 16px;
+}
+
+.monaco-toolbar .action-item.disabled > .action-label.scm-graph-repository-picker,
+.monaco-toolbar .action-item.disabled > .action-label.scm-graph-history-item-picker {
+	color: var(--vscode-disabledForeground);
+}
+
+.monaco-toolbar .action-label.scm-graph-repository-picker .codicon,
+.monaco-toolbar .action-label.scm-graph-history-item-picker .codicon {
+	color: inherit;
+}
+
+.monaco-toolbar .action-label.scm-graph-repository-picker > .name,
+.monaco-toolbar .action-label.scm-graph-history-item-picker > .name {
+	max-width: 100px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	padding-right: 2px;
+}
+
+.scm-history-view .monaco-list-row > .monaco-tl-row > .monaco-tl-twistie.force-no-twistie {
+	display: none !important;
+}
+
+.scm-history-view .scm-provider .label-name {
+	font-weight: bold;
+}
+
+.scm-history-view .scm-provider .monaco-icon-label {
+	align-items: center;
+}
+
+.scm-history-view .scm-provider .state-label.monaco-count-badge.long {
+	display: flex;
+	font-size: 0.8em;
+	margin: 0 10px;
+	color: var(--vscode-debugView-stateLabelForeground);
+	background: var(--vscode-debugView-stateLabelBackground);
+	border-radius: 2px;
+}
+
+.scm-history-view .scm-provider .actions {
+	display: flex;
+	flex-grow: 1;
+}
+
+.scm-view .monaco-list-row .history-item-change {
+	display: flex;
+	align-items: center;
+}
+
+.scm-view .monaco-list-row .history-item-change > .graph-placeholder {
+	position: absolute;
+	height: 22px;
+}
+
+.scm-view .monaco-list-row .history-item-change > .label-container {
+	display: flex;
+	flex: 1;
 	overflow: hidden;
 }
 
-.scm-repositories-view .scm-provider > .label > .name {
-	font-weight: normal;
+.scm-view .monaco-list-row .history-item-change > .label-container > .monaco-icon-label {
+	flex-grow: 1;
+}
+
+.scm-history-view .monaco-list-row .history-item-structural-change {
+	display: flex;
+	height: 100%;
+}
+
+.scm-history-view .monaco-list-row .history-item-structural-change > .graph-placeholder {
+	position: absolute;
+	height: 22px;
+}
+
+.scm-history-view .monaco-list-row .history-item-structural-change > .scm-structural-change {
+	flex: 1;
+	min-width: 0;
+}
+
+/*
+ * Unlike in the Source Control view, the status letters of the files of history items are not centered in a column of
+ * their own, so the structural changes of the files end their status letters where the files end theirs.
+ */
+.scm-view.scm-history-view .monaco-list-row .scm-structural-change .scm-structural-change-status {
+	min-width: 0;
+	margin-right: 3px;
+}
+
+.scm-history-view .history-item-load-more {
+	display: flex;
+	height: 22px;
+}
+
+.scm-history-view .history-item-load-more .graph-placeholder {
+	mask-image: linear-gradient(black, transparent);
+}
+
+.scm-history-view .history-item-load-more .history-item-placeholder {
+	flex-grow: 1;
+}
+
+.scm-history-view .history-item-load-more .history-item-placeholder .monaco-highlighted-label {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--vscode-textLink-foreground)
+}
+
+.scm-history-view .history-item-load-more .history-item-placeholder .monaco-highlighted-label .codicon {
+	font-size: 12px;
+	color: var(--vscode-textLink-foreground)
+}
+
+.scm-history-view .history-item-load-more .history-item-placeholder.shimmer {
+	padding: 2px 0;
+}
+
+.scm-history-view .history-item-load-more .history-item-placeholder.shimmer .monaco-icon-label-container {
+	height: 18px;
+	background: var(--vscode-scmGraph-historyItemHoverDefaultLabelBackground);
+	border-radius: 2px;
+	opacity: 0.5;
 }

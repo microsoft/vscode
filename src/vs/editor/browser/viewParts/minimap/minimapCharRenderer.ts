@@ -3,9 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RGBA8 } from 'vs/editor/common/core/rgba';
-import { Constants, getCharIndex } from './minimapCharSheet';
-import { toUint8 } from 'vs/base/common/uint';
+import { RGBA8 } from '../../../common/core/misc/rgba.js';
+import { Constants, getCharIndex } from './minimapCharSheet.js';
+import { toUint8 } from '../../../../base/common/uint.js';
 
 export class MinimapCharRenderer {
 	_minimapCharRendererBrand: void = undefined;
@@ -24,6 +24,14 @@ export class MinimapCharRenderer {
 			result[i] = toUint8(input[i] * ratio);
 		}
 		return result;
+	}
+
+	/**
+	 * The coverage {@link renderChar} reads: `Constants.CHAR_COUNT` characters,
+	 * each `scale` pixels wide and `2 * scale` tall, row-major.
+	 */
+	public getCharData(useLighterFont: boolean): Uint8ClampedArray {
+		return useLighterFont ? this.charDataLight : this.charDataNormal;
 	}
 
 	public renderChar(

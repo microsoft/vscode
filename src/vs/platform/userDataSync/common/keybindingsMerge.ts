@@ -3,15 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { equals } from 'vs/base/common/arrays';
-import { IStringDictionary } from 'vs/base/common/collections';
-import { parse } from 'vs/base/common/json';
-import { FormattingOptions } from 'vs/base/common/jsonFormatter';
-import * as objects from 'vs/base/common/objects';
-import { ContextKeyExpr } from 'vs/platform/contextkey/common/contextkey';
-import { IUserFriendlyKeybinding } from 'vs/platform/keybinding/common/keybinding';
-import * as contentUtil from 'vs/platform/userDataSync/common/content';
-import { IUserDataSyncUtilService } from 'vs/platform/userDataSync/common/userDataSync';
+import { equals } from '../../../base/common/arrays.js';
+import { IStringDictionary } from '../../../base/common/collections.js';
+import { parse } from '../../../base/common/json.js';
+import { FormattingOptions } from '../../../base/common/jsonFormatter.js';
+import * as objects from '../../../base/common/objects.js';
+import { ContextKeyExpr } from '../../contextkey/common/contextkey.js';
+import { IUserFriendlyKeybinding } from '../../keybinding/common/keybinding.js';
+import * as contentUtil from './content.js';
+import { IUserDataSyncUtilService } from './userDataSync.js';
 
 interface ICompareResult {
 	added: Set<string>;
@@ -240,7 +240,8 @@ function byKeybinding(keybindings: IUserFriendlyKeybinding[], keys: IStringDicti
 function byCommand(keybindings: IUserFriendlyKeybinding[]): Map<string, IUserFriendlyKeybinding[]> {
 	const map: Map<string, IUserFriendlyKeybinding[]> = new Map<string, IUserFriendlyKeybinding[]>();
 	for (const keybinding of keybindings) {
-		const command = keybinding.command[0] === '-' ? keybinding.command.substring(1) : keybinding.command;
+		// `command` is optional in keybindings.json, e.g. `{ "key": "ctrl+w" }` binds the key to nothing
+		const command = keybinding.command?.[0] === '-' ? keybinding.command.substring(1) : keybinding.command;
 		let value = map.get(command);
 		if (!value) {
 			value = [];
@@ -296,11 +297,11 @@ function compareByCommand(from: Map<string, IUserFriendlyKeybinding[]>, to: Map<
 
 function areSameKeybindingsWithSameCommand(value1: IUserFriendlyKeybinding[], value2: IUserFriendlyKeybinding[]): boolean {
 	// Compare entries adding keybindings
-	if (!equals(value1.filter(({ command }) => command[0] !== '-'), value2.filter(({ command }) => command[0] !== '-'), (a, b) => isSameKeybinding(a, b))) {
+	if (!equals(value1.filter(({ command }) => command?.[0] !== '-'), value2.filter(({ command }) => command?.[0] !== '-'), (a, b) => isSameKeybinding(a, b))) {
 		return false;
 	}
 	// Compare entries removing keybindings
-	if (!equals(value1.filter(({ command }) => command[0] === '-'), value2.filter(({ command }) => command[0] === '-'), (a, b) => isSameKeybinding(a, b))) {
+	if (!equals(value1.filter(({ command }) => command?.[0] === '-'), value2.filter(({ command }) => command?.[0] === '-'), (a, b) => isSameKeybinding(a, b))) {
 		return false;
 	}
 	return true;
@@ -334,10 +335,15 @@ function addKeybindings(content: string, keybindings: IUserFriendlyKeybinding[],
 	return content;
 }
 
+function isKeybindingOfCommand(keybinding: IUserFriendlyKeybinding, command: string | undefined): boolean {
+	// Entries without a command are grouped under `undefined`, which has no negated form
+	return keybinding.command === command || (command !== undefined && keybinding.command === `-${command}`);
+}
+
 function removeKeybindings(content: string, command: string, formattingOptions: FormattingOptions): string {
 	const keybindings = parseKeybindings(content);
 	for (let index = keybindings.length - 1; index >= 0; index--) {
-		if (keybindings[index].command === command || keybindings[index].command === `-${command}`) {
+		if (isKeybindingOfCommand(keybindings[index], command)) {
 			content = contentUtil.edit(content, [index], undefined, formattingOptions);
 		}
 	}
@@ -346,10 +352,10 @@ function removeKeybindings(content: string, command: string, formattingOptions: 
 
 function updateKeybindings(content: string, command: string, keybindings: IUserFriendlyKeybinding[], formattingOptions: FormattingOptions): string {
 	const allKeybindings = parseKeybindings(content);
-	const location = allKeybindings.findIndex(keybinding => keybinding.command === command || keybinding.command === `-${command}`);
+	const location = allKeybindings.findIndex(keybinding => isKeybindingOfCommand(keybinding, command));
 	// Remove all entries with this command
 	for (let index = allKeybindings.length - 1; index >= 0; index--) {
-		if (allKeybindings[index].command === command || allKeybindings[index].command === `-${command}`) {
+		if (isKeybindingOfCommand(allKeybindings[index], command)) {
 			content = contentUtil.edit(content, [index], undefined, formattingOptions);
 		}
 	}
