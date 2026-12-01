@@ -47,8 +47,8 @@
 	white-space: nowrap;
 }
 
-.session-workspace-title .agent-sessions-titlebar-workspace-icon.codicon[class*='codicon-'],
-.session-workspace-title .agent-sessions-titlebar-branch-icon.codicon[class*='codicon-'] {
+.session-workspace-title .agent-sessions-titlebar-workspace-group > .agent-sessions-titlebar-workspace-icon.codicon,
+.session-workspace-title .agent-sessions-titlebar-branch-group > .agent-sessions-titlebar-branch-icon.codicon {
 	display: flex;
 	align-items: center;
 	flex-shrink: 0;
