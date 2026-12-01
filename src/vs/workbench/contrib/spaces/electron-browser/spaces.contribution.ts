@@ -5,6 +5,7 @@
 
 import './media/spaces.css';
 import { $, append } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
@@ -26,13 +27,13 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { INativeHostService } from '../../../../platform/native/common/native.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { getSpaceOfWindow, ISpace, ISpacesService, ISpacesSnapshot, SPACES_ENABLED_SETTING } from '../../../../platform/spaces/common/spaces.js';
-import { hasNativeTitlebar } from '../../../../platform/window/common/window.js';
 import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import '../../../services/spaces/electron-browser/spacesService.js';
-import { AddCurrentWindowAsSpaceAction, CloseCurrentSpaceAction, ListSpacesAction, NewEmptySpaceAction, OpenFolderAsNewSpaceAction, OpenWorkspaceAsNewSpaceAction, RenameCurrentSpaceAction, SpacesCommandId, SwitchSpaceAction, TitleBarSpacesPickerAction } from './spacesActions.js';
+import { AddCurrentWindowAsSpaceAction, CloseCurrentSpaceAction, ManageSpacesAction, NewEmptySpaceAction, OpenFolderAsNewSpaceAction, OpenWorkspaceAsNewSpaceAction, RenameCurrentSpaceAction, SpacesCommandId, SwitchSpaceAction, TitleBarSpacesPickerAction } from './spacesActions.js';
 
 //#region Configuration
 
@@ -60,7 +61,7 @@ registerAction2(AddCurrentWindowAsSpaceAction);
 registerAction2(SwitchSpaceAction);
 registerAction2(CloseCurrentSpaceAction);
 registerAction2(RenameCurrentSpaceAction);
-registerAction2(ListSpacesAction);
+registerAction2(ManageSpacesAction);
 registerAction2(TitleBarSpacesPickerAction);
 
 //#endregion
@@ -171,7 +172,9 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 
 	private snapshot: ISpacesSnapshot | undefined;
 	private shutdownRequested = false;
-	private lastAttentionCount = 0;
+
+	/** `undefined` until the first snapshot, which is not announced. */
+	private lastAttentionCount: number | undefined;
 
 	constructor(
 		@ISpacesService private readonly spacesService: ISpacesService,
@@ -179,7 +182,8 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		@IStatusbarService private readonly statusbarService: IStatusbarService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILifecycleService private readonly lifecycleService: ILifecycleService,
-		@IDialogService private readonly dialogService: IDialogService
+		@IDialogService private readonly dialogService: IDialogService,
+		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService
 	) {
 		super();
 
@@ -196,7 +200,7 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 			this.enablementListeners.clear();
 			this.statusEntry.clear();
 			this.snapshot = undefined;
-			this.lastAttentionCount = 0;
+			this.lastAttentionCount = undefined;
 			return;
 		}
 
@@ -208,6 +212,11 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 
 		store.add(this.spacesService.onDidChangeSpaces(snapshot => this.updateStatus(snapshot)));
 		this.spacesService.getSpaces().then(snapshot => this.updateStatus(snapshot), onUnexpectedError);
+		store.add(this.layoutService.onDidChangePartVisibility(e => {
+			if (e.partId === Parts.TITLEBAR_PART && this.snapshot) {
+				this.updateStatus(this.snapshot);
+			}
+		}));
 
 		// A dialog in a hidden Space is invisible. When the Space is asked to shut
 		// down (e.g. on quit, asking about unsaved changes) show it first; otherwise
@@ -245,14 +254,14 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		const attentionCount = getAttentionCount(snapshot);
 
 		// Screen readers learn about Spaces that start to need attention from the visible Space
-		if (attentionCount > this.lastAttentionCount && current?.state === 'active') {
+		if (this.lastAttentionCount !== undefined && attentionCount > this.lastAttentionCount && current?.state === 'active') {
 			status(getAttentionLabel(attentionCount));
 		}
 		this.lastAttentionCount = attentionCount;
 
-		// The title bar widget is the entry point. The status bar entry is only
-		// shown with the native title bar, where the widget cannot be shown.
-		if (!hasNativeTitlebar(this.configurationService)) {
+		// The title bar widget is the entry point. The status bar entry stands in
+		// while the title bar is hidden.
+		if (this.layoutService.isVisible(Parts.TITLEBAR_PART, mainWindow)) {
 			this.statusEntry.clear();
 			return;
 		}

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Emitter } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -204,7 +204,8 @@ suite('SpacesMainService', () => {
 
 	let windowsMainService: FakeWindowsMainService;
 	let auxiliaryWindows: FakeAuxiliaryWindow[];
-	let lifecycleMainService: { quitRequested: boolean };
+	let beforeShutdown: Emitter<void>;
+	let lifecycleMainService: { quitRequested: boolean; readonly onBeforeShutdown: Event<void> };
 	let configurationService: TestConfigurationService;
 	let service: SpacesMainService;
 	let changes: ISpacesSnapshot[];
@@ -212,7 +213,8 @@ suite('SpacesMainService', () => {
 	setup(() => {
 		windowsMainService = new FakeWindowsMainService(store);
 		auxiliaryWindows = [];
-		lifecycleMainService = { quitRequested: false };
+		beforeShutdown = store.add(new Emitter<void>());
+		lifecycleMainService = { quitRequested: false, onBeforeShutdown: beforeShutdown.event };
 		configurationService = new TestConfigurationService({ [SPACES_ENABLED_SETTING]: true });
 		changes = [];
 
@@ -407,6 +409,38 @@ suite('SpacesMainService', () => {
 		windowsMainService.closeWindow(a);
 
 		assert.deepStrictEqual({ active: await activeWindowId(), visible: b.win.visible }, { active: b.id, visible: true });
+	});
+
+	test('a cancelled quit does not make the next quit reveal hidden spaces', async () => {
+		const { a, b } = await createTwoSpaces();
+
+		// First quit: hidden space a is revealed for a prompt, then the quit is cancelled
+		beforeShutdown.fire();
+		lifecycleMainService.quitRequested = true;
+		await service.revealCurrentSpace(a.id);
+		lifecycleMainService.quitRequested = false;
+
+		// Second quit without prompts: closing the active space must not reveal space b
+		beforeShutdown.fire();
+		lifecycleMainService.quitRequested = true;
+		windowsMainService.closeWindow(a);
+
+		assert.deepStrictEqual({ active: await activeWindowId(), visible: b.win.visible }, { active: undefined, visible: false });
+	});
+
+	test('a hidden space window that is shown directly becomes the active space, a late show of a hidden window does not', async () => {
+		const { a, b } = await createTwoSpaces();
+
+		a.win.emit('show'); // late event: the window is hidden
+		const afterLateShow = await activeWindowId();
+
+		a.win.visible = true; // shown by code that does not go through focus()
+		a.win.emit('show');
+
+		assert.deepStrictEqual(
+			{ afterLateShow, active: await activeWindowId(), visible: [a.win.visible, b.win.visible] },
+			{ afterLateShow: b.id, active: a.id, visible: [true, false] }
+		);
 	});
 
 	test('closing a hidden space reveals it before closing it through the window lifecycle', async () => {

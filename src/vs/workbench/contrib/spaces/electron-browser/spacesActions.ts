@@ -35,7 +35,7 @@ export const enum SpacesCommandId {
 	SwitchSpace = 'workbench.action.spaces.switchSpace',
 	CloseCurrentSpace = 'workbench.action.spaces.closeCurrentSpace',
 	RenameCurrentSpace = 'workbench.action.spaces.renameCurrentSpace',
-	ListSpaces = 'workbench.action.spaces.listSpaces',
+	ManageSpaces = 'workbench.action.spaces.manageSpaces',
 	TitleBarPicker = 'workbench.action.spaces.titleBarPicker'
 }
 
@@ -45,7 +45,7 @@ function reportResult(notificationService: INotificationService, operation: ISpa
 		case SpaceOperationResult.Ok:
 			return;
 		case SpaceOperationResult.NativeFullScreen:
-			notificationService.info(localize('spaces.nativeFullScreen', "Exit full screen before switching or creating Spaces."));
+			notificationService.info(localize('spaces.nativeFullScreen', "Exit full screen before switching, creating or closing Spaces."));
 			return;
 		case SpaceOperationResult.NativeTabs:
 			notificationService.info(localize('spaces.nativeTabs', "Spaces are not available while the 'window.nativeTabs' setting is enabled."));
@@ -288,10 +288,10 @@ export class RenameCurrentSpaceAction extends Action2 {
 	}
 }
 
-export class ListSpacesAction extends Action2 {
+export class ManageSpacesAction extends Action2 {
 	constructor() {
 		super({
-			id: SpacesCommandId.ListSpaces,
+			id: SpacesCommandId.ManageSpaces,
 			title: localize2('spaces.manageSpaces', "Manage Spaces..."),
 			category: SPACES_CATEGORY,
 			precondition: SpacesEnabledContext,
@@ -355,9 +355,9 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 			items.push({
 				space,
 				label: space.needsAttention
-					? `$(${Codicon.reportQuestion.id}) ${localize('spaces.needsAttention', "{0} — needs attention", name)}`
+					? `$(${Codicon.reportQuestion.id}) ${localize({ key: 'spaces.needsAttention', comment: ['{0} is the Space name'] }, "{0} — needs attention", name)}`
 					: `$(${isCurrent ? Codicon.check.id : Codicon.blank.id}) ${name}`,
-				ariaLabel: isCurrent ? localize('spaces.currentAria', "{0}, current Space, {1}", space.name, description) : undefined,
+				ariaLabel: isCurrent ? localize({ key: 'spaces.currentAria', comment: ['{0} is the Space name, {1} is its folder or workspace path'] }, "{0}, current Space, {1}", space.name, description) : undefined,
 				description,
 				detail: mode === 'manage'
 					? space.state === 'active'
@@ -381,7 +381,7 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 			items.push({ commandId: SpacesCommandId.AddCurrentWindowAsSpace, label: `$(${Codicon.window.id}) ${localize('spaces.pick.addCurrent', "Add Current Window as Space")}` });
 		}
 		if (mode === 'switch') {
-			items.push({ commandId: SpacesCommandId.ListSpaces, label: `$(${Codicon.listUnordered.id}) ${localize('spaces.pick.manage', "Manage Spaces...")}` });
+			items.push({ commandId: SpacesCommandId.ManageSpaces, label: `$(${Codicon.listUnordered.id}) ${localize('spaces.pick.manage', "Manage Spaces...")}` });
 		}
 
 		return items;

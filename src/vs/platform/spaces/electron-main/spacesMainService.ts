@@ -82,6 +82,9 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	 */
 	private revealedDuringQuit = false;
 
+	/** Windows created while native tabs were on can be tabbed until the next restart. */
+	private readonly nativeTabsAtStartup: boolean;
+
 	constructor(
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
 		@IAuxiliaryWindowsMainService private readonly auxiliaryWindowsMainService: IAuxiliaryWindowsMainService,
@@ -92,8 +95,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	) {
 		super();
 
+		this.nativeTabsAtStartup = this.isNativeTabsEnabled();
+
 		this._register(this.model.onDidChange(() => this._onDidChangeSpaces.fire(this.model.snapshot())));
 		this._register(this.windowsMainService.onDidOpenWindow(window => this.onDidOpenWindow(window)));
+		this._register(this.lifecycleMainService.onBeforeShutdown(() => this.revealedDuringQuit = false)); // every quit attempt starts over
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(SPACES_ENABLED_SETTING) && !this.isEnabled()) {
 				this.dissolve();
@@ -232,6 +238,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 
 		const [window] = await open();
+		if (!this.isEnabled()) {
+			return { result: SpaceOperationResult.Disabled }; // turned off while the window was opening
+		}
+
 		if (!window?.win || !this.isSupportedWindow(window)) {
 			return { result: SpaceOperationResult.OpenFailed };
 		}
@@ -248,7 +258,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	private getBlockingResult(windowsToHide: ReadonlyArray<ICodeWindow | undefined>): SpaceOperationResult | undefined {
 
 		// Native tabs group windows in one OS frame themselves
-		if (isMacintosh && this.configurationService.getValue<IWindowSettings | undefined>('window')?.nativeTabs === true) {
+		if (this.nativeTabsAtStartup || this.isNativeTabsEnabled()) {
 			return SpaceOperationResult.NativeTabs;
 		}
 
@@ -304,7 +314,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		const win = window.win;
 		if (win) {
 			disposables.add(Event.fromNodeEventEmitter(win, 'focus')(() => this.onDidRevealWindow(window)));
-			disposables.add(Event.fromNodeEventEmitter(win, 'show')(() => this.onDidRevealWindow(window)));
+			disposables.add(Event.fromNodeEventEmitter(win, 'show')(() => {
+				if (!win.isDestroyed() && win.isVisible()) {
+					this.onDidRevealWindow(window); // ignore a late `show` of a window that was hidden again
+				}
+			}));
 
 			// Remember the frame before the window is destroyed so the next Space can take its place
 			disposables.add(Event.fromNodeEventEmitter(win, 'close')(() => {
@@ -391,7 +405,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			this.showAuxiliaryWindows(space.windowId);
 
 			const win = this.windowsMainService.getWindowById(space.windowId)?.win;
-			if (win && !win.isDestroyed() && !win.isVisible()) {
+			if (win && !win.isDestroyed() && !win.isVisible() && !win.isMinimized()) {
 				win.showInactive();
 			}
 
@@ -524,6 +538,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 	private isInNativeFullScreen(window: ICodeWindow): boolean {
 		return isMacintosh && window.isFullScreen && useNativeFullScreen(this.configurationService);
+	}
+
+	private isNativeTabsEnabled(): boolean {
+		return isMacintosh && this.configurationService.getValue<IWindowSettings | undefined>('window')?.nativeTabs === true;
 	}
 
 	private isEnabled(): boolean {
