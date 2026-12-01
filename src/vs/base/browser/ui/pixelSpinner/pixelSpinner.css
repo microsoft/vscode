@@ -161,9 +161,10 @@
 	animation-play-state: paused;
 }
 
+/* The system preference stops the dots, except where the workbench enables motion, such as with `workbench.reduceMotion` off. */
 @media (prefers-reduced-motion: reduce) {
-	.monaco-pixel-spinner .monaco-pixel-spinner-dot,
-	.monaco-pixel-spinner.monaco-pixel-spinner-ring .monaco-pixel-spinner-dot {
+	.monaco-pixel-spinner:not(.monaco-enable-motion *) .monaco-pixel-spinner-dot,
+	.monaco-pixel-spinner.monaco-pixel-spinner-ring:not(.monaco-enable-motion *) .monaco-pixel-spinner-dot {
 		animation: none;
 		opacity: 1;
 		transform: translateY(0);

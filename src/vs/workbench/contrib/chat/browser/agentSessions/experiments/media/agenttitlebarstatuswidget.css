@@ -118,14 +118,16 @@
 }
 
 /* Alternate folder location: name and the location's icon and label */
-.agent-status-label.has-folder-location {
+.agent-status-label.has-folder-location,
+.agent-status-label.has-agents-window-icon {
 	display: flex;
 	align-items: center;
 	justify-content: center;
 	gap: 4px;
 }
 
-.agent-status-pill.compact-mode .agent-status-label.has-folder-location {
+.agent-status-pill.compact-mode .agent-status-label.has-folder-location,
+.agent-status-pill.compact-mode .agent-status-label.has-agents-window-icon {
 	justify-content: flex-start;
 }
 
