@@ -12,7 +12,7 @@ import { IExtensionService } from '../../../services/extensions/common/extension
 import { ISCMService } from '../../scm/common/scm.js';
 import { ISCMHistoryProvider } from '../../scm/common/history.js';
 import { aiToolExtensions, aiToolWorkspaceFiles, getBranchTool, getCommitAttributionTools, getWorktreeTool } from '../common/aiToolFingerprints.js';
-import { AiTool, AiToolSignal, IAiToolEvidence, IAiToolSnapshot, IAiToolSnapshotCollector } from '../common/aiToolUsage.js';
+import { AiTool, AiToolSignal, IAiToolEvidence, IAiToolSnapshot, IAiToolSnapshotCollector, IAiToolSnapshotOptions } from '../common/aiToolUsage.js';
 
 const MAX_WORKSPACE_FOLDERS = 10;
 const MAX_REPOSITORIES = 10;
@@ -47,10 +47,10 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 		@ISCMService private readonly _scmService: ISCMService,
 	) { }
 
-	async collect(token: CancellationToken): Promise<IAiToolSnapshot> {
+	async collect({ since }: IAiToolSnapshotOptions, token: CancellationToken): Promise<IAiToolSnapshot> {
 		const evidence: IAiToolEvidence[] = [];
 		const attributedCommits = new Map<AiTool, number>();
-		const cutoff = Date.now() - COMMIT_WINDOW;
+		const cutoff = Math.max(Date.now() - COMMIT_WINDOW, since ?? 0);
 		const repositories = [...this._scmService.repositories].filter(r => r.provider.providerId === 'git').slice(0, MAX_REPOSITORIES);
 
 		await Promise.all(repositories.map(async ({ provider }) => {

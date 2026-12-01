@@ -208,7 +208,7 @@ export class ExternalChangeObserver extends Disposable {
 			if (!force && !this._isReflectedBySourceControl(burst)) {
 				stillPending.push(burst);
 			} else if (this._hasWorkingTreeChange(burst.files)) {
-				this._period.addExternalChangeBurst([...burst.tools]);
+				this._period.addExternalChangeBurst(burst.tools, burst.files, burst.lastChange);
 			}
 		}
 		this._pendingBursts = stillPending;

@@ -1038,8 +1038,11 @@ export interface IAgentHostManagementService {
 	getManagedSettingsDiagnostics(): Promise<readonly IAgentHostManagedSettingsDiagnostics[]>;
 	diagnosticsFetch(url: string): Promise<IAgentHostNetworkFetchResult>;
 	getSessionStateFile(session: URI, chat?: URI): Promise<URI | undefined>;
-	/** Local-only bridge for counting recent sessions per provider, including sessions created outside VS Code. */
-	getSessionActivity(): Promise<readonly IAgentHostProviderSessionActivity[]>;
+	/**
+	 * Local-only bridge for counting recent sessions per provider, including sessions created outside VS Code.
+	 * Sessions created or active only before `since` are not counted.
+	 */
+	getSessionActivity(since?: number): Promise<readonly IAgentHostProviderSessionActivity[]>;
 	collectDebugLogs(session: URI | undefined, kind: AgentHostDebugLogsArtifactKind, chat?: URI, progressToken?: string): Promise<IAgentHostDebugLogsArtifact>;
 	cancelDebugLogs?(progressToken: string): Promise<void>;
 	readDebugLogsChunk(resource: URI, position: number): Promise<IAgentHostDebugLogsChunk>;
@@ -1101,7 +1104,7 @@ export interface IAgentService {
 	getSessionCount(): Promise<number>;
 
 	/** Counts recent sessions per provider from the registry, regardless of which external sessions are shown. */
-	getSessionActivity?(): Promise<readonly IAgentHostProviderSessionActivity[]>;
+	getSessionActivity?(since?: number): Promise<readonly IAgentHostProviderSessionActivity[]>;
 
 	createSession(config: IAgentServiceCreateSessionConfig | undefined): Promise<URI>;
 	/** Reads persisted exact-chat history without restoring its executable provider. */
@@ -1812,7 +1815,7 @@ export interface IAgentHostService extends IAgentConnection {
 	addMcpServerConfiguration?(provider: AgentProvider, name: string, config: IMcpServerConfiguration): Promise<void>;
 
 	/** Available only through the local native Agent Host management connection. */
-	getSessionActivity?(): Promise<readonly IAgentHostProviderSessionActivity[]>;
+	getSessionActivity?(since?: number): Promise<readonly IAgentHostProviderSessionActivity[]>;
 
 	/** Start connecting to the agent host if it has not already started. */
 	startAgentHost(): void;

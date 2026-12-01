@@ -12,13 +12,15 @@ const DAY = 24 * 60 * 60 * 1000;
  * Counts recent sessions per provider. A session that discovery found in the
  * provider's own history counts as external until it is continued in VS Code,
  * which adopts it.
+ * @param since Creation and activity before this time are not counted.
  */
-export function summarizeAgentSessionActivity(sessions: readonly Pick<IRegisteredSession, 'provider' | 'startTime' | 'modifiedTime' | 'external' | 'source'>[], now: number): IAgentHostProviderSessionActivity[] {
+export function summarizeAgentSessionActivity(sessions: readonly Pick<IRegisteredSession, 'provider' | 'startTime' | 'modifiedTime' | 'external' | 'source'>[], now: number, since = 0): IAgentHostProviderSessionActivity[] {
+	const within = (time: number, period: number) => now - time <= period && time >= since;
 	const byProvider = new Map<string, { created7d: number; active1d: number; active7d: number; external7d: number }>();
 	for (const session of sessions) {
-		const created7d = now - session.startTime <= 7 * DAY;
-		const active1d = now - session.modifiedTime <= DAY;
-		const active7d = now - session.modifiedTime <= 7 * DAY;
+		const created7d = within(session.startTime, 7 * DAY);
+		const active1d = within(session.modifiedTime, DAY);
+		const active7d = within(session.modifiedTime, 7 * DAY);
 		if (!created7d && !active7d) {
 			continue;
 		}

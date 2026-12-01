@@ -5,13 +5,15 @@
 
 import { disposableTimeout, IntervalTimer, raceTimeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { IObservable, ISettableObservable, observableValue } from '../../../../base/common/observable.js';
+import { autorun, IObservable, ISettableObservable, observableFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ITelemetryService, TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.js';
+import { ITelemetryService, TELEMETRY_OLD_SETTING_ID, TELEMETRY_SETTING_ID, TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IAiEditTelemetryService } from '../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
@@ -49,6 +51,7 @@ export class AiToolUsageService extends Disposable implements IAiToolUsageServic
 		@IAiEditTelemetryService aiEditTelemetryService: IAiEditTelemetryService,
 		@ILifecycleService lifecycleService: ILifecycleService,
 		@ILogService private readonly _logService: ILogService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
 
@@ -59,6 +62,13 @@ export class AiToolUsageService extends Disposable implements IAiToolUsageServic
 		this._collectors.add(instantiationService.createInstance(WorkspaceConfigCollector));
 		this._collectors.add(instantiationService.createInstance(ScmCollector));
 		this._collectors.add(instantiationService.createInstance(ExtensionCollector));
+
+		const onDidChangeTelemetryLevel = Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(TELEMETRY_SETTING_ID) || e.affectsConfiguration(TELEMETRY_OLD_SETTING_ID));
+		const isUsageTelemetryOn = observableFromEvent(this, onDidChangeTelemetryLevel, () => this._isUsageTelemetryOn());
+		this._register(autorun(reader => {
+			const recording = isUsageTelemetryOn.read(reader);
+			this._period.setRecording(recording).catch(error => this._logService.error('[AiToolUsage] Updating whether to record failed', error));
+		}));
 
 		this._register(aiEditTelemetryService.onDidReportDocumentAuthorship(authorship => this._period.addAuthoredCharacters(authorship)));
 		// Edit tracking reports the authorship of open documents while this event fires, so merge after every listener ran.
@@ -96,9 +106,11 @@ export class AiToolUsageService extends Disposable implements IAiToolUsageServic
 	}
 
 	private async _collectSnapshot(token: CancellationToken): Promise<void> {
+		// Without knowing when usage telemetry was turned on, look back no further than now.
+		const since = await this._period.readReportableSince().catch(() => Date.now());
 		await Promise.all([...this._collectors].map(async collector => {
 			try {
-				const snapshot = await raceTimeout(collector.collect(token), COLLECTOR_TIMEOUT);
+				const snapshot = await raceTimeout(collector.collect({ since }, token), COLLECTOR_TIMEOUT);
 				if (snapshot) {
 					this._period.addSnapshot(snapshot);
 				}
@@ -109,7 +121,7 @@ export class AiToolUsageService extends Disposable implements IAiToolUsageServic
 	}
 
 	private async _reportIfDue(): Promise<void> {
-		if (this._isReporting || this._telemetryService.telemetryLevel < TelemetryLevel.USAGE) {
+		if (this._isReporting || !this._isUsageTelemetryOn()) {
 			return;
 		}
 		this._isReporting = true;
@@ -131,6 +143,10 @@ export class AiToolUsageService extends Disposable implements IAiToolUsageServic
 		} finally {
 			this._isReporting = false;
 		}
+	}
+
+	private _isUsageTelemetryOn(): boolean {
+		return this._telemetryService.telemetryLevel >= TelemetryLevel.USAGE;
 	}
 
 	private _readStoredProfile(): IAiToolUsageProfile | undefined {

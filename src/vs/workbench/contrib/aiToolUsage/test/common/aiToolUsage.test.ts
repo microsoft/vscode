@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ChatEntitlement } from '../../../../services/chat/common/chatEntitlementService.js';
@@ -143,11 +144,12 @@ suite('AI Tool Usage', () => {
 		let now = 1000;
 		const window1 = store.add(new AiToolUsagePeriod(() => now, storage));
 		const window2 = store.add(new AiToolUsagePeriod(() => now, storage));
+		await Promise.all([window1.setRecording(true), window2.setRecording(true)]);
 
 		window1.addEvidence([{ tool: AiTool.ClaudeCode, signal: AiToolSignal.Terminal, strength: 1 }, { tool: AiTool.ClaudeCode, signal: AiToolSignal.CommitAttribution, strength: 4 }]);
 		window1.addAuthoredCharacters({ user: 10, ai: 0, external: 90 });
 		window2.addEvidence([{ tool: AiTool.ClaudeCode, signal: AiToolSignal.Terminal, strength: 1 }, { tool: AiTool.ClaudeCode, signal: AiToolSignal.CommitAttribution, strength: 2 }]);
-		window2.addExternalChangeBurst([AiTool.ClaudeCode]);
+		window2.addExternalChangeBurst([AiTool.ClaudeCode], [URI.file('/work/search.ts')], now);
 		window2.addDiffView();
 		// Both windows read the same stored value before either writes.
 		await Promise.all([window1.flush(), window2.flush()]);
@@ -180,7 +182,7 @@ suite('AI Tool Usage', () => {
 
 	test('keeps observations for the next merge when reading shared storage fails', async () => {
 		class FailingReadStorageService extends InMemoryStorageService {
-			failNextRead = true;
+			failNextRead = false;
 			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
 				if (this.failNextRead) {
 					this.failNextRead = false;
@@ -189,13 +191,67 @@ suite('AI Tool Usage', () => {
 				return super.readApplicationSharedValue(key);
 			}
 		}
-		const period = store.add(new AiToolUsagePeriod(() => 1000, store.add(new FailingReadStorageService())));
+		const storage = store.add(new FailingReadStorageService());
+		const period = store.add(new AiToolUsagePeriod(() => 1000, storage));
+		await period.setRecording(true);
+		storage.failNextRead = true;
 		period.addDiffView();
 
 		const failed = await period.flush().then(() => false, () => true);
 		const { diffViews } = await period.read();
 
 		assert.deepStrictEqual({ failed, diffViews }, { failed: true, diffViews: 1 });
+	});
+
+	test('counts a burst that several windows observe once', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const now = 1000;
+		const window1 = store.add(new AiToolUsagePeriod(() => now, storage));
+		const window2 = store.add(new AiToolUsagePeriod(() => now, storage));
+		await Promise.all([window1.setRecording(true), window2.setRecording(true)]);
+		const search = URI.file('/work/search.ts');
+		const readme = URI.file('/work/README.md');
+
+		// Both windows watch the workspace and see the same agent edit; each window's later edits are new bursts.
+		window1.addExternalChangeBurst([AiTool.ClaudeCode], [search, readme], now);
+		window1.addExternalChangeBurst([AiTool.ClaudeCode], [search], now + 6000);
+		await window1.flush();
+		window2.addExternalChangeBurst([AiTool.ClaudeCode], [search], now + 300);
+		window2.addExternalChangeBurst([AiTool.ClaudeCode], [search], now + 20_000);
+		const { externalChangeBursts, evidence } = await window2.read();
+
+		assert.deepStrictEqual({ externalChangeBursts, evidence }, {
+			externalChangeBursts: 3,
+			evidence: { [AiTool.ClaudeCode]: { [AiToolSignal.ExternalChanges]: 3 } },
+		});
+	});
+
+	test('reports nothing observed before or while usage telemetry was off', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		let now = 1000;
+		const period = store.add(new AiToolUsagePeriod(() => now, storage));
+		await period.setRecording(true);
+		period.addDiffView();
+		await period.flush();
+
+		// The user turns usage telemetry off, keeps working for two days and turns it on again.
+		await period.setRecording(false);
+		period.addDiffView();
+		now += 48 * HOUR;
+		const dueWhileOff = await period.isReportDue();
+		await period.setRecording(true);
+
+		assert.deepStrictEqual({
+			dueWhileOff,
+			dueAfterTurningOn: await period.isReportDue(),
+			since: await period.readReportableSince(),
+			observations: await period.read(),
+		}, {
+			dueWhileOff: false,
+			dueAfterTurningOn: false,
+			since: now,
+			observations: { start: now, end: now, evidence: {}, sessions: {}, authoredCharacters: { user: 0, ai: 0, external: 0 }, externalChangeBursts: 0, diffViews: 0 },
+		});
 	});
 
 	test('reports a full day of observations', () => {

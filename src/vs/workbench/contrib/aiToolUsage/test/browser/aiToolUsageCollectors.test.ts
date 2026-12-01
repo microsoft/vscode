@@ -31,7 +31,7 @@ suite('AI Tool Usage - ScmCollector', () => {
 			provideHistoryItems: async () => commits,
 		});
 		const provider = upcastPartial<ISCMProvider>({ providerId: 'git', rootUri: URI.file(rootPath), historyProvider: constObservable(historyProvider) });
-		return new ScmCollector(upcastPartial<ISCMService>({ repositories: [upcastPartial<ISCMRepository>({ provider })] })).collect(CancellationToken.None);
+		return new ScmCollector(upcastPartial<ISCMService>({ repositories: [upcastPartial<ISCMRepository>({ provider })] })).collect({ since: undefined }, CancellationToken.None);
 	}
 
 	test('counts attribution only in commits of the checked out branch, not commits from its base', async () => {

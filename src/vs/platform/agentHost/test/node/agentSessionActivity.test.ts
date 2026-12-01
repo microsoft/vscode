@@ -29,4 +29,19 @@ suite('summarizeAgentSessionActivity', () => {
 			{ provider: 'codex', created7d: 1, active1d: 0, active7d: 1, external7d: 0 },
 		]);
 	});
+
+	test('does not count creation or activity before since', () => {
+		const day = 24 * 60 * 60 * 1000;
+		const now = 30 * day;
+		const session = (createdDaysAgo: number, modifiedDaysAgo: number) =>
+			({ provider: 'claude', startTime: now - createdDaysAgo * day, modifiedTime: now - modifiedDaysAgo * day, external: true, source: 'discovery' as const });
+
+		assert.deepStrictEqual(summarizeAgentSessionActivity([
+			session(5, 0.5),
+			session(4, 3),
+			session(1.5, 1.5),
+		], now, now - 2 * day), [
+			{ provider: 'claude', created7d: 1, active1d: 1, active7d: 2, external7d: 2 },
+		]);
+	});
 });

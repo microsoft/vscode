@@ -43,6 +43,7 @@ suite('AI Tool Usage - ExternalChangeObserver', () => {
 			return { workingTree, onDidChangeResources, repository: upcastPartial<ISCMRepository>({ provider }) };
 		});
 		const period = store.add(new AiToolUsagePeriod(() => Date.now(), store.add(new InMemoryStorageService())));
+		void period.setRecording(true);
 		store.add(new ExternalChangeObserver(
 			period,
 			upcastPartial<TerminalAgentObserver>({ runningTools: new Set([AiTool.ClaudeCode]) }),

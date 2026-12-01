@@ -404,8 +404,8 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._agentService.getSessionStateFile(session, chat);
 	}
 
-	async getSessionActivity(): Promise<readonly IAgentHostProviderSessionActivity[]> {
-		return await this._agentService.getSessionActivity?.() ?? [];
+	async getSessionActivity(since?: number): Promise<readonly IAgentHostProviderSessionActivity[]> {
+		return await this._agentService.getSessionActivity?.(since) ?? [];
 	}
 
 	collectDebugLogs(session: URI | undefined, kind: AgentHostDebugLogsArtifactKind, chat?: URI, progressToken?: string): Promise<IAgentHostDebugLogsArtifact> {

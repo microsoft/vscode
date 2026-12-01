@@ -180,7 +180,12 @@ export interface IAiToolUsageProfile {
  * whenever a profile is computed; the strongest observation in a period wins.
  */
 export interface IAiToolSnapshotCollector {
-	collect(token: CancellationToken): Promise<IAiToolSnapshot>;
+	collect(options: IAiToolSnapshotOptions, token: CancellationToken): Promise<IAiToolSnapshot>;
+}
+
+export interface IAiToolSnapshotOptions {
+	/** When usage telemetry was last turned on. Lookbacks, such as recent commits and sessions, start no earlier. */
+	readonly since: number | undefined;
 }
 
 export interface IAiToolSnapshot {

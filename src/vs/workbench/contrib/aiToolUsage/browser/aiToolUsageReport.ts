@@ -22,7 +22,7 @@ const toolNames: { readonly [T in AiTool]: string } = {
 export function renderAiToolUsageReport(profile: IAiToolUsageProfile): string {
 	const lines: string[] = [];
 	lines.push('# AI Tool Usage Profile', '');
-	lines.push(`Inferred from signals observed on this machine over the last ${profile.periodHours} hours. Only the telemetry event at the end leaves the machine, at most once a day.`, '');
+	lines.push(`Inferred from signals observed on this machine over the last ${profile.periodHours} hours, while usage telemetry was on. Only the telemetry event at the end leaves the machine, at most once a day.`, '');
 
 	const primary = profile.primaryTool ? `**${toolNames[profile.primaryTool]}** (${profile.confidence} confidence)` : '**none detected**';
 	lines.push(`- Primary tool: ${primary}`);

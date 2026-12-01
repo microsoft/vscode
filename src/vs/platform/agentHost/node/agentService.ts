@@ -5872,8 +5872,8 @@ export class AgentService extends Disposable implements IAgentService {
 		return (await this._sessionRegistry.listSessionKeys()).size;
 	}
 
-	async getSessionActivity(): Promise<readonly IAgentHostProviderSessionActivity[]> {
-		return summarizeAgentSessionActivity(await this._listRegisteredSessions(), Date.now());
+	async getSessionActivity(since?: number): Promise<readonly IAgentHostProviderSessionActivity[]> {
+		return summarizeAgentSessionActivity(await this._listRegisteredSessions(), Date.now(), since);
 	}
 
 	async listSessions(mode = this._getExternalSessionsMode()): Promise<IAgentSessionMetadata[]> {

@@ -8,7 +8,7 @@ import { IAgentHostEnablementService } from '../../../../platform/agentHost/comm
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { getAgentHostProviderTool, getLaunchEnvironmentTools } from '../common/aiToolFingerprints.js';
-import { AiTool, AiToolSignal, IAiToolEvidence, IAiToolSessionActivity, IAiToolSnapshot, IAiToolSnapshotCollector } from '../common/aiToolUsage.js';
+import { AiTool, AiToolSignal, IAiToolEvidence, IAiToolSessionActivity, IAiToolSnapshot, IAiToolSnapshotCollector, IAiToolSnapshotOptions } from '../common/aiToolUsage.js';
 
 /**
  * Whether this window was opened by `code` running inside an AI coding tool,
@@ -34,7 +34,7 @@ export class AgentHostSessionCollector implements IAiToolSnapshotCollector {
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 	) { }
 
-	async collect(): Promise<IAiToolSnapshot> {
+	async collect({ since }: IAiToolSnapshotOptions): Promise<IAiToolSnapshot> {
 		// Only the local agent host knows this machine's sessions. It is started by
 		// the agent host prewarmer when enabled; this collector never starts it.
 		if (this._environmentService.remoteAuthority || !this._agentHostEnablementService.enabled.get() || !this._agentHostService.getSessionActivity) {
@@ -42,7 +42,7 @@ export class AgentHostSessionCollector implements IAiToolSnapshotCollector {
 		}
 		const evidence: IAiToolEvidence[] = [];
 		const sessions: { [T in AiTool]?: IAiToolSessionActivity } = {};
-		for (const activity of await this._agentHostService.getSessionActivity()) {
+		for (const activity of await this._agentHostService.getSessionActivity(since)) {
 			const tool = getAgentHostProviderTool(activity.provider);
 			if (!tool) {
 				continue;
