@@ -28,7 +28,7 @@ import { ITextFileService } from '../../../../services/textfile/common/textfiles
 import { AnnotatedDocuments, UriVisibilityProvider } from '../../browser/helpers/annotatedDocuments.js';
 import { DiffService } from '../../browser/helpers/documentWithAnnotatedEdits.js';
 import { StringEditWithReason } from '../../browser/helpers/observableWorkspace.js';
-import { IAiEditTelemetryService } from '../../browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
+import { IAiEditTelemetryService, IDocumentAuthorship } from '../../browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { EditSourceTrackingImpl } from '../../browser/telemetry/editSourceTrackingImpl.js';
 import { AgentHostEditAttributionDeferredError, AgentHostEditAttributionUnknownOutcomeError, IAgentHostEditMarkerService, IExternalEditCorrelation, IExternalEditCorrelationResolution } from '../../browser/telemetry/agentHostEditMarkerService.js';
 import { IScmRepoAdapter, ScmAdapter } from '../../browser/telemetry/scmAdapter.js';
@@ -1252,6 +1252,22 @@ suite('Edit Source Tracking Windows', () => {
 		context.disposables.dispose();
 	}));
 
+	test('reports who wrote the retained characters when the long-term window closes', () => runWithFakedTimers({}, async () => {
+		const context = setup(undefined, undefined, false, 'one two');
+		await timeout(10);
+
+		context.document.applyEdit(StringEditWithReason.replace(context.document.findRange('one'), 'ONE', chatEdit('request-1')));
+		context.document.applyEdit(StringEditWithReason.replace(context.document.findRange('two'), 'TWO', EditSources.reloadFromDisk()));
+		context.document.applyEdit(StringEditWithReason.replace(OffsetRange.emptyAt(context.document.value.get().value.length), '!', EditSources.cursor({ kind: 'type' })));
+		await timeout(1500);
+		context.headHash.set('hash-2', undefined);
+		await timeout(10);
+
+		assert.deepStrictEqual(context.authorship, [{ user: 1, ai: 3, external: 3 }]);
+
+		context.disposables.dispose();
+	}));
+
 	test('reports partial Agent Host coverage without dropping workbench attribution', () => runWithFakedTimers({}, async () => {
 		const markerService: IAgentHostEditMarkerService = {
 			createCorrelation: () => ({
@@ -1607,11 +1623,13 @@ function setup(
 		},
 	});
 	instantiationService.stub(ITextFileService, { isDirty: () => dirty });
+	const authorship: IDocumentAuthorship[] = [];
 	instantiationService.stub(IAiEditTelemetryService, {
 		_serviceBrand: undefined,
 		createSuggestionId: () => EditSuggestionId.newId(() => 'sgt-test'),
 		handleCodeAccepted: () => { },
 		handleCodeRejected: () => { },
+		reportDocumentAuthorship: data => authorship.push(data),
 	});
 	instantiationService.stub(ILogService, new NullLogService());
 
@@ -1625,7 +1643,7 @@ function setup(
 	}));
 
 	return {
-		disposables, document, details, stats, allDetails, allStats, headHash, branch, impl, fireFocusTimer: (duration: number) => {
+		disposables, document, details, stats, allDetails, allStats, authorship, headHash, branch, impl, fireFocusTimer: (duration: number) => {
 			for (const callback of Array.from(focusTimers.get(duration) ?? [])) {
 				callback();
 			}

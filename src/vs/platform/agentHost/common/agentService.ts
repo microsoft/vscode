@@ -933,6 +933,22 @@ export interface IMissionControlCredentialSealingRequest {
 	readonly challenge?: string;
 }
 
+/**
+ * Recent session activity of one agent provider, counted from the host's
+ * session registry. Contains only counts.
+ */
+export interface IAgentHostProviderSessionActivity {
+	readonly provider: AgentProvider;
+	/** Sessions created in the last 7 days. */
+	readonly created7d: number;
+	/** Sessions modified in the last day. */
+	readonly active1d: number;
+	/** Sessions modified in the last 7 days. */
+	readonly active7d: number;
+	/** Sessions modified in the last 7 days that were discovered in the provider's own history rather than created in VS Code. */
+	readonly external7d: number;
+}
+
 export interface IAgentHostManagementService {
 	readonly _serviceBrand: undefined;
 	/** Replaces parent-owned execution credentials through trusted local IPC; an empty list revokes them without client fallback. */
@@ -1019,6 +1035,8 @@ export interface IAgentHostManagementService {
 	getManagedSettingsDiagnostics(): Promise<readonly IAgentHostManagedSettingsDiagnostics[]>;
 	diagnosticsFetch(url: string): Promise<IAgentHostNetworkFetchResult>;
 	getSessionStateFile(session: URI, chat?: URI): Promise<URI | undefined>;
+	/** Local-only bridge for counting recent sessions per provider, including sessions created outside VS Code. */
+	getSessionActivity(): Promise<readonly IAgentHostProviderSessionActivity[]>;
 	collectDebugLogs(session: URI | undefined, kind: AgentHostDebugLogsArtifactKind, chat?: URI, progressToken?: string): Promise<IAgentHostDebugLogsArtifact>;
 	cancelDebugLogs?(progressToken: string): Promise<void>;
 	readDebugLogsChunk(resource: URI, position: number): Promise<IAgentHostDebugLogsChunk>;
@@ -1078,6 +1096,9 @@ export interface IAgentService {
 
 	/** Counts durable registry identities without provider metadata reads or presentation filtering. */
 	getSessionCount(): Promise<number>;
+
+	/** Counts recent sessions per provider from the registry, regardless of which external sessions are shown. */
+	getSessionActivity?(): Promise<readonly IAgentHostProviderSessionActivity[]>;
 
 	createSession(config: IAgentServiceCreateSessionConfig | undefined): Promise<URI>;
 	/** Reads persisted exact-chat history without restoring its executable provider. */
@@ -1786,6 +1807,9 @@ export interface IAgentHostService extends IAgentConnection {
 	 * @see https://github.com/github/copilot-agent-runtime/issues/26495
 	 */
 	addMcpServerConfiguration?(provider: AgentProvider, name: string, config: IMcpServerConfiguration): Promise<void>;
+
+	/** Available only through the local native Agent Host management connection. */
+	getSessionActivity?(): Promise<readonly IAgentHostProviderSessionActivity[]>;
 
 	/** Start connecting to the agent host if it has not already started. */
 	startAgentHost(): void;

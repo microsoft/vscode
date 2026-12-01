@@ -23,6 +23,7 @@ import { sumByCategory } from '../helpers/utils.js';
 import { IScmRepoAdapter, ScmAdapter } from './scmAdapter.js';
 import { IRandomService } from '../randomService.js';
 import { AgentHostEditAttributionDeferredError, AgentHostEditAttributionUnknownOutcomeError, IAgentHostEditMarkerService, IPreparedAgentHostEditAttributionFlush } from './agentHostEditMarkerService.js';
+import { IAiEditTelemetryService } from './aiEditTelemetry/aiEditTelemetryService.js';
 
 const FOCUS_CORRELATION_DRAIN_TIMEOUT = 1_000;
 
@@ -90,6 +91,7 @@ class TrackedDocumentInfo extends Disposable {
 		@IUserAttentionService private readonly _userAttentionService: IUserAttentionService,
 		@ITextFileService private readonly _textFileService: ITextFileService,
 		@ILogService private readonly _logService: ILogService,
+		@IAiEditTelemetryService private readonly _aiEditTelemetryService: IAiEditTelemetryService,
 	) {
 		super();
 
@@ -336,6 +338,14 @@ class TrackedDocumentInfo extends Disposable {
 			});
 		}
 
+
+		if (mode === 'longterm') {
+			this._aiEditTelemetryService.reportDocumentAuthorship({
+				user: data.userModifiedCount,
+				ai: data.nesModifiedCount + data.inlineCompletionsCopilotModifiedCount + data.inlineCompletionsNESModifiedCount + data.otherAIModifiedCount + agentModifiedCount,
+				external: data.externalModifiedCount,
+			});
+		}
 
 		const isTrackedByGit = await data.isTrackedByGit;
 		sendEditSourcesStatsTelemetry(this._telemetryService, {

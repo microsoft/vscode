@@ -34,7 +34,7 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 
 suite('Edit Telemetry', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('reports Agent Host session mode for accepted and rejected edits', () => {
 		const instantiationService = new TestInstantiationService();
@@ -45,7 +45,7 @@ suite('Edit Telemetry', () => {
 			},
 		});
 		instantiationService.stub(IRandomService, new DeterministicRandomService());
-		const aiEditTelemetryService = instantiationService.createInstance(AiEditTelemetryServiceImpl);
+		const aiEditTelemetryService = store.add(instantiationService.createInstance(AiEditTelemetryServiceImpl));
 		const baseData = {
 			suggestionId: undefined,
 			presentation: 'highlightedEdit' as const,
