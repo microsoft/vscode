@@ -1305,7 +1305,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			telemetryEndpoint: envelope.endpoints?.telemetry,
 			apiEndpoint: envelope.endpoints?.api,
 			copilotIgnoreEnabled: envelope.copilotignore_enabled,
-			restrictedTelemetryEnabled: envelope.restricted_telemetry === true && !isInternal && !isVscodeTeamMember,
+			restrictedTelemetryEnabled: envelope.restricted_telemetry === true,
 			trackingId: attempt.copilotTrackingId,
 			isInternal,
 			isVscodeTeamMember,
