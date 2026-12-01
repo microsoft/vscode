@@ -54,6 +54,7 @@ class TestCloudSandboxApiService extends mock<ICloudSandboxApiService>() {
 	readonly calls: string[] = [];
 	readonly lists: IPendingList[] = [];
 	forwardResult = (port: number): Promise<ICloudSandboxForwardedPort> => Promise.resolve(forwarded(port));
+	stopResult = (_port: number): Promise<void> => Promise.resolve();
 
 	override listPorts(environmentId: string, token: CancellationToken): Promise<readonly ICloudSandboxForwardedPort[]> {
 		this.calls.push(`list ${environmentId}`);
@@ -69,6 +70,7 @@ class TestCloudSandboxApiService extends mock<ICloudSandboxApiService>() {
 
 	override async stopForwardingPort(environmentId: string, port: number): Promise<void> {
 		this.calls.push(`stop ${environmentId} ${port}`);
+		await this.stopResult(port);
 	}
 
 	takeCalls(): string[] {
@@ -247,6 +249,27 @@ suite('CloudSandboxPortsProvider', () => {
 			afterForward: [80, 3030],
 			afterStop: [80],
 			calls: ['list env_1', 'forward env_1 80', 'stop env_1 3030'],
+		});
+	});
+
+	test('applies operations on the same port in the order they were requested, even when the responses are slow', async () => {
+		const { api, service } = createPorts();
+		await api.completeList([forwarded(3000)]);
+		api.takeCalls();
+		const ports = service.current.get()!;
+		const stopped = new DeferredPromise<void>();
+		api.stopResult = () => stopped.p;
+		const stop = ports.stopForwardingPort(3000);
+		const forward = ports.forwardPort(3000);
+		await timeout(0);
+		const callsWhileStopping = api.takeCalls();
+		await stopped.complete();
+		const results = await Promise.all([stop, forward]);
+		assert.deepStrictEqual({ callsWhileStopping, results: results.map(result => result.kind), calls: api.calls, after: portsOf(service) }, {
+			callsWhileStopping: ['stop env_1 3000'],
+			results: ['done', 'done'],
+			calls: ['forward env_1 3000'],
+			after: [3000],
 		});
 	});
 

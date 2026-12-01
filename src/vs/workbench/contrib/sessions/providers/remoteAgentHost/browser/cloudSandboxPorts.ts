@@ -77,6 +77,8 @@ class CloudSandboxEnvironmentPorts extends Disposable implements ISessionPorts {
 	private readonly _operations = observableValue(this, 0);
 	private readonly _lifetime = new CancellationTokenSource();
 	private _listing: CancellationTokenSource | undefined;
+	/** The latest operation of each port, which the next one on the same port waits for. */
+	private readonly _queues = new Map<number, Promise<void>>();
 
 	constructor(
 		readonly id: string,
@@ -109,14 +111,14 @@ class CloudSandboxEnvironmentPorts extends Disposable implements ISessionPorts {
 	}
 
 	forwardPort(port: number): Promise<SessionPortOperationResult<ISessionPortItem>> {
-		return this._mutate('forward port', async token => {
+		return this._mutate('forward port', port, async token => {
 			const forwarded = await this._apiService.forwardPort(this.id, port, token);
 			return { portsId: this.id, port: forwarded.port, url: forwarded.url };
 		}, (ports, item) => [...ports.filter(existing => existing.port !== item.port), item]);
 	}
 
 	stopForwardingPort(port: number): Promise<SessionPortOperationResult<void>> {
-		return this._mutate('stop forwarding port',
+		return this._mutate('stop forwarding port', port,
 			token => this._apiService.stopForwardingPort(this.id, port, token),
 			ports => ports.filter(existing => existing.port !== port));
 	}
@@ -143,7 +145,20 @@ class CloudSandboxEnvironmentPorts extends Disposable implements ISessionPorts {
 		}
 	}
 
-	private async _mutate<T>(operation: string, run: (token: CancellationToken) => Promise<T>, update: (ports: readonly ISessionPortItem[], value: T) => readonly ISessionPortItem[]): Promise<SessionPortOperationResult<T>> {
+	/** Runs operations on the same port one after another, so a late response can't undo a newer operation. */
+	private _mutate<T>(operation: string, port: number, run: (token: CancellationToken) => Promise<T>, update: (ports: readonly ISessionPortItem[], value: T) => readonly ISessionPortItem[]): Promise<SessionPortOperationResult<T>> {
+		const result = (this._queues.get(port) ?? Promise.resolve()).then(() => this._runMutation(operation, run, update));
+		// `_runMutation` handles its errors, so the queue never rejects.
+		const settled: Promise<void> = result.then(() => {
+			if (this._queues.get(port) === settled) {
+				this._queues.delete(port);
+			}
+		});
+		this._queues.set(port, settled);
+		return result;
+	}
+
+	private async _runMutation<T>(operation: string, run: (token: CancellationToken) => Promise<T>, update: (ports: readonly ISessionPortItem[], value: T) => readonly ISessionPortItem[]): Promise<SessionPortOperationResult<T>> {
 		if (this._store.isDisposed) {
 			return { kind: 'cancelled' };
 		}
