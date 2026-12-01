@@ -115,7 +115,10 @@ end
 # Sent right before executing an interactive command.
 # Marks the beginning of command output.
 function __vsc_cmd_executed --on-event fish_preexec
-	__vsc_esc E (__vsc_escape_value "$argv") $__vsc_nonce
+	set -l value (__vsc_escape_value "$argv")
+	set -l nonce $__vsc_nonce
+	__vsc_ends_sequence $value; and set nonce
+	__vsc_esc E $value $nonce
 	__vsc_esc C
 
 	# Creates a marker to indicate a command was run.
@@ -128,6 +131,12 @@ end
 function __vsc_escape_value
 	# Escape backslashes and semi-colons
 	string replace --all -- '\\' '\\\\' $argv | string replace --all -- ';' '\\x3b'
+end
+
+# Whether an escaped value has a character that would end the sequence early and print the nonce
+# after it as text: a BEL, CAN, SUB, ESC or C1 control, which the escaper keeps as they are.
+function __vsc_ends_sequence
+	string match --quiet --regex -- '[\x07\x18\x1a\x1b\x{80}-\x{9f}]' "$argv"
 end
 
 # Sent right after an interactive command has finished executing.
@@ -175,7 +184,10 @@ end
 # Sent whenever a new fish prompt is about to be displayed.
 # Updates the current working directory.
 function __vsc_update_cwd --on-event fish_prompt
-	__vsc_esc P Cwd=(__vsc_escape_value "$PWD") $__vsc_nonce
+	set -l value (__vsc_escape_value "$PWD")
+	set -l nonce $__vsc_nonce
+	__vsc_ends_sequence $value; and set nonce
+	__vsc_esc P Cwd=$value $nonce
 
 	# If a command marker exists, remove it.
 	# Otherwise, the commandline is empty and no command was run.
