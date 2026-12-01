@@ -807,14 +807,19 @@ class FileServiceBasedWorkspaceConfiguration extends Disposable {
 			dispose(this.workspaceConfigWatcher);
 			this.workspaceConfigWatcher = this._register(this.watchWorkspaceConfigurationFile());
 		}
+		const parser = this.workspaceConfigurationModelParser;
+		const identifier = this._workspaceIdentifier;
 		let contents = '';
 		try {
-			contents = await this.resolveContent(this._workspaceIdentifier);
+			contents = await this.resolveContent(identifier);
 		} catch (error) {
-			const exists = await this.fileService.exists(this._workspaceIdentifier.configPath);
+			const exists = await this.fileService.exists(identifier.configPath);
 			if (exists) {
 				this.logService.error(error);
 			}
+		}
+		if (parser !== this.workspaceConfigurationModelParser) {
+			return; // a load of another workspace file started meanwhile: this read is stale
 		}
 		this.workspaceConfigurationModelParser.parse(contents, configurationParseOptions);
 		this.consolidate();

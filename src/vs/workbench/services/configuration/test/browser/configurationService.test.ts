@@ -1550,6 +1550,29 @@ suite('WorkspaceContextService - Folder', () => {
 			{ state: WorkbenchState.EMPTY, folders: [], value: 'default' });
 	});
 
+	test('initialize() under the window\'s own id makes a read of the previous workspace file still under way apply nothing', async () => {
+		const { workspaceKey } = registerShowSettings();
+		const held = disposables.add(new HeldStatFileSystemProvider());
+		disposables.add(folderFileService.registerProvider(HeldStatFileSystemProvider.scheme, held));
+		await folderFileService.createFolder(joinPath(ROOT, 'ShowA'));
+		const heldWorkspace = getWorkspaceIdentifier(URI.from({ scheme: HeldStatFileSystemProvider.scheme, path: '/a.code-workspace' }));
+		const workspaceContent = (value: string) => VSBuffer.fromString(JSON.stringify({ folders: [{ uri: joinPath(ROOT, 'ShowA').toString() }], settings: { [workspaceKey]: value } }));
+		await folderFileService.writeFile(heldWorkspace.configPath, workspaceContent('a'));
+		const workspaceB = await createShowWorkspace('b', ['ShowB'], { [workspaceKey]: 'b' });
+		await show(heldWorkspace);
+
+		// The workspace file changes, and its read is held while the window shows another workspace
+		await folderFileService.writeFile(heldWorkspace.configPath, workspaceContent('a2'));
+		await held.holdStat();
+		await show(workspaceB);
+		held.release();
+		await timeout(10);
+
+		assert.deepStrictEqual(
+			{ configuration: testObject.getWorkspace().configuration?.toString(), folders: testObject.getWorkspace().folders.map(folder => folder.name), value: testObject.getValue(workspaceKey) },
+			{ configuration: workspaceB.configPath.toString(), folders: ['ShowB'], value: 'b' });
+	});
+
 	test('initialize() under the window\'s own id keeps the session settings, another id clears them', async () => {
 		const { workspaceKey } = registerShowSettings();
 		const workspace = await createShowWorkspace('a', ['ShowA'], {});

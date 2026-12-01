@@ -547,9 +547,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	 *
 	 * Related root path issue discussion is being tracked here - https://github.com/microsoft/vscode/issues/69335
 	 *
-	 * A window can also show another workspace under its own workspace id, keeping its storage. A caller that does so
-	 * must not interleave it with the handling of a change of the workspace file: that handling can apply the previous
-	 * workspace file's folders and settings once it resumes. The Agents mode service serializes them.
+	 * A window can also show another workspace under its own workspace id, keeping its storage. A read of the previous
+	 * workspace file still under way is then dropped, so it never applies to the workspace shown.
 	 */
 	async initialize(arg: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
 		// The cached settings of a workspace file are keyed by the workspace id: another workspace file must not take the id over
