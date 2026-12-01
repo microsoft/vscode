@@ -1692,6 +1692,8 @@ export class CopilotAgentSession extends Disposable {
 	get canvasRuntimeEnabled(): boolean { return this._wrapper?.canvasRuntimeEnabled === true; }
 	/** Whether VS Code's `chat.useHooks` setting allowed hooks when this runtime launched. */
 	get hooksEnabled(): boolean { return this._wrapper?.launchHooksEnabled !== false; }
+	/** Whether the SDK session was launched with Copilot Connectors; `undefined` until it has launched. */
+	get connectorsEnabled(): boolean | undefined { return this._wrapper?.launchConnectorsEnabled; }
 	/** Reuses persisted history to distinguish restored chats from a chat's first turn. */
 	get completedTurnHistory(): Promise<boolean> | undefined {
 		return this._launchPlan.kind === 'resume'
@@ -1868,9 +1870,6 @@ export class CopilotAgentSession extends Disposable {
 			// Cancellation retains the pending request, as below.
 			await raceCancellation(this._launchConnectorReconcile, token);
 		}
-		if (!await this._syncConnectorEnablement(token)) {
-			return;
-		}
 		const canReconcile = () => !token.isCancellationRequested && !this.isDisposed && !this.hasActiveTurn && !this.hasActiveSubagents
 			&& this._mcpServerControlOperations === 0
 			&& this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
@@ -1944,117 +1943,6 @@ export class CopilotAgentSession extends Disposable {
 			if (generation === this._connectorRefreshGeneration) {
 				return;
 			}
-		}
-	}
-
-	/** Whether the SDK session may still have Connectors enabled after the host setting turned them off. */
-	get connectorDisablementUnconfirmed(): boolean {
-		return this._connectorDisablementUnconfirmed
-			&& this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) !== true;
-	}
-
-	/**
-	 * Brings the SDK session's Connector availability in line with the host setting without replacing the session.
-	 * Returns whether Connectors are enabled and the session agrees, so reconciliation can proceed.
-	 */
-	private async _syncConnectorEnablement(token: CancellationToken): Promise<boolean> {
-		const wrapper = this._wrapper;
-		const outstanding = this._connectorEnablementUpdates.get(wrapper);
-		if (outstanding) {
-			// An abandoned attempt's RPC still decides the runtime state, so the next update waits for it.
-			await raceCancellation(outstanding, token);
-			if (this._connectorEnablementUpdates.has(wrapper)) {
-				return false;
-			}
-		}
-		if (token.isCancellationRequested || this.isDisposed || this._wrapper !== wrapper) {
-			return false;
-		}
-		const enabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
-		if ((this._connectorEnablement.get(wrapper) ?? wrapper.launchFeatureFlags.CONNECTORS === true) !== enabled) {
-			if (this.hasActiveTurn || this.hasActiveSubagents || !await this._updateConnectorEnablement(wrapper, enabled, token)
-				|| this.isDisposed || this._wrapper !== wrapper) {
-				return false;
-			}
-			this._recordRuntimeMutation('customizationsChanged');
-			this._logService.info(`[Copilot:${this.sessionId}] ${enabled ? 'Enabled' : 'Disabled'} Copilot Connectors without replacing the SDK session`);
-		}
-		if (enabled) {
-			return true;
-		}
-		const withdrawalGeneration = this._connectorWithdrawalGeneration;
-		if (withdrawalGeneration === undefined) {
-			return false;
-		}
-		this._connectorWithdrawalGeneration = undefined;
-		// A request raised after the disable was issued belongs to a later setting change and stays pending.
-		for (const [connectorName, generation] of [...this._pendingConnectorRefreshes]) {
-			if (generation <= withdrawalGeneration) {
-				this._pendingConnectorRefreshes.delete(connectorName);
-			}
-		}
-		this._cancelStaleCopilotConnectorAuthRequests([...this._pendingMcpAuthRequests.entries()]
-			.filter(([, pending]) => this._copilotConnectorServers.has(pending.serverName))
-			.map(([requestId]) => requestId));
-		await this._setCopilotConnectorServers({ servers: new Map(), authorizationRequired: false });
-		await raceCancellation(this._refreshMcpServersFromRpc(), token);
-		if (!this.isDisposed && this._wrapper === wrapper) {
-			this._fireMcpToolsListChanged();
-		}
-		return false;
-	}
-
-	/**
-	 * Sends the Connector flags to the SDK session and returns whether the runtime confirmed them. The update is
-	 * tracked until its RPC settles, even when this attempt is cancelled, so the recorded state never claims a value
-	 * the runtime did not confirm.
-	 */
-	private async _updateConnectorEnablement(wrapper: CopilotSessionWrapper, enabled: boolean, token: CancellationToken): Promise<boolean> {
-		this._connectorEnablement.set(wrapper, 'unconfirmed');
-		this._connectorWithdrawalGeneration = enabled ? undefined : this._connectorRefreshGeneration;
-		const settled = (async () => {
-			let confirmed = false;
-			try {
-				// The runtime replaces the whole flag map, so resend the launch flags with only the Connector flags changed.
-				const { MANAGED_MCP_SERVERS: _managedMcpServers, ...launchFlags } = wrapper.launchFeatureFlags;
-				const result = await wrapper.session.rpc.options.update({
-					experiments: {
-						flags: { ...launchFlags, CONNECTORS: enabled, ...(enabled ? { MANAGED_MCP_SERVERS: true } : {}) },
-					},
-				});
-				confirmed = result.success;
-				if (!confirmed) {
-					this._logService.warn(`[Copilot:${this.sessionId}] The SDK rejected ${enabled ? 'enabling' : 'disabling'} Copilot Connectors; retaining the request for retry`);
-				}
-			} catch (error) {
-				this._logService.warn(`[Copilot:${this.sessionId}] Failed to ${enabled ? 'enable' : 'disable'} Copilot Connectors; retaining the request for retry`, error);
-			}
-			this._connectorEnablementUpdates.delete(wrapper);
-			if (confirmed) {
-				this._connectorEnablement.set(wrapper, enabled);
-			}
-			if (this._wrapper === wrapper) {
-				this._connectorDisablementUnconfirmed = !enabled && !confirmed;
-			}
-			return confirmed;
-		})();
-		this._connectorEnablementUpdates.set(wrapper, settled);
-		try {
-			return await raceCancellationError(settled, token);
-		} catch (error) {
-			if (!isCancellationError(error)) {
-				throw error;
-			}
-			// Fail closed for a disable that was not confirmed in time, and retry once the RPC settles.
-			if (!enabled) {
-				this._connectorDisablementUnconfirmed = true;
-			}
-			void settled.then(() => {
-				if (!this.isDisposed && this._wrapper === wrapper) {
-					this._onConnectorRefreshRetryable(this);
-				}
-			});
-			return false;
 		}
 	}
 
@@ -2388,13 +2276,6 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _pendingMcpAuthRequests = new PendingRequestRegistry<McpAuthResult | null | undefined, IPendingMcpAuthRequest>();
 	private _connectorRefreshGeneration = 0;
 	private readonly _pendingConnectorRefreshes = new Map<string | undefined, number>();
-	/** Connector enablement of an SDK session once an update was sent; absent while its launch flags still hold. */
-	private readonly _connectorEnablement = new WeakMap<CopilotSessionWrapper, boolean | 'unconfirmed'>();
-	/** The update whose RPC has not settled, resolving to whether the runtime confirmed it. */
-	private readonly _connectorEnablementUpdates = new WeakMap<CopilotSessionWrapper, Promise<boolean>>();
-	private _connectorDisablementUnconfirmed = false;
-	/** Refresh generation at which a disable was issued, until the published Connector state is withdrawn for it. */
-	private _connectorWithdrawalGeneration: number | undefined;
 	private _connectorRefresh: Promise<void> | undefined;
 	/** The current SDK session's launch-time Connector reconciliation while it settles; Connector-dependent work waits for it. */
 	private _launchConnectorReconcile: Promise<void> | undefined;

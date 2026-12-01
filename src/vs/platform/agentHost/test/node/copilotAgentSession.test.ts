@@ -341,9 +341,6 @@ class MockCopilotSession {
 		apiVersion: 1, availability: 'enabled', runtimeServers: [], pendingConnections: 0,
 	};
 	readonly connectorReconcileCalls: Parameters<CopilotSession['rpc']['connectors']['reconcile']>[0][] = [];
-	readonly featureFlagUpdates: Record<string, boolean | undefined>[] = [];
-	featureFlagUpdateSuccess = true;
-	featureFlagUpdateGate: Promise<void> | undefined;
 	onConnectorReconcile: (() => Promise<void>) | undefined;
 	onConnectorCapabilities: (() => Promise<void>) | undefined;
 	onMcpAuthenticationStateChanged: (() => void) | undefined;
@@ -1063,11 +1060,6 @@ class MockCopilotSession {
 						throw this.sandboxConfigUpdateError;
 					}
 				}
-				if (params.experiments?.flags !== undefined) {
-					this.featureFlagUpdates.push(params.experiments.flags);
-					await this.featureFlagUpdateGate;
-					return { success: this.featureFlagUpdateSuccess };
-				}
 				if (params.experiments?.enableExperimentalMode !== undefined) {
 					this.experimentalModeUpdates.push(params.experiments?.enableExperimentalMode);
 				}
@@ -1567,8 +1559,6 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	duringLaunch?: (runtime: ICopilotSessionRuntime, configuration: ITestSessionConfiguration) => void | Promise<void>;
 	/** BYOK providers and models the SDK session launches with. */
 	launchByokConfig?: ICopilotByokSessionConfig;
-	/** Feature flags the SDK session launches with; defaults to the Connector setting at launch. */
-	launchFeatureFlags?: Record<string, boolean>;
 	/** BYOK providers and models the launcher currently resolves. */
 	resolveByokSessionConfig?: () => ICopilotByokSessionConfig;
 	/** The on-device model provider installed on the client, if the user opted in. */
@@ -1717,7 +1707,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			if (duringLaunch) {
 				await duringLaunch;
 			}
-			return new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, options?.launchFeatureFlags ?? { CONNECTORS: rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true }, logService);
+			return new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
 		},
 		resolveByokSessionConfig: async () => options?.resolveByokSessionConfig?.() ?? {},
 	};
@@ -7305,7 +7295,7 @@ suite('CopilotAgentSession', () => {
 
 	suite('CopilotSessionWrapper', () => {
 		function createWrapper(mockSession: MockCopilotSession, logService: ILogService = new NullLogService()): CopilotSessionWrapper {
-			return disposables.add(new CopilotSessionWrapper(mockSession as unknown as CopilotSession, true, {}, false, false, undefined, true, true, true, false, {}, logService));
+			return disposables.add(new CopilotSessionWrapper(mockSession as unknown as CopilotSession, true, {}, false, false, undefined, true, true, true, false, false, logService));
 		}
 
 		function lifecycleMessages(entries: CapturingLogService['infos']): string[] {
@@ -38798,86 +38788,6 @@ Use the attached image as context.
 					notifications: ['notifications/tools/list_changed'], removed: [],
 					calls: [{ accountId: 'session-account', refreshCatalog: true }, { accountId: 'session-account', refreshCatalog: true }],
 					disconnected: 0, restart: false, pending: false,
-				});
-			});
-
-			test('applies a Connector setting change to the live SDK session without replacing it', async () => {
-				const rig = await createAgentSession(disposables, { launchFeatureFlags: { MCP_SKILLS: true, CONNECTORS: false } });
-				const { session, mockSession } = rig;
-				mockSession.onConnectorReconcile = async () => {
-					mockSession.connectorStatus = {
-						...mockSession.connectorStatus,
-						runtimeServers: [{ connectorName: 'mail', runtimeServerId: 'connector-mail', status: 'connected' }],
-					};
-					mockSession.mcpListResult = { servers: [{ name: 'connector-mail', status: 'connected', source: 'managed' }] };
-				};
-				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, true);
-				session.markConnectorConfigurationChanged();
-				await session.refreshConnectors();
-				const enabled = session.topLevelMcpCustomizations().map(server => server.name);
-
-				mockSession.mcpListResult = { servers: [] };
-				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, false);
-				session.markConnectorConfigurationChanged();
-				await session.refreshConnectors();
-				const disabled = { servers: session.topLevelMcpCustomizations(), pending: session.hasPendingConnectorRefresh, failed: session.connectorDisablementUnconfirmed };
-
-				mockSession.featureFlagUpdateSuccess = false;
-				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, true);
-				session.markConnectorConfigurationChanged();
-				await session.refreshConnectors();
-				mockSession.featureFlagUpdateSuccess = true;
-				await session.refreshConnectors();
-				mockSession.featureFlagUpdateSuccess = false;
-				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, false);
-				session.markConnectorConfigurationChanged();
-				await session.refreshConnectors();
-
-				assert.deepStrictEqual({
-					enabled, disabled, flagUpdates: mockSession.featureFlagUpdates,
-					reconciles: mockSession.connectorReconcileCalls.length, disconnected: mockSession.disconnectCalls,
-					rejectedDisable: { pending: session.hasPendingConnectorRefresh, failed: session.connectorDisablementUnconfirmed },
-				}, {
-					enabled: ['connector-mail'],
-					disabled: { servers: [], pending: false, failed: false },
-					flagUpdates: [
-						{ MCP_SKILLS: true, CONNECTORS: true, MANAGED_MCP_SERVERS: true },
-						{ MCP_SKILLS: true, CONNECTORS: false },
-						{ MCP_SKILLS: true, CONNECTORS: true, MANAGED_MCP_SERVERS: true },
-						{ MCP_SKILLS: true, CONNECTORS: true, MANAGED_MCP_SERVERS: true },
-						{ MCP_SKILLS: true, CONNECTORS: false },
-					],
-					reconciles: 2, disconnected: 0,
-					rejectedDisable: { pending: true, failed: true },
-				});
-			});
-
-			test('treats an unsettled Connector disable as unconfirmed and keeps a later enable pending', async () => {
-				const rig = await createAgentSession(disposables, { rootValues: { ...rootValues } });
-				const { session, mockSession } = rig;
-				const gate = new DeferredPromise<void>();
-				const cancellation = disposables.add(new CancellationTokenSource());
-				mockSession.featureFlagUpdateGate = gate.p;
-				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, false);
-				session.markConnectorConfigurationChanged();
-				const abandoned = session.refreshConnectors(cancellation.token);
-				await timeout(0);
-				cancellation.cancel();
-				await abandoned;
-				const whileUnsettled = { unconfirmed: session.connectorDisablementUnconfirmed, pending: session.hasPendingConnectorRefresh };
-
-				rig.setRootValue(AgentHostMcpConnectorsEnabledConfigKey, true);
-				session.markConnectorConfigurationChanged();
-				mockSession.featureFlagUpdateGate = undefined;
-				gate.complete();
-				await session.refreshConnectors();
-
-				assert.deepStrictEqual({
-					whileUnsettled, flagUpdates: mockSession.featureFlagUpdates.map(flags => flags.CONNECTORS),
-					reconciles: mockSession.connectorReconcileCalls.length, pending: session.hasPendingConnectorRefresh,
-				}, {
-					whileUnsettled: { unconfirmed: true, pending: true }, flagUpdates: [false, true],
-					reconciles: 1, pending: false,
 				});
 			});
 

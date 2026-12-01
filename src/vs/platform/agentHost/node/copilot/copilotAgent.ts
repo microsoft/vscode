@@ -1702,7 +1702,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 			[agentModelCatalogStatusKey(this.id)]: 'pending',
 		});
 		this._lastStartupConfig = this._readClientStartupConfig();
-		this._lastConnectorsEnabled = this._areCopilotConnectorsEnabled();
 		this._updateComputerUsePermissionSetup();
 		this._sessionTelemetryRevoked = !isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService);
 		this._plugins = this._register(this._instantiationService.createInstance(PluginController, () => this._ensureClient()));
@@ -1801,7 +1800,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._restartClientIfStartupConfigChanged().catch(err =>
 				this._logService.error('[Copilot] Failed to apply root config change', err)
 			);
-			this._applyConnectorEnablementChange();
+			this._closeSessionsWithStaleConnectorSetting();
 			this._revokeSessionTelemetryIfDisabled().catch(err =>
 				this._logService.error('[Copilot] Failed to revoke session telemetry', err)
 			);
@@ -1875,7 +1874,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _lastStartupConfig: CopilotAgentStartupConfig;
-	private _lastConnectorsEnabled: boolean;
 	private _sessionTelemetryRevoked: boolean;
 
 	private _isLocalIndexEnabled(): boolean {
@@ -2507,6 +2505,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		for (const session of this._allLiveSessions()) {
 			void this._scheduleConnectorRefresh(session);
 		}
+		queueMicrotask(() => this._closeSessionsWithStaleConnectorSetting());
 		if (this._sessionTelemetryRevoked) {
 			queueMicrotask(() => {
 				this._disposeIdleTelemetryRevokedSessions().catch(err =>
@@ -3255,24 +3254,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (!this._areCopilotConnectorsEnabled()) {
 			return;
 		}
-		await this._refreshAllConnectorSessions(forceConnectorName);
-	}
-
-	/**
-	 * Connector enablement is a per-session runtime option, so a change is applied to each live session when that
-	 * session is idle instead of restarting the shared client, which would wait for every chat to go idle.
-	 */
-	private _applyConnectorEnablementChange(): void {
-		const enabled = this._areCopilotConnectorsEnabled();
-		if (enabled === this._lastConnectorsEnabled) {
-			return;
-		}
-		this._lastConnectorsEnabled = enabled;
-		this._logService.info(`[Copilot] Copilot Connectors ${enabled ? 'enabled' : 'disabled'}; updating live sessions`);
-		void this._refreshAllConnectorSessions();
-	}
-
-	private async _refreshAllConnectorSessions(forceConnectorName?: string): Promise<void> {
 		const sessions = this._allLiveSessions();
 		for (const session of [...sessions, ...this._sessionsPendingRegistration]) {
 			if (!session.isDisposed) {
@@ -3282,12 +3263,45 @@ export class CopilotAgent extends Disposable implements IAgent {
 		await Promise.all(sessions.map(session => this._scheduleConnectorRefresh(session)));
 	}
 
-	private _scheduleConnectorRefresh(session: CopilotAgentSession): Promise<void> {
-		if (session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._isShuttingDown) {
+	/** Whether the SDK session was launched with a Connector setting other than the current one. Background subagents stop with the runtime, so the change waits for them. */
+	private _requiresConnectorSettingRefresh(session: CopilotAgentSession): boolean {
+		return !session.hasActiveSubagents && session.connectorsEnabled !== undefined && session.connectorsEnabled !== this._areCopilotConnectorsEnabled();
+	}
+
+	/**
+	 * Connector availability is fixed when an SDK session opens. A setting change therefore closes each session that
+	 * launched with the other value once that session is idle, and its next use resumes it with the current setting.
+	 * This never restarts a client, so no chat waits for another chat to go idle.
+	 */
+	private _closeSessionsWithStaleConnectorSetting(): void {
+		for (const session of this._allLiveSessions()) {
+			void this._scheduleStaleConnectorSessionDisposal(session);
+		}
+	}
+
+	private _scheduleStaleConnectorSessionDisposal(session: CopilotAgentSession): Promise<void> {
+		// An unsent draft's early launch has nothing on disk to resume; its first send replaces it instead.
+		const skip = () => !!this._shutdownPromise || session.isDisposed || session.hasActiveTurn || !this._requiresConnectorSettingRefresh(session)
+			|| [...this._provisionalSessions.values()].some(provisional => this._getEarlyLaunch(provisional)?.launch.session === session);
+		if (skip()) {
 			return Promise.resolve();
 		}
-		if (!session.hasPendingConnectorRefresh) {
-			return this._scheduleConnectorDisablementRecovery(session);
+		return this._queueChat(session.sessionId, session.sessionId, 'disposeStaleConnectorSession', async () => {
+			if (skip() || this._findSessionBySdkId(session.sessionId) !== session) {
+				return;
+			}
+			this._logService.info(`[Copilot:${session.sessionId}] Copilot Connectors setting changed; closing the idle SDK session so it resumes with the current setting`);
+			const canvasHandoff = session.takeCanvasProjection();
+			if (canvasHandoff) {
+				this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
+			}
+			await this._destroyLiveSession(session, true);
+		}).catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to close a session launched with a stale Copilot Connectors setting`, error));
+	}
+
+	private _scheduleConnectorRefresh(session: CopilotAgentSession): Promise<void> {
+		if (!session.hasPendingConnectorRefresh || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._isShuttingDown) {
+			return Promise.resolve();
 		}
 		const pending = this._connectorRefreshTasks.get(session);
 		if (pending) {
@@ -3299,33 +3313,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 		})
 			.catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to schedule Connector MCP refresh`, error))
-			.finally(() => this._connectorRefreshTasks.delete(session))
-			.then(() => this._scheduleConnectorDisablementRecovery(session));
+			.finally(() => this._connectorRefreshTasks.delete(session));
 		this._connectorRefreshTasks.set(session, refresh);
 		return refresh;
-	}
-
-	/**
-	 * Fails closed when an SDK session could not confirm that Connectors are off: the session is closed once idle,
-	 * and its next use resumes it with Connectors disabled at launch. This is per session, so it also covers
-	 * sessions on a scoped runtime and never waits for other chats.
-	 */
-	private _scheduleConnectorDisablementRecovery(session: CopilotAgentSession): Promise<void> {
-		const skip = () => this._isShuttingDown || !session.connectorDisablementUnconfirmed || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents;
-		if (skip()) {
-			return Promise.resolve();
-		}
-		return this._queueChat(session.sessionId, session.sessionId, 'recoverConnectorDisablement', async () => {
-			if (skip() || this._findSessionBySdkId(session.sessionId) !== session) {
-				return;
-			}
-			this._logService.warn(`[Copilot:${session.sessionId}] Copilot Connectors could not be disabled in the live SDK session; closing it so it resumes with Connectors disabled`);
-			const canvasHandoff = session.takeCanvasProjection();
-			if (canvasHandoff) {
-				this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
-			}
-			await this._destroyLiveSession(session, true);
-		}).catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to close a session that kept Copilot Connectors enabled`, error));
 	}
 
 	private _findPluginOperationSession(session: URI | undefined, chat: URI | undefined): CopilotAgentSession | undefined {
@@ -9092,6 +9082,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// `chat.useHooks` decides at launch which hooks the runtime loads and which callbacks VS Code registers. Background
 			// subagents of an earlier turn would stop with the runtime, so the change waits until they finish.
 			?? (!entry.hasActiveSubagents && (entry.hooksEnabled !== false) !== areCopilotHooksEnabled(this._configurationService) ? 'hooksEnabledChanged' : undefined)
+			// The runtime decides Connector availability when a session opens, so a session launched with the other value is
+			// replaced on its own at this boundary: a turn never starts on a session that disagrees with the setting.
+			?? (this._requiresConnectorSettingRefresh(entry) ? 'connectorsEnabledChanged' : undefined)
 			// The chat changed owner since this runtime launched: relaunch with the new owner's configuration at this turn boundary.
 			?? (!isEqual(entry.launchOwner, context.ownerSession) ? 'ownerChanged' : undefined)
 			?? (currentSnapshot && entry.clientToolsRequireRestart(currentSnapshot.tools) ? 'clientToolsChanged' : undefined);
