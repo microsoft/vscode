@@ -14,16 +14,13 @@ import { IAgentHostConnectionsService } from '../../../../../../platform/agentHo
 import { sendsNextActionPredictionClientData, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { inspectValue } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IUserActivityCaptureService, type IUserActivityEvent } from '../../../../../services/userActivity/common/userActivityCapture.js';
-import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type ActiveChatSessionHost, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService, type IChatWidget } from '../../chat.js';
-import { NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionIncludeUnsentInputSettingId, NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
 import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
 // The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md 6.6, 6.7): the agent host relays
@@ -89,10 +86,6 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 	};
 }
 
-function steerSummary(s: Pick<IAgentHostNextActionSuggestion, 'reason' | 'text'>): string {
-	return localize('nap.steer.summary', "NAP drafted a steer: {0}", s.reason || s.text.slice(0, 80));
-}
-
 // ---- nap-seams outcomes → reports (CLIENTS.md 6.6) -------------------------------------------
 
 /** N2, the reply: what the runtime hears of a state change of the input suggestion. */
@@ -130,24 +123,16 @@ export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 
 		: undefined;
 }
 
-/** The label the runtime quotes for where a session is shown: exactly 0.6.7's (CLIENTS.md 3.11). */
-export function shownInFor(active: Pick<IActiveChatSession, 'host' | 'windowKind'>): string | undefined {
-	if (active.windowKind === 'agents') {
-		return undefined;
-	}
-	switch (active.host) {
-		case 'chatEditor': return 'open in a chat editor';
-		case 'quickChat': return 'open in quick chat';
-		default: return 'open in the Chat view';
-	}
+/** The surface that shows a session, as the runtime takes it; the runtime words it for the prompt (CLIENTS.md 3.11). */
+export function surfaceFor(host: ActiveChatSessionHost): NonNullable<IAgentHostNextActionPredictionPresence['surface']> {
+	return host === 'chatEditor' || host === 'quickChat' ? host : 'chatView';
 }
 
 export function presenceFor(chat: string, active: IActiveChatSession | undefined, windowFocused: boolean): IAgentHostNextActionPredictionPresence {
 	if (!active) {
 		return { chat, clientFocused: windowFocused, sessionVisible: false, inputFocused: false };
 	}
-	const shownIn = shownInFor(active);
-	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused, windowKind: active.windowKind, ...(shownIn ? { shownIn } : {}) };
+	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused, windowKind: active.windowKind, surface: surfaceFor(active.host) };
 }
 
 // ---- sessions the runtime doesn't run (CLIENTS.md 3.19) --------------------------------------
@@ -182,8 +167,8 @@ export function toOutsideSessionInfo(info: IChatSessionObservedInfo): Record<str
 	return plain(info) as Record<string, unknown>;
 }
 
-/** N1's event as the runtime's `ChatSessionEvent` takes it; an unsent input's text only with consent. */
-export function toOutsideSessionEvent(event: object, includeUnsentInput: boolean): Record<string, unknown> {
+/** N1's event as the runtime's `ChatSessionEvent` takes it, an unsent input's text included: the runtime applies the user's setting to it. */
+export function toOutsideSessionEvent(event: object): Record<string, unknown> {
 	const out = plain(event) as Record<string, unknown>;
 	if (out.kind === 'userMessage' && Array.isArray(out.attachments)) {
 		out.attachments = (out.attachments as Record<string, unknown>[]).map(a => {
@@ -191,9 +176,6 @@ export function toOutsideSessionEvent(event: object, includeUnsentInput: boolean
 			const r = range as { startLineNumber?: number; endLineNumber?: number } | undefined;
 			return r?.startLineNumber !== undefined && r.endLineNumber !== undefined ? { ...rest, range: { startLine: r.startLineNumber, endLine: r.endLineNumber } } : rest;
 		});
-	}
-	if (out.kind === 'input' && !includeUnsentInput) {
-		delete out.text;
 	}
 	return out;
 }
@@ -402,7 +384,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IChatSessionAttentionService private readonly _attention: IChatSessionAttentionService,
 		@IChatSessionObserverService private readonly _observer: IChatSessionObserverService,
 		@IChatWidgetService private readonly _widgets: IChatWidgetService,
-		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IHostService private readonly _hostService: IHostService,
 		@IUserActivityCaptureService private readonly _activityCapture: IUserActivityCaptureService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -477,13 +458,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._register(this._observer.onDidChangeActiveSessions(() => this._presenceScheduler.schedule()));
 		this._register(this._hostService.onDidChangeFocus(() => this._presenceScheduler.schedule()));
 		this._register(this._observer.onDidChangeSessions(() => this._sessionsScheduler.schedule()));
-		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(NextActionPredictionEnabledSettingId) || e.affectsConfiguration(NextActionPredictionHarnessAnswerQuestionsSettingId) || e.affectsConfiguration(NextActionPredictionHarnessApplySteersSettingId)) {
-				this._syncActivityCapture();
-				this._presenceScheduler.schedule();
-				this._sessionsScheduler.schedule();
-			}
-		}));
 
 		this._widgets.getAllWidgets().forEach(w => this._bindWidget(w));
 		this._register(this._widgets.onDidAddWidget(w => this._bindWidget(w)));
@@ -508,17 +482,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	/**
-	 * Whether this window sends its own data for the chat (the user's moves, other sessions, edit decisions): only under
-	 * VS Code's own opt-in, never merely because the session's stored policy has the runtime active (RUNTIME.md 10.3).
+	 * Whether this window sends its own data for the chat (the user's moves, other sessions, edit decisions): whenever
+	 * the runtime runs Next Action Prediction for it, which applies the user's settings to what it keeps (CLIENTS.md 3.12).
 	 */
 	private _takesClientData(entry: ChatEntry): boolean {
-		// The user's own opt-in, as the agent host reads it: neither a default nor an experiment opts the user in.
-		const on = (id: string) => inspectValue<boolean>(this._configurationService, id)?.[0] === true;
-		return this._supports(entry.connection) && sendsNextActionPredictionClientData(entry.state, {
-			enabled: on(NextActionPredictionEnabledSettingId),
-			answerQuestions: on(NextActionPredictionHarnessAnswerQuestionsSettingId),
-			applySteers: on(NextActionPredictionHarnessApplySteersSettingId),
-		});
+		return this._supports(entry.connection) && sendsNextActionPredictionClientData(entry.state);
 	}
 
 	private _watchConnection(connection: IAgentConnection): void {
@@ -656,7 +624,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!changed || !resource) {
 			return;
 		}
-		this._render(entry, resource, snapshot.suggestionId);
+		this._render(entry, resource, snapshot.notification);
 		this._presenceScheduler.schedule();
 		this._syncActivityCapture();
 		if (this._takesClientData(entry) && !tookClientData) {
@@ -669,7 +637,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return !entry.notifier || entry.notifier === entry.connection.clientId;
 	}
 
-	private _render(entry: ChatEntry, resource: URI, aboutId: string | undefined): void {
+	private _render(entry: ChatEntry, resource: URI, notification?: IAgentHostNextActionPredictionSnapshot['notification']): void {
 		const bound = !!agentHostNextActionPredictionRegistry.forChat(entry.chat);
 		const userFacing = !!entry.state?.userFacing;
 		const reply = userFacing && bound ? entry.reply : undefined;
@@ -706,30 +674,25 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		this._updateMark(resource);
 
-		// N6, the notification: only for a change about this very steer, from one window (CLIENTS.md 3.7, 3.17).
-		if (steer && aboutId === steer.id && this._speaksFor(entry) && !this._notified.has(steer.id)) {
+		// N6, the notification the runtime decided on and wrote, raised from one window (CLIENTS.md 3.7, 3.17).
+		if (steer && notification?.suggestionId === steer.id && this._speaksFor(entry) && !this._notified.has(steer.id)) {
 			this._notified.add(steer.id);
-			void this._notify(entry, resource, steer);
+			void this._notify(entry, resource, notification);
 		}
 	}
 
+	/** The runtime's mark on the session while its steer waits here, not taken to edit (CLIENTS.md 3.7). */
 	private _updateMark(resource: URI): void {
-		const draft = this._drafts.getDrafts(resource).find(d => d.owner === NAP_OWNER);
-		chatSessionAttentionRegistry.set(NAP_OWNER, resource, draft ? { icon: Codicon.commentDraft, tooltip: steerSummary({ reason: draft.detail, text: draft.text }) } : undefined);
+		const steer = this._entryForResource(resource)?.steer;
+		const waiting = steer?.mark && this._drafts.getDraft(steer.id) ? steer.mark : undefined;
+		chatSessionAttentionRegistry.set(NAP_OWNER, resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
 	}
 
-	private async _notify(entry: ChatEntry, resource: URI, steer: IAgentHostNextActionSuggestion): Promise<void> {
-		if (this._configurationService.getValue<boolean>(NextActionPredictionNotificationsSettingId) === false) {
-			return;
-		}
-		const report = (notification: NonNullable<IAgentHostNextActionPredictionReport['notification']>) => this._report(entry, { suggestionId: steer.id, action: 'notification', notification }, true);
-		if (this._observer.activeSessions.some(a => isEqual(a.resource, resource) && a.windowFocused)) {
-			report({ state: 'skipped', reason: 'sessionShown' });
-			return;
-		}
+	/** Raises the runtime's notification and reports what the OS did: shown, or skipped, then clicked or dismissed. */
+	private async _notify(entry: ChatEntry, resource: URI, notification: NonNullable<IAgentHostNextActionPredictionSnapshot['notification']>): Promise<void> {
+		const report = (state: NonNullable<IAgentHostNextActionPredictionReport['notification']>) => this._report(entry, { suggestionId: notification.suggestionId, action: 'notification', notification: state }, true);
 		try {
-			const info = (await this._observer.getSessions()).find(i => isEqual(i.resource, resource));
-			const result = await this._attention.notify(NAP_OWNER, resource, { ...(info?.title ? { title: info.title } : {}), body: steerSummary(steer) });
+			const result = await this._attention.notify(NAP_OWNER, resource, { ...(notification.title ? { title: notification.title } : {}), body: notification.body });
 			if (!result.shown) {
 				report({ state: 'skipped', ...(result.reason ? { reason: result.reason } : {}) });
 				return;
@@ -839,10 +802,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const focused = this._hostService.hasFocus;
 		for (const entry of this._entries.values()) {
 			const resource = agentHostNextActionPredictionRegistry.forChat(entry.chat)?.resource;
-			// A harness session that applies steers needs the window's input and its focus too: the guardrail (CLIENTS.md 4.8).
-			// One this window sends its data for needs it so that one window speaks for it (section 3.17); the host passes the
-			// runtime only a viewer's presence.
-			if (!(entry.state?.userFacing || entry.state?.harness.applySteers || this._takesClientData(entry)) || !resource || !this._supports(entry.connection)) {
+			// Every chat the runtime runs Next Action Prediction for: the host picks the window that speaks for it from these
+			// (CLIENTS.md 3.17), and passes the runtime a viewer's presence and the applySteers guardrail's input focus (4.8).
+			if (!this._takesClientData(entry) || !resource) {
 				continue;
 			}
 			const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
@@ -936,18 +898,17 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const nap = entry.connection.nextActionPrediction!;
 		const chat = URI.parse(entry.chat);
 		const infos = (await this._observer.getSessions(Date.now() - 30 * DAY)).filter(i => !isRuntimeSession(i));
-		const includeUnsentInput = this._configurationService.getValue<boolean>(NextActionPredictionIncludeUnsentInputSettingId) !== false;
-		await reportOutsideSessions(params => nap.reportSessions(chat, params), infos, (info, from) => this._readTranscript(info, from, includeUnsentInput), this._unreadable);
+		await reportOutsideSessions(params => nap.reportSessions(chat, params), infos, (info, from) => this._readTranscript(info, from), this._unreadable);
 	}
 
 	/** The part of a session's log the runtime wants, as much as fits in one call; a log too short for the tail is sent whole. */
-	private async _readTranscript(info: IChatSessionObservedInfo, wantedFrom: number, includeUnsentInput: boolean): Promise<IAgentHostNextActionOutsideTranscript | undefined> {
+	private async _readTranscript(info: IChatSessionObservedInfo, wantedFrom: number): Promise<IAgentHostNextActionOutsideTranscript | undefined> {
 		try {
 			const transcript = await this._observer.observe(info.resource);
 			try {
 				const events = transcript.events;
 				const from = wantedFrom > 0 && events.length >= wantedFrom ? wantedFrom : 0;
-				return fitTranscript(info.resource.toString(), info.lastActivityAt, from, events.slice(from).map(e => toOutsideSessionEvent(e, includeUnsentInput)));
+				return fitTranscript(info.resource.toString(), info.lastActivityAt, from, events.slice(from).map(e => toOutsideSessionEvent(e)));
 			} finally {
 				transcript.dispose();
 			}

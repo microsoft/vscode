@@ -1948,7 +1948,8 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				}),
 			},
 			workingDirectory: await getCopilotRuntimeWorkingDirectory(plan),
-			...(nextActionPrediction ? { execution: { nextActionPrediction } } : {}),
+			// Every session a user sees here: the option's presence says VS Code renders Next Action Prediction (CLIENTS.md 3.1).
+			execution: { nextActionPrediction },
 			systemMessage,
 			agents: {
 				...toolConfiguration.sessionConfig.agents,

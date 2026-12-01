@@ -33,6 +33,8 @@ const suggestionValidator = vObj({
 	applied: vOptionalProp(vBoolean()),
 	reason: vOptionalProp(vString()),
 	externalInstruction: vOptionalProp(vBoolean()),
+	/** For a steer on offer: the tooltip of the mark the runtime puts on the session while it waits. */
+	mark: vOptionalProp(vString()),
 	trigger: vString(),
 	createdAt: vString(),
 });
@@ -51,21 +53,13 @@ const stateValidator = vObj({
 
 export type IAgentHostNextActionPredictionState = ValidatorType<typeof stateValidator>;
 
-/** A client's own Next Action Prediction settings: its opt-in, apart from the session's stored policy. */
-export interface IAgentHostNextActionPredictionOptIn {
-	readonly enabled: boolean;
-	readonly answerQuestions: boolean;
-	readonly applySteers: boolean;
-}
-
 /**
- * Whether a client sends its own data for a session: the user's moves, the other sessions it lists and their
- * transcripts, edit decisions. A client's data belongs to that client (RUNTIME.md 10.3): only its own opt-in sends it,
- * never the runtime's state alone, which a session resumed with another client's policy can have on. The opt-in is the
- * client's `enabled`, or its own setting for a harness that acts on the session.
+ * Whether a client sends its own data for a session: the user's unsent input, moves, the other sessions it lists and
+ * their transcripts, edit decisions. It follows the runtime's effective state: whenever Next Action Prediction is
+ * active for the session, as the runtime applies the user's settings to what it keeps (CLIENTS.md 3.10, 3.12).
  */
-export function sendsNextActionPredictionClientData(state: Pick<IAgentHostNextActionPredictionState, 'owned' | 'active' | 'harness'> | undefined, optIn: IAgentHostNextActionPredictionOptIn): boolean {
-	return !!state?.owned && state.active && (optIn.enabled || (optIn.answerQuestions && state.harness.answerQuestions) || (optIn.applySteers && state.harness.applySteers));
+export function sendsNextActionPredictionClientData(state: Pick<IAgentHostNextActionPredictionState, 'owned' | 'active'> | undefined): boolean {
+	return !!state?.owned && state.active;
 }
 
 export const agentHostNextActionPredictionSnapshotValidator = vObj({
@@ -79,6 +73,11 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	suggestionId: vOptionalProp(vString()),
 	/** The client that notifies of a new steer, where several show the chat: the one that last had focus with it. */
 	notifier: vOptionalProp(vString()),
+	/**
+	 * On the change that offers a steer the runtime notifies of, only: the notification to raise, from the notifier's
+	 * window. Never in a `get` or a list, so a window that reloads doesn't notify twice.
+	 */
+	notification: vOptionalProp(vObj({ suggestionId: vString(), body: vString(), title: vOptionalProp(vString()) })),
 	/**
 	 * Orders the host's publishes: a window takes a snapshot of the same `(epoch, revision)` with a higher `seq`, a
 	 * republish with the host's request ids linked or a changed state.
@@ -114,7 +113,8 @@ export const agentHostNextActionPredictionPresenceValidator = vObj({
 	sessionVisible: vBoolean(),
 	inputFocused: vBoolean(),
 	windowKind: vOptionalProp(vEnum('editor', 'agents')),
-	shownIn: vOptionalProp(vString()),
+	/** Where the window shows the chat; the runtime words it for the prompt. */
+	surface: vOptionalProp(vEnum('chatView', 'chatEditor', 'quickChat', 'terminal', 'conversation')),
 	/** The window's unsent composer text, sent when it (re)connects: the host dropped its input when it disconnected. */
 	draft: vOptionalProp(vString()),
 });

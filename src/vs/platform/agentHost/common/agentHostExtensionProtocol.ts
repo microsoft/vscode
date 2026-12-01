@@ -171,7 +171,7 @@ export const NextActionPredictionGetExtensionMethod = 'vscode/nextActionPredicti
 export const NextActionPredictionSuggestExtensionMethod = 'vscode/nextActionPrediction/suggest';
 /** What the user did with a suggestion; `used` is registered before the host processes any later message of the client. */
 export const NextActionPredictionReportExtensionMethod = 'vscode/nextActionPrediction/report';
-/** Where the client's window shows the chats the host serves; the host aggregates every window's per chat. */
+/** Where the client's window shows the chats the host serves; the host passes each window's on, and the runtime combines them. */
 export const NextActionPredictionPresenceExtensionMethod = 'vscode/nextActionPrediction/presence';
 /** The user's moves in the client's window; the host reports them once to each runtime. */
 export const NextActionPredictionActivityExtensionMethod = 'vscode/nextActionPrediction/activity';

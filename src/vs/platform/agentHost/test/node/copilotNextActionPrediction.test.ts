@@ -17,7 +17,7 @@ import type { IFileEditRecord } from '../../common/sessionDataService.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, FileEditKind } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionCheckEveryRequestsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIntentionConfigKey, AgentHostNextActionPredictionModelConfigKey, AgentHostNextActionPredictionReplyConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { answerText } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
-import { aggregateNextActionPresence, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, editDecisionRequestId, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionClientSettings, type ICopilotNextActionPredictionSession, type NextActionPredictionEditRequestResolver } from '../../node/copilot/copilotNextActionPrediction.js';
+import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, editDecisionRequestId, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession, type NextActionPredictionEditRequestResolver } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const ON: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
@@ -53,10 +53,9 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; includeText?: boolean; shown?: () => boolean; settings?: () => Partial<ICopilotNextActionPredictionClientSettings>; chat?: URI; editRequestOf?: NextActionPredictionEditRequestResolver } = {}) {
+	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; chat?: URI; editRequestOf?: NextActionPredictionEditRequestResolver } = {}) {
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const settings = (): ICopilotNextActionPredictionClientSettings => ({ shown: options.shown?.() ?? true, includeUnsentInput: options.includeText ?? true, answerQuestions: false, applySteers: false, ...options.settings?.() });
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, settings, new NullLogService(), options.editRequestOf));
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, new NullLogService(), options.editRequestOf));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));
 		return { bridge, changed, published };
@@ -86,11 +85,12 @@ suite('CopilotNextActionPrediction', () => {
 		});
 	});
 
-	test('create and resume ask only for what the user set, with no default of the client\'s', () => {
+	test('create and resume always ask, with only what the user set and no default of the client\'s', () => {
 		const ask = (values: Partial<Record<NextActionPredictionOptionConfigKey, unknown>>) =>
 			nextActionPredictionOptions(key => values[key] !== undefined ? { value: values[key] } : {});
 
-		assert.strictEqual(ask({}), undefined);
+		// Nothing set: the option is there all the same, so the runtime's experiment decides.
+		assert.deepStrictEqual(ask({}), {});
 		assert.deepStrictEqual(ask({
 			[AgentHostNextActionPredictionEnabledConfigKey]: false,
 			[AgentHostNextActionPredictionReplyConfigKey]: false,
@@ -101,16 +101,15 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionIntentionConfigKey]: 'Ship it', [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true, [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: false }), { intention: 'Ship it', harness: { applySteers: true, answerQuestions: false } });
 	});
 
-	test('a settings change writes each changed option with its value, false included, and nothing else', () => {
+	test('a settings change writes each changed option with its value, false included, null for a reset, and nothing else', () => {
 		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: false }), { enabled: false });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, actions: { reply: false } }, { enabled: true, actions: { reply: false, steer: false } }), { actions: { steer: false } });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({}, { model: 'gpt-6.1-terra', checkEvery: { minutes: 3 } }), { model: 'gpt-6.1-terra', checkEvery: { minutes: 3 } });
-		// A removed setting goes back to the option's documented default; one without a default can't be cleared.
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true, checkEvery: { requests: 30 } }, { enabled: true }), { workIq: false, checkEvery: { requests: 20 } });
-		assert.strictEqual(nextActionPredictionOptionsUpdate({ model: 'gpt-6.1-terra', intention: 'Ship it' }, {}), undefined);
-		// A harness the user stops asking for goes back to off, its default.
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ harness: { applySteers: true } }, {}), { harness: { applySteers: false } });
+		// A removed setting is null, which clears it back to the runtime's experiment or default.
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true, checkEvery: { requests: 30 } }, { enabled: true }), { workIq: null, checkEvery: { requests: null } });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ model: 'gpt-6.1-terra', intention: 'Ship it' }, {}), { model: null, intention: null });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, harness: { applySteers: true } }, {}), { enabled: null, harness: { applySteers: null } });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, harness: { answerQuestions: true } }), { enabled: true, harness: { answerQuestions: true } });
 		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true, model: 'gpt-6.1-sol' }, { enabled: true, model: 'gpt-6.1-sol' }), undefined);
 	});
@@ -159,79 +158,40 @@ suite('CopilotNextActionPrediction', () => {
 		assert.ok(resent.version > dropped.version);
 	});
 
-	test('with VS Code\'s setting off, a session another client turned on reads as served but shows and reports nothing', async () => {
-		const session = new FakeSession();
-		let shown = true;
-		const state: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: true } };
-		session.getResult = { epoch: 1, revision: 1, suggestions: [suggestion('r')], active: true, state };
-		const { bridge, published } = createBridge(session, { state, shown: () => shown });
-		await bridge.start();
-		bridge.updatePresence('w', { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true });
-		shown = false;
-		bridge.clientSettingsChanged();
-		assert.deepStrictEqual(published.at(-1)?.state, { owned: true, active: true, userFacing: false, harness: { answerQuestions: false, applySteers: true } });
-		assert.deepStrictEqual(published.at(-1)?.suggestions, []);
-		// What it reported as a viewer is withdrawn once; then it reports nothing.
-		assert.deepStrictEqual(session.presence.at(-1), { clientFocused: false, sessionVisible: false, inputFocused: false });
-		const presenceCount = session.presence.length;
-		bridge.updatePresence('w', { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false });
-		bridge.report({ suggestionId: 'r', action: 'shown' });
-		assert.strictEqual(session.presence.length, presenceCount);
-		assert.deepStrictEqual(session.reports, []);
-		// The applySteers guardrail still learns that the input holds text, but not the text.
-		bridge.updateInput('w', { kind: 'composer', text: 'typing' });
-		assert.deepStrictEqual(session.inputs.at(-1)?.length, 6);
-		assert.strictEqual(session.inputs.at(-1)?.text, undefined);
-	});
-
-	test('VS Code\'s own data goes to the runtime only under VS Code\'s own opt-in, never because the runtime is active', async () => {
+	test('VS Code shows and reports what the runtime offers, and sends its own data whenever the runtime runs for the session', async () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
 		const session = new FakeSession();
-		// Resumed with another client's stored policy: active, a harness on, nothing user-facing here.
-		const state: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: true } };
-		session.getResult = { epoch: 1, revision: 1, suggestions: [], active: true, state };
-		let settings: Partial<ICopilotNextActionPredictionClientSettings> = { shown: false };
-		const { bridge } = createBridge(session, { state, settings: () => settings });
+		// Left to the experiment (no `enabled` set here), which turned it on.
+		session.getResult = { epoch: 1, revision: 1, suggestions: [suggestion('r')], active: true, state: ON };
+		const { bridge, published } = createBridge(session);
 		store.add(hub.register(bridge));
 		await bridge.start();
-		const send = async () => {
-			hub.reportActivity([{ kind: 'copy', at: 1, area: 'editor', text: 'secret' }]);
-			hub.reportEditDecision(CHAT, ['file:///a.ts'], 'kept');
-			await hub.reportSessions(CHAT, { sessions: [] });
-			return { activity: session.activity.length, sessions: session.sessions.length };
-		};
+		assert.deepStrictEqual(published.at(-1)?.suggestions.map(s => s.id), ['r']);
+		bridge.report({ suggestionId: 'r', action: 'shown' });
+		hub.reportActivity([{ kind: 'copy', at: 1, area: 'editor', text: 'copied' }]);
+		hub.reportEditDecision(CHAT, ['file:///a.ts'], 'kept');
+		await hub.reportSessions(CHAT, { sessions: [] });
+		assert.deepStrictEqual({ reports: session.reports.length, activity: session.activity.length, sessions: session.sessions.length }, { reports: 1, activity: 2, sessions: 1 });
+		// Inactive (the experiment or the user turned it off): nothing of VS Code's own.
+		const off: NextActionPredictionEffectiveState = { active: false, reason: 'not_requested', userFacing: false, harness: { answerQuestions: false, applySteers: false } };
+		session.getResult = { epoch: 1, revision: 2, suggestions: [], active: false, state: off };
+		await bridge.start();
 		assert.strictEqual(bridge.takesClientData, false);
-		assert.deepStrictEqual(await send(), { activity: 0, sessions: 0 });
-		// VS Code's setting for a harness the session runs.
-		settings = { shown: false, answerQuestions: true };
-		assert.deepStrictEqual(await send(), { activity: 0, sessions: 0 });
-		settings = { shown: false, applySteers: true };
-		assert.deepStrictEqual(await send(), { activity: 2, sessions: 1 });
-		settings = { shown: true };
-		assert.deepStrictEqual(await send(), { activity: 4, sessions: 2 });
+		hub.reportActivity([{ kind: 'copy', at: 2, area: 'editor', text: 'copied' }]);
+		await hub.reportSessions(CHAT, { sessions: [] });
+		assert.deepStrictEqual({ activity: session.activity.length, sessions: session.sessions.length }, { activity: 2, sessions: 1 });
 	});
 
-	test('an input whose text may no longer be sent goes once more without it', async () => {
+	test('the unsent input goes with its text whenever the runtime runs for the session, and is emptied once when it stops', async () => {
 		const session = new FakeSession();
-		let includeText = true;
-		let shown = true;
-		const { bridge } = createBridge(session, { settings: () => ({ shown, includeUnsentInput: includeText }) });
+		const { bridge } = createBridge(session);
 		await bridge.start();
 		bridge.updateInput('w', { kind: 'composer', text: 'typing' });
-		assert.strictEqual(session.inputs.at(-1)?.text, 'typing');
-		const before = session.inputs.at(-1)!.version;
-		// includeUnsentInput off: the runtime still consumes the input, its length without its text.
-		includeText = false;
-		bridge.clientSettingsChanged();
-		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 6, text: undefined });
-		assert.ok(session.inputs.at(-1)!.version > before);
-		includeText = true;
-		bridge.clientSettingsChanged();
-		assert.strictEqual(session.inputs.at(-1)?.text, 'typing');
-		// VS Code's setting off and no harness consumes it: nothing may be sent, so it is emptied, once.
-		shown = false;
-		bridge.clientSettingsChanged();
+		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 6, text: 'typing' });
+		const off: NextActionPredictionEffectiveState = { active: false, reason: 'not_requested', userFacing: false, harness: { answerQuestions: false, applySteers: false } };
+		session.getResult = { epoch: 1, revision: 1, suggestions: [], active: false, state: off };
+		await bridge.start();
 		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 0, text: undefined });
 		const count = session.inputs.length;
 		bridge.updateInput('w', { kind: 'composer', text: 'typing more' });
@@ -373,6 +333,19 @@ suite('CopilotNextActionPrediction', () => {
 		assert.strictEqual(published.at(-1)?.notifier, 'a');
 	});
 
+	test('passes on the runtime\'s one notification with the change that offers its steer, and the steer\'s mark', async () => {
+		const { bridge, changed, published } = createBridge(new FakeSession());
+		await bridge.start();
+		const steer = suggestion('s', { kind: 'steer', reason: 'Tests were skipped', mark: 'NAP drafted a steer: Tests were skipped' });
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [steer], notification: { suggestionId: 's', body: 'NAP drafted a steer: Tests were skipped', title: 'Fix the parser' } });
+		assert.deepStrictEqual(published.at(-1)?.notification, { suggestionId: 's', body: 'NAP drafted a steer: Tests were skipped', title: 'Fix the parser' });
+		assert.strictEqual(published.at(-1)?.suggestions[0].mark, 'NAP drafted a steer: Tests were skipped');
+		// Never again: not with a later change, and not in a get.
+		changed.fire({ epoch: 1, revision: 2, cause: 'resync', suggestions: [steer] });
+		assert.strictEqual(published.at(-1)?.notification, undefined);
+		assert.strictEqual(bridge.snapshot()?.notification, undefined);
+	});
+
 	test('subscribes before its get, so an event newer than the get result wins', async () => {
 		const session = new FakeSession();
 		const get = new DeferredPromise<NextActionPredictionGetResult>();
@@ -454,41 +427,32 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(published.at(-1)?.suggestions, []);
 		assert.deepStrictEqual(session.reports, []);
 		assert.deepStrictEqual(session.presence, []);
-		assert.deepStrictEqual(session.inputs.map(i => ({ inputId: i.inputId, length: i.length, focused: i.focused })), [{ inputId: 'ahp-draft:client-a', length: 5, focused: true }]);
+		assert.deepStrictEqual(session.inputs.map(i => ({ inputId: i.inputId, length: i.length, text: i.text, focused: i.focused })), [{ inputId: 'ahp-draft:client-a', length: 5, text: 'hello', focused: true }]);
 	});
 
-	test('prefixes each client\'s inputs, sends text only with consent, and drops a closed client\'s', async () => {
+	test('prefixes each client\'s inputs and drops a closed client\'s', async () => {
 		const session = new FakeSession();
-		let includeText = true;
-		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(CHAT, {}, session, changed.event, ON, () => ({ shown: true, includeUnsentInput: includeText, answerQuestions: false, applySteers: false }), new NullLogService()));
+		const { bridge } = createBridge(session);
 		bridge.updateInput('a', { kind: 'composer', text: 'from a' });
-		includeText = false;
 		bridge.updateInput('b', { kind: 'composer', text: 'from b' });
-		assert.deepStrictEqual(session.inputs.map(i => [i.inputId, i.text, i.length]), [['ahp-draft:a', 'from a', 6], ['ahp-draft:b', undefined, 6]]);
+		assert.deepStrictEqual(session.inputs.map(i => [i.inputId, i.text, i.length]), [['ahp-draft:a', 'from a', 6], ['ahp-draft:b', 'from b', 6]]);
 		assert.ok(session.inputs[1].version > session.inputs[0].version);
 
 		bridge.clientDisconnected('a');
 		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-draft:a', version: session.inputs.at(-1)!.version, target: 'composer', length: 0, focused: false });
 	});
 
-	test('aggregates presence across windows into one report', () => {
-		const at = (n: number) => ({ focusedWithChatAt: n, reportedAt: n });
-		// A focused window showing the chat stands for the rest.
-		assert.deepStrictEqual(aggregateNextActionPresence([
-			{ presence: { chat: 'c', clientFocused: false, sessionVisible: true, inputFocused: true, windowKind: 'editor', shownIn: 'open in the Chat view' }, ...at(5) },
-			{ presence: { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: false, windowKind: 'agents' }, ...at(1) },
-		]), { clientFocused: true, sessionVisible: true, inputFocused: false, windowKind: 'agents' });
-		// No focused window: the one that last had focus with the chat; its input focus doesn't count unfocused.
-		assert.deepStrictEqual(aggregateNextActionPresence([
-			{ presence: { chat: 'c', clientFocused: false, sessionVisible: true, inputFocused: true, windowKind: 'editor', shownIn: 'open in a chat editor' }, ...at(9) },
-			{ presence: { chat: 'c', clientFocused: false, sessionVisible: true, inputFocused: false, windowKind: 'agents' }, ...at(2) },
-		]), { clientFocused: false, sessionVisible: true, inputFocused: false, windowKind: 'editor', shownIn: 'open in a chat editor' });
-		// Focused elsewhere: the user is in VS Code, not looking at the chat.
-		assert.deepStrictEqual(aggregateNextActionPresence([
-			{ presence: { chat: 'c', clientFocused: true, sessionVisible: false, inputFocused: false, windowKind: 'editor', shownIn: 'open in the Chat view' }, ...at(1) },
-		]), { clientFocused: true, sessionVisible: false, inputFocused: false, windowKind: 'editor', shownIn: 'open in the Chat view' });
-		assert.strictEqual(aggregateNextActionPresence([]), undefined);
+	test('reports each window\'s presence with its id and surface, and closes a window that goes', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.updatePresence('a', { chat: CHAT.toString(), clientFocused: false, sessionVisible: true, inputFocused: true, windowKind: 'editor', surface: 'chatEditor' });
+		bridge.updatePresence('b', { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false, windowKind: 'agents' });
+		bridge.updatePresence('b', undefined);
+		assert.deepStrictEqual(session.presence, [
+			{ clientFocused: false, sessionVisible: true, inputFocused: true, windowKind: 'editor', surface: 'chatEditor', windowId: 'a' },
+			{ clientFocused: true, sessionVisible: true, inputFocused: false, windowKind: 'agents', windowId: 'b' },
+			{ clientFocused: false, sessionVisible: false, inputFocused: false, windowId: 'b', windowClosed: true },
+		]);
 	});
 
 	test('sends presence once per change and re-sends the composer when its focus changes', () => {
@@ -502,7 +466,7 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.updatePresence('a', { ...visible, inputFocused: true });
 		assert.deepStrictEqual(session.inputs.map(i => i.focused), [false, true]);
 		bridge.clientDisconnected('a');
-		assert.deepStrictEqual(session.presence.at(-1), { clientFocused: false, sessionVisible: false, inputFocused: false });
+		assert.deepStrictEqual(session.presence.at(-1), { clientFocused: false, sessionVisible: false, inputFocused: false, windowId: 'a', windowClosed: true });
 	});
 
 	test('a settings change updates the live session\'s options, then re-reads its state', async () => {
@@ -542,7 +506,7 @@ suite('CopilotNextActionPrediction', () => {
 		const s4 = new FakeSession();
 		const b4 = createBridge(s4, { chat: URI.parse('agent-host-chat:/4') }).bridge;
 		store.add(hub.register(b4));
-		assert.deepStrictEqual(s4.presence, [{ clientFocused: true, sessionVisible: true, inputFocused: false }]);
+		assert.deepStrictEqual(s4.presence, [{ clientFocused: true, sessionVisible: true, inputFocused: false, windowId: 'w' }]);
 		await timeout(0);
 	});
 });

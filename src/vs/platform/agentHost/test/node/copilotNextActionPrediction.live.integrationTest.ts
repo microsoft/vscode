@@ -554,7 +554,7 @@ class LiveHost {
 			await until('the calls to settle', () => host.agent.observer.calls.slice(since).every(c => c.outcome), 30_000);
 			const calls = host.agent.observer.calls.slice(since).filter(c => c.sessionId === a.sdkSessionId);
 			assert.deepStrictEqual(calls.filter(c => c.outcome !== 'ok').map(c => `${c.method}: ${c.error}`), [], 'The runtime accepts every call');
-			assert.deepStrictEqual(host.agent.observer.callsOf('updatePresence', since).map(c => c.params), [AGENTS_WINDOW_PRESENCE]);
+			assert.deepStrictEqual(host.agent.observer.callsOf('updatePresence', since).map(c => c.params), [{ ...AGENTS_WINDOW_PRESENCE, windowId: WINDOW }], 'Each window reports its own presence');
 			const facts = host.agent.observer.callsOf('reportActivity', since).flatMap(c => c.params.events as Record<string, unknown>[]);
 			assert.deepStrictEqual(facts.filter(f => f.kind === 'editDecision'), [{ kind: 'editDecision', uris: [editedUri], decision: 'kept' }], 'An edit decision of a file no turn edited goes without a request id');
 			assert.ok(facts.some(f => f.kind === 'terminal'), 'Activity reaches the runtime once');
@@ -651,54 +651,41 @@ class LiveHost {
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: '' });
 		});
 
-		test('resume asks for nothing the user didn\'t set, and with VS Code\'s setting unset it shows and sends nothing, even once another client turns NAP on', async () => {
+		test('resume passes the option with only what the user set, and VS Code shows and reports what the runtime offers once another client turns NAP on', async () => {
 			await host.agent.chats.releaseChat(a.chat, a.context);
 			// The user removes the setting while no SDK session runs the chat: VS Code has nothing to write.
 			host.agent.configuration!.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: {} });
-			const since = host.agent.observer.calls.length;
 			const opened = host.agent.observer.opened.length;
-			const publishedBefore = host.publishedFor(a.chat).length;
 			await host.send(a.chat, a.context, 'Now say goodbye in one short sentence. Do not use any tools.');
 			const resumed = host.agent.observer.opened.slice(opened).find(o => o.kind === 'resume');
 			assert.ok(resumed, 'The chat resumed its SDK session');
-			assert.deepStrictEqual({ sent: resumed.sentOption, option: resumed.option }, { sent: false, option: undefined }, 'The resume leaves the session\'s policy alone: it asks for nothing the user didn\'t set');
-			notes.stateAfterResumeWithoutOption = resumed.session.nextActionPrediction ?? null;
+			// The option is there, so the runtime knows VS Code renders NAP; with `enabled` unset, its experiment decides.
+			assert.deepStrictEqual({ sent: resumed.sentOption, option: resumed.option }, { sent: true, option: {} });
+			notes.stateAfterResumeWithoutEnabled = resumed.session.nextActionPrediction ?? null;
 
-			// Another client of the session turns NAP on: the session's policy keeps it active and user-facing.
+			// Another client of the session turns NAP on: VS Code follows the runtime's effective state.
 			const before = host.agent.observer.changes(a.sdkSessionId).reduce((best, c) => isAfter(c, best) ? c : best, { epoch: -1, revision: -1 });
 			await resumed.otherClient.updateOptions({ enabled: true });
 			const state = await until('the runtime to serve the session', async () => (await resumed.otherClient.get()).state, 30_000);
 			notes.stateAfterOtherClient = state;
 			assert.deepStrictEqual({ active: state.active, userFacing: state.userFacing }, { active: true, userFacing: true });
+			await host.agent.nextActionPrediction.bridgeFor(a.chat)!.start();
+			const since = host.agent.observer.calls.length;
 			await host.send(a.chat, a.context, 'Thanks, that is all. Reply with one word. Do not use any tools.');
-			const rawReply = await until('the runtime\'s reply at the hand-back', () => host.agent.observer.changes(a.sdkSessionId).filter(c => isAfter(c, before)).flatMap(c => c.suggestions).find(s => s.kind === 'reply' && s.text && s.trigger === 'handback'), 120_000);
-			notes.hiddenReply = { id: rawReply.id, text: rawReply.text };
-			const resumedEvents = host.agent.observer.opened.filter(o => o.sessionId === a.sdkSessionId).flatMap(o => o.events);
-			notes.changesAfterOtherClient = resumedEvents.filter(e => e.type === 'next_action_prediction.changed' && isAfter(e.data as { epoch: number; revision: number }, before)).map(e => {
-				const d = e.data as { epoch: number; revision: number; cause: string; suggestionId?: string; suggestions: { id: string; kind: string; trigger: string; forTurnId?: string }[] };
-				return { epoch: d.epoch, revision: d.revision, cause: d.cause, suggestionId: d.suggestionId, suggestions: d.suggestions.map(x => ({ id: x.id, kind: x.kind, trigger: x.trigger, forTurnId: x.forTurnId })) };
-			});
-			notes.rootUserMessages = resumedEvents.filter(e => e.type === 'user.message' && !e.agentId).map(e => ({ interactionId: (e.data as { interactionId?: string }).interactionId, content: (e.data as { content?: string }).content?.slice(0, 60) }));
-			assert.ok(host.agent.observer.changes(a.sdkSessionId).some(c => c.epoch > before.epoch), 'Turning NAP on starts a new epoch');
+			const shownReply = await until('the reply at the hand-back, published to the windows', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && s.text && s.trigger === 'handback' && host.agent.observer.changes(a.sdkSessionId).some(c => isAfter(c, before) && c.suggestions.some(x => x.id === s.id))), 120_000,
+				() => host.agent.observer.summary());
+			notes.replyAfterOtherClient = { id: shownReply.id, text: shownReply.text };
 
-			assert.ok(host.publishedFor(a.chat).slice(publishedBefore).every(p => !p.suggestions.length && !p.state?.userFacing), 'VS Code publishes nothing to show');
-			assert.ok(!(await host.service.get(a.chat))?.suggestions.length, 'A window that asks gets nothing to show');
-
-			host.service.report(a.chat, { suggestionId: rawReply.id, action: 'shown' });
+			host.service.report(a.chat, { suggestionId: shownReply.id, action: 'shown' });
 			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...AGENTS_WINDOW_PRESENCE }]);
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: 'please also write the tests' });
-			host.service.reportActivity([{ kind: 'terminal', at: Date.now(), area: 'terminal', title: 'bash', text: 'npm run nap-live-hidden-marker' }]);
-			host.service.reportEditDecision(a.chat, [editedUri], 'undone');
-			assert.deepStrictEqual(await host.service.reportSessions(a.chat, { sessions: [outside] }), { wanted: [] });
-			await timeout(2_000);
-			// VS Code's other option syncs on resume (sandbox, experimental mode) are not NAP's.
-			const sent = host.agent.observer.calls.slice(since).filter(c => c.method === 'options.update'
-				? (c.params.execution as { nextActionPrediction?: unknown } | undefined)?.nextActionPrediction !== undefined
-				: c.method !== 'nextActionPrediction.get');
-			assert.deepStrictEqual(sent.map(c => ({ method: c.method, params: c.params })), [], 'VS Code sends nothing, and writes no NAP options, while the user hasn\'t opted in');
-			const clientActions = new Set(['shown', 'hidden', 'accepted', 'partiallyAccepted', 'dismissed', 'editing', 'cleared', 'used', 'notification']);
-			assert.deepStrictEqual(telemetry(host.napHome, 'prediction_interaction', rawReply.id).filter(p => clientActions.has(p.action)), []);
-			assert.ok(!activityRecords(host.napHome).some(r => JSON.stringify(r).includes('nap-live-hidden-marker')));
+			host.service.reportActivity([{ kind: 'terminal', at: Date.now(), area: 'terminal', title: 'bash', text: 'npm run nap-live-followed-marker' }]);
+			await until('the calls to settle', () => {
+				const calls = host.agent.observer.calls.slice(since);
+				return ['reportInteraction', 'updatePresence', 'updateInput', 'reportActivity'].every(m => host.agent.observer.callsOf(m, since).length) && calls.every(c => c.outcome);
+			}, 30_000, () => host.agent.observer.summary());
+			assert.strictEqual(host.agent.observer.callsOf('updateInput', since).at(-1)?.params.text, 'please also write the tests');
+			await until('the activity in the runtime\'s store', () => activityRecords(host.napHome).some(r => JSON.stringify(r).includes('nap-live-followed-marker')), 30_000);
 		});
 	});
 

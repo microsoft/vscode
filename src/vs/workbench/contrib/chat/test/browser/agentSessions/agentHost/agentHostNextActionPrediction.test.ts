@@ -16,18 +16,15 @@ import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredic
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
-import type { IConfigurationChangeEvent } from '../../../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import type { IUserActivityCaptureService, IUserActivityEvent } from '../../../../../../services/userActivity/common/userActivityCapture.js';
-import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, surfaceFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { checkNextActionPredictionNow } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
-import { NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId } from '../../../../browser/sessionObserver/sessionObserver.contribution.js';
 import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionObservedInfo, type IChatSessionObserverService } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
@@ -103,13 +100,10 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 		});
 
-		test('presence uses 0.6.7\'s exact labels', () => {
-			assert.strictEqual(shownInFor({ host: 'agentsWindow', windowKind: 'agents' }), undefined);
-			assert.strictEqual(shownInFor({ host: 'chatEditor', windowKind: 'editor' }), 'open in a chat editor');
-			assert.strictEqual(shownInFor({ host: 'quickChat', windowKind: 'editor' }), 'open in quick chat');
-			assert.strictEqual(shownInFor({ host: 'chatView', windowKind: 'editor' }), 'open in the Chat view');
+		test('presence names the surface, which the runtime words', () => {
+			assert.deepStrictEqual((['chatView', 'chatEditor', 'quickChat', 'agentsWindow', 'inbox'] as const).map(surfaceFor), ['chatView', 'chatEditor', 'quickChat', 'chatView', 'chatView']);
 			const active: IActiveChatSession = { resource: URI.parse('s:/'), host: 'chatEditor', windowKind: 'editor', windowFocused: true, inputFocused: true };
-			assert.deepStrictEqual(presenceFor('c', active, true), { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'editor', shownIn: 'open in a chat editor' });
+			assert.deepStrictEqual(presenceFor('c', active, true), { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'editor', surface: 'chatEditor' });
 			assert.deepStrictEqual(presenceFor('c', undefined, false), { chat: 'c', clientFocused: false, sessionVisible: false, inputFocused: false });
 		});
 	});
@@ -153,10 +147,10 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(converted.capabilities, info.capabilities);
 
 			const message = { seq: 1, id: 'e1', at: 3, kind: 'userMessage', text: 'hi', origin: 'user', attachments: [{ kind: 'selection', label: 'a.ts', uri: URI.file('/a.ts'), range: { startLineNumber: 2, endLineNumber: 4 } }] };
-			assert.deepStrictEqual(toOutsideSessionEvent(message, true).attachments, [{ kind: 'selection', label: 'a.ts', uri: URI.file('/a.ts').toString(), range: { startLine: 2, endLine: 4 } }]);
+			assert.deepStrictEqual(toOutsideSessionEvent(message).attachments, [{ kind: 'selection', label: 'a.ts', uri: URI.file('/a.ts').toString(), range: { startLine: 2, endLine: 4 } }]);
+			// An unsent input keeps its text: the runtime applies the user's setting to it.
 			const input = { seq: 2, id: 'e2', at: 4, kind: 'input', textLength: 5, text: 'draft' };
-			assert.deepStrictEqual(toOutsideSessionEvent(input, false), { seq: 2, id: 'e2', at: 4, kind: 'input', textLength: 5 });
-			assert.deepStrictEqual(toOutsideSessionEvent(input, true), input);
+			assert.deepStrictEqual(toOutsideSessionEvent(input), input);
 		});
 
 		test('a transcript too large for one call is sent in parts the runtime asks for in turn', () => {
@@ -219,7 +213,6 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly unbound?: boolean;
 			readonly get?: () => IAgentHostNextActionPredictionSnapshot | undefined;
 			readonly list?: (chat: string) => readonly IAgentHostNextActionPredictionSnapshot[];
-			readonly configuration?: TestConfigurationService;
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -256,9 +249,9 @@ suite('AgentHostNextActionPrediction', () => {
 			const suggestions = new FakeSuggestions();
 			store.add(toDisposable(() => suggestions.dispose()));
 			const drafts = store.add(new ChatDraftRequestService());
-			const notifications: string[] = [];
+			const notifications: { readonly title?: string; readonly body: string }[] = [];
 			const notify: IChatSessionNotificationResult = { shown: false, reason: 'windowFocused', clicked: Promise.resolve(false) };
-			const attention = upcastPartial<IChatSessionAttentionService>({ notify: async (_owner, _session, n) => { notifications.push(n.body); return notify; } });
+			const attention = upcastPartial<IChatSessionAttentionService>({ notify: async (_owner, _session, n) => { notifications.push(n); return notify; } });
 			const activeSessions: IActiveChatSession[] = [];
 			const activeChanged = store.add(new Emitter<readonly IActiveChatSession[]>());
 			const observer = upcastPartial<IChatSessionObserverService>({
@@ -273,7 +266,6 @@ suite('AgentHostNextActionPrediction', () => {
 				attention,
 				observer,
 				upcastPartial<IChatWidgetService>({ getAllWidgets: () => [], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None }),
-				options.configuration ?? new TestConfigurationService(),
 				upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None }),
 				upcastPartial<IUserActivityCaptureService>({ onDidRecord: Event.None, start: () => { ownData.captures++; return toDisposable(() => { }); } }),
 				upcastPartial<IInstantiationService>({
@@ -290,10 +282,11 @@ suite('AgentHostNextActionPrediction', () => {
 				agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
 			}
 			let revision = 0;
-			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string) => changes.fire({
+			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string, notification?: IAgentHostNextActionPredictionSnapshot['notification']) => changes.fire({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions,
 				state: { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } },
 				...(suggestionId ? { suggestionId } : {}),
+				...(notification ? { notification } : {}),
 			});
 			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'id' | 'state'>) => suggestions.state.fire({ session: resource, owner: NAP_OWNER, host: 'chatView', ...e });
 			store.add(toDisposable(() => chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined)));
@@ -351,13 +344,14 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'Run the tests', 'send'), undefined);
 		});
 
-		test('renders the steer, notifies from one window, and reports each N3 outcome', async () => {
+		test('renders the steer with the runtime\'s mark, raises the runtime\'s notification, and reports each N3 outcome', async () => {
 			const { resource, reports, drafts, notifications, push } = setup();
-			push([suggestion('s1', { kind: 'steer', reason: 'Tests were skipped' })], 's1');
+			const mark = 'NAP drafted a steer: Tests were skipped';
+			push([suggestion('s1', { kind: 'steer', reason: 'Tests were skipped', mark })], 's1', { suggestionId: 's1', body: mark, title: 'Fix the parser' });
 			assert.deepStrictEqual(drafts.getDrafts(resource).map(d => [d.id, d.owner, d.detail]), [['s1', NAP_OWNER, 'Tests were skipped']]);
-			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, 'NAP drafted a steer: Tests were skipped');
+			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, mark);
 			await timeout(0);
-			assert.deepStrictEqual(notifications, ['NAP drafted a steer: Tests were skipped']);
+			assert.deepStrictEqual(notifications, [{ title: 'Fix the parser', body: mark }]);
 			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's1', action: 'notification', notification: { state: 'skipped', reason: 'windowFocused' } });
 
 			drafts.reportDraftState('s1', 'shown', 'chatView');
@@ -369,14 +363,13 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'Run the tests, edited', 'steer'), 's1');
 			assert.strictEqual(chatSessionAttentionRegistry.get(resource), undefined);
 
-			// A steer that's withdrawn before anyone took it expires; a discarded one reports why.
-			push([suggestion('s2', { kind: 'steer' })]);
+			// A steer the runtime didn't notify of raises nothing; one that's withdrawn before anyone took it expires.
+			push([suggestion('s2', { kind: 'steer' })], 's2');
 			push([]);
 			assert.strictEqual(drafts.getDraft('s2'), undefined);
 			push([suggestion('s3', { kind: 'steer' })]);
 			drafts.resolveDraft('s3', 'discarded', { reason: 'not_now' });
 			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's3', action: 'dismissed', reason: 'not_now' });
-			// A change that isn't about the steer, and a steer already notified, never notify.
 			assert.strictEqual(notifications.length, 1);
 		});
 
@@ -386,7 +379,7 @@ suite('AgentHostNextActionPrediction', () => {
 			activeSessions.push({ resource, host: 'agentsWindow', windowKind: 'agents', windowFocused: true, inputFocused: true });
 			activeChanged.fire(activeSessions);
 			await timeout(80);
-			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'agents' });
+			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'agents', surface: 'chatView' });
 		});
 
 		test('a served session reads as served while it is inactive, from its first snapshot', () => {
@@ -452,21 +445,13 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), false);
 		});
 
-		test('the window sends its own data only under VS Code\'s own opt-in, never because the runtime is active', async () => {
-			const configuration = new TestConfigurationService();
-			const changed = (key: string, value: boolean) => {
-				configuration.setUserConfiguration(key, value);
-				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (k: string) => k === key }));
-			};
-			const { resource, chat, ownData, pushSnapshot } = setup({ configuration });
-			// Resumed with another client's stored policy: active, applySteers on, not shown here.
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 1, state: { owned: true, active: true, userFacing: false, harness: { answerQuestions: false, applySteers: true } } });
+		test('the window sends its own data whenever the runtime runs for the chat, and none while it doesn\'t', async () => {
+			const { resource, chat, ownData, pushSnapshot } = setup();
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'not_requested', userFacing: false, harness: { answerQuestions: false, applySteers: false } } });
 			agentHostNextActionPredictionRegistry.reportEditDecision(resource, [URI.file('/a.ts')], 'kept');
 			assert.deepStrictEqual(ownData, { captures: 0, sessions: 0, editDecisions: 0 });
-			// VS Code's own setting for a harness the session doesn't run isn't an opt-in for it.
-			changed(NextActionPredictionHarnessAnswerQuestionsSettingId, true);
-			assert.deepStrictEqual(ownData, { captures: 0, sessions: 0, editDecisions: 0 });
-			changed(NextActionPredictionHarnessApplySteersSettingId, true);
+			// Turned on by its experiment or another client: no setting of VS Code's needed.
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 1, suggestions: [], seq: 2, state: { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } } });
 			agentHostNextActionPredictionRegistry.reportEditDecision(resource, [URI.file('/a.ts')], 'kept');
 			assert.deepStrictEqual({ captures: ownData.captures, editDecisions: ownData.editDecisions }, { captures: 1, editDecisions: 1 });
 		});

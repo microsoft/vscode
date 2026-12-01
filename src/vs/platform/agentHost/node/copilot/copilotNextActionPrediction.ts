@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NextActionActivityEvent, NextActionEditDecision, NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionPredictionUpdatePresenceRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NextActionActivityEvent, NextActionEditDecision, NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionNotification, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionPredictionUpdatePresenceRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import { raceTimeout } from '../../../../base/common/async.js';
 import { localize } from '../../../../nls.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
@@ -91,24 +91,20 @@ export type NextActionPredictionOptionConfigKey =
 	| typeof AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey
 	| typeof AgentHostNextActionPredictionHarnessApplySteersConfigKey;
 
-/**
- * Each of the user's settings that writes a Next Action Prediction option: its root config key and the option's path.
- * `reset` is the option's documented default, which an update writes when the user removes the setting, since an
- * options update can't clear a field; an option without one keeps its value until the session is created or resumed.
- */
-const nextActionPredictionOptionSettings: readonly { readonly key: NextActionPredictionOptionConfigKey; readonly path: readonly string[]; readonly reset?: boolean | number }[] = [
-	{ key: AgentHostNextActionPredictionEnabledConfigKey, path: ['enabled'], reset: false },
-	{ key: AgentHostNextActionPredictionReplyConfigKey, path: ['actions', 'reply'], reset: true },
-	{ key: AgentHostNextActionPredictionSteerConfigKey, path: ['actions', 'steer'], reset: true },
+/** Each of the user's settings that writes a typed Next Action Prediction option: its root config key and the option's path. */
+const nextActionPredictionOptionSettings: readonly { readonly key: NextActionPredictionOptionConfigKey; readonly path: readonly string[] }[] = [
+	{ key: AgentHostNextActionPredictionEnabledConfigKey, path: ['enabled'] },
+	{ key: AgentHostNextActionPredictionReplyConfigKey, path: ['actions', 'reply'] },
+	{ key: AgentHostNextActionPredictionSteerConfigKey, path: ['actions', 'steer'] },
 	{ key: AgentHostNextActionPredictionModelConfigKey, path: ['model'] },
 	{ key: AgentHostNextActionPredictionSummarizerModelConfigKey, path: ['summarizerModel'] },
 	{ key: AgentHostNextActionPredictionReasoningEffortConfigKey, path: ['reasoningEffort'] },
 	{ key: AgentHostNextActionPredictionIntentionConfigKey, path: ['intention'] },
-	{ key: AgentHostNextActionPredictionWorkIqConfigKey, path: ['workIq'], reset: false },
-	{ key: AgentHostNextActionPredictionCheckEveryRequestsConfigKey, path: ['checkEvery', 'requests'], reset: 20 },
-	{ key: AgentHostNextActionPredictionCheckEveryMinutesConfigKey, path: ['checkEvery', 'minutes'], reset: 5 },
-	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, path: ['harness', 'answerQuestions'], reset: false },
-	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, path: ['harness', 'applySteers'], reset: false },
+	{ key: AgentHostNextActionPredictionWorkIqConfigKey, path: ['workIq'] },
+	{ key: AgentHostNextActionPredictionCheckEveryRequestsConfigKey, path: ['checkEvery', 'requests'] },
+	{ key: AgentHostNextActionPredictionCheckEveryMinutesConfigKey, path: ['checkEvery', 'minutes'] },
+	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, path: ['harness', 'answerQuestions'] },
+	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, path: ['harness', 'applySteers'] },
 ];
 
 function optionAt(options: object | undefined, path: readonly string[]): unknown {
@@ -128,12 +124,12 @@ function setOptionAt(options: Record<string, unknown>, path: readonly string[], 
 }
 
 /**
- * What a Copilot session asks of Next Action Prediction on create and resume: only what the user set, no client
- * default, so the runtime applies its own defaults, flags and arms (CLIENTS.md 3.1). Nothing when the user set nothing,
- * so the runtime reads the session as not asking (`not_requested`). `configured` reads a root key mirrored with
- * `configuredOnly`.
+ * What a Copilot session the user sees asks of Next Action Prediction on create and resume (CLIENTS.md 3.1): the
+ * option's presence says VS Code renders it, and it carries only what the user set, no client default, so the runtime
+ * applies its own defaults, flags and arms. With `enabled` unset, the runtime's experiment decides. `configured` reads
+ * a root key mirrored with `configuredOnly`.
  */
-export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined): NextActionPredictionOptions | undefined {
+export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined): NextActionPredictionOptions {
 	const options: Record<string, unknown> = {};
 	for (const { key, path } of nextActionPredictionOptionSettings) {
 		const value = configured(key)?.value;
@@ -141,27 +137,22 @@ export function nextActionPredictionOptions(configured: (key: NextActionPredicti
 			setOptionAt(options, path, value);
 		}
 	}
-	return Object.keys(options).length ? options as NextActionPredictionOptions : undefined;
+	return options as NextActionPredictionOptions;
 }
 
 /**
  * The `options.update` patch for a change of the user's settings: each option whose setting changed since the host
  * last applied them, with its value, false included, since the runtime merges the patch (an absent field keeps its
- * value). A removed setting writes the option's documented default where it has one. Options that didn't change
- * aren't written: another client of the session may have set them (CLIENTS.md 3.1).
+ * value). A removed setting is `null`, which clears it back to the runtime's experiment or default. Options that didn't
+ * change aren't written: another client of the session may have set them (CLIENTS.md 3.1).
  */
-export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionOptions | undefined, now: NextActionPredictionOptions | undefined): NextActionPredictionOptions | undefined {
+export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionOptions | undefined, now: NextActionPredictionOptions): NextActionPredictionOptions | undefined {
 	const update: Record<string, unknown> = {};
-	for (const { path, reset } of nextActionPredictionOptionSettings) {
+	for (const { path } of nextActionPredictionOptionSettings) {
 		const before = optionAt(applied, path);
 		const after = optionAt(now, path);
-		if (before === after) {
-			continue;
-		}
-		if (after !== undefined) {
-			setOptionAt(update, path, after);
-		} else if (reset !== undefined) {
-			setOptionAt(update, path, reset);
+		if (before !== after) {
+			setOptionAt(update, path, after ?? null);
 		}
 	}
 	return Object.keys(update).length ? update as NextActionPredictionOptions : undefined;
@@ -207,26 +198,17 @@ interface IPresenceEntry {
 }
 
 /**
- * Every client's presence for one chat as the one report the runtime takes per connection (CLIENTS.md 3.17): focused
- * when any window is, visible when any shows it, and the input focus, window kind and label of the window that stands
- * for the rest: a focused window showing the chat, else the window that most recently had focus with it, else any.
+ * One window's presence as the runtime takes it (CLIENTS.md 3.11, 3.17): as the window reports it, with the window's id,
+ * since all the host's windows share one connection. The runtime combines a connection's windows for each session.
  */
-export function aggregateNextActionPresence(entries: readonly IPresenceEntry[]): NextActionPredictionUpdatePresenceRequest | undefined {
-	if (!entries.length) {
-		return undefined;
-	}
-	const byRecency = [...entries].sort((a, b) => b.focusedWithChatAt - a.focusedWithChatAt || b.reportedAt - a.reportedAt);
-	const chosen = byRecency.find(e => e.presence.clientFocused && e.presence.sessionVisible)
-		?? byRecency.find(e => e.presence.sessionVisible)
-		?? byRecency.find(e => e.presence.clientFocused)
-		?? byRecency[0];
-	const p = chosen.presence;
+export function windowPresence(clientId: string, p: IAgentHostNextActionPredictionPresence): NextActionPredictionUpdatePresenceRequest {
 	return {
-		clientFocused: entries.some(e => e.presence.clientFocused),
-		sessionVisible: entries.some(e => e.presence.sessionVisible),
-		inputFocused: p.clientFocused && p.inputFocused,
+		clientFocused: p.clientFocused,
+		sessionVisible: p.sessionVisible,
+		inputFocused: p.inputFocused,
 		...(p.windowKind ? { windowKind: p.windowKind } : {}),
-		...(p.shownIn !== undefined ? { shownIn: p.shownIn } : {}),
+		...(p.surface ? { surface: p.surface } : {}),
+		windowId: clientId,
 	};
 }
 
@@ -261,17 +243,6 @@ export function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEnt
 		}
 	}
 	return best?.[0];
-}
-
-/** What VS Code's own settings say of a session it shows: whether it shows suggestions at all, and sends typed text. */
-export interface ICopilotNextActionPredictionClientSettings {
-	/** `chat.nextActionPrediction.enabled`: off, VS Code renders nothing and reports nothing as a viewer (RUNTIME.md 10.3). */
-	readonly shown: boolean;
-	/** `chat.nextActionPrediction.includeUnsentInput`. */
-	readonly includeUnsentInput: boolean;
-	/** `chat.nextActionPrediction.harness.answerQuestions` and `.applySteers`: VS Code's own opt-in to a harness. */
-	readonly answerQuestions: boolean;
-	readonly applySteers: boolean;
 }
 
 /**
@@ -339,7 +310,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
 	/** Edit decisions reach the runtime in the order the user made them, though each first looks up its request. */
 	private _editDecisions: Promise<void> = Promise.resolve();
-	private _clientSettingsKey: string;
 
 	private readonly _used = new Map<string, Promise<unknown>>();
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
@@ -347,7 +317,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _turnByInteraction = new Map<string, string>();
 
 	private readonly _presence = new Map<string, IPresenceEntry>();
-	private _lastPresenceKey: string | undefined;
+	/** What the runtime last got of each window's presence. */
+	private readonly _sentPresence = new Map<string, string>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
 	/** Inputs whose last update the runtime got carried text. */
 	private readonly _textHeld = new Set<string>();
@@ -363,18 +334,16 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		private readonly _session: ICopilotNextActionPredictionSession,
 		onChanged: Event<NextActionPredictionChangedData>,
 		state: NextActionPredictionEffectiveState | undefined,
-		private readonly _clientSettings: () => ICopilotNextActionPredictionClientSettings,
 		private readonly _logService: ILogService,
 		private readonly _editRequestOf: NextActionPredictionEditRequestResolver = async () => undefined,
 	) {
 		super();
 		this._state = state;
-		this._clientSettingsKey = JSON.stringify(_clientSettings());
 		// Subscribe first, then `get` (CLIENTS.md 3.1): the newer of the two wins.
 		this._register(onChanged(data => {
 			if (this._snapshot.accept(data)) {
 				this._lastSuggestionId = data.suggestionId;
-				this._publish(data.suggestionId);
+				this._publish(data.suggestionId, data.notification);
 			}
 		}));
 	}
@@ -384,22 +353,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		return !this._unsupported && !!this._state && this._state.reason !== 'remote_session';
 	}
 
-	/** The runtime offers suggestions to clients, and VS Code shows them. */
+	/** The runtime offers suggestions to clients: VS Code shows them. */
 	get userFacing(): boolean {
-		return this.owned && !!this._state?.userFacing && this._clientSettings().shown;
-	}
-
-	/** VS Code's settings changed: what it shows, reports and sends follows them. */
-	clientSettingsChanged(): void {
-		const key = JSON.stringify(this._clientSettings());
-		if (key === this._clientSettingsKey) {
-			return;
-		}
-		this._clientSettingsKey = key;
-		if (this._publishedOnce) {
-			this._publish(undefined);
-		}
-		this._resendPresenceAndInputs();
+		return this.owned && !!this._state?.userFacing;
 	}
 
 	get state(): IAgentHostNextActionPredictionState {
@@ -413,20 +369,14 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		};
 	}
 
-	/** Typed text reaches the runtime only while VS Code shows suggestions and the user allows it (section 3.13). */
-	private get _sendsText(): boolean {
-		const settings = this._clientSettings();
-		return settings.shown && settings.includeUnsentInput;
-	}
-
+	/** The runtime takes the user's unsent input whenever it runs for the session, and applies the user's settings to it (CLIENTS.md 3.10). */
 	private get _consumesInput(): boolean {
-		return this.userFacing || (this.owned && !!this._state?.harness.applySteers);
+		return this.owned && !!this._state?.active;
 	}
 
 	/** Whether VS Code sends its own data for the session: the user's moves, other sessions, edit decisions. */
 	get takesClientData(): boolean {
-		const settings = this._clientSettings();
-		return sendsNextActionPredictionClientData(this.state, { enabled: settings.shown, answerQuestions: settings.answerQuestions, applySteers: settings.applySteers });
+		return sendsNextActionPredictionClientData(this.state);
 	}
 
 	/** Reads the snapshot and the settled state, and publishes them. */
@@ -492,10 +442,13 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._focusedAt = focusedAt;
 	}
 
-	private _publish(suggestionId: string | undefined): void {
+	private _publish(suggestionId: string | undefined, notification?: NextActionPredictionNotification): void {
 		this._publishedOnce = true;
 		this._seq = ++publishSeq;
-		this._onDidChange.fire(this._project(suggestionId));
+		const change = this._project(suggestionId);
+		// The runtime's one notification of a steer it offers, passed on only with that change (CLIENTS.md 3.7).
+		const notifies = notification && change.suggestions.some(s => s.id === notification.suggestionId);
+		this._onDidChange.fire(notifies ? { ...change, notification: { suggestionId: notification.suggestionId, body: notification.body, ...(notification.title ? { title: notification.title } : {}) } } : change);
 	}
 
 	private _project(suggestionId: string | undefined): IAgentNextActionPredictionChange {
@@ -538,6 +491,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			...(s.applied ? { applied: true } : {}),
 			...(s.reason ? { reason: s.reason } : {}),
 			...(s.externalInstruction ? { externalInstruction: true } : {}),
+			...(s.mark ? { mark: s.mark } : {}),
 		};
 	}
 
@@ -631,19 +585,30 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
+	/**
+	 * Each window's presence, as it changed, while the runtime offers suggestions (CLIENTS.md 3.11, 3.17); a window
+	 * that no longer reports the chat, or no longer may, is closed for the runtime, once.
+	 */
 	private _sendPresence(force: boolean): void {
-		// Not a viewer while VS Code doesn't show suggestions: what it reported before is withdrawn, once.
-		if (!this.userFacing && this._lastPresenceKey === undefined) {
-			return;
+		const windows = this.userFacing ? this._presence : new Map<string, IPresenceEntry>();
+		for (const [clientId, entry] of windows) {
+			const request = windowPresence(clientId, entry.presence);
+			const key = JSON.stringify(request);
+			if (force || this._sentPresence.get(clientId) !== key) {
+				this._sentPresence.set(clientId, key);
+				this._updatePresence(request);
+			}
 		}
-		const unobserved = { clientFocused: false, sessionVisible: false, inputFocused: false };
-		const aggregate = this.userFacing ? aggregateNextActionPresence([...this._presence.values()]) ?? unobserved : unobserved;
-		const key = JSON.stringify(aggregate);
-		if (!force && key === this._lastPresenceKey) {
-			return;
+		for (const clientId of [...this._sentPresence.keys()]) {
+			if (!windows.has(clientId)) {
+				this._sentPresence.delete(clientId);
+				this._updatePresence({ clientFocused: false, sessionVisible: false, inputFocused: false, windowId: clientId, windowClosed: true });
+			}
 		}
-		this._lastPresenceKey = this.userFacing ? key : undefined;
-		void this._session.rpc.nextActionPrediction.updatePresence(aggregate)
+	}
+
+	private _updatePresence(request: NextActionPredictionUpdatePresenceRequest): void {
+		void this._session.rpc.nextActionPrediction.updatePresence(request)
 			.catch(error => this._logService.trace('[NAP] updatePresence dropped', error));
 	}
 
@@ -671,7 +636,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			target,
 			length,
 			focused,
-			...(this._sendsText && length > 0 ? { text } : {}),
+			...(length > 0 ? { text } : {}),
 		};
 		if (length > 0) {
 			this._inputs.set(inputId, { clientId, request: { ...request, ...(text ? { text } : {}) } });
@@ -725,10 +690,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this.updatePresence(clientId, undefined);
 	}
 
-	/**
-	 * After the state or VS Code's settings changed: presence and inputs as they now may be sent. An input whose text
-	 * may no longer be sent goes again without it (CLIENTS.md 3.13).
-	 */
+	/** After the state changed: presence and inputs as they now may be sent. */
 	private _resendPresenceAndInputs(): void {
 		this._sendPresence(true);
 		for (const tracked of [...this._inputs.values()]) {
@@ -780,6 +742,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		const result = await this._session.rpc.nextActionPrediction.reportSessions(request as ReportSessionsRequest);
 		return { wanted: result.wanted.map(w => ({ resource: w.resource, from: w.from })) };
 	}
+
 }
 
 /**
@@ -836,12 +799,6 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	/** Every served chat's snapshot, for a window that just connected: live ones and released ones. */
 	snapshots(): IAgentNextActionPredictionChange[] {
 		return [...[...this._bridges.values()].flatMap(bridge => bridge.snapshot() ?? []), ...this._released.values()];
-	}
-
-	clientSettingsChanged(): void {
-		for (const bridge of this._bridges.values()) {
-			bridge.clientSettingsChanged();
-		}
 	}
 
 	/** The chat was deleted: it isn't served any more, and a bridge still registered for it leaves no released entry. */

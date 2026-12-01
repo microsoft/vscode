@@ -57,7 +57,7 @@ import { readCopilotShellAttachment, readCopilotShellId, toCopilotBackgroundShel
 import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, SESSION_SANDBOX_PATHS_CHANGED, type ISandboxPathGrant } from '../../common/sandboxPathGrant.js';
 import { getSessionPathDisplay, type ISessionPathDisplay, type ISessionPathRoot } from '../../common/sessionPathDisplay.js';
 import { getCopilotBrowserSandboxNetworkRestrictions } from './copilotSandboxPolicy.js';
-import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIncludeUnsentInputConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { copilotConnectorServers, reconcileCopilotConnectors, type ICopilotConnectorServer, type ICopilotConnectorServers } from './copilotConnectors.js';
 import { copilotConnectorsScope } from '../../../github/common/connectors/connectors.js';
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
@@ -8534,7 +8534,7 @@ export class CopilotAgentSession extends Disposable {
 
 	// ---- Next Action Prediction ---------------------------------------------
 
-	private _nextActionPredictionOptionsNow(): NextActionPredictionOptions | undefined {
+	private _nextActionPredictionOptionsNow(): NextActionPredictionOptions {
 		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
 	}
 
@@ -8565,12 +8565,6 @@ export class CopilotAgentSession extends Disposable {
 			wrapper.session,
 			wrapper.onNextActionPredictionChanged,
 			state,
-			() => ({
-				shown: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionEnabledConfigKey)?.value === true,
-				includeUnsentInput: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionIncludeUnsentInputConfigKey) !== false,
-				answerQuestions: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey)?.value === true,
-				applySteers: this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionHarnessApplySteersConfigKey)?.value === true,
-			}),
 			this._logService,
 			uri => this._nextActionPredictionEditRequestId(uri),
 		));
@@ -8650,7 +8644,7 @@ export class CopilotAgentSession extends Disposable {
 		if (!this._nextActionPredictionHub || !wrapper || !applied || this._store.isDisposed) {
 			return;
 		}
-		const now = this._nextActionPredictionOptionsNow() ?? {};
+		const now = this._nextActionPredictionOptionsNow();
 		const update = nextActionPredictionOptionsUpdate(applied, now);
 		if (!update) {
 			return;
@@ -10233,7 +10227,6 @@ export class CopilotAgentSession extends Disposable {
 	private _subscribeToPermissionConfigChanges(): void {
 		this._register(this._configurationService.onDidRootConfigChange(() => {
 			void this._syncNextActionPredictionOptions();
-			this._nextActionPrediction?.clientSettingsChanged();
 			void this._syncPermissionModeAfterConfigChange();
 			void this._syncAssistedApprovalInstructionsAfterConfigChange();
 			void this._syncImageGenerationAfterConfigChange();
