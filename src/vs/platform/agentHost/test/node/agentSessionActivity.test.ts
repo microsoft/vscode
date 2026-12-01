@@ -15,7 +15,7 @@ suite('summarizeAgentSessionActivity', () => {
 		const day = 24 * 60 * 60 * 1000;
 		const now = 30 * day;
 		const session = (provider: string, createdDaysAgo: number, modifiedDaysAgo: number, external = false, source: 'explicit' | 'restore' | 'discovery' = 'explicit') =>
-			({ provider, startTime: now - createdDaysAgo * day, modifiedTime: now - modifiedDaysAgo * day, external, source });
+		({ provider, startTime: now - createdDaysAgo * day, modifiedTime: now - modifiedDaysAgo * day, external, source });
 
 		assert.deepStrictEqual(summarizeAgentSessionActivity([
 			session('claude', 0.5, 0.1),
@@ -34,7 +34,7 @@ suite('summarizeAgentSessionActivity', () => {
 		const day = 24 * 60 * 60 * 1000;
 		const now = 30 * day;
 		const session = (createdDaysAgo: number, modifiedDaysAgo: number) =>
-			({ provider: 'claude', startTime: now - createdDaysAgo * day, modifiedTime: now - modifiedDaysAgo * day, external: true, source: 'discovery' as const });
+		({ provider: 'claude', startTime: now - createdDaysAgo * day, modifiedTime: now - modifiedDaysAgo * day, external: true, source: 'discovery' as const });
 
 		assert.deepStrictEqual(summarizeAgentSessionActivity([
 			session(5, 0.5),
