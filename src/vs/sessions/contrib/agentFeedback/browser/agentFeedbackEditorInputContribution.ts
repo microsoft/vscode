@@ -87,7 +87,7 @@ export class AgentFeedbackInputWidget extends Disposable implements IOverlayWidg
 			secondaryAction: {
 				label: localize('agentFeedback.addAndSubmit', "Add and Submit"),
 				icon: Codicon.send,
-				keybindingLabel: localize('altEnter', "Alt+Enter"),
+				keybindingLabel: altEnterKeybinding.getLabel() ?? localize('altEnter', "Alt+Enter"),
 				menuKeybinding: altEnterKeybinding,
 			},
 			contextMenuProvider: contextMenuService,
