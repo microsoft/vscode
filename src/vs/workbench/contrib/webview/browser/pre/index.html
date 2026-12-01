@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-97WXP4i2DCe9NvOvmdswZ6mW9H6FFmvxaldj0ljQcrs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-LWuoJPm8TuroTgFNvTM852LlKmG1cCjghOWohJCLT1M=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -28,6 +28,8 @@
 			navigator.userAgent &&
 			navigator.userAgent.indexOf('Firefox') >= 0
 		);
+
+		const touchOnly = window.matchMedia('(hover: none) and (pointer: coarse)');
 
 		const searchParams = new URL(location.toString()).searchParams;
 		const ID = searchParams.get('id');
@@ -1268,6 +1270,14 @@
 					contentWindow.addEventListener('contextmenu', e => {
 						if (e.defaultPrevented) {
 							// Extension code has already handled this event
+							return;
+						}
+
+						if (touchOnly.matches || ('pointerType' in e && e.pointerType === 'touch')) {
+							// Keep the platform's native text-selection menu on touch devices.
+							// The media query check also covers the second `contextmenu` Chrome
+							// for Android fires when a dragged selection handle is released,
+							// which carries no touch information on the event itself.
 							return;
 						}
 
