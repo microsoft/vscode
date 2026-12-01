@@ -301,6 +301,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		agentsWorkspace?: boolean;
 		/** Labels the folders by the real session folder labels. */
 		sessionLabels?: boolean;
+		/** The window's own workspace in Agents mode: a `.code-workspace` file and its folders. */
+		ownWorkspace?: { readonly file: URI; readonly folders: readonly URI[] };
 	} = {}) {
 		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const newSession = observableValue<ISession | undefined>('newSession', undefined);
@@ -350,6 +352,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		const agentsModeService = new class extends mock<IAgentsModeService>() {
 			override showWorkspace(workspace: IAgentsModeWorkspace, isCurrent: () => boolean) { return workspaceEditing.showWorkspace(workspace, isCurrent); }
 			override getShownWorkspace() { return workspaceEditing.getShownWorkspace(); }
+			override getWindowWorkspace() { return options.ownWorkspace ? { id: 'own', configPath: options.ownWorkspace.file } : undefined; }
+			override get windowFolders() { return options.ownWorkspace?.folders ?? []; }
 		};
 		const uriIdentityService = new class extends mock<IUriIdentityService>() {
 			override readonly extUri = extUri;
@@ -962,6 +966,18 @@ suite('WorkspaceFolderManagementContribution', () => {
 		};
 
 		assert.deepStrictEqual({ editorWindow: await run(false), agentsWindow: await run(true) }, { editorWindow: ['/filter'], agentsWindow: [] });
+	});
+
+	test('shows the window\'s own workspace file with all its folders for a Sessions filter scope of that file, never the file as a folder', async () => {
+		const own = { file: URI.file('/work/Personal.code-workspace'), folders: [URI.file('/filter'), URI.file('/other-filter')] };
+		const { setScope, workspaceEditing } = createContribution({ mode: WorkbenchMode.Agents, ownWorkspace: own });
+		setScope(own.file);
+		await settle();
+
+		assert.deepStrictEqual({ folders: mountedPaths(workspaceEditing), workspaceFile: workspaceEditing.getShownWorkspace()?.workspaceFile?.path }, {
+			folders: ['/filter', '/other-filter'],
+			workspaceFile: '/work/Personal.code-workspace',
+		});
 	});
 
 	test('does not fall back to the untitled new session or the Sessions filter folder in the Agents window', async () => {

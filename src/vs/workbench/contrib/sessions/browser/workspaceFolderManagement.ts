@@ -18,7 +18,7 @@ import { IWorkspaceContextService, WorkbenchMode, WorkspaceFolder } from '../../
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkspaceFolderCreationData } from '../../../../platform/workspaces/common/workspaces.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
-import { IAgentsModeFolder, IAgentsModeService, IAgentsModeWorkspace } from '../../../services/agentsMode/common/agentsMode.js';
+import { getAgentsModeWindowWorkspaceFile, IAgentsModeFolder, IAgentsModeService, IAgentsModeWorkspace } from '../../../services/agentsMode/common/agentsMode.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IHistoryService } from '../../../services/history/common/history.js';
 import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
@@ -221,6 +221,16 @@ class SessionWorkspaceFolderMount extends Disposable {
 		}
 
 		if (target.kind === 'scope') {
+			// The scope of a window of a `.code-workspace` file, its own, is that file: the window shows that workspace, never the file as a folder
+			const ownWorkspaceFile = getAgentsModeWindowWorkspaceFile(this.agentsModeService);
+			if (ownWorkspaceFile && this.uriIdentityService.extUri.isEqual(target.scope, ownWorkspaceFile)) {
+				const windowFolders = this.agentsModeService.windowFolders.map(uri => ({ uri, name: basename(uri) }));
+				const folders = await this.getReadableFolders(windowFolders);
+				if (folders.length !== windowFolders.length || !await this.areTrusted(folders)) {
+					return this.resolveFolders({ kind: 'lastShown' });
+				}
+				return { folders, name: undefined, isFallback: true, requiresTrust: true, workspace: { folders, workspaceFile: ownWorkspaceFile } };
+			}
 			const folders = await this.getReadableFolders([this.getScopeFolderData(target.scope)]);
 			// A filter folder this window can't read, or that the user doesn't trust, shows the last folders shown, as no
 			// filter folder does. Trust is never granted on the user's behalf, nor is its prompt shown.

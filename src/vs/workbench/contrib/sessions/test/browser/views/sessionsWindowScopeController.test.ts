@@ -152,9 +152,9 @@ suite('SessionsWindowScopeController', () => {
 			folder: run('folder', [app]),
 			empty: run('empty', []),
 		}, {
-			// Its own workspace file, which scopes the window to its default folder
+			// Its own workspace file, which scopes the window to that file, as a workspace window's scope is
 			workspace: {
-				entered: { pick: 'team (workspace)', scope: '/work/app', fixed: true },
+				entered: { pick: 'team (workspace)', scope: '/work/team.code-workspace', fixed: true },
 				left: { pick: 'other', scope: '/work/repo', fixed: false },
 			},
 			folder: {
@@ -409,9 +409,9 @@ suite('SessionsWindowScopeController', () => {
 		controller.setShowAllWorkspaces(false);
 
 		assert.deepStrictEqual({ own, all, ownAgain: state() }, {
-			own: { listed: ['team', 'chat'], scope: '/home/user/projects/app' },
+			own: { listed: ['team', 'chat'], scope: '/home/user/AgentsWorkspaces/team.code-workspace' },
 			all: { listed: ['team', 'chat', 'folder', 'other'], scope: undefined },
-			ownAgain: { listed: ['team', 'chat'], scope: '/home/user/projects/app' },
+			ownAgain: { listed: ['team', 'chat'], scope: '/home/user/AgentsWorkspaces/team.code-workspace' },
 		});
 	});
 
