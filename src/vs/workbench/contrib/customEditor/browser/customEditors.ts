@@ -15,6 +15,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { RedoCommand, UndoCommand } from '../../../../editor/browser/editorExtensions.js';
 import { ITextResourceConfigurationChangeEvent, ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { IResourceEditorInput } from '../../../../platform/editor/common/editor.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -291,6 +292,8 @@ export class CustomEditorResolverContribution extends Disposable implements IWor
 						label: contributedEditor.displayName,
 						detail: contributedEditor.providerDisplayName,
 						priority: contributedEditor.priority,
+						when: ContextKeyExpr.deserialize(contributedEditor.when),
+						maxFileSize: contributedEditor.maxFileSize,
 					},
 					{
 						singlePerResource: () => !(this.customEditorService.getCustomEditorCapabilities(contributedEditor.id)?.supportsMultipleEditorsPerDocument ?? false)

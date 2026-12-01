@@ -12,10 +12,10 @@ import { extname } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { EditorPart } from '../../../../browser/parts/editor/editorPart.js';
-import { DEFAULT_EDITOR_ASSOCIATION } from '../../../../common/editor.js';
+import { DEFAULT_EDITOR_ASSOCIATION, IUntypedEditorInput } from '../../../../common/editor.js';
 import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
-import { EditorResolverService, MAX_MARKDOWN_EDITOR_FILE_SIZE } from '../../browser/editorResolverService.js';
+import { EditorResolverService } from '../../browser/editorResolverService.js';
 import { IEditorGroupsService } from '../../common/editorGroupsService.js';
 import { diffEditorsAssociationsAgentsWindowDefault, EditorInputFactoryObject, EditorMatchRuleSource, EditorMatches, IEditorResolverService, ResolvedStatus, RegisteredEditorPriority, diffEditorsAssociationsSettingId, editorsAssociationsAgentsWindowDefault, editorsAssociationsSettingId, markdownDefaultEditorAgentsWindowSettingId, MarkdownDefaultEditorMode } from '../../common/editorResolverService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -23,6 +23,8 @@ import { createEditorPart, ITestInstantiationService, TestFileEditorInput, TestS
 import { TestExtensionService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { FileOperationError, FileOperationResult } from '../../../../../platform/files/common/files.js';
 import { NotificationPriority } from '../../../../../platform/notification/common/notification.js';
+import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ConfigurationMigration, Extensions as WorkbenchExtensions, IConfigurationMigrationRegistry } from '../../../../common/configuration.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 
@@ -102,18 +104,11 @@ suite('EditorResolverService', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	class TestEditorResolverService extends EditorResolverService {
-		editContextSupported = true;
-		protected override isMarkdownEditorSupported(): boolean {
-			return this.editContextSupported;
-		}
-	}
-
-	async function createEditorResolverService(instantiationService: ITestInstantiationService = workbenchInstantiationService(undefined, disposables)): Promise<[EditorPart, TestEditorResolverService, TestServiceAccessor]> {
+	async function createEditorResolverService(instantiationService: ITestInstantiationService = workbenchInstantiationService(undefined, disposables)): Promise<[EditorPart, EditorResolverService, TestServiceAccessor]> {
 		const part = await createEditorPart(instantiationService, disposables);
 		instantiationService.stub(IEditorGroupsService, part);
 
-		const editorResolverService = instantiationService.createInstance(TestEditorResolverService);
+		const editorResolverService = instantiationService.createInstance(EditorResolverService);
 		instantiationService.stub(IEditorResolverService, editorResolverService);
 		disposables.add(editorResolverService);
 
@@ -126,10 +121,14 @@ suite('EditorResolverService', () => {
 		return editor;
 	}
 
-	function registerMarkdownSafetyEditors(service: EditorResolverService, ids = [DEFAULT_EDITOR_ASSOCIATION.id, 'vscode.markdown.editor']): void {
-		for (const id of ids) {
+	const MAX_FILE_SIZE = 64 * 1024;
+	const SIZE_LIMITED_EDITOR_ID = 'test.sizeLimitedEditor';
+	const CONDITIONAL_EDITOR_ID = 'test.conditionalEditor';
+
+	function registerEditors(service: EditorResolverService, editors: readonly { readonly id: string; readonly when?: string; readonly maxFileSize?: number }[]): void {
+		for (const { id, when, maxFileSize } of editors) {
 			disposables.add(service.registerEditor('*.md', {
-				id, label: id, priority: RegisteredEditorPriority.builtin,
+				id, label: id, priority: RegisteredEditorPriority.builtin, when: ContextKeyExpr.deserialize(when), maxFileSize,
 			}, {}, {
 				createEditorInput: ({ resource }) => ({ editor: constructDisposableFileEditorInput(resource, id, disposables) }),
 				createDiffEditorInput: ({ original, modified }) => ({
@@ -139,98 +138,90 @@ suite('EditorResolverService', () => {
 		}
 	}
 
-	test('Markdown automatic opens use the text editor above 64 KiB, but explicit opens still work', async () => {
-		let size = MAX_MARKDOWN_EDITOR_FILE_SIZE;
+	function registerSizeLimitedEditors(service: EditorResolverService): void {
+		registerEditors(service, [{ id: DEFAULT_EDITOR_ASSOCIATION.id }, { id: SIZE_LIMITED_EDITOR_ID, maxFileSize: MAX_FILE_SIZE }]);
+	}
+
+	async function resolveTypeId(service: EditorResolverService, part: EditorPart, input: IUntypedEditorInput): Promise<string | undefined> {
+		const result = await service.resolveEditor(input, part.activeGroup);
+		assert.notStrictEqual(typeof result, 'number');
+		return typeof result === 'number' ? undefined : result.editor.typeId;
+	}
+
+	test('Automatic opens of resources above an editor\'s maxFileSize use the text editor, explicit opens do not', async () => {
+		let size = MAX_FILE_SIZE;
 		const fileService = disposables.add(new class extends TestFileService {
 			override async stat(resource: URI) {
 				return { ...await super.stat(resource), size };
 			}
 		}());
-		const configurationService = new TestConfigurationService({ [editorsAssociationsSettingId]: { '*.md': 'vscode.markdown.editor' } });
+		const configurationService = new TestConfigurationService({ [editorsAssociationsSettingId]: { '*.md': SIZE_LIMITED_EDITOR_ID } });
 		const instantiation = workbenchInstantiationService({ fileService: () => fileService, configurationService: () => configurationService }, disposables);
 		const [part, service, accessor] = await createEditorResolverService(instantiation);
-		registerMarkdownSafetyEditors(service);
+		registerSizeLimitedEditors(service);
 		const notify = sinon.spy(accessor.notificationService, 'notify');
 		const resource = URI.file('/large.md');
-		const resolve = async (override?: string) => {
-			const result = await service.resolveEditor({ resource, options: { override } }, part.activeGroup);
-			assert.notStrictEqual(typeof result, 'number');
-			return typeof result === 'number' ? undefined : result.editor.typeId;
-		};
-		assert.strictEqual(await resolve(), 'vscode.markdown.editor');
+		assert.strictEqual(await resolveTypeId(service, part, { resource }), SIZE_LIMITED_EDITOR_ID);
 		size++;
-		assert.strictEqual(await resolve(), DEFAULT_EDITOR_ASSOCIATION.id);
+		assert.strictEqual(await resolveTypeId(service, part, { resource }), DEFAULT_EDITOR_ASSOCIATION.id);
 		assert.strictEqual(notify.lastCall.args[0].priority, NotificationPriority.SILENT);
-		assert.strictEqual(await resolve('vscode.markdown.editor'), 'vscode.markdown.editor');
+		assert.strictEqual(await resolveTypeId(service, part, { resource, options: { override: SIZE_LIMITED_EDITOR_ID } }), SIZE_LIMITED_EDITOR_ID);
 		assert.strictEqual(notify.callCount, 1);
 	});
 
-	test('Markdown size checks use unsaved UTF-8 content and both sides of a diff', async () => {
+	test('maxFileSize checks use unsaved UTF-8 content and both sides of a diff', async () => {
 		const configurationService = new TestConfigurationService({
-			[editorsAssociationsSettingId]: { '*.md': 'vscode.markdown.editor' },
-			[diffEditorsAssociationsSettingId]: { '*.md': 'vscode.markdown.editor' },
+			[editorsAssociationsSettingId]: { '*.md': SIZE_LIMITED_EDITOR_ID },
+			[diffEditorsAssociationsSettingId]: { '*.md': SIZE_LIMITED_EDITOR_ID },
 		});
 		const [part, service, accessor] = await createEditorResolverService(workbenchInstantiationService({ configurationService: () => configurationService }, disposables));
-		registerMarkdownSafetyEditors(service);
+		registerSizeLimitedEditors(service);
 		const original = URI.file('/original.md');
 		const modified = URI.file('/modified.md');
-		disposables.add(accessor.modelService.createModel('é'.repeat(MAX_MARKDOWN_EDITOR_FILE_SIZE / 2 + 1), null, original));
+		disposables.add(accessor.modelService.createModel('é'.repeat(MAX_FILE_SIZE / 2 + 1), null, original));
 		disposables.add(accessor.modelService.createModel('# Small', null, modified));
-		for (const input of [{ resource: original }, { original: { resource: original }, modified: { resource: modified } }]) {
-			const result = await service.resolveEditor(input, part.activeGroup);
-			assert.notStrictEqual(typeof result, 'number');
-			if (typeof result !== 'number') {
-				assert.strictEqual(result.editor.typeId, DEFAULT_EDITOR_ASSOCIATION.id);
-			}
-		}
+		assert.strictEqual(await resolveTypeId(service, part, { resource: original }), DEFAULT_EDITOR_ASSOCIATION.id);
+		assert.strictEqual(await resolveTypeId(service, part, { original: { resource: original }, modified: { resource: modified } }), DEFAULT_EDITOR_ASSOCIATION.id);
 	});
 
-	test('Markdown size checks allow new files but propagate other file errors', async () => {
+	test('maxFileSize checks allow new files but propagate other file errors', async () => {
 		let operation = FileOperationResult.FILE_NOT_FOUND;
 		const fileService = disposables.add(new class extends TestFileService {
 			override async stat(_resource: URI): Promise<never> {
 				throw new FileOperationError('Size check failed', operation);
 			}
 		}());
-		const configurationService = new TestConfigurationService({ [editorsAssociationsSettingId]: { '*.md': 'vscode.markdown.editor' } });
+		const configurationService = new TestConfigurationService({ [editorsAssociationsSettingId]: { '*.md': SIZE_LIMITED_EDITOR_ID } });
 		const [part, service] = await createEditorResolverService(workbenchInstantiationService({ fileService: () => fileService, configurationService: () => configurationService }, disposables));
-		registerMarkdownSafetyEditors(service);
-		const result = await service.resolveEditor({ resource: URI.file('/new.md') }, part.activeGroup);
-		assert.notStrictEqual(typeof result, 'number');
-		if (typeof result !== 'number') {
-			assert.strictEqual(result.editor.typeId, 'vscode.markdown.editor');
-		}
+		registerSizeLimitedEditors(service);
+		assert.strictEqual(await resolveTypeId(service, part, { resource: URI.file('/new.md') }), SIZE_LIMITED_EDITOR_ID);
 		operation = FileOperationResult.FILE_PERMISSION_DENIED;
 		await assert.rejects(service.resolveEditor({ resource: URI.file('/denied.md') }, part.activeGroup), /Size check failed/);
 	});
 
-	test('Browsers without EditContext do not offer the Markdown editor or use its default association', async () => {
-		const configurationService = new TestConfigurationService({ [editorsAssociationsSettingId]: { '*.md': 'vscode.markdown.editor' } });
-		const [part, service] = await createEditorResolverService(workbenchInstantiationService({ configurationService: () => configurationService }, disposables));
-		service.editContextSupported = false;
-		registerMarkdownSafetyEditors(service);
-		const resource = URI.file('/browser.md');
+	async function createConditionalEditorResolverService(editorIds: readonly string[]) {
+		const configurationService = new TestConfigurationService({ [editorsAssociationsSettingId]: { '*.md': CONDITIONAL_EDITOR_ID } });
+		const contextKeyService = disposables.add(new ContextKeyService(configurationService));
+		const condition = contextKeyService.createKey<boolean>('testCondition', false);
+		const [part, service] = await createEditorResolverService(workbenchInstantiationService({ configurationService: () => configurationService, contextKeyService: () => contextKeyService }, disposables));
+		registerEditors(service, editorIds.map(id => ({ id, when: id === CONDITIONAL_EDITOR_ID ? 'testCondition' : undefined })));
+		return { part, service, condition };
+	}
+
+	test('Editors whose when clause is false are not offered and their associations use the text editor', async () => {
+		const { part, service, condition } = await createConditionalEditorResolverService([DEFAULT_EDITOR_ASSOCIATION.id, CONDITIONAL_EDITOR_ID]);
+		const resource = URI.file('/conditional.md');
 		assert.deepStrictEqual(service.getEditors(resource).map(editor => editor.id), [DEFAULT_EDITOR_ASSOCIATION.id]);
 		assert.deepStrictEqual(service.getEditors().map(editor => editor.id), [DEFAULT_EDITOR_ASSOCIATION.id]);
-		const result = await service.resolveEditor({ resource }, part.activeGroup);
-		assert.notStrictEqual(typeof result, 'number');
-		if (typeof result !== 'number') {
-			assert.strictEqual(result.editor.typeId, DEFAULT_EDITOR_ASSOCIATION.id);
-		}
-		service.editContextSupported = true;
-		assert.ok(service.getEditors(resource).some(editor => editor.id === 'vscode.markdown.editor'));
+		assert.strictEqual(await resolveTypeId(service, part, { resource }), DEFAULT_EDITOR_ASSOCIATION.id);
+		condition.set(true);
+		assert.ok(service.getEditors(resource).some(editor => editor.id === CONDITIONAL_EDITOR_ID));
+		assert.strictEqual(await resolveTypeId(service, part, { resource }), CONDITIONAL_EDITOR_ID);
 	});
 
-	test('Without EditContext, a Markdown editor association uses the text editor even when another default editor matches', async () => {
-		const configurationService = new TestConfigurationService({ [editorsAssociationsSettingId]: { '*.md': 'vscode.markdown.editor' } });
-		const [part, service] = await createEditorResolverService(workbenchInstantiationService({ configurationService: () => configurationService }, disposables));
-		service.editContextSupported = false;
-		registerMarkdownSafetyEditors(service, ['other.markdown.editor', DEFAULT_EDITOR_ASSOCIATION.id, 'vscode.markdown.editor']);
-		const result = await service.resolveEditor({ resource: URI.file('/other.md') }, part.activeGroup);
-		assert.notStrictEqual(typeof result, 'number');
-		if (typeof result !== 'number') {
-			assert.strictEqual(result.editor.typeId, DEFAULT_EDITOR_ASSOCIATION.id);
-		}
+	test('An association with an editor whose when clause is false uses the text editor even when another default editor matches', async () => {
+		const { part, service } = await createConditionalEditorResolverService(['other.default.editor', DEFAULT_EDITOR_ASSOCIATION.id, CONDITIONAL_EDITOR_ID]);
+		assert.strictEqual(await resolveTypeId(service, part, { resource: URI.file('/other.md') }), DEFAULT_EDITOR_ASSOCIATION.id);
 	});
 
 	function constructDisposableDiffEditorInput(accessor: TestServiceAccessor, original: { readonly resource?: URI }, modified: { readonly resource?: URI }, typeId: string): DiffEditorInput {
@@ -1031,6 +1022,8 @@ suite('EditorResolverService', () => {
 				id: 'test.multiPriority',
 				label: 'Multi-Priority Editor',
 				detail: undefined,
+				when: undefined,
+				maxFileSize: undefined,
 				priority: {
 					editor: RegisteredEditorPriority.exclusive,
 					diff: RegisteredEditorPriority.exclusive,
@@ -1041,6 +1034,8 @@ suite('EditorResolverService', () => {
 				id: 'test.multiPriority',
 				label: 'Multi-Priority Editor',
 				detail: undefined,
+				when: undefined,
+				maxFileSize: undefined,
 				priority: {
 					editor: RegisteredEditorPriority.option,
 					diff: RegisteredEditorPriority.option,

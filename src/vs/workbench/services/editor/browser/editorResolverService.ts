@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { distinct, insert } from '../../../../base/common/arrays.js';
-import { mainWindow } from '../../../../base/browser/window.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, PauseableEmitter } from '../../../../base/common/event.js';
 import * as glob from '../../../../base/common/glob.js';
@@ -17,8 +16,9 @@ import { IModelService } from '../../../../editor/common/services/model.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { EditorActivation, EditorResolution } from '../../../../platform/editor/common/editor.js';
-import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
+import { ByteSize, FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -45,10 +45,6 @@ interface RegisteredEditor {
 
 type RegisteredEditors = Array<RegisteredEditor>;
 
-const MARKDOWN_EDITOR_ID = 'vscode.markdown.editor';
-/** Stay below the document sizes at which full-document parsing causes noticeable typing lag. */
-export const MAX_MARKDOWN_EDITOR_FILE_SIZE = 64 * 1024;
-
 const enum EditorSelectionSource {
 	Requested,
 	UserAssociation,
@@ -70,6 +66,8 @@ function normalizeRegisteredEditorInfo(editorInfo: RegisteredEditorRegistrationI
 		label: editorInfo.label,
 		detail: editorInfo.detail,
 		priority: toRegisteredEditorPriorityInfo(editorInfo.priority),
+		when: editorInfo.when,
+		maxFileSize: editorInfo.maxFileSize,
 	};
 }
 
@@ -113,6 +111,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		@ILanguageService private readonly languageService: ILanguageService,
 		@IUntitledTextEditorService private readonly untitledTextEditorService: IUntitledTextEditorService,
 		@IFileService private readonly fileService: IFileService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 	) {
 		super();
 		// Read in the cache on statup
@@ -220,12 +219,14 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			}
 		}
 
-		if (selectedEditor.editorInfo.id === MARKDOWN_EDITOR_ID && untypedEditor.options?.override === undefined) {
+		const maxFileSize = selectedEditor.editorInfo.maxFileSize;
+		if (maxFileSize !== undefined && untypedEditor.options?.override === undefined) {
 			const resources = isResourceDiffEditorInput(untypedEditor)
 				? [untypedEditor.original.resource, untypedEditor.modified.resource]
 				: [resource];
 			for (const candidate of resources) {
-				if (candidate && await this.isTooLargeForMarkdownEditor(candidate)) {
+				if (candidate && await this.isLargerThan(candidate, maxFileSize)) {
+					const editorLabel = selectedEditor.editorInfo.label;
 					selectedEditor = this.getEditor(resource, DEFAULT_EDITOR_ASSOCIATION.id, editorAssociationType).editor;
 					if (!selectedEditor) {
 						return ResolvedStatus.NONE;
@@ -233,7 +234,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 					conflictingDefault = false;
 					this.notificationService.notify({
 						severity: Severity.Info,
-						message: localize('markdownEditor.largeFileFallback', "Opened this large Markdown file in the Text Editor to keep editing responsive. The Markdown Editor is used automatically for files up to 64 KiB. Use Reopen Editor With to try it anyway."),
+						message: localize('editorResolver.largeFileFallback', "Opened this file in the Text Editor because it is larger than {0}, the limit for the {1}. Use Reopen Editor With to open it in the {1} anyway.", ByteSize.formatSize(maxFileSize), editorLabel),
 						priority: NotificationPriority.SILENT,
 					});
 					break;
@@ -264,32 +265,36 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		return ResolvedStatus.ABORT;
 	}
 
-	/** Typing in the Markdown Editor requires the `EditContext` API, which Firefox and Safari lack. */
-	protected isMarkdownEditorSupported(): boolean {
-		const window: Window & { readonly EditContext?: unknown } = mainWindow;
-		return typeof window.EditContext === 'function';
+	private isEditorAvailable(editorInfo: RegisteredEditorInfo): boolean {
+		return !editorInfo.when || this.contextKeyService.contextMatchesRules(editorInfo.when);
 	}
 
-	private async isTooLargeForMarkdownEditor(resource: URI): Promise<boolean> {
+	/** Whether the editor with the given id is registered, but its `when` condition does not hold. */
+	private isUnavailableEditor(editorId: string): boolean {
+		const editor = this._registeredEditors.find(editor => editor.editorInfo.id === editorId);
+		return !!editor && !this.isEditorAvailable(editor.editorInfo);
+	}
+
+	private async isLargerThan(resource: URI, maxFileSize: number): Promise<boolean> {
 		const model = this.modelService.getModel(resource);
 		if (model) {
 			// A UTF-8 encoding has at least as many bytes as the text has UTF-16 code units.
-			if (model.getValueLength() > MAX_MARKDOWN_EDITOR_FILE_SIZE) {
+			if (model.getValueLength() > maxFileSize) {
 				return true;
 			}
-			return VSBuffer.fromString(model.getValue()).byteLength > MAX_MARKDOWN_EDITOR_FILE_SIZE;
+			return VSBuffer.fromString(model.getValue()).byteLength > maxFileSize;
 		}
 		if (!await this.fileService.canHandleResource(resource)) {
 			return false;
 		}
 		try {
 			const stat = await this.fileService.stat(resource);
-			return stat.size !== undefined && stat.size > MAX_MARKDOWN_EDITOR_FILE_SIZE;
+			return stat.size !== undefined && stat.size > maxFileSize;
 		} catch (error) {
 			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
 				throw error;
 			}
-			this.logService.trace('Markdown editor size check: file does not exist yet', resource.toString());
+			this.logService.trace('Editor size check: file does not exist yet', resource.toString());
 			return false;
 		}
 	}
@@ -325,14 +330,14 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		options: RegisteredEditorOptions,
 		editorFactoryObject: EditorInputFactoryObject
 	): IDisposable {
-		if (editorInfo.id === MARKDOWN_EDITOR_ID) {
+		const registeredEditorInfo = normalizeRegisteredEditorInfo(editorInfo);
+		if (registeredEditorInfo.when) {
 			const canSupportResource = options.canSupportResource;
 			options = {
 				...options,
-				canSupportResource: resource => this.isMarkdownEditorSupported() && (canSupportResource?.(resource) ?? true),
+				canSupportResource: resource => this.isEditorAvailable(registeredEditorInfo) && (canSupportResource?.(resource) ?? true),
 			};
 		}
-		const registeredEditorInfo = normalizeRegisteredEditorInfo(editorInfo);
 		let registeredEditor = this._editors.get(globPattern);
 		if (registeredEditor === undefined) {
 			registeredEditor = new Map<string, RegisteredEditors>();
@@ -780,7 +785,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		let editors = resourceOrOptions?.excludeExclusiveEditors
 			? this._registeredEditors.filter(editor => editor.editorInfo.priority.editor !== RegisteredEditorPriority.exclusive)
 			: this._registeredEditors;
-		editors = editors.filter(editor => editor.editorInfo.id !== MARKDOWN_EDITOR_ID || this.isMarkdownEditorSupported());
+		editors = editors.filter(editor => this.isEditorAvailable(editor.editorInfo));
 		if (resourceOrOptions?.isDiffEditor) {
 			editors = editors.filter(editor => !!editor.editorFactoryObject.createDiffEditorInput);
 		}
@@ -821,8 +826,8 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		// We only want minPriority+ if no user defined setting is found, else we won't resolve an editor
 		const minPriority = exclusiveOnly ? RegisteredEditorPriority.exclusive : RegisteredEditorPriority.builtin;
 		let possibleEditors = editors.filter(editor => priorityToRank(this.getEffectivePriority(editor.editorInfo, associationType)) >= priorityToRank(minPriority) && editor.editorInfo.id !== DEFAULT_EDITOR_ASSOCIATION.id);
-		// An association with the unsupported Markdown Editor falls back to the text editor rather than to another default editor
-		const configuredViewType = associationsFromSetting[0]?.viewType === MARKDOWN_EDITOR_ID && !this.isMarkdownEditorSupported()
+		// An association with an unavailable editor falls back to the text editor rather than to another default editor
+		const configuredViewType = associationsFromSetting[0] && this.isUnavailableEditor(associationsFromSetting[0].viewType)
 			? DEFAULT_EDITOR_ASSOCIATION.id
 			: associationsFromSetting[0]?.viewType;
 		if (possibleEditors.length === 0) {
