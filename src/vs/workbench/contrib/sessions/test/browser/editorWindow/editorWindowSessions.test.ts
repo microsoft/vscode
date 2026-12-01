@@ -65,7 +65,7 @@ import { EditorWindowSessionsProvidersService } from '../../../browser/editorWin
 import { ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
 import { IAgentHostFilterService } from '../../../common/agentHostFilter.js';
 import { ISessionComparisonService } from '../../../common/sessionComparison.js';
-import { ISessionsChangeEvent, ISessionsManagementService } from '../../../common/sessionsManagement.js';
+import { ISessionChange, ISessionsChangeEvent, ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { ISessionsProvider, ISessionsProviderAutomations } from '../../../common/sessionsProvider.js';
 import { EditorWindowAgentFeedbackService, EditorWindowAquariumService, EditorWindowCodeReviewService, EditorWindowCustomViewService, EditorWindowPinnedCanvasService } from '../../../browser/editorWindow/editorWindowNullServices.js';
 import { ISessionsChatViewStateService, SessionsChatViewStateService } from '../../../browser/chat/chatViewStateService.js';
@@ -221,6 +221,7 @@ suite('Editor window sessions services', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		const tools = new Map<string, IToolImpl>();
 		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
+		const onDidChangeSession = store.add(new Emitter<readonly ISessionChange[]>());
 		const catalogueState = observableValue<AutomationCatalogueState>('catalogue', 'loading');
 		const cloudCatalogueState = observableValue<AutomationCatalogueState>('cloudCatalogue', 'loading');
 		let localRegistered = true;
@@ -311,6 +312,7 @@ suite('Editor window sessions services', () => {
 		}());
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 			override readonly onDidChangeSessions = onDidChangeSessions.event;
+			override readonly onDidChangeSession = onDidChangeSession.event;
 			override getSession(resource: URI) { return sessionsListed && resource.toString() === 'test:/chat' ? currentSession : undefined; }
 			override getSessionForChatResource(resource: URI) { return sessionsListed && resource.toString() === 'test:/chat' ? { session: currentSession, chat: currentChat } : undefined; }
 		}());
@@ -323,9 +325,12 @@ suite('Editor window sessions services', () => {
 			catalogueState,
 			cloudCatalogueState,
 			removeLocal: () => { localRegistered = false; },
-			listSessions: () => {
+			listSessions: (inListingScope = true) => {
 				sessionsListed = true;
-				onDidChangeSessions.fire({ added: [currentSession], removed: [], changed: [] });
+				if (inListingScope) {
+					onDidChangeSessions.fire({ added: [currentSession], removed: [], changed: [] });
+				}
+				onDidChangeSession.fire([{ session: currentSession, kind: 'added' }]);
 			},
 			completion,
 			snapshot: () => ({ holds, deleted }),
@@ -428,6 +433,21 @@ suite('Editor window sessions services', () => {
 			}));
 		}
 	}
+
+	test('resolves a current session outside the window\'s listing scope without waiting for the timeout', () => runWithFakedTimers({}, async () => {
+		const fixture = createColdAutomationTools({ withCloud: true, sessionsListed: false });
+		const start = Date.now();
+		const prepared = fixture.prepare(ConfigureAutomationToolId, CancellationToken.None, {
+			name: 'Review', prompt: 'Review the code', schedule: { interval: 'manual' }, target: { kind: 'currentSession' },
+		});
+		await timeout(1_000);
+		fixture.hydrate();
+		fixture.listSessions(false);
+		const result = await prepared;
+		assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, title: result?.confirmationMessages?.title }, {
+			holds: 0, deleted: false, elapsed: 1_000, title: 'Create Automation?',
+		});
+	}));
 
 	test('reports a current session that no provider lists after a bounded wait', () => runWithFakedTimers({}, async () => {
 		const fixture = createColdAutomationTools({ withCloud: true, sessionsListed: false });

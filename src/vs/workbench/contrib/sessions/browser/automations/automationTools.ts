@@ -1302,7 +1302,8 @@ export class AutomationTools extends Disposable {
 		const confirmedOwner = automationId !== undefined && scope.phase === 'invoke' ? this.confirmedOwners.get(scope.callId) : undefined;
 		this.confirmedOwners.delete(scope.callId);
 		const providersChanged = observableSignalFromEvent(this, this.providersService.onDidChangeProviders);
-		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
+		// The calling session may be outside the window's listing scope, so observe every session rather than the listed ones.
+		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSession);
 		const readiness = derived(this, reader => {
 			providersChanged.read(reader);
 			let destination = initialDestination;
