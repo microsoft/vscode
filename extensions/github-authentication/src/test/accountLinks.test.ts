@@ -6,16 +6,22 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
-import { AccountLinks, IAccountLink } from '../common/accountLinks';
+import { AccountLinks } from '../common/accountLinks';
 import { AuthProviderType } from '../github';
 import { Log } from '../common/logger';
 import { SecretStorageMemento } from '../common/secretStorageMemento';
-import { rewriteSameValue, TestSecretStorage } from './testSecretStorage';
+import { holdNextWrite, rewriteSameValue, TestSecretStorage } from './testSecretStorage';
 
 const STORAGE_KEY = 'github.auth.microsoftAccountLinks';
+const PREFIX = `${STORAGE_KEY}/`;
 
 function account(id: string, label: string): vscode.AuthenticationSessionAccountInformation {
 	return { id, label };
+}
+
+/** The secret a GitHub account's row is kept under. */
+function rowKey(gitHubAccountLabel: string): string {
+	return `${PREFIX}${gitHubAccountLabel}`;
 }
 
 suite('AccountLinks', () => {
@@ -25,8 +31,8 @@ suite('AccountLinks', () => {
 	let links: AccountLinks;
 
 	/** A table over the same storage, as another window has it. */
-	function openTable(): AccountLinks {
-		return new AccountLinks(new SecretStorageMemento(secrets, logger), STORAGE_KEY, logger);
+	function openTable(storage: TestSecretStorage = secrets): AccountLinks {
+		return new AccountLinks(new SecretStorageMemento(storage, logger), STORAGE_KEY, logger);
 	}
 
 	setup(() => {
@@ -40,10 +46,14 @@ suite('AccountLinks', () => {
 		secrets.dispose();
 	});
 
-	/** The GitHub accounts the stored table has a row for, whatever this window holds in memory. */
-	async function storedAccounts(): Promise<string[]> {
-		const stored = await secrets.get(STORAGE_KEY);
-		return stored ? (JSON.parse(stored) as IAccountLink[]).map(link => link.gitHubAccountLabel) : [];
+	/** The GitHub accounts storage has a row for, whatever this window holds in memory, sorted. */
+	async function storedAccounts(storage: TestSecretStorage = secrets): Promise<string[]> {
+		return (await storage.keys()).filter(key => key.startsWith(PREFIX)).map(key => key.slice(PREFIX.length)).sort();
+	}
+
+	/** The GitHub accounts a table lists, sorted, or `undefined` when it could not read them. */
+	async function linkedAccounts(table: AccountLinks): Promise<string[] | undefined> {
+		return (await table.linkedAccounts())?.map(link => link.gitHubAccountLabel).sort();
 	}
 
 	test('remembers one Microsoft account per GitHub account, and rewrites rather than duplicating', async () => {
@@ -111,33 +121,102 @@ suite('AccountLinks', () => {
 		]);
 	});
 
-	test('a sign out that could not be written still holds, and the next write finishes it', async () => {
+	test('each GitHub account is a secret of its own', async () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
 
-		// A row is what authorizes minting a token for an account with nothing shown to the user, so
-		// a sign out that only half landed would sign them straight back in on the next read.
-		secrets.writeError = new Error('the keychain is locked');
-		await links.unlinkGitHubAccount('mona_contoso');
-		const whileFailing = (await links.linkedAccounts())?.map(link => link.gitHubAccountLabel);
-		const stillStored = await storedAccounts();
+		assert.deepStrictEqual((await secrets.keys()).sort(), [rowKey('hubot_contoso'), rowKey('mona_contoso')]);
+	});
 
-		secrets.writeError = undefined;
-		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+	test('an agreement through the Microsoft account of another row removes that row\'s secret', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 
-		assert.deepStrictEqual({
-			whileFailing,
-			stillStored,
-			// Any later write takes the row with it, so the deletion stops depending on memory.
-			afterAWriteSucceeds: await storedAccounts()
-		}, {
-			whileFailing: ['hubot_contoso'],
-			stillStored: ['mona_contoso', 'hubot_contoso'],
-			afterAWriteSucceeds: ['hubot_contoso']
+		await links.link('mona@contoso.com', account('3', 'octocat_contoso'));
+
+		assert.deepStrictEqual(await secrets.keys(), [rowKey('octocat_contoso')]);
+	});
+
+	test('a stored row of another shape, or whose label is not its key\'s, is left out and logged', async () => {
+		await secrets.store(rowKey('mona_contoso'), JSON.stringify({ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountLabel: 'octocat_contoso', gitHubAccountId: '1' }));
+		await secrets.store(rowKey('hubot_contoso'), JSON.stringify({ gitHubAccountLabel: 'hubot_contoso' }));
+		await secrets.store(rowKey('octocat_contoso'), JSON.stringify({ microsoftAccountLabel: 'octocat@contoso.com', gitHubAccountLabel: 'octocat_contoso', gitHubAccountId: '3' }));
+		const errors = sinon.spy(logger, 'error');
+
+		const linked = await links.linkedAccounts();
+
+		assert.deepStrictEqual({ linked, errors: errors.callCount }, {
+			// A key names the row it holds, so one engine never takes a secret of another for its own.
+			linked: [{ microsoftAccountLabel: 'octocat@contoso.com', gitHubAccountLabel: 'octocat_contoso', gitHubAccountId: '3' }],
+			errors: 2
 		});
 	});
 
-	test('a table that cannot be read gives no answer rather than no rows', async () => {
+	test('the one secret all rows were once kept under is neither listed nor removed', async () => {
+		const old = JSON.stringify([{ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountLabel: 'hubot_contoso', gitHubAccountId: '2' }]);
+		await secrets.store(STORAGE_KEY, old);
+
+		const before = await linkedAccounts(links);
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+
+		assert.deepStrictEqual({ before, after: await linkedAccounts(links), old: await secrets.get(STORAGE_KEY) }, {
+			before: [],
+			after: ['mona_contoso'],
+			old
+		});
+	});
+
+	test('a sign out that could not be written still holds, and the next change of any kind finishes it', async () => {
+		const nextChanges: Record<string, (table: AccountLinks) => Promise<void>> = {
+			agreement: table => table.link('hubot@contoso.com', account('2', 'hubot_contoso')),
+			signOutOfAnAccountWithNoRow: table => table.unlinkGitHubAccount('octocat_contoso'),
+			conditionalRemovalOfNothing: table => table.unlinkIfLinkedThrough('hubot_contoso', 'someone-else@contoso.com'),
+		};
+		const results: Record<string, unknown> = {};
+		for (const [kind, nextChange] of Object.entries(nextChanges)) {
+			const storage = new TestSecretStorage();
+			const table = openTable(storage);
+			await table.link('mona@contoso.com', account('1', 'mona_contoso'));
+			await table.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+
+			// A row is what authorizes minting a token for an account with nothing shown to the user, so
+			// a sign out that only half landed would sign them straight back in on the next read.
+			storage.writeError = new Error('the keychain is locked');
+			await table.unlinkGitHubAccount('mona_contoso');
+			const whileFailing = await linkedAccounts(table);
+			const stillStored = await storedAccounts(storage);
+
+			storage.writeError = undefined;
+			await nextChange(table);
+
+			// Any later change deletes the row, so the sign out stops depending on memory.
+			results[kind] = { whileFailing, stillStored, afterwards: await storedAccounts(storage) };
+			storage.dispose();
+		}
+
+		const expected = { whileFailing: ['hubot_contoso'], stillStored: ['hubot_contoso', 'mona_contoso'], afterwards: ['hubot_contoso'] };
+		assert.deepStrictEqual(results, {
+			agreement: expected,
+			signOutOfAnAccountWithNoRow: expected,
+			conditionalRemovalOfNothing: expected
+		});
+	});
+
+	test('a sign out that could not be written still holds when another window writes the row again', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		secrets.writeError = new Error('the keychain is locked');
+		await links.unlinkGitHubAccount('mona_contoso');
+		secrets.writeError = undefined;
+
+		// Storage tells of a change to the row, so this window no longer holds it as deleted.
+		await rewriteSameValue(secrets, rowKey('mona_contoso'));
+
+		assert.deepStrictEqual({ linked: await linkedAccounts(links), stored: await storedAccounts() }, {
+			linked: [],
+			stored: ['mona_contoso']
+		});
+	});
+
+	test('rows that cannot be read give no answer rather than no rows', async () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 		const other = openTable();
 		const read = sinon.stub(secrets, 'get');
@@ -146,7 +225,7 @@ suite('AccountLinks', () => {
 
 		assert.deepStrictEqual({
 			whileFailing: await other.linkedAccounts(),
-			next: (await other.linkedAccounts())?.map(link => link.gitHubAccountLabel)
+			next: await linkedAccounts(other)
 		}, {
 			// No rows would make a caller drop every session minted from them.
 			whileFailing: undefined,
@@ -154,45 +233,56 @@ suite('AccountLinks', () => {
 		});
 	});
 
-	test('a table that cannot be parsed reads as empty, and the next agreement replaces it', async () => {
-		await secrets.store(STORAGE_KEY, 'not json');
+	test('rows whose keys cannot be listed give no answer rather than no rows', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		const other = openTable();
+		const list = sinon.stub(secrets, 'keys');
+		list.onFirstCall().rejects(new Error('the keychain is locked'));
+		list.callThrough();
+
+		assert.deepStrictEqual({
+			whileFailing: await other.linkedAccounts(),
+			next: await linkedAccounts(other)
+		}, {
+			whileFailing: undefined,
+			next: ['mona_contoso']
+		});
+	});
+
+	test('a row deleted between listing the keys and reading it is left out quietly', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+		const other = openTable();
+		// Another window deletes the row after this one has listed its key.
+		const read = sinon.stub(secrets, 'get').callsFake(async key => key === rowKey('hubot_contoso') ? undefined : read.wrappedMethod.call(secrets, key));
+		const errors = sinon.spy(logger, 'error');
+
+		const linked = await linkedAccounts(other);
+
+		assert.deepStrictEqual({ linked, errors: errors.callCount }, { linked: ['mona_contoso'], errors: 0 });
+	});
+
+	test('a row that cannot be parsed is left out, and the next agreement replaces it', async () => {
+		await secrets.store(rowKey('mona_contoso'), 'not json');
 
 		const unparsable = await links.linkedAccounts();
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 
-		assert.deepStrictEqual({ unparsable, stored: await secrets.get(STORAGE_KEY) }, {
+		assert.deepStrictEqual({ unparsable, stored: await secrets.get(rowKey('mona_contoso')) }, {
 			unparsable: [],
-			stored: JSON.stringify([{ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountLabel: 'mona_contoso', gitHubAccountId: '1' }])
-		});
-	});
-
-	test('a sign out that could not read the table still holds', async () => {
-		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
-		// Another window, which has read nothing yet, so its sign out has to read the table.
-		const other = openTable();
-		const read = sinon.stub(secrets, 'get').rejects(new Error('the keychain is locked'));
-
-		// Not knowing what is stored is no reason to keep an account the user has just signed out of.
-		await other.unlinkGitHubAccount('mona_contoso');
-		read.restore();
-
-		assert.deepStrictEqual({
-			linked: await other.linkedAccounts(),
-			stillStored: await storedAccounts()
-		}, {
-			linked: [],
-			stillStored: ['mona_contoso']
+			stored: JSON.stringify({ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountLabel: 'mona_contoso', gitHubAccountId: '1' })
 		});
 	});
 
 	test('rows this window wrote are read back once, because storage tells of the write', async () => {
-		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 		const reads = sinon.spy(secrets, 'get');
 
-		const linked = await links.linkedAccounts();
+		// The agreement reads its row back after writing it, and that read is the one held.
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		const linked = await linkedAccounts(links);
 		await links.linkedAccounts();
 
-		assert.deepStrictEqual({ linked: linked?.map(link => link.gitHubAccountLabel), reads: reads.callCount }, {
+		assert.deepStrictEqual({ linked, reads: reads.callCount }, {
 			linked: ['mona_contoso'],
 			reads: 1
 		});
@@ -213,47 +303,45 @@ suite('AccountLinks', () => {
 		]);
 	});
 
-	test('an agreement made while the table cannot be read writes nothing, and the next one adds to it', async () => {
+	test('an agreement made while the rows cannot be read stores its own row and removes no other', async () => {
 		const other = openTable();
 		await other.link('mona@contoso.com', account('1', 'mona_contoso'));
 		await other.link('hubot@contoso.com', account('2', 'hubot_contoso'));
 		const read = sinon.stub(secrets, 'get');
 		read.onFirstCall().rejects(new Error('the keychain is locked'));
 		read.callThrough();
-		const writes = sinon.spy(secrets, 'store');
 
-		// The table is shared by every window, so writing one row over rows it could not read would
-		// sign every window out of the others.
-		await links.link('octocat@contoso.com', account('3', 'octocat_contoso'));
-		const whileLocked = { stored: await storedAccounts(), writes: writes.callCount };
-		await links.link('octocat@contoso.com', account('3', 'octocat_contoso'));
+		// Mona's row names the same Microsoft account, but that is not known until the rows are read.
+		await links.link('mona@contoso.com', account('3', 'octocat_contoso'));
+		const whileLocked = await storedAccounts();
+		await links.link('mona@contoso.com', account('3', 'octocat_contoso'));
 
 		assert.deepStrictEqual({ whileLocked, afterwards: await storedAccounts() }, {
-			whileLocked: { stored: ['mona_contoso', 'hubot_contoso'], writes: 0 },
-			afterwards: ['mona_contoso', 'hubot_contoso', 'octocat_contoso']
+			whileLocked: ['hubot_contoso', 'mona_contoso', 'octocat_contoso'],
+			afterwards: ['hubot_contoso', 'octocat_contoso']
 		});
 	});
 
-	test('an agreement that could not read the table leaves a sign out that never reached storage in force', async () => {
+	test('an agreement made while the rows cannot be read still finishes a sign out that never reached storage', async () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
 		secrets.writeError = new Error('the keychain is locked');
 		await links.unlinkGitHubAccount('mona_contoso');
 		secrets.writeError = undefined;
 
-		// Another window writes the same rows, so this window reads the table again.
-		await rewriteSameValue(secrets, STORAGE_KEY);
+		// Another window writes hubot's row again, so this window reads it again.
+		await rewriteSameValue(secrets, rowKey('hubot_contoso'));
 		const read = sinon.stub(secrets, 'get');
 		read.onFirstCall().rejects(new Error('the keychain is locked'));
 		read.callThrough();
-		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
 
 		assert.deepStrictEqual({
-			linked: (await links.linkedAccounts())?.map(link => link.gitHubAccountLabel),
+			linked: await linkedAccounts(links),
 			stored: await storedAccounts()
 		}, {
 			linked: ['hubot_contoso'],
-			stored: ['mona_contoso', 'hubot_contoso']
+			stored: ['hubot_contoso']
 		});
 	});
 
@@ -275,7 +363,16 @@ suite('AccountLinks', () => {
 			links.link('hubot@contoso.com', account('2', 'hubot_contoso'))
 		]);
 
-		assert.deepStrictEqual(await storedAccounts(), ['mona_contoso', 'hubot_contoso']);
+		assert.deepStrictEqual(await storedAccounts(), ['hubot_contoso', 'mona_contoso']);
+	});
+
+	test('agreements to two accounts through one Microsoft account started together keep the later one', async () => {
+		await Promise.all([
+			links.link('mona@contoso.com', account('1', 'mona_contoso')),
+			links.link('mona@contoso.com', account('2', 'hubot_contoso'))
+		]);
+
+		assert.deepStrictEqual(await storedAccounts(), ['hubot_contoso']);
 	});
 
 	test('a change that failed does not stop the next one', async () => {
@@ -291,11 +388,13 @@ suite('AccountLinks', () => {
 
 		assert.deepStrictEqual({
 			settled: settled.map(result => result.status === 'rejected' ? `rejected: ${result.reason.message}` : result.status),
+			linked: await linkedAccounts(links),
 			stored: await storedAccounts()
 		}, {
-			// The row whose write failed is still held, so the next write takes it to storage.
 			settled: ['rejected: the log is closed', 'fulfilled'],
-			stored: ['mona_contoso', 'hubot_contoso']
+			// The row whose write failed is held in this window; no other change writes it for it.
+			linked: ['hubot_contoso', 'mona_contoso'],
+			stored: ['hubot_contoso']
 		});
 	});
 
@@ -313,16 +412,56 @@ suite('AccountLinks', () => {
 		assert.deepStrictEqual(await storedAccounts(), ['hubot_contoso', 'mona_contoso']);
 	});
 
+	/**
+	 * Both windows have read mona's and hubot's rows. This window's change is held at storage's door
+	 * while the other window signs out of mona to the end, and then lands.
+	 */
+	async function changeWhileAnotherWindowSignsOut(change: (table: AccountLinks) => Promise<void>) {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+		await links.linkedAccounts();
+		const other = openTable();
+		await other.linkedAccounts();
+
+		const held = holdNextWrite(secrets);
+		const changed = change(links);
+		await held.started;
+		await other.unlinkGitHubAccount('mona_contoso');
+		held.release();
+		await changed;
+
+		return { stored: await storedAccounts(), here: await linkedAccounts(links), there: await linkedAccounts(other) };
+	}
+
+	test('an agreement that lands after another window signed out does not bring the account back', async () => {
+		assert.deepStrictEqual(await changeWhileAnotherWindowSignsOut(table => table.link('hubot@contoso.com', account('2', 'hubot_contoso'))), {
+			stored: ['hubot_contoso'], here: ['hubot_contoso'], there: ['hubot_contoso']
+		});
+	});
+
+	test('a sign out that lands after another window signed out does not bring the account back', async () => {
+		assert.deepStrictEqual(await changeWhileAnotherWindowSignsOut(table => table.unlinkGitHubAccount('hubot_contoso')), {
+			stored: [], here: [], there: []
+		});
+	});
+
+	test('a conditional removal that lands after another window signed out does not bring the account back', async () => {
+		assert.deepStrictEqual(await changeWhileAnotherWindowSignsOut(table => table.unlinkIfLinkedThrough('hubot_contoso', 'hubot@contoso.com')), {
+			stored: [], here: [], there: []
+		});
+	});
+
 	test('a conditional removal removes only the matching Microsoft account', async () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 		const matching = await storedAccounts();
 		await links.link('other@contoso.com', account('1', 'mona_contoso'));
-		const writes = sinon.spy(secrets, 'store');
+		const stores = sinon.spy(secrets, 'store');
+		const deletes = sinon.spy(secrets, 'delete');
 		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 		await links.unlinkIfLinkedThrough('unknown', 'mona@contoso.com');
 
-		assert.deepStrictEqual({ matching, current: await links.microsoftAccountFor('mona_contoso'), writes: writes.callCount }, {
+		assert.deepStrictEqual({ matching, current: await links.microsoftAccountFor('mona_contoso'), writes: stores.callCount + deletes.callCount }, {
 			matching: [], current: 'other@contoso.com', writes: 0
 		});
 	});
@@ -351,7 +490,8 @@ suite('AccountLinks', () => {
 	test('a conditional removal whose read failed neither writes nor hides the row', async () => {
 		await openTable().link('mona@contoso.com', account('1', 'mona_contoso'));
 		const read = sinon.stub(secrets, 'get').rejects(new Error('the keychain is locked'));
-		const writes = sinon.spy(secrets, 'store');
+		const stores = sinon.spy(secrets, 'store');
+		const deletes = sinon.spy(secrets, 'delete');
 
 		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 		read.restore();
@@ -359,7 +499,7 @@ suite('AccountLinks', () => {
 		assert.deepStrictEqual({
 			stored: await storedAccounts(),
 			current: await links.microsoftAccountFor('mona_contoso'),
-			writes: writes.callCount
+			writes: stores.callCount + deletes.callCount
 		}, { stored: ['mona_contoso'], current: 'mona@contoso.com', writes: 0 });
 	});
 });

@@ -318,7 +318,7 @@ suite('EntraTokenExchange', () => {
 		assert.deepStrictEqual({
 			token: result.token,
 			linked: await harness.accountLinks.microsoftAccountFor('mona_contoso'),
-			stored: await harness.secrets.get(STORAGE_KEY)
+			stored: await harness.secrets.get(`${STORAGE_KEY}/mona_contoso`)
 		}, {
 			token: 'gho_granted',
 			// Held by this window, as a memento keeps a value it could not write, but never stored.

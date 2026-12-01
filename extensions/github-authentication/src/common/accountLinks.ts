@@ -28,6 +28,17 @@ export interface IAccountLink {
 	readonly gitHubAccountId: string;
 }
 
+/** Whether a stored value is the row of the GitHub account whose key it is stored under. */
+function isLinkFor(gitHubAccountLabel: string, row: unknown): row is IAccountLink {
+	if (typeof row !== 'object' || row === null) {
+		return false;
+	}
+	const link = row as Record<string, unknown>;
+	return link.gitHubAccountLabel === gitHubAccountLabel
+		&& typeof link.microsoftAccountLabel === 'string'
+		&& typeof link.gitHubAccountId === 'string';
+}
+
 /**
  * Which Microsoft account each GitHub account was reached through, for every mapping the user has
  * agreed to sign in as.
@@ -53,8 +64,10 @@ export interface IAccountLink {
  * repopulates, and this table is shared by every window of the application, so acting on a blink of
  * it in one window would sign the user out of all of them for good.
  *
- * The table is kept in a memento that every window of the application shares, so that an agreement
- * made in one window counts in all of them.
+ * Each row is a secret of its own, kept in a memento that every window of the application shares,
+ * so that an agreement made in one window counts in all of them. Only an agreement stores a row, and
+ * only its own; every other change deletes. So no window ever writes a row another window has
+ * removed, however late its write lands.
  */
 export class AccountLinks {
 
@@ -66,13 +79,14 @@ export class AccountLinks {
 	 * still authorizes minting a fresh token with nothing shown, so the very next read would sign
 	 * the user back in and there would be no way for them to stop it. Holding the deletion in memory
 	 * makes sign out stick for this window, which is the window the user did it in, and the next
-	 * successful write of any kind takes the row with it for good.
+	 * change of any kind deletes the row again before it does anything else.
 	 */
 	private readonly _unlinkedButStillStored = new Set<string>();
 
 	/**
-	 * The changes to the table this window has started. Each change reads the rows and writes
-	 * them back, so two started together would each write over the other; they run one at a time.
+	 * The changes to the table this window has started, run one at a time in the order they were
+	 * started. An agreement removes the other rows of its Microsoft account after storing its own,
+	 * so two started together would otherwise each remove the other's.
 	 */
 	private readonly _changes = new Sequencer();
 
@@ -82,27 +96,41 @@ export class AccountLinks {
 		private readonly logger: Log
 	) { }
 
+	private keyFor(gitHubAccountLabel: string): string {
+		return `${this.storageKey}/${gitHubAccountLabel}`;
+	}
+
 	/**
 	 * The stored rows that this window has not signed out of, or `undefined` when they could not be
-	 * read. A table that cannot be parsed reads as empty, so the next agreement replaces it.
+	 * listed or read. A key listed and then read as no value was deleted in between, and is left out.
 	 */
 	private async read(): Promise<readonly IAccountLink[] | undefined> {
-		let stored: unknown;
+		const prefix = this.keyFor('');
+		let rows: (readonly [string, unknown])[];
 		try {
-			stored = await this.memento.get(this.storageKey);
+			const labels = (await this.memento.keys()).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
+			rows = await Promise.all(labels.map(async label => [label, await this.memento.get(this.keyFor(label))] as const));
 		} catch (e) {
 			this.logger.error(`Could not read the Microsoft account links: ${e}`);
 			return undefined;
 		}
-		const links: readonly IAccountLink[] = Array.isArray(stored) ? stored : [];
-		return this._unlinkedButStillStored.size
-			? links.filter(link => !this._unlinkedButStillStored.has(link.gitHubAccountLabel))
-			: links;
+		const links: IAccountLink[] = [];
+		for (const [label, row] of rows) {
+			if (row === undefined || this._unlinkedButStillStored.has(label)) {
+				continue;
+			}
+			if (isLinkFor(label, row)) {
+				links.push(row);
+			} else {
+				this.logger.error(`Left out the Microsoft account link stored for ${label}: it is not a link for that account`);
+			}
+		}
+		return links;
 	}
 
 	/**
-	 * Every mapping the user has agreed to, in the order they were agreed to, or `undefined` when
-	 * they could not be read, which is not the same as there being none.
+	 * Every mapping the user has agreed to, or `undefined` when they could not be read, which is not
+	 * the same as there being none.
 	 */
 	linkedAccounts(): Promise<readonly IAccountLink[] | undefined> {
 		return this.read();
@@ -123,23 +151,28 @@ export class AccountLinks {
 	 */
 	link(microsoftAccountLabel: string, gitHubAccount: vscode.AuthenticationSessionAccountInformation): Promise<void> {
 		return this._changes.queue(async () => {
-			const links = await this.read();
-			if (!links) {
-				// Writing this row alone over rows that could not be read would drop every other linked
-				// account, in every window. The agreement is lost instead, which costs an account picker.
-				this.logger.error(`Did not record the Microsoft account link for ${gitHubAccount.label}: the links could not be read`);
-				return;
-			}
-			const kept = links.filter(link =>
-				link.gitHubAccountLabel !== gitHubAccount.label && link.microsoftAccountLabel !== microsoftAccountLabel);
 			// The user has just agreed to this account again, which is the one thing that undoes an
 			// earlier sign out of it.
 			this._unlinkedButStillStored.delete(gitHubAccount.label);
-			await this.write([...kept, {
+			await this.deleteOwedRows();
+			await this.write({
 				microsoftAccountLabel,
 				gitHubAccountLabel: gitHubAccount.label,
 				gitHubAccountId: gitHubAccount.id
-			}]);
+			});
+			const links = await this.read();
+			if (!links) {
+				// Another row that still names this Microsoft account stays until the next agreement
+				// through it, and cannot sign anyone in as the wrong account meanwhile, because every
+				// restore checks the GitHub account it gets.
+				return;
+			}
+			for (const link of links) {
+				if (link.microsoftAccountLabel === microsoftAccountLabel && link.gitHubAccountLabel !== gitHubAccount.label) {
+					this._unlinkedButStillStored.add(link.gitHubAccountLabel);
+				}
+			}
+			await this.deleteOwedRows();
 		});
 	}
 
@@ -147,15 +180,7 @@ export class AccountLinks {
 	 * Forgets the row for a GitHub account the user has signed out of.
 	 */
 	unlinkGitHubAccount(gitHubAccountLabel: string): Promise<void> {
-		return this._changes.queue(async () => {
-			const links = await this.read();
-			if (!links) {
-				// Not knowing what is stored is no reason to keep an account the user has just signed out of.
-				this._unlinkedButStillStored.add(gitHubAccountLabel);
-				return;
-			}
-			await this.removeRows(gitHubAccountLabel, links, links.filter(link => link.gitHubAccountLabel !== gitHubAccountLabel));
-		});
+		return this._changes.queue(() => this.remove(gitHubAccountLabel));
 	}
 
 	/**
@@ -164,41 +189,45 @@ export class AccountLinks {
 	 */
 	unlinkIfLinkedThrough(gitHubAccountLabel: string, microsoftAccountLabel: string): Promise<void> {
 		return this._changes.queue(async () => {
+			await this.deleteOwedRows();
+			// When the rows cannot be read this removes nothing: it depends on what the row says, which
+			// is not known; unlike a sign out, nobody asked for the account to go, and a row that still
+			// points at the wrong account cannot sign anyone in as it, because every restore checks the
+			// GitHub account it gets.
 			const links = await this.read();
-			if (!links) {
-				// This removal depends on what the row says, which is not known; unlike a sign out, nobody
-				// asked for the account to go, and a row that still points at the wrong account cannot sign
-				// anyone in as it, because every restore checks the GitHub account it gets.
-				return;
+			if (links?.some(link => link.gitHubAccountLabel === gitHubAccountLabel && link.microsoftAccountLabel === microsoftAccountLabel)) {
+				await this.remove(gitHubAccountLabel);
 			}
-			await this.removeRows(gitHubAccountLabel, links, links.filter(link =>
-				link.gitHubAccountLabel !== gitHubAccountLabel || link.microsoftAccountLabel !== microsoftAccountLabel));
 		});
 	}
 
-	/** Writes `kept` in place of `links` when it leaves out a row of the GitHub account. */
-	private async removeRows(gitHubAccountLabel: string, links: readonly IAccountLink[], kept: readonly IAccountLink[]): Promise<void> {
-		if (kept.length === links.length) {
-			return;
-		}
-		// Recorded before the write, and only cleared by it, so that the deletion holds whether or
-		// not the write does.
+	/** Deletes the row of a GitHub account, and keeps it out of this window until it is gone. */
+	private async remove(gitHubAccountLabel: string): Promise<void> {
+		// Recorded before the delete, and only cleared by it, so that the removal holds whether or
+		// not the delete does.
 		this._unlinkedButStillStored.add(gitHubAccountLabel);
-		if (await this.write(kept)) {
-			this._unlinkedButStillStored.delete(gitHubAccountLabel);
+		await this.deleteOwedRows();
+	}
+
+	/** Deletes every row this window has removed and storage may still hold. */
+	private async deleteOwedRows(): Promise<void> {
+		for (const gitHubAccountLabel of [...this._unlinkedButStillStored]) {
+			try {
+				await this.memento.update(this.keyFor(gitHubAccountLabel), undefined);
+				this._unlinkedButStillStored.delete(gitHubAccountLabel);
+			} catch (e) {
+				this.logger.error(`Could not remove the Microsoft account link for ${gitHubAccountLabel}: ${e}`);
+			}
 		}
 	}
 
-	/** Whether the links reached storage, so a caller can tell a lost hint from a lost deletion. */
-	private async write(links: readonly IAccountLink[]): Promise<boolean> {
+	private async write(link: IAccountLink): Promise<void> {
 		try {
-			await this.memento.update(this.storageKey, links);
+			await this.memento.update(this.keyFor(link.gitHubAccountLabel), link);
 		} catch (e) {
 			// A lost hint costs the user an account picker, so it is never worth failing a sign in
-			// or a sign out over.
+			// over.
 			this.logger.error(`Could not update the Microsoft account links: ${e}`);
-			return false;
 		}
-		return true;
 	}
 }

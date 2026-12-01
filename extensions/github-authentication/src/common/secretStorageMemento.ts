@@ -78,8 +78,9 @@ export class SecretStorageMemento implements vscode.Disposable {
 	/**
 	 * The keys that hold a value: what storage lists, corrected by the values this window holds. A
 	 * value that is held and not stored, because its write is under way or failed, is listed, and a
-	 * key deleted here is not. Rejects when storage cannot be listed; a failed listing is not held, so
-	 * the next call lists again.
+	 * key deleted here is not; a change that arrives while it waits for a read under way is seen by the
+	 * next call. Rejects when storage cannot be listed; a failed listing is not held, so the next call
+	 * lists again.
 	 */
 	async keys(): Promise<readonly string[]> {
 		const keys = new Set(await this.list());

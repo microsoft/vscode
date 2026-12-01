@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 
 export class TestSecretStorage implements vscode.SecretStorage, vscode.Disposable {
@@ -38,6 +39,34 @@ export class TestSecretStorage implements vscode.SecretStorage, vscode.Disposabl
 	}
 
 	dispose(): void { this.changes.dispose(); }
+}
+
+/**
+ * Holds the next store or delete at storage's door until `release` is called, the way a slow keychain
+ * does; every later one goes straight through.
+ */
+export function holdNextWrite(secrets: TestSecretStorage): { readonly started: Promise<void>; release(): void } {
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => release = resolve);
+	let start!: () => void;
+	const started = new Promise<void>(resolve => start = resolve);
+	let holding = true;
+	const waitIfFirst = async () => {
+		if (holding) {
+			holding = false;
+			start();
+			await gate;
+		}
+	};
+	const store = sinon.stub(secrets, 'store').callsFake(async (key, value) => {
+		await waitIfFirst();
+		return store.wrappedMethod.call(secrets, key, value);
+	});
+	const remove = sinon.stub(secrets, 'delete').callsFake(async key => {
+		await waitIfFirst();
+		return remove.wrappedMethod.call(secrets, key);
+	});
+	return { started, release };
 }
 
 /** Another window writing the same rows as a different string, so that every window reads them again. */

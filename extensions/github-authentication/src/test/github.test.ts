@@ -16,7 +16,7 @@ import { AuthProviderType, GitHubSessionEngine, UriEventHandler } from '../githu
 import { IGitHubServer } from '../githubServer';
 import { createTestExtensionContext } from './testExtensionContext';
 import { TestMemento } from './testMemento';
-import { rewriteSameValue, TestSecretStorage } from './testSecretStorage';
+import { holdNextWrite, rewriteSameValue, TestSecretStorage } from './testSecretStorage';
 
 interface TestGitHubAuthenticationProvider {
 	readonly _keychain: {
@@ -119,6 +119,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 	const SCOPES = ['read:user', 'repo'];
 	const MICROSOFT_ACCOUNT: vscode.AuthenticationSessionAccountInformation = { id: 'entra-oid', label: 'mona@contoso.com' };
 	const GITHUB_ACCOUNT: IGitHubUserInfo = { id: '42', accountName: 'mona_contoso', avatarUrl: undefined };
+	/** The secret mona's account link is kept under. */
+	const MONA_ROW_KEY = `${STORAGE_KEY}/${GITHUB_ACCOUNT.accountName}`;
 	const ACCOUNT_LABEL_SUFFIX = type === AuthProviderType.githubEnterprise ? ` - ${baseUri.authority}${baseUri.path.replace(/\/+$/, '')}` : '';
 	const GITHUB_ACCOUNT_LABEL = `${GITHUB_ACCOUNT.accountName}${ACCOUNT_LABEL_SUFFIX}`;
 
@@ -574,6 +576,38 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		return withLink(harness);
 	}
 
+	test('nothing but a confirmation stores an account link: not a restore, a renewal, a sign out or a proven mismatch', async () => {
+		const harness: IHarness = createHarness({
+			microsoftAccounts: () => [MICROSOFT_ACCOUNT, HUBOT_MICROSOFT_ACCOUNT],
+			renew: async (_call, renewal) => {
+				if (renewal.microsoftAccount.label === HUBOT_MICROSOFT_ACCOUNT.label) {
+					throw new EntraTokenExchangeError(EntraTokenExchangeFailure.AccountMismatch, 'somebody else');
+				}
+				// Inside the renewal window, so that the next request renews it.
+				return { token: `gho_${harness.renewals.length}`, expiresAfter: 30 * 60 * 1000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
+			}
+		});
+		await harness.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
+		await withLink(harness);
+		const stores = sinon.spy(harness.secrets, 'store');
+
+		// Restores mona, and proves that hubot's row points at somebody else.
+		const [restored] = await harness.provider.getSessions(SCOPES);
+		// Renews mona.
+		await harness.provider.getSessions(SCOPES);
+		await harness.provider.removeSession(restored.id);
+
+		assert.deepStrictEqual({
+			renewals: harness.renewals.map(renewal => renewal.gitHubAccountId).sort(),
+			linkStores: stores.getCalls().filter(call => call.args[0].startsWith(STORAGE_KEY)).length,
+			rows: await harness.accountLinks.linkedAccounts()
+		}, {
+			renewals: [GITHUB_ACCOUNT.id, GITHUB_ACCOUNT.id, HUBOT.id],
+			linkStores: 0,
+			rows: []
+		});
+	});
+
 	test('a session whose renewal was refused because another window removed its link is not answered, even with time left', async () => {
 		const harness: IHarness = await withLink(createHarness({
 			// Inside the renewal window, and not run out.
@@ -617,9 +651,9 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 	test('account links that cannot be read once a request has done its work drop nothing from the answer', async () => {
 		const harness = await monaHeldWhileHubotRestores(async harness => {
-			// Another window writes the same rows, so they are read again, and from now on that read fails.
-			await rewriteSameValue(harness.secrets, STORAGE_KEY);
-			sinon.stub(harness.secrets, 'get').withArgs(STORAGE_KEY).rejects(new Error('the keychain is locked'));
+			// Another window writes the same row, so it is read again, and from now on that read fails.
+			await rewriteSameValue(harness.secrets, MONA_ROW_KEY);
+			sinon.stub(harness.secrets, 'get').withArgs(MONA_ROW_KEY).rejects(new Error('the keychain is locked'));
 		});
 
 		const sessions = await harness.provider.getSessions(SCOPES);
@@ -647,8 +681,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				signedIn.splice(signedIn.indexOf(MICROSOFT_ACCOUNT), 1);
 				harness.state._microsoftGeneration++;
 				await harness.state.evictUnreachable();
-				await rewriteSameValue(harness.secrets, STORAGE_KEY);
-				sinon.stub(harness.secrets, 'get').withArgs(STORAGE_KEY).rejects(new Error('the keychain is locked'));
+				await rewriteSameValue(harness.secrets, MONA_ROW_KEY);
+				sinon.stub(harness.secrets, 'get').withArgs(MONA_ROW_KEY).rejects(new Error('the keychain is locked'));
 				return { token: 'gho_hubot', expiresAfter: 7_200_000, account: HUBOT, scopes: renewal.scopes ?? SCOPES };
 			}
 		});
@@ -716,7 +750,9 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 	function renewThenForgetLinks(harness: () => IHarness) {
 		return async (_call: number, renewal: IEntraRenewal): Promise<IEntraRenewedToken> => {
 			const rows = await harness().accountLinks.linkedAccounts();
-			await harness().secrets.store(STORAGE_KEY, JSON.stringify(rows, undefined, 1));
+			for (const row of rows ?? []) {
+				await harness().secrets.store(`${STORAGE_KEY}/${row.gitHubAccountLabel}`, JSON.stringify(row, undefined, 1));
+			}
 			return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
 		};
 	}
@@ -810,7 +846,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				if (call === 0) {
 					// The rows are no longer held, so the check reads them, and that read fails.
 					const read = sinon.stub(harness.secrets, 'get');
-					read.withArgs(STORAGE_KEY).onFirstCall().rejects(new Error('the keychain is locked'));
+					read.withArgs(MONA_ROW_KEY).onFirstCall().rejects(new Error('the keychain is locked'));
 					read.callThrough();
 				}
 				return renewed;
@@ -1007,6 +1043,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 		test('requests read the account links once until they change', async () => {
 			const agents = openWindow();
+			const lists = sinon.spy(secrets, 'keys');
 			const reads = sinon.spy(secrets, 'get');
 
 			// A signed-out window is asked for sessions hundreds of times as it starts, many of them
@@ -1016,7 +1053,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 			assert.deepStrictEqual({
 				sessions: [...together, ...afterwards],
-				linkReads: reads.getCalls().filter(call => call.args[0] === `${SERVICE_ID}.microsoftAccountLinks`).length
+				// With no rows, listing the keys is the whole read.
+				linkReads: lists.callCount + reads.getCalls().filter(call => call.args[0].startsWith(`${LINKS_KEY}/`)).length
 			}, {
 				sessions: [[], [], [], [], []],
 				linkReads: 1
@@ -1116,7 +1154,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				renewals: agents.renewals.map(renewal => renewal.gitHubAccountId),
 				announced: agents.announced
 			}, {
-				failedRead: LINKS_KEY,
+				failedRead: `${LINKS_KEY}/${HUBOT.accountName}`,
 				// Rows that cannot be read are not rows that are gone, nor rows to restore.
 				answered: [GITHUB_ACCOUNT_LABEL],
 				renewalsAtFailedRead: [GITHUB_ACCOUNT.id],
@@ -1145,7 +1183,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			const answeredElsewhere = await editor.engine.getSessions([...SCOPES]);
 
 			assert.deepStrictEqual({
-				stored: await secrets.get(LINKS_KEY),
+				stored: await secrets.get(`${LINKS_KEY}/${GITHUB_ACCOUNT.accountName}`),
 				answered: answered.map(session => session.accessToken),
 				announced: agents.announced,
 				elsewhere: { answered: answeredElsewhere.length, renewals: editor.renewals.length, announced: editor.announced }
@@ -1154,6 +1192,50 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				answered: ['gho_login'],
 				announced: [`added ${GITHUB_ACCOUNT_LABEL}`],
 				elsewhere: { answered: 0, renewals: 0, announced: [] }
+			});
+		});
+
+		test('an agreement whose write lands after another window signed out does not sign that account back in anywhere', async () => {
+			const editor = openWindow();
+			const agents = openWindow();
+			const hubotLabel = `${HUBOT.accountName}${ACCOUNT_LABEL_SUFFIX}`;
+			for (const window of [editor, agents]) {
+				window.microsoftAccounts.push(HUBOT_MICROSOFT_ACCOUNT);
+				sinon.stub(window.server, 'renewWithMicrosoft').callsFake(async renewal => {
+					window.renewals.push(renewal);
+					const account = renewal.gitHubAccountId === HUBOT.id ? HUBOT : GITHUB_ACCOUNT;
+					return { token: `gho_${account.accountName}`, expiresAfter: 7_200_000, account, scopes: renewal.scopes ?? SCOPES, authorizationServer: vscode.Uri.parse(authorizationServer) };
+				});
+			}
+			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
+			await settle();
+			await editor.engine.getSessions([...SCOPES]);
+			const [mona] = await agents.engine.getSessions([...SCOPES]);
+
+			// The editor window agrees to a second account, and its write reaches storage only after
+			// the Agents window has signed out of the first.
+			const held = holdNextWrite(secrets);
+			const agreeing = editor.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
+			await held.started;
+			await agents.engine.removeSession(mona.id);
+			held.release();
+			await agreeing;
+			await settle();
+
+			const answered = {
+				editor: (await editor.engine.getSessions([...SCOPES])).map(session => session.account.label).sort(),
+				agents: (await agents.engine.getSessions([...SCOPES])).map(session => session.account.label).sort()
+			};
+
+			assert.deepStrictEqual({
+				stored: (await secrets.keys()).filter(key => key.startsWith(`${LINKS_KEY}/`)).sort(),
+				answered,
+				monaRenewals: [...editor.renewals, ...agents.renewals].filter(renewal => renewal.gitHubAccountId === GITHUB_ACCOUNT.id).length
+			}, {
+				stored: [`${LINKS_KEY}/${HUBOT.accountName}`],
+				answered: { editor: [hubotLabel], agents: [hubotLabel] },
+				// One restore in each window before the sign out, and none after it.
+				monaRenewals: 2
 			});
 		});
 
