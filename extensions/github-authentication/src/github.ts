@@ -11,7 +11,7 @@ import { EntraTokenExchangeError, EntraTokenExchangeFailure, IEntraRenewedToken 
 import { PromiseAdapter, arrayEquals, promiseFromEvent } from './common/utils';
 import { ExperimentationTelemetry } from './common/experimentationService';
 import { Log } from './common/logger';
-import { AccountLinks, IAccountLink } from './common/accountLinks';
+import { AccountLinks, gitHubAccountsNamedBy, IAccountLink } from './common/accountLinks';
 import { SecretStorageMemento } from './common/secretStorageMemento';
 import { IGitHubUserInfo } from './common/gitHubAccount';
 import { MICROSOFT_PROVIDER_ID, MicrosoftAuthentication } from './common/microsoftAuthentication';
@@ -102,17 +102,6 @@ function isGitHubAuthenticationProviderOptions(object: unknown): object is GitHu
 		}
 	}
 	return true;
-}
-
-/**
- * The GitHub accounts a requested name stands for: that GitHub account when it is held or linked,
- * else those linked through a Microsoft account of that name, none when the links cannot be read.
- */
-export function gitHubAccountsNamedBy(name: string, gitHubAccounts: readonly string[], links: readonly IAccountLink[] | undefined): ReadonlySet<string> {
-	if (gitHubAccounts.includes(name) || links?.some(link => link.gitHubAccountLabel === name)) {
-		return new Set([name]);
-	}
-	return new Set((links ?? []).filter(link => link.microsoftAccountLabel === name).map(link => link.gitHubAccountLabel));
 }
 
 export class UriEventHandler extends vscode.EventEmitter<vscode.Uri> implements vscode.UriHandler {

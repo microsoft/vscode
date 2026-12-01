@@ -6,13 +6,13 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
-import { AccountLinks, IAccountLink } from '../common/accountLinks';
+import { AccountLinks } from '../common/accountLinks';
 import { SecretStorageMemento } from '../common/secretStorageMemento';
 import { IGitHubUserInfo } from '../common/gitHubAccount';
 import { Log } from '../common/logger';
 import { EntraTokenExchangeError, EntraTokenExchangeFailure, IEntraExchangedToken, IEntraLoginOptions, IEntraRenewal, IEntraRenewedToken } from '../entraTokenExchange';
 import { GitHubSignInProvider } from '../flows';
-import { AuthProviderType, gitHubAccountsNamedBy, GitHubSessionEngine, UriEventHandler } from '../github';
+import { AuthProviderType, GitHubSessionEngine, UriEventHandler } from '../github';
 import { IGitHubServer } from '../githubServer';
 import { createTestExtensionContext } from './testExtensionContext';
 import { TestMemento } from './testMemento';
@@ -1686,32 +1686,6 @@ for (const { name, type, base, issuer } of [
 ]) {
 	suite(`${name} Microsoft-brokered sessions`, () => registerMicrosoftBrokeredSessionTests(type, vscode.Uri.parse(base), issuer));
 }
-
-suite('GitHub accounts named by a requested account', () => {
-
-	test('a GitHub account names itself first, a Microsoft account names every GitHub account linked through it, and nothing else names any', () => {
-		const links: IAccountLink[] = [
-			{ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountLabel: 'mona_contoso', gitHubAccountId: '42' },
-			{ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountLabel: 'hubot_contoso', gitHubAccountId: '7' },
-			// A Microsoft account whose label is also the login of a held GitHub account.
-			{ microsoftAccountLabel: 'octocat', gitHubAccountLabel: 'octocat_work', gitHubAccountId: '9' }
-		];
-
-		assert.deepStrictEqual({
-			heldGitHubAccount: [...gitHubAccountsNamedBy('octocat', ['octocat'], links)],
-			linkedGitHubAccount: [...gitHubAccountsNamedBy('hubot_contoso', [], links)],
-			microsoftAccount: [...gitHubAccountsNamedBy('mona@contoso.com', ['mona_contoso'], links)],
-			linksUnreadable: [...gitHubAccountsNamedBy('mona@contoso.com', ['mona_contoso'], undefined)],
-			unknown: [...gitHubAccountsNamedBy('nobody', ['mona_contoso'], links)]
-		}, {
-			heldGitHubAccount: ['octocat'],
-			linkedGitHubAccount: ['hubot_contoso'],
-			microsoftAccount: ['mona_contoso', 'hubot_contoso'],
-			linksUnreadable: [],
-			unknown: []
-		});
-	});
-});
 
 suite('GitHub Microsoft link probe', () => {
 
