@@ -446,19 +446,20 @@ suite('Agents Window workspace handoff telemetry', () => {
 		nestedConfiguration = 'missing';
 		hostConnected = false;
 		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: '\\\\wsl.localhost\\Ubuntu\\source', localDocker: false, configFile: { $mid: 1, path: '/source/.devcontainer.json', scheme: 'vscode-fileHost' } }))));
-		// Another configuration file or Docker host may select another container of the folder.
+		// Another configuration file may select another container of the folder.
 		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, configFile: URI.file('/source/.devcontainer/other/devcontainer.json').toJSON() }))));
-		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, settings: { context: 'remote' } }))));
+		// Unless configured otherwise, Dev Containers names the Docker CLI's active context, which this window uses too.
+		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, settings: { context: 'desktop-linux' } }))));
 		running = false;
 		results.push(await open(devContainerAuthority(source.fsPath)));
 		// A volume's container has no source folder.
 		results.push(await open(devContainerAuthority(JSON.stringify({ volumeName: 'project', folder: 'project' }))));
 		const connected = { folder: source.toString(), requireRunning: true };
 		assert.deepStrictEqual({ results, connects, released, opened }, {
-			results: [known.toString(), 'unsupported', known.toString(), 'unsupported', 'unsupported', known.toString(), 'unsupported', 'unsupported', 'unsupported', 'unsupported'],
-			connects: [connected, connected, connected, { folder: wslFolder.toString(), requireRunning: true }, connected],
-			released: [source.toString(), source.toString(), source.toString(), wslFolder.toString()],
-			opened: [known.toString(), known.toString(), known.toString()],
+			results: [known.toString(), 'unsupported', known.toString(), 'unsupported', 'unsupported', known.toString(), 'unsupported', known.toString(), 'unsupported', 'unsupported'],
+			connects: [connected, connected, connected, { folder: wslFolder.toString(), requireRunning: true }, connected, connected],
+			released: [source.toString(), source.toString(), source.toString(), wslFolder.toString(), source.toString()],
+			opened: [known.toString(), known.toString(), known.toString(), known.toString()],
 		});
 	});
 

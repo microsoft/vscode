@@ -278,6 +278,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly isGroup: boolean;
 	/** The custom group the editor edits, `undefined` until a new group is created. */
 	private groupId: string | undefined;
+	/** The sessions and the parent of a new group, which it is created with. */
+	private readonly newGroup: { readonly sessionIds?: readonly string[]; readonly parentId?: string } | undefined;
 	/** Whether a new workspace or group is to be created, as the user chose Create. */
 	private createRequested = false;
 	/** Whether the workspace is being created, which disables Create and Cancel. Closing the editor still creates it. */
@@ -337,6 +339,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			this.groupId = target.group.id;
 			this.applied = this.model.draft;
 		}
+		this.newGroup = target.kind === 'newGroup' ? target : undefined;
 		this.isNew = target.kind === 'new' || target.kind === 'newGroup';
 		this.isGroup = target.kind === 'group' || target.kind === 'newGroup';
 		this.validationShown = !this.isNew;
@@ -956,7 +959,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			if (!this.createRequested || !draft.name) {
 				return;
 			}
-			let group = this.groupsService.createGroup(draft.name);
+			let group = this.groupsService.createGroup(draft.name, this.newGroup?.sessionIds, this.newGroup?.parentId);
 			if (draft.icon) {
 				this.groupsService.setGroupIcon(group.id, draft.icon);
 			}

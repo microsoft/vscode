@@ -26,10 +26,15 @@ import { UriIdentityService } from '../../../../../../platform/uriIdentity/commo
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { extUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
-import { getInboxWorkspaceFilter, getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterOptions, getWorktreeFilterKeys, IInboxScope, listsQuickChatsIn, SessionFilter, sessionFilterKey, SessionsListFilters, SessionsWorktreeOpener } from '../../../browser/views/sessionsListFilters.js';
+import { extUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, getComparisonKey } from '../../../../../../base/common/resources.js';
+import { getInboxWorkspaceFilter, getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterOptions, getWorktreeFilterKeys, IInboxScope, IInboxWorkspaceFilter, listsQuickChatsIn, SessionFilter, sessionFilterKey, SessionsListFilters, SessionsWorktreeOpener } from '../../../browser/views/sessionsListFilters.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../../common/sessionConfig.js';
 import { IPendingSessionItem, matchesPendingSession } from '../../../browser/views/pendingSessions.js';
+
+/** The workspace of a local `.code-workspace` file named `label`, as its row of the separate Workspaces header lists it. */
+function toLocalWorkspaceRow(workspaceFile: URI, label: string): IInboxWorkspaceFilter {
+	return { environment: 'local', resource: getComparisonKey(workspaceFile), label, description: workspaceFile.path, workspaceRow: true };
+}
 
 suite('SessionsListFilters', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -417,7 +422,7 @@ suite('SessionsListFilters', () => {
 			buildTestSession({ id: 'remote', workspace: 'app', title: 'Remote', workspaceFile: 'agents', environment: 'ssh:other' }).session,
 		];
 		const workspaces = { getWorkspace: (uri: URI) => extUri.isEqual(uri, workspaceFile) || extUri.isEqual(uri, renamed) ? upcastPartial<IRecentSessionWorkspace>({ uri: workspaceFile }) : undefined };
-		filters.setInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, 'Agents'));
+		filters.setInboxWorkspace(toLocalWorkspaceRow(workspaceFile, 'Agents'));
 		const matched = (known?: typeof workspaces) => sessions.filter(session => filters.matchesInboxScope(session, undefined, known)).map(session => session.sessionId);
 		assert.deepStrictEqual({ label: filters.inboxScope.workspace !== 'none' && filters.inboxScope.workspace?.label, known: matched(workspaces), unknown: matched() }, {
 			label: 'Agents',
@@ -443,7 +448,7 @@ suite('SessionsListFilters', () => {
 			pending('remote', lib, 'ssh:other'),
 			pending('quickChat', undefined, 'local', true),
 		];
-		filters.setInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, 'Agents'));
+		filters.setInboxWorkspace(toLocalWorkspaceRow(workspaceFile, 'Agents'));
 		const matched = (known?: typeof workspaces) => items.filter(item => matchesPendingSession(item, filters, { applyScope: true, ignoreEnvironmentExclusions: false, workspaces: known })).map(item => item.id);
 		assert.deepStrictEqual({ known: matched(workspaces), unknown: matched() }, {
 			known: ['inDefaultFolder', 'inOtherFolder'],
@@ -557,9 +562,9 @@ suite('SessionsListFilters', () => {
 		const workspaceFile = getTestWorkspaceFile('agents');
 		let changes = 0;
 		store.add(list.onDidChange(() => changes++));
-		list.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, 'agents'));
-		list.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, 'Agents'));
-		list.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspaceFile, 'Agents'));
+		list.pickInboxWorkspace(toLocalWorkspaceRow(workspaceFile, 'agents'));
+		list.pickInboxWorkspace(toLocalWorkspaceRow(workspaceFile, 'Agents'));
+		list.pickInboxWorkspace(toLocalWorkspaceRow(workspaceFile, 'Agents'));
 		assert.deepStrictEqual({ label: list.inboxScope.workspace !== 'none' && list.inboxScope.workspace?.label, changes }, { label: 'Agents', changes: 2 });
 	});
 

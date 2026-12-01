@@ -42,7 +42,7 @@ import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
 import { isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
-import { checked, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, prepareDevContainerSample } from './devContainerSamples.js';
+import { checked, getDevContainerCliErrorResultMessage, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, parseDevContainerErrorResult, prepareDevContainerSample } from './devContainerSamples.js';
 import { IDevContainerSandboxConfiguration, isDevContainerSandboxSupported, parseDevContainerSandboxConfiguration, prepareDevContainerSandboxConfiguration } from './devContainerSandbox.js';
 import { buildCreateDevContainerCacheCommand, buildLinkDevContainerServerCacheCommand, canAddDevContainerServerCacheMount, devContainerServerCacheMount, getDevContainerCliCachePath, getDevContainerServerCachePath } from './devContainerServerCache.js';
 import { DevContainerShell, DevContainerShellExitedError, IDevContainerShellResult } from './devContainerShell.js';
@@ -239,12 +239,6 @@ const devContainerUpResultValidator = vObj({
 
 const devContainerUserCommandsResultValidator = vObj({
 	outcome: vLiteral('success'),
-});
-
-const devContainerErrorResultValidator = vObj({
-	outcome: vLiteral('error'),
-	description: vOptionalProp(vString()),
-	message: vOptionalProp(vString()),
 });
 
 const devContainerStateConfigurationValidator = vObj({
@@ -493,7 +487,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 					parseDevContainerUpResult,
 				);
 				if (!up.parsed) {
-					throw new Error(localize('devContainerAgentHost.invalidUpResult', "Dev Container CLI returned an invalid result: {0}", up.stdout.trim() || up.stderr.trim()));
+					throw new Error(getDevContainerCliErrorResultMessage(up.stdout) ?? localize('devContainerAgentHost.invalidUpResult', "Dev Container CLI returned an invalid result: {0}", up.stdout.trim() || up.stderr.trim()));
 				}
 				upResult = up.parsed;
 				registerContainer(upResult.containerId);
@@ -986,7 +980,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private async _runUserCommands(connectionId: string, selectorArgs: readonly string[], token: CancellationToken, environment: NodeJS.ProcessEnv | undefined, errorValues: IDevContainerStateErrorValues): Promise<void> {
 		const result = await this._runDevContainerStage(connectionId, 'userCommands', true, ['run-user-commands', ...DEV_CONTAINER_LOG_ARGS, ...selectorArgs], token, environment, parseDevContainerUserCommandsResult, errorValues);
 		if (!result.parsed) {
-			throw new Error(localize('devContainerAgentHost.lifecycleFailed', "Dev Container lifecycle commands failed: {0}", result.stdout.trim() || result.stderr.trim()));
+			throw new Error(getDevContainerCliErrorResultMessage(result.stdout) ?? localize('devContainerAgentHost.lifecycleFailed', "Dev Container lifecycle commands failed: {0}", result.stdout.trim() || result.stderr.trim()));
 		}
 	}
 
@@ -1614,8 +1608,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
 		const available = await this._getAvailableEngines();
-		// With one engine, there is no other engine to keep using.
-		const existing = source !== undefined && available.length > 1 ? (await this._findExistingEngine(source, available)).existing : undefined;
+		// With Docker alone, there is no other engine to keep using. A WSLc container is reported even without Docker, since
+		// clients that do not create new WSLc containers still keep using existing ones.
+		const existing = source !== undefined && (available.length > 1 || available.includes('wslc')) ? (await this._findExistingEngine(source, available)).existing : undefined;
 		return { available, ...(existing ? { existing } : {}) };
 	}
 
@@ -2037,21 +2032,6 @@ function parseDevContainerUserCommandsResult(output: string): true | undefined {
 			return false;
 		}
 	}) || undefined;
-}
-
-/** The error result a failed Dev Container CLI command wrote to stdout. */
-function parseDevContainerErrorResult(stdout: string): { readonly description?: string; readonly message?: string } | undefined {
-	for (const line of stdout.trim().split('\n').reverse()) {
-		try {
-			const { content, error } = devContainerErrorResultValidator.validate(JSON.parse(line));
-			if (!error) {
-				return content;
-			}
-		} catch {
-			// Continue scanning earlier output lines.
-		}
-	}
-	return undefined;
 }
 
 /** A failed Dev Container CLI command's error result and Docker daemon error, or its stderr, for telemetry. */

@@ -417,6 +417,21 @@ suite('Agent host _meta readers', () => {
 				invalidModel: undefined,
 			});
 		});
+
+		test('round trips the fallback model of a failed Fusion routing and drops malformed values', () => {
+			const fallbackModel = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).fusionFallbackModel;
+			assert.deepStrictEqual({
+				roundTrip: fallbackModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded', fusionFallbackModel: 'claude-opus-5.5' })),
+				absent: fallbackModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded' })),
+				emptyModel: fallbackModel({ 'vscode.chat.fusionFallbackModel': '' }),
+				invalidModel: fallbackModel({ 'vscode.chat.fusionFallbackModel': 1 }),
+			}, {
+				roundTrip: 'claude-opus-5.5',
+				absent: undefined,
+				emptyModel: undefined,
+				invalidModel: undefined,
+			});
+		});
 	});
 
 	suite('readEphemeralSessionMeta', () => {
