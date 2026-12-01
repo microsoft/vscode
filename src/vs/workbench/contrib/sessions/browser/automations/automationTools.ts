@@ -1276,13 +1276,10 @@ export class AutomationTools extends Disposable {
 	}
 
 	private async withProviders<T>(token: CancellationToken, scope: IAutomationMutationScope | undefined, run: () => Promise<T>): Promise<T> {
-		const acquire = !token.isCancellationRequested && isAutomationsEnabled(this.configurationService) ? this.acquireProviders : undefined;
-		const registered = acquire && scope ? new Set(this.providersService.getProviders()) : undefined;
-		const hold = acquire?.();
+		const hold = !token.isCancellationRequested && isAutomationsEnabled(this.configurationService) ? this.acquireProviders?.() : undefined;
 		try {
-			if (hold && scope && registered) {
-				const acquiredCold = this.providersService.getProviders().some(provider => !registered.has(provider));
-				await this.waitForMutationProviders(scope, acquiredCold, token);
+			if (hold && scope) {
+				await this.waitForMutationProviders(scope, token);
 			}
 			return await run();
 		} finally {
@@ -1292,16 +1289,14 @@ export class AutomationTools extends Disposable {
 
 	/**
 	 * Waits for the catalogue of the provider a mutation targets, or of every provider when the target is not yet known.
-	 * When the providers were only just registered, a create targeting the calling conversation or session first waits for
-	 * a provider to list it. A create whose destination cannot otherwise be resolved does not wait; the tool reports why.
-	 * A provider that owned an automation at confirmation and is gone at invocation makes the automation unavailable, not missing.
+	 * Creates targeting an unresolved calling conversation or session, explicitly or implicitly, first wait for it to be listed.
 	 */
-	private async waitForMutationProviders(scope: IAutomationMutationScope, acquiredCold: boolean, token: CancellationToken): Promise<void> {
+	private async waitForMutationProviders(scope: IAutomationMutationScope, token: CancellationToken): Promise<void> {
 		const rawAutomationId = isRecord(scope.parameters) ? scope.parameters.automationId : undefined;
 		const automationId = typeof rawAutomationId === 'string' && rawAutomationId.trim() ? rawAutomationId.trim() : undefined;
 		const resolveDestination = () => automationId === undefined ? scope.resolveCreateDestination?.(scope) : undefined;
 		const initialDestination = resolveDestination();
-		if (automationId === undefined && (!initialDestination || initialDestination === 'unresolvedContext' && !acquiredCold)) {
+		if (automationId === undefined && !initialDestination) {
 			return;
 		}
 		const confirmedOwner = automationId !== undefined && scope.phase === 'invoke' ? this.confirmedOwners.get(scope.callId) : undefined;
@@ -1472,6 +1467,9 @@ function parseSchedule(input: Record<string, unknown>, existing: IAutomationSche
 function parseTarget(input: Record<string, unknown>, existing: IAutomationDescriptor | undefined, currentTarget: AutomationTarget | undefined, hasContext: boolean): AutomationTarget | undefined {
 	const value = readOptionalObject(input, 'target');
 	if (!value) {
+		if (!existing && !currentTarget && hasContext) {
+			throw new AutomationContextUnresolvedError('The current session does not have a resolved automation target.');
+		}
 		return existing ? undefined : currentTarget;
 	}
 

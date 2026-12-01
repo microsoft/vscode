@@ -407,20 +407,27 @@ suite('Editor window sessions services', () => {
 		});
 	}));
 
-	test('waits for the providers to list the current session before creating there', () => runWithFakedTimers({}, async () => {
-		const fixture = createColdAutomationTools({ withCloud: true, sessionsListed: false });
-		const start = Date.now();
-		const prepared = fixture.prepare(ConfigureAutomationToolId, CancellationToken.None, {
-			name: 'Review', prompt: 'Review the code', schedule: { interval: 'manual' }, target: { kind: 'currentSession' },
-		});
-		await timeout(1_000);
-		fixture.hydrate();
-		fixture.listSessions();
-		const result = await prepared;
-		assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, cloud: fixture.cloudCatalogueState.get(), title: result?.confirmationMessages?.title }, {
-			holds: 0, deleted: false, elapsed: 1_000, cloud: 'loading', title: 'Create Automation?',
-		});
-	}));
+	for (const explicitTarget of [true, false]) {
+		for (const overlapping of [false, true]) {
+			test(`waits for the providers to list the current session with ${explicitTarget ? 'an explicit' : 'an omitted'} target${overlapping ? ' and overlapping calls' : ''}`, () => runWithFakedTimers({}, async () => {
+				const fixture = createColdAutomationTools({ withCloud: true, sessionsListed: false });
+				const start = Date.now();
+				const parameters = {
+					name: 'Review', prompt: 'Review the code', schedule: { interval: 'manual' },
+					...(explicitTarget ? { target: { kind: 'currentSession' } } : {}),
+				};
+				const prepared = Promise.all(Array.from({ length: overlapping ? 2 : 1 }, () =>
+					fixture.prepare(ConfigureAutomationToolId, CancellationToken.None, parameters)));
+				await timeout(1_000);
+				fixture.hydrate();
+				fixture.listSessions();
+				const results = await prepared;
+				assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, cloud: fixture.cloudCatalogueState.get(), titles: results.map(result => result?.confirmationMessages?.title) }, {
+					holds: 0, deleted: false, elapsed: 1_000, cloud: 'loading', titles: overlapping ? ['Create Automation?', 'Create Automation?'] : ['Create Automation?'],
+				});
+			}));
+		}
+	}
 
 	test('reports a current session that no provider lists after a bounded wait', () => runWithFakedTimers({}, async () => {
 		const fixture = createColdAutomationTools({ withCloud: true, sessionsListed: false });
