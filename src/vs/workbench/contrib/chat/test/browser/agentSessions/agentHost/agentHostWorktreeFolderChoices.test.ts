@@ -9,6 +9,7 @@ import { IAgentHostWorktreeSendChoiceService } from '../../../../browser/agentSe
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
+import { IAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuItemAction, MenuRegistry } from '../../../../../../../platform/actions/common/actions.js';
@@ -29,7 +30,6 @@ import { IChatWidget } from '../../../../browser/chat.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
-import { IAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { WindowHasLocalFolderContext, WindowHasLocalFolderContribution } from '../../../../browser/agentSessions/agentHost/agentHostWindowFolder.js';
 
 suite('AgentHostWorktreeFolderChoices', () => {
@@ -105,6 +105,11 @@ suite('AgentHostWorktreeFolderChoices', () => {
 		};
 		return { choices, actions, items, changes, configDirectories, listed, onDidChangeLocations, instantiationService, resolve };
 	}
+
+	test('is active in Agents mode with worktree support off', async () => {
+		const active = async (enabled: boolean, agentsMode: boolean) => (await createChoices({ enabled, at: primary, agentsMode: agentsMode ? { windowFolders: [primary] } : undefined })).choices.isActive();
+		assert.deepStrictEqual({ off: await active(false, false), agentsMode: await active(false, true) }, { off: false, agentsMode: true });
+	});
 
 	test('offers the folder and New Worktree, each with what it does, then under Worktrees the worktrees, with where the folder is now first', async () => {
 		const atWorktree = await createChoices({ enabled: true, at: other });

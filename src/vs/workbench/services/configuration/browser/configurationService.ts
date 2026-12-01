@@ -220,9 +220,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	}
 
 	/**
-	 * Sets the mode the window shows its workspace in, independent of the workspace it shows. Agents mode applies each
-	 * setting's `agentsMode.default`: the settings that change with it fire one change event, before the mode's change
-	 * event. Queues with workspace edits, so none interleave with it.
+	 * Sets the mode the window shows its workspace in, independent of the workspace it shows. Queues with workspace
+	 * edits, so none interleave with it.
 	 */
 	public setWorkbenchMode(mode: WorkbenchMode): Promise<void> {
 		return this.workspaceEditingQueue.queue(async () => {
@@ -230,9 +229,6 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				return;
 			}
 			this.workbenchMode = mode;
-			if (this.defaultConfiguration.setAgentsMode(mode === WorkbenchMode.Agents)) {
-				this.onDefaultConfigurationChanged(this.defaultConfiguration.configurationModel);
-			}
 			this._onDidChangeWorkbenchMode.fire(mode);
 		});
 	}
@@ -550,6 +546,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	 * In web, we start extension host with empty `rootPath` in this case.
 	 *
 	 * Related root path issue discussion is being tracked here - https://github.com/microsoft/vscode/issues/69335
+	 *
+	 * A window can also show another workspace under its own workspace id, keeping its storage. A caller that does so
+	 * must not interleave it with the handling of a change of the workspace file: that handling can apply the previous
+	 * workspace file's folders and settings once it resumes. The Agents mode service serializes them.
 	 */
 	async initialize(arg: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
 		// The cached settings of a workspace file are keyed by the workspace id: another workspace file must not take the id over

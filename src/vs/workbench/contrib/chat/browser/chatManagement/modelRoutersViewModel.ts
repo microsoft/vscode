@@ -15,7 +15,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
-import { IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, withModelRouterSwitching, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, withModelRouterSwitching, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -68,6 +68,8 @@ interface IModelRouterRouteInput {
 	readonly when: string;
 	readonly guidance: string;
 	readonly examples: readonly string[];
+	/** The index of the route of the file the route was read from. A route without one is new. */
+	readonly from?: number;
 }
 
 /** A router's file as it was read to be changed. */
@@ -196,6 +198,18 @@ export class ModelRoutersViewModel extends Disposable {
 		return this.canWriteFiles && !!router.file;
 	}
 
+	/** Whether the router's file reads as a router, which the form can show. A router the agent warns about can have a file with errors. */
+	async readsAsRouter(router: IModelRouterItem): Promise<boolean> {
+		if (!router.file) {
+			return false;
+		}
+		try {
+			return !!parseModelRouter((await this.fileService.readFile(router.file)).value.toString(), basename(router.file)).router;
+		} catch {
+			return false;
+		}
+	}
+
 	/** Reads a router's file to change it. Rejects when the file does not read as a router. */
 	async readRouter(router: IModelRouterItem): Promise<IOpenedModelRouter> {
 		const file = router.file;
@@ -229,7 +243,7 @@ export class ModelRoutersViewModel extends Disposable {
 		if (this._routers.some(existing => existing.routerName === name)) {
 			throw new Error(exists);
 		}
-		const content = this.getContent(input, file, name, undefined);
+		const content = this.getContent(input, file, name);
 		// An editor can still have the unsaved text of a file by that name that was deleted
 		this.assertSaved(file);
 		try {
@@ -248,7 +262,7 @@ export class ModelRoutersViewModel extends Disposable {
 		if (!input.name.trim()) {
 			throw new Error(localize('modelRouters.error.displayName', "Give the router a name."));
 		}
-		const content = this.getContent(input, read.file, read.router.name, read.router);
+		const content = this.getContent(input, read.file, read.router.name, read);
 		const changed = localize('modelRouters.error.changed', "{0} has changed since it was opened here. Cancel, and edit the router again.", basename(read.file));
 		await this.writes.queue(async () => {
 			this.assertSaved(read.file);
@@ -273,9 +287,10 @@ export class ModelRoutersViewModel extends Disposable {
 
 	/**
 	 * The text of the file for what the form holds, checked as the agent will check it. What the form does not
-	 * hold comes from the router as it was `read`. Throws what is wrong, in words for the user.
+	 * hold comes from the router as it was `read`, and only what changed is written over the file's text, so that
+	 * its comments stay. Throws what is wrong, in words for the user.
 	 */
-	private getContent(input: IModelRouterInput, file: URI, name: string, read: IModelRouter | undefined): string {
+	private getContent(input: IModelRouterInput, file: URI, name: string, read?: IOpenedModelRouter): string {
 		if (!input.description.trim()) {
 			throw new Error(localize('modelRouters.error.description', "Say what the router is for."));
 		}
@@ -284,11 +299,12 @@ export class ModelRoutersViewModel extends Disposable {
 			throw new Error(localize('modelRouters.error.when', "Say when to use each route."));
 		}
 		const displayName = input.name.trim();
-		const content = writeModelRouter({
-			...(read ? { effort: read.effort, contextSize: read.contextSize, switching: read.switching, guidance: read.guidance } : {}),
+		const draft = {
+			...(read ? { effort: read.router.effort, contextSize: read.router.contextSize, switching: read.router.switching, guidance: read.router.guidance } : {}),
 			// A router named in its file keeps that name, which the chats that chose it know it by.
 			...(name !== modelRouterNameFromFileName(basename(file)) ? { name } : {}),
-			...(displayName !== name ? { displayName } : {}),
+			// A display name the file gives is kept, even one that is the router's name.
+			...(displayName !== name || read?.router.displayName === displayName ? { displayName } : {}),
 			description: input.description.trim(),
 			routes: input.routes.map(route => ({
 				...(modelRouterNameFromDisplayName(route.name) ? { name: modelRouterNameFromDisplayName(route.name) } : {}),
@@ -298,8 +314,10 @@ export class ModelRoutersViewModel extends Disposable {
 				when: route.when.trim(),
 				examples: route.examples,
 				...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
+				...(route.from !== undefined ? { from: route.from } : {}),
 			})),
-		});
+		};
+		const content = read ? editModelRouter(read.content, basename(file), draft) : writeModelRouter(draft);
 		const problem = parseModelRouter(content, basename(file)).diagnostics.find(diagnostic => diagnostic.severity === ModelRouterDiagnosticSeverity.Error);
 		if (problem) {
 			throw new Error(problem.message);
