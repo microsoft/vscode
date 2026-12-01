@@ -136,7 +136,7 @@ suite('CopilotModelRouter', () => {
 			stayed: [{
 				label: 'daily', outcome: 'Stayed on opus', failed: undefined, message: 'rename this variable',
 				reply: [
-					'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main &amp;lt; |\n| Chat is on | opus · High effort |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
+					'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main &amp;lt; |\n| Current effort | High |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
 					'Earlier turns (1)\n\n1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n\n   **Route:** opus\n',
 					'Routes offered (2)\n\n- **opus**: Opus. Use for: Planning.\n- **haiku**: Haiku. Use for: Small edits.',
 					'Instructions: model\n\nPick a model.\n',

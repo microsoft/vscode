@@ -84,12 +84,10 @@ function describeSent({ call, request: { followUp } }: IModelRouterDecisionInput
 		rows.push([localize('modelRouterDecision.sent.facts', "Facts"), call.facts.map(inline).join(' · ')]);
 	}
 	if (followUp) {
-		rows.push([
-			localize('modelRouterDecision.sent.current', "Chat is on"),
-			followUp.currentEffort
-				? localize('modelRouterDecision.sent.currentEffort', "{0} · {1} effort", inline(followUp.currentModel), getReasoningEffortLabel(followUp.currentEffort))
-				: inline(followUp.currentModel),
-		]);
+		// The route the chat is on is not sent, so that it does not pull the routes' scores towards it.
+		if (followUp.currentEffort) {
+			rows.push([localize('modelRouterDecision.sent.effort', "Current effort"), getReasoningEffortLabel(followUp.currentEffort)]);
+		}
 		rows.push([
 			localize('modelRouterDecision.sent.soFar', "So far"),
 			localize('modelRouterDecision.sent.soFarValue', "Turns: {0} · Last turn: {1} · Tool calls: {2}, failed: {3}", followUp.turns, inline(followUp.lastTurnState ?? '-'), followUp.lastTurnToolCalls, followUp.lastTurnFailedToolCalls),
