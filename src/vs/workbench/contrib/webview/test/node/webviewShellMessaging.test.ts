@@ -406,6 +406,18 @@ suite('Webview shell messaging', () => {
 			harness.clock.now += 1;
 			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'touch', button: -1 }), { prevented: false, posted: false });
 		}
+		// A handle release that follows that long-press still keeps the native menu:
+		// the touch gesture forgets the pending keyboard request instead of
+		// leaving it to misclassify the release as keyboard input.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			harness.dispatchKeydown('F10', true);
+			harness.clock.now += 500;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'touch', button: -1 }), { prevented: false, posted: false });
+			harness.clock.now += 300;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: false, posted: false });
+		}
 		// Once the keyboard menu has been served, a handle release that follows keeps the native menu.
 		{
 			const harness = createHarness();

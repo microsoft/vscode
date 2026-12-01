@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-JQzF7adqknOHCBbJgzpAu7m161a+efNHhhiQ/wnc8tU=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-GSxj2h71xAt6e/Lt9AiH5VNwYfV/jFgHr/+yZZPG+Gs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -1303,6 +1303,11 @@
 							// from a mouse attached to a touch device, and a recent
 							// ContextMenu-key / Shift+F10 keydown keeps it for
 							// keyboard-invoked menus, which look the same as a handle release.
+							// A genuine touch event also forgets a pending keyboard request:
+							// the request's own `contextmenu` arrives ~1ms after the keydown,
+							// so a touch gesture means it is stale, and leaving it set would
+							// misclassify the handle release that follows as keyboard input.
+							lastKeyboardContextMenuRequest = 0;
 							return;
 						}
 						if (isKeyboardContextMenu) {
