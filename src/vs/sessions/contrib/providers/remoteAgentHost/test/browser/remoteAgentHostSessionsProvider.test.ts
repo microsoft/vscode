@@ -2640,6 +2640,36 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		return host;
 	}
 
+	for (const abandon of ['deleteNewSession', 'clearConnection'] as const) {
+		test(`an announced eager draft abandoned by ${abandon} releases its observed Agent Merge state`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const host = createEagerCopilotConnection();
+			host.disposeSession = async () => { throw new Error('Host unavailable'); };
+			const provider = createProvider(disposables, host, { sessionSchemeAlias: { ui: 'copilot', backend: 'ahp-session' } });
+			provider.setAuthenticationPending(false);
+			const draft = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), 'copilot');
+			await waitForSessionConfig(provider, draft, config => config?.values.mode === 'plan');
+			await timeout(0);
+			const backend = host.createdSessionUris[0].toString();
+			const subscribedBefore = host.sessionSubscribeCounts.get(backend) ?? 0;
+			const agentMerge = provider.getAgentMergeClientStateObservable(draft.sessionId);
+			disposables.add(autorun(reader => agentMerge.read(reader)));
+			const subscribed = host.sessionSubscribeCounts.get(backend) ?? 0;
+
+			if (abandon === 'deleteNewSession') {
+				provider.deleteNewSession(draft.sessionId);
+			} else {
+				provider.clearConnection();
+			}
+
+			assert.deepStrictEqual({
+				listed: provider.getSessions().map(session => session.resource.toString()),
+				agentMergeSubscribed: subscribed - subscribedBefore,
+				released: provider.getAgentMergeClientStateObservable(draft.sessionId) !== agentMerge,
+				openSubscriptions: subscribed - (host.sessionUnsubscribeCounts.get(backend) ?? 0),
+			}, { listed: [], agentMergeSubscribed: 1, released: true, openSubscriptions: 0 });
+		}));
+	}
+
 	test('CLI Copilot eager drafts retain host agents and metadata without appearing in saved sessions', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const host = createEagerCopilotConnection();
 		const existing = createSession('existing-empty-session', { session: URI.parse('ahp-session:/existing-empty-session'), provider: 'copilot', summary: 'existing-empty-session' });
