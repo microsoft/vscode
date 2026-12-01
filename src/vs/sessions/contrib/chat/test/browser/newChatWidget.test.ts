@@ -76,6 +76,7 @@ import { IAgentHostPredecessor, IAgentHostSessionsProvider, IAgentHostSuccessor,
 import { AgentCustomization } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { INewSessionTargetLabels, NewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ComposerInputSnapshot } from '../../../../../workbench/contrib/sessions/common/newChatDraftState.js';
+import { SessionWorkspacePickerHistory } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspaceFallback.js';
 import { IWorkspacePickerNoWorkspaceOption, WorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspacePicker.js';
 import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { TOTAL_SESSIONS_KEY } from '../../../sessions/browser/sessionsLifecycleTracker.js';
@@ -296,7 +297,8 @@ function withWidgetMethods<T extends object, M extends string>(harness: T, metho
 }
 /** The workspace picker's identity of a draft's workspace and a folder, as it resolves it with `providers`; no folder is selected. */
 function workspaceIdentity(providers: { getProviders(): readonly ISessionsProvider[]; getProvider(id: string): ISessionsProvider | undefined } = { getProviders: () => [], getProvider: () => undefined }): Pick<WorkspacePicker, 'isWorkspaceOfFolder'> {
-	const picker = { uriIdentityService: { extUri }, sessionsProvidersService: providers, _selectedResolved: undefined, _isSelectedFolder: () => false };
+	const history = new SessionWorkspacePickerHistory(upcastPartial<ISessionsProvidersService>(providers), upcastPartial<IUriIdentityService>({ extUri }), upcastPartial({}));
+	const picker = { uriIdentityService: { extUri }, sessionsProvidersService: providers, _workspaceHistory: history, _selectedResolved: undefined, _isSelectedFolder: () => false };
 	for (const method of ['isWorkspaceOfFolder', '_resolveFolder', '_getRepositoryIdForResolvedWorkspace', '_getRepositoryWorkspaceCandidates', '_getRepositoryId']) {
 		const implementation = Reflect.get(WorkspacePicker.prototype, method) as (...args: unknown[]) => unknown;
 		Reflect.set(picker, method, (...args: unknown[]) => implementation.apply(picker, args));
