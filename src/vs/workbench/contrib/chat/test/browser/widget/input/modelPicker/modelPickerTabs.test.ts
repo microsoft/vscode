@@ -565,6 +565,27 @@ suite('Model picker destinations', () => {
 		]);
 	});
 
+	test('models rank by the cost the account is shown, and versioned brands stay newest first', () => {
+		const priced = (id: string, name: string, cost: Partial<ILanguageModelChatMetadata>) => {
+			const model = createModel(id, name);
+			return { ...model, metadata: { ...model.metadata, ...cost } };
+		};
+		// The multiplier and token prices disagree, so only the billing mode decides.
+		const models = [
+			priced('example-wide', 'Example Wide', { multiplierNumeric: 1, inputCost: 50, outputCost: 50 }),
+			priced('example-deep', 'Example Deep', { multiplierNumeric: 3, inputCost: 1, outputCost: 1 }),
+			// Each name is a brand of its own, still ordered newest first.
+			createModel('o3', 'o3'),
+			createModel('o4', 'o4'),
+		];
+		const names = (isUBB: boolean) => buildModelPickerSections({ models, selectedModelId: undefined, pinnedModelIds: [], controlModels: {}, showSuggested: false, isUBB })
+			.other.map(model => model.metadata.name);
+		assert.deepStrictEqual(
+			{ requests: names(false), credits: names(true) },
+			{ requests: ['Example Deep', 'Example Wide', 'o4', 'o3'], credits: ['Example Wide', 'Example Deep', 'o4', 'o3'] },
+		);
+	});
+
 	test('the built-in destination is the only one that recommends models', () => {
 		const sections = buildModelPickerSections({
 			models: [llama],

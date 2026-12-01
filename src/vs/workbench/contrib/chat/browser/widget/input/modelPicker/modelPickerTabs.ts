@@ -169,6 +169,11 @@ export interface IModelPickerSectionsOptions {
 	readonly alwaysShowUnavailableModelIds?: ReadonlySet<string>;
 	/** This build's version, used to spot models gated behind a newer VS Code. */
 	readonly currentVSCodeVersion?: string;
+	/**
+	 * Whether the account is billed by credits, so models rank by the token prices it is
+	 * shown. Otherwise they rank by the request multipliers it is shown.
+	 */
+	readonly isUBB?: boolean;
 }
 
 /**
@@ -245,7 +250,8 @@ export function buildModelPickerSections(options: IModelPickerSectionsOptions): 
 		}
 	}
 
-	const byBrandThenCost = (models: readonly ILanguageModelChatMetadataAndIdentifier[]) => sortByBrandThenCost(models, speedVariants);
+	const costMeasures = options.isUBB ? TOKEN_PRICE_COST_MEASURES : MULTIPLIER_COST_MEASURES;
+	const byBrandThenCost = (models: readonly ILanguageModelChatMetadataAndIdentifier[]) => sortByBrandThenCost(models, speedVariants, costMeasures);
 	const rest = selectable.filter(model => !placed.has(model.identifier));
 
 	return {
@@ -270,23 +276,28 @@ function getModelBrand(model: ILanguageModelChatMetadataAndIdentifier): string {
 /** Coarse price buckets, cheapest first. */
 const PRICE_CATEGORY_RANKS: ReadonlyMap<string, number> = new Map([['low', 0], ['medium', 1], ['high', 2], ['very_high', 3]]);
 
-/** Measures of what a model costs, most precise first. */
-const COST_MEASURES: readonly ((metadata: ILanguageModelChatMetadata) => number | undefined)[] = [
-	metadata => metadata.inputCost !== undefined && metadata.outputCost !== undefined ? metadata.inputCost + metadata.outputCost : undefined,
-	metadata => metadata.multiplierNumeric,
-	metadata => metadata.priceCategory !== undefined ? PRICE_CATEGORY_RANKS.get(metadata.priceCategory) : undefined,
-];
+type CostMeasure = (metadata: ILanguageModelChatMetadata) => number | undefined;
+
+const tokenPriceCost: CostMeasure = metadata => metadata.inputCost !== undefined && metadata.outputCost !== undefined ? metadata.inputCost + metadata.outputCost : undefined;
+const multiplierCost: CostMeasure = metadata => metadata.multiplierNumeric;
+const priceCategoryCost: CostMeasure = metadata => metadata.priceCategory !== undefined ? PRICE_CATEGORY_RANKS.get(metadata.priceCategory) : undefined;
+
+/** Measures of what a model costs for an account billed by credits, the token prices it is shown first. */
+const TOKEN_PRICE_COST_MEASURES: readonly CostMeasure[] = [tokenPriceCost, multiplierCost, priceCategoryCost];
+/** Measures of what a model costs for an account billed by requests, the multipliers it is shown first. */
+const MULTIPLIER_COST_MEASURES: readonly CostMeasure[] = [multiplierCost, tokenPriceCost, priceCategoryCost];
 
 /**
  * Keeps each brand's models together, brands in name order, and lists a brand's models
  * from most to least expensive so its cost hierarchy reads top to bottom. A brand's
- * models are ranked by the most precise cost all of them report, and by name when costs
- * tie or are unknown. A speed pair is ranked by its standard twin, so its row stays put
- * when its speed changes.
+ * models are ranked by the first of the cost measures all of them report, and by name
+ * when costs tie or are unknown. A speed pair is ranked by its standard twin, so its
+ * row stays put when its speed changes.
  */
 function sortByBrandThenCost(
 	models: readonly ILanguageModelChatMetadataAndIdentifier[],
 	speedVariants: ReadonlyMap<string, IModelSpeedVariants>,
+	costMeasures: readonly CostMeasure[],
 ): ILanguageModelChatMetadataAndIdentifier[] {
 	const byBrand = new Map<string, ILanguageModelChatMetadataAndIdentifier[]>();
 	for (const model of models) {
@@ -300,9 +311,10 @@ function sortByBrandThenCost(
 	}
 	const costMetadata = (model: ILanguageModelChatMetadataAndIdentifier) => (speedVariants.get(model.identifier)?.standard ?? model).metadata;
 	return [...byBrand]
-		.sort(([left], [right]) => left.localeCompare(right))
+		// Compared as names, so a brand that is also a version, like `o4`, keeps newer versions first.
+		.sort(([left], [right]) => compareModelNames(left, right))
 		.flatMap(([, brandModels]) => {
-			const measure = COST_MEASURES.find(candidate => brandModels.every(model => candidate(costMetadata(model)) !== undefined));
+			const measure = costMeasures.find(candidate => brandModels.every(model => candidate(costMetadata(model)) !== undefined));
 			const cost = (model: ILanguageModelChatMetadataAndIdentifier) => measure?.(costMetadata(model)) ?? 0;
 			return brandModels.sort((left, right) => cost(right) - cost(left) || compareModelNames(left.metadata.name, right.metadata.name));
 		});
