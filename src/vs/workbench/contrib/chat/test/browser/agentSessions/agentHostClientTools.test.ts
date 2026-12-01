@@ -37,7 +37,7 @@ import { readAgentPermissionResponseMeta } from '../../../../../../platform/agen
 import { readAgentToolFullReferenceName } from '../../../../../../platform/agentHost/common/meta/agentToolDefinitionMeta.js';
 import { isChatAction, isSessionAction, type ActionEnvelope, type ChatAction, type IRootConfigChangedAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatToolCallReady, chatToolCallStart, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
-import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatState, createDefaultChatSummary, ChatInputResponseKind, SessionLifecycle, SessionStatus, createSessionState, StateComponents, ToolCallCancellationReason, type ChatState, type ComponentToState, type SessionState, type SessionSummary, type RootState, type ToolInput } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatState, createDefaultChatSummary, ChatInputResponseKind, SessionLifecycle, SessionStatus, createSessionState, StateComponents, ToolCallCancellationReason, type ChatState, type ClientPluginCustomization, type ComponentToState, type SessionState, type SessionSummary, type RootState, type ToolInput } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { chatReducer, sessionReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { ContentEncoding } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
@@ -57,7 +57,7 @@ import { IWorkspaceContextService } from '../../../../../../platform/workspace/c
 import { IConfigurationResolverService } from '../../../../../services/configurationResolver/common/configurationResolver.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { AgentHostSessionHandler, toolDataToDefinition, toolResultToProtocol, UNOBSERVED_CLIENT_TOOL_GRACE_MS } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
-import { AgentHostActiveClientService, IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
+import { AgentHostActiveClientService, IAgentHostActiveClientService, retainPublishedSessionScopes } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { AgentHostMcpAppToolsService, IAgentHostMcpAppToolsService } from '../../../browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { AGENT_HOST_COPILOT_CLI_SESSION_TYPE, IAgentHostToolSetEnablementService, IToolEnablementState } from '../../../browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
@@ -77,7 +77,7 @@ import { TestAccessibilityService } from '../../../../../../platform/accessibili
 import { mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
-import { ChatStateSubscription, IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { AgentSubscriptionManager, ChatStateSubscription, IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ITerminalChatService } from '../../../../terminal/browser/terminal.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
@@ -252,7 +252,8 @@ suite('AgentHostClientTools', () => {
 		});
 	});
 
-	test('published scope leases preserve bundle reads after the local owner closes', async () => {
+	/** Resolves a scope that publishes one bundle root into an in-memory synced customization file system. */
+	async function createPublishedMcpScope() {
 		const collection: McpCollectionDefinition = {
 			id: 'test', label: 'test', order: 0, remoteAuthority: null,
 			provenance: McpCollectionProvenance.ExternalConfiguration,
@@ -278,6 +279,12 @@ suite('AgentHostClientTools', () => {
 		const refs = scope.customizations.get();
 		assert.strictEqual(refs.length, 1);
 		const root = URI.parse(refs[0].uri);
+		const whenRemoved = () => Event.toPromise(Event.filter(fileService.onDidRunOperation, event => event.resource.toString() === root.toString()));
+		return { service, fileService, scope, refs, root, whenRemoved };
+	}
+
+	test('published scope leases preserve bundle reads after the local owner closes', async () => {
+		const { service, fileService, scope, refs, root, whenRemoved } = await createPublishedMcpScope();
 		const published = disposables.add(service.retainPublishedScopes(refs));
 		const otherReader = disposables.add(service.retainPublishedScopes(refs));
 		const readBarrier = new DeferredPromise<void>();
@@ -287,9 +294,10 @@ suite('AgentHostClientTools', () => {
 		})();
 		scope.dispose();
 		published.dispose();
+		await timeout(0);
 		readBarrier.complete();
 		assert.deepStrictEqual(JSON.parse(await pendingRead), { mcpServers: { test: { type: 'stdio', command: 'server' } } });
-		const removed = Event.toPromise(Event.filter(fileService.onDidRunOperation, event => event.resource.toString() === root.toString()));
+		const removed = whenRemoved();
 		otherReader.dispose();
 		await removed;
 		assert.strictEqual(await fileService.exists(root), false);
@@ -300,11 +308,72 @@ suite('AgentHostClientTools', () => {
 		const reopened = disposables.add(service.acquireScope(AGENT_HOST_COPILOT_CLI_SESSION_TYPE, []));
 		await reopened.whenResolved();
 		reopened.dispose();
+		await timeout(0);
 		assert.strictEqual(await fileService.exists(root), true);
-		const removedAgain = Event.toPromise(Event.filter(fileService.onDidRunOperation, event => event.resource.toString() === root.toString()));
+		const removedAgain = whenRemoved();
 		passive.dispose();
 		await removedAgain;
 		assert.strictEqual(await fileService.exists(root), false);
+	});
+
+	test('published session scopes outlive local holders until the connection unsubscribes the session and its chats', async () => {
+		const { service, fileService, scope, refs, root, whenRemoved } = await createPublishedMcpScope();
+		const session = AgentSession.uri('copilotcli', 'shared');
+		const defaultChat = buildDefaultChatUri(session);
+		const summary: SessionSummary = { resource: session.toString(), provider: 'copilotcli', title: 'Shared', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' };
+		const states = new Map<string, SessionState | ChatState>([
+			[session.toString(), { ...createSessionState(summary), defaultChat, chats: [createDefaultChatSummary(summary, defaultChat)], activeClients: [{ clientId: 'test-client', tools: [], customizations: [...refs] }] }],
+			[defaultChat, createChatState(createDefaultChatSummary(summary, defaultChat))],
+		]);
+		const wireOps: string[] = [];
+		let sequence = 0;
+		const manager = disposables.add(new AgentSubscriptionManager('test-client', () => ++sequence, () => { }, async resource => {
+			wireOps.push(`subscribe ${resource.toString() === session.toString() ? 'session' : 'chat'}`);
+			return { resource: resource.toString(), state: states.get(resource.toString())!, fromSeq: 0 };
+		}, resource => wireOps.push(`unsubscribe ${resource.toString() === session.toString() ? 'session' : 'chat'}`)));
+		const connection = { clientId: 'test-client', getSubscriptionUnmanaged: <T extends StateComponents>(_kind: T, resource: URI) => manager.getSubscriptionUnmanaged<ComponentToState[T]>(resource) };
+		// Independent holders such as the Session Settings watch and an artifact runtime share the wire subscriptions.
+		const settingsWatch = manager.getSubscription<SessionState>(StateComponents.Session, session, 'settings');
+		const artifactChat = manager.getSubscription<ChatState>(StateComponents.Chat, URI.parse(defaultChat), 'artifact');
+		let liveLeases = 0;
+		const countingService = {
+			retainPublishedScopes: (customizations: readonly ClientPluginCustomization[]) => {
+				liveLeases++;
+				const retained = service.retainPublishedScopes(customizations);
+				return toDisposable(() => { liveLeases--; retained.dispose(); });
+			},
+		};
+		const summaryRef = manager.getSubscription<SessionState>(StateComponents.Session, session, 'summary');
+		await timeout(0);
+		const lease = retainPublishedSessionScopes(countingService, connection, summaryRef.object);
+		const removed = whenRemoved();
+		// The chat closes and the summary is released after idling: the host still lists this client.
+		scope.dispose();
+		summaryRef.dispose();
+		lease.dispose();
+		// The summary reopens and idles out again while the shared session subscription stays alive.
+		for (let i = 0; i < 3; i++) {
+			const reopenedSummary = manager.getSubscription<SessionState>(StateComponents.Session, session, 'summary');
+			const reopenedLease = retainPublishedSessionScopes(countingService, connection, reopenedSummary.object);
+			reopenedSummary.dispose();
+			reopenedLease.dispose();
+		}
+		const leasesAfterReopening = liveLeases;
+		await timeout(0);
+		const afterLocalRelease = await fileService.exists(root);
+		settingsWatch.dispose();
+		await timeout(0);
+		const afterSessionUnsubscribe = await fileService.exists(root);
+		artifactChat.dispose();
+		await removed;
+		assert.deepStrictEqual({ leasesAfterReopening, afterLocalRelease, afterSessionUnsubscribe, afterChatUnsubscribe: await fileService.exists(root), leasesAfterUnsubscribe: liveLeases, wireOps }, {
+			leasesAfterReopening: 1,
+			afterLocalRelease: true,
+			afterSessionUnsubscribe: true,
+			afterChatUnsubscribe: false,
+			leasesAfterUnsubscribe: 0,
+			wireOps: ['subscribe session', 'subscribe chat', 'unsubscribe session', 'unsubscribe chat'],
+		});
 	});
 
 	test('lists each kind of customization once when it resolves a scope', async () => {

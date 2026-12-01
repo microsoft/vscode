@@ -87,7 +87,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../../
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { AgentHostDownloadProgress } from '../../../../chat/browser/agentSessions/agentHost/agentHostDownloadProgress.js';
-import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService } from '../../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
+import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService, retainPublishedSessionScopes } from '../../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostMcpAppToolsService } from '../../../../chat/browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import type { IAgentHostSessionCreation } from '../../../../chat/browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
@@ -10580,22 +10580,14 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			return;
 		}
 		const store = new DisposableStore();
-		// Unsubscribe before releasing the published bundle: the host remains a
-		// consumer while this summary reference outlives the local chat model.
 		// Releasing this subscription removes the client on the host, so the next activation must republish.
 		store.add(toDisposable(() => this._lastPublishedActiveClients.delete(sessionUri.toString())));
 		store.add(ref);
-		const publishedScopes = store.add(new MutableDisposable<IDisposable>());
-		const retainPublishedScopes = (state: SessionState): void => {
-			// Keep the confirmed client's bundles during an optimistic replacement,
-			// and the proposed bundles until the host accepts or rejects it.
-			const clients = [...state.activeClients, ...(ref.object.verifiedValue?.activeClients ?? [])];
-			publishedScopes.value = this._activeClientService.retainPublishedScopes(
-				clients.filter(client => client.clientId === connection.clientId).flatMap(client => client.customizations ?? []),
-			);
-		};
+		// The host remains a consumer of the published bundles while this summary
+		// reference outlives the local chat model, and after it while other holders
+		// keep the session or its chats subscribed.
+		store.add(retainPublishedSessionScopes(this._activeClientService, connection, ref.object));
 		store.add(ref.object.onDidChange(state => {
-			retainPublishedScopes(state);
 			this._sessionStateErrorRetries.delete(sessionId);
 			this._applySessionStateUpdate(sessionId, state);
 		}));
@@ -10631,7 +10623,6 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 		const value = ref.object.value;
 		if (value && !(value instanceof Error)) {
-			retainPublishedScopes(value);
 			this._sessionStateErrorRetries.delete(sessionId);
 			this._applySessionStateUpdate(sessionId, value);
 		}

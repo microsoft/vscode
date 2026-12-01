@@ -8,7 +8,7 @@ import { DeferredPromise, Delayer } from '../../../../../../base/common/async.js
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { hash } from '../../../../../../base/common/hash.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { autorun, derived, IObservable, ISettableObservable, observableSignal, observableValue, transaction } from '../../../../../../base/common/observable.js';
@@ -16,7 +16,9 @@ import { type IExtUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { isCopilotAgentHostSessionType, isRemoteAgentHostSessionType } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import type { AgentCustomization, SessionActiveClient, ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import type { ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { StateComponents, type ClientPluginCustomization, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CLIENT_SEMANTIC_SEARCH_REFERENCE_NAME, CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
@@ -262,6 +264,75 @@ class AgentCustomizationScope extends Disposable {
 			this.dispose();
 		}
 	}
+}
+
+/** Leases handed to the connection, by the session subscription they wait on. */
+const handedOverSessionScopeLeases = new Map<IAgentSubscription<SessionState>, IDisposable>();
+
+/**
+ * Retains the existing scopes a connection's client publishes to the session of `session` for as long as the host can
+ * read them. The host lists the client while any subscription from it to the session or its chats remains, so
+ * disposing the returned lease only hands it to the connection: it ends once the connection has torn down the session
+ * subscription and every subscription to the session's chats, all of which other holders may share. A new lease on the
+ * same subscription takes over a handed-over one, so holders that reopen leases do not accumulate them.
+ */
+export function retainPublishedSessionScopes(activeClientService: Pick<IAgentHostActiveClientService, 'retainPublishedScopes'>, connection: Pick<IAgentConnection, 'clientId' | 'getSubscriptionUnmanaged'>, session: IAgentSubscription<SessionState>): IDisposable {
+	const store = new DisposableStore();
+	store.add(toDisposable(() => {
+		if (handedOverSessionScopeLeases.get(session) === store) {
+			handedOverSessionScopeLeases.delete(session);
+		}
+	}));
+	const publishedScopes = store.add(new MutableDisposable<IDisposable>());
+	let chats: readonly string[] = [];
+	const retain = (state: SessionState | Error | undefined): void => {
+		if (!state || state instanceof Error) {
+			return;
+		}
+		// Keep the confirmed client's bundles during an optimistic replacement,
+		// and the proposed bundles until the host accepts or rejects it.
+		const clients = [...state.activeClients, ...(session.verifiedValue?.activeClients ?? [])];
+		publishedScopes.value = activeClientService.retainPublishedScopes(
+			clients.filter(client => client.clientId === connection.clientId).flatMap(client => client.customizations ?? []),
+		);
+		chats = [...(state.defaultChat ? [state.defaultChat.toString()] : []), ...state.chats.map(chat => chat.resource.toString())];
+	};
+	store.add(session.onDidChange(retain));
+	retain(session.value);
+
+	let isHandedOver = false;
+	const subscriptions = new Set<IAgentSubscription<unknown>>();
+	const awaitUnsubscribe = (subscription: IAgentSubscription<unknown> | undefined): void => {
+		if (subscription?.onDidUnsubscribe && !subscriptions.has(subscription)) {
+			subscriptions.add(subscription);
+			store.add(subscription.onDidUnsubscribe(() => {
+				subscriptions.delete(subscription);
+				releaseIfUnsubscribed();
+			}));
+		}
+	};
+	const releaseIfUnsubscribed = (): void => {
+		if (!isHandedOver || subscriptions.size > 0) {
+			return;
+		}
+		for (const chat of chats) {
+			awaitUnsubscribe(connection.getSubscriptionUnmanaged(StateComponents.Chat, URI.parse(chat)));
+		}
+		if (subscriptions.size === 0) {
+			store.dispose();
+		}
+	};
+	awaitUnsubscribe(session);
+	// Acquire the new scope leases before releasing the previous handed-over lease, so shared scopes stay alive.
+	handedOverSessionScopeLeases.get(session)?.dispose();
+	return toDisposable(() => {
+		isHandedOver = true;
+		releaseIfUnsubscribed();
+		if (!store.isDisposed) {
+			handedOverSessionScopeLeases.get(session)?.dispose();
+			handedOverSessionScopeLeases.set(session, store);
+		}
+	});
 }
 
 export class AgentHostActiveClientService extends Disposable implements IAgentHostActiveClientService {
