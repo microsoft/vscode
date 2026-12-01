@@ -4,15 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { constObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IExtensionDescription } from '../../../../../../platform/extensions/common/extensions.js';
 import { getSingletonServiceDescriptors } from '../../../../../../platform/instantiation/common/extensions.js';
 import { _util, ServiceIdentifier } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IOpenerService, OpenOptions } from '../../../../../../platform/opener/common/opener.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IURLService } from '../../../../../../platform/url/common/url.js';
 import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
 import { OPEN_ISSUE_ACTION_ID, OPEN_PULL_REQUEST_ACTION_ID } from '../../../common/github/types.js';
@@ -20,12 +27,19 @@ import { IFocusedSessionHostService, ISessionHost, ISessionHostService } from '.
 import { ISessionsPartService } from '../../../../../services/sessions/browser/sessionsPartService.js';
 import { ISessionsNavigationService } from '../../../browser/sessionsNavigationService.js';
 import { ISessionsService } from '../../../browser/sessionsService.js';
-import '../../../browser/editorWindow/editorWindowSessions.contribution.js';
+import { EditorWindowAutomationToolsContribution } from '../../../browser/editorWindow/editorWindowSessions.contribution.js';
 import { ChatHostOpenerService, IChatHostOpenerService } from '../../../../../services/sessions/browser/chatHostOpener.js';
 import { ISessionsHostLayoutService } from '../../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../../services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../../../services/sessions/common/sessionChangesStatsCache.js';
+import { IAutomationRunner } from '../../../../chat/common/automations/automationRunner.js';
 import { IAutomationService } from '../../../../chat/common/automations/automationService.js';
+import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../chat/common/automations/automationsEnabled.js';
+import { ILanguageModelToolsService, IToolData, IToolImpl } from '../../../../chat/common/tools/languageModelToolsService.js';
+import { IAgentsViewProvidersService } from '../../../browser/agentsView/agentsViewProviders.js';
+import { AutomationRunner } from '../../../browser/automations/automationRunner.js';
+import { ListAutomationsToolId } from '../../../browser/automations/automationTools.js';
+import { ProviderAutomationService } from '../../../browser/automations/providerAutomationService.js';
 import { AgentHostFilterService } from '../../../browser/agentHostFilterService.js';
 import { AgentsWindowExtensionSuggestionsService, IAgentsWindowExtensionSuggestionsService } from '../../../browser/agentsWindowExtensionSuggestions.js';
 import { AICustomizationMcpServerCountService, IAICustomizationMcpServerCountService } from '../../../browser/customizationMcpServerCount.js';
@@ -38,6 +52,7 @@ import { SessionComparisonService } from '../../../browser/sessionComparisonServ
 import { ISessionGroupsService, SessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { ISessionOpenTelemetryService, SessionOpenTelemetryService } from '../../../browser/sessionOpenTelemetryService.js';
 import { ISessionRepositoryPicker } from '../../../browser/sessionRepositoryPicker.js';
+import { IScheduledChatsService } from '../../../browser/scheduledChatsService.js';
 import { ISessionsListPresentation } from '../../../browser/sessionsListPresentation.js';
 import { SessionsManagementService } from '../../../browser/sessionsManagementService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
@@ -46,7 +61,8 @@ import { ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService } fro
 import { IAgentHostFilterService } from '../../../common/agentHostFilter.js';
 import { ISessionComparisonService } from '../../../common/sessionComparison.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
-import { EditorWindowAgentFeedbackService, EditorWindowAquariumService, EditorWindowAutomationService, EditorWindowCodeReviewService, EditorWindowCustomViewService, EditorWindowPinnedCanvasService } from '../../../browser/editorWindow/editorWindowNullServices.js';
+import { ISessionsProvider, ISessionsProviderAutomations } from '../../../common/sessionsProvider.js';
+import { EditorWindowAgentFeedbackService, EditorWindowAquariumService, EditorWindowCodeReviewService, EditorWindowCustomViewService, EditorWindowPinnedCanvasService } from '../../../browser/editorWindow/editorWindowNullServices.js';
 import { ISessionsChatViewStateService, SessionsChatViewStateService } from '../../../browser/chat/chatViewStateService.js';
 import { ISessionsChatBackgroundService, SessionsChatBackgroundService } from '../../../browser/chatBackgroundService.js';
 import { INewSessionComposerService, NewSessionComposerService } from '../../../browser/newSessionComposerService.js';
@@ -60,7 +76,7 @@ import { EditorWindowSessionsHostLayout } from '../../../browser/editorWindow/ed
 
 suite('Editor window sessions services', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const registered: readonly [ServiceIdentifier<unknown>, Function][] = [
 		[ISessionsHostLayoutService, EditorWindowSessionsHostLayout],
@@ -80,7 +96,8 @@ suite('Editor window sessions services', () => {
 		[IAICustomizationMcpServerCountService, AICustomizationMcpServerCountService],
 		[IAgentsWindowExtensionSuggestionsService, AgentsWindowExtensionSuggestionsService],
 		[ICustomViewService, EditorWindowCustomViewService],
-		[IAutomationService, EditorWindowAutomationService],
+		[IAutomationService, ProviderAutomationService],
+		[IAutomationRunner, AutomationRunner],
 		[IPinnedCanvasService, EditorWindowPinnedCanvasService],
 		[IAgentFeedbackService, EditorWindowAgentFeedbackService],
 		[IAquariumService, EditorWindowAquariumService],
@@ -118,6 +135,80 @@ suite('Editor window sessions services', () => {
 				: dependsOnAgentsWindow(dependency, seen));
 		};
 		assert.deepStrictEqual(registered.flatMap(([id]) => dependsOnAgentsWindow(id, new Set())), []);
+	});
+
+	test('registers automation tools that can discover providers without a sessions view', async () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		const configurationService = new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true });
+		const tools = new Map<string, IToolImpl>();
+		const provider = new class extends mock<ISessionsProvider>() {
+			override readonly id = 'local';
+			override readonly label = 'Local';
+			override readonly automations = new class extends mock<ISessionsProviderAutomations>() {
+				override readonly catalogueState = constObservable('ready' as const);
+				override readonly canCreateAutomation = constObservable(true);
+				override readonly automations = constObservable([]);
+				override readonly enabled = undefined;
+				override readonly configuration = undefined;
+				override readonly historyState = undefined;
+				override readonly supportsOneTimeAutomation = undefined;
+			}();
+		}();
+		const lifecycle: string[] = [];
+		let held = false;
+		instantiationService.stub(IAgentsViewProvidersService, new class extends mock<IAgentsViewProvidersService>() {
+			override acquire() {
+				lifecycle.push('acquire');
+				held = true;
+				return toDisposable(() => {
+					lifecycle.push('release');
+					held = false;
+				});
+			}
+		}());
+		instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
+			override getProviders() {
+				lifecycle.push('discover');
+				return held ? [provider] : [];
+			}
+		}());
+		instantiationService.stub(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() {
+			override registerTool(data: IToolData, tool: IToolImpl) {
+				tools.set(data.id, tool);
+				return Disposable.None;
+			}
+		}());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IAutomationService, new class extends mock<IAutomationService>() { }());
+		instantiationService.stub(IAutomationRunner, new class extends mock<IAutomationRunner>() { }());
+		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() { }());
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
+		instantiationService.stub(IScheduledChatsService, new class extends mock<IScheduledChatsService>() {
+			override readonly enabled = constObservable(false);
+			override getPendingRequests() { return []; }
+		}());
+		store.add(instantiationService.createInstance(EditorWindowAutomationToolsContribution));
+		const list = tools.get(ListAutomationsToolId);
+		assert.ok(list);
+		const invoke = () => list.invoke({ callId: 'list', toolId: ListAutomationsToolId, parameters: {}, context: undefined }, async () => 0, { report() { } }, CancellationToken.None);
+		const beforeUse = lifecycle.slice();
+		const result = await invoke();
+		const content = result.content[0];
+		await configurationService.setUserConfiguration(CHAT_AUTOMATIONS_ENABLED_SETTING, false);
+		const disabled = await invoke();
+		assert.deepStrictEqual({
+			registered: [...tools.keys()],
+			beforeUse,
+			lifecycle,
+			catalogue: content?.kind === 'text' ? JSON.parse(content.value) : undefined,
+			disabled: disabled.toolResultError,
+		}, {
+			registered: ['vscode_listAutomations', 'vscode_configureAutomation', 'vscode_runAutomation', 'vscode_deleteAutomation'],
+			beforeUse: [],
+			lifecycle: ['acquire', 'discover', 'release'],
+			catalogue: [{ providerId: 'local', providerLabel: 'Local', state: 'ready', canCreateAutomation: true, automations: [] }],
+			disabled: 'Automations are disabled.',
+		});
 	});
 
 	test('registers the commands that the pull request and issue pills of a chat open them with', async () => {

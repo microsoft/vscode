@@ -3,45 +3,43 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { raceCancellation } from '../../../../base/common/async.js';
-import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { Codicon } from '../../../../base/common/codicons.js';
-import { MarkdownString } from '../../../../base/common/htmlContent.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
-import { URI } from '../../../../base/common/uri.js';
-import { getComparisonKey, isEqual } from '../../../../base/common/resources.js';
-import { localize } from '../../../../nls.js';
-import { ConfirmationOptionKind } from '../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
-import { getAutomationDisableConditionsError, getAutomationAfterDate, isAutomationDisableConditions, isAutomationAfterDateExpired } from '../../../../platform/agentHost/common/automationDisableConditions.js';
-import { type AutomationAfterDateCondition } from '../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
-import { validateAutomationRunAt } from '../../../../platform/agentHost/common/automationRequest.js';
-import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
-import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
-import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { AutomationInterval, AutomationTarget, AutomationWorkspaceIsolation, IAutomationDescriptor, IAutomationRun, IAutomationSchedule, IAutomationSessionTemplate, isAutomationModelConfiguration } from '../../../../workbench/contrib/chat/common/automations/automation.js';
-import { IAutomationRunDispatch, IAutomationRunner } from '../../../../workbench/contrib/chat/common/automations/automationRunner.js';
-import { type AutomationCatalogueState, type AutomationMutationGuard, AutomationMutationUncertainError, AutomationToolCatalog, AutomationSessionTemplateAuthorityError, AutomationUnavailableError, assertAutomationTargetAuthority, ConfigureAutomationToolReferenceName, IAutomationProviderConfiguration, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions, serializeAutomationEditableState } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
-import { ChatAutomationsEnabledContext, CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
-import { getAutomationCronValidationError } from '../../../../workbench/contrib/chat/common/automations/schedule.js';
-import { IChatAutomationConfiguredData } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { ChatPermissionLevel } from '../../../../workbench/contrib/chat/common/constants.js';
-import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
-import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { IPendingScheduledChatRequest, IScheduledChatsService } from '../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
-import { ISession } from '../../../../workbench/services/sessions/common/session.js';
-import { IProviderSessionType, ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { logAutomationConfigureOutcome } from './automationTelemetry.js';
+import { raceCancellation } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { MarkdownString } from '../../../../../base/common/htmlContent.js';
+import { DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
+import { localize } from '../../../../../nls.js';
+import { ConfirmationOptionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
+import { getAutomationDisableConditionsError, getAutomationAfterDate, isAutomationDisableConditions, isAutomationAfterDateExpired } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
+import { type AutomationAfterDateCondition } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
+import { validateAutomationRunAt } from '../../../../../platform/agentHost/common/automationRequest.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { AutomationInterval, AutomationTarget, AutomationWorkspaceIsolation, IAutomationDescriptor, IAutomationRun, IAutomationSchedule, IAutomationSessionTemplate, isAutomationModelConfiguration } from '../../../chat/common/automations/automation.js';
+import { IAutomationRunDispatch, IAutomationRunner } from '../../../chat/common/automations/automationRunner.js';
+import { type AutomationCatalogueState, type AutomationMutationGuard, AutomationMutationUncertainError, AutomationToolCatalog, AutomationSessionTemplateAuthorityError, AutomationUnavailableError, assertAutomationTargetAuthority, ConfigureAutomationToolReferenceName, IAutomationProviderConfiguration, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions, serializeAutomationEditableState } from '../../../chat/common/automations/automationService.js';
+import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../chat/common/automations/automationsEnabled.js';
+import { getAutomationCronValidationError } from '../../../chat/common/automations/schedule.js';
+import { IChatAutomationConfiguredData } from '../../../chat/common/chatService/chatService.js';
+import { ChatPermissionLevel } from '../../../chat/common/constants.js';
+import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
+import { ISessionsProvidersService } from '../sessionsProvidersService.js';
+import { IPendingScheduledChatRequest, IScheduledChatsService } from '../scheduledChatsService.js';
+import { ISession } from '../../../../services/sessions/common/session.js';
+import { IProviderSessionType, ISessionsManagementService } from '../../common/sessionsManagement.js';
 
 export const ListAutomationsToolId = 'vscode_listAutomations';
 export const ConfigureAutomationToolId = 'vscode_configureAutomation';
 export const RunAutomationToolId = 'vscode_runAutomation';
 export const DeleteAutomationToolId = 'vscode_deleteAutomation';
 
-const automationToolWhen = ContextKeyExpr.and(ChatContextKeys.enabled, ChatAutomationsEnabledContext);
+const automationToolWhen = ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.equals(`config.${CHAT_AUTOMATIONS_ENABLED_SETTING}`, true));
 const deleteAutomationConfirmationId = 'delete';
 const automationIntervals: readonly AutomationInterval[] = ['manual', 'once', 'hourly', 'daily', 'weekdays', 'weekly', 'cron'];
 const automationIsolationKinds: readonly AutomationWorkspaceIsolation['kind'][] = ['default', 'folder', 'worktree'];
@@ -1184,25 +1182,55 @@ The change uses the current tool-approval policy. When approval is required, the
 	}
 }
 
-export class AutomationToolsContribution extends Disposable implements IWorkbenchContribution {
+/** Registers the shared tools, acquiring a provider lease only when a window does not keep its providers registered. */
+export function registerAutomationTools(
+	toolsService: ILanguageModelToolsService,
+	instantiationService: IInstantiationService,
+	configurationService: IConfigurationService,
+	acquireProviders?: () => IDisposable,
+): IDisposable {
+	const registrations = new DisposableStore();
+	const withProviders = async <T>(token: CancellationToken, run: () => Promise<T>): Promise<T> => {
+		const hold = !token.isCancellationRequested && isAutomationsEnabled(configurationService) ? acquireProviders?.() : undefined;
+		try {
+			return await run();
+		} finally {
+			hold?.dispose();
+		}
+	};
 
-	static readonly ID = 'sessions.contrib.automationTools';
-
-	constructor(
-		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
-		@IInstantiationService instantiationService: IInstantiationService,
-	) {
-		super();
-
-		const listTool = instantiationService.createInstance(ListAutomationsTool);
-		const configureTool = instantiationService.createInstance(ConfigureAutomationTool);
-		const runTool = instantiationService.createInstance(RunAutomationTool);
-		const deleteTool = instantiationService.createInstance(DeleteAutomationTool);
-		this._register(toolsService.registerTool(listTool.getToolData(), listTool));
-		this._register(toolsService.registerTool(configureTool.getToolData(), configureTool));
-		this._register(toolsService.registerTool(runTool.getToolData(), runTool));
-		this._register(toolsService.registerTool(deleteTool.getToolData(), deleteTool));
+	for (const tool of [
+		instantiationService.createInstance(ListAutomationsTool),
+		instantiationService.createInstance(ConfigureAutomationTool),
+		instantiationService.createInstance(RunAutomationTool),
+		instantiationService.createInstance(DeleteAutomationTool),
+	]) {
+		registrations.add(toolsService.registerTool(tool.getToolData(), acquireProviders ? {
+			prepareToolInvocation: (context, token) => withProviders(token, () => tool.prepareToolInvocation(context, token)),
+			invoke: (invocation, countTokens, progress, token) => withProviders(token, () => tool.invoke(invocation, countTokens, progress, token)),
+		} : tool));
 	}
+	return registrations;
+}
+
+type AutomationConfigureOutcomeEvent = {
+	operation: 'create' | 'update' | 'unknown';
+	outcome: 'created' | 'updated' | 'blocked' | 'failed';
+};
+
+type AutomationConfigureOutcomeClassification = {
+	operation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether configureAutomation attempted a create, update, or could not parse the operation.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether configureAutomation created, updated, was blocked before persistence, or failed unexpectedly.' };
+	owner: 'ulugbekna';
+	comment: 'Tracks configureAutomation outcomes without collecting arguments, definition content, model IDs, paths, or Automation identifiers.';
+};
+
+function logAutomationConfigureOutcome(
+	telemetryService: ITelemetryService,
+	operation: AutomationConfigureOutcomeEvent['operation'],
+	outcome: AutomationConfigureOutcomeEvent['outcome'],
+): void {
+	telemetryService.publicLog2<AutomationConfigureOutcomeEvent, AutomationConfigureOutcomeClassification>('automation.configureOutcome', { operation, outcome });
 }
 
 function isAutomationsEnabled(configurationService: IConfigurationService): boolean {
