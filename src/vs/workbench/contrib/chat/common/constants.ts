@@ -213,6 +213,7 @@ export enum ChatConfiguration {
 	BtwTipEnabled = 'chat.btwTip.enabled',
 	AutomateTipEnabled = 'chat.automateTip.enabled',
 	SendInBackgroundTipEnabled = 'chat.sendInBackgroundTip.enabled',
+	ComputerUseTipEnabled = 'chat.computerUseTip.enabled',
 	CopilotCliCommandEnabled = 'chat.copilotCliCommand.enabled',
 
 	IncrementalRendering = 'chat.experimental.incrementalRendering.enabled',

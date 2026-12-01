@@ -53,6 +53,7 @@ import { SEND_IN_BACKGROUND_COMMAND_ID } from '../../../sessions/common/sessionC
 import { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../sessions/common/sessionConfig.js';
 import { ChatInputCanScheduleContext } from '../../../sessions/common/contextkeys.js';
 import { ChatAutomationsEnabledContext } from '../../common/automations/automationsEnabled.js';
+import { COPILOT_CLI_LOCAL_AH_SCHEME } from '../../browser/copilotCliEventsUri.js';
 
 class MockContextKeyServiceWithRulesMatching extends MockContextKeyService {
 	override contextMatchesRules(rules: ContextKeyExpression): boolean {
@@ -700,6 +701,110 @@ suite('ChatTipService', () => {
 		}
 
 		assert.deepStrictEqual(eligibility, [false, false, true, false, true, false, true, false, true, false, true]);
+	});
+
+	test('Computer Use tip is limited to local Copilot agent host chats with AI features whose host reports Computer Use off', () => {
+		const tip = TIP_CATALOG.find(tip => tip.id === 'tip.computerUse');
+		assert.ok(tip?.when);
+		const when = tip.when;
+		const sessionType = contextKeyService.createKey<string>(ChatContextKeys.chatSessionType.key, COPILOT_CLI_LOCAL_AH_SCHEME);
+		const availability = contextKeyService.createKey<string>(ChatContextKeys.computerUseAvailability.key, 'off');
+		const aiEnabled = contextKeyService.createKey<boolean>(ChatContextKeys.enabled.key, true);
+		const eligibility: Record<string, boolean> = { off: contextKeyService.contextMatchesRules(when) };
+		for (const state of ['on', 'blocked', 'notInstalled', '']) {
+			availability.set(state);
+			eligibility[`availability '${state}'`] = contextKeyService.contextMatchesRules(when);
+		}
+		availability.set('off');
+		for (const type of ['remote-myhost-copilotcli', 'copilotcli', localChatSessionType, 'agent-host-claude', '']) {
+			sessionType.set(type);
+			eligibility[`session '${type}'`] = contextKeyService.contextMatchesRules(when);
+		}
+		sessionType.set(COPILOT_CLI_LOCAL_AH_SCHEME);
+		aiEnabled.set(false);
+		eligibility['AI features disabled'] = contextKeyService.contextMatchesRules(when);
+
+		assert.deepStrictEqual({
+			eligibility,
+			message: tip.buildMessage({ keybindingService: upcastPartial<IKeybindingService>({ lookupKeybinding: () => undefined }), experimentalTipMessages: new Map() }).value,
+		}, {
+			eligibility: {
+				off: true,
+				[`availability 'on'`]: false,
+				[`availability 'blocked'`]: false,
+				[`availability 'notInstalled'`]: false,
+				[`availability ''`]: false,
+				[`session 'remote-myhost-copilotcli'`]: false,
+				[`session 'copilotcli'`]: false,
+				[`session 'local'`]: false,
+				[`session 'agent-host-claude'`]: false,
+				[`session ''`]: false,
+				'AI features disabled': false,
+			},
+			message: 'Working with an app that has no CLI or API? [Turn on Computer Use](command:workbench.action.chat.turnOnComputerUse "Turn On Computer Use") so Copilot can click and type in it.',
+		});
+	});
+
+	suite('Computer Use tip experiment', () => {
+		const treatment = `config.${ChatConfiguration.ComputerUseTipEnabled}`;
+
+		/** Shows the welcome tip of a local Copilot agent host chat in an arm, with every other tip but `keep` dismissed. */
+		function pick(enabled: boolean, options?: { readonly availability?: string; readonly dismissed?: boolean; readonly keep?: string }) {
+			configurationService = new class extends TestConfigurationService {
+				override inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
+					const inspected = super.inspect<T>(key, overrides);
+					return key === ChatConfiguration.ComputerUseTipEnabled ? { ...inspected, userValue: undefined, userLocalValue: undefined } : inspected;
+				}
+			}({ [ChatConfiguration.ComputerUseTipEnabled]: enabled });
+			instantiationService.stub(IConfigurationService, configurationService);
+			const telemetry = new TestExperimentTriggerTelemetryService();
+			instantiationService.stub(ITelemetryService, telemetry);
+			const dismissed = TIP_CATALOG.filter(tip => tip.id === 'tip.computerUse' ? options?.dismissed : tip.id !== options?.keep).map(tip => tip.id);
+			storageService.store('chat.tip.dismissed', JSON.stringify(dismissed), StorageScope.APPLICATION, StorageTarget.MACHINE);
+			contextKeyService.createKey(ChatContextKeys.chatSessionType.key, COPILOT_CLI_LOCAL_AH_SCHEME);
+			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
+			const availability = contextKeyService.createKey<string>(ChatContextKeys.computerUseAvailability.key, options?.availability ?? 'off');
+			const service = createService();
+			return { service, availability, telemetry, tip: service.getWelcomeTip(contextKeyService)?.id };
+		}
+
+		test('logs the trigger in both arms when the welcome pick lands on the tip, and only treatment shows it', () => {
+			const originalRandom = Math.random;
+			testDisposables.add(toDisposable(() => Math.random = originalRandom));
+			// Lands on the last of the remaining tips, which is the Computer Use tip while it is eligible.
+			Math.random = () => 0.9999;
+			const result = (enabled: boolean, options?: Parameters<typeof pick>[1]) => {
+				const { tip, telemetry } = pick(enabled, options);
+				return { tip, triggers: telemetry.triggers };
+			};
+
+			assert.deepStrictEqual({
+				treatment: result(true),
+				control: result(false),
+				treatmentAfterDismissal: result(true, { dismissed: true }),
+				controlWithAnotherTip: result(false, { keep: 'tip.attachFiles' }),
+				treatmentWhileOn: result(true, { availability: 'on', keep: 'tip.attachFiles' }),
+				controlWhileOn: result(false, { availability: 'on', keep: 'tip.attachFiles' }),
+			}, {
+				treatment: { tip: 'tip.computerUse', triggers: [treatment] },
+				control: { tip: undefined, triggers: [treatment] },
+				treatmentAfterDismissal: { tip: undefined, triggers: [treatment] },
+				controlWithAnotherTip: { tip: 'tip.attachFiles', triggers: [treatment] },
+				treatmentWhileOn: { tip: 'tip.attachFiles', triggers: [] },
+				controlWhileOn: { tip: 'tip.attachFiles', triggers: [] },
+			});
+		});
+
+		test('never reaches the tip through navigation in either arm', () => {
+			const navigation = (enabled: boolean) => {
+				const { service, availability, telemetry, tip } = pick(enabled, { availability: 'on', keep: 'tip.attachFiles' });
+				availability.set('off');
+				return { tip, hasMultipleTips: service.hasMultipleTips(), next: service.navigateToNextTip()?.id, previous: service.navigateToPreviousTip()?.id, triggers: telemetry.triggers };
+			};
+
+			const expected = { tip: 'tip.attachFiles', hasMultipleTips: false, next: undefined, previous: undefined, triggers: [] };
+			assert.deepStrictEqual({ treatment: navigation(true), control: navigation(false) }, { treatment: expected, control: expected });
+		});
 	});
 
 	test('records # file reference usage for attach files tip eligibility', () => {

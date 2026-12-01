@@ -9,7 +9,7 @@ import { ContextKeyExpr, ContextKeyExpression } from '../../../../platform/conte
 import { IsWebContext } from '../../../../platform/contextkey/common/contextkeys.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { MenuRegistry } from '../../../../platform/actions/common/actions.js';
-import { ChatConfiguration, ChatModeKind, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID } from '../common/constants.js';
+import { ChatConfiguration, ChatModeKind, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, TURN_ON_COMPUTER_USE_COMMAND_ID } from '../common/constants.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
 import { localChatSessionType } from '../common/chatSessionsService.js';
@@ -19,6 +19,7 @@ import { ChatInputCanScheduleContext, SessionIsCreatedContext } from '../../sess
 import { SEND_IN_BACKGROUND_COMMAND_ID } from '../../sessions/common/sessionCommands.js';
 import { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../sessions/common/sessionConfig.js';
 import { ChatAutomationsEnabledContext } from '../common/automations/automationsEnabled.js';
+import { COPILOT_CLI_LOCAL_AH_SCHEME } from './copilotCliEventsUri.js';
 import {
 	GENERATE_AGENT_COMMAND_ID,
 	GENERATE_AGENT_INSTRUCTIONS_COMMAND_ID,
@@ -505,6 +506,26 @@ export const TIP_CATALOG: readonly ITipDefinition[] = [
 		},
 		when: ChatContextKeys.chatSessionType.isEqualTo(localChatSessionType),
 		excludeWhenToolsInvoked: ['listDebugEvents'],
+	},
+	{
+		id: 'tip.computerUse',
+		tier: ChatTipTier.Qol,
+		experimentSetting: ChatConfiguration.ComputerUseTipEnabled,
+		buildMessage() {
+			return new MarkdownString(
+				localize(
+					'tip.computerUse',
+					"Working with an app that has no CLI or API? [Turn on Computer Use](command:{0} \"Turn On Computer Use\") so Copilot can click and type in it.",
+					TURN_ON_COMPUTER_USE_COMMAND_ID
+				)
+			);
+		},
+		// Only the local Agent Host publishes `off`, and only on macOS and Windows, which have a build of the plugin.
+		when: ContextKeyExpr.and(
+			ChatContextKeys.enabled,
+			ChatContextKeys.chatSessionType.isEqualTo(COPILOT_CLI_LOCAL_AH_SCHEME),
+			ChatContextKeys.computerUseAvailability.isEqualTo('off'),
+		),
 	},
 	{
 		id: 'tip.agentsWindow',
