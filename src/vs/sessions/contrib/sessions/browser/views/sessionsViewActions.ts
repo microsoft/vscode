@@ -261,14 +261,14 @@ registerAction2(class NewQuickChatAction extends Action2 {
 				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
 				when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext, EditorAreaFocusContext.negate()),
 			},
-			menu: [...[SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({
-				// The "+" on the always-visible in-list "Chats" section header.
+			menu: [{
+				// The "+" on the always-visible in-list "Chats" section header, not its context menu.
 				// Opens the composer; the session type is chosen via its inline picker.
-				id,
+				id: SessionSectionToolbarMenuId,
 				group: 'navigation',
 				order: 0,
 				when: ContextKeyExpr.and(QuickChatEnabledContext, ContextKeyExpr.equals(SessionSectionTypeContext.key, 'quickchats')),
-			})), {
+			}, {
 				id: Menus.SidebarSessionsNew,
 				group: '1_new',
 				order: 10,
