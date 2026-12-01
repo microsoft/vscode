@@ -130,7 +130,7 @@ export interface ISessionSection {
 	 * what opening the section opens, rather than the root folder. Unset for a session created for folders alone.
 	 */
 	readonly workspaceFile?: URI;
-	/** The workspace that a workspace row lists while Group by Workspace separates groups and workspaces. */
+	/** The workspace that a section of Group by Workspace lists: a row under the separate Workspaces header, or a section whose sessions are all in it. */
 	readonly workspace?: ISessionSectionWorkspace;
 }
 

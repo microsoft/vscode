@@ -19,6 +19,7 @@ import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../common/sessionComparison.js';
 import { InboxPriorityOrder } from '../../../common/sessionConfig.js';
 import { SessionInboxSection } from '../../../common/sessionInbox.js';
+import { IRecentSessionWorkspace } from '../../../common/sessionWorkspaces.js';
 
 suite('Sessions - SessionsListModel', () => {
 
@@ -110,6 +111,7 @@ suite('Sessions - SessionsListModel', () => {
 			separateGroupsAndWorkspaces: false,
 			listWorkspaces: undefined,
 			listedWorkspaceLabels: [],
+			labelWorkspaces: undefined,
 			scoped: false,
 			hasSessionScope: false,
 			appliesScopeFilters: false,
@@ -617,6 +619,48 @@ suite('Sessions - SessionsListModel', () => {
 			],
 			moreFolders: [],
 		});
+	});
+
+	test('gives a workspace section that lists by label its label\'s one workspace, unless a comparison in it is of another', () => {
+		const workspace = (name: string, extra?: Partial<IRecentSessionWorkspace>): IRecentSessionWorkspace => ({ uri: URI.file(`/workspaces/${name}`), name, folders: [URI.file(`/workspaces/${name}`)], owned: true, ...extra });
+		const known = [
+			workspace('Personal', { icon: 'comment', color: 'charts.blue' }),
+			workspace('Fresh'),
+			workspace('Repo'),
+		];
+		// A comparison in a folder that has the managed Repo workspace's name, whose sessions are not available
+		const comparisonGroup: ISessionGroup = { id: 'cmp-group', name: 'Compare', createdAt: NOW - 3_000 };
+		const comparison: ISessionComparison = {
+			id: 'cmp-1',
+			groupId: 'cmp-group',
+			title: 'Compare models',
+			prompt: 'test',
+			createdAt: NOW - 3_000,
+			workspace: URI.file('/elsewhere/Repo'),
+			participants: [{ id: 'p1', role: SessionComparisonParticipantRole.Attempt, sessionResource: URI.parse('session://test/missing'), harness: { providerId: 'p1', sessionTypeId: 't1', label: 'Harness' } }],
+		};
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Workspace,
+			sessions: [
+				createSession('personal', { workspaceLabel: 'Personal' }),
+				createSession('folder', { workspaceLabel: 'vscode' }),
+			],
+			listedWorkspaceLabels: ['Fresh', 'Repo'],
+			groups: createGroups([comparisonGroup]),
+			comparisons: [comparison],
+			labelWorkspaces: {
+				getWorkspace: uri => known.find(candidate => extUri.isEqual(candidate.uri, uri)),
+				getKey: uri => extUri.getComparisonKey(uri),
+				getSectionWorkspace: sectionId => known.find(candidate => `workspace:${candidate.name}` === sectionId),
+			},
+		}));
+
+		assert.deepStrictEqual(result.children.map(node => node.element).filter(isSessionSection).map(section => ({ id: section.id, workspace: section.workspace && { ...section.workspace, uri: section.workspace.uri.path } })), [
+			{ id: 'workspace:Fresh', workspace: { uri: '/workspaces/Fresh', icon: undefined, color: undefined, known: true } },
+			{ id: 'workspace:Personal', workspace: { uri: '/workspaces/Personal', icon: 'comment', color: 'charts.blue', known: true } },
+			{ id: 'workspace:Repo', workspace: undefined },
+			{ id: 'workspace:vscode', workspace: undefined },
+		]);
 	});
 
 	test('applies appliesScopeBarPick consistently to Inbox filtering and empty placeholder', () => {
