@@ -1036,6 +1036,7 @@
 		"--chat-window-frame-inset",
 		"--session-chat-base-height",
 		"--session-group-depth",
+		"--session-tag-color",
 		"--session-group-focus-foreground",
 		"--session-group-foreground",
 		"--session-group-hover-foreground",

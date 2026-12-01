@@ -113,6 +113,7 @@ import { IPinnedCanvas, PinnedCanvasState } from '../pinnedCanvases.js';
 import { SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
+import { getSessionTagColor, ISessionTagsEntry, SESSION_PRIORITY_COLORS } from '../sessionTagsService.js';
 
 export const SESSION_SHORTCUT_SECTION_TEMPLATE_ID = 'session-shortcut-section';
 export const SESSION_SHORTCUT_ROW_HEIGHT = 28;
@@ -337,6 +338,8 @@ export interface ISessionRowConfig {
 	readonly showMetadataWhileActive?: (session: ISession) => boolean;
 	readonly getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** The tags and priority of the tags prototype that the row shows. */
+	readonly getTagsAndPriority?: (session: ISession, reader: IReader | undefined) => ISessionTagsEntry | undefined;
 	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
 	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
 	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
@@ -351,6 +354,24 @@ export interface ISessionsTreeDelegateLayoutOptions {
 	readonly titleOnlyQuickChatRowHeight?: number;
 	/** The gap above a header, which its row's height includes; see {@link SESSION_SPACED_HEADER_CLASS}. */
 	readonly getHeaderGap?: (section: ISessionSection) => number;
+}
+
+/** Renders the priority and tags of the tags prototype as small labels, most urgent information first. */
+function renderSessionTagsAndPriority(container: HTMLElement, entry: ISessionTagsEntry): void {
+	if (entry.priority === undefined && entry.tags.length === 0) {
+		return;
+	}
+	const element = DOM.append(container, $('span.session-tags', { 'aria-hidden': 'true' }));
+	if (entry.priority !== undefined) {
+		const priority = DOM.append(element, $(`span.session-priority.session-priority-${entry.priority}`));
+		priority.textContent = `P${entry.priority}`;
+		priority.style.setProperty('--session-tag-color', asCssVariable(SESSION_PRIORITY_COLORS[entry.priority]));
+	}
+	for (const tag of entry.tags) {
+		const tagElement = DOM.append(element, $('span.session-tag'));
+		tagElement.textContent = `#${tag}`;
+		tagElement.style.setProperty('--session-tag-color', asCssVariable(getSessionTagColor(tag)));
+	}
 }
 
 //#region Tree Delegate
@@ -1906,6 +1927,11 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				appendSeparator();
 				const label = DOM.append(template.detailsRow, $('span.session-description', undefined, triage));
 				reader.store.add(this.hoverService.setupDelayedHoverAtMouse(label, { content: triage }));
+			}
+
+			const tagsAndPriority = this.rowConfig.getTagsAndPriority?.(element, reader);
+			if (tagsAndPriority) {
+				renderSessionTagsAndPriority(template.detailsRow, tagsAndPriority);
 			}
 
 			if (searchHint) {

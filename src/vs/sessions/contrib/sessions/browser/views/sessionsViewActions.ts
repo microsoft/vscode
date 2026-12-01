@@ -42,6 +42,7 @@ import { INewSessionComposerService } from '../../../../../workbench/contrib/ses
 import { AICustomizationManagementCommands } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 
 import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
+import '../../../../../workbench/contrib/sessions/browser/views/sessionsListTagActions.js';
 
 registerSessionsListActions();
 registerSessionsListReadStateActions();

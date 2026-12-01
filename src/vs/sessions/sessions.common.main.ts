@@ -503,6 +503,7 @@ import './contrib/providers/agentHost/browser/agentHostPolicyContinuationPresent
 import './contrib/providers/agentHost/browser/agentHostForkActions.js';
 import './contrib/chat/browser/customizationsDebugLog.contribution.js';
 import './contrib/providers/copilotChatSessions/browser/copilotChatSessions.contribution.js';
+import './contrib/providers/mockSessions/browser/mockSessions.contribution.js';
 import './contrib/sessions/browser/sessions.contribution.js';
 import '../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import './contrib/canvases/browser/pinnedCanvases.contribution.js';

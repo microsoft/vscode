@@ -827,6 +827,25 @@
 			text-overflow: ellipsis;
 		}
 
+		/* Priority and tags of the tags prototype: the priority stays, the tags give way when the row is narrow. */
+		.session-tags {
+			display: flex;
+			gap: var(--vscode-spacing-size40);
+			min-width: 0;
+			overflow: hidden;
+			white-space: nowrap;
+
+			.session-priority,
+			.session-tag {
+				color: var(--session-tag-color);
+			}
+
+			.session-priority {
+				flex-shrink: 0;
+				font-weight: 600;
+			}
+		}
+
 		.session-separator {
 			display: none;
 

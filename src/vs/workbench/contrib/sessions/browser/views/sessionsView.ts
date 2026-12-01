@@ -34,6 +34,8 @@ import { IViewPaneOptions, IViewPaneLocationColors, ViewPane } from '../../../..
 import { IViewDescriptorService } from '../../../../common/views.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { SESSIONS_PROTOTYPE_TAGS_SETTING } from '../sessionsPrototypes.js';
+import { SessionViewsBar } from './sessionViewsBar.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -738,6 +740,7 @@ export class SessionsView extends ViewPane {
 			? DOM.append(sessionsContent, $('.mobile-session-filter-chips-slot'))
 			: undefined;
 		const inboxScopeContainer = DOM.append(sessionsContent, $('.agent-sessions-inbox-scope-container'));
+		const viewsBarContainer = DOM.append(sessionsContent, $('.agent-sessions-views-bar-container'));
 
 		// Sessions List Control
 		this.sessionsControlContainer = DOM.append(sessionsContent, $('.agent-sessions-control-container'));
@@ -921,6 +924,8 @@ export class SessionsView extends ViewPane {
 			show: notice => listNotification.show(notice),
 		}));
 
+		this.createViewsBar(viewsBarContainer, sessionsControl, phoneLayout);
+
 		this.registerSessionFilters(sessionsControl);
 		this.registerScheduledFilter(sessionsControl);
 		this.registerArchivedFilter(sessionsControl);
@@ -1092,6 +1097,33 @@ export class SessionsView extends ViewPane {
 	get isHeaderInTitle(): boolean {
 		return this.headerInTitle;
 	}
+
+	/** The saved views of the tags prototype, as a row of tabs above the list. */
+	private createViewsBar(container: HTMLElement, sessionsControl: SessionsList, phoneLayout: boolean): void {
+		const tagsPrototype = observableConfigValue(SESSIONS_PROTOTYPE_TAGS_SETTING, false, this.configurationService);
+		const bar = this.viewsBar = this._register(this.instantiationService.createInstance(SessionViewsBar, container, {
+			countSessions: query => sessionsControl.countSessionsMatchingQuery(query),
+			onDidChangeSessions: sessionsControl.onDidUpdate,
+			getWorkspaceLabels: () => sessionsControl.getSessionWorkspaceLabels(),
+			focusList: () => sessionsControl.focus(),
+		}, derived(reader => tagsPrototype.read(reader) && !phoneLayout)));
+		let barHeight = -1;
+		const resizeObserver = this._register(new DOM.DisposableResizeObserver('SessionsView.viewsBar', entries => {
+			const height = entries[0]?.contentRect.height ?? 0;
+			if (height !== barHeight) {
+				barHeight = height;
+				this.layoutSidebarSplitView();
+				// The split view lays out its panes only when their sizes change, which the bar does not.
+				if (this.sessionsControlContainer) {
+					sessionsControl.layout(this.sessionsControlContainer.offsetHeight, this.currentBodyWidth);
+				}
+			}
+		}, DOM.getWindow(bar.element)));
+		this._register(resizeObserver.observe(bar.element));
+	}
+
+	/** The views bar of the tags prototype, when the view shows one. */
+	viewsBar: SessionViewsBar | undefined;
 
 	private createSessionsHeader(parent: HTMLElement, phoneLayout: boolean, disposables: DisposableStore): ISessionsHeaderElements {
 		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown());
