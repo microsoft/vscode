@@ -19031,7 +19031,7 @@ suite('CopilotAgent', () => {
 			assert.strictEqual(getCreatedClientOptions(agent).at(-1)?.runtime?.env?.['ANTHROPIC_ADVISOR'], 'true');
 		});
 
-		test('allows repository-size-gated tgrep by default and ignores the removed opt-out', async () => {
+		test('allows repository-size-gated tgrep by default, honors the indexed search opt-out, and ignores the removed tgrep key', async () => {
 			const readTgrepEnv = async (rootConfig: Record<string, unknown>) => {
 				const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), rootConfig });
 				try {
@@ -19046,11 +19046,26 @@ suite('CopilotAgent', () => {
 
 			assert.deepStrictEqual({
 				default: await readTgrepEnv({}),
+				optOut: await readTgrepEnv({ [CopilotCliConfigKey.IndexedSearch]: false }),
 				legacyOptOut: await readTgrepEnv({ tgrep: false }),
 			}, {
 				default: { useTgrep: undefined, useBuiltinRipgrep: undefined },
+				optOut: { useTgrep: 'false', useBuiltinRipgrep: 'false' },
 				legacyOptOut: { useTgrep: undefined, useBuiltinRipgrep: undefined },
 			});
+		});
+
+		test('restarts the client with indexed search disabled when the opt-out changes', async () => {
+			const client = new TestCopilotClient([]);
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			await agent.listChatsToMigrate();
+
+			configurationService.updateRootConfig({ [CopilotCliConfigKey.IndexedSearch]: false });
+			await agent.listChatsToMigrate();
+
+			assert.deepStrictEqual(getCreatedClientOptions(agent).map(options => options.runtime?.env?.['USE_TGREP']), [undefined, 'false']);
 		});
 
 		test('publishes only the HydraFusion models CAPI\'s tiers let the account run, and none once CAPI provides no tiers', async () => {

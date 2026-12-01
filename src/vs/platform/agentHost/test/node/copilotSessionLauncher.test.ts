@@ -4917,16 +4917,19 @@ suite('CopilotSessionLauncher resume config', () => {
 		});
 	});
 
-	test('enables repository-size-gated tgrep by default and ignores the removed opt-out', async () => {
+	test('enables repository-size-gated tgrep by default, honors the indexed search opt-out, and ignores the removed tgrep key', async () => {
 		const store = disposables.add(new DisposableStore());
 		const defaultConfig = await buildResumeConfig(createLauncher(store, {}), { id: 'gpt-5' });
+		const optOut = await buildResumeConfig(createLauncher(store, { [CopilotCliConfigKey.IndexedSearch]: false }), { id: 'gpt-5' });
 		const legacyOptOut = await buildResumeConfig(createLauncher(store, { tgrep: false }), { id: 'gpt-5' });
 
 		assert.deepStrictEqual({
 			default: defaultConfig.experiments?.flags?.TGREP,
+			optOut: optOut.experiments?.flags?.TGREP,
 			legacyOptOut: legacyOptOut.experiments?.flags?.TGREP,
 		}, {
 			default: true,
+			optOut: false,
 			legacyOptOut: true,
 		});
 	});
