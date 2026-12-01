@@ -44,11 +44,11 @@ const MIN_ICON_CONTRAST = 3;
 
 /**
  * The CSS color to draw a workspace icon in: a theme color, or a custom color where it is readable on the surfaces
- * that workspace icons show on, otherwise the foreground. High contrast themes always use the foreground.
- * Each surface lists the background colors painted there, from top to bottom; translucent layers are composited onto
+ * that workspace icons show on, otherwise the fallback (the foreground by default). High contrast themes always use
+ * the fallback. Each surface lists the background colors painted there, from top to bottom; translucent layers are composited onto
  * the layers below them and finally onto the editor background.
  */
-export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, surfaces: readonly (readonly string[])[] = [[SIDE_BAR_BACKGROUND], [quickInputBackground], [inputBackground], [editorBackground]]): string | undefined {
+export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, surfaces: readonly (readonly string[])[] = [[SIDE_BAR_BACKGROUND], [quickInputBackground], [inputBackground], [editorBackground]], fallback = asCssVariable(foreground)): string | undefined {
 	if (!color) {
 		return undefined;
 	}
@@ -56,7 +56,7 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 		return asCssVariable(color);
 	}
 	if (isHighContrast(theme.type)) {
-		return asCssVariable(foreground);
+		return fallback;
 	}
 	const value = Color.fromHex(color);
 	const editor = theme.getColor(editorBackground);
@@ -71,7 +71,7 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 		}
 		return !background || value.getContrastRatio(background) >= MIN_ICON_CONTRAST;
 	});
-	return readable ? color : asCssVariable(foreground);
+	return readable ? color : fallback;
 }
 
 /** The icon of a workspace: the registered icon it keeps, otherwise a folder. */

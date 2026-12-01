@@ -6,6 +6,10 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { CommandCenterLabel } from '../../../../browser/parts/titlebar/commandCenterLabel.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -301,7 +305,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 			await changes(window.title, () => window.workspaces.set([], undefined));
 
 			assert.deepStrictEqual({ colors, fallbackIcon: window.title.sessionWorkspaceTitle?.icon?.id, fallbackColor: window.title.sessionWorkspaceTitle?.color }, {
-				colors: ['#0000ff', 'var(--vscode-foreground)', 'var(--vscode-foreground)', 'var(--vscode-foreground)'],
+				colors: ['#0000ff', 'inherit', 'inherit', 'inherit'],
 				fallbackIcon: Codicon.folder.id,
 				fallbackColor: undefined,
 			});
@@ -326,7 +330,33 @@ suite('Folder Location in Window Title and Command Center', () => {
 				colors.push(window.title.sessionWorkspaceTitle?.color);
 			}
 
-			assert.deepStrictEqual(colors, ['var(--vscode-foreground)', 'var(--vscode-foreground)', '#ffffff']);
+			assert.deepStrictEqual(colors, ['inherit', 'inherit', '#ffffff']);
+		});
+
+		test('a workspace icon whose custom color is not readable is painted in the command center foreground', async () => {
+			const uri = URI.file('/work/Personal.code-workspace');
+			const window = createModeWindowTitle({ id: 'workspace', configPath: uri });
+			window.workspaces.set([{ uri, name: 'Personal', folders: [repository, worktree], owned: false, icon: Codicon.beaker.id, color: '#ffffff' }], undefined);
+			await window.setActive(true);
+			await changes(window.title, () => window.themeService.setTheme(new TestColorTheme({
+				'titleBar.activeBackground': '#000000',
+				'titleBar.inactiveBackground': '#000000',
+				'commandCenter.background': '#ffffff',
+				'commandCenter.activeBackground': '#ffffff',
+			}, ColorScheme.DARK)));
+
+			const commandCenter = mainWindow.document.createElement('div');
+			commandCenter.style.cssText = 'color: rgb(0, 0, 0); --vscode-foreground: rgb(255, 255, 255);';
+			const element = commandCenter.appendChild(mainWindow.document.createElement('div'));
+			mainWindow.document.body.appendChild(commandCenter);
+			disposables.add(toDisposable(() => commandCenter.remove()));
+			const hoverService = new class extends mock<IHoverService>() {
+				override setupManagedHover() { return toDisposable(() => { }) as ReturnType<IHoverService['setupManagedHover']>; }
+			}();
+			const label = disposables.add(new CommandCenterLabel(element, {} as IHoverDelegate, undefined, hoverService));
+			label.update('Personal', undefined, window.title.sessionWorkspaceTitle);
+
+			assert.strictEqual(mainWindow.getComputedStyle(element.querySelector('.codicon-beaker')!).color, 'rgb(0, 0, 0)');
 		});
 	});
 

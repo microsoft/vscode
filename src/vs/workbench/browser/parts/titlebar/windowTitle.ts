@@ -62,7 +62,10 @@ export const defaultWindowTitle = (() => {
 })();
 export const defaultWindowTitleSeparator = isMacintosh ? ' \u2014 ' : ' - ';
 
-/** The backgrounds that the command center paints at rest and on hover, over the active and the inactive title bar. */
+/**
+ * The backgrounds that the command center paints at rest and on hover, over the active and the inactive title bar.
+ * A workspace icon whose custom color is not readable on them inherits the command center's own foreground.
+ */
 const COMMAND_CENTER_SURFACES = [
 	[COMMAND_CENTER_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND],
 	[COMMAND_CENTER_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND],
@@ -189,7 +192,7 @@ export class WindowTitle extends Disposable {
 				return {
 					label: workspace ? localize('commandCenterWorkspace', "{0} (Workspace)", workspace.name) : this.labelService.getWorkspaceLabel(windowWorkspace),
 					icon: getSessionWorkspaceIcon(workspace?.icon),
-					color: getSessionWorkspaceCssColor(workspace?.color, themeService.getColorTheme(), COMMAND_CENTER_SURFACES),
+					color: getSessionWorkspaceCssColor(workspace?.color, themeService.getColorTheme(), COMMAND_CENTER_SURFACES, 'inherit'),
 					branch: undefined,
 				};
 			}
