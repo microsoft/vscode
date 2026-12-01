@@ -384,12 +384,44 @@ function migrateSyncedGroupsState(syncedRaw: string, raw: string | undefined): I
 	return { value: JSON.stringify({ groups: [], membership: {}, ...local, [EXPLICITLY_UNGROUPED_FIELD]: ungrouped }), userMade: false };
 }
 
+function getRecord<T>(record: unknown): Record<string, T> {
+	return record && typeof record === 'object' ? record as Record<string, T> : {};
+}
+
+/**
+ * Adds the groups that a profile's state has to the device's. Where both place the same session,
+ * section, appearance or order, the device's wins, and a session either left ungrouped stays so.
+ */
+function mergeGroupsState(profileRaw: string, raw: string | undefined): IMigratedSessionsListState {
+	const profile = parseGroupsState(profileRaw);
+	const device = parseGroupsState(raw);
+	if (!profile) {
+		return { value: raw, userMade: isUserMadeGroupsState(device) };
+	}
+	const deviceGroups = Array.isArray(device?.groups) ? device.groups : [];
+	const deviceGroupIds = new Set(deviceGroups.map(group => group.id));
+	const profileGroups = Array.isArray(profile.groups) ? profile.groups.filter(group => !deviceGroupIds.has(group.id)) : [];
+	const ungrouped = new Set([...getExplicitlyUngroupedSessionIds(device), ...getExplicitlyUngroupedSessionIds(profile)]);
+	const membership = { ...getRecord<string>(profile.membership), ...getRecord<string>(device?.membership) };
+	for (const sessionId of ungrouped) {
+		delete membership[sessionId];
+	}
+	const state: ISerializedState = {
+		groups: [...deviceGroups, ...profileGroups],
+		membership,
+		sectionMembership: { ...getRecord<string>(profile.sectionMembership), ...getRecord<string>(device?.sectionMembership) },
+		sectionAppearance: { ...getRecord<ISessionGroupAppearance>(profile.sectionAppearance), ...getRecord<ISessionGroupAppearance>(device?.sectionAppearance) },
+		[EXPLICITLY_UNGROUPED_FIELD]: [...ungrouped],
+		subgroupOrders: { ...getRecord<readonly string[]>(profile.subgroupOrders), ...getRecord<readonly string[]>(device?.subgroupOrders) },
+	};
+	return { value: JSON.stringify(state), userMade: isUserMadeGroupsState(state) };
+}
+
 export class SessionGroupsService extends Disposable implements ISessionGroupsService {
 
 	declare readonly _serviceBrand: undefined;
 
-	private static readonly STORAGE_KEY = 'sessionsListControl.sharedGroups';
-	private static readonly PROFILE_STORAGE_KEY = 'sessionsListControl.localGroups';
+	private static readonly STORAGE_KEY = 'sessionsListControl.localGroups';
 	private static readonly LEGACY_SYNCED_STORAGE_KEY = 'sessionsListControl.groups';
 
 	private readonly _onDidChange = this._register(new Emitter<ISessionGroupsChangeEvent>());
@@ -1181,7 +1213,7 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 	}
 
 	private load(): void {
-		const raw = readMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.PROFILE_STORAGE_KEY, SessionGroupsService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedGroupsState);
+		const raw = readMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedGroupsState, mergeGroupsState);
 		if (!raw) {
 			return;
 		}

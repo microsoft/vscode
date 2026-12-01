@@ -7,7 +7,7 @@ import { Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IStorageService, IApplicationStorageValueChangeEvent, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 
-/** Sessions list state that combines the value older builds synced with the device's own. */
+/** Sessions list state that combines a value of older builds with the device's own. */
 export interface IMigratedSessionsListState {
 	/** The state to use and keep on the device, or `undefined` for none. */
 	readonly value: string | undefined;
@@ -19,29 +19,41 @@ export interface IMigratedSessionsListState {
  * Reads Sessions list state that every window on this device shares and that stays on this device:
  * {@link storeMachineSessionsListState} stores it under `key` in the application with
  * {@link StorageTarget.MACHINE}, so it does not depend on the window's profile and Settings Sync
- * does not roam it. `key` must differ from `profileKey`: the default profile's storage is the
- * application's.
+ * does not roam it.
  *
- * Older builds kept the state per profile under `profileKey`, and before that as user state under
- * `legacySyncedKey`, which Settings Sync roamed across devices. Until the device owns its state,
- * each read combines the state of the window's profile, which itself combines the profile's legacy
- * value as older builds did, with the device's bookkeeping through `migrate`. `migrate` adopts a
- * previous value that holds anything the user made, which makes the device own its state, and may
- * keep bookkeeping, which older builds also stored alone, without doing so. Once the device owns
- * its state, emptying that state does not bring a previous value back. Previous values are left in
- * place for older builds: removing the legacy value would sync the removal to devices that still
- * run them, which would then lose their state.
+ * Older builds kept the state under the same key per profile. The default profile's storage is
+ * the application's, so its state is already shared. Each other profile's state is merged into
+ * the shared state through `merge` once, the first time a window of the profile reads it.
+ *
+ * Before that, the state was user state under `legacySyncedKey`, which Settings Sync roamed
+ * across devices. Until the device owns its state, each read combines the window's profile's
+ * legacy value with the device's value through `migrate`, also when Settings Sync downloads the
+ * legacy value after an earlier read. `migrate` and `merge` adopt a value that holds anything the
+ * user made, which makes the device own its state, and may keep bookkeeping, which older builds
+ * also stored alone, without doing so. Once the device owns its state, emptying that state does
+ * not bring a previous value back. Previous values are left in place for older builds: removing
+ * the legacy value would sync the removal to devices that still run them, which would then lose
+ * their state.
  */
-export function readMachineSessionsListState(storageService: IStorageService, key: string, profileKey: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
-	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false)) {
-		return storageService.get(key, StorageScope.APPLICATION);
+export function readMachineSessionsListState(storageService: IStorageService, key: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState, merge: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
+	if (!storageService.getBoolean(getMergedProfileKey(key), StorageScope.PROFILE, false)) {
+		const profileValue = storageService.get(key, StorageScope.PROFILE);
+		const value = readDeviceValue(storageService, key);
+		if (profileValue !== undefined && profileValue !== value) {
+			const merged = merge(profileValue, value);
+			storeMachineSessionsListState(storageService, key, merged.value, merged.userMade);
+		}
+		storageService.store(getMergedProfileKey(key), true, StorageScope.PROFILE, StorageTarget.MACHINE);
 	}
-	const value = storageService.get(key, StorageScope.APPLICATION) ?? storageService.get(getBookkeepingKey(key), StorageScope.APPLICATION);
-	const profileValue = readProfileSessionsListState(storageService, profileKey, legacySyncedKey, migrate);
-	if (profileValue === undefined) {
+	const value = readDeviceValue(storageService, key);
+	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false)) {
 		return value;
 	}
-	const migrated = migrate(profileValue, value);
+	const legacyValue = storageService.get(legacySyncedKey, StorageScope.PROFILE);
+	if (legacyValue === undefined) {
+		return value;
+	}
+	const migrated = migrate(legacyValue, value);
 	storeMachineSessionsListState(storageService, key, migrated.value, migrated.userMade);
 	return migrated.value;
 }
@@ -78,14 +90,12 @@ export function onDidChangeMachineSessionsListStateExternally(storageService: IS
 	), e => !!e.external, disposables);
 }
 
-/** The state that older builds kept per profile, combined with the profile's legacy synced value as they did. */
-function readProfileSessionsListState(storageService: IStorageService, profileKey: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
-	const value = storageService.get(profileKey, StorageScope.PROFILE);
-	if (storageService.getBoolean(getOwnedKey(profileKey), StorageScope.PROFILE, false)) {
-		return value;
+/** The device's state. Until the device owns it, its bookkeeping, or what older builds of the default profile stored. */
+function readDeviceValue(storageService: IStorageService, key: string): string | undefined {
+	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false)) {
+		return storageService.get(key, StorageScope.APPLICATION);
 	}
-	const legacyValue = storageService.get(legacySyncedKey, StorageScope.PROFILE);
-	return legacyValue === undefined ? value : migrate(legacyValue, value).value;
+	return storageService.get(getBookkeepingKey(key), StorageScope.APPLICATION) ?? storageService.get(key, StorageScope.APPLICATION);
 }
 
 function getOwnedKey(key: string): string {
@@ -94,4 +104,8 @@ function getOwnedKey(key: string): string {
 
 function getBookkeepingKey(key: string): string {
 	return `${key}.bookkeeping`;
+}
+
+function getMergedProfileKey(key: string): string {
+	return `${key}.mergedIntoApplication`;
 }

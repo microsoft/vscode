@@ -121,12 +121,39 @@ function migrateSyncedOrderState(syncedRaw: string, raw: string | undefined): IM
 	return { value: raw, userMade: false };
 }
 
+function parseOrderState(raw: string | undefined): Partial<ISerializedState> | undefined {
+	if (raw === undefined) {
+		return undefined;
+	}
+	try {
+		const state: unknown = JSON.parse(raw);
+		return state && typeof state === 'object' ? state as Partial<ISerializedState> : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function getStrings(values: unknown): string[] {
+	return Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
+}
+
+/** Adds the sections that a profile's order has to the device's order, after the device's own. */
+function mergeOrderState(profileRaw: string, raw: string | undefined): IMigratedSessionsListState {
+	const profile = parseOrderState(profileRaw);
+	const device = parseOrderState(raw);
+	const state: ISerializedState = {
+		order: [...new Set([...getStrings(device?.order), ...getStrings(profile?.order)])],
+		promoted: [...new Set([...getStrings(device?.promoted), ...getStrings(profile?.promoted)])],
+	};
+	const userMade = isUserMadeOrderState(state);
+	return { value: userMade ? JSON.stringify(state) : raw, userMade };
+}
+
 export class SessionSectionOrderService extends Disposable implements ISessionSectionOrderService {
 
 	declare readonly _serviceBrand: undefined;
 
-	private static readonly STORAGE_KEY = 'sessionsListControl.sharedSectionOrder';
-	private static readonly PROFILE_STORAGE_KEY = 'sessionsListControl.localSectionOrder';
+	private static readonly STORAGE_KEY = 'sessionsListControl.localSectionOrder';
 	private static readonly LEGACY_SYNCED_STORAGE_KEY = 'sessionsListControl.sectionOrder';
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
@@ -233,7 +260,7 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 	}
 
 	private load(): void {
-		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.PROFILE_STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState);
+		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState, mergeOrderState);
 		if (!raw) {
 			return;
 		}

@@ -379,9 +379,9 @@ suite('SessionGroupsService', () => {
 
 	/** Moves the stored groups state to where an older build, which Settings Sync roamed it from, stored it. */
 	function storeAsOlderBuild(): void {
-		const state = storageService.get('sessionsListControl.sharedGroups', StorageScope.APPLICATION);
-		storageService.remove('sessionsListControl.sharedGroups', StorageScope.APPLICATION);
-		storageService.remove('sessionsListControl.sharedGroups.ownedByDevice', StorageScope.APPLICATION);
+		const state = storageService.get('sessionsListControl.localGroups', StorageScope.APPLICATION);
+		storageService.remove('sessionsListControl.localGroups', StorageScope.APPLICATION);
+		storageService.remove('sessionsListControl.localGroups.ownedByDevice', StorageScope.APPLICATION);
 		storageService.store('sessionsListControl.groups', state, StorageScope.PROFILE, StorageTarget.USER);
 	}
 
@@ -628,7 +628,7 @@ suite('SessionGroupsService', () => {
 		service.setSectionColor('workspace:Workspace', undefined);
 		assert.deepStrictEqual({
 			appearance: service.getSectionAppearance('workspace:Workspace'),
-			stored: storageService.get('sessionsListControl.sharedGroups', StorageScope.APPLICATION),
+			stored: storageService.get('sessionsListControl.localGroups', StorageScope.APPLICATION),
 			events,
 		}, { appearance: undefined, stored: undefined, events: [false, false, false, false] });
 	});
@@ -790,7 +790,7 @@ suite('SessionGroupsService', () => {
 	});
 
 	test('loads pre-feature group state without explicit ungrouped data', () => {
-		storageService.store('sessionsListControl.sharedGroups', JSON.stringify({
+		storageService.store('sessionsListControl.localGroups', JSON.stringify({
 			groups: [{ id: 'legacy-group', name: 'Legacy', createdAt: 1 }],
 			membership: { s1: 'legacy-group' },
 		}), StorageScope.APPLICATION, StorageTarget.MACHINE);
@@ -850,16 +850,16 @@ suite('SessionGroupsService', () => {
 			afterDeleting,
 			synced: [deviceStorage.get('sessionsListControl.groups', StorageScope.PROFILE), deviceStorage.get('sessionsListControl.sectionOrder', StorageScope.PROFILE)],
 		}, {
-			beforeSync: { group: undefined, order: ['group:work', 'workspace:vscode'], onDevice: ['sessionsListControl.sharedGroups.bookkeeping'] },
+			beforeSync: { group: undefined, order: ['group:work', 'workspace:vscode'], onDevice: ['sessionsListControl.localGroups.bookkeeping'] },
 			afterSync: {
 				group: 'work',
 				order: ['workspace:vscode', 'group:work'],
-				onDevice: ['sessionsListControl.sharedGroups', 'sessionsListControl.sharedGroups.ownedByDevice', 'sessionsListControl.sharedSectionOrder', 'sessionsListControl.sharedSectionOrder.ownedByDevice'],
+				onDevice: ['sessionsListControl.localGroups', 'sessionsListControl.localGroups.ownedByDevice', 'sessionsListControl.localSectionOrder', 'sessionsListControl.localSectionOrder.ownedByDevice'],
 			},
 			afterDeleting: {
 				group: undefined,
 				order: ['group:work', 'workspace:vscode'],
-				onDevice: ['sessionsListControl.sharedGroups', 'sessionsListControl.sharedGroups.ownedByDevice', 'sessionsListControl.sharedSectionOrder.ownedByDevice'],
+				onDevice: ['sessionsListControl.localGroups', 'sessionsListControl.localGroups.ownedByDevice', 'sessionsListControl.localSectionOrder.ownedByDevice'],
 			},
 			synced: [syncedGroups, syncedOrder],
 		});
@@ -873,32 +873,35 @@ suite('SessionGroupsService', () => {
 		assert.deepStrictEqual(loadDevice(deviceStorage).groups.getGroups().map(group => group.name), ['Local']);
 	});
 
-	test('every window shares the groups and top-level order, which the first window to load adopts once from its profile', () => {
+	test('every window shares the groups and top-level order, into which each profile\'s groups and order are merged once', () => {
 		const deviceStorage = disposables.add(new InMemoryStorageService());
 		// The default profile's storage is the application's, where an older build kept the default profile's groups.
-		deviceStorage.store('sessionsListControl.localGroups', JSON.stringify({ groups: [{ id: 'Default', name: 'Default', createdAt: 1 }], membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		deviceStorage.store('sessionsListControl.localGroups', JSON.stringify({ groups: [{ id: 'Default', name: 'Default', createdAt: 1 }], membership: { s2: 'Default' } }), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		deviceStorage.store('sessionsListControl.localGroups.ownedByDevice', true, StorageScope.APPLICATION, StorageTarget.MACHINE);
-		const storeInProfile = (groupName: string, sectionId: string) => {
-			deviceStorage.store('sessionsListControl.localGroups', JSON.stringify({ groups: [{ id: groupName, name: groupName, createdAt: 1 }], membership: { s1: groupName } }), StorageScope.PROFILE, StorageTarget.MACHINE);
-			deviceStorage.store('sessionsListControl.localGroups.ownedByDevice', true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		/** Starts a window of a profile whose older build kept a group `groupName` with session s1, ordered after `sectionId`. */
+		const loadProfileWindow = (groupName: string, sectionId: string) => {
+			for (const key of ['sessionsListControl.localGroups.mergedIntoApplication', 'sessionsListControl.localSectionOrder.mergedIntoApplication']) {
+				deviceStorage.remove(key, StorageScope.PROFILE);
+			}
+			deviceStorage.store('sessionsListControl.localGroups', JSON.stringify({ groups: [{ id: groupName, name: groupName, createdAt: 2 }], membership: { s1: groupName } }), StorageScope.PROFILE, StorageTarget.MACHINE);
 			deviceStorage.store('sessionsListControl.localSectionOrder', JSON.stringify({ order: [sectionId, `group:${groupName}`], promoted: [] }), StorageScope.PROFILE, StorageTarget.MACHINE);
-			deviceStorage.store('sessionsListControl.localSectionOrder.ownedByDevice', true, StorageScope.PROFILE, StorageTarget.MACHINE);
+			return loadDevice(deviceStorage);
 		};
 		const describeWindow = ({ groups, order }: ReturnType<typeof loadDevice>) => ({
-			groups: groups.getGroups().map(group => group.name),
-			group: groups.getGroupOfSession('s1'),
-			order: order.resolveOrder(['group:Profile', 'group:Other', 'workspace:vscode']),
+			groups: groups.getGroups().map(group => group.name).sort(),
+			membership: ['s1', 's2'].map(sessionId => groups.getGroupOfSession(sessionId)),
+			order: order.capturePositions([]).order,
 		});
 
-		storeInProfile('Profile', 'workspace:vscode');
-		const first = describeWindow(loadDevice(deviceStorage));
-		// A window of another profile, whose older build kept other groups.
-		storeInProfile('Other', 'group:Profile');
-		const other = describeWindow(loadDevice(deviceStorage));
+		const agents = describeWindow(loadProfileWindow('Agents', 'workspace:vscode'));
+		const other = describeWindow(loadProfileWindow('Other', 'group:Agents'));
+		// A later window of the same profile does not merge its older state again.
+		const reloaded = describeWindow(loadDevice(deviceStorage));
 
-		assert.deepStrictEqual({ first, other }, {
-			first: { groups: ['Profile'], group: 'Profile', order: ['workspace:vscode', 'group:Profile', 'group:Other'] },
-			other: { groups: ['Profile'], group: 'Profile', order: ['workspace:vscode', 'group:Profile', 'group:Other'] },
+		assert.deepStrictEqual({ agents, other, reloaded }, {
+			agents: { groups: ['Agents', 'Default'], membership: ['Agents', 'Default'], order: ['workspace:vscode', 'group:Agents'] },
+			other: { groups: ['Agents', 'Default', 'Other'], membership: ['Agents', 'Default'], order: ['workspace:vscode', 'group:Agents', 'group:Other'] },
+			reloaded: { groups: ['Agents', 'Default', 'Other'], membership: ['Agents', 'Default'], order: ['workspace:vscode', 'group:Agents', 'group:Other'] },
 		});
 	});
 
@@ -922,12 +925,12 @@ suite('SessionGroupsService', () => {
 
 	test('a window keeps the sessions that another open window left ungrouped before the device has groups', () => {
 		// Another window records that its archived session left its group.
-		storageService.store('sessionsListControl.sharedGroups.bookkeeping', JSON.stringify({ groups: [], membership: {}, explicitlyUngroupedSessionIds: ['other'] }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+		storageService.store('sessionsListControl.localGroups.bookkeeping', JSON.stringify({ groups: [], membership: {}, explicitlyUngroupedSessionIds: ['other'] }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
 		const archived = createSession('archived', true);
 		sessions = [archived];
 		sessionsChangedEmitter.fire({ added: [archived], removed: [], changed: [] });
 
-		assert.deepStrictEqual(JSON.parse(storageService.get('sessionsListControl.sharedGroups.bookkeeping', StorageScope.APPLICATION) ?? '{}').explicitlyUngroupedSessionIds.sort(), ['archived', 'other']);
+		assert.deepStrictEqual(JSON.parse(storageService.get('sessionsListControl.localGroups.bookkeeping', StorageScope.APPLICATION) ?? '{}').explicitlyUngroupedSessionIds.sort(), ['archived', 'other']);
 	});
 
 	test('a window takes the groups and top-level order that another window stores', () => {
@@ -942,8 +945,8 @@ suite('SessionGroupsService', () => {
 		// This window still sees s4 archived, which the other window unarchived.
 		sessions = [createSession('s4', true)];
 		// Another window deletes a group, moves sessions, and orders the sections.
-		storageService.store('sessionsListControl.sharedGroups', JSON.stringify({ groups: [kept], membership: { s1: kept.id, s3: kept.id, s4: kept.id } }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
-		storageService.store('sessionsListControl.sharedSectionOrder', JSON.stringify({ order: ['workspace:vscode', getSessionGroupSectionId(kept.id)], promoted: [] }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+		storageService.store('sessionsListControl.localGroups', JSON.stringify({ groups: [kept], membership: { s1: kept.id, s3: kept.id, s4: kept.id } }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+		storageService.store('sessionsListControl.localSectionOrder', JSON.stringify({ order: ['workspace:vscode', getSessionGroupSectionId(kept.id)], promoted: [] }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
 
 		assert.deepStrictEqual({
 			groups: service.getGroups().map(group => group.name),
@@ -988,7 +991,7 @@ suite('SessionGroupsService', () => {
 
 	/** Replaces the service with one that loads the given groups. */
 	function loadGroups(groups: readonly { readonly id: string; readonly name: string; readonly createdAt: number; readonly parentId?: string }[]): void {
-		storageService.store('sessionsListControl.sharedGroups', JSON.stringify({ groups, membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		storageService.store('sessionsListControl.localGroups', JSON.stringify({ groups, membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		service.dispose();
 		service = disposables.add(instantiationService.createInstance(SessionGroupsService));
 	}
@@ -1246,7 +1249,7 @@ suite('SessionGroupsService', () => {
 	});
 
 	test('loading makes groups whose stored parent is missing or loops back top-level groups', () => {
-		storageService.store('sessionsListControl.sharedGroups', JSON.stringify({
+		storageService.store('sessionsListControl.localGroups', JSON.stringify({
 			groups: [
 				{ id: 'orphan', name: 'Orphan', createdAt: 1, parentId: 'missing' },
 				{ id: 'a', name: 'A', createdAt: 2, parentId: 'b' },
@@ -1709,7 +1712,7 @@ suite('SessionGroupsService', () => {
 			moveInto(promoted, source);
 			sessions = [source];
 			const reloaded = disposables.add(instantiationService.createInstance(SessionGroupsService));
-			const stored = JSON.parse(storageService.get('sessionsListControl.sharedGroups', StorageScope.APPLICATION) ?? '{}');
+			const stored = JSON.parse(storageService.get('sessionsListControl.localGroups', StorageScope.APPLICATION) ?? '{}');
 
 			assert.deepStrictEqual({
 				afterPromote,
