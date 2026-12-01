@@ -390,9 +390,10 @@ suite('SessionsWindowScopeController', () => {
 		});
 	});
 
-	test('a multi-root window in Agents mode lists the sessions of its own workspace file only, all as the user switches to all workspaces, and its own again after', () => {
+	test('a multi-root window in Agents mode lists the sessions of its own workspace file and the chats without a workspace only, all as the user switches to all workspaces, and its own again after', () => {
 		const sessions = [
 			buildTestSession({ id: 'team', title: 'team', workspace: 'app', workspaceFile: 'team' }).session,
+			buildTestSession({ id: 'chat', title: 'chat', isQuickChat: true }).session,
 			// Of a member folder alone, and of another workspace file that shares the folder
 			buildTestSession({ id: 'folder', title: 'folder', workspace: 'app' }).session,
 			buildTestSession({ id: 'other', title: 'other', workspace: 'app', workspaceFile: 'other' }).session,
@@ -408,16 +409,18 @@ suite('SessionsWindowScopeController', () => {
 		controller.setShowAllWorkspaces(false);
 
 		assert.deepStrictEqual({ own, all, ownAgain: state() }, {
-			own: { listed: ['team'], scope: '/home/user/projects/app' },
-			all: { listed: ['team', 'folder', 'other'], scope: undefined },
-			ownAgain: { listed: ['team'], scope: '/home/user/projects/app' },
+			own: { listed: ['team', 'chat'], scope: '/home/user/projects/app' },
+			all: { listed: ['team', 'chat', 'folder', 'other'], scope: undefined },
+			ownAgain: { listed: ['team', 'chat'], scope: '/home/user/projects/app' },
 		});
 	});
 
-	test('a folder window in Agents mode lists no session of a workspace file, also one that includes its folder, while the Agents window\'s own pick of the folder still does', () => {
+	test('a folder window in Agents mode lists the chats without a workspace and no session of a workspace file, also one that includes its folder, while the Agents window\'s own pick of the folder does the opposite', () => {
 		const sessions = [
 			buildTestSession({ id: 'folder', title: 'folder', workspace: 'app' }).session,
 			buildTestSession({ id: 'team', title: 'team', workspace: 'app', workspaceFile: 'team' }).session,
+			// A chat started from the window, such as a quick chat
+			buildTestSession({ id: 'chat', title: 'chat', isQuickChat: true }).session,
 		];
 		const { controller, filters, setAgentsMode } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });
 		const bar = filters();
@@ -429,7 +432,7 @@ suite('SessionsWindowScopeController', () => {
 		agentsWindow.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspace(URI.file('/home/user/projects/app')));
 
 		assert.deepStrictEqual({ folderWindow, agentsWindow: sessions.filter(session => agentsWindow.matchesInboxScope(session)).map(session => session.sessionId) }, {
-			folderWindow: ['folder'],
+			folderWindow: ['folder', 'chat'],
 			agentsWindow: ['folder', 'team'],
 		});
 	});

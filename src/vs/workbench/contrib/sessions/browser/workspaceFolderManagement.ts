@@ -93,8 +93,8 @@ class SessionWorkspaceFolderMount extends Disposable {
 	private showing: IFoldersToShow | undefined;
 
 	/**
-	 * The last folders the window showed, kept apart from the empty workspace a quick chat or an untrusted session
-	 * shows for a while, so that they come back when nothing else is to be shown.
+	 * The last folders the window showed, kept apart from the empty workspace an untrusted session, or in the Agents window a
+	 * quick chat, shows for a while, so that they come back when nothing else is to be shown.
 	 */
 	private lastShown: IShownFolders | undefined;
 
@@ -142,12 +142,15 @@ class SessionWorkspaceFolderMount extends Disposable {
 		}));
 		this._register(autorun(reader => {
 			const activeChat = focusedSessionHostService.focusedHost.read(reader).chat.read(reader);
+			const activeChatWorkspace = activeChat?.workspace.read(reader);
 			let target: MountTarget;
-			if (activeChat || !fallBackWhenNoChat) {
-				target = { kind: 'session', workspace: activeChat?.workspace.read(reader) };
+			if (activeChatWorkspace || !fallBackWhenNoChat) {
+				target = { kind: 'session', workspace: activeChatWorkspace };
 			} else {
-				// The last shown folders, or an untrusted filter folder, show once the user trusts them
-				target = this.readFallbackTarget(reader) ?? { kind: 'lastShown' };
+				// A chat without a workspace, such as a quick chat, leaves an editor window on its folder: the Sessions filter folder
+				// or the last shown, not the untitled new session. The last shown folders, or an untrusted filter folder, show once
+				// the user trusts them
+				target = this.readFallbackTarget(reader, !activeChat) ?? { kind: 'lastShown' };
 				if (target.kind !== 'session') {
 					this.trustedFoldersChanged.read(reader);
 				}
@@ -158,11 +161,12 @@ class SessionWorkspaceFolderMount extends Disposable {
 	}
 
 	/**
-	 * What an editor window in Agents mode shows when no chat is shown, so that its workspace is as rarely empty as
-	 * possible: the untitled new session, else the folder picked in the Sessions filter, else the last folders shown.
+	 * What an editor window in Agents mode shows when no chat with a workspace is shown, so that its workspace is as rarely
+	 * empty as possible: the untitled new session while no chat is shown, else the folder picked in the Sessions filter,
+	 * else the last folders shown.
 	 */
-	private readFallbackTarget(reader: IReader): MountTarget | undefined {
-		const draftWorkspace = this.sessionsManagementService.newSession.read(reader)?.workspace.read(reader);
+	private readFallbackTarget(reader: IReader, withNewSession: boolean): MountTarget | undefined {
+		const draftWorkspace = withNewSession ? this.sessionsManagementService.newSession.read(reader)?.workspace.read(reader) : undefined;
 		if (draftWorkspace) {
 			return { kind: 'session', workspace: draftWorkspace };
 		}

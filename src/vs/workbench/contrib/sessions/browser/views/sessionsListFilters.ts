@@ -564,7 +564,8 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	/**
 	 * Whether `session` is in the picked environment and workspace. A {@link IInboxWorkspaceFilter.workspaceRow workspace row}
 	 * matches the sessions created in its file, also under a name the file had before, as `workspaces` knows it. A
-	 * {@link setInboxScopeFixed fixed} folder, the window's own, matches no session created in a workspace file.
+	 * {@link setInboxScopeFixed fixed} pick, the window's own workspace, also matches the chats without a workspace, and as a
+	 * folder no session created in a workspace file.
 	 */
 	matchesInboxScope(session: ISession, reader?: IReader, workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>): boolean {
 		const { environment, workspace } = this._inboxScope;
@@ -573,6 +574,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		}
 		if (workspace === 'none') {
 			return session.isQuickChat?.read(reader) === true;
+		}
+		// A fixed pick is the window's own workspace, whose Chats section lists the chats without a workspace
+		if (workspace && this.inboxScopeFixed && session.isQuickChat?.read(reader) === true) {
+			return true;
 		}
 		if (workspace?.workspaceRow) {
 			const workspaceFile = session.workspace.read(reader)?.workspaceConfig?.uri;
