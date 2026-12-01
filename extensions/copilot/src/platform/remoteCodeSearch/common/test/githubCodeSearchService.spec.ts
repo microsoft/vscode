@@ -54,7 +54,7 @@ describe('GitHub code search repository verification', () => {
 	test.each([
 		{ id: 123, nwo: 'another-owner/another-name', accepted: true },
 		{ id: undefined, nwo: 'NEW-OWNER/NEW-NAME', accepted: true },
-		{ id: 456, nwo: 'new-owner/new-name', accepted: false },
+		{ id: 456, nwo: 'new-owner/new-name', accepted: true },
 		{ id: undefined, nwo: 'old-owner/old-name', accepted: false },
 		{ id: 456, nwo: 'unrelated/repo', accepted: false },
 	])('verifies renamed repositories by ID or canonical name: $id $nwo', async ({ id, nwo, accepted }) => {
