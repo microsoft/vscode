@@ -11838,7 +11838,7 @@ suite('Sessions - SessionsList', () => {
 			'Judge: Copilot · Claude Opus 5', 'Synthesizer: Copilot · Claude Opus 5',
 		].join('\n');
 
-		function renderComparison(verdict?: ISessionComparison['verdict'], sessionVariant: 'all' | 'attempt1' | 'none' | 'launching' = 'all', pinnedSessionIds: ReadonlySet<string> = new Set(), includeOrdinaryWorkspace = false, grouping = SessionsGrouping.Workspace, sectionParent?: ISessionGroup, configure?: (harness: ReturnType<typeof createListHarness>) => void, mixedHarnesses = false, presentation: { compact?: boolean; phone?: boolean; originatingChatResource?: URI; folderless?: boolean; groupParentId?: string; findWidgetContainer?: HTMLElement; sorting?: SessionsSorting } = {}) {
+		function renderComparison(verdict?: ISessionComparison['verdict'], sessionVariant: 'all' | 'attempt1' | 'none' | 'launching' = 'all', pinnedSessionIds: ReadonlySet<string> = new Set(), includeOrdinaryWorkspace = false, grouping = SessionsGrouping.Workspace, sectionParent?: ISessionGroup, configure?: (harness: ReturnType<typeof createListHarness>) => void, mixedHarnesses = false, presentation: { compact?: boolean; phone?: boolean; originatingChatResource?: URI; folderless?: boolean; groupParentId?: string; findWidgetContainer?: HTMLElement; sorting?: SessionsSorting; getFocusPriority?: (session: ISession) => number | undefined } = {}) {
 			const attempt1 = createTestSession('Stored attempt one', { resourceId: 'attempt-1', status: SessionStatus.InProgress, isQuickChat: presentation.folderless });
 			const attempt2 = createTestSession('Stored attempt two', { resourceId: 'attempt-2', status: SessionStatus.InProgress, application: 'github/cli', isQuickChat: presentation.folderless });
 			const judge = createTestSession('Judge', { resourceId: 'judge', status: SessionStatus.InProgress, application: 'github/cli', isQuickChat: presentation.folderless });
@@ -11952,6 +11952,7 @@ suite('Sessions - SessionsList', () => {
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
 				grouping: () => grouping,
 				sorting: () => presentation.sorting ?? SessionsSorting.Created,
+				getFocusPriority: presentation.getFocusPriority,
 				compact: () => presentation.compact ?? false,
 				findWidgetContainer: presentation.findWidgetContainer,
 				onSessionOpen: () => { },
@@ -12187,6 +12188,26 @@ suite('Sessions - SessionsList', () => {
 				empty: [[SessionInboxSection.ReadyForYou, 0]],
 				membership: 'comparison-group',
 			});
+		});
+
+		test('Inbox ranks a comparison by its linked participant but keeps a waiting request first when sorted by Created', () => {
+			const priorities = new Map([['highest', 0], ['attempt-2', 1], ['attempt-1', 3], ['lower', 2]]);
+			const { list, attempt1, attempt2, judge, synthesis } = renderComparison(undefined, 'all', new Set(), false, SessionsGrouping.Inbox, undefined, harness => {
+				harness.instantiationService.stub(IChatService, new MockChatService());
+				harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+				harness.managementService.sessions.push(
+					createTestSession('newest', { createdAt: new Date(2100, 0, 1) }).session,
+					createTestSession('highest', { createdAt: new Date(1) }).session,
+					createTestSession('lower', { createdAt: new Date(2100, 0, 1) }).session,
+					createTestSession('waiting', { createdAt: new Date(1), status: SessionStatus.NeedsInput }).session,
+				);
+			}, false, { getFocusPriority: session => priorities.get(session.sessionId) });
+			for (const attempt of [attempt1, attempt2, judge, synthesis]) {
+				attempt.status.set(SessionStatus.Completed, undefined);
+			}
+			list.update(true);
+			const rows = list.getTreeSnapshot().flatMap(node => node.type === 'section' && node.id === SessionInboxSection.ReadyForYou ? node.children.flatMap(row => row.type === 'session' ? [row.session.sessionId] : row.type === 'group' ? [row.id] : []) : []);
+			assert.deepStrictEqual(rows, ['waiting', 'highest', 'group:comparison-group', 'lower', 'newest']);
 		});
 
 		test('comparison parent exposes saved model configurations in its hover and accessible label', () => {

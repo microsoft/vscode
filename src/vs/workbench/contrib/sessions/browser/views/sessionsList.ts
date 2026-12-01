@@ -286,6 +286,7 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 
 interface ISessionsListControlOptions {
 	readonly getFocusMatch?: (session: ISession, reader?: IReader) => string | undefined;
+	readonly getFocusPriority?: (session: ISession, reader?: IReader) => number | undefined;
 	readonly pendingSections?: IObservable<readonly IPendingSessionSection[]>;
 	readonly schedulingEnabled?: IObservable<boolean>;
 	readonly scheduledSessions?: IObservable<readonly IPendingSessionItem[]>;
@@ -759,7 +760,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService,
 		@ISessionsListPresentation private readonly presentation: ISessionsListPresentation,
-		@IChatService chatService: IChatService,
+		@IChatService private readonly chatService: IChatService,
 		@ISideChatPlacementService sideChatPlacementService: ISideChatPlacementService,
 		@IHoverService hoverService: IHoverService,
 		@ISessionsProvidersService private readonly _sessionsProvidersService: ISessionsProvidersService,
@@ -1929,6 +1930,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			inboxAttention: this.sessionAttentionService.sessionAttention.get(),
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
+			inboxFocus: this.options.getFocusPriority && {
+				priority: this.options.getFocusPriority,
+				hasConfirmation: (session, reader) => this.hasPendingInboxConfirmation(session, reader),
+			},
 			savedSectionCollapseState: new Map(Object.entries(this.readSectionCollapseState()).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')),
 			collapsedSessionResources: this.collapsedSessionResources,
 			sessionGroupExpansion: this.loadSessionGroupExpansion(),
@@ -1952,6 +1957,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					this.sessionAttentionService.sessionAttention.read(reader),
 					(session, r) => this._sessionsListModelService.getInboxState(session, r),
 					reader,
+					modelInput.inboxFocus,
 				);
 				// Attention is one map that changes whenever any session's notifications do;
 				// rebuild the tree only when a rendered placement or order actually moved.
@@ -5082,6 +5088,17 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return undefined;
 		}
 		return groupId === undefined ? undefined : this._sessionGroupsService.getGroup(groupId);
+	}
+
+	private hasPendingInboxConfirmation(session: ISession, reader?: IReader): boolean {
+		this.chatService.chatModels.read(reader);
+		const isWaiting = (chat: IChat) => {
+			const model = this.chatService.getSession(chat.resource);
+			// Until the chat loads, the provider's waiting-for-input status is the available signal.
+			return model ? !!model.requestNeedsInput.read(reader) : chat.status.read(reader) === SessionStatus.NeedsInput;
+		};
+		const main = session.mainChat.read(reader);
+		return isWaiting(main) || session.chats.read(reader).some(chat => chat !== main && !chat.isArchived.read(reader) && isWaiting(chat));
 	}
 
 	private getInboxSection(session: ISession, reader?: IReader): SessionInboxSection {

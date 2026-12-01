@@ -2164,6 +2164,8 @@ export interface IChatRequestSubmittedEvent {
 /** A new submission accepted for sending or queuing, not a retry or a queue drain. */
 export interface IChatRequestAcceptedEvent {
 	readonly chatSessionResource: URI;
+	/** Submitted text for direct user messages only; absent for delegated and generated requests. */
+	readonly userMessage?: string;
 	readonly isNewSession: boolean;
 	/** The mode (agent) the submission was sent with, if the sender chose one. */
 	readonly modeInfo?: IChatRequestModeInfo;

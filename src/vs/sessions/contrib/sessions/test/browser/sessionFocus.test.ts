@@ -1,0 +1,439 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { $, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { autorun, constObservable, observableValue } from '../../../../../base/common/observable.js';
+import { extUri } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IQuickInputService, IQuickPick, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
+import { IChatModel, IChatRequestNeedsInputInfo } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
+import { MockChatService } from '../../../../../workbench/contrib/chat/test/common/chatService/mockChatService.js';
+import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
+import { SESSIONS_FOCUS_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SessionsList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
+import { ISessionsProvidersService, SessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
+import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { ISendRequestSentEvent, ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
+import { GitHubApiClient } from '../../../../../workbench/services/github/browser/githubApiClient.js';
+import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
+import { ISession, SessionArtifactKind } from '../../../../../workbench/services/sessions/common/session.js';
+import { ITextFileService } from '../../../../../workbench/services/textfile/common/textfiles.js';
+import { IUserDataProfileService } from '../../../../../workbench/services/userDataProfile/common/userDataProfile.js';
+import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { InboxFocusControl, observeSessionFocus } from '../../browser/views/inboxFocus.js';
+import { ISessionFocusService, SessionFocusService } from '../../browser/sessionFocus.js';
+import { SessionFocusTool } from '../../browser/sessionFocusTool.js';
+import { createListHarness, createTestSession } from './sessionsListTestUtils.js';
+
+suite('Inbox focus priorities', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const identity = upcastPartial<IUriIdentityService>({ extUri });
+
+	async function setupFocus(instantiation = workbenchInstantiationService({}, store), workspaces = new TestSessionWorkspacesService()) {
+		const files = store.add(new FileService(new NullLogService()));
+		const profile = instantiation.get(IUserDataProfileService).currentProfile;
+		store.add(files.registerProvider(profile.location.scheme, store.add(new InMemoryFileSystemProvider())));
+		await files.createFolder(profile.location);
+		instantiation.stub(IFileService, files);
+		instantiation.stub(IUriIdentityService, identity);
+		instantiation.stub(IStorageService, store.add(new InMemoryStorageService()));
+		instantiation.stub(ISessionWorkspacesService, workspaces);
+		let dirty = false;
+		instantiation.stub(ITextFileService, upcastPartial<ITextFileService>({ isDirty: () => dirty }));
+		const model = store.add(instantiation.createInstance(SessionFocusService));
+		instantiation.stub(ISessionFocusService, model);
+		await model.ready;
+		return { files, model, instantiation, setDirty: (value: boolean) => { dirty = value; } };
+	}
+
+	async function selectItem(quickInput: IQuickInputService, label: string) {
+		await timeout(0);
+		const picker = quickInput.currentQuickInput as IQuickPick<IQuickPickItem>;
+		const item = picker.items.find(item => item.label === label);
+		assert.ok(item, `Missing ${label}`);
+		picker.activeItems = [item];
+		await quickInput.accept();
+	}
+
+	test('chooses the GitHub item type and folder before showing repository results, all anchored to Focus', async () => {
+		const instantiation = workbenchInstantiationService({}, store);
+		instantiation.stub(IUriIdentityService, identity);
+		instantiation.stub(IStorageService, store.add(new InMemoryStorageService()));
+		instantiation.stub(ISessionsService, {});
+		const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
+		const sessions: ISession[] = [];
+		const provider = upcastPartial<ISessionsProvider>({ id: 'test', getSessions: () => sessions });
+		const providers = store.add(instantiation.createInstance(SessionsProvidersService));
+		store.add(providers.registerProvider(provider));
+		instantiation.stub(ISessionsProvidersService, providers);
+		instantiation.stub(ISessionsManagementService, { onDidSendRequest: Event.None, onDidChangeSessions: sessionsChanged.event });
+		instantiation.stub(ISessionsRecentWorkspacesService, { getRecentWorkspaces: () => [], isWorkspaceDismissed: uri => uri.path === '/acme/dismissed', onDidChangeRecentWorkspaces: Event.None });
+		const workspaces = new TestSessionWorkspacesService();
+		instantiation.stub(ISessionWorkspacesService, workspaces);
+		const quickInput = instantiation.get(IQuickInputService);
+		const calls: string[] = [];
+		instantiation.stubInstance(GitHubApiClient, {
+			...Disposable.None,
+			authenticate: async (scopes: readonly string[]) => {
+				calls.push(`authenticate ${scopes.join(',')}`);
+				throw new CancellationError();
+			},
+		});
+		instantiation.stub(ICommandService, {}, 'executeCommand', async (command: string, repository: string) => {
+			calls.push(`${command} ${repository}`);
+			return quickInput.pick([{ label: 'Repository result', url: `https://github.com/${repository}/issues/1` }]);
+		});
+		const host = document.body.appendChild($('div'));
+		store.add(toDisposable(() => host.remove()));
+		await setupFocus(instantiation, workspaces);
+		const control = store.add(instantiation.createInstance(InboxFocusControl, host, upcastPartial<SessionsList>({})));
+		const button = host.querySelector<HTMLElement>('.monaco-button')!;
+		const currentPicker = async () => {
+			await timeout(0);
+			const picker = quickInput.currentQuickInput as IQuickPick<IQuickPickItem>;
+			assert.strictEqual(picker?.anchor, button);
+			return picker;
+		};
+		const select = async (label: string) => {
+			await currentPicker();
+			await selectItem(quickInput, label);
+		};
+		for (const type of ['Issue', 'Pull Request']) {
+			button.click();
+			await select(`Use a GitHub ${type}`);
+			if (type === 'Issue') {
+				const folders = await currentPicker();
+				assert.deepStrictEqual(folders.items.map(item => item.label), ['$(folder-opened) Browse...']);
+				for (const repo of ['one', 'one', 'dismissed']) {
+					sessions.push(createTestSession(`session${sessions.length}`, { workspaceLabel: repo, folders: [URI.parse(`https://github.com/acme/${repo}`)] }).session);
+				}
+				sessionsChanged.fire({ added: sessions, removed: [], changed: [] });
+				assert.deepStrictEqual(folders.items.map(item => item.label), ['Recent', '$(folder) one', '', '$(folder-opened) Browse...']);
+				await select('$(folder) one');
+			} else {
+				workspaces.managedWorkspaces.set([{
+					uri: URI.file('/work.code-workspace'), name: 'Work', owned: true,
+					folders: [URI.file('/one'), URI.parse('https://github.com/acme/two')],
+				}], undefined);
+				await select('two');
+			}
+			await currentPicker();
+			if (type === 'Issue') {
+				await selectItem(quickInput, 'Repository result');
+			} else {
+				control.dispose();
+				assert.strictEqual(quickInput.currentQuickInput, undefined);
+			}
+			await timeout(0);
+		}
+		assert.deepStrictEqual(calls, ['github.copilot.chat.cloudSessions.openIssue acme/one', 'authenticate repo', 'github.copilot.chat.cloudSessions.openPullRequest acme/two']);
+	});
+
+	test('changing the experimental setting mounts and disposes the complete feature only in an eligible Inbox', async () => {
+		const configuration = new TestConfigurationService();
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		const eligible = observableValue('inboxWithChat', true);
+		const instantiation = workbenchInstantiationService({}, store);
+		instantiation.stub(IUriIdentityService, identity);
+		instantiation.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
+		instantiation.stub(IStorageService, store.add(new InMemoryStorageService()));
+		const sent = store.add(new Emitter<ISendRequestSentEvent>());
+		instantiation.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ onDidSendRequest: sent.event }));
+		instantiation.stub(ISessionsService, upcastPartial<ISessionsService>({}));
+		const { model } = await setupFocus(instantiation);
+		await model.add({ text: 'Multi-folder handoff' });
+		const host = $('div');
+		const { session } = createTestSession('Multi-folder handoff');
+		const list = upcastPartial<SessionsList>({ getVisibleSessions: () => [session] });
+		const focus = observeSessionFocus(configuration, eligible, () => instantiation.createInstance(InboxFocusControl, host, list));
+		store.add(autorun(reader => { focus.read(reader); }));
+		const set = async (value: boolean) => {
+			const key = SESSIONS_FOCUS_ENABLED_SETTING;
+			await configuration.setUserConfiguration(key, value);
+			configuration.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] }, affectsConfiguration: id => id === key,
+			});
+		};
+		const send = () => sent.fire(upcastPartial<ISendRequestSentEvent>({ session, isNewSession: false }));
+		const labels = [host.textContent];
+		await set(true);
+		labels.push(host.textContent);
+		await set(false);
+		send();
+		const whileOff = model.focuses.get()[0].activity;
+		labels.push(host.textContent);
+		await set(true);
+		send();
+		eligible.set(false, undefined);
+		labels.push(host.textContent);
+		eligible.set(true, undefined);
+		assert.deepStrictEqual({ labels, whileOff, activity: model.focuses.get()[0].activity[session.sessionId]?.kind }, {
+			labels: ['', 'Manage FocusMulti-folder handoff', '', ''], whileOff: {}, activity: undefined,
+		});
+	});
+
+	test('limits matches by workspace identity, then explains the strongest available evidence', async () => {
+		const old = URI.file('/a.code-workspace');
+		const file = URI.file('/renamed.code-workspace');
+		const folder = URI.file('/shared');
+		const { model } = await setupFocus(undefined, new TestSessionWorkspacesService([{ uri: file, name: 'Renamed', folders: [folder], owned: true, previousUris: [old] }]));
+		const url = 'https://github.com/acme/app/pull/42';
+		await model.add({ text: 'Multi-folder handoff', workspace: old.toString(), reference: { kind: 'pr', url, branch: { repository: 'acme/fork', name: 'handoff' } } });
+		const make = (workspaceFile: URI | undefined, repository: string, title: string, linked = false): ISession => {
+			const { session } = createTestSession(title, { workspaceFile, workspaceResource: folder, repository });
+			const workspace = session.workspace.get()!;
+			return {
+				...session,
+				workspace: constObservable({ ...workspace, folders: workspace.folders.map(f => ({ ...f, gitRepository: { ...f.gitRepository!, branchName: 'handoff' } })) }),
+				artifacts: constObservable(linked ? [{ id: 'ref', label: 'Reference', kind: SessionArtifactKind.PullRequest, isGitHub: true, isArtifact: false, link: URI.parse(url) }] : []),
+			};
+		};
+		assert.deepStrictEqual([
+			make(file, 'acme/fork', 'Multi-folder handoff', true),
+			make(file, 'acme/fork', 'Multi-folder handoff'),
+			make(file, 'acme/other', 'Fix multi-folder handoff'),
+			make(file, 'acme/other', 'Theme cleanup'),
+			make(URI.file('/b.code-workspace'), 'acme/fork', 'Multi-folder handoff', true),
+			make(undefined, 'acme/fork', 'Multi-folder handoff', true),
+		].map(session => model.evidence(model.focuses.get()[0], session)), ['Focus: references acme/app#42', 'Focus: on PR branch handoff', 'Focus: title mentions "multi folder handoff"', undefined, undefined, undefined]);
+	});
+
+	test('matches distinctive single-word and unsegmented focus titles, not short incidental words', async () => {
+		const { model } = await setupFocus();
+		// allow-any-unicode-next-line
+		const titles = ['Accessibility', '改进工作区会话管理功能', 'Fix'];
+		for (const text of titles) {
+			await model.add({ text });
+		}
+		assert.deepStrictEqual(model.focuses.get().map(focus => !!model.evidence(focus, createTestSession(focus.text).session)), [true, true, false]);
+	});
+
+	test('saved Markdown and UI share priorities; decisions survive renaming and reload', async () => {
+		const { files, model, instantiation, setDirty } = await setupFocus();
+		const file = model.document.resource;
+		const notes = 'Notes\n```md\n- Not a focus\n```\n';
+		const updated = new Promise<void>(resolve => store.add(autorun(reader => {
+			if (model.focuses.read(reader).length === 2) {
+				resolve();
+			}
+		})));
+		await files.writeFile(file, VSBuffer.fromString(`${notes}- First\n- Second\n  - A note about Second\n`));
+		await updated;
+		const { session } = createTestSession('Work');
+		const proposal = { kind: 'proposed', reason: 'Works on the change' } as const;
+		await model.setLink(model.focuses.get()[0].id, session, proposal);
+		const first = model.focuses.get()[0].id;
+		await model.setLink(first, session, { kind: 'dismissed' });
+		await model.setLink(model.focuses.get()[1].id, session, { kind: 'linked' });
+		const second = model.focuses.get()[1].id;
+		setDirty(true);
+		await assert.rejects(model.document.move(second, first), /Save your changes/);
+		setDirty(false);
+		await model.document.move(second, first);
+		const content = (await files.readFile(file)).value.toString();
+		assert.strictEqual(content, `${notes}- Second <!-- focus:${second} -->\n  - A note about Second\n- First <!-- focus:${first} -->\n`);
+		await files.writeFile(file, VSBuffer.fromString(content.replace('Second', 'Renamed')));
+		const restored = store.add(instantiation.createInstance(SessionFocusService));
+		await restored.ready;
+		assert.deepStrictEqual([restored.focuses.get().map(f => f.text), restored.priority(session), await restored.setLink(first, session, proposal)], [['Renamed', 'First'], 0, false]);
+	});
+
+	test('Edit Focus Markdown opens a personal file and follows the active profile', async () => {
+		const { model, files, instantiation } = await setupFocus();
+		const profiles = instantiation.get(IUserDataProfileService);
+		const original = profiles.currentProfile;
+		await model.add({ text: 'Personal work' });
+		await profiles.updateCurrentProfile({ ...original, id: 'alternate', location: URI.joinPath(original.location, 'alternate') });
+		const opened = new Promise<URI>(resolve => instantiation.stub(IEditorService, {}, 'openEditor', async (input: { resource: URI }) => {
+			resolve(input.resource);
+		}));
+		const host = mainWindow.document.body.appendChild($('div'));
+		store.add(toDisposable(() => host.remove()));
+		instantiation.stub(ISessionsService, {});
+		instantiation.stub(ISessionsManagementService, {});
+		store.add(instantiation.createInstance(InboxFocusControl, host, upcastPartial<SessionsList>({})));
+		host.querySelector<HTMLElement>('.monaco-button')!.click();
+		await selectItem(instantiation.get(IQuickInputService), 'Edit Focus Markdown');
+		const file = await opened;
+		assert.deepStrictEqual([file.toString(), (await files.readFile(file)).value.toString(), model.focuses.get()], [
+			URI.joinPath(profiles.currentProfile.location, 'focus.md').toString(), '# Focus\n\n', [],
+		]);
+		await profiles.updateCurrentProfile(original);
+		assert.deepStrictEqual(model.focuses.get().map(f => f.text), ['Personal work']);
+	});
+
+	test('accepting a suggestion promotes the session below pending confirmations without reopening Inbox', async () => {
+		const sessions = ['approval', 'candidate', 'unrelated', 'dismissed'].map((name, i) => createTestSession(name, { createdAt: new Date(i + 1) }).session);
+		const [approval, candidate, , dismissed] = sessions;
+		const { instantiationService, createContainer } = createListHarness(store, sessions);
+		const chats = new MockChatService();
+		instantiationService.stub(IChatService, chats);
+		instantiationService.stub(ISessionsListModelService, store.add(instantiationService.createInstance(SessionsListModelService)));
+		const pending = observableValue<IChatRequestNeedsInputInfo | undefined>('pending', { title: 'Run tests?' });
+		chats.addSession(upcastPartial<IChatModel>({ sessionResource: approval.mainChat.get().resource, requestNeedsInput: pending, getRequests: () => [], onDidChange: Event.None }));
+		const { model: focus, files } = await setupFocus(instantiationService);
+		await focus.add({ text: 'Ship the workspace picker' });
+		await focus.add({ text: 'Tests' });
+		const [period, second] = focus.focuses.get().map(f => f.id);
+		for (const session of [candidate, dismissed]) {
+			await focus.setLink(period, session, { kind: 'proposed', reason: 'Changes the workspace picker' });
+		}
+		const control = observableValue<InboxFocusControl | undefined>('focusControl', undefined);
+		const list = store.add(instantiationService.createInstance(SessionsList, createContainer(), {
+			grouping: () => SessionsGrouping.Inbox, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+			getFocusPriority: (session, reader) => control.read(reader)?.priority(session, reader),
+		}));
+		list.layout(600, 400);
+		const host = createContainer();
+		control.set(store.add(instantiationService.createInstance(InboxFocusControl, host, list)), undefined);
+		const quickInput = instantiationService.get(IQuickInputService);
+		const review = async (session: ISession, decision: string) => {
+			host.querySelector<HTMLElement>('li .monaco-button')!.click();
+			await selectItem(quickInput, 'Review Suggested Links');
+			await selectItem(quickInput, session.title.get());
+			await selectItem(quickInput, decision);
+		};
+		const order = async () => {
+			await new Promise<void>(resolve => store.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve(), -1000)));
+			return list.getTreeSnapshot().flatMap(node => node.type === 'section' && node.id === SessionInboxSection.ReadyForYou ? node.children.flatMap(row => row.type === 'session' ? [row.session.sessionId] : []) : []);
+		};
+		const proposed = await order();
+		await review(dismissed, 'Dismiss for This Focus');
+		await review(candidate, 'Accept Link');
+		const accepted = await order();
+		await focus.setLink(second, sessions[2], { kind: 'linked' });
+		await focus.setLink(second, candidate, { kind: 'linked' });
+		const both = await order();
+		const waitForTop = (id: string) => new Promise<void>(resolve => store.add(autorun(reader => {
+			if (focus.focuses.read(reader)[0]?.id === id) {
+				resolve();
+			}
+		})));
+		const rows = () => Array.from(host.querySelectorAll<HTMLElement>('li .monaco-button'));
+		const transfer = new DataTransfer();
+		rows()[1].dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: transfer }));
+		rows()[0].dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
+		await waitForTop(second);
+		const dropped = await order();
+		const fromDisk = await files.readFile(focus.document.resource);
+		assert.ok(fromDisk.value.toString().indexOf(second) < fromDisk.value.toString().indexOf(period));
+		rows()[0].focus();
+		rows()[0].dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown', altKey: true }));
+		await waitForTop(period);
+		const keyboard = await order();
+		assert.strictEqual(mainWindow.document.activeElement, rows()[1]);
+		await files.writeFile(focus.document.resource, fromDisk.value);
+		await waitForTop(second);
+		const edited = await order();
+		pending.set(undefined, undefined);
+		const afterApproval = await order();
+		await focus.remove(period);
+		await focus.remove(second);
+		const ordinary = ['dismissed', 'unrelated', 'candidate', 'approval'];
+		assert.deepStrictEqual({ proposed, accepted, both, dropped, keyboard, edited, afterApproval, cleared: await order() }, {
+			proposed: ordinary, accepted: ['approval', 'candidate', 'dismissed', 'unrelated'],
+			both: ['approval', 'candidate', 'unrelated', 'dismissed'], dropped: ['approval', 'unrelated', 'candidate', 'dismissed'],
+			keyboard: both, edited: dropped, afterApproval: ['unrelated', 'candidate', 'dismissed', 'approval'], cleared: ordinary,
+		});
+	});
+
+	test('agent reads and proposes only for its invoking session, never confirms a link', async () => {
+		const workspace = URI.file('/a.code-workspace');
+		const { model: focus, instantiation } = await setupFocus();
+		await focus.add({ text: 'Ship multi-folder support', workspace: workspace.toString() });
+		const { session } = createTestSession('Implementation', { workspaceFile: workspace });
+		const { session: other } = createTestSession('Other', { workspaceFile: URI.file('/b.code-workspace') });
+		let enabled = true;
+		const tool = new SessionFocusTool(focus, upcastPartial<ISessionsManagementService>({
+			getSessionForChatResource: resource => [session, other].find(s => extUri.isEqual(s.resource, resource)) === session ? { session, chat: session.mainChat.get() } : undefined,
+			getSession: resource => extUri.isEqual(resource, other.resource) ? other : undefined,
+		}), upcastPartial<IContextKeyService>({ contextMatchesRules: () => enabled }), instantiation.get(INotificationService));
+		const invoke = (caller: URI, parameters: Record<string, string>) => tool.invoke({
+			callId: 'call', toolId: 'vscode_sessionFocus', originatingChatResource: caller, context: { sessionResource: session.resource }, parameters,
+		});
+		const focusId = focus.focuses.get()[0].id;
+		const propose = { action: 'propose', reason: 'Implements the new folder picker', focusId };
+		assert.deepStrictEqual((await invoke(session.resource, { action: 'read' })).content, [{ kind: 'text', value: JSON.stringify([{ focusId, focus: 'Ship multi-folder support', status: 'unlinked' }]) }]);
+		const unavailable = (await invoke(other.resource, { action: 'read' })).content;
+		await invoke(other.resource, propose);
+		await invoke(session.resource, propose);
+		await invoke(session.resource, { action: 'linked', focusId });
+		await focus.add({ text: 'Tests' });
+		await tool.confirmUserMessage(session.resource, 'Do not add this session to my focus.');
+		await tool.confirmUserMessage(session.resource, 'This is part of my focus.');
+		assert.deepStrictEqual(Object.values(focus.focuses.get()[0].activity).map(entry => entry.kind), ['proposed']);
+		await tool.confirmUserMessage(session.resource, 'This is part of my focus: Ship multi-folder support');
+		enabled = false;
+		assert.deepStrictEqual({ disabled: (await invoke(session.resource, { action: 'read' })).content, outside: unavailable, links: Object.entries(focus.focuses.get()[0].activity).map(([id, entry]) => [id, entry.kind]) }, {
+			disabled: [{ kind: 'text', value: 'No focus is available for this session.' }],
+			outside: [{ kind: 'text', value: 'No focus is available for this session.' }],
+			links: [[session.sessionId, 'linked']],
+		});
+	});
+
+	test('a first-turn focus decision follows the permanent session ID, not another workspace', async () => {
+		const workspace = URI.file('/a.code-workspace');
+		const { model: focus } = await setupFocus();
+		await focus.add({ text: 'Ship the workspace picker', workspace: workspace.toString() });
+		const period = focus.focuses.get()[0].id;
+		const session = (title: string, workspaceFile = workspace) => createTestSession(title, { workspaceFile }).session;
+		const draft = session('Draft');
+		const permanent = session('Picker implementation');
+		await focus.setLink(period, draft, { kind: 'linked' });
+		focus.migrateSessionIdentities([{ from: draft.sessionId, to: permanent }]);
+		const linked = focus.focuses.get()[0].activity;
+		await focus.setLink(period, draft, { kind: 'proposed', reason: 'Changes the picker' });
+		focus.migrateSessionIdentities([{ from: draft.sessionId, to: session('Other', URI.file('/b.code-workspace')) }]);
+		const expected = { [permanent.sessionId]: { kind: 'linked', title: 'Picker implementation', resource: permanent.resource.toString() } };
+		assert.deepStrictEqual([linked, focus.focuses.get()[0].activity], [expected, expected]);
+	});
+
+	test('reconciles persisted links and dismissals when a provider restores a replacement identity', async () => {
+		const { model, instantiation } = await setupFocus();
+		await model.add({ text: 'Testing' });
+		await model.add({ text: 'Release' });
+		const [linked, dismissed] = model.focuses.get().map(f => f.id);
+		const old = createTestSession('Old').session;
+		await model.setLink(linked, old, { kind: 'linked' });
+		await model.setLink(dismissed, old, { kind: 'proposed', reason: 'Release work' });
+		await model.setLink(dismissed, old, { kind: 'dismissed' });
+		model.dispose();
+		const restored = store.add(instantiation.createInstance(SessionFocusService));
+		await restored.ready;
+		const replacement = { ...createTestSession('Restored').session, previousIdentities: [old] };
+		restored.restorePreviousIdentities([replacement]);
+		assert.deepStrictEqual(restored.focuses.get().map(f => Object.entries(f.activity).map(([id, entry]) => [id, entry.kind, entry.resource])), [
+			[[replacement.sessionId, 'linked', replacement.resource.toString()]],
+			[[replacement.sessionId, 'dismissed', replacement.resource.toString()]],
+		]);
+	});
+});

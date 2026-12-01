@@ -31,6 +31,9 @@ import { SessionsListStateMigrationContribution } from '../../../../workbench/co
 import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionsMouseNavigationContribution } from './sessionsMouseNavigation.js';
 import { SessionsListToolsContribution } from './sessionsListTools.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+import { ISessionFocusService, SessionFocusService } from './sessionFocus.js';
+import { SessionFocusToolContribution } from './sessionFocusTool.js';
 import './sessionDetailsAction.js';
 import './updateSessionFoldersAction.js';
 import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../platform/chat/common/sessionArchiveActions.js';
@@ -142,7 +145,7 @@ export const sessionsConfiguration = {
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
-			description: localize('sessions.focus.enabled', "Lets you set a personal weekly focus in the Agents window. See which sessions relate to your focus and review the ones you opened or worked in. Turning this off keeps your saved recaps."),
+			description: localize('sessions.focus.enabled', "Lets you keep personal focus priorities in a Markdown list. Agents in matching workspaces can suggest links for their own session. Linked sessions follow your focus order within each Inbox section, after requests waiting for confirmation."),
 		},
 		[SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING],
 		[SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING],
@@ -210,3 +213,5 @@ registerWorkbenchContribution2(SessionsWindowNotifier.ID, SessionsWindowNotifier
 registerWorkbenchContribution2(AutomationSessionsListingContribution.ID, AutomationSessionsListingContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(SessionConversationActionsContribution.ID, SessionConversationActionsContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(SessionsListToolsContribution.ID, SessionsListToolsContribution, WorkbenchPhase.Eventually);
+registerSingleton(ISessionFocusService, SessionFocusService, InstantiationType.Delayed);
+registerWorkbenchContribution2(SessionFocusToolContribution.ID, SessionFocusToolContribution, WorkbenchPhase.AfterRestored);

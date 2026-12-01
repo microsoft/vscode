@@ -282,6 +282,25 @@
 		display: contents;
 	}
 
+	.session-focus {
+		max-height: 35%;
+		overflow-y: auto;
+	}
+
+	.session-focus-list {
+		margin: 0;
+		padding-inline-start: var(--vscode-spacing-size240);
+	}
+
+	.session-focus-list .monaco-button {
+		justify-content: flex-start;
+		overflow-wrap: anywhere;
+	}
+
+	.session-focus-list .drop-target {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-list-dropBetweenBackground);
+	}
+
 	.agent-sessions-storage-cleanup-notice {
 		display: none;
 		flex-shrink: 0;

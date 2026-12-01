@@ -453,6 +453,7 @@ export function groupSessionsForList(
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
 	listedWorkspaceLabels: readonly string[] = [],
 	nowMs?: number,
+	getFocusRank?: (session: ISession) => number,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -492,7 +493,7 @@ export function groupSessionsForList(
 		if (grouping === SessionsGrouping.Workspace && workspaces) {
 			return groupByWorkspaces(regular, workspaces);
 		} else if (grouping === SessionsGrouping.Inbox) {
-			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
+			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder, getFocusRank);
 		} else if (grouping === SessionsGrouping.Workspace) {
 			return groupByWorkspace(regular, listedWorkspaceLabels);
 		} else if (grouping === SessionsGrouping.Repository) {
@@ -524,19 +525,21 @@ const INBOX_PRIORITY_HEAD_START_MS: Record<InboxNotificationPriority, number> = 
 	[InboxNotificationPriority.Later]: 0,
 };
 
-/** The inputs that order an Inbox row: whether it waits for input, its attention priority and its created or updated time, per the sorting. */
 export interface IInboxRowOrder {
+	readonly focusRank: number;
 	readonly needsInput: boolean;
 	readonly priority: InboxNotificationPriority;
 	readonly time: number;
 }
 
 /**
- * Orders Inbox rows, newest first. Rows waiting for input always sort first. Sorted by update time with
- * {@link InboxPriorityOrder.HeadStart}, any other higher priority counts as extra recency; otherwise it always sorts first.
- * Shared by session rows and comparison groups so they cannot disagree.
+ * A confirmed Focus link takes precedence over ordinary attention priority, but not a pending confirmation.
+ * Within each tier, session rows and comparison groups share the selected Inbox ordering.
  */
 export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: SessionsSorting, priorityOrder: InboxPriorityOrder): number {
+	if (a.focusRank !== b.focusRank) {
+		return a.focusRank - b.focusRank;
+	}
 	if (sorting === SessionsSorting.Updated && priorityOrder === InboxPriorityOrder.HeadStart) {
 		return Number(b.needsInput) - Number(a.needsInput)
 			|| (b.time + INBOX_PRIORITY_HEAD_START_MS[b.priority]) - (a.time + INBOX_PRIORITY_HEAD_START_MS[a.priority]);
@@ -545,14 +548,14 @@ export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: 
 }
 
 /** Buckets sessions into the Inbox sections the list renders, classifying each session once. */
-function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder): ISessionSection[] {
+function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder, getFocusRank?: (session: ISession) => number): ISessionSection[] {
 	const buckets = new Map<SessionInboxSection, ISession[]>(sessionInboxSections.map(id => [id, []]));
 	const rows = new Map<ISession, IInboxRowOrder>();
 	for (const session of sessions) {
 		const bucket = buckets.get(getInboxSection(session));
 		if (bucket) {
 			bucket.push(session);
-			rows.set(session, { needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), time: defaultSortKey(session, sorting) });
+			rows.set(session, { focusRank: getFocusRank?.(session) ?? Infinity, needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), time: defaultSortKey(session, sorting) });
 		}
 	}
 	return sessionInboxSections.map(id => ({
@@ -564,6 +567,7 @@ function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, get
 
 /** Where a session renders in Inbox mode, plus the inputs that decide its order there. */
 export interface IInboxPlacement {
+	readonly focusRank: number;
 	readonly section: SessionInboxSection;
 	readonly priority: InboxNotificationPriority;
 	readonly updatedAt: number;
@@ -575,7 +579,7 @@ export function inboxPlacementsEqual(a: ReadonlyMap<string, IInboxPlacement>, b:
 	}
 	for (const [id, placement] of a) {
 		const other = b.get(id);
-		if (!other || other.section !== placement.section || other.priority !== placement.priority || other.updatedAt !== placement.updatedAt) {
+		if (!other || other.section !== placement.section || other.priority !== placement.priority || other.updatedAt !== placement.updatedAt || other.focusRank !== placement.focusRank) {
 			return false;
 		}
 	}

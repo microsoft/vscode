@@ -69,7 +69,7 @@ import { Menus } from '../menus.js';
 import { markOnboardingTarget } from '../../../onboarding/browser/spotlight/onboardingTarget.js';
 import { NewSessionWorkspacePreselectionSource } from '../newSessionComposerService.js';
 import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, WorkspaceSessionFallbackState } from '../../../../services/sessions/common/workspaceSelection.js';
-import { type IResolvedFolderWorkspace, SessionWorkspaceFallback } from './sessionWorkspaceFallback.js';
+import { type IResolvedFolderWorkspace, SessionWorkspaceFallback, SessionWorkspacePickerHistory } from './sessionWorkspaceFallback.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { ADDITIONAL_FOLDER_CONTEXT_ID_PREFIX, ADDITIONAL_REPOSITORY_CONTEXT_ID_PREFIX, getAdditionalFolderContextId, getAdditionalRepositoryContextId } from '../../common/newChatContextIds.js';
 import { getSessionsTelemetryProviderId } from '../../common/sessionsTelemetry.js';
@@ -367,6 +367,7 @@ export class WorkspacePicker extends Disposable {
 	private _sessionRestoreGeneration = 0;
 	private readonly _sessionRestoreState = observableValue<{ readonly generation: number; readonly selectionGeneration: number; readonly state: WorkspaceSessionFallbackState } | undefined>(this, undefined);
 	private readonly _sessionWorkspaceFallback: SessionWorkspaceFallback | undefined;
+	private readonly _workspaceHistory: SessionWorkspacePickerHistory;
 	private readonly _localWorkspaceChecks = this._register(new Limiter<void>(4));
 
 	/**
@@ -746,6 +747,7 @@ export class WorkspacePicker extends Disposable {
 		@IProductService productService: IProductService,
 	) {
 		super();
+		this._workspaceHistory = this.instantiationService.createInstance(SessionWorkspacePickerHistory);
 		// First, so that the revision has moved for every other listener of a change
 		this._register(Event.any<unknown>(this._onDidChangeSelection.event, this._onDidSelectWorkspace.event)(() => this._selectionRevision++));
 		// Read from the configuration, not the workspaces service, so that the service is only created while workspaces are on
@@ -1967,20 +1969,7 @@ export class WorkspacePicker extends Disposable {
 	 * user's historical pick survives provider iteration order changes.
 	 */
 	private _resolveFolder(folderUri: URI, preferredProviderId?: string): IResolvedFolderWorkspace | undefined {
-		if (preferredProviderId) {
-			const preferred = this.sessionsProvidersService.getProvider(preferredProviderId);
-			const workspace = preferred?.resolveWorkspace(folderUri);
-			if (workspace) {
-				return { providerId: preferredProviderId, workspace };
-			}
-		}
-		for (const provider of this.sessionsProvidersService.getProviders()) {
-			const workspace = provider.resolveWorkspace(folderUri);
-			if (workspace) {
-				return { providerId: provider.id, workspace };
-			}
-		}
-		return undefined;
+		return this._workspaceHistory.resolveFolder(folderUri, preferredProviderId);
 	}
 
 	/**
@@ -2120,9 +2109,7 @@ export class WorkspacePicker extends Disposable {
 	}
 
 	private _isWorkspaceProviderVisible(providerId: string): boolean {
-		const provider = this.sessionsProvidersService.getProvider(providerId);
-		return provider?.supportsWorkspaceSelection !== false
-			&& (!provider || !isAgentHostProvider(provider) || provider.isVisibleInEnvironmentPicker?.get() !== false);
+		return this._workspaceHistory.isProviderVisible(providerId);
 	}
 
 	private _getEnvironment(): ISessionCreationEnvironment | undefined {
@@ -3687,21 +3674,7 @@ export class WorkspacePicker extends Disposable {
 	}
 
 	protected _getRecentWorkspaces(includeOlder = this._workspaceFilter.length > 0): IResolvedFolderWorkspace[] {
-		const recentWorkspaces = (includeOlder
-			? this.recentWorkspacesService.getWorkspaceCatalog(true)
-			: this.recentWorkspacesService.getRecentWorkspaces(true, true))
-			.filter(workspace => this._isWorkspaceProviderVisible(workspace.providerId));
-		const seen = new Set(recentWorkspaces.map(({ workspace }) =>
-			this.uriIdentityService.extUri.getComparisonKey(workspace.folders[0]?.root ?? workspace.uri)));
-		const sessionWorkspaces = (this._sessionWorkspaceFallback?.getWorkspaces() ?? []).filter(({ workspace }) => {
-			const key = this.uriIdentityService.extUri.getComparisonKey(workspace.folders[0]?.root ?? workspace.uri);
-			if (seen.has(key)) {
-				return false;
-			}
-			seen.add(key);
-			return true;
-		});
-		return [...recentWorkspaces, ...sessionWorkspaces];
+		return this._workspaceHistory.getWorkspaces(includeOlder, undefined, this.options);
 	}
 
 	protected _removeRecentWorkspace(folderUri: URI): void {

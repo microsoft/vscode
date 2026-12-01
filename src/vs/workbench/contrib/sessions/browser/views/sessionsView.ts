@@ -510,7 +510,7 @@ export interface ISessionsViewOptions extends IViewPaneOptions {
 
 export interface IInboxFocusControl extends IDisposable {
 	reason(session: ISession, reader?: IReader): string | undefined;
-	onOpeningMatch(session: ISession): (() => void) | undefined;
+	priority(session: ISession, reader?: IReader): number | undefined;
 }
 
 export class SessionsView extends ViewPane {
@@ -761,6 +761,7 @@ export class SessionsView extends ViewPane {
 		const inboxFocus = observableValue<IInboxFocusControl | undefined>(this, undefined);
 		const sessionsControl = this.sessionsControl = this._register(listInstantiationService.createInstance(SessionsList, this.sessionsControlContainer, {
 			getFocusMatch: (session, reader) => inboxFocus.read(reader)?.reason(session, reader),
+			getFocusPriority: this.observeInboxFocus && ((session, reader) => inboxFocus.read(reader)?.priority(session, reader)),
 			pendingSections: derived(this, reader => {
 				const claimedDraftIds = this.scheduledChatsService.claimedDraftIds.read(reader);
 				const drafts = this.sessionDraftsService.sections.read(reader)
@@ -815,13 +816,7 @@ export class SessionsView extends ViewPane {
 					onUnexpectedError(new Error(`Unable to open session because '${resource.toString()}' is not available`));
 					return;
 				}
-				const recordMatch = inboxFocus.get()?.onOpeningMatch(session);
-				const onOpened = () => {
-					if (recordMatch && readPaneSessions(this.sessionsService.slotPanes, undefined).some(visible => visible.sessionId === session.sessionId)) {
-						recordMatch();
-					}
-					this._handleSessionOpened(session);
-				};
+				const onOpened = () => this._handleSessionOpened(session);
 				if (sideBySide) {
 					// Alt-click: open the session to the right of the last visible session in the grid.
 					return this.sessionsService.openSessionToSide(session, { preserveFocus, source: 'sessionsList', forceMainChat: true }).then(onOpened).catch(onUnexpectedError);
@@ -869,6 +864,13 @@ export class SessionsView extends ViewPane {
 			const focus = this.observeInboxFocus(topNoticesContainer, sessionsControl, available);
 			this._register(autorun(reader => {
 				const control = focus.read(reader);
+				const container = this.sessionsControlContainer;
+				if (control && container) {
+					const resize = reader.store.add(new DOM.DisposableResizeObserver('SessionsView.focusList', () => {
+						sessionsControl.layout(container.offsetHeight, this.currentBodyWidth);
+					}, DOM.getWindow(container)));
+					reader.store.add(resize.observe(container));
+				}
 				if (inboxFocus.read(undefined) !== control) {
 					inboxFocus.set(control, undefined);
 					this.layoutSidebarSplitView();

@@ -5,10 +5,13 @@
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { IReader } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
+import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
+import { ISessionsProvider } from '../../common/sessionsProvider.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { ISessionsRecentWorkspacesService, isWorktreeWorkspaceUri } from '../sessionsRecentWorkspacesService.js';
 
@@ -34,6 +37,79 @@ interface ISessionWorkspaceCandidate {
 	readonly workspace: ISessionWorkspace;
 	readonly count: number;
 	readonly firstIndex: number;
+}
+
+function getEligibleSessions(providers: readonly ISessionsProvider[]): ISession[] {
+	return providers.flatMap(provider => provider.getSessions())
+		.filter(session => !session.isArchived.get() && !session.isExternal?.get() && !session.isQuickChat?.get() && !session.worktreePending?.get())
+		.sort((a, b) => b.updatedAt.get().getTime() - a.updatedAt.get().getTime());
+}
+
+/** Read-only workspace choices shared by New Session and repository selection. */
+export class SessionWorkspacePickerHistory {
+	constructor(
+		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@ISessionsRecentWorkspacesService private readonly recentWorkspacesService: ISessionsRecentWorkspacesService,
+	) { }
+
+	isProviderVisible(providerId: string, reader?: IReader): boolean {
+		const provider = this.sessionsProvidersService.getProvider(providerId);
+		return provider?.supportsWorkspaceSelection !== false
+			&& (!provider || !isAgentHostProvider(provider) || provider.isVisibleInEnvironmentPicker?.read(reader) !== false);
+	}
+
+	resolveFolder(folderUri: URI, preferredProviderId?: string): IResolvedFolderWorkspace | undefined {
+		if (preferredProviderId) {
+			const workspace = this.sessionsProvidersService.getProvider(preferredProviderId)?.resolveWorkspace(folderUri);
+			if (workspace) {
+				return { providerId: preferredProviderId, workspace };
+			}
+		}
+		for (const provider of this.sessionsProvidersService.getProviders()) {
+			const workspace = provider.resolveWorkspace(folderUri);
+			if (workspace) {
+				return { providerId: provider.id, workspace };
+			}
+		}
+		return undefined;
+	}
+
+	getWorkspaces(includeOlder: boolean, reader?: IReader, options?: { readonly restoreFromSessions?: boolean; readonly sessionWorkspaceProviderFilter?: (id: string) => boolean }): IResolvedFolderWorkspace[] {
+		const workspaces: IResolvedFolderWorkspace[] = (includeOlder
+			? this.recentWorkspacesService.getWorkspaceCatalog(true)
+			: this.recentWorkspacesService.getRecentWorkspaces(true, true))
+			.filter(entry => this.isProviderVisible(entry.providerId, reader));
+		if (options?.restoreFromSessions === false) {
+			return workspaces;
+		}
+		const seen = new Set(workspaces.map(({ workspace }) => this.uriIdentityService.extUri.getComparisonKey(workspace.folders[0]?.root ?? workspace.uri)));
+		const providers = this.sessionsProvidersService.getProviders().filter(provider => this.isProviderVisible(provider.id, reader) && (options?.sessionWorkspaceProviderFilter?.(provider.id) ?? true));
+		for (const session of getEligibleSessions(providers)) {
+			const workspace = session.workspace.get();
+			if (!workspace) {
+				continue;
+			}
+			const folder = workspace.folders[0];
+			const catalogResolved = folder?.gitRepository && (folder.gitRepository.workTreeUri || isWorktreeWorkspaceUri(folder.root))
+				? this.resolveFolder(folder.gitRepository.uri, session.providerId)
+				: { providerId: session.providerId, workspace };
+			if (!catalogResolved) {
+				continue;
+			}
+			const catalogWorkspace = catalogResolved.workspace;
+			const folderUri = catalogWorkspace.folders[0]?.root ?? catalogWorkspace.uri;
+			if (this.recentWorkspacesService.isWorkspaceDismissed(folderUri)) {
+				continue;
+			}
+			const key = this.uriIdentityService.extUri.getComparisonKey(folderUri);
+			if (!seen.has(key)) {
+				seen.add(key);
+				workspaces.push({ ...catalogResolved, isSessionWorkspace: true });
+			}
+		}
+		return workspaces;
+	}
 }
 
 /** Finds an existing workspace from the most recently updated provider sessions. */
@@ -64,49 +140,10 @@ export class SessionWorkspaceFallback extends Disposable {
 		}
 	}
 
-	private _getSessions(): ISession[] {
-		return this.sessionsProvidersService.getProviders()
-			.filter(provider => this.options.canUseProvider(provider.id))
-			.flatMap(provider => provider.getSessions())
-			.filter(session => !session.isArchived.get() && !session.isExternal?.get() && !session.isQuickChat?.get() && !session.worktreePending?.get())
-			.sort((a, b) => b.updatedAt.get().getTime() - a.updatedAt.get().getTime());
-	}
-
-	/** Returns undismissed workspaces known from non-archived, non-external provider sessions. */
-	getWorkspaces(): IResolvedFolderWorkspace[] {
-		const workspaces = new Map<string, IResolvedFolderWorkspace>();
-		for (const session of this._getSessions()) {
-			const workspace = session.workspace.get();
-			if (!workspace) {
-				continue;
-			}
-			const folder = workspace.folders[0];
-			const catalogResolved = folder?.gitRepository && (folder.gitRepository.workTreeUri || isWorktreeWorkspaceUri(folder.root))
-				? this.options.resolveWorkspace(folder.gitRepository.uri, session.providerId)
-				: { providerId: session.providerId, workspace };
-			if (!catalogResolved) {
-				continue;
-			}
-			const catalogWorkspace = catalogResolved.workspace;
-			const folderUri = catalogWorkspace.folders[0]?.root ?? catalogWorkspace.uri;
-			if (this.recentWorkspacesService.isWorkspaceDismissed(folderUri)) {
-				continue;
-			}
-			const key = this.uriIdentityService.extUri.getComparisonKey(folderUri);
-			if (!workspaces.has(key)) {
-				workspaces.set(key, {
-					providerId: catalogResolved.providerId,
-					workspace: catalogWorkspace,
-					isSessionWorkspace: true,
-				});
-			}
-		}
-		return [...workspaces.values()];
-	}
-
 	/** Returns the highest-ranked existing workspace among recent sessions. */
 	async findWorkspace(): Promise<IResolvedFolderWorkspace | undefined> {
-		const sessions = this._getSessions().slice(0, MAX_RECENT_SESSIONS);
+		const providers = this.sessionsProvidersService.getProviders().filter(provider => this.options.canUseProvider(provider.id));
+		const sessions = getEligibleSessions(providers).slice(0, MAX_RECENT_SESSIONS);
 		const candidates = this._rankCandidates(sessions);
 
 		for (const candidate of candidates) {

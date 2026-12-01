@@ -86,11 +86,23 @@ export function computeInboxPlacements(
 	attention: ReadonlyMap<string, IInboxSessionAttention>,
 	getInboxState: (session: ISession, reader?: IReader) => SessionInboxState | undefined,
 	reader?: IReader,
+	focus?: ISessionsListModelInput['inboxFocus'],
 ): ReadonlyMap<string, IInboxPlacement> {
 	const placements = new Map<string, IInboxPlacement>();
+	const linked = new Map<string, number>();
+	if (focus) {
+		for (const session of sessions) {
+			const index = focus.priority(session, reader);
+			if (index !== undefined) {
+				linked.set(session.sessionId, index);
+			}
+		}
+	}
 	for (const session of sessions) {
 		const sessionAttention = attention.get(session.sessionId);
+		const focusRank = linked.size && focus?.hasConfirmation(session, reader) ? -1 : linked.get(session.sessionId) ?? Infinity;
 		placements.set(session.sessionId, {
+			focusRank,
 			section: getSessionInboxSection(session, getInboxState(session, reader), reader, sessionAttention),
 			priority: getSessionInboxPriority(session, sessionAttention, reader),
 			updatedAt: session.updatedAt.read(reader).getTime(),
@@ -288,6 +300,10 @@ export interface ISessionsListModelInput {
 	readonly inboxAttention: ReadonlyMap<string, IInboxSessionAttention>;
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
+	readonly inboxFocus?: {
+		priority(session: ISession, reader?: IReader): number | undefined;
+		hasConfirmation(session: ISession, reader?: IReader): boolean;
+	};
 	readonly savedSectionCollapseState: ReadonlyMap<string, boolean>;
 	readonly collapsedSessionResources: ReadonlySet<string>;
 	readonly sessionGroupExpansion: ReadonlyMap<string, boolean>;
@@ -496,7 +512,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const inboxPlacements = precomputedInbox
 		? precomputedInbox.inboxPlacements
 		: inbox
-			? computeInboxPlacements(filtered, inboxAttention, getInboxState)
+			? computeInboxPlacements(filtered, inboxAttention, getInboxState, undefined, input.inboxFocus)
 			: undefined;
 	const getInboxSection = (session: ISession): SessionInboxSection =>
 		inboxPlacements?.get(session.sessionId)?.section
@@ -504,6 +520,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const getInboxPriority = (session: ISession): InboxNotificationPriority =>
 		inboxPlacements?.get(session.sessionId)?.priority
 		?? getSessionInboxPriority(session, inboxAttention.get(session.sessionId));
+	const getFocusRank = (session: ISession) => inboxPlacements?.get(session.sessionId)?.focusRank ?? Infinity;
 
 	const comparisonsByGroupId = new Map(comparisons.map(comparison => [comparison.groupId, comparison]));
 	const getRenderedSessionGroup = (session: ISession): ISessionGroup | undefined => {
@@ -571,6 +588,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		inboxPriorityOrder,
 		listedWorkspaceLabels,
 		now,
+		getFocusRank,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -934,6 +952,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		};
 		const row = (child: IObjectTreeElement<SessionListItem>): IInboxRowOrder => ({
 			time: time(child.element),
+			focusRank: isSessionItem(child.element) ? getFocusRank(child.element)
+				: isSessionGroupItem(child.element) ? Math.min(...child.element.sessions.map(getFocusRank)) : Infinity,
 			needsInput: isSessionItem(child.element) ? child.element.status.get() === SessionStatus.NeedsInput
 				: isSessionGroupItem(child.element) && child.element.sessions.some(session => session.status.get() === SessionStatus.NeedsInput),
 			priority: isSessionItem(child.element) ? getInboxPriority(child.element)

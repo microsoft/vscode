@@ -692,15 +692,20 @@ suite('ChatService', () => {
 	test('acceptance exposes the Agent Host origin of delegated submissions', async () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;
-		const accepted: IChatRequestAcceptedEvent['agentHostMessageOrigin'][] = [];
-		testDisposables.add(service.onDidAcceptRequest(event => accepted.push(event.agentHostMessageOrigin)));
-		for (const agentHostMessageOrigin of [undefined, { kind: MessageKind.Agent }]) {
+		const accepted: Pick<IChatRequestAcceptedEvent, 'agentHostMessageOrigin' | 'userMessage'>[] = [];
+		testDisposables.add(service.onDidAcceptRequest(({ agentHostMessageOrigin, userMessage }) => accepted.push({ agentHostMessageOrigin, userMessage })));
+		for (const agentHostMessageOrigin of [undefined, { kind: MessageKind.User }, { kind: MessageKind.Agent }]) {
 			const sent = await service.sendRequest(model.sessionResource, 'hello', { agentHostMessageOrigin });
 			ChatSendResult.assertSent(sent);
 			await sent.data.responseCompletePromise;
 		}
 		await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued, pauseQueue: true, agentHostMessageOrigin: { kind: MessageKind.Tool } });
-		assert.deepStrictEqual(accepted, [undefined, { kind: MessageKind.Agent }, { kind: MessageKind.Tool }]);
+		assert.deepStrictEqual(accepted, [
+			{ agentHostMessageOrigin: undefined, userMessage: 'hello' },
+			{ agentHostMessageOrigin: { kind: MessageKind.User }, userMessage: 'hello' },
+			{ agentHostMessageOrigin: { kind: MessageKind.Agent }, userMessage: undefined },
+			{ agentHostMessageOrigin: { kind: MessageKind.Tool }, userMessage: undefined },
+		]);
 	});
 
 	async function createSurveySession(sessionType: string, provider?: string) {

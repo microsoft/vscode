@@ -54,6 +54,7 @@ import { SessionConfigKey } from '../../../../../../platform/agentHost/common/se
 import { SESSION_META_WORKSPACELESS_KEY } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IGitHubService } from '../../../browser/github/githubService.js';
+import { GitHubItemPicker, pickGitHubItem } from '../../../browser/github/gitHubItemPicker.js';
 import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/github/types.js';
 import { computePullRequestRefPresentation } from '../../../browser/github/pullRequestIconStatus.js';
 import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCache.js';
@@ -170,15 +171,7 @@ export interface ICopilotChatSession {
 }
 
 const OPEN_REPO_COMMAND = 'github.copilot.chat.cloudSessions.openRepository';
-const OPEN_ISSUE_COMMAND = 'github.copilot.chat.cloudSessions.openIssue';
-const OPEN_PULL_REQUEST_COMMAND = 'github.copilot.chat.cloudSessions.openPullRequest';
 const RESOLVE_TASK_COMMAND = 'github.copilot.chat.cloudSessions.resolveTask';
-
-interface IGitHubContextSelection {
-	readonly repoId: string;
-	readonly url: string;
-	readonly label: string;
-}
 
 function isChangesSummary(changes: IAgentSession['changes']): changes is { readonly files: number; readonly insertions: number; readonly deletions: number } {
 	return !!changes && !Array.isArray(changes);
@@ -1339,7 +1332,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 				icon: Codicon.issues,
 				providerId: this.id,
 				attachesContext: true,
-				run: workspace => this._browseForGitHubContext(OPEN_ISSUE_COMMAND, Codicon.issues, workspace),
+				run: workspace => this._browseForGitHubContext(GitHubItemPicker.Issue, Codicon.issues, workspace),
 			},
 			{
 				label: localize('pullRequest', "Pull Request..."),
@@ -1347,7 +1340,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 				icon: Codicon.github,
 				providerId: this.id,
 				attachesContext: true,
-				run: workspace => this._browseForGitHubContext(OPEN_PULL_REQUEST_COMMAND, Codicon.github, workspace),
+				run: workspace => this._browseForGitHubContext(GitHubItemPicker.PullRequest, Codicon.github, workspace),
 			},
 		];
 	}
@@ -2730,7 +2723,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		return folderUri ? this.resolveWorkspace(folderUri) : undefined;
 	}
 
-	private async _browseForGitHubContext(commandId: string, icon: ThemeIcon, currentWorkspace: ISessionWorkspace | undefined): Promise<ISessionWorkspace | undefined> {
+	private async _browseForGitHubContext(picker: GitHubItemPicker, icon: ThemeIcon, currentWorkspace: ISessionWorkspace | undefined): Promise<ISessionWorkspace | undefined> {
 		const repositoryIds = new Set<string>();
 		for (const folder of currentWorkspace?.folders ?? []) {
 			const repositoryId = resolveGitHubRepositoryId(folder);
@@ -2748,7 +2741,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 			return undefined;
 		}
 
-		const selection = await this.commandService.executeCommand<IGitHubContextSelection>(commandId, repository);
+		const selection = await pickGitHubItem(this.commandService, picker, repository);
 		if (!selection) {
 			return undefined;
 		}
