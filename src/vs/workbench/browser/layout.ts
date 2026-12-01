@@ -2430,7 +2430,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		]);
 	}
 
-	private setSideBarHidden(hidden: boolean, skipLayout?: boolean): void {
+	/**
+	 * @param isSideEffect whether the side bar is shown or hidden as part of another layout change, such as leaving Zen Mode,
+	 * rather than because it was asked for. When `true`, the view container that showing it opens does not take focus.
+	 */
+	private setSideBarHidden(hidden: boolean, isSideEffect?: boolean): void {
 		if (!hidden && this.setAuxiliaryBarMaximized(false) && this.isVisible(Parts.SIDEBAR_PART)) {
 			return; // return: leaving maximised auxiliary bar made this part visible
 		}
@@ -2460,7 +2464,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		else if (!hidden && !this.paneCompositeService.getActivePaneComposite(ViewContainerLocation.Sidebar)) {
 			const viewletToOpen = this.paneCompositeService.getLastActivePaneCompositeId(ViewContainerLocation.Sidebar);
 			if (viewletToOpen) {
-				this.openViewContainer(ViewContainerLocation.Sidebar, viewletToOpen, !skipLayout);
+				this.openViewContainer(ViewContainerLocation.Sidebar, viewletToOpen, !isSideEffect);
 			}
 		}
 	}
@@ -2644,7 +2648,12 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this._onDidChangePanelAlignment.fire(alignment);
 	}
 
-	private setPanelHidden(hidden: boolean, skipLayout?: boolean): void {
+	/**
+	 * @param isSideEffect whether the panel is shown or hidden as part of another layout change, such as the grid showing it,
+	 * rather than because it was asked for. When `true`, the view container that showing it opens does not take focus and
+	 * the panel keeps its maximized state.
+	 */
+	private setPanelHidden(hidden: boolean, isSideEffect?: boolean): void {
 		if (!this.workbenchGrid) {
 			return; // Return if not initialized fully (https://github.com/microsoft/vscode/issues/105480)
 		}
@@ -2702,7 +2711,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (panelToOpen) {
-				this.openViewContainer(ViewContainerLocation.Panel, panelToOpen, !skipLayout);
+				this.openViewContainer(ViewContainerLocation.Panel, panelToOpen, !isSideEffect);
 			}
 		}
 
@@ -2713,7 +2722,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		// If in process of showing, toggle whether or not panel is maximized
 		if (!hidden) {
-			if (!skipLayout && isPanelMaximized !== panelOpensMaximized) {
+			if (!isSideEffect && isPanelMaximized !== panelOpensMaximized) {
 				this.toggleMaximizedPanel();
 			}
 		} else {
@@ -2909,7 +2918,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		return panelOpensMaximized === PartOpensMaximizedOptions.ALWAYS || (panelOpensMaximized === PartOpensMaximizedOptions.REMEMBER_LAST && panelLastIsMaximized);
 	}
 
-	private setAuxiliaryBarHidden(hidden: boolean, skipLayout?: boolean): void {
+	/**
+	 * @param isSideEffect whether the secondary side bar is shown or hidden as part of another layout change, such as the grid
+	 * showing it, rather than because it was asked for. When `true`, the view container that showing it opens does not take focus.
+	 */
+	private setAuxiliaryBarHidden(hidden: boolean, isSideEffect?: boolean): void {
 		if (hidden && this.setAuxiliaryBarMaximized(false) && !this.isVisible(Parts.AUXILIARYBAR_PART)) {
 			return; // return: leaving maximised auxiliary bar made this part hidden
 		}
@@ -2945,7 +2958,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (viewletToOpen) {
-				this.openViewContainer(ViewContainerLocation.AuxiliaryBar, viewletToOpen, !skipLayout);
+				this.openViewContainer(ViewContainerLocation.AuxiliaryBar, viewletToOpen, !isSideEffect);
 			}
 		}
 	}
