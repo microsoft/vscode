@@ -285,6 +285,7 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 //#region Sessions List Control
 
 interface ISessionsListControlOptions {
+	readonly getFocusMatch?: (session: ISession, reader?: IReader) => string | undefined;
 	readonly pendingSections?: IObservable<readonly IPendingSessionSection[]>;
 	readonly schedulingEnabled?: IObservable<boolean>;
 	readonly scheduledSessions?: IObservable<readonly IPendingSessionItem[]>;
@@ -874,6 +875,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			reportExternalApplicationBadgeModeExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING),
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
+			getFocusMatch: this.options.getFocusMatch,
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
@@ -5244,9 +5246,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private getInboxDescription(session: ISession, reader?: IReader): string | undefined {
-		return this.isInboxLayout() && !session.isArchived.read(reader)
-			? getSessionInboxDescription(this._sessionsListModelService.getInboxState(session, reader))
-			: undefined;
+		if (!this.isInboxLayout() || session.isArchived.read(reader)) {
+			return undefined;
+		}
+		const triage = getSessionInboxDescription(this._sessionsListModelService.getInboxState(session, reader));
+		const match = this.options.getFocusMatch?.(session, reader);
+		return triage && match ? localize('inboxTriageAndFocus', "{0} · {1}", triage, match) : triage ?? match;
 	}
 
 	isRenderedInCustomGroup(session: ISession): boolean {

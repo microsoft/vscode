@@ -337,6 +337,7 @@ export interface ISessionRowConfig {
 	readonly showMetadataWhileActive?: (session: ISession) => boolean;
 	readonly getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	readonly getFocusMatch?: (session: ISession, reader?: IReader) => string | undefined;
 	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
 	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
 	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
@@ -1832,9 +1833,12 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			// While searching, name the field the session matched in that its row and section headers don't show: in the
 			// details row, also while the session is active, or next to the title when the row has no details row.
 			const searchHint = this.rowConfig.getSearchHint?.(element, hasDetailsRow && !hideDetails && badgeLabel ? [badgeLabel] : []);
-			template.titleSearchHint.classList.toggle('visible', !!searchHint && !hasDetailsRow);
+			const focusHint = !hasDetailsRow && !searchHint ? this.rowConfig.getFocusMatch?.(element, reader) : undefined;
+			template.titleSearchHint.classList.toggle('visible', !!focusHint || (!!searchHint && !hasDetailsRow));
 			if (searchHint && !hasDetailsRow) {
 				renderSearchHint(template.titleSearchHint, searchHint, reader.store);
+			} else if (focusHint) {
+				template.titleSearchHint.textContent = focusHint;
 			}
 
 			// Compact quick chats have no details row.

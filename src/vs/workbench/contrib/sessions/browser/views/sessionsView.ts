@@ -508,7 +508,14 @@ export interface ISessionsViewOptions extends IViewPaneOptions {
 	readonly leaveInboxWithoutChat?: boolean;
 }
 
+export interface IInboxFocusControl extends IDisposable {
+	reason(session: ISession, reader?: IReader): string | undefined;
+	onOpeningMatch(session: ISession): (() => void) | undefined;
+}
+
 export class SessionsView extends ViewPane {
+
+	protected observeInboxFocus?(container: HTMLElement, list: SessionsList, available: IObservable<boolean>): IObservable<IInboxFocusControl | undefined>;
 
 	private viewPaneContainer: HTMLElement | undefined;
 	private sidebarSplitViewContainer: HTMLElement | undefined;
@@ -751,7 +758,9 @@ export class SessionsView extends ViewPane {
 		const listsQuickChats = listsQuickChatsIn(this.workspaceContextService);
 		// Compared by value: the list's updates refresh the sessions it is computed from, so setting an equal new value would loop
 		const otherWorkspaces = observableValueOpts<{ readonly showingAll: boolean; readonly count: number; readonly label: string } | undefined>({ owner: this, equalsFn: structuralEquals }, undefined);
+		const inboxFocus = observableValue<IInboxFocusControl | undefined>(this, undefined);
 		const sessionsControl = this.sessionsControl = this._register(listInstantiationService.createInstance(SessionsList, this.sessionsControlContainer, {
+			getFocusMatch: (session, reader) => inboxFocus.read(reader)?.reason(session, reader),
 			pendingSections: derived(this, reader => {
 				const claimedDraftIds = this.scheduledChatsService.claimedDraftIds.read(reader);
 				const drafts = this.sessionDraftsService.sections.read(reader)
@@ -806,7 +815,13 @@ export class SessionsView extends ViewPane {
 					onUnexpectedError(new Error(`Unable to open session because '${resource.toString()}' is not available`));
 					return;
 				}
-				const onOpened = () => this._handleSessionOpened(session);
+				const recordMatch = inboxFocus.get()?.onOpeningMatch(session);
+				const onOpened = () => {
+					if (recordMatch && readPaneSessions(this.sessionsService.slotPanes, undefined).some(visible => visible.sessionId === session.sessionId)) {
+						recordMatch();
+					}
+					this._handleSessionOpened(session);
+				};
 				if (sideBySide) {
 					// Alt-click: open the session to the right of the last visible session in the grid.
 					return this.sessionsService.openSessionToSide(session, { preserveFocus, source: 'sessionsList', forceMainChat: true }).then(onOpened).catch(onUnexpectedError);
@@ -848,6 +863,18 @@ export class SessionsView extends ViewPane {
 			scopeChanged.read(reader);
 			return this.grouping === SessionsGrouping.Inbox;
 		});
+		if (this.observeInboxFocus) {
+			const chatEnabled = observableFromEvent(this, this.scopedContextKeyService.onDidChangeContext, () => this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled));
+			const available = derived(this, reader => inInbox.read(reader) && chatEnabled.read(reader) && !this.chatEntitlementService.sentimentObs.read(reader).hidden);
+			const focus = this.observeInboxFocus(topNoticesContainer, sessionsControl, available);
+			this._register(autorun(reader => {
+				const control = focus.read(reader);
+				if (inboxFocus.read(undefined) !== control) {
+					inboxFocus.set(control, undefined);
+					this.layoutSidebarSplitView();
+				}
+			}));
+		}
 		const inboxScope = this._register(this.instantiationService.createInstance(SessionsInboxScope, inboxScopeContainer, sessionsControl.filters, scopeSessions,
 			derived(reader => scopeEnvironments.read(reader).environments),
 			derived(reader => scopeEnvironments.read(reader).localEnvironmentIds),
