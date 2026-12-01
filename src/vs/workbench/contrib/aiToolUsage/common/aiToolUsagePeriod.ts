@@ -225,8 +225,16 @@ export class AiToolUsagePeriod extends Disposable {
 			return;
 		}
 		for (let attempt = 0; attempt < MAX_SWAP_ATTEMPTS; attempt++) {
-			const { raw, period } = await this._readShared();
-			if ((await this._storageService.compareAndSwapApplicationSharedValue(PERIOD_STORAGE_KEY, raw, JSON.stringify(mergeAiToolUsageDelta(period, delta)))).swapped) {
+			let shared: { raw: string | undefined; period: IStoredAiToolUsagePeriod };
+			try {
+				shared = await this._readShared();
+			} catch (error) {
+				// Nothing was written, so the observations can be merged later.
+				this._restoreDelta(delta);
+				throw error;
+			}
+			// A rejected swap may still have been written, so its observations are not restored.
+			if ((await this._storageService.compareAndSwapApplicationSharedValue(PERIOD_STORAGE_KEY, shared.raw, JSON.stringify(mergeAiToolUsageDelta(shared.period, delta)))).swapped) {
 				return;
 			}
 		}

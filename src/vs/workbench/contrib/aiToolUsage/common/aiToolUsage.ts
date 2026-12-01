@@ -32,9 +32,9 @@ export const enum AiToolSignal {
 	LaunchEnvironment = 'launchEnvironment',
 	/** The tool's CLI ran in an integrated terminal. Strength: number of runs. */
 	Terminal = 'terminal',
-	/** Sessions created outside VS Code (the tool's own CLI or app), active in the last 7 days. Strength: number of sessions. */
+	/** Sessions started outside VS Code (the tool's own CLI or app) and not continued in VS Code, active in the last 7 days. Strength: number of sessions. */
 	ExternalSessions = 'externalSessions',
-	/** Sessions created in VS Code with the tool's agent harness, active in the last 7 days. Strength: number of sessions. */
+	/** Sessions created or continued in VS Code with the tool's agent harness, active in the last 7 days. Strength: number of sessions. */
 	VSCodeSessions = 'vscodeSessions',
 	/** Workspace files changed outside VS Code while the tool's CLI ran in an integrated terminal. Strength: number of change bursts. */
 	ExternalChanges = 'externalChanges',
@@ -79,7 +79,7 @@ export interface IAiToolSessionActivity {
 	readonly active1d: number;
 	/** Sessions with activity in the last 7 days. */
 	readonly active7d: number;
-	/** Sessions with activity in the last 7 days that were created outside VS Code. */
+	/** Sessions with activity in the last 7 days that were started outside VS Code and not continued in VS Code. */
 	readonly external7d: number;
 }
 

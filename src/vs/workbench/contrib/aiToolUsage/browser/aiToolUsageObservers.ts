@@ -88,8 +88,9 @@ export class ExternalChangeObserver extends Disposable {
 	private readonly _burstEnd = this._register(new RunOnceScheduler(() => this._endBurst(), BURST_QUIET_PERIOD));
 	/** Ended bursts that wait for source control to list their files. */
 	private _pendingBursts: IExternalChangeBurst[] = [];
-	private _lastSourceControlRefresh = 0;
-	private readonly _decideScheduler = this._register(new RunOnceScheduler(() => this._decidePendingBursts(undefined), SOURCE_CONTROL_REFRESH_DELAY));
+	/** When each repository last updated its list of changed files. */
+	private readonly _lastSourceControlRefresh = new Map<ISCMRepository, number>();
+	private readonly _decideScheduler = this._register(new RunOnceScheduler(() => this._decidePendingBursts(true), SOURCE_CONTROL_REFRESH_DELAY));
 	private readonly _repositoryListeners = this._register(new DisposableMap<ISCMRepository>());
 
 	constructor(
@@ -104,9 +105,9 @@ export class ExternalChangeObserver extends Disposable {
 		super();
 		this._register(fileService.onDidRunOperation(e => {
 			const now = Date.now();
-			this._vscodeWrites.set(e.resource, now);
+			this._recordVSCodeWrite(e.resource, now);
 			if (e.target) {
-				this._vscodeWrites.set(e.target.resource, now);
+				this._recordVSCodeWrite(e.target.resource, now);
 			}
 			if (this._vscodeWrites.size > MAX_TRACKED_VSCODE_WRITES) {
 				this._pruneVSCodeWrites();
@@ -118,7 +119,10 @@ export class ExternalChangeObserver extends Disposable {
 			this._watchRepository(repository);
 		}
 		this._register(this._scmService.onDidAddRepository(repository => this._watchRepository(repository)));
-		this._register(this._scmService.onDidRemoveRepository(repository => this._repositoryListeners.deleteAndDispose(repository)));
+		this._register(this._scmService.onDidRemoveRepository(repository => {
+			this._repositoryListeners.deleteAndDispose(repository);
+			this._lastSourceControlRefresh.delete(repository);
+		}));
 
 		// Source control refreshes when the window gets focus.
 		this._register(this._hostService.onDidChangeFocus(focused => {
@@ -130,9 +134,18 @@ export class ExternalChangeObserver extends Disposable {
 
 	private _watchRepository(repository: ISCMRepository): void {
 		this._repositoryListeners.set(repository, repository.provider.onDidChangeResources(() => {
-			this._lastSourceControlRefresh = Date.now();
-			this._decidePendingBursts(repository);
+			this._lastSourceControlRefresh.set(repository, Date.now());
+			this._decidePendingBursts(false);
 		}));
+	}
+
+	private _recordVSCodeWrite(resource: URI, now: number): void {
+		this._vscodeWrites.set(resource, now);
+		// The file watcher can report a write before VS Code finishes it.
+		this._burst?.files.delete(resource);
+		for (const burst of this._pendingBursts) {
+			burst.files.delete(resource);
+		}
 	}
 
 	private _onDidChangeFiles(resources: readonly URI[]): void {
@@ -176,9 +189,8 @@ export class ExternalChangeObserver extends Disposable {
 		if (this._pendingBursts.length > MAX_PENDING_BURSTS) {
 			this._pendingBursts.shift();
 		}
-		if (this._lastSourceControlRefresh > burst.lastChange) {
-			// Source control already reflects the burst.
-			this._decidePendingBursts(undefined);
+		if (this._isReflectedBySourceControl(burst)) {
+			this._decidePendingBursts(false);
 		} else if (this._hostService.hasFocus) {
 			this._decideScheduler.schedule();
 		}
@@ -188,13 +200,12 @@ export class ExternalChangeObserver extends Disposable {
 	/**
 	 * Counts the pending bursts whose files source control lists as changed and
 	 * drops the others, which were checkouts, pulls or changes to ignored files.
-	 * @param repository Only decides the bursts in this repository.
+	 * @param force Also decides the bursts that source control may not reflect yet.
 	 */
-	private _decidePendingBursts(repository: ISCMRepository | undefined): void {
-		const root = repository?.provider.rootUri;
+	private _decidePendingBursts(force: boolean): void {
 		const stillPending: IExternalChangeBurst[] = [];
 		for (const burst of this._pendingBursts) {
-			if (root && ![...burst.files].some(file => isEqualOrParent(file, root))) {
+			if (!force && !this._isReflectedBySourceControl(burst)) {
 				stillPending.push(burst);
 			} else if (this._hasWorkingTreeChange(burst.files)) {
 				this._period.addExternalChangeBurst([...burst.tools]);
@@ -204,6 +215,17 @@ export class ExternalChangeObserver extends Disposable {
 		if (!stillPending.length) {
 			this._decideScheduler.cancel();
 		}
+	}
+
+	/** Whether every repository containing one of the burst's files listed its changed files after the burst. */
+	private _isReflectedBySourceControl(burst: IExternalChangeBurst): boolean {
+		for (const repository of this._scmService.repositories) {
+			const root = repository.provider.rootUri;
+			if (root && (this._lastSourceControlRefresh.get(repository) ?? 0) <= burst.lastChange && [...burst.files].some(file => isEqualOrParent(file, root))) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private _getBranches(): string {

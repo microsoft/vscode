@@ -18,6 +18,8 @@ import { createTextBuffer } from '../../../../../editor/common/model/textModel.j
 import { computeStringDiffWithMetadata } from '../../../../../editor/common/services/editorWebWorker.js';
 import { ModelService } from '../../../../../editor/common/services/modelService.js';
 import { EditSources, EditSuggestionId, TextModelEditSource } from '../../../../../editor/common/textModelEditSource.js';
+import { ProviderId } from '../../../../../editor/common/languages.js';
+import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -1259,11 +1261,32 @@ suite('Edit Source Tracking Windows', () => {
 		context.document.applyEdit(StringEditWithReason.replace(context.document.findRange('one'), 'ONE', chatEdit('request-1')));
 		context.document.applyEdit(StringEditWithReason.replace(context.document.findRange('two'), 'TWO', EditSources.reloadFromDisk()));
 		context.document.applyEdit(StringEditWithReason.replace(OffsetRange.emptyAt(context.document.value.get().value.length), '!', EditSources.cursor({ kind: 'type' })));
+		context.document.applyEdit(StringEditWithReason.replace(OffsetRange.emptyAt(context.document.value.get().value.length), ' ok', otherProviderCompletion()));
 		await timeout(1500);
 		context.headHash.set('hash-2', undefined);
 		await timeout(10);
 
-		assert.deepStrictEqual(context.authorship, [{ user: 1, ai: 3, external: 3 }]);
+		assert.deepStrictEqual(context.authorship, [{ user: 1, ai: 6, external: 3 }]);
+
+		context.disposables.dispose();
+	}));
+
+	test('reports who wrote the retained characters of open documents once shutdown starts, and only then', () => runWithFakedTimers({}, async () => {
+		const context = setup(undefined, undefined, false, 'one two');
+		await timeout(10);
+
+		context.document.applyEdit(StringEditWithReason.replace(context.document.findRange('one'), 'ONE', chatEdit('request-1')));
+		context.document.applyEdit(StringEditWithReason.replace(OffsetRange.emptyAt(context.document.value.get().value.length), '!', EditSources.cursor({ kind: 'type' })));
+		await timeout(1500);
+		context.lifecycleService.fireShutdown();
+		const atShutdown = [...context.authorship];
+		context.document.dispose();
+		await timeout(10);
+
+		assert.deepStrictEqual({ atShutdown, all: context.authorship }, {
+			atShutdown: [{ user: 1, ai: 3, external: 0 }],
+			all: [{ user: 1, ai: 3, external: 0 }],
+		});
 
 		context.disposables.dispose();
 	}));
@@ -1635,7 +1658,8 @@ function setup(
 
 	const workspace = new MutableObservableWorkspace();
 	const annotatedDocuments = disposables.add(new AnnotatedDocuments(workspace, instantiationService));
-	const impl = disposables.add(new EditSourceTrackingImpl(constObservable(true), annotatedDocuments, markerService, instantiationService));
+	const lifecycleService = disposables.add(new TestLifecycleService());
+	const impl = disposables.add(new EditSourceTrackingImpl(constObservable(true), annotatedDocuments, markerService, instantiationService, lifecycleService));
 	const document = disposables.add(workspace.createDocument({
 		uri: URI.file('C:\\repo\\file.ts'),
 		initialValue,
@@ -1643,7 +1667,7 @@ function setup(
 	}));
 
 	return {
-		disposables, document, details, stats, allDetails, allStats, authorship, headHash, branch, impl, fireFocusTimer: (duration: number) => {
+		disposables, document, details, stats, allDetails, allStats, authorship, headHash, branch, impl, lifecycleService, fireFocusTimer: (duration: number) => {
 			for (const callback of Array.from(focusTimers.get(duration) ?? [])) {
 				callback();
 			}
@@ -1665,6 +1689,16 @@ function diskReloadEdit(before: string, after: string): StringEditWithReason {
 	} finally {
 		store.dispose();
 	}
+}
+
+function otherProviderCompletion() {
+	return EditSources.inlineCompletionAccept({
+		nes: false,
+		requestUuid: 'completion-1',
+		languageId: 'typescript',
+		providerId: ProviderId.fromExtensionId('acme.completions'),
+		correlationId: undefined,
+	});
 }
 
 function chatEdit(requestId: string) {

@@ -945,7 +945,10 @@ export interface IAgentHostProviderSessionActivity {
 	readonly active1d: number;
 	/** Sessions modified in the last 7 days. */
 	readonly active7d: number;
-	/** Sessions modified in the last 7 days that were discovered in the provider's own history rather than created in VS Code. */
+	/**
+	 * Sessions modified in the last 7 days that discovery found in the provider's own history and that were not
+	 * continued in VS Code. Continuing a session adopts it, so it then counts as a VS Code session.
+	 */
 	readonly external7d: number;
 }
 

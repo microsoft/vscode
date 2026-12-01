@@ -9,9 +9,9 @@ import { IRegisteredSession } from './agentSessionRegistry.js';
 const DAY = 24 * 60 * 60 * 1000;
 
 /**
- * Counts recent sessions per provider. A session counts as external while it
- * is not adopted, or when it was registered because discovery found it in the
- * provider's own history.
+ * Counts recent sessions per provider. A session that discovery found in the
+ * provider's own history counts as external until it is continued in VS Code,
+ * which adopts it.
  */
 export function summarizeAgentSessionActivity(sessions: readonly Pick<IRegisteredSession, 'provider' | 'startTime' | 'modifiedTime' | 'external' | 'source'>[], now: number): IAgentHostProviderSessionActivity[] {
 	const byProvider = new Map<string, { created7d: number; active1d: number; active7d: number; external7d: number }>();

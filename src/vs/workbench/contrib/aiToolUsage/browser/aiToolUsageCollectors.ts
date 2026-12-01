@@ -84,22 +84,30 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 	 * Attributions of recent commits that exist only on the checked out branch,
 	 * not on its base or upstream branch. Those are the user's own (or their
 	 * agent's) work; commits that teammates merged into a shared branch are not.
+	 * Without a base or upstream branch, the user's own commits cannot be told
+	 * apart, so none are counted.
 	 */
 	private async _getOwnCommitAttributions(historyProvider: ISCMHistoryProvider, refId: string, cutoff: number, token: CancellationToken): Promise<AiTool[]> {
 		const baseRef = historyProvider.historyItemBaseRef.get() ?? historyProvider.historyItemRemoteRef.get();
-		const commonAncestor = baseRef && baseRef.id !== refId
-			? await historyProvider.resolveHistoryItemRefsCommonAncestor([refId, baseRef.id], token)
-			: undefined;
-		if (baseRef && !commonAncestor) {
+		if (!baseRef || baseRef.id === refId) {
 			return [];
 		}
-		const tools: AiTool[] = [];
+		const commonAncestor = await historyProvider.resolveHistoryItemRefsCommonAncestor([refId, baseRef.id], token);
+		if (!commonAncestor) {
+			return [];
+		}
 		const commits = await historyProvider.provideHistoryItems({ historyItemRefs: [refId], limit: MAX_COMMITS }, token) ?? [];
+		// History lists every commit before its parents, so one pass finds the
+		// listed commits that the base branch shares, even when merges interleave
+		// them with the branch's own commits.
+		const shared = new Set([commonAncestor]);
+		const tools: AiTool[] = [];
 		for (const commit of commits) {
-			if (commit.id === commonAncestor) {
-				break;
-			}
-			if (commit.timestamp !== undefined && commit.timestamp >= cutoff) {
+			if (shared.has(commit.id)) {
+				for (const parentId of commit.parentIds) {
+					shared.add(parentId);
+				}
+			} else if (commit.timestamp !== undefined && commit.timestamp >= cutoff) {
 				tools.push(...getCommitAttributionTools(commit));
 			}
 		}

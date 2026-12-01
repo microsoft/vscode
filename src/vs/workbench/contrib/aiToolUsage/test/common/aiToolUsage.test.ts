@@ -178,6 +178,26 @@ suite('AI Tool Usage', () => {
 		});
 	});
 
+	test('keeps observations for the next merge when reading shared storage fails', async () => {
+		class FailingReadStorageService extends InMemoryStorageService {
+			failNextRead = true;
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (this.failNextRead) {
+					this.failNextRead = false;
+					throw new Error('read failed');
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const period = store.add(new AiToolUsagePeriod(() => 1000, store.add(new FailingReadStorageService())));
+		period.addDiffView();
+
+		const failed = await period.flush().then(() => false, () => true);
+		const { diffViews } = await period.read();
+
+		assert.deepStrictEqual({ failed, diffViews }, { failed: true, diffViews: 1 });
+	});
+
 	test('reports a full day of observations', () => {
 		const day = 24 * HOUR;
 		assert.deepStrictEqual([

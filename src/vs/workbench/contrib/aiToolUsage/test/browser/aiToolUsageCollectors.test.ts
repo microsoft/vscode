@@ -18,30 +18,43 @@ suite('AI Tool Usage - ScmCollector', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('counts attribution only in commits of the checked out branch, not commits from its base', async () => {
-		const now = Date.now();
-		const commit = (id: string, message: string, author = 'me'): ISCMHistoryItem => ({ id, parentIds: [], subject: message, message, author, timestamp: now - 60 * 60 * 1000 });
+	const now = Date.now();
+	const claudeTrailer = '\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>';
+	const commit = (id: string, parentIds: string[], message: string, author = 'me'): ISCMHistoryItem => ({ id, parentIds, subject: message, message, author, timestamp: now - 60 * 60 * 1000 });
+
+	function collect(rootPath: string, branch: string, baseRef: string | undefined, commits: ISCMHistoryItem[]) {
 		const historyProvider = upcastPartial<ISCMHistoryProvider>({
-			historyItemRef: constObservable({ id: 'refs/heads/claude/search', name: 'claude/search' }),
-			historyItemBaseRef: constObservable({ id: 'refs/remotes/origin/main', name: 'origin/main' }),
+			historyItemRef: constObservable({ id: `refs/heads/${branch}`, name: branch }),
+			historyItemBaseRef: constObservable(baseRef ? { id: baseRef, name: baseRef } : undefined),
 			historyItemRemoteRef: constObservable(undefined),
 			resolveHistoryItemRefsCommonAncestor: async () => 'base',
-			provideHistoryItems: async () => [
-				commit('own1', 'Add search\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>'),
-				commit('own2', 'Fix search\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>'),
-				commit('base', 'Merge pull request #1'),
-				commit('teammate', 'Refactor\n\nCo-authored-by: Codex <noreply@openai.com>', 'teammate'),
-			],
+			provideHistoryItems: async () => commits,
 		});
-		const provider = upcastPartial<ISCMProvider>({ providerId: 'git', rootUri: URI.file('/work/.claude/worktrees/search'), historyProvider: constObservable(historyProvider) });
-		const collector = new ScmCollector(upcastPartial<ISCMService>({ repositories: [upcastPartial<ISCMRepository>({ provider })] }));
+		const provider = upcastPartial<ISCMProvider>({ providerId: 'git', rootUri: URI.file(rootPath), historyProvider: constObservable(historyProvider) });
+		return new ScmCollector(upcastPartial<ISCMService>({ repositories: [upcastPartial<ISCMRepository>({ provider })] })).collect(CancellationToken.None);
+	}
 
-		assert.deepStrictEqual(await collector.collect(CancellationToken.None), {
+	test('counts attribution only in commits of the checked out branch, not commits from its base', async () => {
+		// Merging the base branch in lists the base's commits before the branch's earlier own commits.
+		assert.deepStrictEqual(await collect('/work/.claude/worktrees/search', 'claude/search', 'refs/remotes/origin/main', [
+			commit('merge', ['own2', 'base'], 'Merge main into claude/search'),
+			commit('base', ['teammate'], 'Merge pull request #1'),
+			commit('teammate', ['old'], 'Refactor\n\nCo-authored-by: Codex <noreply@openai.com>', 'teammate'),
+			commit('own2', ['own1'], `Fix search${claudeTrailer}`),
+			commit('own1', ['old'], `Add search${claudeTrailer}`),
+			commit('old', [], 'Initial commit'),
+		]), {
 			evidence: [
 				{ tool: AiTool.ClaudeCode, signal: AiToolSignal.Worktree, strength: 1 },
 				{ tool: AiTool.ClaudeCode, signal: AiToolSignal.Branch, strength: 1 },
 				{ tool: AiTool.ClaudeCode, signal: AiToolSignal.CommitAttribution, strength: 2 },
 			],
 		});
+	});
+
+	test('counts no commit attribution without a base or upstream branch', async () => {
+		assert.deepStrictEqual(await collect('/work/search', 'main', undefined, [
+			commit('teammate', [], `Refactor${claudeTrailer}`, 'teammate'),
+		]), { evidence: [] });
 	});
 });

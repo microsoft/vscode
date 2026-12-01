@@ -61,7 +61,8 @@ export class AiToolUsageService extends Disposable implements IAiToolUsageServic
 		this._collectors.add(instantiationService.createInstance(ExtensionCollector));
 
 		this._register(aiEditTelemetryService.onDidReportDocumentAuthorship(authorship => this._period.addAuthoredCharacters(authorship)));
-		this._register(lifecycleService.onWillShutdown(e => e.join(this._period.flush(), { id: 'join.aiToolUsage', label: localize('join.aiToolUsage', "Saving AI tool usage") })));
+		// Edit tracking reports the authorship of open documents while this event fires, so merge after every listener ran.
+		this._register(lifecycleService.onWillShutdown(e => e.join(Promise.resolve().then(() => this._period.flush()), { id: 'join.aiToolUsage', label: localize('join.aiToolUsage', "Saving AI tool usage") })));
 
 		void lifecycleService.when(LifecyclePhase.Eventually).then(() => {
 			if (this._store.isDisposed) {

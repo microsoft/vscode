@@ -206,7 +206,7 @@ type ToolSignalsClassification = { classification: 'SystemMetaData'; purpose: 'F
 type SessionsCreatedClassification = { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of this tool\'s agent sessions known to the local agent host that were created in the last 7 days.' };
 type SessionsActive1dClassification = { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of this tool\'s agent sessions known to the local agent host with activity in the last day.' };
 type SessionsActive7dClassification = { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of this tool\'s agent sessions known to the local agent host with activity in the last 7 days.' };
-type ExternalSessionsClassification = { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of this tool\'s agent sessions with activity in the last 7 days that were created outside VS Code.' };
+type ExternalSessionsClassification = { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of this tool\'s agent sessions with activity in the last 7 days that were started outside VS Code and not continued in VS Code.' };
 
 export type AiToolUsageTelemetryClassification = {
 	owner: 'benibenj';

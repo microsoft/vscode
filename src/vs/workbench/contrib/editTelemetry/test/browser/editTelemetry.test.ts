@@ -17,6 +17,7 @@ import { IObservableDocument, ObservableWorkspace, StringEditWithReason } from '
 import { EditSourceTrackingImpl } from '../../browser/telemetry/editSourceTrackingImpl.js';
 import { ScmAdapter } from '../../browser/telemetry/scmAdapter.js';
 import { EditSources } from '../../../../../editor/common/textModelEditSource.js';
+import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
 import { DiffService } from '../../browser/helpers/documentWithAnnotatedEdits.js';
 import { computeStringDiffWithMetadata } from '../../../../../editor/common/services/editorWebWorker.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
@@ -113,7 +114,7 @@ suite('Edit Telemetry', () => {
 
 		const w = new MutableObservableWorkspace();
 		const docs = disposables.add(new AnnotatedDocuments(w, instantiationService));
-		disposables.add(new EditSourceTrackingImpl(constObservable(true), docs, undefined, instantiationService));
+		disposables.add(new EditSourceTrackingImpl(constObservable(true), docs, undefined, instantiationService, disposables.add(new TestLifecycleService())));
 
 		const d1 = disposables.add(w.createDocument({
 			uri: URI.parse('file:///a'), initialValue: `
