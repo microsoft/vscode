@@ -97,7 +97,7 @@ const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export type ModelRouterEffortLevel = typeof reasoningEffortLevels[number];
 /** `auto` lets the router pick reasoning effort, `off` leaves it alone, and a level always uses that level. */
 export type ModelRouterEffort = 'auto' | 'off' | ModelRouterEffortLevel;
-/** `first-turn` (the default) routes once and keeps that model; `auto` re-routes every turn but keeps the current model in long chats. */
+/** `first-turn` (the default) routes once and keeps that model; `auto` routes every turn, and moves the chat when a message starts work that fits another route. */
 export type ModelRouterSwitching = 'auto' | 'first-turn';
 /** `long` is a model's larger context window, where it offers one; `default` is its standard one. */
 export type ModelRouterContextSize = 'default' | 'long';

@@ -234,7 +234,7 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 				: localize('modelRouters.switchingOn', "Turn On Route Switching for {0}", item.name),
 			item.switching === undefined
 				? localize('modelRouters.switchingUnavailable', "This router has no routes to switch between.")
-				: localize('modelRouters.switchingHover', "When on, a chat moves to another route when the work clearly changes. When off, it keeps the route picked for its first message."),
+				: localize('modelRouters.switchingHover', "When on, a chat moves to another route when a message starts other work, which resets the prompt cache when the model changes. When off, it keeps the route picked for its first message."),
 		);
 	}
 
