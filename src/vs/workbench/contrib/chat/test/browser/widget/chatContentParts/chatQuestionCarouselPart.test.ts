@@ -10,6 +10,7 @@ import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { isMacintosh } from '../../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
@@ -846,7 +847,7 @@ suite('ChatQuestionCarouselPart', () => {
 		};
 		const maxHeight = () => Math.min(420, mainWindow.innerHeight * 0.45);
 
-		function createLayoutWidget(carousel: IChatQuestionCarousel, motionReduced = true): void {
+		function createLayoutWidget(carousel: IChatQuestionCarousel, motionReduced = true, shouldAutoFocus?: boolean): void {
 			const container = mainWindow.document.createElement('div');
 			container.className = 'interactive-session';
 			container.style.width = '400px';
@@ -856,7 +857,7 @@ suite('ChatQuestionCarouselPart', () => {
 				instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
 					override isMotionReduced(): boolean { return motionReduced; }
 				});
-			});
+			}, { shouldAutoFocus });
 		}
 
 		test('aligns the title with header actions across resizing and acknowledgement', () => {
@@ -964,6 +965,88 @@ suite('ChatQuestionCarouselPart', () => {
 						footerVisible: true,
 						withinMaxHeight: true,
 					},
+				});
+			});
+		}
+
+		for (const placement of ['carousel message', 'question message', 'detailed message']) {
+			test(`allows horizontal wheel scrolling of wide tables in the ${placement}`, async () => {
+				const columns = Array<string>(30).fill('Column');
+				const row = `| ${columns.join(' | ')} |`;
+				const separator = `| ${columns.map(() => '---').join(' | ')} |`;
+				const message = `${row}\n${separator}\n${row}\n\n${'Details. '.repeat(400)}`;
+				const carousel = createMockCarousel([{
+					id: 'q1',
+					type: 'singleSelect',
+					title: 'Question',
+					message: placement === 'question message' ? message : undefined,
+					detailedMessage: placement === 'detailed message' ? message : undefined,
+					options: [{ id: 'a', label: 'Option A', value: 'a' }],
+				}, {
+					id: 'q2',
+					type: 'singleSelect',
+					title: 'Another question',
+					message: 'Details. '.repeat(400),
+					options: [{ id: 'b', label: 'Option B', value: 'b' }],
+				}]);
+				carousel.message = placement === 'carousel message' ? message : undefined;
+				createLayoutWidget(carousel, true, false);
+				await settleLayout();
+
+				const markdown = widget.domNode.querySelector<HTMLElement>('.chat-question-input-container .rendered-markdown')!;
+				const table = markdown.querySelector('table')!;
+				const tableContainer = table.parentElement!;
+				const body = widget.domNode.querySelector<HTMLElement>('.chat-question-input-container')!;
+				const bodyNode = widget.domNode.querySelector<HTMLElement>('.chat-question-body-scrollable')!;
+				bodyNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', keyCode: 36, bubbles: true, cancelable: true }));
+				const wheel = (target: HTMLElement, options: WheelEventInit) => {
+					const event = new WheelEvent('wheel', { ...options, bubbles: true, cancelable: true });
+					Object.defineProperties(event, {
+						wheelDeltaX: { value: -(options.deltaX ?? 0) },
+						wheelDeltaY: { value: -(options.deltaY ?? 0) },
+					});
+					target.dispatchEvent(event);
+					return event.defaultPrevented;
+				};
+				const initialScrollTop = body.scrollTop;
+				const horizontalPrevented = wheel(table, { deltaX: 100 });
+				const horizontalScrollLeft = tableContainer.scrollLeft;
+				const shiftedPrevented = wheel(table, isMacintosh ? { deltaX: 100, shiftKey: true } : { deltaY: 100, shiftKey: true });
+				const shiftedScrollLeft = tableContainer.scrollLeft;
+				const verticalPrevented = wheel(table, { deltaY: 100 });
+				const bodyScrolled = body.scrollTop > initialScrollTop;
+				const tableOverflows = tableContainer.scrollWidth > tableContainer.clientWidth;
+				const bodyOverflows = body.scrollHeight > body.clientHeight;
+
+				widget.navigateToNextQuestion();
+				await settleLayout();
+				const narrowMarkdown = widget.domNode.querySelector<HTMLElement>('.chat-question-message .rendered-markdown')!;
+				const narrowBody = widget.domNode.querySelector<HTMLElement>('.chat-question-input-container')!;
+
+				assert.deepStrictEqual({
+					tableOverflows,
+					bodyOverflows,
+					horizontalPrevented,
+					horizontalScrolled: horizontalScrollLeft > 0,
+					shiftedPrevented,
+					shiftedScrolled: shiftedScrollLeft > horizontalScrollLeft,
+					verticalPrevented,
+					bodyScrolled,
+					narrowOverflows: narrowMarkdown.scrollWidth > narrowMarkdown.clientWidth,
+					narrowBodyOverflows: narrowBody.scrollHeight > narrowBody.clientHeight,
+					narrowHorizontalPrevented: wheel(narrowMarkdown, { deltaX: 100 }),
+				}, {
+					tableOverflows: true,
+					bodyOverflows: true,
+					horizontalPrevented: true,
+					horizontalScrolled: true,
+					shiftedPrevented: true,
+					shiftedScrolled: true,
+					verticalPrevented: true,
+					bodyScrolled: true,
+					narrowOverflows: false,
+					narrowBodyOverflows: true,
+					narrowHorizontalPrevented: true,
 				});
 			});
 		}
