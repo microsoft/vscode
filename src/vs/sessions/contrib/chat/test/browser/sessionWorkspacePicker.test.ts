@@ -573,11 +573,11 @@ suite('WorkspacePicker - Workspaces group', () => {
 		return { picker, touched, commands, workspaceRows };
 	}
 
-	test('lists no workspaces in Stable, also with workspaces enabled in settings.json by hand', () => {
+	test('lists workspaces in Stable when they are enabled, as in Insiders', () => {
 		assert.deepStrictEqual({
 			stable: setupPicker(true, undefined, 'stable').workspaceRows().length,
 			insiders: setupPicker(true, undefined, 'insider').workspaceRows().length,
-		}, { stable: 0, insiders: 2 });
+		}, { stable: 2, insiders: 2 });
 	});
 
 	test('lists workspaces with their folders, and a missing workspace file that cannot be picked', () => {
@@ -8212,6 +8212,7 @@ function createTestablePicker(
 	instantiationService.stub(IOutputService, {});
 	instantiationService.stub(IConfigurationService, new TestConfigurationService({
 		[RemoteAgentHostsEnabledSettingId]: remoteAgentHostsEnabled,
+		[SESSIONS_WORKSPACES_ENABLED_SETTING]: false,
 	}));
 	instantiationService.stub(ICommandService, commandService);
 	instantiationService.stub(IFileDialogService, {});
@@ -9521,7 +9522,7 @@ suite('WorkspacePicker - Tab discovery', () => {
 		instantiationService.stub(IClipboardService, {});
 		instantiationService.stub(IPreferencesService, {});
 		instantiationService.stub(IOutputService, {});
-		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true, [SESSIONS_WORKSPACES_ENABLED_SETTING]: false }));
 		instantiationService.stub(ICommandService, { executeCommand: async () => { } });
 		instantiationService.stub(IFileDialogService, {});
 		instantiationService.stub(IDialogService, new TestDialogService());

@@ -2443,8 +2443,11 @@ export class CommandCenter {
 			const canContinueWithoutStaging = (repository.mergeInProgress || repository.rebaseCommit !== undefined)
 				&& repository.workingTreeChanges.every(r => r.type === Status.UNTRACKED);
 
+			// a merge with all conflicts resolved can be committed even if the index matches HEAD
+			const mergeReadyToCommit = repository.mergeInProgress && repository.mergeChanges.length === 0;
+
 			// no changes, and the user has not configured to commit all in this case
-			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging) {
+			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging && !mergeReadyToCommit) {
 				const suggestSmartCommit = config.get<boolean>('suggestSmartCommit') === true;
 
 				if (!suggestSmartCommit) {
@@ -2474,7 +2477,7 @@ export class CommandCenter {
 
 			// smart commit
 			if (enableSmartCommit && !opts.all) {
-				opts = { ...opts, all: noStagedChanges };
+				opts = { ...opts, all: noStagedChanges && !mergeReadyToCommit };
 			}
 		}
 

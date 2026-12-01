@@ -51,12 +51,13 @@ suite('AgentTitleBarStatusWidget', () => {
 		}) as T;
 	}
 
-	function renderWidget(location: { current: IFolderLocation | undefined }, store: DisposableStore) {
+	function renderWidget(location: { current: IFolderLocation | undefined }, store: DisposableStore, mode = { isEmptyWindowInAgentsMode: false }) {
 		const instantiationService = store.add(new TestInstantiationService());
 		const windowTitle = inert<WindowTitle>({
 			workspaceName: 'repo-tasks',
 			getCommandCenterLabel: () => 'repo-tasks',
 			get folderLocationInfo() { return location.current; },
+			get isEmptyWindowInAgentsMode() { return mode.isEmptyWindowInAgentsMode; },
 			getTitleDecorations: () => ({ prefix: undefined, suffix: undefined }),
 			isCustomTitleFormat: () => false,
 			onDidChange: new Emitter<void>().event
@@ -122,5 +123,25 @@ suite('AgentTitleBarStatusWidget', () => {
 			{ label: 'wt-1', name: 'Open Quick Access, repo-tasks, Folder Location, wt-1' },
 			{ label: 'wt-renamed', name: 'Open Quick Access, repo-tasks, Folder Location, wt-renamed' },
 		]);
+	});
+
+	test('in an empty window in Agents mode, the label shows the Agents window icon and the button is named with the empty window', () => {
+		const mode = { isEmptyWindowInAgentsMode: false };
+		const { container, widget } = renderWidget({ current: undefined }, disposables.add(new DisposableStore()), mode);
+		const inputArea = () => container.querySelector('.agent-status-input-area')!;
+		const state = () => ({ name: inputArea().getAttribute('aria-label'), icon: !!container.querySelector('.agent-status-label > .agents-window-icon') });
+
+		const outside = state();
+		mode.isEmptyWindowInAgentsMode = true;
+		(widget as unknown as { _render(): void })._render();
+		const inside = state();
+		mode.isEmptyWindowInAgentsMode = false;
+		(widget as unknown as { _render(): void })._render();
+
+		assert.deepStrictEqual({ outside, inside, left: state() }, {
+			outside: { name: 'Open Quick Access', icon: false },
+			inside: { name: 'Open Quick Access, Empty Window, repo-tasks', icon: true },
+			left: { name: 'Open Quick Access', icon: false },
+		});
 	});
 });

@@ -12,8 +12,9 @@ import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { ISession, isSessionArchiveConfirmed } from '../../../services/sessions/common/session.js';
-import { IMigratedSessionsListState, readMachineSessionsListState, storeMachineSessionsListState } from '../../../services/sessions/common/sessionsListStorage.js';
+import { IMigratedSessionsListState, onDidChangeMachineSessionsListStateExternally, readMachineSessionsListState, storeMachineSessionsListState } from '../../../services/sessions/common/sessionsListStorage.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { ISessionSectionOrderService, ISessionSectionPositions, resolveSectionOrder, restoreSectionOrderPositions, spliceSectionOrder } from '../../../services/sessions/browser/sessionSectionOrderService.js';
 
@@ -45,6 +46,8 @@ export interface ISessionGroupsChangeEvent {
 	readonly groupsChanged: boolean;
 	/** Session ids whose group membership changed. */
 	readonly membershipChanged: ReadonlySet<string>;
+	/** Whether the change is another window's, which this window took from the storage they share. */
+	readonly external?: boolean;
 }
 
 /** Groups and memberships removed by {@link ISessionGroupsService.deleteGroup}, which {@link ISessionGroupsService.restoreGroups} brings back. */
@@ -382,6 +385,43 @@ function migrateSyncedGroupsState(syncedRaw: string, raw: string | undefined): I
 	return { value: JSON.stringify({ groups: [], membership: {}, ...local, [EXPLICITLY_UNGROUPED_FIELD]: ungrouped }), userMade: false };
 }
 
+function getValidGroups(state: Partial<ISerializedState> | undefined): ISessionGroup[] {
+	return Array.isArray(state?.groups) ? state.groups.filter((group: ISessionGroup | null | undefined): group is ISessionGroup => !!group && typeof group.id === 'string' && typeof group.name === 'string') : [];
+}
+
+function getRecord<T>(record: unknown): Record<string, T> {
+	return record && typeof record === 'object' ? record as Record<string, T> : {};
+}
+
+/**
+ * Adds the groups that a profile's state has to the device's. Where both place the same session,
+ * section, appearance or order, the device's wins, and a session either left ungrouped stays so.
+ */
+function mergeGroupsState(profileRaw: string, raw: string | undefined): IMigratedSessionsListState {
+	const profile = parseGroupsState(profileRaw);
+	const device = parseGroupsState(raw);
+	if (!profile) {
+		return { value: raw, userMade: isUserMadeGroupsState(device) };
+	}
+	const deviceGroups = getValidGroups(device);
+	const deviceGroupIds = new Set(deviceGroups.map(group => group.id));
+	const profileGroups = getValidGroups(profile).filter(group => !deviceGroupIds.has(group.id));
+	const ungrouped = new Set([...getExplicitlyUngroupedSessionIds(device), ...getExplicitlyUngroupedSessionIds(profile)]);
+	const membership = { ...getRecord<string>(profile.membership), ...getRecord<string>(device?.membership) };
+	for (const sessionId of ungrouped) {
+		delete membership[sessionId];
+	}
+	const state: ISerializedState = {
+		groups: [...deviceGroups, ...profileGroups],
+		membership,
+		sectionMembership: { ...getRecord<string>(profile.sectionMembership), ...getRecord<string>(device?.sectionMembership) },
+		sectionAppearance: { ...getRecord<ISessionGroupAppearance>(profile.sectionAppearance), ...getRecord<ISessionGroupAppearance>(device?.sectionAppearance) },
+		[EXPLICITLY_UNGROUPED_FIELD]: [...ungrouped],
+		subgroupOrders: { ...getRecord<readonly string[]>(profile.subgroupOrders), ...getRecord<readonly string[]>(device?.subgroupOrders) },
+	};
+	return { value: JSON.stringify(state), userMade: isUserMadeGroupsState(state) };
+}
+
 export class SessionGroupsService extends Disposable implements ISessionGroupsService {
 
 	declare readonly _serviceBrand: undefined;
@@ -438,6 +478,7 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 		@IStorageService private readonly storageService: IStorageService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@ISessionSectionOrderService private readonly sectionOrderService: ISessionSectionOrderService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 
@@ -451,6 +492,8 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 		if (archivedStateChanged || archivedMembershipChanged.size > 0) {
 			this.save();
 		}
+
+		this._register(onDidChangeMachineSessionsListStateExternally(this.storageService, SessionGroupsService.STORAGE_KEY, this._store)(() => this.reload()));
 
 		// A session dropping out of the provider's list is an eviction, not a
 		// deletion — an agent that cannot answer `listSessions` yet reports no
@@ -1133,8 +1176,50 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 
 	// -- Storage --
 
+	/**
+	 * Takes the groups another window stored, reconciled with this window's sessions, and drops the intents of groups
+	 * it deleted. The reconciliation stays in memory: storing it would overwrite the other window's newer state. It
+	 * keeps the memberships of archived sessions, which this window may not know are unarchived yet; the list shows
+	 * archived sessions apart from their groups anyway.
+	 */
+	private reload(): void {
+		const previousSessionIds = new Set([...this._membership.keys(), ...this._inFlightSessionGroups.keys()]);
+		const previousGroupOfSession = new Map([...previousSessionIds].map(sessionId => [sessionId, this.getGroupOfSession(sessionId)]));
+		this._groups.clear();
+		this._childOrders.clear();
+		this._membership.clear();
+		this._sectionMembership.clear();
+		this._sectionAppearance.clear();
+		this._explicitlyUngroupedSessionIds.clear();
+		this._defaultChildIds = undefined;
+		this.load();
+		if (this._pendingNewSessionGroupId !== undefined && !this._groups.has(this._pendingNewSessionGroupId)) {
+			this._pendingNewSessionGroupId = undefined;
+		}
+		for (const [slotId, groupId] of this._draftSlotGroups) {
+			if (!this._groups.has(groupId)) {
+				this._draftSlotGroups.delete(slotId);
+			}
+		}
+		for (const [sessionId, groupId] of this._inFlightSessionGroups) {
+			if (!this._groups.has(groupId)) {
+				this.deleteInFlightSessionGroup(sessionId);
+			}
+		}
+		const sessions = this.sessionsManagementService.getSessions();
+		this.migratePreviousIdentities(sessions);
+		this.updateDefaultPlacement(sessions, new Set());
+		const membershipChanged = new Set<string>();
+		for (const sessionId of new Set([...previousSessionIds, ...this._membership.keys(), ...this._inFlightSessionGroups.keys()])) {
+			if (previousGroupOfSession.get(sessionId) !== this.getGroupOfSession(sessionId)) {
+				membershipChanged.add(sessionId);
+			}
+		}
+		this._onDidChange.fire({ groupsChanged: true, membershipChanged, external: true });
+	}
+
 	private load(): void {
-		const raw = readMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedGroupsState);
+		const raw = readMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedGroupsState, mergeGroupsState, this.environmentService.isSessionsWindow);
 		if (!raw) {
 			return;
 		}

@@ -778,8 +778,8 @@ suite('Sessions - View Menu', () => {
 		return snapshot(Menus.SidebarSessionsHeader).some(item => item.title === 'Separate Groups and Workspaces');
 	}
 
-	test('Separate Groups and Workspaces is not offered in Stable, also with workspaces enabled by hand in settings.json', async () => {
-		assert.strictEqual(await isSeparateGroupsAndWorkspacesOffered('stable'), false);
+	test('Separate Groups and Workspaces is offered in Stable with workspaces enabled', async () => {
+		assert.strictEqual(await isSeparateGroupsAndWorkspacesOffered('stable'), true);
 	});
 
 	test('Separate Groups and Workspaces is offered in Insiders with workspaces enabled', async () => {
