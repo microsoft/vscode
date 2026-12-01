@@ -258,30 +258,13 @@ __vsc_prompt_end() {
 	builtin printf '\e]633;B\a'
 }
 
-# Whether an escaped value still contains a character that ends the sequence early: BEL, ESC, CAN,
-# SUB, which the fast escape path keeps, or a C1 control.
-__vsc_ends_sequence() {
-	builtin local LC_ALL=C
-	case "$1" in
-		*[$'\a\e\x18\x1a']*|*$'\xc2'[$'\x80'-$'\x9f']*) builtin return 0 ;;
-	esac
-	builtin return 1
-}
-
 __vsc_update_cwd() {
 	if [ "$__vsc_is_windows" = "1" ]; then
 		__vsc_cwd="$(cygpath -m "$PWD")"
 	else
 		__vsc_cwd="$PWD"
 	fi
-	builtin local value
-	value="$(__vsc_escape_value "$__vsc_cwd")"
-	# Leave the nonce off when the sequence would end early, as the nonce would then print as text
-	if __vsc_ends_sequence "$value"; then
-		builtin printf '\e]633;P;Cwd=%s\a' "$value"
-	else
-		builtin printf '\e]633;P;Cwd=%s;%s\a' "$value" "$__vsc_nonce"
-	fi
+	builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__vsc_escape_value "$__vsc_cwd")" "$__vsc_nonce"
 }
 
 __updateEnvCacheAA() {

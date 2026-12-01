@@ -170,22 +170,8 @@ __vsc_prompt_end() {
 	builtin printf '\e]633;B\a'
 }
 
-# Whether an escaped value still contains a C1 control, which ends the sequence early. The escaper
-# already hex-encodes the lower control characters.
-__vsc_ends_sequence() {
-	builtin emulate -L zsh
-	builtin local LC_ALL=C
-	[[ "$1" == *$'\xc2'[$'\x80'-$'\x9f']* ]]
-}
-
 __vsc_update_cwd() {
-	builtin local value="$(__vsc_escape_value "${PWD}")"
-	# Leave the nonce off when the sequence would end early, as the nonce would then print as text
-	if __vsc_ends_sequence "$value"; then
-		builtin printf '\e]633;P;Cwd=%s\a' "$value"
-	else
-		builtin printf '\e]633;P;Cwd=%s;%s\a' "$value" "$__vsc_nonce"
-	fi
+	builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__vsc_escape_value "${PWD}")" "$__vsc_nonce"
 }
 
 __update_env_cache_aa() {
