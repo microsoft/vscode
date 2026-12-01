@@ -5115,6 +5115,44 @@ suite('Editor Controller', () => {
 		});
 	});
 
+	test('issue #349372: stray `>` should not suppress auto-closing', () => {
+		const languageId = 'angleColorizedLanguage';
+		disposables.add(languageService.registerLanguage({ id: languageId }));
+		disposables.add(languageConfigurationService.register(languageId, {
+			brackets: [
+				['{', '}'],
+				['[', ']'],
+				['(', ')'],
+			],
+			colorizedBracketPairs: [
+				['{', '}'],
+				['[', ']'],
+				['(', ')'],
+				['<', '>'],
+			],
+			autoClosingPairs: [
+				{ open: '{', close: '}' },
+				{ open: '[', close: ']' },
+				{ open: '(', close: ')' },
+			],
+		}));
+
+		usingCursor({
+			text: [
+				'',
+				'f<{',
+				'	a: () => b;',
+				'}>();',
+			],
+			languageId,
+		}, (editor, model, viewModel) => {
+			model.bracketPairs.getBracketsInRange(model.getFullModelRange()).toArray();
+			viewModel.setSelections('test', [new Selection(1, 1, 1, 1)]);
+			viewModel.type('{', 'keyboard');
+			assert.strictEqual(model.getLineContent(1), '{}');
+		});
+	});
+
 	test('issue #6841: Auto closing brackets should balance brackets', () => {
 		const languageId = 'balancedAutoClosingLanguage';
 		disposables.add(languageService.registerLanguage({ id: languageId }));
@@ -6494,3 +6532,5 @@ suite('Overtype Mode', () => {
 		model.dispose();
 	});
 });
+
+
