@@ -2588,7 +2588,6 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		const container = DOM.append(template.container, $('.session-section-new-session-button'));
 		// The row speaks for the entry, and the keyboard reaches the menu through the row's context menu
 		container.setAttribute('aria-hidden', 'true');
-		template.container.classList.add('session-section-split-button');
 		template.elementDisposables.add(toDisposable(() => {
 			container.remove();
 			template.container.classList.remove('session-section-split-button');
@@ -2598,6 +2597,8 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		const render = () => {
 			buttonStore.clear();
 			DOM.clearNode(container);
+			// The row shows its usual content until it has the button to show in place of it
+			template.container.classList.remove('session-section-split-button');
 			// The New menu itself: the sessions header, whose menu holds it, does not show it while the navigation shows this entry
 			const actions = getFlatContextMenuActions(menu.getActions());
 			const newSession = actions.find(action => action.id === NEW_SESSION_ACTION_ID);
@@ -2613,6 +2614,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 			actionBar.push(newMenu, { icon: false, label: true });
 			// Out of the tab order: the row is the entry's focus stop
 			actionBar.setFocusable(false);
+			template.container.classList.add('session-section-split-button');
 		};
 		render();
 		template.elementDisposables.add(menu.onDidChange(render));
