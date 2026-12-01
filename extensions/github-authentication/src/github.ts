@@ -486,7 +486,10 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			return undefined;
 		}
 
-		const session = this.storeTransientSession(this.sessionFor(renewed.account, renewed, [...renewed.scopes]), renewed.expiresAfter);
+		// Named by the row's login even when GitHub now names the same id otherwise, because every
+		// comparison here is by label and the person's next confirmation records the new login. A
+		// stored session and a renewed one keep the login they were made with in the same way.
+		const session = this.storeTransientSession(this.sessionFor({ ...renewed.account, accountName: link.gitHubAccountLabel }, renewed, [...renewed.scopes]), renewed.expiresAfter);
 		this.afterSessionLoad(session);
 		return session;
 	}

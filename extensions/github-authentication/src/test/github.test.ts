@@ -492,6 +492,92 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 	});
 
+	/** Mona's GitHub account, renamed since the row was agreed to: the same id under a new login. */
+	const RENAMED: IGitHubUserInfo = { id: GITHUB_ACCOUNT.id, accountName: 'mona_renamed', avatarUrl: 'https://avatars.example/42' };
+
+	/** A row for mona, whose exchange answers with her account under its new login. */
+	function renamedSinceAgreed(): Promise<IHarness> {
+		return withLink(createHarness({
+			renew: async (_call, renewal) => ({ token: 'gho_renamed', expiresAfter: 7_200_000, account: RENAMED, scopes: renewal.scopes ?? SCOPES })
+		}));
+	}
+
+	/** The keys under the links prefix the double was asked to store or delete. */
+	function linkWrites(harness: IHarness): () => string[] {
+		const stores = sinon.spy(harness.secrets, 'store');
+		const deletes = sinon.spy(harness.secrets, 'delete');
+		return () => [...stores.getCalls(), ...deletes.getCalls()].map(call => call.args[0]).filter(key => key.startsWith(STORAGE_KEY));
+	}
+
+	test('a session restored for an account renamed since its link was agreed to keeps the login of its link', async () => {
+		const harness = await renamedSinceAgreed();
+		const writes = linkWrites(harness);
+
+		const first = await harness.provider.getSessions(SCOPES);
+		const second = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			first: first.map(session => ({ id: session.account.id, label: session.account.label, icon: session.account.icon?.toString() })),
+			secondIsTheSame: second.length === 1 && second[0].id === first[0]?.id,
+			renewals: harness.renewals.length,
+			announced: harness.announced,
+			held: harness.heldSessions(),
+			linkWrites: writes()
+		}, {
+			// The id and the avatar are GitHub's answer; only the name is the row's.
+			first: [{ id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT_LABEL, icon: RENAMED.avatarUrl }],
+			secondIsTheSame: true,
+			renewals: 1,
+			announced: [`added ${GITHUB_ACCOUNT_LABEL}`],
+			held: [`${GITHUB_ACCOUNT_LABEL} live`],
+			linkWrites: []
+		});
+	});
+
+	test('signing out of a session restored for a renamed account removes its link', async () => {
+		const harness = await renamedSinceAgreed();
+		const restored = await harness.provider.getSessions(SCOPES);
+		const writes = linkWrites(harness);
+
+		await Promise.all(restored.map(session => harness.provider.removeSession(session.id)));
+		const next = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			signedOut: restored.length,
+			linkWrites: writes(),
+			row: await harness.secrets.get(MONA_ROW_KEY),
+			next: next.length,
+			renewals: harness.renewals.length
+		}, {
+			signedOut: 1,
+			linkWrites: [MONA_ROW_KEY],
+			row: undefined,
+			next: 0,
+			renewals: 1
+		});
+	});
+
+	test('a request naming a renamed account by the login of its link is answered with the restored session', async () => {
+		const harness = await renamedSinceAgreed();
+		// As VS Code asks for an account it remembers being preferred.
+		const account = { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT_LABEL };
+
+		const first = await harness.provider.getSessions(SCOPES, { account });
+		const second = await harness.provider.getSessions(SCOPES, { account });
+
+		assert.deepStrictEqual({
+			first: first.map(session => session.account.label),
+			secondIsTheSame: second.length === 1 && second[0].id === first[0]?.id,
+			renewals: harness.renewals.length,
+			announced: harness.announced
+		}, {
+			first: [GITHUB_ACCOUNT_LABEL],
+			secondIsTheSame: true,
+			renewals: 1,
+			announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+		});
+	});
+
 	test('throws away a restored token when its Microsoft account was signed out while it was in flight', async () => {
 		const harness: IHarness = await withLink(createHarness({
 			// Signed in when the restore reads the list, gone by the time it has a token to publish.
