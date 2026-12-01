@@ -16,22 +16,21 @@ import { IInstantiationService } from '../../platform/instantiation/common/insta
 import { ILabelService } from '../../platform/label/common/label.js';
 import { IPickOptions, IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../platform/quickinput/common/quickInput.js';
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
-import { IResolvedFolderWorkspace, SessionWorkspacePickerHistory } from '../../workbench/contrib/sessions/browser/chat/sessionWorkspaceFallback.js';
+import { getWorkspacePickerRecents, IResolvedFolderWorkspace, isWorkspacePickerProviderVisible, SessionWorkspaceFallback } from '../../workbench/contrib/sessions/browser/chat/sessionWorkspaceFallback.js';
 import { ISessionsProvidersService } from '../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsRecentWorkspacesService } from '../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionsManagementService } from '../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../workbench/contrib/sessions/common/sessionWorkspaces.js';
 
-export interface IFolderQuickPickItem extends IQuickPickItem {
+interface IFolderQuickPickItem extends IQuickPickItem {
 	readonly folderUri?: URI;
-	readonly providerId?: string;
 	readonly browse?: boolean;
 }
 
-export function buildFolderQuickPickItems(recents: readonly IResolvedFolderWorkspace[], labels: ILabelService, workspaces: readonly IRecentSessionWorkspace[] = [], toKey?: (uri: URI) => string): (IFolderQuickPickItem | IQuickPickSeparator)[] {
+function buildFolderQuickPickItems(recents: readonly IResolvedFolderWorkspace[], labels: ILabelService, workspaces: readonly IRecentSessionWorkspace[], toKey: (uri: URI) => string): (IFolderQuickPickItem | IQuickPickSeparator)[] {
 	const items: (IFolderQuickPickItem | IQuickPickSeparator)[] = [];
 	const seen = new ResourceSet(toKey);
-	for (const { workspace, providerId } of recents) {
+	for (const { workspace } of recents) {
 		const folderUri = workspace.folders[0]?.root;
 		if (!folderUri || seen.has(folderUri)) {
 			continue;
@@ -40,7 +39,7 @@ export function buildFolderQuickPickItems(recents: readonly IResolvedFolderWorks
 			items.push({ type: 'separator', label: localize('sessions.pickFolder.recent', "Recent") });
 		}
 		seen.add(folderUri);
-		items.push({ folderUri, providerId, label: `$(${workspace.icon.id}) ${workspace.label}`, description: labels.getUriLabel(folderUri) });
+		items.push({ folderUri, label: `$(${workspace.icon.id}) ${workspace.label}`, description: labels.getUriLabel(folderUri) });
 	}
 	for (const workspace of workspaces) {
 		if (workspace.missing) {
@@ -78,29 +77,32 @@ export class SessionFolderQuickPick {
 		@ISessionsProvidersService private readonly providers: ISessionsProvidersService,
 		@ISessionsManagementService private readonly management: ISessionsManagementService,
 		@IUriIdentityService private readonly uriIdentity: IUriIdentityService,
+		@ISessionWorkspacesService private readonly workspaces: ISessionWorkspacesService,
 	) { }
 
-	async pick(options: FolderPickOptions, token = CancellationToken.None, workspaces?: ISessionWorkspacesService): Promise<{ folderUri: URI; providerId?: string } | undefined> {
-		const picked = workspaces
-			? await this.pickWorkspaceItem(options, token, workspaces)
-			: await this.quickInput.pick(buildFolderQuickPickItems(this.recents.getRecentWorkspaces(), this.labels), { matchOnDescription: true, ...options }, token);
+	async pick(options: FolderPickOptions, token: CancellationToken): Promise<URI | undefined> {
+		const picked = await this.pickWorkspaceItem(options, token);
 		if (!picked || token.isCancellationRequested) {
 			return undefined;
 		}
 		if (picked.browse) {
 			const folders = await this.dialogs.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false });
-			return folders?.[0] && !token.isCancellationRequested ? { folderUri: folders[0] } : undefined;
+			return token.isCancellationRequested ? undefined : folders?.[0];
 		}
-		return picked.folderUri ? { folderUri: picked.folderUri, providerId: picked.providerId } : undefined;
+		return picked.folderUri;
 	}
 
-	private async pickWorkspaceItem(options: FolderPickOptions, token: CancellationToken, workspaces: ISessionWorkspacesService): Promise<IFolderQuickPickItem | undefined> {
+	private async pickWorkspaceItem(options: FolderPickOptions, token: CancellationToken): Promise<IFolderQuickPickItem | undefined> {
 		if (token.isCancellationRequested) {
 			return undefined;
 		}
-		const history = this.instantiationService.createInstance(SessionWorkspacePickerHistory);
 		const store = new DisposableStore();
 		try {
+			const history = store.add(this.instantiationService.createInstance(SessionWorkspaceFallback, {
+				canUseProvider: (id, reader) => isWorkspacePickerProviderVisible(this.providers.getProvider(id), reader),
+				resolveWorkspace: (uri, id) => this.management.resolveWorkspace(uri, id),
+				isProviderUnavailable: () => false,
+			}));
 			const picker = store.add(this.quickInput.createQuickPick<IFolderQuickPickItem>({ useSeparators: true }));
 			picker.anchor = options.anchor;
 			picker.anchorPosition = options.anchorPosition;
@@ -110,8 +112,10 @@ export class SessionFolderQuickPick {
 			const searching = observableFromEvent(picker.onDidChangeValue, () => !!picker.value.trim());
 			store.add(autorun(reader => {
 				changed.read(reader);
-				const named = workspaces.enabled.read(reader) ? workspaces.workspaces.read(reader) : [];
-				const items = buildFolderQuickPickItems(history.getWorkspaces(searching.read(reader), reader), this.labels, named, uri => this.uriIdentity.extUri.getComparisonKey(uri));
+				const named = this.workspaces.enabled.read(reader) ? this.workspaces.workspaces.read(reader) : [];
+				const recents = getWorkspacePickerRecents(this.recents, searching.read(reader), id => isWorkspacePickerProviderVisible(this.providers.getProvider(id), reader));
+				const fromSessions = history.getWorkspaces(reader).filter(entry => isWorkspacePickerProviderVisible(this.providers.getProvider(entry.providerId), reader));
+				const items = buildFolderQuickPickItems([...recents, ...fromSessions], this.labels, named, uri => this.uriIdentity.extUri.getComparisonKey(uri));
 				const active = picker.activeItems[0];
 				picker.items = items;
 				const kept = active && items.find((item): item is IFolderQuickPickItem => item.type !== 'separator' && (active.browse ? !!item.browse : this.uriIdentity.extUri.isEqual(item.folderUri, active.folderUri)));

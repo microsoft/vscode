@@ -287,6 +287,8 @@ export class ChatService extends Disposable implements IChatService {
 	public readonly onDidSubmitRequest = this._onDidSubmitRequest.event;
 	private readonly _onDidAcceptRequest = this._register(new Emitter<IChatRequestAcceptedEvent>());
 	readonly onDidAcceptRequest = this._onDidAcceptRequest.event;
+	private readonly _onDidAcceptUserMessage = this._register(new Emitter<{ readonly chatSessionResource: URI; readonly message: string }>());
+	readonly onDidAcceptUserMessage = this._onDidAcceptUserMessage.event;
 	private readonly _modelsWithAcceptedRequests = new WeakSet<ChatModel>();
 	/** Models whose session's queue is managed by an agent host; see {@link _isServerManagedQueue}. */
 	private readonly _serverManagedQueueModels = new WeakSet<ChatModel>();
@@ -1710,11 +1712,10 @@ export class ChatService extends Disposable implements IChatService {
 		const notifyAccepted = () => {
 			if (isSubmission && !options?.isSystemInitiated && !options?.hideFromTranscript) {
 				this._modelsWithAcceptedRequests.add(model);
-				const origin = options?.agentHostMessageOrigin;
-				this._onDidAcceptRequest.fire({
-					chatSessionResource: sessionResource, isNewSession, modeInfo: options?.modeInfo, agentHostMessageOrigin: origin,
-					userMessage: (!origin || origin.kind === MessageKind.User) && !options?.confirmation ? request : undefined,
-				});
+				this._onDidAcceptRequest.fire({ chatSessionResource: sessionResource, isNewSession, modeInfo: options?.modeInfo, agentHostMessageOrigin: options?.agentHostMessageOrigin });
+				if (this._onDidAcceptUserMessage.hasListeners() && !options?.confirmation && (!options?.agentHostMessageOrigin || options.agentHostMessageOrigin.kind === MessageKind.User)) {
+					this._onDidAcceptUserMessage.fire({ chatSessionResource: sessionResource, message: request });
+				}
 				const provider = this.chatSessionService.getChatSessionContribution(getChatSessionType(sessionResource))?.agentHostProviderId;
 				if (isCopilotAgentHostProvider(provider)) {
 					// Copilot harness submissions bypass the extension's legacy usage signal, including queued sends in either window.

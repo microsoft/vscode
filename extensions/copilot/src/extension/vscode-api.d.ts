@@ -56,7 +56,6 @@
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.mappedEditsProvider.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.mcpServerDefinitions.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.newSymbolNamesProvider.d.ts" />
-/// <reference path="../../../../src/vscode-dts/vscode.proposed.quickPickSortByLabel.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.resolvers.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.speech.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.structuralDiff.d.ts" />

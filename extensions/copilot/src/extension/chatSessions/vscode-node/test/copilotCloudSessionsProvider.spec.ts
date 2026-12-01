@@ -61,7 +61,6 @@ vi.mock('vscode', async () => {
 			asRelativePath: vi.fn((uri: vscode.Uri) => uri.path),
 		},
 		window: {
-			createQuickPick: vi.fn(),
 			onDidChangeWindowState: vi.fn(() => ({ dispose() { } })),
 		},
 		chat: {
@@ -416,7 +415,6 @@ describe('cloud session visibility', () => {
 				}(),
 				new class extends mock<IAuthenticationService>() {
 					override readonly onDidAuthenticationChange = authenticationChanged.event;
-					override getGitHubSession = vi.fn();
 				}(),
 				context,
 				new class extends mock<IInstantiationService>() { }(),
@@ -743,62 +741,6 @@ describe('cloud session visibility', () => {
 					['_chat.pickRepository', '_github.copilot.chat.cloudSessions.searchRepositories', { allowRepositoryUrl: true }],
 					['_chat.pickRepository', '_github.copilot.chat.cloudSessions.searchRepositories', undefined],
 				],
-			});
-		});
-
-		it.each([
-			{ command: 'openIssue', path: 'issues', qualifier: 'is:issue', scope: 'assignedToMe' },
-			{ command: 'openPullRequest', path: 'pull', qualifier: 'is:pr', scope: 'assignedToMe' },
-			{ command: 'openIssue', path: 'issues', qualifier: 'is:issue', scope: undefined },
-		])('searches and handles pasted URLs in $command with scope $scope', async ({ command, path, qualifier, scope }) => {
-			const repo = 'acme/project';
-			const url = `https://github.com/${repo}/${path}`;
-			const github = new MockOctoKitService();
-			const search = vi.spyOn(github, 'searchIssuesAndPullRequests').mockResolvedValue(
-				[{ number: 31, title: 'Update terminal' }, { number: 17, title: 'Terminal' }].map(item => ({
-					...item, owner: 'acme', repository: 'project', url: `${url}/${item.number}`, isPullRequest: path === 'pull',
-				})));
-			const changed = store.add(new Emitter<string>());
-			const hidden = store.add(new Emitter<void>());
-			const picker = new class extends mock<vscode.QuickPick<vscode.QuickPickItem>>() {
-				override sortByLabel = true;
-				override items: readonly vscode.QuickPickItem[] = [];
-				override onDidChangeValue = changed.event;
-				override onDidAccept = Event.None;
-				override onDidHide = hidden.event;
-				override show() { }
-				override dispose = vi.fn();
-			}();
-			vi.mocked(vscode.window.createQuickPick).mockReturnValueOnce(picker);
-			createProvider(github);
-			const open = vi.mocked(vscode.commands.registerCommand).mock.calls.find(([id]) => id === `github.copilot.chat.cloudSessions.${command}`)![1];
-			const selection = open(repo, scope);
-			await vi.advanceTimersByTimeAsync(0);
-			const initial = picker.items.map(item => item.label);
-			const type = async (value: string) => {
-				changed.fire(value);
-				await vi.advanceTimersByTimeAsync(300);
-				return picker.items.map(item => item.label);
-			};
-			const typed = await type('terminal OR is:closed');
-			const alwaysShow = picker.items.map(item => item.alwaysShow);
-			const pasted = await type(`${url}/17`);
-			const nonmatch = await type(`${url}/99`);
-			const foreign = await type(`https://github.com/other/project/${path}/17`);
-			hidden.fire();
-			await selection;
-			const labels = ['#31 Update terminal', '#17 Terminal'];
-			const assignedQuery = `repo:${repo} ${qualifier} is:open assignee:@me`;
-			expect({ initial, typed, alwaysShow, sortByLabel: picker.sortByLabel, pasted, nonmatch, foreign, queries: search.mock.calls.map(([q]) => q) }).toEqual({
-				initial: labels,
-				typed: labels,
-				alwaysShow: [!!scope, !!scope],
-				sortByLabel: !scope,
-				pasted: scope ? ['#17 Terminal'] : [`${repo}#17`],
-				nonmatch: scope ? [] : [`${repo}#99`],
-				foreign: scope ? [] : ['other/project#17'],
-				queries: scope ? [assignedQuery, `${assignedQuery} "terminal" "OR" "is:closed"`, `${assignedQuery} "17"`, `${assignedQuery} "99"`]
-					: [`repo:${repo} ${qualifier}`, `terminal OR is:closed repo:${repo} ${qualifier}`],
 			});
 		});
 

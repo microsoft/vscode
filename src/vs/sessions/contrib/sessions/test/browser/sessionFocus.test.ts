@@ -9,7 +9,7 @@ import { IAction } from '../../../../../base/common/actions.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { CancellationError } from '../../../../../base/common/errors.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -21,7 +21,6 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -29,9 +28,11 @@ import { IContextMenuService } from '../../../../../platform/contextview/browser
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { IGitHubAccountClient } from '../../../../../platform/github/common/account/account.js';
+import { IssueSearchItem } from '../../../../../platform/github/common/core/search.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { IQuickInputService, IQuickPick, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IInputBox, IQuickInputService, IQuickPick, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
@@ -39,7 +40,6 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestNeedsInputInfo } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { MockChatService } from '../../../../../workbench/contrib/chat/test/common/chatService/mockChatService.js';
-import '../../../../../workbench/contrib/sessions/browser/media/sessionsViewPane.css';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { SESSIONS_FOCUS_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { SessionsList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
@@ -54,7 +54,7 @@ import { ISessionWorkspacesService } from '../../../../../workbench/contrib/sess
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { GitHubApiClient } from '../../../../../workbench/services/github/browser/githubApiClient.js';
 import { IEditorService, MODAL_GROUP } from '../../../../../workbench/services/editor/common/editorService.js';
-import { ISession, SessionArtifactKind } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISession, ISessionArtifact, SessionArtifactKind } from '../../../../../workbench/services/sessions/common/session.js';
 import { ITextFileService } from '../../../../../workbench/services/textfile/common/textfiles.js';
 import { IUserDataProfileService } from '../../../../../workbench/services/userDataProfile/common/userDataProfile.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
@@ -68,7 +68,11 @@ suite('Inbox focus priorities', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const identity = upcastPartial<IUriIdentityService>({ extUri });
 
-	async function setupFocus(instantiation = workbenchInstantiationService({}, store), workspaces = new TestSessionWorkspacesService()) {
+	async function setupFocus(existing?: ReturnType<typeof workbenchInstantiationService>, workspaces = new TestSessionWorkspacesService()) {
+		const instantiation = existing ?? workbenchInstantiationService({}, store);
+		if (!existing) {
+			instantiation.stub(ISessionsManagementService, { onDidChangeSessions: Event.None, getSessions: () => [] });
+		}
 		const files = store.add(new FileService(new NullLogService()));
 		const profile = instantiation.get(IUserDataProfileService).currentProfile;
 		store.add(files.registerProvider(profile.location.scheme, store.add(new InMemoryFileSystemProvider())));
@@ -101,7 +105,7 @@ suite('Inbox focus priorities', () => {
 		instantiation.stub(ISessionsService, {});
 		const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
 		const sessions: ISession[] = [];
-		const provider = upcastPartial<ISessionsProvider>({ id: 'test', getSessions: () => sessions });
+		const provider = upcastPartial<ISessionsProvider>({ id: 'test', getSessions: () => sessions, onDidChangeSessions: Event.None });
 		const providers = store.add(instantiation.createInstance(SessionsProvidersService));
 		store.add(providers.registerProvider(provider));
 		instantiation.stub(ISessionsProvidersService, providers);
@@ -111,16 +115,20 @@ suite('Inbox focus priorities', () => {
 		instantiation.stub(ISessionWorkspacesService, workspaces);
 		const quickInput = instantiation.get(IQuickInputService);
 		const calls: string[] = [];
+		const searched = store.add(new Emitter<void>());
+		const account = upcastPartial<IGitHubAccountClient>({
+			search: upcastPartial<IGitHubAccountClient['search']>({
+				issuesAndPullRequests: async (query, _token, options) => {
+					calls.push(`${query} ${options?.query?.sort}-${options?.query?.order}`);
+					searched.fire();
+					return { total_count: 2, incomplete_results: false, items: [31, 17].map(number => upcastPartial<IssueSearchItem>({ number, title: 'Repository result', html_url: `https://github.com/acme/one/issues/${number}` })) };
+				}
+			})
+		});
 		instantiation.stubInstance(GitHubApiClient, {
 			...Disposable.None,
-			authenticate: async (scopes: readonly string[]) => {
-				calls.push(`authenticate ${scopes.join(',')}`);
-				throw new CancellationError();
-			},
-		});
-		instantiation.stub(ICommandService, {}, 'executeCommand', async (command: string, repository: string, scope?: string) => {
-			calls.push(`${command} ${repository} ${scope}`);
-			return quickInput.pick([{ label: 'Repository result', url: `https://github.com/${repository}/issues/1` }]);
+			authenticate: async scopes => { calls.push(`authenticate ${scopes.join(',')}`); },
+			withClient: (task, token) => task(account, token ?? CancellationToken.None),
 		});
 		const host = document.body.appendChild($('div'));
 		store.add(toDisposable(() => host.remove()));
@@ -156,16 +164,31 @@ suite('Inbox focus priorities', () => {
 				}], undefined);
 				await select('two');
 			}
-			await currentPicker();
+			const picker = await currentPicker();
 			if (type === 'Issue') {
-				await selectItem(quickInput, 'Repository result');
+				assert.deepStrictEqual([picker.sortByLabel, picker.items.map(item => item.label)], [false, ['#31 Repository result', '#17 Repository result']]);
+				picker.value = 'https://github.com/acme/two/issues/17';
+				await timeout(0);
+				assert.strictEqual(picker.items.length, 0);
+				const typedSearch = Event.toPromise(searched.event);
+				picker.value = 'layout is:closed';
+				await typedSearch;
+				const nextSearch = Event.toPromise(searched.event);
+				picker.value = 'https://github.com/acme/one/issues/17';
+				await nextSearch;
+				await timeout(0);
+				assert.deepStrictEqual(picker.items.map(item => item.label), ['#17 Repository result']);
+				await selectItem(quickInput, '#17 Repository result');
+				await timeout(0);
+				assert.strictEqual((quickInput.currentQuickInput as IInputBox).value, 'Repository result');
+				quickInput.currentQuickInput?.hide();
 			} else {
 				control.dispose();
 				assert.strictEqual(quickInput.currentQuickInput, undefined);
 			}
 			await timeout(0);
 		}
-		assert.deepStrictEqual(calls, ['github.copilot.chat.cloudSessions.openIssue acme/one assignedToMe', 'authenticate repo', 'github.copilot.chat.cloudSessions.openPullRequest acme/two assignedToMe']);
+		assert.deepStrictEqual(calls, ['authenticate repo', 'repo:acme/one is:issue is:open assignee:@me updated-desc', 'repo:acme/one is:issue is:open assignee:@me "layout" "is:closed" updated-desc', 'repo:acme/one is:issue is:open assignee:@me 17 updated-desc', 'authenticate repo', 'repo:acme/two is:pr is:open assignee:@me updated-desc']);
 	});
 
 	test('changing the experimental setting mounts and disposes the complete feature only in an eligible Inbox', async () => {
@@ -252,6 +275,33 @@ suite('Inbox focus priorities', () => {
 		assert.deepStrictEqual(model.focuses.get().map(focus => !!model.evidence(focus, createTestSession(focus.text).session)), [true, true, false]);
 	});
 
+	test('links the exact GitHub item without a user turn, but not a mention, another repository, or a dismissed match', async () => {
+		const instantiation = workbenchInstantiationService({}, store);
+		const artifacts = observableValue<readonly ISessionArtifact[]>('artifacts', []);
+		const session = { ...createTestSession('Track the fix').session, artifacts };
+		instantiation.stub(ISessionsManagementService, { onDidChangeSessions: Event.None, getSessions: () => [session] });
+		const { model } = await setupFocus(instantiation);
+		const issue = 'https://github.com/acme/app/issues/42';
+		const pr = 'https://github.com/acme/app/pull/43';
+		for (const [url, kind] of [[issue, 'issue'], [pr, 'pr']] as const) {
+			await model.add({ text: url, reference: { url, kind } });
+		}
+		const record = (url: string, kind: SessionArtifactKind, isArtifact: boolean) => ({ id: url, label: url, kind, link: URI.parse(url), isGitHub: true, isArtifact });
+		const snapshots: (number | undefined)[] = [];
+		store.add(autorun(reader => { snapshots.push(model.priority(session, reader)); }));
+		artifacts.set([record(issue, SessionArtifactKind.Issue, false), record(pr.replace('/acme/', '/other/'), SessionArtifactKind.PullRequest, true)], undefined);
+		assert.strictEqual(model.priority(session), undefined);
+		artifacts.set([record(issue, SessionArtifactKind.Issue, true)], undefined);
+		artifacts.set([], undefined);
+		const [first, second] = model.focuses.get();
+		await model.setLink(first.id, session, { kind: 'proposed', reason: 'Mentions this issue' });
+		await model.setLink(first.id, session, { kind: 'dismissed' });
+		artifacts.set([record(issue, SessionArtifactKind.Issue, true), record(pr, SessionArtifactKind.PullRequest, true)], undefined);
+		assert.deepStrictEqual([model.priority(session), model.focuses.get().map(f => f.activity[session.sessionId]?.kind), await model.setLink(second.id, session, { kind: 'proposed', reason: 'Already linked' })], [1, ['dismissed', 'linked'], false]);
+		artifacts.set([], undefined);
+		assert.deepStrictEqual(snapshots.filter((value, i) => !i || snapshots[i - 1] !== value), [undefined, 0, undefined, 1, undefined]);
+	});
+
 	test('saved Markdown and UI share priorities; decisions survive renaming and reload', async () => {
 		const { files, model, instantiation, setDirty } = await setupFocus();
 		const file = model.document.resource;
@@ -314,6 +364,7 @@ suite('Inbox focus priorities', () => {
 			assert.strictEqual(mainWindow.getComputedStyle(check).visibility, 'visible');
 			list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
 			assert.strictEqual(mainWindow.document.activeElement?.ariaLabel, 'Mark Ship as done', `Tab focused ${mainWindow.document.activeElement?.tagName}.${mainWindow.document.activeElement?.className}; action tabindex=${check.tabIndex}`);
+			check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', keyCode: 9, bubbles: true }));
 			setDirty(true);
 			check.click();
 			assert.match(await failed.p, /Save your changes/);

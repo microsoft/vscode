@@ -22,8 +22,7 @@ import { ISessionsPartService, ISessionView } from '../../../../../workbench/ser
 import { WorkspaceSelectionOrigin } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
-import { buildFolderQuickPickItems, IFolderQuickPickItem } from '../../../../browser/sessionFolderQuickPick.js';
-import '../../browser/newSessionFolderQuickPickAction.js';
+import { buildFolderQuickPickItems, IFolderQuickPickItem } from '../../browser/newSessionFolderQuickPickAction.js';
 
 function isSeparator(item: IFolderQuickPickItem | IQuickPickSeparator): item is IQuickPickSeparator {
 	return (item as IQuickPickSeparator).type === 'separator';
@@ -120,7 +119,7 @@ suite('New Session Folder Quick Pick', () => {
 			createResolvedRecent(vsCodeRecentUri, 'provider-b'),
 		]);
 
-		const items = buildFolderQuickPickItems(recentWorkspacesService.getRecentWorkspaces(), labelService);
+		const items = buildFolderQuickPickItems(recentWorkspacesService, labelService);
 
 		const folderItems = items.filter((i): i is IFolderQuickPickItem => !isSeparator(i) && !i.browse);
 		assert.deepStrictEqual(folderItems.map(i => i.folderUri?.toString()), [ownRecentUri.toString(), vsCodeRecentUri.toString()]);
@@ -136,7 +135,7 @@ suite('New Session Folder Quick Pick', () => {
 	test('always includes the Browse entry, even with no recents', () => {
 		const recentWorkspacesService = createRecentWorkspacesService([]);
 
-		const items = buildFolderQuickPickItems(recentWorkspacesService.getRecentWorkspaces(), labelService);
+		const items = buildFolderQuickPickItems(recentWorkspacesService, labelService);
 
 		assert.strictEqual(items.length, 1);
 		assert.ok(!isSeparator(items[0]) && items[0].browse, 'the single item is the Browse action');

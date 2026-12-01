@@ -373,33 +373,6 @@ export function parseGitHubContextUrl(value: string, kind: 'issue' | 'pullReques
 	};
 }
 
-async function searchGitHubContextItems(octokit: IOctoKitService, kind: 'issue' | 'pullRequest', repoId: string | undefined, text: string, scope?: 'assignedToMe') {
-	const qualifier = kind === 'issue' ? 'is:issue' : 'is:pr';
-	const repository = repoId ? `repo:${repoId}` : '';
-	let query: string;
-	let exactUrl: string | undefined;
-	if (scope === 'assignedToMe') {
-		if (!repoId) {
-			return [];
-		}
-		if (/^https?:\/\//i.test(text)) {
-			const pasted = parseGitHubContextUrl(text, kind);
-			if (pasted?.repoId.toLowerCase() !== repoId.toLowerCase()) {
-				return [];
-			}
-			exactUrl = pasted.url.toLowerCase();
-			text = pasted.url.slice(pasted.url.lastIndexOf('/') + 1);
-		}
-		// Treat typed words as search text, not additional GitHub scopes or Boolean operators.
-		const terms = text.split(/\s+/).filter(Boolean).map(term => `"${term.replace(/["\\]/g, '\\$&')}"`);
-		query = [repository, qualifier, 'is:open', 'assignee:@me', ...terms].join(' ');
-	} else {
-		query = `${text ? `${text} ${repository}` : (repository || 'involves:@me')} ${qualifier}`;
-	}
-	const results = await octokit.searchIssuesAndPullRequests(query, {});
-	return results.filter(result => result.isPullRequest === (kind === 'pullRequest') && (!exactUrl || result.url.toLowerCase() === exactUrl));
-}
-
 export async function resolveGitHubContextRepository(gitService: IGitService, repository: string | vscode.Uri | undefined): Promise<string | undefined> {
 	if (!repository || typeof repository === 'string') {
 		return repository;
@@ -823,10 +796,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 				readonly label: string;
 			};
 		};
-		const openGitHubContext = (kind: 'issue' | 'pullRequest', repoId?: string, scope?: 'assignedToMe'): Promise<GitHubContextQuickPickItem['selection'] | undefined> => {
-			if (scope === 'assignedToMe' && !repoId) {
-				return Promise.resolve(undefined);
-			}
+		const openGitHubContext = (kind: 'issue' | 'pullRequest', repoId?: string): Promise<GitHubContextQuickPickItem['selection'] | undefined> => {
 			const quickPick = vscode.window.createQuickPick<GitHubContextQuickPickItem>();
 			const quickPickDisposables = new DisposableStore();
 			quickPick.placeholder = repoId
@@ -838,13 +808,6 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 					: l10n.t('Search for a pull request...'));
 			quickPick.matchOnDescription = true;
 			quickPick.matchOnDetail = true;
-			if (scope === 'assignedToMe') {
-				quickPick.sortByLabel = false;
-				quickPick.ignoreFocusOut = true;
-				quickPick.title = kind === 'issue'
-					? l10n.t('Open issues assigned to me') : l10n.t('Open pull requests assigned to me');
-			}
-			const title = quickPick.title;
 			quickPick.busy = true;
 			quickPick.show();
 
@@ -858,48 +821,34 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 						resolve(value);
 					}
 				};
-				const authentication = scope === 'assignedToMe' ? this._authenticationService.getGitHubSession('permissive', {
-					createIfNone: { detail: l10n.t('Sign in to find GitHub issues and pull requests assigned to you.') },
-				}) : undefined;
 				const search = async (query: string, generation: number) => {
 					quickPick.busy = true;
 					try {
-						if (authentication) {
-							await authentication;
-							if (generation !== searchGeneration) {
-								return;
-							}
-						}
-						const results = await searchGitHubContextItems(this._octoKitService, kind, repoId, query, scope);
+						const qualifier = kind === 'issue' ? 'is:issue' : 'is:pr';
+						const repositoryScope = repoId ? `repo:${repoId}` : '';
+						const scope = query ? `${query} ${repositoryScope}` : (repositoryScope || 'involves:@me');
+						const results = await this._octoKitService.searchIssuesAndPullRequests(`${scope} ${qualifier}`, {});
 						if (generation !== searchGeneration) {
 							return;
 						}
-						if (scope === 'assignedToMe') {
-							quickPick.title = title;
-						}
-						quickPick.items = results.map(result => ({
-							label: `#${result.number} ${result.title}`,
-							description: `${result.owner}/${result.repository}`,
-							alwaysShow: scope === 'assignedToMe',
-							selection: {
-								repoId: `${result.owner}/${result.repository}`,
-								url: result.url,
-								label: `${result.owner}/${result.repository}#${result.number}`,
-							},
-						}));
+						quickPick.items = results
+							.filter(result => result.isPullRequest === (kind === 'pullRequest'))
+							.map(result => ({
+								label: `#${result.number} ${result.title}`,
+								description: `${result.owner}/${result.repository}`,
+								selection: {
+									repoId: `${result.owner}/${result.repository}`,
+									url: result.url,
+									label: `${result.owner}/${result.repository}#${result.number}`,
+								},
+							}));
 					} catch (error) {
 						this.logService.error(`Error searching GitHub ${kind === 'issue' ? 'issues' : 'pull requests'}: ${error}`);
 						if (generation === searchGeneration) {
 							quickPick.items = [];
-							if (scope === 'assignedToMe') {
-								quickPick.title = l10n.t('Could not load your assigned GitHub items.');
-							}
 						}
 					} finally {
 						if (generation === searchGeneration) {
-							if (scope === 'assignedToMe') {
-								quickPick.ignoreFocusOut = false;
-							}
 							quickPick.busy = false;
 						}
 					}
@@ -910,10 +859,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 						clearTimeout(searchTimeout);
 					}
 					const query = value.trim();
-					if (scope === 'assignedToMe') {
-						quickPick.items = [];
-					}
-					const pastedSelection = scope !== 'assignedToMe' && parseGitHubContextUrl(query, kind);
+					const pastedSelection = parseGitHubContextUrl(query, kind);
 					if (pastedSelection) {
 						searchGeneration++;
 						quickPick.busy = false;
@@ -925,14 +871,14 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 						}];
 						return;
 					}
-					if (!query) {
-						void search('', ++searchGeneration);
-						return;
-					}
-					if (scope !== 'assignedToMe' && query.length < 2) {
-						searchGeneration++;
-						quickPick.items = [];
-						quickPick.busy = false;
+					if (query.length < 2) {
+						if (query.length === 0) {
+							void search('', ++searchGeneration);
+						} else {
+							searchGeneration++;
+							quickPick.items = [];
+							quickPick.busy = false;
+						}
 						return;
 					}
 					const generation = ++searchGeneration;
@@ -941,9 +887,6 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 					}, 300);
 				}));
 				quickPickDisposables.add(quickPick.onDidAccept(() => {
-					if (scope === 'assignedToMe' && !quickPick.selectedItems.length) {
-						return;
-					}
 					doResolve(quickPick.selectedItems[0]?.selection);
 					quickPick.hide();
 				}));
@@ -958,10 +901,10 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 				}));
 			});
 		};
-		this._register(vscode.commands.registerCommand(OPEN_ISSUE_COMMAND_ID, async (repository?: string | vscode.Uri, scope?: 'assignedToMe') =>
-			openGitHubContext('issue', await resolveOrPickGitHubContextRepository(this._gitService, repository, openRepositoryCommand), scope)));
-		this._register(vscode.commands.registerCommand(OPEN_PULL_REQUEST_COMMAND_ID, async (repository?: string | vscode.Uri, scope?: 'assignedToMe') =>
-			openGitHubContext('pullRequest', await resolveOrPickGitHubContextRepository(this._gitService, repository, openRepositoryCommand), scope)));
+		this._register(vscode.commands.registerCommand(OPEN_ISSUE_COMMAND_ID, async (repository?: string | vscode.Uri) =>
+			openGitHubContext('issue', await resolveOrPickGitHubContextRepository(this._gitService, repository, openRepositoryCommand))));
+		this._register(vscode.commands.registerCommand(OPEN_PULL_REQUEST_COMMAND_ID, async (repository?: string | vscode.Uri) =>
+			openGitHubContext('pullRequest', await resolveOrPickGitHubContextRepository(this._gitService, repository, openRepositoryCommand))));
 
 		this._register(vscode.commands.registerCommand(CLEAR_CACHES_COMMAND_ID, () => {
 			this.logService.debug('copilotCloudSessionsProvider#clearCaches: clearing all cloud agent caches');

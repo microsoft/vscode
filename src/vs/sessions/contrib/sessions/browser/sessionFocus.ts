@@ -8,12 +8,13 @@ import { derived, disposableObservableValue, IReader, observableFromEvent } from
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
-import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../platform/github/common/githubUrls.js';
+import { getPullRequestUrlKey, parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../platform/github/common/githubUrls.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { parseGitHubArtifactLink } from '../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
+import { getSessionGitHubReferences, parseGitHubArtifactLink } from '../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionWorkspacesService } from '../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
 import { getGitHubPullRequestRefs, getSessionFolderGitHubRepository, ISession, SessionArtifactKind } from '../../../../workbench/services/sessions/common/session.js';
 import { IUserDataProfileService } from '../../../../workbench/services/userDataProfile/common/userDataProfile.js';
@@ -63,11 +64,27 @@ export class SessionFocusService extends Disposable {
 	private loading: Promise<void>;
 	get ready(): Promise<void> { return this.loading; }
 	private readonly metadata;
+	private readonly sessions;
 	readonly focuses = derived(this, reader => {
 		const metadata = this.metadata.read(reader);
-		return this.currentDocument.read(reader).items.read(reader).map(({ id, text, workspace }): ISessionFocus => ({
-			id, text, workspace, reference: metadata[id]?.reference, activity: metadata[id]?.activity ?? {},
-		}));
+		return this.currentDocument.read(reader).items.read(reader).map(({ id, text, workspace }): ISessionFocus => {
+			const reference = metadata[id]?.reference;
+			const activity = { ...metadata[id]?.activity };
+			if (reference) {
+				const key = getPullRequestUrlKey(reference.url);
+				for (const session of this.sessions.read(reader)) {
+					const decision = activity[session.sessionId]?.kind;
+					if (decision === 'dismissed' || decision === 'linked' || !this.eligible({ workspace }, session, reader)) {
+						continue;
+					}
+					const refs = getSessionGitHubReferences(session, reader);
+					if ((reference.kind === 'issue' ? refs.issues : refs.pullRequests).some(ref => getPullRequestUrlKey(ref.uri.toString(true)) === key)) {
+						activity[session.sessionId] = { kind: 'linked', title: session.title.read(reader), resource: session.resource.toString() };
+					}
+				}
+			}
+			return { id, text, workspace, reference, activity };
+		});
 	});
 
 	constructor(
@@ -77,11 +94,13 @@ export class SessionFocusService extends Disposable {
 		@IUriIdentityService private readonly uriIdentity: IUriIdentityService,
 		@INotificationService notifications: INotificationService,
 		@IUserDataProfileService profiles: IUserDataProfileService,
+		@ISessionsManagementService management: ISessionsManagementService,
 	) {
 		super();
+		this.sessions = observableFromEvent(this, management.onDidChangeSessions, () => management.getSessions());
 		this.metadata = observableFromEvent(this, storageService.onDidChangeValue(StorageScope.PROFILE, storageKey, this._store), () => this.read());
 		this.currentDocument = this._register(disposableObservableValue(this, instantiation.createInstance(FocusDocument)));
-		this.loading = this.initialize(this.document).catch(error => notifications.error(error));
+		this.loading = this.document.refresh().catch(error => notifications.error(error));
 		this._register(profiles.onDidChangeCurrentProfile(e => {
 			if (e.previous.id !== e.profile.id) {
 				const document = instantiation.createInstance(FocusDocument);
@@ -98,25 +117,6 @@ export class SessionFocusService extends Disposable {
 
 	private save(metadata: Record<string, IFocusMetadata>): void {
 		this.storageService.store(storageKey, metadata, StorageScope.PROFILE, StorageTarget.MACHINE);
-	}
-
-	private async initialize(document: FocusDocument): Promise<void> {
-		await document.refresh();
-		if (document !== this.document) {
-			return;
-		}
-		const legacyKey = 'sessions.inbox.weeklyFocus';
-		const legacy = this.storageService.getObject<{ current?: string; periods: (ISessionFocus & { expires: number })[] }>(legacyKey, StorageScope.PROFILE);
-		const current = legacy?.periods.find(p => p.id === legacy.current && p.expires > Date.now());
-		if (current && !this.document.items.get().length) {
-			const { id, text, workspace, reference } = current;
-			const activity = Object.fromEntries(Object.entries(current.activity).filter(([, value]) => ['linked', 'dismissed', 'proposed'].includes(value.kind)));
-			this.save({ ...this.read(), [id]: { reference, activity } });
-			await document.add(text, id, workspace);
-		}
-		if (legacy && document === this.document) {
-			this.storageService.remove(legacyKey, StorageScope.PROFILE);
-		}
 	}
 
 	async add({ text, workspace, reference }: IFocusDefinition): Promise<void> {
@@ -144,7 +144,7 @@ export class SessionFocusService extends Disposable {
 		return removed && document === this.document;
 	}
 
-	private eligible(focus: ISessionFocus, session: ISession, reader?: IReader): boolean {
+	private eligible(focus: Pick<IFocusDefinition, 'workspace'>, session: ISession, reader?: IReader): boolean {
 		if (session.isArchived.read(reader)) {
 			return false;
 		}
@@ -222,7 +222,7 @@ export class SessionFocusService extends Disposable {
 			return false;
 		}
 		const metadata = this.read();
-		this.save({ ...metadata, [focus.id]: { ...metadata[focus.id], activity: { ...focus.activity, [session.sessionId]: { ...decision, title: session.title.get(), resource: session.resource.toString() } } } });
+		this.save({ ...metadata, [focus.id]: { ...metadata[focus.id], activity: { ...metadata[focus.id]?.activity, [session.sessionId]: { ...decision, title: session.title.get(), resource: session.resource.toString() } } } });
 		return true;
 	}
 

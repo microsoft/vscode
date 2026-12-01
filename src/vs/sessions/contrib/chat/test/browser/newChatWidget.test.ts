@@ -76,7 +76,6 @@ import { IAgentHostPredecessor, IAgentHostSessionsProvider, IAgentHostSuccessor,
 import { AgentCustomization } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { INewSessionTargetLabels, NewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ComposerInputSnapshot } from '../../../../../workbench/contrib/sessions/common/newChatDraftState.js';
-import { SessionWorkspacePickerHistory } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspaceFallback.js';
 import { IWorkspacePickerNoWorkspaceOption, WorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspacePicker.js';
 import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { TOTAL_SESSIONS_KEY } from '../../../sessions/browser/sessionsLifecycleTracker.js';
@@ -296,9 +295,8 @@ function withWidgetMethods<T extends object, M extends string>(harness: T, metho
 	return harness as T & { [K in M]: (...args: unknown[]) => unknown };
 }
 /** The workspace picker's identity of a draft's workspace and a folder, as it resolves it with `providers`; no folder is selected. */
-function workspaceIdentity(providers: Pick<ISessionsProvidersService, 'getProviders' | 'getProvider'> = { getProviders: () => [], getProvider: () => undefined }): Pick<WorkspacePicker, 'isWorkspaceOfFolder'> {
-	const history = new SessionWorkspacePickerHistory(upcastPartial<ISessionsProvidersService>(providers), upcastPartial<IUriIdentityService>({ extUri }), upcastPartial({}));
-	const picker = { uriIdentityService: { extUri }, sessionsProvidersService: providers, _workspaceHistory: history, _selectedResolved: undefined, _isSelectedFolder: () => false };
+function workspaceIdentity(providers: { getProviders(): readonly ISessionsProvider[]; getProvider(id: string): ISessionsProvider | undefined } = { getProviders: () => [], getProvider: () => undefined }): Pick<WorkspacePicker, 'isWorkspaceOfFolder'> {
+	const picker = { uriIdentityService: { extUri }, sessionsProvidersService: providers, _selectedResolved: undefined, _isSelectedFolder: () => false };
 	for (const method of ['isWorkspaceOfFolder', '_resolveFolder', '_getRepositoryIdForResolvedWorkspace', '_getRepositoryWorkspaceCandidates', '_getRepositoryId']) {
 		const implementation = Reflect.get(WorkspacePicker.prototype, method) as (...args: unknown[]) => unknown;
 		Reflect.set(picker, method, (...args: unknown[]) => implementation.apply(picker, args));
@@ -5465,10 +5463,7 @@ suite('NewChatWidget', () => {
 				folders: [{ root: folderUri, workingDirectory: folderUri, name: folderUri.path, description: undefined, gitRepository: ofRepository }],
 			}),
 		});
-		const { instantiationService } = createSessionViewTestServices(disposables);
-		const providers = disposables.add(instantiationService.createInstance(SessionsProvidersService));
-		disposables.add(providers.registerProvider(clones));
-		const identity = workspaceIdentity(providers);
+		const identity = workspaceIdentity({ getProviders: () => [clones], getProvider: id => id === clones.id ? clones : undefined });
 		const cases: { name: string; pick: IPreferredSessionType | undefined; servable: boolean; draft?: IActiveDraft }[] = [
 			{ name: 'pick matches the draft', pick: { providerId: 'agent-host', sessionTypeId: 'claude' }, servable: true },
 			{ name: 'pick names no provider, type matches', pick: { sessionTypeId: 'claude' }, servable: true },

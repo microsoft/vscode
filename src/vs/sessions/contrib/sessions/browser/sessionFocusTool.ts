@@ -109,14 +109,12 @@ export class SessionFocusToolContribution extends Disposable {
 			reader.store.add(sessions.onDidReplaceSession(({ from, to }) => focus.migrateSessionIdentities([{ from: from.sessionId, to }])));
 			reader.store.add(sessions.onDidChangeSessions(e => focus.restorePreviousIdentities([...e.added, ...e.changed])));
 			const tool = instantiation.createInstance(SessionFocusTool);
-			reader.store.add(chat.onDidAcceptRequest(event => {
-				if (event.userMessage) {
-					void tool.confirmUserMessage(event.chatSessionResource, event.userMessage).catch(error => notifications.error(error));
-				}
-			}));
 			const hasFocus = focus.focuses.map(items => items.length > 0);
 			reader.store.add(autorun(reader => {
 				if (hasFocus.read(reader)) {
+					reader.store.add(chat.onDidAcceptUserMessage(({ chatSessionResource, message }) => {
+						void tool.confirmUserMessage(chatSessionResource, message).catch(error => notifications.error(error));
+					}));
 					focus.restorePreviousIdentities(sessions.getSessions());
 					reader.store.add(tools.registerTool(toolData, tool));
 					reader.store.add(tools.vscodeToolSet.addTool(toolData));

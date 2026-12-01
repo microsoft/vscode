@@ -692,20 +692,22 @@ suite('ChatService', () => {
 	test('acceptance exposes the Agent Host origin of delegated submissions', async () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;
-		const accepted: Pick<IChatRequestAcceptedEvent, 'agentHostMessageOrigin' | 'userMessage'>[] = [];
-		testDisposables.add(service.onDidAcceptRequest(({ agentHostMessageOrigin, userMessage }) => accepted.push({ agentHostMessageOrigin, userMessage })));
+		const accepted: IChatRequestAcceptedEvent['agentHostMessageOrigin'][] = [];
+		const messages: string[] = [];
+		testDisposables.add(service.onDidAcceptRequest(event => accepted.push(event.agentHostMessageOrigin)));
+		testDisposables.add(service.onDidAcceptUserMessage(event => messages.push(event.message)));
 		for (const agentHostMessageOrigin of [undefined, { kind: MessageKind.User }, { kind: MessageKind.Agent }]) {
 			const sent = await service.sendRequest(model.sessionResource, 'hello', { agentHostMessageOrigin });
 			ChatSendResult.assertSent(sent);
 			await sent.data.responseCompletePromise;
 		}
 		await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued, pauseQueue: true, agentHostMessageOrigin: { kind: MessageKind.Tool } });
-		assert.deepStrictEqual(accepted, [
-			{ agentHostMessageOrigin: undefined, userMessage: 'hello' },
-			{ agentHostMessageOrigin: { kind: MessageKind.User }, userMessage: 'hello' },
-			{ agentHostMessageOrigin: { kind: MessageKind.Agent }, userMessage: undefined },
-			{ agentHostMessageOrigin: { kind: MessageKind.Tool }, userMessage: undefined },
-		]);
+		await service.sendRequest(model.sessionResource, 'approved', { queue: ChatRequestQueueKind.Queued, pauseQueue: true, confirmation: 'yes' });
+		await service.sendRequest(model.sessionResource, 'queued user', { queue: ChatRequestQueueKind.Queued, pauseQueue: true });
+		assert.deepStrictEqual({ accepted, messages }, {
+			accepted: [undefined, { kind: MessageKind.User }, { kind: MessageKind.Agent }, { kind: MessageKind.Tool }, undefined, undefined],
+			messages: ['hello', 'hello', 'queued user'],
+		});
 	});
 
 	async function createSurveySession(sessionType: string, provider?: string) {

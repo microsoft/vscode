@@ -760,7 +760,7 @@ export class SessionsView extends ViewPane {
 		const otherWorkspaces = observableValueOpts<{ readonly showingAll: boolean; readonly count: number; readonly label: string } | undefined>({ owner: this, equalsFn: structuralEquals }, undefined);
 		const inboxFocus = observableValue<IInboxFocusControl | undefined>(this, undefined);
 		const sessionsControl = this.sessionsControl = this._register(listInstantiationService.createInstance(SessionsList, this.sessionsControlContainer, {
-			getFocusMatch: (session, reader) => inboxFocus.read(reader)?.reason(session, reader),
+			getFocusMatch: this.observeInboxFocus && ((session, reader) => inboxFocus.read(reader)?.reason(session, reader)),
 			getFocusPriority: this.observeInboxFocus && ((session, reader) => inboxFocus.read(reader)?.priority(session, reader)),
 			pendingSections: derived(this, reader => {
 				const claimedDraftIds = this.scheduledChatsService.claimedDraftIds.read(reader);

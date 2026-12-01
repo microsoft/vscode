@@ -1,0 +1,63 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.session-focus {
+	flex-shrink: 0;
+}
+
+.session-focus-pane {
+	overflow: auto;
+}
+
+.session-focus-manager {
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	max-height: 100%;
+	padding: var(--vscode-spacing-size160);
+
+	.session-focus-tools {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--vscode-spacing-size80);
+	}
+
+	.session-focus-tools .monaco-button {
+		width: auto;
+	}
+
+	.session-focus-hint {
+		margin-block: var(--vscode-spacing-size120);
+		color: var(--vscode-descriptionForeground);
+	}
+
+	.session-focus-list {
+		min-height: 0;
+	}
+
+	.session-focus-row {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size80);
+		padding-inline: var(--vscode-spacing-size80);
+		height: 100%;
+		cursor: grab;
+
+		.monaco-icon-label {
+			min-width: 0;
+			flex: 1;
+		}
+	}
+
+	.session-focus-actions {
+		flex: none;
+		visibility: hidden;
+	}
+
+	.monaco-list-row:is(:hover, .hovered, :focus-within) .session-focus-actions,
+	.monaco-list:focus-within .monaco-list-row.focused .session-focus-actions {
+		visibility: visible;
+	}
+}

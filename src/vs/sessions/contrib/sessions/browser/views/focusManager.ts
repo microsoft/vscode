@@ -26,11 +26,9 @@ import { localize } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
-import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../platform/github/common/githubUrls.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { WorkbenchList } from '../../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -40,7 +38,6 @@ import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/c
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
-import { GitHubItemPicker, pickGitHubItem } from '../../../../../workbench/contrib/sessions/browser/github/gitHubItemPicker.js';
 import { resolveGitHubRepositoryFromGitConfig } from '../../../../../workbench/contrib/sessions/browser/gitHubRepositoryResolver.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
@@ -50,6 +47,7 @@ import { IEditorService } from '../../../../../workbench/services/editor/common/
 import { getGitHubRepositoryOfRemoteFile, getGitHubRepositoryOfUrl } from '../../../../../workbench/services/sessions/common/session.js';
 import { SessionFolderQuickPick } from '../../../../browser/sessionFolderQuickPick.js';
 import { IFocusDefinition, ISessionFocus, ISessionFocusService } from '../sessionFocus.js';
+import { pickFocusGitHubItem } from './focusGitHubPicker.js';
 
 function focusLabel(focus: ISessionFocus): string {
 	return Object.values(focus.activity).some(entry => entry.kind === 'proposed')
@@ -70,7 +68,6 @@ export class FocusManager extends Disposable {
 		private readonly close: () => Promise<void>,
 		@ISessionFocusService private readonly model: ISessionFocusService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@ICommandService private readonly commands: ICommandService,
 		@IFileService private readonly files: IFileService,
 		@IQuickInputService private readonly quickInput: IQuickInputService,
 		@ISessionWorkspacesService private readonly workspaces: ISessionWorkspacesService,
@@ -275,8 +272,8 @@ export class FocusManager extends Disposable {
 	private async add(): Promise<void> {
 		const selected = await this.quickInput.pick([
 			{ label: localize('focus.write', "Write a Focus"), run: () => this.configure() },
-			{ label: localize('focus.fromIssue', "Use a GitHub Issue"), run: () => this.fromReference(GitHubItemPicker.Issue) },
-			{ label: localize('focus.fromPullRequest', "Use a GitHub Pull Request"), run: () => this.fromReference(GitHubItemPicker.PullRequest) },
+			{ label: localize('focus.fromIssue', "Use a GitHub Issue"), run: () => this.fromReference('issue') },
+			{ label: localize('focus.fromPullRequest', "Use a GitHub Pull Request"), run: () => this.fromReference('pr') },
 		], { ...this.placement, title: localize('focus.addTitle', "Add Focus") }, this.token);
 		if (!this.token.isCancellationRequested) {
 			await selected?.run();
@@ -327,15 +324,15 @@ export class FocusManager extends Disposable {
 		}
 	}
 
-	private async fromReference(picker: GitHubItemPicker): Promise<void> {
+	private async fromReference(kind: 'issue' | 'pr'): Promise<void> {
 		const folder = await this.instantiationService.createInstance(SessionFolderQuickPick).pick({
 			...this.placement,
-			placeHolder: picker === GitHubItemPicker.Issue ? localize('focus.issueFolder', "Select a workspace folder to search for issues") : localize('focus.prFolder', "Select a workspace folder to search for pull requests"),
-		}, this.token, this.workspaces);
+			placeHolder: kind === 'issue' ? localize('focus.issueFolder', "Select a workspace folder to search for issues") : localize('focus.prFolder', "Select a workspace folder to search for pull requests"),
+		}, this.token);
 		if (!folder || this.token.isCancellationRequested) {
 			return;
 		}
-		const repo = getGitHubRepositoryOfRemoteFile(folder.folderUri) ?? getGitHubRepositoryOfUrl(folder.folderUri) ?? await resolveGitHubRepositoryFromGitConfig(this.files, folder.folderUri, ['github.com']);
+		const repo = getGitHubRepositoryOfRemoteFile(folder) ?? getGitHubRepositoryOfUrl(folder) ?? await resolveGitHubRepositoryFromGitConfig(this.files, folder, ['github.com']);
 		if (this.token.isCancellationRequested) {
 			return;
 		}
@@ -346,39 +343,14 @@ export class FocusManager extends Disposable {
 		if (client.enterpriseHost) {
 			throw new Error(localize('focus.host', "Using a github.com focus link requires a github.com account. You can write a focus instead."));
 		}
-		const selection = await this.quickInput.withQuickInputAnchor(this.placement.anchor, this.placement.anchorPosition, async () => {
-			const cancellation = this.token.onCancellationRequested(() => {
-				const input = this.quickInput.currentQuickInput;
-				if (input?.anchor === this.placement.anchor) {
-					input.hide();
-				}
-			});
-			try {
-				return await pickGitHubItem(this.commands, picker, `${repo.owner}/${repo.repo}`, 'assignedToMe');
-			} finally {
-				cancellation.dispose();
-			}
-		});
+		const selection = await pickFocusGitHubItem(this.quickInput, client, repo, kind, this.placement, this.token);
 		if (!selection || this.token.isCancellationRequested) {
 			return;
 		}
-		const ref = picker === GitHubItemPicker.PullRequest ? parseGitHubPullRequestUrl(selection.url) : parseGitHubIssueUrl(selection.url);
-		if (!ref) {
-			throw new Error(localize('focus.invalidReference', "The selected item does not have a valid github.com URL."));
-		}
-		await client.authenticate(['repo'], this.token);
-		const definition = await client.withClient<IFocusDefinition>(async (client, token) => {
-			const options = { caller: 'inboxFocus' };
-			if (picker === GitHubItemPicker.PullRequest) {
-				const result = await client.pullRequests.get(ref, ref.number, token, options);
-				const branch = result.head.repo ? { repository: result.head.repo.full_name, name: result.head.ref } : undefined;
-				return { text: result.title, reference: { url: result.html_url, kind: 'pr', branch } };
-			}
-			const result = await client.issues.get(ref, ref.number, token, options);
-			return { text: result.title, reference: { url: result.html_url, kind: 'issue' } };
-		}, this.token);
+		const pr = kind === 'pr' ? await client.withClient((client, token) => client.pullRequests.get(repo, selection.number, token, { caller: 'inboxFocus' }), this.token) : undefined;
 		if (!this.token.isCancellationRequested) {
-			await this.configure(definition.text, definition.reference);
+			const branch = pr?.head.repo ? { repository: pr.head.repo.full_name, name: pr.head.ref } : undefined;
+			await this.configure(selection.title, { url: selection.url, kind, branch });
 		}
 	}
 
