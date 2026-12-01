@@ -53,6 +53,8 @@ export interface IMockSessionData {
 export interface IMockSessionsFile {
 	readonly workspaces?: Readonly<Record<string, IMockSessionsWorkspace>>;
 	readonly sessions: readonly IMockSessionData[];
+	/** Saved views to seed for the tags prototype. */
+	readonly views?: readonly { readonly label: string; readonly query: string; readonly icon?: string }[];
 }
 
 interface IMockSessionEntry {
@@ -61,7 +63,14 @@ interface IMockSessionEntry {
 	readonly title: ISettableObservable<string>;
 	readonly isRead: ISettableObservable<boolean>;
 	readonly isArchived: ISettableObservable<boolean>;
+	readonly status: ISettableObservable<SessionStatus>;
+	readonly updatedAt: ISettableObservable<Date>;
+	readonly description: ISettableObservable<MarkdownString | undefined>;
+	readonly lastTurnEnd: ISettableObservable<Date | undefined>;
 }
+
+/** Activity the development commands simulate on a mock session, as its agent would cause it. */
+export type MockSessionActivity = 'needsInput' | 'finished' | 'failed' | 'working';
 
 function toStatus(status: IMockSessionData['status']): SessionStatus {
 	switch (status) {
@@ -132,18 +141,19 @@ export class MockSessionsProvider extends Disposable implements ISessionsProvide
 		const title = observableValue('mockSessionTitle', data.title);
 		const isRead = observableValue('mockSessionIsRead', data.isRead ?? true);
 		const isArchived = observableValue('mockSessionIsArchived', data.archived ?? false);
-		const status = constObservable(toStatus(data.status));
+		const status = observableValue('mockSessionStatus', toStatus(data.status));
+		const updatedAtObservable = observableValue('mockSessionUpdatedAt', updatedAt);
 		const workspaceData = data.workspace ? workspaces[data.workspace] : undefined;
 		const workspace = workspaceData && !data.quickChat ? this._createWorkspace(workspaceData, data, userHome) : undefined;
-		const description = constObservable(data.description ? new MarkdownString(data.description) : undefined);
-		const lastTurnEnd = constObservable(data.status === 'working' ? undefined : updatedAt);
+		const description = observableValue<MarkdownString | undefined>('mockSessionDescription', data.description ? new MarkdownString(data.description) : undefined);
+		const lastTurnEnd = observableValue<Date | undefined>('mockSessionLastTurnEnd', data.status === 'working' ? undefined : updatedAt);
 
 		const mainChat: IChat = {
 			resource: getMockSessionResource(`${data.id}/main`),
 			createdAt,
 			workspace: constObservable(workspace),
 			title,
-			updatedAt: constObservable(updatedAt),
+			updatedAt: updatedAtObservable,
 			status,
 			changes: constObservable([]),
 			changesets: constObservable([]),
@@ -173,7 +183,7 @@ export class MockSessionsProvider extends Disposable implements ISessionsProvide
 			isQuickChat: constObservable(!!data.quickChat),
 			isAutomation: constObservable(!!data.automation),
 			title,
-			updatedAt: constObservable(updatedAt),
+			updatedAt: updatedAtObservable,
 			status,
 			changesSummary: constObservable(data.changes ? { files: data.changes.files, additions: data.changes.insertions, deletions: data.changes.deletions } : undefined),
 			modelId: constObservable(undefined),
@@ -187,7 +197,43 @@ export class MockSessionsProvider extends Disposable implements ISessionsProvide
 			mainChat: constObservable(mainChat),
 			capabilities: constObservable({ supportsMultipleChats: false, supportsRename: true, supportsDelete: true }),
 		};
-		return { data, session, title, isRead, isArchived };
+		return { data, session, title, isRead, isArchived, status, updatedAt: updatedAtObservable, description, lastTurnEnd };
+	}
+
+	/** Simulates what the session's agent would do, so prototypes can be tried against a changing catalog. */
+	simulateActivity(sessionId: string, activity: MockSessionActivity): void {
+		const entry = this._getEntry(sessionId);
+		const now = new Date();
+		transaction(tx => {
+			entry.updatedAt.set(now, tx);
+			entry.isArchived.set(false, tx);
+			switch (activity) {
+				case 'needsInput':
+					entry.status.set(SessionStatus.NeedsInput, tx);
+					entry.description.set(new MarkdownString(localize('mockSessions.needsInput', "Should I also update the tests?")), tx);
+					entry.lastTurnEnd.set(now, tx);
+					entry.isRead.set(false, tx);
+					break;
+				case 'finished':
+					entry.status.set(SessionStatus.Completed, tx);
+					entry.description.set(undefined, tx);
+					entry.lastTurnEnd.set(now, tx);
+					entry.isRead.set(false, tx);
+					break;
+				case 'failed':
+					entry.status.set(SessionStatus.Error, tx);
+					entry.description.set(new MarkdownString(localize('mockSessions.failed', "The turn was interrupted.")), tx);
+					entry.lastTurnEnd.set(now, tx);
+					entry.isRead.set(false, tx);
+					break;
+				case 'working':
+					entry.status.set(SessionStatus.InProgress, tx);
+					entry.description.set(new MarkdownString(localize('mockSessions.workingDescription', "Running the unit tests...")), tx);
+					entry.lastTurnEnd.set(undefined, tx);
+					break;
+			}
+		});
+		this._fireChanged([entry]);
 	}
 
 	private _createWorkspace(workspace: IMockSessionsWorkspace, data: IMockSessionData, userHome: URI): ISessionWorkspace {

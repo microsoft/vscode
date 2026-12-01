@@ -6,7 +6,7 @@
 import * as DOM from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
-import { Action, Separator } from '../../../../../base/common/actions.js';
+import { Action, Separator, toAction } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -19,7 +19,7 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
 import { isEmptySessionQuery, ISessionQuery, parseSessionQuery, SESSION_QUERY_FIELDS } from '../../common/sessionQuery.js';
 import { ISessionTagsService } from '../sessionTagsService.js';
-import { ALL_SESSIONS_VIEW_ID, ISessionView, ISessionViewsService } from '../sessionViewsService.js';
+import { ALL_SESSIONS_VIEW_ID, FOCUS_SESSIONS_VIEW_ID, getSessionViewTemplates, ISessionView, ISessionViewsService } from '../sessionViewsService.js';
 
 const $ = DOM.$;
 
@@ -27,6 +27,8 @@ const $ = DOM.$;
 export interface ISessionViewsBarHost {
 	/** How many sessions the list would show with `query`, before presentation caps. */
 	countSessions(query: ISessionQuery): number;
+	/** How many sessions that `query` leaves out wait for input or failed. */
+	countSessionsNeedingInputOutside(query: ISessionQuery): number;
 	/** Fires when the counts may have changed. */
 	readonly onDidChangeSessions: Event<void>;
 	/** The workspace labels of the listed sessions, for query completions. */
@@ -128,21 +130,42 @@ function suggestViewName(query: string): string {
 	return query.replace(/priority:<=?p(\d)/gi, (_match, p) => `P0-P${p}`).replace(/\s+/g, ' ').trim().substring(0, 40);
 }
 
-export async function createSessionView(quickInputService: IQuickInputService, viewsService: ISessionViewsService, tagsService: ISessionTagsService, host: Pick<ISessionViewsBarHost, 'getWorkspaceLabels'>, initialQuery = ''): Promise<ISessionView | undefined> {
+export async function createSessionView(quickInputService: IQuickInputService, viewsService: ISessionViewsService, tagsService: ISessionTagsService, host: Pick<ISessionViewsBarHost, 'getWorkspaceLabels'>, initialQuery?: string): Promise<ISessionView | undefined> {
+	let icon: string | undefined;
+	let suggestedName: string | undefined;
+	if (initialQuery === undefined) {
+		type StartItem = IQuickPickItem & { readonly query: string; readonly icon?: string; readonly name?: string };
+		const tags = tagsService.knownTags.get().slice(0, 6);
+		const tagSeparator: IQuickPickSeparator = { type: 'separator', label: localize('tagViews', "One Tag") };
+		const items: (StartItem | IQuickPickSeparator)[] = [
+			{ label: localize('blankView', "Write a Filter..."), query: '', iconClass: ThemeIcon.asClassName(Codicon.filter) },
+			{ type: 'separator', label: localize('templates', "Templates") },
+			...getSessionViewTemplates().map(template => ({ label: template.label, description: template.query, query: template.query, icon: template.icon, name: template.label, iconClass: template.icon ? ThemeIcon.asClassName(ThemeIcon.fromId(template.icon)) : undefined })),
+			...(tags.length ? [tagSeparator] : []),
+			...tags.map(tag => ({ label: `#${tag}`, description: localize('tagViewDescription', "sessions tagged #{0}", tag), query: `#${tag}`, icon: 'tag', name: tag, iconClass: ThemeIcon.asClassName(Codicon.tag) })),
+		];
+		const start = await quickInputService.pick(items, { title: localize('newViewStart', "New View"), placeHolder: localize('newViewStartPlaceholder', "Start from a template, a tag, or your own filter") });
+		if (!start) {
+			return undefined;
+		}
+		initialQuery = start.query;
+		icon = start.icon;
+		suggestedName = start.name;
+	}
 	const query = await pickSessionViewQuery(quickInputService, viewsService, tagsService, host, localize('newViewTitle', "New View: Filter"), initialQuery);
 	if (query === undefined) {
 		return undefined;
 	}
 	const name = await quickInputService.input({
 		title: localize('newViewNameTitle', "New View: Name"),
-		value: suggestViewName(query),
+		value: query === initialQuery && suggestedName ? suggestedName : suggestViewName(query),
 		prompt: localize('newViewNamePrompt', "Name of the view, shown in the views bar"),
 		validateInput: async value => value.trim() ? undefined : localize('nameRequired', "Give the view a name."),
 	});
 	if (!name?.trim()) {
 		return undefined;
 	}
-	const view = viewsService.createView(name.trim(), query);
+	const view = viewsService.createView(name.trim(), query, icon);
 	viewsService.setActiveView(view.id);
 	return view;
 }
@@ -154,6 +177,8 @@ export async function createSessionView(quickInputService: IQuickInputService, v
 export class SessionViewsBar extends Disposable {
 
 	readonly element: HTMLElement;
+	private readonly tabs: HTMLElement;
+	private readonly outside: HTMLElement;
 	private readonly pills = this._register(new DisposableStore());
 	private pillElements: HTMLElement[] = [];
 
@@ -168,7 +193,9 @@ export class SessionViewsBar extends Disposable {
 		@IHoverService private readonly hoverService: IHoverService,
 	) {
 		super();
-		this.element = DOM.append(container, $('.session-views-bar', { role: 'tablist', 'aria-label': localize('sessionViews', "Session Views") }));
+		this.element = DOM.append(container, $('.session-views'));
+		this.tabs = DOM.append(this.element, $('.session-views-bar', { role: 'tablist', 'aria-label': localize('sessionViews', "Session Views") }));
+		this.outside = DOM.append(this.element, $('.session-views-outside', { role: 'status' }));
 		this._register(autorun(reader => {
 			const show = visible.read(reader);
 			this.element.style.display = show ? '' : 'none';
@@ -185,12 +212,13 @@ export class SessionViewsBar extends Disposable {
 				this.render();
 			}
 		}));
-		this._register(DOM.addDisposableListener(this.element, DOM.EventType.KEY_DOWN, e => this.onKeyDown(new StandardKeyboardEvent(e))));
+		this._register(DOM.addDisposableListener(this.tabs, DOM.EventType.KEY_DOWN, e => this.onKeyDown(new StandardKeyboardEvent(e))));
 	}
 
 	private render(): void {
 		this.pills.clear();
-		DOM.clearNode(this.element);
+		DOM.clearNode(this.tabs);
+		DOM.clearNode(this.outside);
 		this.pillElements = [];
 		const active = this.viewsService.activeView.get();
 		const drafting = this.viewsService.draftQuery.get() !== undefined;
@@ -198,7 +226,7 @@ export class SessionViewsBar extends Disposable {
 			const selected = view.id === active.id;
 			const query = parseSessionQuery(view.query);
 			const count = this.host.countSessions(query);
-			const pill = DOM.append(this.element, $('button.session-view-pill', {
+			const pill = DOM.append(this.tabs, $('button.session-view-pill', {
 				role: 'tab',
 				'aria-selected': String(selected),
 				tabindex: selected ? '0' : '-1',
@@ -210,27 +238,53 @@ export class SessionViewsBar extends Disposable {
 			if (view.icon) {
 				DOM.append(pill, renderIcon(ThemeIcon.fromId(view.icon)));
 			}
-			DOM.append(pill, $('span.session-view-pill-label', undefined, view.label));
-			if (view.id !== ALL_SESSIONS_VIEW_ID || count === 0) {
-				DOM.append(pill, $('span.session-view-pill-count', undefined, String(count)));
+			// All is the way back, not a destination: an icon is enough.
+			if (view.id !== ALL_SESSIONS_VIEW_ID) {
+				DOM.append(pill, $('span.session-view-pill-label', undefined, view.label));
 			}
 			this.pills.add(this.hoverService.setupDelayedHover(pill, {
 				content: view.query
-					? localize('viewHover', "{0}: {1}\nRight-click to edit, rename or delete.", view.label, view.query)
-					: localize('viewHoverAll', "All sessions, unfiltered"),
+					? localize('viewHover', "{0}: {1} sessions\n{2}\nRight-click to edit, rename or delete.", view.label, count, view.query)
+					: localize('viewHoverAll', "All Sessions: {0}", count),
 			}));
-			this.pills.add(DOM.addDisposableListener(pill, DOM.EventType.CLICK, () => this.viewsService.setActiveView(view.id)));
+			// Clicking the shown view again goes back to all sessions, so a view works as a toggle.
+			this.pills.add(DOM.addDisposableListener(pill, DOM.EventType.CLICK, () => this.viewsService.setActiveView(selected && view.id !== ALL_SESSIONS_VIEW_ID ? ALL_SESSIONS_VIEW_ID : view.id)));
 			this.pills.add(DOM.addDisposableListener(pill, DOM.EventType.DBLCLICK, () => this.editQuery(view)));
 			this.pills.add(DOM.addDisposableListener(pill, DOM.EventType.CONTEXT_MENU, e => {
 				DOM.EventHelper.stop(e, true);
 				this.showContextMenu(view, e);
 			}));
 		}
-		const add = DOM.append(this.element, $('button.session-view-pill.session-view-add', { 'aria-label': localize('newView', "New View..."), tabindex: '-1' }));
+		const add = DOM.append(this.tabs, $('button.session-view-pill.session-view-add', { 'aria-label': localize('newView', "New View..."), tabindex: '-1' }));
 		this.pillElements.push(add);
 		DOM.append(add, renderIcon(Codicon.add));
 		this.pills.add(this.hoverService.setupDelayedHover(add, { content: localize('newViewHover', "New View...") }));
 		this.pills.add(DOM.addDisposableListener(add, DOM.EventType.CLICK, () => this.newView()));
+
+		// Filtering must not hide what needs the user: name the sessions the view leaves out that wait for them.
+		const effective = this.viewsService.effectiveQuery.get();
+		const outside = isEmptySessionQuery(effective) ? 0 : this.host.countSessionsNeedingInputOutside(effective);
+		this.outside.style.display = outside > 0 ? '' : 'none';
+		if (outside > 0) {
+			DOM.append(this.outside, renderIcon(Codicon.bellDot));
+			DOM.append(this.outside, $('span', undefined, outside === 1
+				? localize('outsideOne', "1 session outside this view needs you")
+				: localize('outsideMany', "{0} sessions outside this view need you", outside)));
+			const show = DOM.append(this.outside, $('a.session-views-outside-show', { role: 'button', tabindex: '0' }, localize('showOutside', "Show")));
+			const showNeedsMe = () => {
+				const needsMe = this.viewsService.views.get().find(view => view.id === 'needs-me');
+				this.viewsService.setActiveView(needsMe?.id ?? ALL_SESSIONS_VIEW_ID);
+			};
+			this.pills.add(DOM.addDisposableListener(show, DOM.EventType.CLICK, showNeedsMe));
+			this.pills.add(DOM.addDisposableListener(show, DOM.EventType.KEY_DOWN, e => {
+				const event = new StandardKeyboardEvent(e);
+				if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
+					DOM.EventHelper.stop(e, true);
+					showNeedsMe();
+				}
+			}));
+		}
+		this.pillElements.find(pill => pill.classList.contains('selected'))?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 	}
 
 	private onKeyDown(e: StandardKeyboardEvent): void {
@@ -254,8 +308,17 @@ export class SessionViewsBar extends Disposable {
 			new Action('sessionView.edit', localize('editViewQuery', "Edit Filter..."), undefined, view.id !== ALL_SESSIONS_VIEW_ID, () => this.editQuery(view)),
 			new Action('sessionView.rename', localize('renameView', "Rename..."), undefined, view.id !== ALL_SESSIONS_VIEW_ID, () => this.rename(view)),
 			new Action('sessionView.duplicate', localize('duplicateView', "Duplicate..."), undefined, true, () => createSessionView(this.quickInputService, this.viewsService, this.tagsService, this.host, view.query)),
+			toAction({
+				id: 'sessionView.groupByPriority',
+				label: localize('groupByPriority', "Group by Priority"),
+				checked: view.groupBy === 'priority',
+				run: () => {
+					this.viewsService.updateView(view.id, { groupBy: view.groupBy === 'priority' ? undefined : 'priority' });
+					this.viewsService.setActiveView(view.id);
+				},
+			}),
 			new Separator(),
-			new Action('sessionView.delete', localize('deleteView', "Delete View"), undefined, view.id !== ALL_SESSIONS_VIEW_ID, async () => this.viewsService.deleteView(view.id)),
+			new Action('sessionView.delete', localize('deleteView', "Delete View"), undefined, view.id !== ALL_SESSIONS_VIEW_ID && view.id !== FOCUS_SESSIONS_VIEW_ID, async () => this.viewsService.deleteView(view.id)),
 		];
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => ({ x: e.clientX, y: e.clientY }),
@@ -263,7 +326,7 @@ export class SessionViewsBar extends Disposable {
 		});
 	}
 
-	async newView(initialQuery = ''): Promise<void> {
+	async newView(initialQuery?: string): Promise<void> {
 		await createSessionView(this.quickInputService, this.viewsService, this.tagsService, this.host, initialQuery);
 	}
 

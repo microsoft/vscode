@@ -82,6 +82,11 @@ registerAction2(class extends Action2 {
 			category: SessionsCategories.Sessions,
 			f1: true,
 			precondition: SessionsPrototypeTagsEnabled,
+			keybinding: {
+				weight: KeybindingWeight.WorkbenchContrib,
+				primary: KeyMod.Alt | KeyCode.KeyP,
+				when: ContextKeyExpr.and(SessionsPrototypeTagsEnabled, SessionsViewFocusedContext),
+			},
 		});
 	}
 	async run(accessor: ServicesAccessor, context?: ISession | ISession[]): Promise<void> {
@@ -117,6 +122,11 @@ registerAction2(class extends Action2 {
 			icon: Codicon.tag,
 			f1: true,
 			precondition: SessionsPrototypeTagsEnabled,
+			keybinding: {
+				weight: KeybindingWeight.WorkbenchContrib,
+				primary: KeyMod.Alt | KeyCode.KeyT,
+				when: ContextKeyExpr.and(SessionsPrototypeTagsEnabled, SessionsViewFocusedContext),
+			},
 			menu: [{ id: SessionItemContextMenuId, group: SessionItemOrganizeMenuGroup, order: 11, when: SessionsPrototypeTagsEnabled }],
 		});
 	}
