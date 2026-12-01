@@ -1051,6 +1051,157 @@ suite('ChatQuestionCarouselPart', () => {
 			});
 		}
 
+		for (const placement of ['carousel message', 'question message', 'detailed message']) {
+			test(`makes overflowing tables keyboard accessible in the ${placement}`, async () => {
+				const columns = Array<string>(12).fill('Column');
+				const row = `| ${columns.join(' | ')} |`;
+				const separator = `| ${columns.map(() => '---').join(' | ')} |`;
+				const linkedRow = `| ${columns.slice(0, -1).join(' | ')} | [Details](https://code.visualstudio.com) |`;
+				const message = `${row}\n${separator}\n${row}\n\n| Link |\n| --- |\n| [Details](https://code.visualstudio.com) |\n\n${row}\n${separator}\n${linkedRow}`;
+				const carousel = createMockCarousel([{
+					id: 'q1',
+					type: 'text',
+					title: 'Question',
+					message: placement === 'question message' ? message : undefined,
+					detailedMessage: placement === 'detailed message' ? message : undefined,
+				}]);
+				carousel.message = placement === 'carousel message' ? message : undefined;
+
+				const container = mainWindow.document.createElement('div');
+				container.className = 'monaco-workbench interactive-session';
+				container.style.cssText = 'width: 400px; --vscode-focusBorder: rgb(80, 90, 100);';
+				mainWindow.document.body.appendChild(container);
+				store.add(toDisposable(() => container.remove()));
+				createWidget(carousel, undefined, container, undefined, { shouldAutoFocus: false });
+				await settleLayout();
+
+				const [wide, narrow, linkedWide] = widget.domNode.querySelectorAll<HTMLElement>('.rendered-markdown-table-scroll-wrapper');
+				const table = wide.querySelector('table')!;
+				const tableContainer = table.parentElement!;
+				const linkedTableContainer = linkedWide.querySelector('table')!.parentElement!;
+				const state = (wrapper: HTMLElement) => ({
+					tabIndex: wrapper.tabIndex,
+					role: wrapper.getAttribute('role'),
+					label: wrapper.getAttribute('aria-label'),
+				});
+				const initial = { wide: state(wide), narrow: state(narrow), linkedWide: state(linkedWide), wideHasLinks: !!table.querySelector('a') };
+
+				wide.focus();
+				const focusStyle = getWindow(wide).getComputedStyle(wide);
+				const focus = {
+					active: mainWindow.document.activeElement === wide,
+					outlineStyle: focusStyle.outlineStyle,
+					outlineWidth: focusStyle.outlineWidth,
+					outlineColor: focusStyle.outlineColor,
+				};
+				const press = (target: HTMLElement, key: string, keyCode: number, options: KeyboardEventInit = {}) => {
+					const event = new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true, ...options });
+					target.dispatchEvent(event);
+					return event.defaultPrevented;
+				};
+				const rightPrevented = press(wide, 'ArrowRight', 39);
+				const afterRight = tableContainer.scrollLeft;
+				const modifiedPrevented = [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }]
+					.map(options => press(wide, 'ArrowRight', 39, options));
+				const afterModified = tableContainer.scrollLeft;
+				const endPrevented = press(wide, 'End', 35);
+				const afterEnd = tableContainer.scrollLeft;
+				const leftPrevented = press(wide, 'ArrowLeft', 37);
+				const afterLeft = tableContainer.scrollLeft;
+				const homePrevented = press(wide, 'Home', 36);
+				const afterHome = tableContainer.scrollLeft;
+				const linkPrevented = press(linkedWide.querySelector('a')!, 'ArrowRight', 39);
+				const linkScrollLeft = linkedTableContainer.scrollLeft;
+				linkedWide.querySelector('a')!.focus();
+				await settleLayout();
+				const revealedLinkScrollLeft = linkedTableContainer.scrollLeft;
+				const wheel = new WheelEvent('wheel', { deltaX: -100, bubbles: true, cancelable: true });
+				Object.defineProperties(wheel, { wheelDeltaX: { value: 100 }, wheelDeltaY: { value: 0 } });
+				linkedWide.querySelector('table')!.dispatchEvent(wheel);
+				const afterLinkWheel = linkedTableContainer.scrollLeft;
+				linkedTableContainer.scrollLeft = revealedLinkScrollLeft - 20;
+				const beforeLinkLeft = linkedTableContainer.scrollLeft;
+				linkedWide.focus();
+				const leftAfterLinkPrevented = press(linkedWide, 'ArrowLeft', 37);
+				const afterLinkLeft = linkedTableContainer.scrollLeft;
+
+				container.style.width = '900px';
+				await settleLayout();
+				const expanded = state(wide);
+				container.style.width = '400px';
+				await settleLayout();
+				const restored = state(wide);
+
+				const accessible = { tabIndex: 0, role: 'region', label: 'Scrollable question table' };
+				const notScrollable = { tabIndex: -1, role: 'presentation', label: null };
+				assert.deepStrictEqual({
+					initial, focus, rightPrevented, movedRight: afterRight > 0, modifiedPrevented, modifiedMoved: afterModified !== afterRight,
+					endPrevented, reachedEnd: afterEnd >= tableContainer.scrollWidth - tableContainer.clientWidth - 1,
+					leftPrevented, movedLeft: afterLeft < afterEnd, homePrevented, afterHome, linkPrevented, linkScrollLeft,
+					revealedLink: revealedLinkScrollLeft > 0, scrolledWheelAfterLink: afterLinkWheel < revealedLinkScrollLeft,
+					leftAfterLinkPrevented, movedLeftAfterLink: afterLinkLeft === Math.max(0, beforeLinkLeft - afterRight),
+					expanded, restored,
+				}, {
+					initial: { wide: accessible, narrow: notScrollable, linkedWide: accessible, wideHasLinks: false },
+					focus: { active: true, outlineStyle: 'solid', outlineWidth: '1px', outlineColor: 'rgb(80, 90, 100)' },
+					rightPrevented: true, movedRight: true, modifiedPrevented: [false, false, false, false], modifiedMoved: false,
+					endPrevented: true, reachedEnd: true,
+					leftPrevented: true, movedLeft: true, homePrevented: true, afterHome: 0,
+					linkPrevented: false, linkScrollLeft: 0, revealedLink: true, scrolledWheelAfterLink: true,
+					leftAfterLinkPrevented: true, movedLeftAfterLink: true,
+					expanded: notScrollable, restored: accessible,
+				});
+			});
+		}
+
+		test('keeps body scrolling in sync after focusing a table below the viewport', async () => {
+			const columns = Array<string>(12).fill('Column');
+			const row = `| ${columns.join(' | ')} |`;
+			const separator = `| ${columns.map(() => '---').join(' | ')} |`;
+			const carousel = createMockCarousel([{ id: 'q1', type: 'text', title: 'Question' }]);
+			carousel.message = `${'Earlier context before the table. '.repeat(60)}\n\n${row}\n${separator}\n${row}\n\n${'Details after the table. '.repeat(60)}`;
+			createLayoutWidget(carousel, true, false);
+			await settleLayout();
+
+			const bodyNode = widget.domNode.querySelector<HTMLElement>('.chat-question-body-scrollable')!;
+			const body = widget.domNode.querySelector<HTMLElement>('.chat-question-input-container')!;
+			const table = widget.domNode.querySelector<HTMLElement>('.rendered-markdown-table-scroll-wrapper')!;
+			const initiallyBelowViewport = table.getBoundingClientRect().top > bodyNode.getBoundingClientRect().bottom;
+			table.focus();
+			await settleLayout();
+			const revealedScrollTop = body.scrollTop;
+			const tableFocused = mainWindow.document.activeElement === table;
+
+			body.scrollTop = revealedScrollTop + 40;
+			const immediateScrollTop = body.scrollTop;
+			bodyNode.focus();
+			bodyNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true }));
+			const afterDown = body.scrollTop;
+
+			body.scrollTop = Math.min(revealedScrollTop + 200, body.scrollHeight - body.clientHeight - 100);
+			await settleLayout();
+			const beforeWheel = body.scrollTop;
+			const wheel = new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true });
+			Object.defineProperties(wheel, { wheelDeltaX: { value: 0 }, wheelDeltaY: { value: -100 } });
+			bodyNode.dispatchEvent(wheel);
+
+			assert.deepStrictEqual({
+				initiallyBelowViewport,
+				tableFocused,
+				revealed: revealedScrollTop > 0,
+				continuedDown: afterDown > immediateScrollTop,
+				nativeScrollMoved: beforeWheel > afterDown,
+				continuedWheel: body.scrollTop > beforeWheel,
+			}, {
+				initiallyBelowViewport: true,
+				tableFocused: true,
+				revealed: true,
+				continuedDown: true,
+				nativeScrollMoved: true,
+				continuedWheel: true,
+			});
+		});
+
 		// In WebKit, auto-focusing the answer control scrolls the body's overflowing content natively, after the frame
 		// in which the carousel resets it to the top, so the DOM and the body's scrollable disagree on the scroll position
 		// (`scrollTop` is already near the bottom before any key or click). Skipped there until #346600's behavior is fixed for WebKit.

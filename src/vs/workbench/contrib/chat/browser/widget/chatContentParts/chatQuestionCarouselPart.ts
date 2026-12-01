@@ -917,7 +917,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			store.add(observer.observe(container));
 			return participants;
 		});
-		store.add(wrapTablesWithScrollable(container, layoutParticipants));
+		store.add(wrapTablesWithScrollable(container, layoutParticipants, localize('chat.questionCarousel.scrollableTable', "Scrollable question table")));
 		return container;
 	}
 
@@ -1058,13 +1058,18 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		bodyScrollableNode.setAttribute('aria-label', localize('chat.questionCarousel.details', "Question details"));
 		this._questionContainer.appendChild(bodyScrollableNode);
 
+		// Focusing an offscreen descendant can scroll the content without updating the scrollbar.
+		questionRenderStore.add(dom.addDisposableListener(bodyContent, dom.EventType.SCROLL, () => {
+			bodyScrollable.setScrollPosition({ scrollTop: bodyContent.scrollTop });
+		}));
+
 		// The scrollable element has no keyboard support of its own, so scroll when the wrapper itself has focus.
 		questionRenderStore.add(dom.addDisposableListener(bodyScrollableNode, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
 			if (e.target !== bodyScrollableNode) {
 				return;
 			}
 			const { height, scrollHeight } = bodyScrollable.getScrollDimensions();
-			const { scrollTop } = bodyScrollable.getScrollPosition();
+			const { scrollTop } = bodyContent;
 			let newScrollTop: number;
 			switch (new StandardKeyboardEvent(e).keyCode) {
 				case KeyCode.UpArrow: newScrollTop = scrollTop - BODY_SCROLL_LINE_HEIGHT; break;
