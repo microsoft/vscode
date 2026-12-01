@@ -136,31 +136,31 @@ export class FocusManager extends Disposable {
 		const rowHeight = 28;
 		this.list = this._register(instantiationService.createInstance(WorkbenchList<ISessionFocus>, 'FocusPriorities', this.listContainer,
 			{ getHeight: () => rowHeight, getTemplateId: () => renderer.templateId }, [renderer], {
-				multipleSelectionSupport: false, horizontalScrolling: false, openOnSingleClick: true,
-				identityProvider: { getId: focus => focus.id },
-				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: focus => focus.text },
-				accessibilityProvider: { getWidgetAriaLabel: () => localize('focus.priorities', "Focus priorities, highest first"), getAriaLabel: focusLabel },
-				dnd: {
-					getDragURI: focus => focus.id,
-					getDragLabel: focuses => focuses[0]?.text,
-					onDragOver: (data, target, index) => {
-						if (!(data instanceof ElementsDragAndDropData) || !target || index === undefined) {
-							return false;
-						}
-						const from = this.list.indexOf(data.elements[0]);
-						return from >= 0 && from !== index && { accept: true, effect: { type: ListDragOverEffectType.Move, position: from < index ? ListDragOverEffectPosition.After : ListDragOverEffectPosition.Before } };
-					},
-					drop: (data, target) => {
-						if (data instanceof ElementsDragAndDropData && target) {
-							const from = this.list.indexOf(data.elements[0]);
-							if (from >= 0) {
-								void run(this.move(this.list.element(from).id, target.id));
-							}
-						}
-					},
-					dispose: () => { },
+			multipleSelectionSupport: false, horizontalScrolling: false, openOnSingleClick: true,
+			identityProvider: { getId: focus => focus.id },
+			keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: focus => focus.text },
+			accessibilityProvider: { getWidgetAriaLabel: () => localize('focus.priorities', "Focus priorities, highest first"), getAriaLabel: focusLabel },
+			dnd: {
+				getDragURI: focus => focus.id,
+				getDragLabel: focuses => focuses[0]?.text,
+				onDragOver: (data, target, index) => {
+					if (!(data instanceof ElementsDragAndDropData) || !target || index === undefined) {
+						return false;
+					}
+					const from = this.list.indexOf(data.elements[0]);
+					return from >= 0 && from !== index && { accept: true, effect: { type: ListDragOverEffectType.Move, position: from < index ? ListDragOverEffectPosition.After : ListDragOverEffectPosition.Before } };
 				},
-			}));
+				drop: (data, target) => {
+					if (data instanceof ElementsDragAndDropData && target) {
+						const from = this.list.indexOf(data.elements[0]);
+						if (from >= 0) {
+							void run(this.move(this.list.element(from).id, target.id));
+						}
+					}
+				},
+				dispose: () => { },
+			},
+		}));
 		this._register(this.list.onDidChangeFocus(({ elements }) => {
 			for (const [focus, { actionBar }] of rendered) {
 				actionBar.setFocusable(elements[0] === focus);
