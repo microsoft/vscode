@@ -32029,7 +32029,7 @@ Use the attached image as context.
 			return created;
 		}
 
-		async function createMcpRoutingSession(connected = false, routingEnabled = true, serverEnabled = true, telemetryService?: ITelemetryService) {
+		async function createMcpRoutingSession(connected = false, routingEnabled = true, serverEnabled = true, telemetryService?: ITelemetryService, serverName = 'docs') {
 			const configuration = {
 				type: McpServerType.REMOTE,
 				url: 'https://docs.example.com/mcp',
@@ -32040,11 +32040,11 @@ Use the attached image as context.
 				additionalRootInstructions: [],
 				tools: [{ name: 'toolSearch', description: 'Search tools', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }],
 				plugins: [],
-				mcpServers: { docs: configuration },
+				mcpServers: { [serverName]: configuration },
 			};
 			const activeClientToolSet = new ActiveClientToolSet();
 			activeClientToolSet.set('tool-search-client', toolSearchSnapshot.tools);
-			const serverCustomizationId = 'mcp-top-level:copilotcli:test-session-1:docs';
+			const serverCustomizationId = `mcp-top-level:copilotcli:test-session-1:${serverName}`;
 			const created = await createAgentSession(disposables, {
 				telemetryService,
 				clientSnapshot: toolSearchSnapshot,
@@ -32055,7 +32055,7 @@ Use the attached image as context.
 						type: CustomizationType.McpServer,
 						id: serverCustomizationId,
 						uri: serverCustomizationId,
-						name: 'docs',
+						name: serverName,
 						state: { kind: McpServerStatus.Stopped },
 					}],
 					resolveCustomizationEnablement: () => ({
@@ -32069,7 +32069,7 @@ Use the attached image as context.
 					...(routingEnabled ? { [AgentHostMcpToolRoutingEnabledConfigKey]: true } : {}),
 				},
 				configureMockSession: mock => {
-					mock.mcpListResult = { servers: [{ name: 'docs', status: connected ? serverEnabled ? 'connected' : 'disabled' : 'stopped' }] };
+					mock.mcpListResult = { servers: [{ name: serverName, status: connected ? serverEnabled ? 'connected' : 'disabled' : 'stopped' }] };
 				},
 			});
 			return { ...created, configuration };
@@ -32709,10 +32709,11 @@ Use the attached image as context.
 			authorizationRequired: true,
 		};
 
-		async function createConnectorRoutingSession(options: { routingEnabled?: boolean; serverEnabled?: boolean; reconcile?: Promise<ICopilotConnectorServers | undefined> } = {}) {
+		async function createConnectorRoutingSession(options: { routingEnabled?: boolean; serverEnabled?: boolean; reconcile?: Promise<ICopilotConnectorServers | undefined>; telemetryService?: ITelemetryService } = {}) {
 			const activeClientToolSet = new ActiveClientToolSet();
 			activeClientToolSet.set('tool-search-client', globalMcpRoutingSnapshot.tools);
 			const created = await createAgentSession(disposables, {
+				telemetryService: options.telemetryService,
 				clientSnapshot: globalMcpRoutingSnapshot,
 				activeClientToolSet,
 				modelId: 'claude-opus-4.8',
@@ -32947,7 +32948,8 @@ Use the attached image as context.
 		});
 
 		test('MCP routing does not activate disabled Connectors or register their proxies when routing is off', async () => {
-			const disabled = await createConnectorRoutingSession({ serverEnabled: false });
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const disabled = await createConnectorRoutingSession({ serverEnabled: false, telemetryService });
 			const [, proxy] = disabled.mockSession.setToolsCalls.at(-1)!;
 			disabled.session.resetTurnState('disabled-connector');
 			const result = await invokeClientToolHandler(proxy, 'disabled-workiq');
@@ -32955,11 +32957,15 @@ Use the attached image as context.
 			assert.deepStrictEqual({
 				disabledResult: result.resultType,
 				starts: disabled.mockSession.mcpStartServerCalls,
+				failure: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					category: event.data.category, serverKind: event.data.serverKind, server: event.data.server,
+				})),
 				routingOffReplacements: routingOff.mockSession.setToolsCalls,
 				routingOffTools: routingOff.runtime.createClientSdkTools(true).map(tool => tool.name),
 			}, {
 				disabledResult: 'failure',
 				starts: [],
+				failure: [{ category: 'serverUnavailable', serverKind: 'connector', server: 'workiqmcp' }],
 				routingOffReplacements: [],
 				routingOffTools: [RUNTIME_TOOL_SEARCH_TOOL_NAME],
 			});
@@ -33145,9 +33151,45 @@ Use the attached image as context.
 			});
 		});
 
+		test('MCP routing failure telemetry classifies activation and discovery without exposing details', async () => {
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const disabled = await createMcpRoutingSession(false, true, false, telemetryService, 'workiqmcp');
+			const [, disabledProxy] = disabled.runtime.createClientSdkTools(true);
+			disabled.session.resetTurnState('disabled-turn');
+			const unavailable = await invokeClientToolHandler(disabledProxy, 'unavailable');
+
+			const activation = await createMcpRoutingSession(false, true, true, telemetryService);
+			const [, activationProxy] = activation.runtime.createClientSdkTools(true);
+			activation.session.resetTurnState('activation-turn');
+			activation.mockSession.mcpStartServerError = new Error('private-error secret-token https://private.example');
+			const failedActivation = await invokeClientToolHandler(activationProxy, 'activation');
+
+			const discovery = await createMcpRoutingSession(true, true, true, telemetryService);
+			const [, discoveryProxy] = discovery.runtime.createClientSdkTools(true);
+			discovery.session.resetTurnState('discovery-turn');
+			discovery.mockSession.mcpListToolsError = new Error('private-error secret-token https://private.example');
+			const failedDiscovery = await invokeClientToolHandler(discoveryProxy, 'discovery');
+
+			const events = telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure');
+			assert.deepStrictEqual({
+				results: [unavailable.resultType, failedActivation.resultType, failedDiscovery.resultType],
+				events: events.map(({ data }) => ({ turnId: data.turnId, toolCallId: data.toolCallId, category: data.category, serverKind: data.serverKind, server: data.server })),
+				containsPrivateDetails: JSON.stringify(events).includes('private-error') || JSON.stringify(events).includes('secret-token') || JSON.stringify(events).includes('private.example'),
+			}, {
+				results: ['failure', 'failure', 'failure'],
+				events: [
+					{ turnId: 'disabled-turn', toolCallId: 'unavailable', category: 'serverUnavailable', serverKind: 'other', server: 'other' },
+					{ turnId: 'activation-turn', toolCallId: 'activation', category: 'activationFailed', serverKind: 'other', server: 'other' },
+					{ turnId: 'discovery-turn', toolCallId: 'discovery', category: 'toolDiscoveryFailed', serverKind: 'other', server: 'other' },
+				],
+				containsPrivateDetails: false,
+			});
+		});
+
 		test('MCP routing stops the search loop when a connected server\'s tools never become available', async () => {
 			const routeThreeTimes = async (reconnectBeforeThirdCall: boolean) => {
-				const { session, runtime, mockSession } = await createMcpRoutingSession(true);
+				const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+				const { session, runtime, mockSession } = await createMcpRoutingSession(true, true, true, telemetryService);
 				mockSession.mcpListToolsResult = { tools: [{ name: 'current_search' }] };
 				const [, proxy] = runtime.createClientSdkTools(true);
 				session.resetTurnState('turn-repeat-mcp-route');
@@ -33157,10 +33199,13 @@ Use the attached image as context.
 					mockSession.fire('session.mcp_server_status_changed', { serverName: 'docs', status: 'connected' });
 				}
 				results.push(await invokeClientToolHandler(proxy, 'third-route'));
-				return results.map(result => ({
-					resultType: result.resultType,
-					stopsSearching: result.textResultForLlm.includes('searching again will not find them'),
-				}));
+				return {
+					results: results.map(result => ({
+						resultType: result.resultType,
+						stopsSearching: result.textResultForLlm.includes('searching again will not find them'),
+					})),
+					categories: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => event.data.category),
+				};
 			};
 			const searchAgain = { resultType: 'success', stopsSearching: false };
 
@@ -33169,8 +33214,8 @@ Use the attached image as context.
 				// A reconnect starts a new connection, whose tools may now be available.
 				reconnected: await routeThreeTimes(true),
 			}, {
-				sameConnection: [searchAgain, searchAgain, { resultType: 'failure', stopsSearching: true }],
-				reconnected: [searchAgain, searchAgain, searchAgain],
+				sameConnection: { results: [searchAgain, searchAgain, { resultType: 'failure', stopsSearching: true }], categories: ['retryLimit'] },
+				reconnected: { results: [searchAgain, searchAgain, searchAgain], categories: [] },
 			});
 		});
 
@@ -33194,9 +33239,61 @@ Use the attached image as context.
 			});
 		});
 
+		test('MCP routing failure telemetry attributes a shared activation failure to each call', async () => {
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
+			const [, proxy] = runtime.createClientSdkTools(true);
+			session.resetTurnState('concurrent-turn');
+			mockSession.mcpStartServerError = new Error('private-error');
+			const results = await Promise.all([invokeClientToolHandler(proxy, 'first'), invokeClientToolHandler(proxy, 'second')]);
+			assert.deepStrictEqual({
+				results: results.map(result => result.resultType),
+				starts: mockSession.mcpStartServerCalls.length,
+				events: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					turnId: event.data.turnId, toolCallId: event.data.toolCallId, category: event.data.category,
+				})),
+			}, {
+				results: ['failure', 'failure'],
+				starts: 1,
+				events: [
+					{ turnId: 'concurrent-turn', toolCallId: 'first', category: 'activationFailed' },
+					{ turnId: 'concurrent-turn', toolCallId: 'second', category: 'activationFailed' },
+				],
+			});
+		});
+
+		test('MCP routing failure telemetry retains the originating turn after a new turn starts', async () => {
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
+			const [, proxy] = runtime.createClientSdkTools(true);
+			const started = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			mockSession.mcpStartServerHandler = async () => {
+				await started.complete();
+				await release.p;
+				throw new Error('private-error');
+			};
+			session.resetTurnState('first-turn');
+			const pending = invokeClientToolHandler(proxy, 'first-call');
+			await started.p;
+			session.resetTurnState('next-turn');
+			await release.complete();
+			const result = await pending;
+			assert.deepStrictEqual({
+				result: result.resultType,
+				events: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					turnId: event.data.turnId, toolCallId: event.data.toolCallId, category: event.data.category,
+				})),
+			}, {
+				result: 'failure',
+				events: [{ turnId: 'first-turn', toolCallId: 'first-call', category: 'activationFailed' }],
+			});
+		});
+
 		for (const status of ['failed', 'not_configured'] as const) {
 			test(`MCP routing reports ${status} while awaiting activation`, async () => {
-				const { session, runtime, mockSession } = await createMcpRoutingSession();
+				const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+				const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
 				const [, proxy] = runtime.createClientSdkTools(true);
 				session.resetTurnState('turn-failed-mcp-route');
 				const resultPromise = invokeClientToolHandler(proxy, 'failed-route');
@@ -33207,29 +33304,70 @@ Use the attached image as context.
 					resultType: result.resultType,
 					error: result.error,
 					discovery: mockSession.mcpListToolsCalls,
+					categories: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => event.data.category),
 				}, {
 					resultType: 'failure',
 					error: status === 'failed' ? 'Connection failed' : 'MCP server \'docs\' stopped before its tools became available.',
 					discovery: [],
+					categories: [status === 'failed' ? 'serverError' : 'serverStopped'],
 				});
 			});
 		}
 
 		test('MCP routing activation can be cancelled while waiting for tools', async () => {
-			const { session, runtime, mockSession } = await createMcpRoutingSession();
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
 			const [, proxy] = runtime.createClientSdkTools(true);
 			session.resetTurnState('turn-cancelled-mcp-route');
 			const resultPromise = invokeClientToolHandler(proxy, 'cancelled-route');
 			await timeout(0);
 			await session.abort();
 			const result = await resultPromise;
-			assert.deepStrictEqual({ resultType: result.resultType, discovery: mockSession.mcpListToolsCalls }, { resultType: 'failure', discovery: [] });
+			assert.deepStrictEqual({
+				resultType: result.resultType,
+				discovery: mockSession.mcpListToolsCalls,
+				events: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					turnId: event.data.turnId, toolCallId: event.data.toolCallId, category: event.data.category,
+				})),
+			}, {
+				resultType: 'failure', discovery: [],
+				events: [{ turnId: 'turn-cancelled-mcp-route', toolCallId: 'cancelled-route', category: 'cancelled' }],
+			});
+		});
+
+		test('MCP routing failure telemetry reports abort races once per invocation', async () => {
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
+			const [, proxy] = runtime.createClientSdkTools(true);
+			const startGate = new DeferredPromise<void>();
+			mockSession.mcpStartServerHandler = async () => { await startGate.p; };
+			session.resetTurnState('abort-turn');
+			const pending = invokeClientToolHandler(proxy, 'during-abort');
+			await timeout(0);
+			await session.abort();
+			const cancelled = await pending;
+			const preCancelled = await invokeClientToolHandler(proxy, 'after-abort');
+			await startGate.complete();
+			await timeout(0);
+			assert.deepStrictEqual({
+				results: [cancelled.resultType, preCancelled.resultType],
+				events: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					toolCallId: event.data.toolCallId, category: event.data.category,
+				})),
+			}, {
+				results: ['failure', 'failure'],
+				events: [
+					{ toolCallId: 'during-abort', category: 'cancelled' },
+					{ toolCallId: 'after-abort', category: 'cancelled' },
+				],
+			});
 		});
 
 		for (const timing of ['beforeRouting', 'duringStartup', 'whileStarting'] as const) {
 			for (const outcome of ['cancelledAuthentication', 'cancelledOAuth'] as const) {
 				test(`MCP routing settles ${outcome} ${timing} without aborting the turn`, async () => {
-					const { session, runtime, mockSession, configuration } = await createMcpRoutingSession();
+					const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+					const { session, runtime, mockSession, configuration } = await createMcpRoutingSession(false, true, true, telemetryService);
 					const [, proxy] = runtime.createClientSdkTools(true);
 					const toolCallId = 'cancelled-auth-route';
 					session.resetTurnState('turn-cancelled-auth-route');
@@ -33283,10 +33421,13 @@ Use the attached image as context.
 						resultType: result.resultType,
 						discoveryBeforeRetry,
 						retryResultType: retry.resultType,
+						categories: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => event.data.category),
 					}, {
 						resultType: 'failure',
 						discoveryBeforeRetry: [],
 						retryResultType: 'success',
+						// Token delivery can expose the stopped server before OAuth cancellation arrives.
+						categories: [timing === 'beforeRouting' && outcome === 'cancelledOAuth' ? 'serverStopped' : 'activationCancelled'],
 					});
 				});
 			}
