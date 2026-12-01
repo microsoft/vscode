@@ -43,7 +43,11 @@ const BYOK_MODELS: readonly IByokLmModelInfo[] = [
 const AGENT_MODELS: readonly IAgentModelInfo[] = [
 	{ provider: 'copilot', id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', supportsVision: false },
 	{ provider: 'copilot', id: 'azure/work/gpt-5', name: 'GPT-5', supportsVision: false, _meta: createAgentModelByokMeta('azure/work/gpt-5') },
+	{ provider: 'copilot', id: 'modelsource~abc/gpt-x', name: 'GPT X', supportsVision: false, modelSourceId: 'vscode.byok/copilotcli/customendpoint/Example', _meta: createAgentModelByokMeta('customendpoint/Example/gpt-x') },
 ];
+const SOURCE_MODEL = 'modelsource~abc/gpt-x';
+/** The model of a source that was removed: the catalog no longer lists it. */
+const WITHDRAWN_SOURCE_MODEL = 'modelsource~def/gpt-y';
 
 interface IScenario {
 	readonly authenticationService?: IAgentHostAuthenticationService;
@@ -133,7 +137,8 @@ suite('AgentHostUtilityModelService', () => {
 		});
 		const agent = upcastPartial<IAgent>({
 			id: scenario.agentId ?? COPILOT_CLI_AGENT_PROVIDER_ID,
-			models: constObservable(rendererConnected ? AGENT_MODELS : AGENT_MODELS.filter(m => !m._meta)),
+			// The agent drops bridged BYOK models while no renderer serves them, and keeps its model sources' models.
+			models: constObservable(rendererConnected ? AGENT_MODELS : AGENT_MODELS.filter(m => !m._meta || m.modelSourceId !== undefined)),
 			chats: upcastPartial<IAgentChats>({
 				getModel: () => scenario.mainModel ? { id: scenario.mainModel } : undefined,
 			}),
@@ -292,6 +297,18 @@ suite('AgentHostUtilityModelService', () => {
 			disconnectedCopilotOverrideFallsBack: { utilitySmallModel: 'copilot/gpt-4.1', rendererConnected: false },
 			disconnectedOverrideWithByokDisabled: { utilitySmallModel: 'ollama/llama3', byokModelsEnabled: false, rendererConnected: false },
 			disconnectedOtherProviderSlashId: { mainModel: 'org/model', agentId: 'codex', rendererConnected: false },
+			// A registered model source's model is the user's own, and the agent can only call it in a session.
+			sourceMainDefaultsToCopilot: { mainModel: SOURCE_MODEL },
+			sourceMainNone: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'none' },
+			sourceMainMainAgent: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent' },
+			sourceMainNoneWithOverride: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'none', utilitySmallModel: 'ollama/llama3' },
+			remoteSourceMainNone: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'none', byokUtilityModelsSupported: false },
+			// The agent calls a source's model without a renderer.
+			disconnectedSourceMainCopilotDefault: { mainModel: SOURCE_MODEL, rendererConnected: false },
+			withdrawnSourceMainNone: { mainModel: WITHDRAWN_SOURCE_MODEL, byokUtilityModelDefault: 'none' },
+			remoteWithdrawnSourceMainNone: { mainModel: WITHDRAWN_SOURCE_MODEL, byokUtilityModelDefault: 'none', byokUtilityModelsSupported: false },
+			remoteWithdrawnSourceMainMainAgent: { mainModel: WITHDRAWN_SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', byokUtilityModelsSupported: false },
+			remoteWithdrawnSourceMainCopilotDefault: { mainModel: WITHDRAWN_SOURCE_MODEL, byokUtilityModelsSupported: false },
 		};
 		const results: Record<string, unknown> = {};
 		for (const [name, scenario] of Object.entries(scenarios)) {
@@ -332,6 +349,16 @@ suite('AgentHostUtilityModelService', () => {
 			disconnectedCopilotOverrideFallsBack: copilot,
 			disconnectedOverrideWithByokDisabled: copilot,
 			disconnectedOtherProviderSlashId: copilot,
+			sourceMainDefaultsToCopilot: copilot,
+			sourceMainNone: { result: 'unavailable: notConfigured', copilotCalls: [], byokRequests: [] },
+			sourceMainMainAgent: byokUnavailable,
+			sourceMainNoneWithOverride: { result: 'byok text', copilotCalls: [], byokRequests: ['ollama|llama3'] },
+			remoteSourceMainNone: { result: 'unavailable: notConfigured', copilotCalls: [], byokRequests: [] },
+			disconnectedSourceMainCopilotDefault: copilot,
+			withdrawnSourceMainNone: { result: 'unavailable: notConfigured', copilotCalls: [], byokRequests: [] },
+			remoteWithdrawnSourceMainNone: { result: 'unavailable: notConfigured', copilotCalls: [], byokRequests: [] },
+			remoteWithdrawnSourceMainMainAgent: byokUnavailable,
+			remoteWithdrawnSourceMainCopilotDefault: copilot,
 		});
 	});
 

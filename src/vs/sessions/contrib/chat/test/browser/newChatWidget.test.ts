@@ -21,6 +21,7 @@ import { isWeb } from '../../../../../base/common/platform.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { NullAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionAgentRef, ISessionFolder, ISessionGitRepository, ISessionWorkspace, ISessionWorkspaceConfig, SESSION_WORKSPACE_GROUP_GITHUB, SESSION_WORKSPACE_GROUP_LOCAL, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
@@ -6820,6 +6821,7 @@ suite('NewChatWidget', () => {
 					const harness: Record<string, unknown> = {
 						contextKeyService: { onDidChangeContext: Event.None, contextMatchesRules: () => options.chatEnabled ?? true },
 						configurationService,
+						agentsModeService: new NullAgentsModeService(),
 						_environmentWorkspaceChanged: observableSignal('changed'),
 						_session: constObservable(undefined),
 						_draftHost: { getFolderPresentation: (folder: URI) => folder.path === worktree.path ? { kind: 'worktree' } : undefined },
@@ -6915,6 +6917,7 @@ suite('NewChatWidget', () => {
 						},
 						contextKeyService: { contextMatchesRules: () => options.aiOn ?? true },
 						configurationService: new TestConfigurationService({ 'chat.editorWindow.enableWorktree': options.worktreeSupport ?? true }),
+						agentsModeService: new NullAgentsModeService(),
 						_getWorktreeSendChoiceControl: () => options.control === false ? undefined : control,
 						_isRecentChatInFolder: Reflect.get(NewChatWidget.prototype, '_isRecentChatInFolder'),
 						_warnNewWorktreeUnavailable: () => calls.push('warning'),

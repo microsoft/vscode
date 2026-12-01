@@ -29,6 +29,7 @@ import {
 	ICloudSandboxDiscoveryOptions,
 	ICloudSandboxDiscoveryResult,
 	ICloudSandboxEnvironment,
+	ICloudSandboxForwardedPort,
 	ICloudSandboxIdentityToken,
 	ICloudSandboxModelCatalog,
 	ICloudSandboxPreparedAuthentication,
@@ -539,6 +540,26 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 		}
 		this._environments = undefined;
 		this._discovery.invalidate();
+	}
+
+	async listPorts(environmentId: string, token: CancellationToken): Promise<readonly ICloudSandboxForwardedPort[]> {
+		const ports = await this._withApiClient(token, { caller: 'mc.environmentClient.listPorts' },
+			(client, cancellationToken, options) => client.environments.listPorts(environmentId, cancellationToken, options),
+			{ action: 'list ports' });
+		return ports.map(({ port, url }) => ({ port, url }));
+	}
+
+	async forwardPort(environmentId: string, port: number, token: CancellationToken): Promise<ICloudSandboxForwardedPort> {
+		const forwarded = await this._withApiClient(token, { caller: 'mc.environmentClient.forwardPort', priority: 'mutation' },
+			(client, cancellationToken, options) => client.environments.forwardPort(environmentId, port, cancellationToken, options),
+			{ action: 'forward port' });
+		return { port: forwarded.port, url: forwarded.url };
+	}
+
+	async stopForwardingPort(environmentId: string, port: number, token: CancellationToken): Promise<void> {
+		await this._withApiClient(token, { caller: 'mc.environmentClient.stopForwardingPort', priority: 'mutation' },
+			(client, cancellationToken, options) => client.environments.stopForwardingPort(environmentId, port, cancellationToken, options),
+			{ action: 'stop forwarding port' });
 	}
 
 	listSessions(token: CancellationToken, options?: ICloudSandboxDiscoveryOptions): Promise<ICloudSandboxDiscoveryResult> {

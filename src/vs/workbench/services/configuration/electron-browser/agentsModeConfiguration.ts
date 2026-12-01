@@ -6,6 +6,6 @@
 import { Extensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import product from '../../../../platform/product/common/product.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { AgentsModeWorkspaceService } from '../browser/agents/agentsModeWorkspaceService.js';
+import { registerEnabledConfiguration } from '../../agentsMode/common/agentsModeEnablement.js';
 
-AgentsModeWorkspaceService.registerEnabledConfiguration(Registry.as<IConfigurationRegistry>(Extensions.Configuration), product.quality);
+registerEnabledConfiguration(Registry.as<IConfigurationRegistry>(Extensions.Configuration), product.quality);
