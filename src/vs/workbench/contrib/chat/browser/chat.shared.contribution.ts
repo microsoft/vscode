@@ -2632,6 +2632,12 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('chat.subagents.showCreditUsage', "Controls whether AI credit usage is shown next to the duration for subagents."),
 			default: false,
 		},
+		[ChatConfiguration.ModelLogos]: {
+			type: 'boolean',
+			description: nls.localize('chat.modelLogos.enabled', "Controls whether chat shows the logo of a model's provider where it names the model at work: on subagents, and when Auto or Copilot Fusion picks a model."),
+			default: product.quality !== 'stable',
+			tags: ['experimental'],
+		},
 		[ChatConfiguration.TerminalAgentHostEnabled]: {
 			type: 'boolean',
 			description: nls.localize('chat.terminal.agentHost.enabled', "Controls whether Terminal Chat is backed by the Agent Host instead of the extension host. Applied on startup."),

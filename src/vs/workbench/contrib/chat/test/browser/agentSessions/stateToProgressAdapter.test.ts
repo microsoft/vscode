@@ -287,6 +287,20 @@ suite('stateToProgressAdapter', () => {
 		]);
 	});
 
+	test('the notice of a failed Fusion routing keeps the host\'s text and names its fallback model for the logo', () => {
+		const notice = (fusionFallbackModel?: string) => {
+			const part = systemNotificationToChatPart('Copilot Fusion routing failed; continuing with claude-opus-5.5', 'local', toAgentSystemNotificationMeta({
+				kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded', fusionFallbackModel,
+			}));
+			return part?.kind === 'systemNotification' ? { content: part.content.value, model: part.model } : part;
+		};
+		assert.deepStrictEqual({ named: notice('claude-opus-5.5'), unnamed: notice() }, {
+			named: { content: 'Copilot Fusion routing failed; continuing with claude-opus-5.5', model: { id: 'claude-opus-5.5', name: 'claude-opus-5.5' } },
+			// A host that does not name the fallback model.
+			unnamed: { content: 'Copilot Fusion routing failed; continuing with claude-opus-5.5', model: undefined },
+		});
+	});
+
 	test('a model router decision\'s details fold under a summary and stay out of the completed steps', () => {
 		const detail = systemNotificationToChatPart({ markdown: 'Routes offered (2)\n\n- **quick**: Small edits.' }, 'local', toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }));
 		assert.deepStrictEqual(detail?.kind === 'systemNotification' ? { collapsible: detail.collapsible, alwaysVisible: detail.alwaysVisible } : detail, { collapsible: true, alwaysVisible: true });

@@ -776,6 +776,8 @@ export function systemNotificationToChatPart(content: StringOrMarkdown | undefin
 				icon: meta.fusionStatus === 'failed' ? Codicon.error
 					: meta.fusionStatus === 'cancelled' ? Codicon.circleSlash
 						: meta.fusionStatus === 'degraded' ? Codicon.warning : Codicon.check,
+				// The notice of a failed routing names its fallback by the model's id, which the logo of its provider can lead.
+				...(meta.fusionFallbackModel ? { model: { id: meta.fusionFallbackModel, name: meta.fusionFallbackModel } } : {}),
 			};
 		}
 		case AgentSystemNotificationKind.ByokToolLimitExceeded:
