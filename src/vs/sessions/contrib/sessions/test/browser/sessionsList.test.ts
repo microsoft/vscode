@@ -4686,10 +4686,12 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({
 				grouping: container.querySelector('.sessions-list-control')?.classList.contains('separate-groups-and-workspaces'),
 				headers: topLevel.map(row => `${row.querySelector('.session-section-label')?.textContent}${row.classList.contains('session-spaced-header') ? ' (gap)' : ''}`),
+				headerHeights: topLevel.map(row => row.style.height),
 				placeholders: [...container.querySelectorAll('.session-placeholder-label')].map(label => label.textContent),
 			}, {
 				grouping: true,
 				headers: ['Groups', 'Workspaces (gap)'],
+				headerHeights: ['26px', '38px'],
 				placeholders: ['No sessions in this workspace'],
 			});
 		});
@@ -17107,6 +17109,54 @@ suite('Sessions - SessionsList', () => {
 			});
 		}
 
+		test('compact parent syncs needs-input height, callout, and accessible label on collapse and expand', () => {
+			const main = createChat('Main chat', undefined, ChatInteractivity.Full, SessionStatus.Completed);
+			const waiting = createChat('Waiting chat', ChatOriginKind.User, ChatInteractivity.Full, SessionStatus.NeedsInput);
+			const session: ISession = {
+				...createTestSession('Session').session,
+				status: constObservable(SessionStatus.NeedsInput),
+				description: constObservable(new MarkdownString('Approve command?')),
+				chats: constObservable([main, waiting]),
+				mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			};
+			const { container } = renderSessionChatsList(session, undefined, false, true, true);
+			const snapshot = () => {
+				const callout = container.querySelector<HTMLElement>('.session-input-needed-row');
+				const row = callout?.closest<HTMLElement>('.monaco-list-row');
+				assert.ok(callout && row);
+				return {
+					height: row.style.height,
+					visible: callout.classList.contains('visible'),
+					label: callout.textContent,
+					ariaLabel: row.getAttribute('aria-label'),
+				};
+			};
+
+			const expanded = snapshot();
+			setSessionChatsExpanded(container, false);
+			const collapsed = snapshot();
+			setSessionChatsExpanded(container, true);
+			const reexpanded = snapshot();
+
+			const ownState = {
+				height: '30px',
+				visible: false,
+				label: '',
+				ariaLabel: 'Session, updated now, State: Completed, in Workspace',
+			};
+			assert.deepStrictEqual({ expanded, collapsed, reexpanded }, {
+				expanded: ownState,
+				collapsed: {
+					height: '62px',
+					visible: true,
+					label: 'Approve command?',
+					ariaLabel: 'Session, updated now, State: Attention Needed, Approve command?',
+				},
+				reexpanded: ownState,
+			});
+		});
+
 		function sessionRowSnapshot(container: HTMLElement) {
 			const row = container.querySelector<HTMLElement>('.session-item');
 			assert.ok(row);
@@ -19055,6 +19105,38 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ active, fallback }, {
 				active: { focused: 'Second', selected: 'Second' },
 				fallback: { focused: 'First', selected: undefined },
+			});
+		});
+
+		test('tracks rendered rows for getFocusedSession and cleans them up when removed', () => {
+			const first = createTestSession('First').session;
+			const second = createTestSession('Second').session;
+			const harness = createListHarness(disposables, [first, second]);
+			const container = harness.createContainer();
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsFlatList, container, {
+				showSessionHover: false,
+				onSessionOpen: () => { },
+			}));
+			list.setSessions([first, second]);
+			list.layout(200, 400);
+
+			const secondItem = [...container.querySelectorAll<HTMLElement>('.session-item')]
+				.find(item => item.querySelector('.session-title')?.textContent === 'Second');
+			assert.ok(secondItem);
+			const childFocusTarget = mainWindow.document.createElement('button');
+			secondItem.appendChild(childFocusTarget);
+			childFocusTarget.focus();
+
+			const focusedWhileRendered = list.getFocusedSession()?.sessionId;
+			list.setSessions([first]);
+			const focusedAfterRemovingSecond = list.getFocusedSession()?.sessionId;
+			list.setSessions([]);
+			const focusedAfterClearing = list.getFocusedSession()?.sessionId;
+
+			assert.deepStrictEqual({ focusedWhileRendered, focusedAfterRemovingSecond, focusedAfterClearing }, {
+				focusedWhileRendered: second.sessionId,
+				focusedAfterRemovingSecond: first.sessionId,
+				focusedAfterClearing: undefined,
 			});
 		});
 	});
