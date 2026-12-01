@@ -137,12 +137,11 @@ export class AccountLinks {
 				// Another link of this Microsoft account then stays until the next confirmation through it.
 				return;
 			}
-			for (const link of links) {
-				if (link.microsoftAccountLabel === microsoftAccountLabel && link.gitHubAccountLabel !== gitHubAccount.label) {
-					this._unlinkedButStillStored.add(link.gitHubAccountLabel);
+			for (const other of links) {
+				if (other.microsoftAccountLabel === microsoftAccountLabel && other.gitHubAccountLabel !== gitHubAccount.label) {
+					await this.remove(other.gitHubAccountLabel);
 				}
 			}
-			await this.deleteOwedLinks();
 		});
 	}
 

@@ -466,7 +466,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 				// Only this one failure. It is the single case where GitHub positively named a
 				// different account; everything else that lands here, from an unmapped identity to a
 				// `GET /user` that could not be reached, says nothing about who the row points at.
-				// The row is shared by every window of the application, so acting on an ambiguous
+				// The link is shared by every window of the application, so acting on an ambiguous
 				// failure would sign the user out everywhere with no way back.
 				await this._accountLinks.unlink(link);
 			}
@@ -480,7 +480,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			return undefined;
 		}
 
-		// Not marked as tried: the user agreeing to the account again is enough to mint it.
+		// Not marked as tried: the person confirming the account again is enough to mint it.
 		if (!await this.mayPublish(generation, link.gitHubAccountLabel, microsoftAccount.label, `the restored session for ${link.gitHubAccountLabel}`)) {
 			return undefined;
 		}
@@ -596,10 +596,10 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		if (!linked) {
 			return;
 		}
-		const rows = new Map(linked.map(link => [link.gitHubAccountLabel, link]));
+		const links = new Map(linked.map(link => [link.gitHubAccountLabel, link]));
 		this.evict(
 			this.transientSessions.filter(session => {
-				const microsoftAccountLabel = rows.get(this.accountName(session.account.label))?.microsoftAccountLabel;
+				const microsoftAccountLabel = links.get(this.accountName(session.account.label))?.microsoftAccountLabel;
 				return !microsoftAccountLabel || !reachable.has(microsoftAccountLabel);
 			}),
 			'their account link or Microsoft account is gone');
