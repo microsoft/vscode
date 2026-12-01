@@ -125,7 +125,7 @@ export interface ISessionSection {
 	 * folder.
 	 */
 	readonly rootFolder?: URI;
-	/** The workspace that a workspace row lists while Group by Workspace separates groups and workspaces. */
+	/** The workspace that a section of Group by Workspace lists: a row under the separate Workspaces header, or a section whose sessions are all in it. */
 	readonly workspace?: ISessionSectionWorkspace;
 }
 

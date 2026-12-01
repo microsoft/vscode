@@ -294,7 +294,7 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 	}
 });
 
-/** A command on a workspace row under the separate Workspaces header, whose context menu passes the row. */
+/** A command on a workspace's section of Group by Workspace, whose context menu passes the section. */
 abstract class SessionWorkspaceRowAction extends Action2 {
 	/** The workspace of the row. */
 	protected getRowWorkspace(section: ISessionSection | undefined): ISessionSectionWorkspace | undefined {

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
+import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
 import { IReader } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
@@ -655,6 +655,30 @@ export interface ISessionListWorkspaces {
 	getKey(uri: URI): string;
 	/** The workspaces listed even without sessions. */
 	readonly listed: readonly IRecentSessionWorkspace[];
+}
+
+/** The workspaces that Group by Workspace lists sessions under by label, while it does not separate groups and workspaces. */
+export interface ISessionLabelWorkspaces extends Pick<ISessionListWorkspaces, 'getWorkspace' | 'getKey'> {
+	/** The user's own workspaces that list under the label even without sessions. */
+	getListedWorkspaces(label: string): readonly IRecentSessionWorkspace[];
+}
+
+/**
+ * The workspace of a section that lists by label: the one workspace that the workspaces service knows all its sessions to be
+ * in, else, without sessions, the one of the user's own workspaces that lists under its label.
+ */
+export function getLabelSectionWorkspace(section: ISessionSection, workspaces: ISessionLabelWorkspaces): ISessionSectionWorkspace | undefined {
+	const candidates = section.sessions.length > 0
+		? section.sessions.map(session => {
+			const uri = getSessionWorkspaceUri(session);
+			return uri && workspaces.getWorkspace(uri);
+		})
+		: workspaces.getListedWorkspaces(section.label);
+	const workspace = candidates[0];
+	if (!workspace || candidates.some(candidate => !candidate || workspaces.getKey(candidate.uri) !== workspaces.getKey(workspace.uri))) {
+		return undefined;
+	}
+	return { uri: workspace.uri, icon: workspace.icon, color: workspace.color, known: true };
 }
 
 /**

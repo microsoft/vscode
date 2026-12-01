@@ -19,6 +19,7 @@ import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../common/sessionComparison.js';
 import { InboxPriorityOrder } from '../../../common/sessionConfig.js';
 import { SessionInboxSection } from '../../../common/sessionInbox.js';
+import { IRecentSessionWorkspace } from '../../../common/sessionWorkspaces.js';
 
 suite('Sessions - SessionsListModel', () => {
 
@@ -110,6 +111,7 @@ suite('Sessions - SessionsListModel', () => {
 			separateGroupsAndWorkspaces: false,
 			listWorkspaces: undefined,
 			listedWorkspaceLabels: [],
+			labelWorkspaces: undefined,
 			scoped: false,
 			hasSessionScope: false,
 			appliesScopeFilters: false,
@@ -617,6 +619,38 @@ suite('Sessions - SessionsListModel', () => {
 			],
 			moreFolders: [],
 		});
+	});
+
+	test('gives a workspace section that lists by label the workspace the workspaces service knows', () => {
+		const workspace = (name: string, extra?: Partial<IRecentSessionWorkspace>): IRecentSessionWorkspace => ({ uri: URI.file(`/workspaces/${name}`), name, folders: [URI.file(`/workspaces/${name}`)], owned: true, ...extra });
+		const known = [
+			workspace('Personal', { icon: 'comment', color: 'charts.blue' }),
+			workspace('Fresh'),
+			workspace('Mixed'),
+			workspace('Other', { name: 'Mixed', uri: URI.file('/elsewhere/Other.code-workspace') }),
+		];
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Workspace,
+			sessions: [
+				createSession('personal', { workspaceLabel: 'Personal' }),
+				createSession('folder', { workspaceLabel: 'vscode' }),
+				createSession('mixed1', { workspaceLabel: 'Mixed' }),
+				createSession('mixed2', { workspaceLabel: 'Mixed', workspaceUri: URI.file('/elsewhere/Other.code-workspace') }),
+			],
+			listedWorkspaceLabels: ['Fresh'],
+			labelWorkspaces: {
+				getWorkspace: uri => known.find(candidate => extUri.isEqual(candidate.uri, uri)),
+				getKey: uri => extUri.getComparisonKey(uri),
+				getListedWorkspaces: label => known.filter(candidate => candidate.name === label),
+			},
+		}));
+
+		assert.deepStrictEqual(result.children.map(node => node.element).filter(isSessionSection).map(section => ({ id: section.id, workspace: section.workspace && { ...section.workspace, uri: section.workspace.uri.path } })), [
+			{ id: 'workspace:Fresh', workspace: { uri: '/workspaces/Fresh', icon: undefined, color: undefined, known: true } },
+			{ id: 'workspace:Mixed', workspace: undefined },
+			{ id: 'workspace:Personal', workspace: { uri: '/workspaces/Personal', icon: 'comment', color: 'charts.blue', known: true } },
+			{ id: 'workspace:vscode', workspace: undefined },
+		]);
 	});
 
 	test('applies appliesScopeBarPick consistently to Inbox filtering and empty placeholder', () => {
