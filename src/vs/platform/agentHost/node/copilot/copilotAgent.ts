@@ -206,6 +206,20 @@ function setCopilotBuiltinGitHubMcpEnvironment(env: Record<string, string | unde
 	}
 }
 
+/**
+ * Leaves indexed search (tgrep) to the runtime's size-gated `TGREP` feature flag, or turns it off.
+ * When enabled, an explicit `USE_TGREP` inherited from the environment still applies.
+ */
+function setCopilotIndexedSearchEnvironment(env: Record<string, string | undefined>, enabled: boolean): void {
+	if (enabled) {
+		// Indexed search requires the runtime's bundled search, which `createCopilotCliEnvironment` turns off.
+		deleteEnvironmentVariable(env, 'USE_BUILTIN_RIPGREP');
+	} else {
+		deleteEnvironmentVariable(env, 'USE_TGREP');
+		env['USE_TGREP'] = 'false';
+	}
+}
+
 function addCopilotFeatureFlag(env: Record<string, string | undefined>, flag: string): void {
 	const enabledFlags = env['COPILOT_CLI_ENABLED_FEATURE_FLAGS'];
 	const flags = new Set((enabledFlags ?? '').split(',').map(f => f.trim()).filter(Boolean));
@@ -1938,6 +1952,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ClaudeAdvisor) === true;
 	}
 
+	private _isIndexedSearchEnabled(): boolean {
+		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
+	}
+
 	private _isExecutionSubagentEnabled(): boolean {
 		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ExecutionSubagent) === true;
 	}
@@ -2313,6 +2331,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getPolicyHelper(),
 			this._isBrowserUseEnabled(),
 			this._isModelRouterEnabled(),
+			this._isIndexedSearchEnabled(),
 		);
 	}
 
@@ -5589,10 +5608,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 				delete env['RUBBER_DUCK_AGENT'];
 			}
 
-			// Let the SDK's TGREP feature flag select indexed search for eligible repositories.
-			deleteEnvironmentVariable(env, 'USE_TGREP');
-			deleteEnvironmentVariable(env, 'USE_BUILTIN_RIPGREP');
-			this._logService.info('[Copilot] Enabled repository-size-gated tgrep indexed search');
+			// Let the SDK's TGREP feature flag select indexed search for eligible repositories, unless the user opted out.
+			setCopilotIndexedSearchEnvironment(env, startupConfig.indexedSearch);
+			this._logService.info(startupConfig.indexedSearch
+				? '[Copilot] Enabled repository-size-gated tgrep indexed search'
+				: '[Copilot] Disabled tgrep indexed search');
 
 			// Keep the SDK wrapper and native module paired within the bundled platform
 			// package. Only the runtime executable can be explicitly overridden.
