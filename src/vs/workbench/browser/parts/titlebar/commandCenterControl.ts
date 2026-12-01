@@ -21,11 +21,12 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { WindowTitle } from './windowTitle.js';
-import { CommandCenterLabel } from './commandCenterLabel.js';
+import { CommandCenterAgentsWindowIcon, CommandCenterLabel } from './commandCenterLabel.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
+import { AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING, ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
+import { agentsWindowTitleBarIcon } from '../../../../platform/chat/browser/agentsWindowTitleBarIcons.js';
 
 const AGENT_STATUS_ENABLED_SETTING = 'chat.agentsControl.enabled';
 
@@ -207,13 +208,20 @@ class CommandCenterCenterViewItem extends BaseActionViewItem {
 									this._renderLabel(labelElement);
 								}
 							}));
+
+							// the Agents window's icon follows the title bar's
+							this._store.add(that._configurationService.onDidChangeConfiguration(e => {
+								if (e.affectsConfiguration(AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING)) {
+									this._renderLabel(labelElement);
+								}
+							}));
 						}
 
 						private _label: CommandCenterLabel | undefined;
 
 						private _renderLabel(labelElement: HTMLElement): void {
 							this._label ??= this._store.add(that._instaService.createInstance(CommandCenterLabel, labelElement, that._hoverDelegate));
-							this._label.update(this._getLabel(), that._windowTitle.folderLocationInfo);
+							this._label.update(this._getLabel(), that._windowTitle.folderLocationInfo, that._windowTitle.isEmptyWindowInAgentsMode ? that.getAgentsWindowIcon() : undefined);
 						}
 
 						protected override getTooltip() {
@@ -239,6 +247,11 @@ class CommandCenterCenterViewItem extends BaseActionViewItem {
 				container.appendChild(icon);
 			}
 		}
+	}
+
+	/** The Agents window's icon as the title bar shows it, such as on its Open in Agents Window button. */
+	private getAgentsWindowIcon(): CommandCenterAgentsWindowIcon {
+		return this._configurationService.getValue<boolean>(AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING) === true ? agentsWindowTitleBarIcon : 'logo';
 	}
 
 	protected override getTooltip() {

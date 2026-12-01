@@ -13,7 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IFolderLocationChangeEvent, IResolvedFolderLocation, IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
-import { IWorkspaceContextService, Workspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { IAnyWorkspaceIdentifier, IWorkspaceContextService, Workspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { Workspace as DerivedIdentityWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { defaultWindowTitle, WindowTitle } from '../../../../browser/parts/titlebar/windowTitle.js';
 import { TestContextService } from '../../../common/workbenchTestServices.js';
@@ -27,6 +27,7 @@ import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { LabelService } from '../../../../services/label/common/labelService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 
 suite('Folder Location in Window Title and Command Center', () => {
 
@@ -164,6 +165,64 @@ suite('Folder Location in Window Title and Command Center', () => {
 					options.map(option => render(mainDefaultWindowTitle, createWorkspace(), option)));
 			});
 		}
+	});
+
+	suite('in Agents mode', () => {
+
+		const session = URI.file('/work/session');
+
+		// In the mode, every editor window shows the folder of its session under its own workspace id
+		function createModeWindowTitle(ownWorkspace: IAnyWorkspaceIdentifier) {
+			const onDidChange = disposables.add(new Emitter<boolean>());
+			const agentsModeService = new class extends mock<IAgentsModeService>() {
+				override isActive = false;
+				override readonly onDidChange = onDidChange.event;
+				override getWindowWorkspace() { return this.isActive ? ownWorkspace : undefined; }
+			}();
+			const instantiationService = workbenchInstantiationService({}, disposables);
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ window: { title: '${rootName}', titleSeparator: ' - ' } }));
+			instantiationService.stub(IWorkspaceContextService, new TestContextService(new DerivedIdentityWorkspace('id', [new WorkspaceFolder({ uri: session, index: 0, name: 'session' })])));
+			instantiationService.stub(IWorkspaceFolderLocationService, new class extends mock<IWorkspaceFolderLocationService>() {
+				override readonly onDidChangeLocation = Event.None;
+				override getLocation() { return undefined; }
+			}());
+			instantiationService.stub(IViewsService, new TestViewsService());
+			instantiationService.stub(IAgentsModeService, agentsModeService);
+			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
+			const setActive = (active: boolean) => changes(title, () => {
+				agentsModeService.isActive = active;
+				onDidChange.fire(active);
+			});
+			const state = () => ({ emptyWindowInAgentsMode: title.isEmptyWindowInAgentsMode, title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }) });
+			return { title, setActive, state };
+		}
+
+		test('tells an empty window apart and refreshes the command center as the mode changes, with the window title unchanged', async () => {
+			const window = createModeWindowTitle({ id: 'empty' });
+			await window.setActive(false); // computes the title first
+			const outside = window.state();
+			const entered = await window.setActive(true);
+			const inside = window.state();
+			const left = await window.setActive(false);
+
+			assert.deepStrictEqual({ outside, entered, inside, left, after: window.state() }, {
+				outside: { emptyWindowInAgentsMode: false, title: 'session', commandCenter: 'session' },
+				entered: 1,
+				inside: { emptyWindowInAgentsMode: true, title: 'session', commandCenter: 'session' },
+				left: 1,
+				after: { emptyWindowInAgentsMode: false, title: 'session', commandCenter: 'session' },
+			});
+		});
+
+		test('does not tell folder and workspace windows apart', async () => {
+			const folderWindow = createModeWindowTitle({ id: 'folder', uri: URI.file('/work/folder') });
+			const workspaceWindow = createModeWindowTitle({ id: 'workspace', configPath: URI.file('/work/my.code-workspace') });
+			await folderWindow.setActive(false); // computes the titles first
+			await workspaceWindow.setActive(false);
+			const changed = [await folderWindow.setActive(true), await workspaceWindow.setActive(true)];
+
+			assert.deepStrictEqual({ changed, folder: folderWindow.title.isEmptyWindowInAgentsMode, workspace: workspaceWindow.title.isEmptyWindowInAgentsMode }, { changed: [0, 0], folder: false, workspace: false });
+		});
 	});
 
 	suite('in the Agents window', () => {

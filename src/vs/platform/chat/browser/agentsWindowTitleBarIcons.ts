@@ -4,11 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { getWindow } from '../../../base/browser/dom.js';
+import { Codicon } from '../../../base/common/codicons.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { localize } from '../../../nls.js';
 import { IConfigurationService, isConfigured } from '../../configuration/common/configuration.js';
 import { logSettingExperimentTrigger } from '../../telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
+import { registerIcon } from '../../theme/common/iconRegistry.js';
 import { AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../common/chatSettings.js';
+
+/**
+ * The Agents window's icon in an editor window's title bar while {@link AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING} is on;
+ * otherwise the title bar shows the Agents window's logo.
+ */
+export const agentsWindowTitleBarIcon = registerIcon('open-in-agents-window', Codicon.agent, localize('openInAgentsWindowIcon', "Icon for the Agents window in the title bar."));
 
 export function observeAgentsWindowTitleBarIconExposure(element: HTMLElement, configurationService: IConfigurationService, telemetryService: ITelemetryService): IDisposable {
 	const store = new DisposableStore();
