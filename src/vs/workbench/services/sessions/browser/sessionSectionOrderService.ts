@@ -7,6 +7,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { IMigratedSessionsListState, onDidChangeMachineSessionsListStateExternally, readMachineSessionsListState, storeMachineSessionsListState } from '../common/sessionsListStorage.js';
 
 /**
@@ -164,6 +165,7 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this.load();
@@ -260,7 +262,7 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 	}
 
 	private load(): void {
-		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState, mergeOrderState);
+		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState, mergeOrderState, this.environmentService.isSessionsWindow);
 		if (!raw) {
 			return;
 		}

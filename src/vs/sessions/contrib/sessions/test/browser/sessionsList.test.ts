@@ -153,6 +153,10 @@ import { TestDialogService } from '../../../../../platform/dialogs/test/common/t
 import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 // The workspace rows' menus, which the Workspace editor contributes
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+
+/** The environment of the Agents window, which adopts the Sessions list state of older builds. */
+const agentsWindowEnvironment = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true });
 
 function clickRow(row: HTMLElement, modifiers: MouseEventInit = {}): void {
 	row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ...modifiers }));
@@ -5192,7 +5196,7 @@ suite('Sessions - SessionsList', () => {
 				'workspace:github-remote-file://github/microsoft/vscode-docs/HEAD': true,
 			});
 			store('sessionsListControl.sessionGroupExpansionState', { 'workspace:https://github.com/contoso/app': true });
-			const orderService = disposables.add(new SessionSectionOrderService(storageService));
+			const orderService = disposables.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 			const groupsService = disposables.add(new SessionGroupsService(storageService, upcastPartial<ISessionsManagementService>({
 				onDidChangeSessions: Event.None,
 				onDidDeleteSession: Event.None,
@@ -5208,7 +5212,7 @@ suite('Sessions - SessionsList', () => {
 				getSessions: () => [],
 				getInFlightNewSessionRequests: () => [],
 				getSession: () => undefined,
-			}), orderService));
+			}), orderService, agentsWindowEnvironment));
 			const migrate = () => SessionsList.migrateCloudSandboxRepositorySections(storageService, groupsService, orderService);
 
 			migrate();
@@ -10084,7 +10088,7 @@ suite('Sessions - SessionsList', () => {
 				storageService.store('sessionsListControl.localGroups', JSON.stringify({
 					groups, membership: Object.fromEntries(memberships), sectionMembership: Object.fromEntries(sectionMemberships),
 				}), StorageScope.APPLICATION, StorageTarget.MACHINE);
-				const orderService = harness.store.add(new SessionSectionOrderService(storageService));
+				const orderService = harness.store.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 				harness.instantiationService.stub(ISessionSectionOrderService, orderService);
 				harness.instantiationService.stub(ISessionGroupsService, harness.store.add(new SessionGroupsService(storageService, upcastPartial<ISessionsManagementService>({
 					onDidChangeSessions: Event.None,
@@ -10101,7 +10105,7 @@ suite('Sessions - SessionsList', () => {
 					getSessions: () => harness.managementService.sessions,
 					getInFlightNewSessionRequests: () => [],
 					getSession: resource => harness.managementService.getSession(resource),
-				}), orderService)));
+				}), orderService, agentsWindowEnvironment)));
 			}
 			const contextMenus: (readonly IAction[])[] = [];
 			harness.instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
@@ -10699,7 +10703,7 @@ suite('Sessions - SessionsList', () => {
 				order: ['group:release', 'group:hotfixes', 'group:flaky', 'group:triage', 'group:docs', 'group:perf'],
 				promoted: [],
 			}), StorageScope.APPLICATION, StorageTarget.MACHINE);
-			const orderService = harness.store.add(new SessionSectionOrderService(storageService));
+			const orderService = harness.store.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 			const groupsService = harness.store.add(new SessionGroupsService(storageService, upcastPartial<ISessionsManagementService>({
 				onDidChangeSessions: Event.None,
 				onDidDeleteSession: Event.None,
@@ -10715,7 +10719,7 @@ suite('Sessions - SessionsList', () => {
 				getSessions: () => sessions,
 				getInFlightNewSessionRequests: () => [],
 				getSession: () => undefined,
-			}), orderService));
+			}), orderService, agentsWindowEnvironment));
 			harness.instantiationService.stub(ISessionSectionOrderService, orderService);
 			harness.instantiationService.stub(ISessionGroupsService, groupsService);
 			const container = harness.createContainer(400, 800);
@@ -10762,7 +10766,7 @@ suite('Sessions - SessionsList', () => {
 			if (sectionOrder) {
 				storageService.store('sessionsListControl.localSectionOrder', JSON.stringify({ order: sectionOrder, promoted: [] }), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			}
-			const orderService = harness.store.add(new SessionSectionOrderService(storageService));
+			const orderService = harness.store.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 			const groupsService = harness.store.add(new SessionGroupsService(storageService, upcastPartial<ISessionsManagementService>({
 				onDidChangeSessions: Event.None,
 				onDidDeleteSession: Event.None,
@@ -10778,7 +10782,7 @@ suite('Sessions - SessionsList', () => {
 				getSessions: () => sessions,
 				getInFlightNewSessionRequests: () => [],
 				getSession: () => undefined,
-			}), orderService));
+			}), orderService, agentsWindowEnvironment));
 			harness.instantiationService.stub(ISessionSectionOrderService, orderService);
 			harness.instantiationService.stub(ISessionGroupsService, groupsService);
 			const container = harness.createContainer(400, 800);
@@ -10849,7 +10853,7 @@ suite('Sessions - SessionsList', () => {
 			const harness = createListHarness(disposables, sessions);
 			const storageService = harness.instantiationService.get(IStorageService);
 			storageService.store('sessionsListControl.localGroups', JSON.stringify({ groups: [triage], membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
-			const orderService = harness.store.add(new SessionSectionOrderService(storageService));
+			const orderService = harness.store.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 			harness.instantiationService.stub(ISessionSectionOrderService, orderService);
 			harness.instantiationService.stub(ISessionGroupsService, harness.store.add(new SessionGroupsService(storageService, upcastPartial<ISessionsManagementService>({
 				onDidChangeSessions: Event.None,
@@ -10866,7 +10870,7 @@ suite('Sessions - SessionsList', () => {
 				getSessions: () => sessions,
 				getInFlightNewSessionRequests: () => [],
 				getSession: () => undefined,
-			}), orderService)));
+			}), orderService, agentsWindowEnvironment)));
 			const container = harness.createContainer(400, 800);
 			harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
 				grouping: () => SessionsGrouping.Workspace,

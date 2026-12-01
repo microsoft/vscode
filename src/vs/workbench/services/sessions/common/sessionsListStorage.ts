@@ -21,9 +21,10 @@ export interface IMigratedSessionsListState {
  * {@link StorageTarget.MACHINE}, so it does not depend on the window's profile and Settings Sync
  * does not roam it.
  *
- * Older builds kept the state under the same key per profile. The default profile's storage is
- * the application's, so its state is already shared. Each other profile's state is merged into
- * the shared state through `merge` once, the first time a window of the profile reads it.
+ * Only the window that `migratesPreviousState`, the Agents window, adopts the state of older
+ * builds; other windows read the shared state alone. Older builds kept the state under the same
+ * key per profile. The default profile's storage is the application's, so its state is already
+ * shared. The Agents window's profile state is merged into the shared state through `merge` once.
  *
  * Before that, the state was user state under `legacySyncedKey`, which Settings Sync roamed
  * across devices. Until the device owns its state, each read combines the window's profile's
@@ -36,7 +37,10 @@ export interface IMigratedSessionsListState {
  * the legacy value would sync the removal to devices that still run them, which would then lose
  * their state.
  */
-export function readMachineSessionsListState(storageService: IStorageService, key: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState, merge: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
+export function readMachineSessionsListState(storageService: IStorageService, key: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState, merge: (previousValue: string, value: string | undefined) => IMigratedSessionsListState, migratesPreviousState: boolean): string | undefined {
+	if (!migratesPreviousState) {
+		return readDeviceValue(storageService, key, merge);
+	}
 	if (!storageService.getBoolean(getMergedProfileKey(key), StorageScope.PROFILE, false)) {
 		const profileValue = storageService.get(key, StorageScope.PROFILE);
 		if (profileValue !== undefined && profileValue !== storageService.get(key, StorageScope.APPLICATION)) {

@@ -17,6 +17,10 @@ import { INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionReque
 import { IChatMovedEvent } from '../../common/sessionsProvider.js';
 import { getSessionGroupSectionId, SessionGroupsService, SessionGroupTree, ISessionGroupsChangeEvent } from '../../browser/sessionGroupsService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../services/sessions/browser/sessionSectionOrderService.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+
+/** The environment of the Agents window, which adopts the Sessions list state of older builds. */
+const agentsWindowEnvironment = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true });
 
 function createSession(id: string, isArchived = false, creatorSession?: URI): ISession {
 	return {
@@ -91,7 +95,8 @@ suite('SessionGroupsService', () => {
 		instantiationService = disposables.add(new TestInstantiationService());
 		storageService = disposables.add(new InMemoryStorageService());
 		instantiationService.stub(IStorageService, storageService);
-		orderService = disposables.add(new SessionSectionOrderService(storageService));
+		instantiationService.stub(IWorkbenchEnvironmentService, agentsWindowEnvironment);
+		orderService = disposables.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 		instantiationService.stub(ISessionSectionOrderService, orderService);
 		sessionsChangedEmitter = disposables.add(new Emitter<ISessionsChangeEvent>());
 		willSendRequestEmitter = disposables.add(new Emitter<ISession>());
@@ -810,7 +815,7 @@ suite('SessionGroupsService', () => {
 	/** The groups and top-level order services of a device whose storage is `deviceStorage`, as a window loads them. */
 	function loadDevice(deviceStorage: InMemoryStorageService): { readonly groups: SessionGroupsService; readonly order: SessionSectionOrderService } {
 		instantiationService.stub(IStorageService, deviceStorage);
-		const order = disposables.add(new SessionSectionOrderService(deviceStorage));
+		const order = disposables.add(new SessionSectionOrderService(deviceStorage, instantiationService.get(IWorkbenchEnvironmentService)));
 		instantiationService.stub(ISessionSectionOrderService, order);
 		return { order, groups: disposables.add(instantiationService.createInstance(SessionGroupsService)) };
 	}
@@ -903,6 +908,23 @@ suite('SessionGroupsService', () => {
 			other: { groups: ['Agents', 'Default', 'Other'], membership: ['Agents', 'Default'], order: ['workspace:vscode', 'group:Agents', 'group:Other'] },
 			reloaded: { groups: ['Agents', 'Default', 'Other'], membership: ['Agents', 'Default'], order: ['workspace:vscode', 'group:Agents', 'group:Other'] },
 		});
+	});
+
+	test('an editor window reads the shared groups and order only, and adopts no older state', () => {
+		const deviceStorage = disposables.add(new InMemoryStorageService());
+		deviceStorage.store('sessionsListControl.localGroups', JSON.stringify({ groups: [{ id: 'shared', name: 'Shared', createdAt: 1 }], membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		deviceStorage.store('sessionsListControl.localGroups.ownedByDevice', true, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		deviceStorage.store('sessionsListControl.localGroups', JSON.stringify({ groups: [{ id: 'profile', name: 'Profile', createdAt: 2 }], membership: {} }), StorageScope.PROFILE, StorageTarget.MACHINE);
+		deviceStorage.store('sessionsListControl.localSectionOrder', JSON.stringify({ order: ['workspace:vscode'], promoted: [] }), StorageScope.PROFILE, StorageTarget.MACHINE);
+		deviceStorage.store('sessionsListControl.sectionOrder', JSON.stringify({ order: ['workspace:synced'], promoted: [] }), StorageScope.PROFILE, StorageTarget.USER);
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }));
+		const { groups, order } = loadDevice(deviceStorage);
+
+		assert.deepStrictEqual({
+			groups: groups.getGroups().map(group => group.name),
+			order: order.capturePositions([]).order,
+			merged: deviceStorage.getBoolean('sessionsListControl.localGroups.mergedIntoApplication', StorageScope.PROFILE, false),
+		}, { groups: ['Shared'], order: [], merged: false });
 	});
 
 	test('merges older profile state without adopting what the profile deleted, without losing bookkeeping, and skipping malformed groups', () => {
