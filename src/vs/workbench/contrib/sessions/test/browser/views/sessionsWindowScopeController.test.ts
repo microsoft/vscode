@@ -415,12 +415,14 @@ suite('SessionsWindowScopeController', () => {
 		});
 	});
 
-	test('a folder window in Agents mode lists the chats without a workspace and no session of a workspace file, also one that includes its folder, while the Agents window\'s own pick of the folder does the opposite', () => {
+	test('a folder window in Agents mode lists the chats without a workspace on this computer and no session of a workspace file, also one that includes its folder, while the Agents window\'s own pick of the folder does the opposite', () => {
 		const sessions = [
 			buildTestSession({ id: 'folder', title: 'folder', workspace: 'app' }).session,
 			buildTestSession({ id: 'team', title: 'team', workspace: 'app', workspaceFile: 'team' }).session,
 			// A chat started from the window, such as a quick chat
 			buildTestSession({ id: 'chat', title: 'chat', isQuickChat: true }).session,
+			// A chat on a remote agent host, which is not of the window's own workspace on this computer
+			buildTestSession({ id: 'remote-chat', title: 'remote-chat', isQuickChat: true, environment: 'remote-host' }).session,
 		];
 		const { controller, filters, setAgentsMode } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });
 		const bar = filters();

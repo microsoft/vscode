@@ -575,9 +575,9 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		if (workspace === 'none') {
 			return session.isQuickChat?.read(reader) === true;
 		}
-		// A fixed pick is the window's own workspace, whose Chats section lists the chats without a workspace
+		// A fixed pick is the window's own workspace, whose Chats section lists the chats without a workspace in its environment
 		if (workspace && this.inboxScopeFixed && session.isQuickChat?.read(reader) === true) {
-			return true;
+			return session.environment === workspace.environment;
 		}
 		if (workspace?.workspaceRow) {
 			const workspaceFile = session.workspace.read(reader)?.workspaceConfig?.uri;

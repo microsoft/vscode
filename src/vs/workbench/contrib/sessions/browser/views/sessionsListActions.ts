@@ -61,6 +61,7 @@ import { SessionsListNotificationFocused } from './sessionsListNotification.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxSection, SessionInboxAction, SessionInboxSection } from '../../common/sessionInbox.js';
 import { ISessionAttentionService, InboxTab } from '../../common/sessionAttentionService.js';
+import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 
 /**
  * Throws the failures of a batch archive: a single failure as itself, so a cancellation stays
@@ -1192,8 +1193,12 @@ function createSessionsListActions(): DisposableStore {
 			// has in place of a root folder. The new window is an ordinary window, in the mode as the setting puts every window in it
 			const isWorkspaceSection = !!section && getSessionSectionType(section.id) === 'workspace';
 			const workspace = accessor.get(IAgentsModeService).isActive && isWorkspaceSection ? section.workspace?.uri : undefined;
-			// A workspace section of sessions created in a `.code-workspace` file opens that file, in and outside the mode
-			const workspaceFile = workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace) ? workspace : isWorkspaceSection ? section.workspaceFile : undefined;
+			// A workspace section of sessions created in a `.code-workspace` file opens that file, in and outside the mode, where it
+			// is now, such as after a rename of the workspace
+			const recordedWorkspaceFile = isWorkspaceSection ? section.workspaceFile : undefined;
+			const workspaceFile = workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace)
+				? workspace
+				: recordedWorkspaceFile && (accessor.get(ISessionWorkspacesService).getWorkspace(recordedWorkspaceFile)?.uri ?? recordedWorkspaceFile);
 			if (workspaceFile) {
 				await hostService.openWindow([{ workspaceUri: workspaceFile }], { forceNewWindow: true });
 				return;
