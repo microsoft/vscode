@@ -33,6 +33,7 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -606,6 +607,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				}());
 			}
 			reg.defineInstance(IConfigurationService, configurationService);
+			reg.defineInstance(IAgentsModeService, new NullAgentsModeService());
 			reg.defineInstance(IProductService, new class extends mock<IProductService>() {
 				override readonly connectorRecommendations = connectorRecommendations
 					? Object.fromEntries(connectorIds.map(id => [id, fixtureConnectorRecommendations[id]]))

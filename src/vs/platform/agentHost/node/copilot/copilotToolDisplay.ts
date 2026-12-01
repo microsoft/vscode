@@ -1375,7 +1375,7 @@ function toAgentPermissionKind(kind: PermissionRequest['kind']): AgentPermission
 		case 'memory': return AgentPermissionKind.Memory;
 		case 'workflow': return AgentPermissionKind.Workflow;
 		case 'extension-management': return AgentPermissionKind.ExtensionManagement;
-		case 'extension-permission-access': return AgentPermissionKind.ExtensionPermissionAccess;
+		case 'extension-launch': return AgentPermissionKind.ExtensionLaunch;
 		case 'extension-env-access': return AgentPermissionKind.ExtensionEnvAccess;
 		default: return assertNever(kind);
 	}

@@ -27,8 +27,9 @@ import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { CHAT_CATEGORY } from '../../chat/browser/actions/chatActions.js';
 import { Menus } from '../../sessions/browser/menus.js';
 import { IChangesRepository } from '../../sessions/common/changesRepositories.js';
+import { SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
 import { getActiveSessionChanges, IChangesEditorScope, IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../sessions/common/changesViewService.js';
-import { createChangesSessionScope } from './changesView.js';
+import { createChangesSessionScope, desktopChangesEditorHeader } from './changesView.js';
 import { ChangesHasRepositoriesContext } from './changesViewService.js';
 import './media/changesView.css';
 
@@ -45,16 +46,23 @@ export class ChangesRepositoryPickerAction extends Action2 {
 			category: CHAT_CATEGORY,
 			icon: Codicon.repo,
 			f1: false,
+			// First, before the changeset picker, and only in the headers of the Changes, which the other sessions editors share
 			menu: [{
 				id: MenuId.ChatEditingSessionChangesFileHeaderToolbar,
 				group: 'navigation',
-				order: 10,
+				order: 8,
 				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChangesHasRepositoriesContext),
 			}, {
 				id: Menus.SessionsEditorHeaderPrimary,
 				group: 'navigation',
-				order: 2,
-				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChangesHasRepositoriesContext),
+				order: 0,
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChangesHasRepositoriesContext, desktopChangesEditorHeader),
+			}, {
+				// The header that the Changes editor draws itself, where the editor part around it does not
+				id: Menus.SessionsEditorHeaderPrimary,
+				group: 'navigation',
+				order: 0,
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChangesHasRepositoriesContext, SessionChangesEditorDrawsHeaderContext),
 			}],
 		});
 	}
