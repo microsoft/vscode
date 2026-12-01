@@ -90,14 +90,27 @@ export function onDidChangeMachineSessionsListStateExternally(storageService: IS
 	), e => !!e.external, disposables);
 }
 
-/** The device's state. Until the device owns it, its bookkeeping combined with what older builds of the default profile stored. */
+/**
+ * The device's state. Until the device owns it, its bookkeeping, into which the bookkeeping that an older build of the
+ * default profile stores under `key` is combined once per value, so that later changes to the bookkeeping stay.
+ */
 function readDeviceValue(storageService: IStorageService, key: string, merge: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
 	const value = storageService.get(key, StorageScope.APPLICATION);
 	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false)) {
 		return value;
 	}
 	const bookkeeping = storageService.get(getBookkeepingKey(key), StorageScope.APPLICATION);
-	return value === undefined ? bookkeeping : merge(value, bookkeeping).value;
+	if (value === undefined || value === storageService.get(getCombinedBookkeepingKey(key), StorageScope.APPLICATION)) {
+		return bookkeeping;
+	}
+	const combined = merge(value, bookkeeping).value;
+	if (combined === undefined) {
+		storageService.remove(getBookkeepingKey(key), StorageScope.APPLICATION);
+	} else {
+		storageService.store(getBookkeepingKey(key), combined, StorageScope.APPLICATION, StorageTarget.MACHINE);
+	}
+	storageService.store(getCombinedBookkeepingKey(key), value, StorageScope.APPLICATION, StorageTarget.MACHINE);
+	return combined;
 }
 
 function getOwnedKey(key: string): string {
@@ -106,6 +119,10 @@ function getOwnedKey(key: string): string {
 
 function getBookkeepingKey(key: string): string {
 	return `${key}.bookkeeping`;
+}
+
+function getCombinedBookkeepingKey(key: string): string {
+	return `${key}.bookkeeping.combined`;
 }
 
 function getMergedProfileKey(key: string): string {

@@ -915,10 +915,16 @@ suite('SessionGroupsService', () => {
 		deviceStorage.store('sessionsListControl.localGroups', JSON.stringify({ groups: [null], membership: {}, explicitlyUngroupedSessionIds: ['b'] }), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		const { groups } = loadDevice(deviceStorage);
 
+		const loaded = ['a', 'b'].map(sessionId => groups.isExplicitlyUngrouped(sessionId));
+		// The session b recorded by the older build is deleted, which a later load keeps.
+		sessionDeletedEmitter.fire(createSession('b'));
+		const reloaded = loadDevice(deviceStorage).groups;
+
 		assert.deepStrictEqual({
 			groups: groups.getGroups().map(group => group.name),
-			ungrouped: ['a', 'b'].map(sessionId => groups.isExplicitlyUngrouped(sessionId)),
-		}, { groups: [], ungrouped: [true, true] });
+			loaded,
+			reloaded: ['a', 'b'].map(sessionId => reloaded.isExplicitlyUngrouped(sessionId)),
+		}, { groups: [], loaded: [true, true], reloaded: [true, false] });
 	});
 
 	test('a window of another profile that adopts synced groups keeps a restored session ungrouped that a window of this profile saw archived', () => {
