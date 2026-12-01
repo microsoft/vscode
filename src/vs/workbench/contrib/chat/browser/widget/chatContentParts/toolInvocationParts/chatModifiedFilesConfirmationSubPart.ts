@@ -330,13 +330,18 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 			return false;
 		}
 
-		await this.editorService.openEditor(createModifiedFilePreviewEditorInput(
+		const input = createModifiedFilePreviewEditorInput(
 			resource,
 			file.originalContentUri ? URI.revive(file.originalContentUri) : file.originalUri ? URI.revive(file.originalUri) : undefined,
 			file.modifiedContentUri ? URI.revive(file.modifiedContentUri) : undefined,
 			file.title,
 			editorOptions,
-		), openToSide ? SIDE_GROUP : undefined);
+		);
+		if (openToSide) {
+			await this.editorService.openEditor(input, SIDE_GROUP);
+		} else {
+			await this.editorService.openEditor(input);
+		}
 		return true;
 	}
 
