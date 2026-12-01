@@ -28,7 +28,6 @@ import { ContributionCollection, IExtensionContribution } from '../../common/con
 import { vscodeNodeChatContributions } from '../../extension/vscode-node/contributions';
 import { IMergeConflictService } from '../../git/common/mergeConflictService';
 import { registerInlineChatCommands } from '../../inlineChat/vscode-node/inlineChatCommands';
-import { INewWorkspacePreviewContentManager } from '../../intents/node/newIntent';
 import { FindInFilesArgs } from '../../intents/node/searchIntent';
 import { TerminalExplainIntent } from '../../intents/node/terminalExplainIntent';
 import { ILinkifyService } from '../../linkify/common/linkifyService';
@@ -40,7 +39,6 @@ import { IntentDetector } from '../../prompt/node/intentDetector';
 import { SemanticSearchTextSearchProvider } from '../../workspaceSemanticSearch/node/semanticSearchTextSearchProvider';
 import { GitHubPullRequestProviders } from '../node/githubPullRequestProviders';
 import { startFeedbackCollection } from './feedbackCollection';
-import { registerNewWorkspaceIntentCommand } from './newWorkspaceFollowup';
 import { generateTerminalFixes, setLastCommandMatchResult } from './terminalFixGenerator';
 
 /**
@@ -79,7 +77,6 @@ export class ConversationFeature implements IExtensionContribution {
 		@IMergeConflictService private readonly mergeConflictService: IMergeConflictService,
 		@ILinkifyService private readonly linkifyService: ILinkifyService,
 		@IVSCodeExtensionContext private readonly extensionContext: IVSCodeExtensionContext,
-		@INewWorkspacePreviewContentManager private readonly newWorkspacePreviewContentManager: INewWorkspacePreviewContentManager,
 		@ISettingsEditorSearchService private readonly settingsEditorSearchService: ISettingsEditorSearchService,
 	) {
 		this._enabled = false;
@@ -138,12 +135,20 @@ export class ConversationFeature implements IExtensionContribution {
 		// Always unblock activation when the identity settles; chat enablement is driven by `reevaluate` independently.
 		// Without this, BYOK-only sessions can deadlock (the BYOK query needs this extension fully activated,
 		// while activation waits for the BYOK query to set `hasByokModels`).
-		this._disposables.add(authenticationService.onDidAuthenticationChange(() => {
+		const unblockActivation = () => {
 			reevaluate();
 			if (!activationBlockerDeferred.isSettled) {
 				activationBlockerDeferred.complete();
 			}
-		}));
+		};
+		this._disposables.add(authenticationService.onDidAuthenticationChange(unblockActivation));
+
+		// A signed-out startup has no identity change, so also unblock once the first token request settles.
+		void authenticationService.getCopilotToken().then(undefined, () => { }).then(() => {
+			if (!this._disposables.isDisposed) {
+				unblockActivation();
+			}
+		});
 
 		reevaluate();
 	}
@@ -347,7 +352,6 @@ export class ConversationFeature implements IExtensionContribution {
 			}),
 			this.instantiationService.invokeFunction(registerInlineChatCommands),
 			this.registerTerminalQuickFixProviders(),
-			registerNewWorkspaceIntentCommand(this.newWorkspacePreviewContentManager, this.logService, options),
 			registerGitHubPullRequestTitleAndDescriptionProvider(this.instantiationService),
 			registerSearchIntentCommand(),
 		].forEach(d => disposables.add(d));

@@ -148,6 +148,10 @@ class MockLanguageModelsService implements ILanguageModelsService {
 	async updateLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<void> {
 	}
 
+	async resolveLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<string | undefined> {
+		return undefined;
+	}
+
 	async addLanguageModelsProviderGroupModel(vendorId: string, providerGroupName: string): Promise<void> {
 	}
 
@@ -173,9 +177,6 @@ class MockLanguageModelsService implements ILanguageModelsService {
 
 	async migrateLanguageModelsProviderGroup(languageModelsProviderGroup: ILanguageModelsProviderGroup): Promise<void> { }
 
-	getRecentlyUsedModelIds(): string[] { return []; }
-	addToRecentlyUsedList(): void { }
-	clearRecentlyUsedList(): void { }
 	getPinnedModelIds(): string[] { return []; }
 	pinModel(_modelIdentifier: string): void { }
 	unpinModel(_modelIdentifier: string): void { }

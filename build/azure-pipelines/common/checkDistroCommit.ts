@@ -5,14 +5,11 @@
 
 import path from 'path';
 import fs from 'fs';
-import { execSync } from 'child_process';
 
 const root = path.dirname(path.dirname(path.dirname(import.meta.dirname)));
 
-// The microsoft/vscode-distro repository is checked out locally by
-// download-distro.yml (into .build/distro) using the agent's GitHub App
-// (Monaco) credentials, so we can resolve branch heads without a token that
-// has private repository access.
+// The branch head is captured by download-distro.yml while checkout credentials
+// are available, before they are removed from the local Git configuration.
 const distroPath = path.join(root, '.build', 'distro');
 
 function getEnv(name: string): string {
@@ -31,8 +28,18 @@ function assertDistroCheckout(): void {
 	}
 }
 
-function getDistroBranchHead(branch: string): string {
-	return execSync(`git -C "${distroPath}" rev-parse "refs/remotes/origin/${branch}"`, { encoding: 'utf8' }).trim();
+function getDistroBranchHead(): string | undefined {
+	const branchHead = getEnv('VSCODE_DISTRO_BRANCH_HEAD');
+	if (branchHead === 'not-found') {
+		return undefined;
+	}
+	if (branchHead === 'query-failed') {
+		throw new Error('Authenticated branch-head query failed');
+	}
+	if (!/^[0-9a-f]{40}$/.test(branchHead)) {
+		throw new Error('Invalid distro branch head');
+	}
+	return branchHead;
 }
 
 async function checkDistroCommit(): Promise<void> {
@@ -66,13 +73,19 @@ async function checkDistroCommit(): Promise<void> {
 	// indistinguishable from a branch that simply doesn't exist in distro.
 	assertDistroCheckout();
 
-	// Resolve the HEAD of the matching branch from the local distro checkout
-	let distroBranchHead: string;
+	// Use the branch head captured before download-distro.yml removed the checkout credentials.
+	let distroBranchHead: string | undefined;
 	try {
-		distroBranchHead = getDistroBranchHead(branch);
+		distroBranchHead = getDistroBranchHead();
 	} catch (error) {
+		const message = `Could not query vscode-distro for branch '${branch}', skipping the distro commit check: ${error}`;
+		console.log(`##vso[task.logissue type=warning]${message.replaceAll('%', '%AZP25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}`);
+		return;
+	}
+
+	if (!distroBranchHead) {
 		// If the branch doesn't exist in distro, that's expected for feature branches
-		console.log(`Could not resolve branch '${branch}' from local vscode-distro checkout: ${error}`);
+		console.log(`Branch '${branch}' not found in vscode-distro`);
 		console.log('This is expected for feature branches that have not been merged to distro');
 		return;
 	}
@@ -91,7 +104,7 @@ async function checkDistroCommit(): Promise<void> {
 		console.log(`   package.json distro: ${distroCommit}`);
 		console.log(`   ${branch} HEAD:      ${distroBranchHead}`);
 		console.log('');
-		console.log('   To update, run: npm run update-distro');
+		console.log('   To update, run: pnpm run update-distro');
 	}
 }
 
