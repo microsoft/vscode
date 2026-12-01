@@ -172,7 +172,7 @@ import { renderCopilotSlashCommandOutput, type RuntimeSlashCommandInfo } from '.
 import { CopilotSandboxPolicyDisplay } from './copilotSandboxPolicyDisplay.js';
 import { toSlashCommandResourceMeta } from '../../common/meta/agentSlashCommandOutputMeta.js';
 import { createCopilotFailureCorrelation, reportCopilotModelCallFailure, reportCopilotSdkSessionError } from './copilotFailureTelemetry.js';
-import { CopilotMcpUsageTelemetry, reportCopilotMcpAuthentication } from './copilotMcpUsageTelemetry.js';
+import { CopilotMcpUsageTelemetry, reportCopilotMcpAuthentication, reportCopilotMcpRoutingFailure, type McpRoutingFailureCategory } from './copilotMcpUsageTelemetry.js';
 import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilotFusionPhaseTelemetry.js';
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
@@ -371,6 +371,12 @@ interface ICopilotClientToolReplacement {
 
 interface IMcpRoutingProxy {
 	readonly server: ICopilotMcpRoutingServer;
+}
+
+class McpRoutingActivationError extends Error {
+	constructor(readonly category: 'serverUnavailable' | 'serverStopped' | 'serverError', message: string) {
+		super(message);
+	}
 }
 
 const SESSION_STATE_DIRECTORY = 'session-state';
@@ -4929,30 +4935,51 @@ export class CopilotAgentSession extends Disposable {
 				description: getMcpRoutingProxyDescription(displayName, cached?.tools ?? []).slice(0, MCP_ROUTING_PROXY_DESCRIPTION_MAX_LENGTH),
 				parameters: { type: 'object', properties: {}, additionalProperties: false },
 				defer: 'auto',
-				handler: this._guarded(async (_args, invocation) => {
-					this._surfaceUnobservedClientToolStart(invocation);
-					try {
-						await this._activateMcpRoutingServer(server.serverName);
-						const liveTools = await this._refreshMcpToolRoutingCache(server.serverName);
-						const liveToolNames = JSON.stringify(liveTools.map(tool => tool.name));
-						// Once a server's tools are searchable, tool search stops offering this proxy, so repeated calls on
-						// one connection mean the tools never reached the session, e.g. a configured tool filter excludes them.
-						const calls = (this._mcpRoutingConnectionCalls.get(server.serverName) ?? 0) + 1;
-						this._mcpRoutingConnectionCalls.set(server.serverName, calls);
-						if (calls > MCP_ROUTING_MAX_CALLS_PER_CONNECTION) {
-							this._logService.warn(`[Copilot:${this.sessionId}] MCP routing proxy for '${server.serverName}' was called ${calls} times on one connection; its tools never became available, so its configured tool filter may exclude them`);
-							return this._toolSearchFailure(`The ${displayName} MCP server is connected and lists these tools: ${liveToolNames}, but they are still not available in this session, so searching again will not find them. The server's configuration likely restricts which tools are exposed, for example a "tools" allowlist naming tools the server no longer offers. Do not search for or call this server's tools again; tell the user to check its MCP configuration.`);
+				handler: async (_args, invocation) => {
+					const correlation = createCopilotFailureCorrelation(this._ownerSessionUri, this._chatChannelUri, this._turnId, this.sessionId, this._currentTurn.value?.clientContext);
+					const connector = this._copilotConnectorServers.get(server.serverName);
+					const cancelled = this._toolSearchFailure('Tool call cancelled: session is aborting');
+					let category: McpRoutingFailureCategory = 'activationFailed';
+					const result = await this._guarded(async (): Promise<ToolResultObject> => {
+						this._surfaceUnobservedClientToolStart(invocation);
+						try {
+							await this._activateMcpRoutingServer(server.serverName);
+							category = 'toolDiscoveryFailed';
+							const liveTools = await this._refreshMcpToolRoutingCache(server.serverName);
+							const liveToolNames = JSON.stringify(liveTools.map(tool => tool.name));
+							// Once a server's tools are searchable, tool search stops offering this proxy, so repeated calls on
+							// one connection mean the tools never reached the session, e.g. a configured tool filter excludes them.
+							const calls = (this._mcpRoutingConnectionCalls.get(server.serverName) ?? 0) + 1;
+							this._mcpRoutingConnectionCalls.set(server.serverName, calls);
+							if (calls > MCP_ROUTING_MAX_CALLS_PER_CONNECTION) {
+								category = 'retryLimit';
+								this._logService.warn(`[Copilot:${this.sessionId}] MCP routing proxy for '${server.serverName}' was called ${calls} times on one connection; its tools never became available, so its configured tool filter may exclude them`);
+								return this._toolSearchFailure(`The ${displayName} MCP server is connected and lists these tools: ${liveToolNames}, but they are still not available in this session, so searching again will not find them. The server's configuration likely restricts which tools are exposed, for example a "tools" allowlist naming tools the server no longer offers. Do not search for or call this server's tools again; tell the user to check its MCP configuration.`);
+							}
+							return {
+								resultType: 'success',
+								textResultForLlm: `The ${displayName} MCP server is connected. Search tools again to use one of its current tools: ${liveToolNames}`,
+							};
+						} catch (error) {
+							if (error instanceof McpRoutingActivationError) {
+								category = error.category;
+							} else if (category === 'activationFailed' && isCancellationError(error)) {
+								category = 'activationCancelled';
+							}
+							const message = getErrorMessage(error);
+							this._logService.error(error, `[Copilot:${this.sessionId}] Failed to activate cached MCP routing entry for '${server.serverName}'`);
+							return this._toolSearchFailure(message);
 						}
-						return {
-							resultType: 'success',
-							textResultForLlm: `The ${displayName} MCP server is connected. Search tools again to use one of its current tools: ${liveToolNames}`,
-						};
-					} catch (error) {
-						const message = getErrorMessage(error);
-						this._logService.error(error, `[Copilot:${this.sessionId}] Failed to activate cached MCP routing entry for '${server.serverName}'`);
-						return this._toolSearchFailure(message);
+					}, cancelled, 'mcp-routing')();
+					if (result.resultType === 'failure') {
+						reportCopilotMcpRoutingFailure(this._telemetryService, {
+							...correlation,
+							toolCallId: invocation.toolCallId,
+							category: result === cancelled ? 'cancelled' : category,
+						}, connector);
 					}
-				}, this._toolSearchFailure('Tool call cancelled: session is aborting'), 'mcp-routing'),
+					return result;
+				},
 			});
 		}
 		return tools;
@@ -4978,7 +5005,7 @@ export class CopilotAgentSession extends Disposable {
 	private async _doActivateMcpRoutingServer(serverName: string, token: CancellationToken): Promise<void> {
 		await raceCancellationError(this._refreshMcpServersFromRpc(), token);
 		if (!this._mcpRoutingServer(serverName) || this._getDesiredMcpServerEnablementByName([serverName]).get(serverName) === false) {
-			throw new Error(`MCP server '${serverName}' is no longer available for routing.`);
+			throw new McpRoutingActivationError('serverUnavailable', `MCP server '${serverName}' is no longer available for routing.`);
 		}
 		const state = this._mcpCustomizations.stateForServer(serverName);
 		const authentication = this._adoptPendingMcpAuthentication(serverName);
@@ -4991,9 +5018,9 @@ export class CopilotAgentSession extends Disposable {
 		await raceCancellationError(this._refreshMcpServersFromRpc(), token);
 		const runtimeState = this._mcpCustomizations.runtimeStates.map(() => this._mcpCustomizations.stateForServer(serverName));
 		const activationError = (state: McpServerState | undefined) => state?.kind === McpServerStatus.Error
-			? new Error(state.error.message)
+			? new McpRoutingActivationError('serverError', state.error.message)
 			: !state || state.kind === McpServerStatus.Stopped
-				? new Error(`MCP server '${serverName}' stopped before its tools became available.`)
+				? new McpRoutingActivationError('serverStopped', `MCP server '${serverName}' stopped before its tools became available.`)
 				: undefined;
 		const settledState = await waitForState(
 			runtimeState,
