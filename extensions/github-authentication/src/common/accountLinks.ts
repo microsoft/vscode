@@ -155,6 +155,8 @@ export class AccountLinks {
 			// earlier sign out of it.
 			this._unlinkedButStillStored.delete(gitHubAccount.label);
 			await this.deleteOwedRows();
+			// Stored before the other rows of this Microsoft account are removed, so that no window
+			// finds the person with no row in between.
 			await this.write({
 				microsoftAccountLabel,
 				gitHubAccountLabel: gitHubAccount.label,
