@@ -125,6 +125,11 @@ export interface ISessionSection {
 	 * folder.
 	 */
 	readonly rootFolder?: URI;
+	/**
+	 * The local `.code-workspace` file that the session of {@link rootFolder} records as created in, of a workspace section:
+	 * what opening the section opens, rather than the root folder. Unset for a session created for folders alone.
+	 */
+	readonly workspaceFile?: URI;
 	/** The workspace that a workspace row lists while Group by Workspace separates groups and workspaces. */
 	readonly workspace?: ISessionSectionWorkspace;
 }

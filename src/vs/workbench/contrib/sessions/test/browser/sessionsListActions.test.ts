@@ -193,6 +193,43 @@ suite('Sessions list actions', () => {
 		}
 	});
 
+	test('opens the workspace file that a workspace section\'s sessions record as created in, rather than its folder, in and outside Agents mode', async () => {
+		const registrations = new DisposableStore();
+		try {
+			registrations.add(registerSessionsListActions());
+			const run = async (agentsMode: boolean) => {
+				const opened: string[] = [];
+				const instantiationService = store.add(new TestInstantiationService());
+				instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: agentsMode }));
+				instantiationService.stub(IHostService, upcastPartial<IHostService>({
+					openWindow: async (arg1?: IOpenEmptyWindowOptions | IWindowOpenable[]) => {
+						const toOpen = Array.isArray(arg1) ? arg1[0] : undefined;
+						opened.push(toOpen && isFolderToOpen(toOpen) ? `folder ${toOpen.folderUri.path}` : toOpen && isWorkspaceToOpen(toOpen) ? `workspace ${toOpen.workspaceUri.path}` : 'empty');
+					},
+				}));
+				const repo = URI.file('/work/repo');
+				const inWorkspaceFile = (id: string, workspaceFile: URI): ISession => {
+					const session = createSession(id, repo);
+					const workspace = session.workspace.get()!;
+					return { ...session, workspace: constObservable<ISessionWorkspace | undefined>({ ...workspace, workspaceConfig: { uri: workspaceFile, name: 'team', folders: [repo] } }) };
+				};
+				const runOn = (section: ISessionSection) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID)!.handler(accessor, section));
+				await runOn(groupByWorkspace([inWorkspaceFile('team', URI.file('/work/team.code-workspace'))])[0]);
+				// A workspace file on another host can't open here: its root folder opens, as before
+				await runOn(groupByWorkspace([inWorkspaceFile('remote', URI.from({ scheme: 'vscode-agent-host', path: '/work/team.code-workspace' }))])[0]);
+				await runOn(groupByWorkspace([createSession('folder', repo)])[0]);
+				return opened;
+			};
+
+			assert.deepStrictEqual({ agentsMode: await run(true), editorMode: await run(false) }, {
+				agentsMode: ['workspace /work/team.code-workspace', 'folder /work/repo', 'folder /work/repo'],
+				editorMode: ['workspace /work/team.code-workspace', 'folder /work/repo', 'folder /work/repo'],
+			});
+		} finally {
+			registrations.dispose();
+		}
+	});
+
 	test('hides listed sessions whose canvas is in the sidebar from the Sessions list, offering to undo it', async () => {
 		const registrations = new DisposableStore();
 		try {
