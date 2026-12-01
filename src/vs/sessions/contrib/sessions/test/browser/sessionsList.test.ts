@@ -4691,7 +4691,8 @@ suite('Sessions - SessionsList', () => {
 			const { list, harness } = render(harness => {
 				formerKey = rowId(harness, oldAgentsFile);
 				harness.instantiationService.get(ISessionsListModelService).pinSection(formerKey);
-				// Workspaces are enabled, with groups and workspaces not separate
+				// Workspaces are enabled, with groups and workspaces not separate; Stable builds disable workspaces regardless of the setting
+				harness.instantiationService.stub(IProductService, { ...TestProductService, quality: 'insider' });
 				void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
 			}, undefined, () => false, { usersAgentsLabel: 'Agents (mine)' });
 			const pinned = () => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.id === 'pinned' ? node.children.flatMap(child => child.type !== 'session' ? [child.label] : []) : []);
@@ -4712,6 +4713,7 @@ suite('Sessions - SessionsList', () => {
 				harness.instantiationService.get(ISessionsListModelService).pinSection(formerKey);
 				// The workspace does not know its former file yet, so that the Agents label has two files' sessions
 				(harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService).managedWorkspaces.set([{ ...agents, previousUris: undefined }], undefined);
+				harness.instantiationService.stub(IProductService, { ...TestProductService, quality: 'insider' });
 				void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
 			}, undefined, () => false, { usersAgentsLabel: 'Agents (mine)' });
 			list.setVisible(true);
