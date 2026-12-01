@@ -18,11 +18,11 @@ import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { TestMenuService, workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
-import { IChatWidgetService } from '../../../../browser/chat.js';
+import { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatSubagentContentPart } from '../../../../browser/widget/chatContentParts/chatSubagentContentPart.js';
 import { IChatHookPart, IChatMarkdownContent, IChatSubagentToolInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
-import { IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
+import { IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatViewModelChangeEvent } from '../../../../common/model/chatViewModel.js';
 import { ChatRequestModel, ChatResponseModelChangeReason } from '../../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
@@ -48,7 +48,7 @@ import { CommandsRegistry, ICommandService } from '../../../../../../../platform
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatConfiguration, ChatProgressAnimation } from '../../../../common/constants.js';
 import { formatCompactSubagentDuration, getSubagentEditorResource, IOpenSubagentChatContext, OpenSubagentChatActionViewItem, shouldAnimateSubagentToolTransition, shouldShowSubagentModel } from '../../../../browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { FusionPhasePillActionViewItem, ISubagentPhaseContext } from '../../../../browser/widget/chatContentParts/fusionPhasePillActionViewItem.js';
-import { SIDE_GROUP } from '../../../../../../services/editor/common/editorService.js';
+import { ACTIVE_GROUP, SIDE_GROUP } from '../../../../../../services/editor/common/editorService.js';
 import { ActionBar } from '../../../../../../../base/browser/ui/actionbar/actionbar.js';
 import { IOpenerService, OpenOptions } from '../../../../../../../platform/opener/common/opener.js';
 import { IChatPetService } from '../../../../browser/chatPetService.js';
@@ -546,6 +546,7 @@ suite('ChatSubagentContentPart', () => {
 			let tracked = 0;
 			let dragged = 0;
 			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+				getWidgetBySessionResource: () => undefined,
 				openSession: async () => { opened++; return undefined; },
 			}));
 			const context: ISubagentPhaseContext = {
@@ -1604,6 +1605,7 @@ suite('ChatSubagentContentPart', () => {
 					service.createInstance(OpenSubagentChatActionViewItem, undefined, action, options, true);
 				const openedResources: URI[] = [];
 				instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+					getWidgetBySessionResource: () => undefined,
 					openSession: async resource => {
 						openedResources.push(resource);
 						return undefined;
@@ -1742,6 +1744,7 @@ suite('ChatSubagentContentPart', () => {
 			test(`opens the subagent to the side from the ${source}`, async () => {
 				const opened: Parameters<IChatWidgetService['openSession']>[] = [];
 				instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+					getWidgetBySessionResource: () => undefined,
 					openSession: async (...args) => {
 						opened.push(args);
 						return undefined;
@@ -1770,9 +1773,45 @@ suite('ChatSubagentContentPart', () => {
 			});
 		}
 
+		test('a pill of a chat in a view opens the chat in the active group, at the request the pill is about', async () => {
+			const opened: Parameters<IChatWidgetService['openSession']>[] = [];
+			const revealed: unknown[][] = [];
+			const onDidChange = store.add(new Emitter<IChatViewModelChangeEvent>());
+			const items: Partial<IChatRequestViewModel>[] = [{ id: 'turn-1', message: undefined }];
+			const openedWidget = upcastPartial<IChatWidget>({
+				viewModel: upcastPartial<IChatViewModel>({ getItems: () => items as IChatRequestViewModel[], onDidChange: onDidChange.event }),
+				onDidChangeViewModel: Event.None,
+				reveal: (item, relativeTop) => revealed.push([item.id, relativeTop]),
+			});
+			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+				getWidgetBySessionResource: () => upcastPartial<IChatWidget>({ viewContext: { viewId: 'workbench.panel.chat.view.copilot' } }),
+				openSession: async (...args) => {
+					opened.push(args);
+					return openedWidget;
+				},
+			}));
+			const context: IOpenSubagentChatContext = {
+				chatResource: 'vendor-chat:/routers/daily', parentSessionResource: 'agent-host-copilotcli:/session',
+				title: 'Daily picked its quick route', keepChatTitle: true, revealRequestId: 'turn-2',
+			};
+			const action = store.add(new Action('openSubagent', 'Open Subagent'));
+			await store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true)).action.run(context);
+			const beforeLoaded = [...revealed];
+			items.push({ id: 'turn-2', message: undefined });
+			onDidChange.fire(null);
+			onDidChange.fire(null);
+
+			assert.deepStrictEqual({ groups: opened.map(([, group]) => group), beforeLoaded, revealed }, {
+				groups: [ACTIVE_GROUP],
+				beforeLoaded: [],
+				revealed: [['turn-2', 0]],
+			});
+		});
+
 		test('a pill whose title only labels it opens the chat under the title the chat has', async () => {
 			const opened: Parameters<IChatWidgetService['openSession']>[] = [];
 			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+				getWidgetBySessionResource: () => undefined,
 				openSession: async (...args) => {
 					opened.push(args);
 					return undefined;
@@ -2577,6 +2616,7 @@ suite('ChatSubagentContentPart', () => {
 				const opened: Parameters<IChatWidgetService['openSession']>[] = [];
 				const contexts: unknown[] = [];
 				instantiationService.stub(IChatWidgetService, {
+					getWidgetBySessionResource: () => undefined,
 					openSession: async (...args) => { opened.push(args); return undefined; },
 				});
 				const action = store.add(new Action('openSubagent', 'Open Subagent', undefined, true, context => { contexts.push(context); }));

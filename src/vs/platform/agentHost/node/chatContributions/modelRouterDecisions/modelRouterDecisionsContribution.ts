@@ -40,13 +40,15 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 			// The key names the routed chat as well as the decider: chats of a session share a shaped chat URI space.
 			const chat = mintSubagentChatUri(this._chatOwnership, turn.session, turn.chat, `modelRouterDecisions:${turn.chat}:${decision.decider}`);
 			const turns = this._stateManager.getChatState(chat)?.turns;
+			// A decision's turn has the id of the turn it routed, so that turn's routing row can show its own decision.
+			const decisionTurn: Turn = { ...decision.turn, id: turns?.some(candidate => candidate.id === turn.turnId) ? `${turn.turnId}:${index}` : turn.turnId };
 			// The chat has the decision before a tool call names it, and gains it without a turn's lifecycle: nothing ran, and nothing is unread.
 			if (turns) {
-				this._stateManager.refreshChatHistory(chat, turns, [...turns, decision.turn]);
+				this._stateManager.refreshChatHistory(chat, turns, [...turns, decisionTurn]);
 			} else {
 				this._stateManager.addChat(turn.session, chat, chat, {
 					title: localize('modelRouterDecision.chatTitle', "{0} routing decisions", decision.label),
-					turns: [decision.turn],
+					turns: [decisionTurn],
 					origin: { kind: ChatOriginKind.Tool, chat: turn.chat, toolCallId },
 					interactivity: ChatInteractivity.ReadOnly,
 				});

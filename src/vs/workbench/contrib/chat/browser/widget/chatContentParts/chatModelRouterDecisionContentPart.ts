@@ -8,7 +8,7 @@ import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { autoModeRoutingTitle } from '../../../common/chatAutoModeExplainability.js';
 import { IChatAutoModeResolutionPart } from '../../../common/chatService/chatService.js';
-import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
+import { IChatRendererContent, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { modelRouterIcon } from '../input/modelPicker/modelProviderIcons.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
 import { SubagentChatToolbar } from './chatSubagentOpenChat.js';
@@ -33,6 +33,8 @@ export class ChatModelRouterDecisionContentPart extends Disposable implements IC
 			parentSessionResource: context.element.sessionResource.toString(),
 			title: autoModeRoutingTitle(content),
 			keepChatTitle: true,
+			// The decision of this turn: the host gives a decision's turn the id of the turn it routed.
+			revealRequestId: isResponseVM(context.element) ? context.element.requestId : undefined,
 			icon: modelRouterIcon,
 		});
 	}

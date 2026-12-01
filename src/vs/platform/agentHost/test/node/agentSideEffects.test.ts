@@ -4290,7 +4290,7 @@ suite('AgentSideEffects', () => {
 				});
 			});
 
-			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names, and does not tell the agent', async () => {
+			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names by its own id, and does not tell the agent', async () => {
 				setupSession();
 				const decision = (id: string) => ({ decider: 'daily', label: 'Daily', outcome: 'Picked quick', turn: { id, message: { text: 'hello', origin: { kind: MessageKind.Tool } }, responseParts: [], usage: undefined, state: TurnState.Complete } satisfies Turn });
 				let asked = 0;
@@ -4316,7 +4316,7 @@ suite('AgentSideEffects', () => {
 					named: named.map(chat => chat === chats[0]?.resource),
 					toldAgent: agent.clientToolCallCompleteCalls,
 				}, {
-					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['decision-1', 'decision-2'] }],
+					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['turn-1', 'turn-2'] }],
 					named: [true, true],
 					toldAgent: [],
 				});

@@ -579,7 +579,8 @@ export interface IChatWidget {
 	readonly supportsChangingModes: boolean;
 
 	getContrib<T extends IChatWidgetContrib>(id: string): T | undefined;
-	reveal(item: ChatTreeItem): void;
+	/** Scrolls `item` into view, or to `relativeTop` of the list's height, from 0 (top) to 1 (bottom), when given. */
+	reveal(item: ChatTreeItem, relativeTop?: number): void;
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;
