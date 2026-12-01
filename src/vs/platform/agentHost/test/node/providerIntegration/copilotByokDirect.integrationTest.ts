@@ -10,12 +10,16 @@ import { existsSync } from 'fs';
 import { mkdtemp, readdir, readFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { CopilotClient, RuntimeConnection } from '@microsoft/copilot-sdk';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Event } from '../../../../../base/common/event.js';
 import { join, relative } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { NullLogService } from '../../../../log/common/log.js';
 import { resolveCustomEndpointRuntimeEndpoint, type ICustomEndpointModelSettings } from '../../../common/byokCustomEndpoint.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint } from '../../../common/byokModelSource.js';
 import { GEMINI_BYOK_ENDPOINT, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT } from '../../../common/byokVendorEndpoints.js';
 import { createCopilotCliEnvironment } from '../../../node/copilot/copilotCliEnvironment.js';
+import { CopilotModelSourceCompletions } from '../../../node/copilot/copilotModelSourceCompletions.js';
 import { getCopilotModelSourceModels, getModelSourcePlaceholder, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
 import { withLocalModelSessionConfig } from '../../../node/copilot/copilotSessionLauncher.js';
 import { OPENAI_COMPATIBLE_MAX_TOOLS } from '../../../node/copilot/toolSearchDeferral.js';
@@ -406,6 +410,51 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 				// Each chat's first turn and the returned source's turn, none to the placeholder.
 				requests: Array(3).fill('/v1/chat/completions bearer:chatCompletions'),
 				keyFiles: [],
+			});
+		} finally {
+			await server.close();
+		}
+	});
+
+	test('a completion on a model source calls only its endpoint, in a session that is deleted afterwards', async function () {
+		this.timeout(180_000);
+
+		const text = (content: unknown) => typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => typeof part?.text === 'string' ? part.text : '').join('') : '';
+		const requests: unknown[] = [];
+		const server = await startModelServer((request, body, response) => {
+			const messages = Array.isArray(body.messages) ? body.messages as { readonly role?: unknown; readonly content?: unknown }[] : [];
+			requests.push({
+				path: request.url,
+				auth: observeAuth(request),
+				system: messages.filter(message => message.role === 'system').map(message => text(message.content)),
+				promptSent: messages.some(message => message.role === 'user' && text(message.content).includes('Name this session.')),
+				maxTokens: body.max_tokens,
+				tools: body.tools?.length ?? 0,
+			});
+			writeChatCompletion(response, String(body.model), 'A title');
+		});
+
+		try {
+			const source = createSourceModel('customendpoint/utility', { id: 'model-utility', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: `${server.base}/v1` } }, API_KEYS.chatCompletions);
+			const { result, keyFiles, sessionStates } = await withRuntime(async (client, homeDirectory) => {
+				// As the Copilot agent runs a utility request on a model source's model.
+				const completions = new CopilotModelSourceCompletions(async () => client, join(homeDirectory, '.copilot'), new NullLogService());
+				try {
+					const settled = Event.toPromise(completions.onDidSettle);
+					const reply = await completions.complete(source, { system: 'Write a short title.', prompt: 'Name this session.', maxOutputTokens: 20 }, CancellationToken.None, () => assert.fail('The endpoint accepted the key'));
+					await settled;
+					return { text: reply.text, remainingSessions: (await client.listSessions()).length };
+				} finally {
+					completions.dispose();
+				}
+			});
+
+			assert.deepStrictEqual({ result, requests, keyFiles, sessionStates: sessionStates.filter(name => !name.startsWith('.')) }, {
+				result: { text: 'A title', remainingSessions: 0 },
+				// One request, with no Copilot model call, tools or session title request.
+				requests: [{ path: '/v1/chat/completions', auth: 'bearer:chatCompletions', system: ['Write a short title.'], promptSent: true, maxTokens: 20, tools: 0 }],
+				keyFiles: [],
+				sessionStates: [],
 			});
 		} finally {
 			await server.close();

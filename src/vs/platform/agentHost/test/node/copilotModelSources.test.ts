@@ -4,9 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import type { AssistantMessageEvent, CreateSessionOptions, MessageOptions, SessionEvent, SessionEventHandler } from '@microsoft/copilot-sdk';
+import { DeferredPromise } from '../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { Event } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentModelSource } from '../../common/agent.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpointsDefinition } from '../../common/byokModelSource.js';
+import { AGENT_HOST_COPILOT_CLIENT_NAME } from '../../node/copilot/copilotManagedSettings.js';
+import { CopilotModelSourceCompletions } from '../../node/copilot/copilotModelSourceCompletions.js';
 import { describeCopilotModelSource, getCopilotModelSourceModels } from '../../node/copilot/copilotModelSources.js';
 
 suite('Copilot model sources', () => {
@@ -74,6 +81,148 @@ suite('Copilot model sources', () => {
 			renamedModel: original,
 			movedEndpoint: [false, true, true],
 			otherRegistration: [false, false, false],
+		});
+	});
+});
+
+suite('CopilotModelSourceCompletions', () => {
+
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const definition: IByokEndpointsDefinition = {
+		requiresCredential: true,
+		models: [{ id: 'gpt-x', name: 'GPT X', endpoint: { type: 'openai', wireApi: 'responses', baseUrl: 'https://models.example.test/v1' } }],
+	};
+	const [model] = getCopilotModelSourceModels({ id: 'vscode.byok/copilotcli/openai/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition, credential: 'key-1' });
+
+	interface IRun {
+		/** Events the session emits while it serves the prompt. */
+		readonly events?: readonly Partial<SessionEvent>[];
+		readonly error?: Error;
+		/** Waits until the run is aborted. */
+		readonly hang?: boolean;
+	}
+
+	function setup(run: IRun) {
+		const calls: string[] = [];
+		let config: CreateSessionOptions | undefined;
+		const handlers = new Set<SessionEventHandler>();
+		const sent = new DeferredPromise<void>();
+		const aborted = new DeferredPromise<void>();
+		const session = {
+			on(handler: SessionEventHandler) {
+				handlers.add(handler);
+				return () => { handlers.delete(handler); };
+			},
+			async sendAndWait(options: MessageOptions) {
+				calls.push(`send: ${options.prompt}`);
+				sent.complete();
+				for (const event of run.events ?? []) {
+					handlers.forEach(handler => handler(event as SessionEvent));
+				}
+				if (run.hang) {
+					await aborted.p;
+					throw new Error('The requested run was aborted before completion.');
+				}
+				if (run.error) {
+					throw run.error;
+				}
+				return { data: { content: 'reply' } } as AssistantMessageEvent;
+			},
+			async abort() {
+				calls.push('abort');
+				aborted.complete();
+			},
+			async disconnect() { calls.push('disconnect'); },
+		};
+		const client = {
+			async createSession(options: CreateSessionOptions) {
+				config = options;
+				calls.push('create');
+				return session;
+			},
+			async deleteSession(sessionId: string) {
+				calls.push(`delete ${sessionId === config?.sessionId ? 'the session' : sessionId}`);
+			},
+		};
+		const completions = disposables.add(new CopilotModelSourceCompletions(async () => client, '/copilot-home', new NullLogService()));
+		const settled = Event.toPromise(completions.onDidSettle);
+		return { completions, calls, settled, sent: sent.p, config: () => config };
+	}
+
+	test('runs a completion in a session that can only call the model, hidden until it is deleted', async () => {
+		const { completions, calls, settled, config } = setup({ events: [{ type: 'assistant.usage', data: { model: 'gpt-x', inputTokens: 20, outputTokens: 5, reasoningTokens: 2 } } as Partial<SessionEvent>] });
+		const result = await completions.complete(model, { system: 'rules', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => calls.push('rejected'));
+		const { sessionId, ...options } = config()!;
+		const hiddenWhileAlive = completions.isCompletionSession(sessionId!) && completions.usesModel(new Set([model.id]));
+		await settled;
+		assert.deepStrictEqual({ result, options, hiddenWhileAlive, calls, busy: completions.isBusy, hiddenAfterDeletion: completions.isCompletionSession(sessionId!) }, {
+			result: { text: 'reply', usage: { inputTokens: 20, outputTokens: 5, reasoningTokens: 2 } },
+			options: {
+				clientName: AGENT_HOST_COPILOT_CLIENT_NAME,
+				configDirectory: '/copilot-home',
+				model: model.id,
+				inference: {
+					providers: [model.runtimeProvider],
+					models: [{ ...model.runtimeModel, maxOutputTokens: 32 }],
+					// As in a chat on the model: VS Code's BYOK providers don't ask for reasoning summaries.
+					reasoningSummary: 'none',
+				},
+				systemMessage: { mode: 'replace', content: 'rules' },
+				events: { streaming: true },
+				enableConfigDiscovery: false,
+				state: { enableCrossSessionStore: false, infiniteSessions: { enabled: false }, memory: { enabled: false } },
+				github: { capi: { enabled: false }, telemetryEnabled: false },
+				tools: { availableTools: [] },
+				skills: { enabled: false },
+				instructions: { skipCustomInstructions: true },
+				mcp: { disabledServers: ['github-mcp-server'] },
+				extensions: { enabled: false },
+				canvases: { requestRenderer: false },
+				git: { enableHostGitOperations: false },
+				experiments: { flags: { TGREP: false } },
+			},
+			hiddenWhileAlive: true,
+			calls: ['create', 'send: request', 'disconnect', 'delete the session'],
+			busy: false,
+			hiddenAfterDeletion: false,
+		});
+	});
+
+	test('reports a credential rejection only when the source\'s endpoint rejected it', async () => {
+		const outcomes: Record<string, unknown> = {};
+		const cases: Record<string, { readonly errorType: string; readonly statusCode: number; readonly message: string; readonly serviceRequestId?: string }> = {
+			endpoint: { errorType: 'authentication', statusCode: 401, message: 'Unauthorized' },
+			// Copilot's own errors carry its request IDs.
+			copilot: { errorType: 'authentication', statusCode: 401, message: 'Unauthorized', serviceRequestId: 'request-1' },
+			rateLimited: { errorType: 'rate_limit', statusCode: 429, message: 'Too many requests' },
+		};
+		for (const [name, data] of Object.entries(cases)) {
+			const { completions, calls, settled } = setup({ events: [{ type: 'session.error', data } as Partial<SessionEvent>], error: new Error('failed') });
+			const error = await completions.complete(model, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected')).then(() => undefined, err => err.message);
+			await settled;
+			outcomes[name] = { error, calls };
+		}
+		assert.deepStrictEqual(outcomes, {
+			endpoint: { error: 'failed', calls: ['create', 'send: request', 'rejected', 'disconnect', 'delete the session'] },
+			copilot: { error: 'failed', calls: ['create', 'send: request', 'disconnect', 'delete the session'] },
+			rateLimited: { error: 'failed', calls: ['create', 'send: request', 'disconnect', 'delete the session'] },
+		});
+	});
+
+	test('cancellation aborts the run and still deletes its session', async () => {
+		const { completions, calls, settled, sent } = setup({ hang: true });
+		const cts = new CancellationTokenSource();
+		const completion = completions.complete(model, { system: '', prompt: 'request' }, cts.token, () => calls.push('rejected')).then(() => 'completed', err => err.name);
+		await sent;
+		cts.cancel();
+		const outcome = await completion;
+		await settled;
+		cts.dispose();
+		assert.deepStrictEqual({ outcome, calls, busy: completions.isBusy }, {
+			outcome: 'Canceled',
+			calls: ['create', 'send: request', 'abort', 'disconnect', 'delete the session'],
+			busy: false,
 		});
 	});
 });

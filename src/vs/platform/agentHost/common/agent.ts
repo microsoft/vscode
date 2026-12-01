@@ -1760,6 +1760,24 @@ export interface IAgentModelSource {
 	readonly draining?: boolean;
 }
 
+/** A tool-free completion on a registered model source's model, outside any chat. */
+export interface IAgentModelSourceCompletionRequest {
+	/** Replaces the agent's system prompt. */
+	readonly system: string;
+	/** The user message the completion answers. */
+	readonly prompt: string;
+	readonly maxOutputTokens?: number;
+}
+
+export interface IAgentModelSourceCompletionResult {
+	readonly text: string;
+	readonly usage?: {
+		readonly inputTokens?: number;
+		readonly outputTokens?: number;
+		readonly reasoningTokens?: number;
+	};
+}
+
 /** What an agent read from a model source's definition. */
 export interface IAgentModelSourceDescription {
 	/**
@@ -2314,6 +2332,16 @@ export interface IAgent {
 	 * without ending those turns. Required with {@link setModelSources}.
 	 */
 	whenModelSourceIdle?(id: string, token: CancellationToken): Promise<void>;
+
+	/**
+	 * Runs one tool-free completion on `model`, a model of a registered model
+	 * source, outside any chat, with the source's endpoint and credential. Used for
+	 * the host's utility requests on the user's own models.
+	 *
+	 * @throws {@link AgentModelSourceUnavailableError} when the source can't serve
+	 * the model now, for example because it has no credential or is draining.
+	 */
+	completeWithModelSource?(model: string, request: IAgentModelSourceCompletionRequest, token: CancellationToken): Promise<IAgentModelSourceCompletionResult>;
 
 	/**
 	 * Chooses the model for a main-agent turn that selected a model router
