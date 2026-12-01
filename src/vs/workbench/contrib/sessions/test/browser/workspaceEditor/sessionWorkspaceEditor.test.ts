@@ -72,7 +72,7 @@ suite('SessionWorkspaceEditor', () => {
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
 		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({
-			createGroup: name => { calls.push(`createGroup ${name}`); return { id: 'created', name, createdAt: 1 }; },
+			createGroup: (name, sessionIds, parentId) => { calls.push(['createGroup', name, ...[...sessionIds ?? []].map(id => `+${id}`), ...parentId ? [`in ${parentId}`] : []].join(' ')); return { id: 'created', name, createdAt: 1 }; },
 			getGroup: () => undefined,
 			renameGroup: (id, name) => { calls.push(`renameGroup ${id} ${name}`); },
 			setGroupIcon: (id, icon) => { calls.push(`setGroupIcon ${id} ${icon}`); },
@@ -352,6 +352,22 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('a new group of sessions, in a group, is created with them in it on Create, and not when cancelled', async () => {
+		const create = async (choice: 'Create' | 'Cancel') => {
+			const { widget, calls, typeName, button } = createWidget({ kind: 'newGroup', sessionIds: ['s1', 's2'], parentId: 'release' });
+			typeName('Fixes');
+			await widget.flush();
+			button(choice).click();
+			await widget.flush();
+			return calls;
+		};
+
+		assert.deepStrictEqual({ created: await create('Create'), cancelled: await create('Cancel') }, {
+			created: ['createGroup Fixes +s1 +s2 in release'],
+			cancelled: [],
+		});
+	});
+
 	test('the input is a modal fitted to its content, titled by the name, and matches its workspace across renames', () => {
 		const renamed: IRecentSessionWorkspace = { ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents 2.code-workspace'), name: 'Agents 2', previousUris: [agents.uri] };
 		const input = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
@@ -540,7 +556,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('the Groups header offers New Group... inline and in its context menu, as the Workspaces header offers New Workspace...', () => {
+	test('the Groups header offers New Group... inline only, as the Workspaces header offers New Workspace...', () => {
 		const items = (section: string) => {
 			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
 			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
@@ -554,8 +570,8 @@ suite('SessionWorkspaceEditor', () => {
 		};
 
 		assert.deepStrictEqual({ groups: items(GROUPS_SECTION_ID), workspaces: items(WORKSPACES_SECTION_ID) }, {
-			groups: [`toolbar ${NEW_SESSION_GROUP_COMMAND_ID}`, `context ${NEW_SESSION_GROUP_COMMAND_ID}`],
-			workspaces: [`toolbar ${NEW_SESSION_WORKSPACE_COMMAND_ID}`, `context ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
+			groups: [`toolbar ${NEW_SESSION_GROUP_COMMAND_ID}`],
+			workspaces: [`toolbar ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
 		});
 	});
 
