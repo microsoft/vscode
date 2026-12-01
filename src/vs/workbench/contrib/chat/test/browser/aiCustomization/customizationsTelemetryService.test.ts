@@ -182,6 +182,8 @@ suite('CustomizationsTelemetryService', () => {
 
 		firstModelChanges.fire({ kind: 'completedRequest', request: firstRequest });
 		secondModelChanges.fire({ kind: 'completedRequest', request: secondRequest });
+		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/one'), isNewSession: false });
+		firstModelChanges.fire({ kind: 'completedRequest', request: firstRequest });
 		const listening = [firstModelChanges, secondModelChanges, firstModelDisposed, secondModelDisposed].map(emitter => emitter.hasListeners());
 		contribution.dispose();
 		requests.dispose();
