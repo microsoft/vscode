@@ -41,6 +41,8 @@ class TestHost implements IContainerWrapperHost {
 	/** The containers of consecutive `container list` calls; the last one repeats. */
 	containers: IAppleContainer[][] = [[]];
 	volumes: IAppleVolume[] = [];
+	/** How many of the next `container list` calls fail. */
+	listFailures = 0;
 	private _delays = 0;
 
 	readonly cli: IAppleContainerCli = {
@@ -48,6 +50,10 @@ class TestHost implements IContainerWrapperHost {
 			this.calls.push(args.join(' '));
 			if (args[0] === '--version') {
 				return { stdout: 'container CLI version 1.7.1 (build: release, commit: a15b460)\n', stderr: '', code: 0 };
+			}
+			if (args[0] === 'list' && this.listFailures > 0) {
+				this.listFailures--;
+				return { stdout: '', stderr: 'Error: XPC connection error\n', code: 1 };
 			}
 			if (args[0] === 'list') {
 				const containers = this.containers.length > 1 ? this.containers.shift()! : this.containers[0];
@@ -122,6 +128,8 @@ suite('Container wrapper', () => {
 				'--sig-proxy=false', '-a', 'STDOUT', '-a', 'STDERR', '-p', '127.0.0.1:3000:3000',
 				'--mount', 'type=bind,source=/Users/me/project,target=/workspaces/project,consistency=cached',
 				'--mount', 'type=volume,src=vscode,dst=/vscode', '-v', '/tmp:/host-tmp:cached,ro',
+				// The Dev Containers CLI quotes paths with commas like CSV.
+				'--mount', 'type=bind,"source=/Users/me/a,b","target=/workspaces/a,b",consistency=cached,readonly',
 				'-l', 'devcontainer.local_folder=/Users/me/project', '-e', 'FOO=bar', '-u', 'root', '--cpus', '1.5',
 				'--security-opt', 'seccomp=unconfined', '--privileged', '--network=host', '--entrypoint', '/bin/sh',
 				'vsc-project-uid', '-c', 'echo Container started', '-',
@@ -134,7 +142,7 @@ suite('Container wrapper', () => {
 		}, {
 			run: {
 				args: ['run', '--publish', '127.0.0.1:3000:3000', '--mount', 'type=bind,source=/Users/me/project,target=/workspaces/project', '--mount', 'type=volume,src=vscode,dst=/vscode',
-					'--volume', '/tmp:/host-tmp:ro', '--label', 'devcontainer.local_folder=/Users/me/project', '--env', 'FOO=bar', '--user', 'root', '--cpus', '2', '--cap-add', 'ALL',
+					'--volume', '/tmp:/host-tmp:ro', '--volume', '/Users/me/a,b:/workspaces/a,b:ro', '--label', 'devcontainer.local_folder=/Users/me/project', '--env', 'FOO=bar', '--user', 'root', '--cpus', '2', '--cap-add', 'ALL',
 					'--entrypoint', '/bin/sh', '--memory', '8G', '--progress', 'none', 'vsc-project-uid', '-c', 'echo Container started', '-'],
 				ignored: ['--security-opt', '--privileged (added all capabilities instead)', '--network host'],
 				detach: false,
@@ -221,8 +229,9 @@ suite('Container wrapper', () => {
 		]);
 	});
 
-	test('reports the start of a container that started while events subscribed, but not earlier starts', async () => {
+	test('reports the start of a container that started while events subscribed, but not earlier starts, also after the first list failed', async () => {
 		const host = new TestHost();
+		host.listFailures = 1;
 		host.containers = [[container('earlier', 'running', {}, '2026-11-30T09:30:02Z'), container('project', 'running', {}, '2026-11-30T09:40:02Z')]];
 		await assert.rejects(runContainerWrapper(['events', '--format', '{{.Action}} {{.Actor.ID}}', '--filter', 'event=start'], host), /stop polling/);
 		assert.deepStrictEqual(host.stdout, 'start project\n');
@@ -230,10 +239,13 @@ suite('Container wrapper', () => {
 
 	test('translates Apple\'s errors to Docker\'s, passing other partial output through right away', () => {
 		const translator = new AppleErrorTranslator();
+		const marked = new AppleErrorTranslator();
 		assert.deepStrictEqual({
 			errors: translateAppleErrors('Error: container not found: x\nError: get failed: container y not found\nError: notFound: "container with ID z not found"\nError: volume not found: v\nError: failed to bootstrap container (cause: "The storage device attachment is invalid.")').split('\n'),
 			// The Dev Containers CLI's shell server waits for markers that it writes without a line break.
 			streamed: [translator.write('\u0004'), translator.write('Err'), translator.write('or: container not found: z\nout'), translator.write('Error: image'), translator.end()],
+			// The shell server's marker after a command's partial line ends its output.
+			beforeMarker: [marked.write('Error: test'), marked.write('\u2404')],
 		}, {
 			errors: [
 				'Error response from daemon: No such container: x',
@@ -244,6 +256,7 @@ suite('Container wrapper', () => {
 				'Apple container cannot mount a volume that another running container mounts.',
 			],
 			streamed: ['\u0004', '', 'Error response from daemon: No such container: z\nout', '', 'Error: image'],
+			beforeMarker: ['', 'Error: test\u2404'],
 		});
 	});
 });

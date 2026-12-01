@@ -62,10 +62,38 @@ export function getDefaultResources(host: IHostResources): { readonly memory: st
 	return { memory: `${gibibytes}G`, cpus: String(Math.max(1, host.cpus)) };
 }
 
-/** Converts a Docker `--mount` value: Apple's CLI rejects Docker's `consistency` and other keys that it has no use for. */
-export function toAppleMount(mount: string): { readonly mount: string; readonly ignored: readonly string[] } {
+/** Splits a Docker `--mount` value into its comma-separated fields, which may be quoted like CSV, e.g. `"source=/a,b"`. */
+function splitMountFields(mount: string): string[] {
+	const fields: string[] = [];
+	let field = '';
+	let quoted = false;
+	for (let i = 0; i < mount.length; i++) {
+		const char = mount[i];
+		if (char === '"') {
+			if (quoted && mount[i + 1] === '"') {
+				field += '"';
+				i++;
+			} else {
+				quoted = !quoted;
+			}
+		} else if (char === ',' && !quoted) {
+			fields.push(field);
+			field = '';
+		} else {
+			field += char;
+		}
+	}
+	fields.push(field);
+	return fields;
+}
+
+/**
+ * Converts a Docker `--mount` value: Apple's CLI rejects Docker's `consistency` and other keys that it has no use for.
+ * Apple's `--mount` splits at every comma and has no quoting, so a mount with a comma in its paths becomes a `--volume`.
+ */
+export function toAppleMount(mount: string): { readonly option: '--mount' | '--volume'; readonly value: string; readonly ignored: readonly string[] } {
 	const ignored: string[] = [];
-	const fields = mount.split(',').filter(field => {
+	const fields = splitMountFields(mount).filter(field => {
 		const key = field.split('=')[0].trim().toLowerCase();
 		if (['type', 'source', 'src', 'target', 'dst', 'destination', 'readonly', 'ro'].includes(key)) {
 			return true;
@@ -77,7 +105,20 @@ export function toAppleMount(mount: string): { readonly mount: string; readonly 
 		return false;
 	}).map(field => /^(?:readonly|ro)=(?:true|1)$/i.test(field) ? 'readonly' : field)
 		.filter(field => !/^(?:readonly|ro)=(?:false|0)$/i.test(field));
-	return { mount: fields.join(','), ignored };
+	if (!fields.some(field => field.includes(','))) {
+		return { option: '--mount', value: fields.join(','), ignored };
+	}
+	const values = new Map(fields.map(field => {
+		const separator = field.indexOf('=');
+		return separator < 0 ? [field.toLowerCase(), ''] : [field.slice(0, separator).trim().toLowerCase(), field.slice(separator + 1)];
+	}));
+	const source = values.get('source') ?? values.get('src');
+	const target = values.get('target') ?? values.get('dst') ?? values.get('destination');
+	// `--volume` separates its paths and options with colons.
+	if (!source || !target || source.includes(':') || target.includes(':')) {
+		throw new UsageError(`Apple container cannot mount ${mount}: its paths contain a comma and are missing or contain a colon.`);
+	}
+	return { option: '--volume', value: [source, target, ...values.has('readonly') || values.has('ro') ? ['ro'] : []].join(':'), ignored };
 }
 
 /** Converts a Docker `--volume` value, keeping only the `ro` option of its Docker and SELinux options. */
@@ -124,7 +165,7 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 			case '--mount': {
 				const converted = toAppleMount(value!);
 				ignored.push(...converted.ignored);
-				args.push('--mount', converted.mount);
+				args.push(converted.option, converted.value);
 				break;
 			}
 			case '--volume':

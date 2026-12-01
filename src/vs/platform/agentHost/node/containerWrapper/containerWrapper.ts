@@ -453,7 +453,15 @@ async function events(args: readonly string[], host: IContainerWrapperHost): Pro
 	// the time of subscribing. Apple's dates have whole seconds, so that includes the second before subscribing.
 	const subscribed = Math.floor(host.now() / 1000) * 1000;
 	const isSinceSubscribed = (date: string | undefined) => date !== undefined && Date.parse(date) >= subscribed;
-	const initial = await listContainers(host);
+	let initial: IAppleContainer[] | undefined;
+	while (!initial) {
+		try {
+			initial = await listContainers(host);
+		} catch {
+			// Like the polls below, as the Dev Containers CLI keeps waiting for the start event while `run` runs.
+			await host.delay(eventsPollIntervalMs);
+		}
+	}
 	for (const container of initial) {
 		if (isSinceSubscribed(container.configuration.creationDate)) {
 			report('create', container);

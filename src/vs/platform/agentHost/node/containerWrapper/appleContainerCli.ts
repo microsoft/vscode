@@ -39,6 +39,8 @@ const appleNotFoundPatterns = [
 	/^Error: .*?\b(?<kind>container|image|volume) (?:with ID )?"?(?<name>[^\s"]+)"? not found"?$/,
 ];
 const vmStorageErrorPattern = /The storage device attachment is invalid/;
+/** The Dev Containers CLI's shell server waits for this marker after each command, which Apple's errors don't contain. */
+const shellServerMarker = '\u2404';
 const serviceNotRunningPattern = /XPC connection error|apiserver is not running|Connection invalid/i;
 
 /**
@@ -65,7 +67,7 @@ export function translateAppleErrors(stderr: string): string {
 /**
  * Translates streamed standard error output with {@link translateAppleErrors}. Only a partial line that may become one
  * of Apple's errors waits for the rest of its line: other output, like the markers that the Dev Containers CLI's shell
- * server writes without a line break, passes through right away.
+ * server writes without a line break, passes through right away, also after a command's partial line.
  */
 export class AppleErrorTranslator {
 	private _pending = '';
@@ -74,7 +76,7 @@ export class AppleErrorTranslator {
 		const lines = (this._pending + chunk).split('\n');
 		this._pending = lines.pop()!;
 		let output = lines.length ? `${translateAppleErrors(lines.join('\n'))}\n` : '';
-		if (!this._pending.startsWith('Error: ') && !'Error: '.startsWith(this._pending)) {
+		if ((!this._pending.startsWith('Error: ') && !'Error: '.startsWith(this._pending)) || this._pending.includes(shellServerMarker)) {
 			output += this._pending;
 			this._pending = '';
 		}
