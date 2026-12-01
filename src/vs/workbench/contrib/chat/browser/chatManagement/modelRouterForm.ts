@@ -198,6 +198,7 @@ export class ModelRouterForm extends Disposable {
 		this.routeInputs = [];
 		this.addRouteButton.enabled = this.routes.length < MODEL_ROUTER_MAX_ROUTES;
 		this.routes.forEach((route, index) => this.renderRoute(route, index, focusModelOf === index));
+		this.layout();
 	}
 
 	/** Draws the routes again without taking the keyboard focus, or the caret, from the field being typed in. */
@@ -231,7 +232,9 @@ export class ModelRouterForm extends Disposable {
 		const removeAction = this.routeDisposables.add(new Action('modelRouterForm.removeRoute', localize('modelRouterForm.route.remove', "Remove Route {0}", position), ThemeIcon.asClassName(Codicon.close), this.routes.length > 1, () => {
 			this.routes.splice(index, 1);
 			this.renderRoutes();
-			(this.routeNameInputs[Math.min(index, this.routeNameInputs.length - 1)] ?? this.addRouteButton).focus();
+			const target = this.routeNameInputs[Math.min(index, this.routeNameInputs.length - 1)] ?? this.addRouteButton;
+			target.focus();
+			target.element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 		}));
 		this.routeDisposables.add(new ActionBar(DOM.append(header, $('.model-router-form-route-actions')))).push(removeAction, { icon: true, label: false });
 
