@@ -181,7 +181,7 @@ import { ShimLocalModelProvider } from '../../node/copilot/localModelBridge/shim
 import { readLocalModelRowMeta } from '../../common/meta/localModelStatus.js';
 import { createIdleShimLocalModelProviderHost, createSentinelContribution, FakeLocalModelProvider, MAI_ROW } from './localModelBridge/fakeLocalModelProvider.js';
 import { CopilotApiError, CopilotApiService, ICopilotApiService, type ICopilotApiServiceRequestOptions, type ICopilotUtilityChatCompletionRequest, type IRestrictedTelemetryContext } from '../../node/shared/copilotApiService.js';
-import type { IAgentHostInternalTelemetryContext, IAgentHostRestrictedTelemetryContext } from '../../node/agentHostRestrictedTelemetry.js';
+import { AgentHostRestrictedTelemetrySender, type IAgentHostInternalTelemetryContext, type IAgentHostRestrictedTelemetryContext } from '../../node/agentHostRestrictedTelemetry.js';
 import { MockAgent, ScriptedMockAgent } from './mockAgent.js';
 import { requireMintedTestChatOwner } from '../common/mintedChatUri.js';
 import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
@@ -9544,8 +9544,8 @@ suite('CopilotAgent', () => {
 	});
 
 	suite('scoped credentials', () => {
-		function setup(sessionDataService = disposables.add(new TestSessionDataService()), metadata: TestCopilotSessionMetadata[] = [], history: SessionEvent[] = [], rootConfig?: Record<string, unknown>, fixture?: { telemetryService?: ITelemetryService; logService?: ILogService; gitHubEndpointService?: IAgentHostGitHubEndpointService; onClientCreated?: (client: TestCopilotClient, options: SpawnedCopilotClientOptions) => void }) {
-			const { agent, configurationService, authenticationService } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), sessionDataService, useRealResumePath: true, rootConfig, telemetryService: fixture?.telemetryService, logService: fixture?.logService, gitHubEndpointService: fixture?.gitHubEndpointService });
+		function setup(sessionDataService = disposables.add(new TestSessionDataService()), metadata: TestCopilotSessionMetadata[] = [], history: SessionEvent[] = [], rootConfig?: Record<string, unknown>, fixture?: { telemetryService?: ITelemetryService; copilotApiService?: ICopilotApiService; logService?: ILogService; gitHubEndpointService?: IAgentHostGitHubEndpointService; onClientCreated?: (client: TestCopilotClient, options: SpawnedCopilotClientOptions) => void }) {
+			const { agent, configurationService, authenticationService } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), sessionDataService, useRealResumePath: true, rootConfig, telemetryService: fixture?.telemetryService, copilotApiService: fixture?.copilotApiService, logService: fixture?.logService, gitHubEndpointService: fixture?.gitHubEndpointService });
 			const clients: TestCopilotClient[] = [];
 			const options: SpawnedCopilotClientOptions[] = [];
 			const launches: { readonly kind: string; readonly sessionId: string; readonly config: CreateSessionOptions; readonly runtime: MockCopilotSession }[] = [];
@@ -9572,6 +9572,49 @@ suite('CopilotAgent', () => {
 			});
 			disposables.add(toDisposable(() => factory.restore()));
 			return { agent, clients, options, launches, configurationService, authenticationService };
+		}
+
+		for (const allowed of [false, true]) {
+			test(`host-produced and SDK restricted telemetry follow the scoped credential (allowed: ${allowed})`, async () => {
+				const copilotApiService = new TestCopilotApiService();
+				for (const [token, enabled] of [['host', !allowed], ['chat', allowed]] as const) {
+					copilotApiService.restrictedTelemetryContexts.set(token, {
+						restrictedTelemetryEnabled: enabled, trackingId: token, telemetryEndpoint: `https://${token}.example`,
+					});
+				}
+				const sent: { event: string; trackingId: string; endpoint: string }[] = [];
+				const sender = new AgentHostRestrictedTelemetrySender({}, new NullLogService(), undefined, undefined, async (endpoint, init) => {
+					const { name, properties }: { name: string; properties: { copilot_trackingId: string } } = JSON.parse(String(init?.body)).data.baseData;
+					if (name === 'copilot-chat/conversation.messageText' || name === 'copilot-chat/engine.messages') {
+						sent.push({ event: name, trackingId: properties.copilot_trackingId, endpoint: String(endpoint) });
+					}
+					return new Response(null, { status: 200 });
+				});
+				const telemetryService = disposables.add(new AgentHostTelemetryService(TelemetryService.createWithLevel({
+					telemetryLevel: TelemetryLevel.USAGE, appenders: [],
+				}, TEST_PRODUCT_SERVICE), sender));
+				const { agent, options, launches } = setup(undefined, [], [], undefined, { copilotApiService, telemetryService });
+				afterTest(() => disposeAgent(agent));
+				await agent.authenticate('https://api.github.com', 'host');
+				const session = AgentSession.uri('copilotcli', 'scoped-telemetry');
+				const chat = defaultChatUri(session);
+				const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'chat', expiresAt: undefined, revision: 1 }) };
+				const directory = URI.file(process.cwd());
+				await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+				await agent.chats.sendMessage(chat, 'hello', [directory], undefined, 'turn', undefined, { ...exactChatContext(session, chat, session), credentials });
+				const { runtime, sessionId } = launches[0];
+				const report = spy(chatEntriesBySdkId(agent).get(sessionId)!.chatSession['_telemetryReporter'], 'userMessageText');
+				assert.strictEqual(agent.restrictedTelemetryEnabled, !allowed);
+				runtime.emit({ id: 'msg', timestamp: '2026-01-01T00:00:00Z', parentId: null, type: 'user.message', data: { content: 'hello', messageId: 'msg' } } as SessionEventPayload<'user.message'>);
+				await report.firstCall.returnValue;
+				const forward = options.find(o => o.github?.token === 'chat')?.github?.onTelemetry;
+				assert.ok(forward);
+				await forward({ sessionId, restricted: true, event: { kind: 'engine.messages', properties: {}, metrics: {} } });
+
+				assert.deepStrictEqual(sent, allowed ? ['copilot-chat/conversation.messageText', 'copilot-chat/engine.messages'].map(event => ({
+					event, trackingId: 'chat', endpoint: 'https://chat.example/telemetry',
+				})) : []);
+			});
 		}
 
 		for (const enterprise of [false, true]) {

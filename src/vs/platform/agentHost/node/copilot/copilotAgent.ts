@@ -167,7 +167,7 @@ import { CopilotAgentStartupConfig } from './copilotAgentStartupConfig.js';
 import { ShellManager } from './copilotShellTools.js';
 import { toRestrictedTelemetryEndpoint } from '../agentHostRestrictedTelemetry.js';
 import { isAgentHostTelemetryService } from '../agentHostTelemetryService.js';
-import { ICopilotApiService, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
+import { ICopilotApiService, resolveCopilotChatTelemetryContext, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
 import { captureCopilotTelemetryContext } from '../shared/copilotSkuTelemetry.js';
 import { readAgentEntitlementHint } from '../../common/meta/agentEntitlementHintMeta.js';
 import { AgentHostGitHubTelemetryRouter } from '../agentHostGitHubTelemetryRouter.js';
@@ -4521,7 +4521,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
-	private async _routeGitHubTelemetry(notification: GitHubTelemetryNotification): Promise<void> {
+	private async _routeGitHubTelemetry(notification: GitHubTelemetryNotification, credentials: { readonly token: string | undefined }): Promise<void> {
 		this._secondaryAssignmentContext.update(notification);
 		// Captured before any correlation wait, so a delayed row keeps the client of the turn that was active when it arrived.
 		const initiatorClientType = this._clientTypeForTelemetry(notification.sessionId);
@@ -4537,25 +4537,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 
 		const sessionId = notification.sessionId;
-		const githubToken = this._githubCredentials.token;
-		if (!githubToken) {
-			await router.route(notification, undefined, additionalProperties);
-			return;
-		}
-
 		try {
-			const context = await this._copilotApiService.resolveRestrictedTelemetryContext(githubToken);
-			if (this._githubCredentials.token !== githubToken) {
-				return;
-			}
-			await router.route(notification, {
-				restrictedTelemetryEnabled: context.restrictedTelemetryEnabled,
-				trackingId: context.trackingId,
-				telemetryEndpoint: toRestrictedTelemetryEndpoint(context.telemetryEndpoint),
-				isInternal: context.isInternal === true,
-				userName: context.userName,
-				isVscodeTeamMember: context.isVscodeTeamMember === true,
-			}, additionalProperties);
+			const context = await resolveCopilotChatTelemetryContext(this._copilotApiService, credentials);
+			await router.route(notification, context, additionalProperties);
 		} catch (error) {
 			this._logService.debug(`[Copilot:${sessionId}] Restricted telemetry context resolution failed; dropping ${notification.event.kind}: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -5655,14 +5639,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 				deleteEnvironmentVariable(env, 'COPILOT_OTEL_FILE_EXPORTER_PATH');
 			}
 			const copilotSdkLogLevelAtStartup = this._resolveCopilotSdkLogLevel(startupConfig.copilotSdkLogLevel);
-			const gitHubToken = scoped ? scopedClientCredential(scoped)?.token
+			const gitHubToken = scoped ? scopedCredential?.token
 				: startupConfig.enterpriseHost && !isMicrosoftCopilotAccountContext(this._accountService.state.get()) ? this._githubCredentials.token : undefined;
-			const scopedCredential = scopedClientCredential(scoped);
+			let telemetryCredentials: { readonly token: string | undefined } = this._githubCredentials;
 			if (scopedCredential) {
+				telemetryCredentials = CopilotGitHubSessionCredentials.fromCredential(scopedCredential);
 				env['GITHUB_COPILOT_GITHUB_TOKEN'] = scopedCredential.token;
 				if (startupConfig.enterpriseHost) {
 					env['GH_ENTERPRISE_TOKEN'] = scopedCredential.token;
 				}
+			} else if (scoped?.kind === 'storage') {
+				telemetryCredentials = { token: undefined };
 			}
 
 			const clientOptions: CopilotClientOptions = {
@@ -5677,7 +5664,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					token: gitHubToken,
 					// A GitHub sign-in the runtime manages, such as exchanging a Microsoft Entra token, uses this app instead of its built-in one.
 					clientId: copilotGitHubClientId,
-					onTelemetry: notification => { void this._routeGitHubTelemetry(notification).catch(err => this._logService.trace(`[Copilot] GitHub telemetry routing failed: ${err instanceof Error ? err.message : String(err)}`)); },
+					onTelemetry: notification => this._routeGitHubTelemetry(notification, telemetryCredentials).catch(err => this._logService.trace(`[Copilot] GitHub telemetry routing failed: ${err instanceof Error ? err.message : String(err)}`)),
 				},
 				...(!scoped && this._accountService.authenticationOptions ? { entra: this._accountService.authenticationOptions } : {}),
 				...(scoped?.kind === 'virtual' ? { sessionFs: createCopilotVirtualSessionFsConfig(scoped.workspace, COPILOT_VIRTUAL_SESSION_STATE_PATH) } : {}),

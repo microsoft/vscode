@@ -60,6 +60,8 @@ The word **session** means two different things depending on which side of the s
 
 ### Restricted Copilot telemetry correlation
 
+For a chat launched with scoped GitHub credentials, host-produced restricted events and forwarded SDK notifications use the producing credential's Copilot user discovery context for eligibility, attribution, and routing. A missing or no-longer-usable scoped credential never falls back to the host account's grant.
+
 The restricted engine router retains the runtime notification's `sessionId` as `sdkSessionId` on `engine.messages` and `engine.messages.length`. It also retains the native `agent_id` as `sdkAgentId` for child calls. These values come from the producing notification, not a lookup of the currently displayed chat. Missing IDs stay missing.
 
 Copilot user/model text and offered-tools events carry the same `sdkSessionId` from the SDK wrapper that emitted the source event. Their existing resource-derived `conversationId` and scoped `chatSessionId` keep their meanings. Root and child trajectories must not be flattened: children use the root SDK conversation plus `sdkAgentId`. Engine `modelCallId` remains a per-call pairing identity, and `client_sessionid` remains a telemetry-process identity.
