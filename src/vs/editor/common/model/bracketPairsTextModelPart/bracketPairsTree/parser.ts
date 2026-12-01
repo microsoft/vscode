@@ -60,7 +60,7 @@ class Parser {
 		this._itemsConstructed = 0;
 		this._itemsFromCache = 0;
 
-		let result = this.parseList(SmallImmutableSet.getEmpty(), 0);
+		let result = this.parseList(SmallImmutableSet.getEmpty(), SmallImmutableSet.getEmpty(), 0);
 		if (!result) {
 			result = ListAstNode.getEmpty();
 		}
@@ -70,6 +70,7 @@ class Parser {
 
 	private parseList(
 		openedBracketIds: SmallImmutableSet<OpeningBracketId>,
+		innermostBracketIds: SmallImmutableSet<OpeningBracketId>,
 		level: number,
 	): AstNode | null {
 		const items: AstNode[] = [];
@@ -82,7 +83,10 @@ class Parser {
 				if (
 					!token ||
 					(token.kind === TokenKind.ClosingBracket &&
-						token.bracketIds.intersects(openedBracketIds))
+						!token.isColorizedOnly && token.bracketIds.intersects(openedBracketIds)) ||
+					(token.kind === TokenKind.ClosingBracket && token.isColorizedOnly &&
+						token.bracketIds.intersects(innermostBracketIds)
+					)
 				) {
 					break;
 				}
@@ -150,7 +154,7 @@ class Parser {
 				}
 
 				const set = openedBracketIds.merge(token.bracketIds);
-				const child = this.parseList(set, level + 1);
+				const child = this.parseList(set, token.bracketIds, level + 1);
 
 				const nextToken = this.tokenizer.peek();
 				if (

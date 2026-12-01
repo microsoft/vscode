@@ -47,6 +47,7 @@ export class Token {
 		 */
 		readonly bracketIds: SmallImmutableSet<OpeningBracketId>,
 		readonly astNode: BracketAstNode | TextAstNode | undefined,
+		readonly isColorizedOnly: boolean = false,
 	) { }
 }
 

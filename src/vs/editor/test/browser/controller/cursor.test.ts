@@ -5147,10 +5147,20 @@ suite('Editor Controller', () => {
 			languageId,
 		}, (editor, model, viewModel) => {
 			model.bracketPairs.getBracketsInRange(model.getFullModelRange()).toArray();
-			viewModel.setSelections('test', [new Selection(1, 1, 1, 1)]);
-			viewModel.type('{', 'keyboard');
-			assert.strictEqual(model.getLineContent(1), '{}');
-		});
+			const testCases = [
+				{ text: '\nf<{\n\ta: () => b;\n}>();', type: '{', expected: '{}' },
+				{ text: '\nf<{\n\ta: b;\n}>();', type: '{', expected: '{}' },
+				{ text: '\n}', expected: '{' },
+				{ text: '\na > b\n}', expected: '{' },
+			];
+			const actual = testCases.map(testCase => {
+				model.setValue(testCase.text);
+				model.bracketPairs.getBracketsInRange(model.getFullModelRange()).toArray();
+				viewModel.setSelections('test', [new Selection(1, 1, 1, 1)]);
+				viewModel.type('{', 'keyboard');
+ 				return model.getLineContent(1);
+			});
+			assert.deepStrictEqual(actual, testCases.map(testCase => testCase.expected));
 	});
 
 	test('issue #6841: Auto closing brackets should balance brackets', () => {
