@@ -240,18 +240,18 @@
 	gap: 4px;
 }
 
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .command-center-label-name {
+.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .command-center-label-name {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .agents-window-icon {
+.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .agents-window-icon {
 	flex-shrink: 0;
 	font-size: var(--vscode-codiconFontSize-compact);
 }
 
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .agents-window-logo {
+.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .agents-window-logo {
 	width: 14px;
 	height: 14px;
 	background-image: url('../../../../../sessions/browser/media/sessions-icon.svg');
@@ -259,10 +259,6 @@
 	background-position: center center;
 	background-size: contain;
 	filter: grayscale(1);
-}
-
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick:hover .agents-window-logo {
-	filter: none;
 }
 
 /* Compact mode: left-aligned label, no icon, full width */

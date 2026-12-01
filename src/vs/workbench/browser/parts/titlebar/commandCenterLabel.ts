@@ -6,16 +6,12 @@
 import { IHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegate.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
+import { agentsWindowTitleBarIcon } from '../../../../platform/chat/browser/agentsWindowTitleBarIcons.js';
+import { AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../../../../platform/chat/common/chatSettings.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IFolderLocation } from '../../../../platform/workspace/common/folderLocations.js';
-
-/**
- * The Agents window's icon, which the command center of an empty window in Agents mode shows before its label: a
- * codicon, or `'logo'` for the Agents window's logo.
- */
-export type CommandCenterAgentsWindowIcon = ThemeIcon | 'logo';
 
 /**
  * Renders the label of the command center into an element. While the folder is at an alternate location this is
@@ -26,16 +22,33 @@ export type CommandCenterAgentsWindowIcon = ThemeIcon | 'logo';
 export class CommandCenterLabel extends Disposable {
 
 	private readonly hovers = this._register(new DisposableStore());
+	private lastUpdate: Parameters<CommandCenterLabel['update']> | undefined;
 
 	constructor(
 		private readonly labelElement: HTMLElement,
 		private readonly hoverDelegate: IHoverDelegate,
-		@IHoverService private readonly hoverService: IHoverService
+		@IHoverService private readonly hoverService: IHoverService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
+
+		// The Agents window's icon follows the title bar's
+		this._register(configurationService.onDidChangeConfiguration(e => {
+			if (this.lastUpdate?.[2] && e.affectsConfiguration(AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING)) {
+				this.update(...this.lastUpdate);
+			}
+		}));
 	}
 
-	update(text: string, location: IFolderLocation | undefined, agentsWindowIcon?: CommandCenterAgentsWindowIcon): void {
+	/**
+	 * @param isEmptyWindowInAgentsMode whether the window is an empty window in Agents mode, which shows the Agents
+	 * window's icon as the title bar shows it, such as on its Open in Agents Window button.
+	 */
+	update(text: string, location: IFolderLocation | undefined, isEmptyWindowInAgentsMode = false): void {
+		this.lastUpdate = [text, location, isEmptyWindowInAgentsMode];
+		const agentsWindowIcon = isEmptyWindowInAgentsMode
+			? this.configurationService.getValue<boolean>(AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING) === true ? agentsWindowTitleBarIcon : 'logo'
+			: undefined;
 		this.hovers.clear();
 		const labelElement = this.labelElement;
 		labelElement.classList.toggle('has-folder-location', !!location);

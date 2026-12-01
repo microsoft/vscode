@@ -11,6 +11,9 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
+import { AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../../../../../platform/chat/common/chatSettings.js';
 import { IResolvedFolderLocation } from '../../../../../platform/workspace/common/folderLocations.js';
 import { CommandCenterLabel } from '../../../../browser/parts/titlebar/commandCenterLabel.js';
 
@@ -24,7 +27,7 @@ suite('CommandCenterLabel', () => {
 		return { uri: URI.file('/work/repo.worktrees/feature'), label: 'feature', description, icon, providerId: 'test', builtIn: true };
 	}
 
-	function createLabel(hovers: string[] = []) {
+	function createLabel(hovers: string[] = [], configurationService = new TestConfigurationService()) {
 		const element = document.createElement('div');
 		const hoverService = new class extends mock<IHoverService>() {
 			override setupManagedHover(_delegate: IHoverDelegate, _element: HTMLElement, content: string | HTMLElement | (() => string | HTMLElement)) {
@@ -32,7 +35,7 @@ suite('CommandCenterLabel', () => {
 				return toDisposable(() => hovers.push('disposed')) as ReturnType<IHoverService['setupManagedHover']>;
 			}
 		}();
-		return { element, label: disposables.add(new CommandCenterLabel(element, hoverDelegate, hoverService)) };
+		return { element, label: disposables.add(new CommandCenterLabel(element, hoverDelegate, hoverService, configurationService)) };
 	}
 
 	test('renders the name, then the location icon and label, read once and described by the hover with the description', () => {
@@ -77,20 +80,23 @@ suite('CommandCenterLabel', () => {
 		}, { hasLocation: false, aria: null, html: 'repo' });
 	});
 
-	test('in an empty window in Agents mode, renders the Agents window icon first, read and described by its hover as the empty window', () => {
+	test('in an empty window in Agents mode, renders the Agents window icon first, read and described by its hover as the empty window', async () => {
 		const hovers: string[] = [];
-		const { element, label } = createLabel(hovers);
+		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING]: true });
+		const { element, label } = createLabel(hovers, configurationService);
 		const render = () => ({
 			aria: element.getAttribute('aria-label'),
 			text: element.textContent,
-			icons: [...element.children].filter(child => child.classList.contains('agents-window-icon')).map(icon => ({ first: icon === element.firstElementChild, hidden: icon.ariaHidden, codicon: icon.classList.contains('codicon-agent'), logo: icon.classList.contains('agents-window-logo') })),
+			icons: [...element.children].filter(child => child.classList.contains('agents-window-icon')).map(icon => ({ first: icon === element.firstElementChild, hidden: icon.ariaHidden, codicon: icon.classList.contains('codicon-open-in-agents-window'), logo: icon.classList.contains('agents-window-logo') })),
 		});
 
-		label.update('repo', undefined, Codicon.agent);
+		label.update('repo', undefined, true);
 		const codicon = render();
-		label.update('repo', undefined, 'logo');
+		// Follows the title bar's icon as it changes
+		await configurationService.setUserConfiguration(AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING, false);
+		configurationService.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: (key: string): boolean => key === AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } as IConfigurationChangeEvent);
 		const logo = render();
-		label.update('repo', createLocation(), 'logo');
+		label.update('repo', createLocation(), true);
 		const withLocation = render();
 		label.update('repo', undefined);
 		const reset = { aria: element.getAttribute('aria-label'), html: element.innerHTML, hasIcon: element.classList.contains('has-agents-window-icon') };
