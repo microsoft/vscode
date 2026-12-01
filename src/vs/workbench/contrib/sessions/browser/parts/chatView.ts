@@ -128,6 +128,11 @@ export interface INewSessionDraftHost {
 	readonly onDidRetarget?: Event<INewSessionTarget>;
 	/** How its workspace picker shows one of its {@link allowedFolders}, such as a linked checkout of a window's folder. */
 	getFolderPresentation?(folderUri: URI): IAllowedFolderPresentation | undefined;
+	/**
+	 * The `.code-workspace` file whose default folder is the first of its {@link allowedFolders}, such as that of a multi-root
+	 * window: its workspace picker selects that folder as this workspace, so the composer creates its sessions in it.
+	 */
+	readonly allowedWorkspace?: IObservable<URI | undefined>;
 	/** Opens a session the composer started in the background, in the composer's own window. */
 	openStartedSession(session: ISession): Promise<void>;
 	/**

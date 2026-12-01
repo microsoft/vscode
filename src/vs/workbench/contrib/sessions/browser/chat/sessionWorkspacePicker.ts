@@ -179,6 +179,8 @@ export interface IWorkspacePickerOptions {
 	 * a single folder and nothing else to offer, the picker shows it read-only. Unset or empty, it offers any workspace.
 	 */
 	readonly allowedFolders?: IObservable<readonly URI[]>;
+	/** The `.code-workspace` file whose default folder is the first of the {@link allowedFolders}: selecting that folder selects it as the workspace. */
+	readonly allowedWorkspace?: IObservable<URI | undefined>;
 	/** Whether the session of the selected folder can work in more folders, which the user then adds to it. */
 	readonly supportsSessionFolders?: IObservable<boolean>;
 	/** How the picker shows an allowed folder, such as a linked checkout of a window's folder: by its name and branch. */
@@ -822,9 +824,12 @@ export class WorkspacePicker extends Disposable {
 			// folder that leaves them, such as one removed from the window, gives way to the first of them
 			this._register(autorun(reader => {
 				allowedFolders.read(reader);
+				const allowedWorkspace = this.options.allowedWorkspace?.read(reader);
 				const allowed = this._getAllowedFolders();
 				if (allowed && this._selectedFolderUri && !this._isAllowedFolder(this._selectedFolderUri)) {
 					this.setSelectedWorkspace(allowed[0], { persist: false });
+				} else if (allowedWorkspace && this._selectedFolderUri && this._isAllowedWorkspaceFolder(this._selectedFolderUri) && !this.uriIdentityService.extUri.isEqual(this._selectedSessionWorkspaceUri, allowedWorkspace)) {
+					this.setSelectedWorkspace(this._selectedFolderUri, { persist: false, providerId: this._selectedResolved?.providerId });
 				}
 				this._reconcileSelectedAllowedFolder();
 				this._updateTriggerLabel();
@@ -1780,7 +1785,7 @@ export class WorkspacePicker extends Disposable {
 			this._onDidRemoveAttachedContext.fire(additionalRepository.attachmentId);
 		}
 		this._selectedFolderUri = folderUri;
-		this._selectedSessionWorkspaceUri = sessionWorkspaceUri;
+		this._selectedSessionWorkspaceUri = sessionWorkspaceUri ?? (this._isAllowedWorkspaceFolder(folderUri) ? this.options.allowedWorkspace?.get() : undefined);
 		this._watchSelectedWorkspaceFile();
 		this._restoredSessionWorkspaceFolders = undefined;
 		this._pendingRestoredSessionWorkspaceUri = undefined;
@@ -3321,6 +3326,12 @@ export class WorkspacePicker extends Disposable {
 	protected _getAllowedFolders(): readonly URI[] | undefined {
 		const allowedFolders = this.options.allowedFolders?.get();
 		return allowedFolders?.length ? allowedFolders : undefined;
+	}
+
+	/** Whether `folderUri` is the default folder of the {@link IWorkspacePickerOptions.allowedWorkspace allowed workspace}, which selects that workspace. */
+	private _isAllowedWorkspaceFolder(folderUri: URI): boolean {
+		const allowedFolders = this._getAllowedFolders();
+		return !!this.options.allowedWorkspace?.get() && !!allowedFolders && this.uriIdentityService.extUri.isEqual(allowedFolders[0], folderUri);
 	}
 
 	private _isAllowedFolder(folderUri: URI): boolean {

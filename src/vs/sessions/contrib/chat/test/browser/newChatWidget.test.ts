@@ -2459,7 +2459,7 @@ suite('NewChatWidget', () => {
 			const harness: IRenderWorkspacePickerHarness = {
 				...createDefaultPresentationHarness(disposables, telemetryService, true),
 				_inEditorWindowHost: composer.inEditorWindow,
-				_composesForAllSessions: derived(reader => composesForAllSessions({ ...composer, workbenchScope: scope.read(reader) })),
+				_composesForAllSessions: derived(reader => composesForAllSessions({ ...composer, allowedFolders: undefined, workbenchScope: scope.read(reader) })),
 				_environment: observableValue('environment', undefined),
 				_environmentPicker: { isVisible: constObservable(false), render: () => assert.fail('No environment picker expected') },
 				agentHostFilterService: { selectedHost: { sessionCreationProviderId: 'creation' } },
@@ -3250,7 +3250,7 @@ suite('NewChatWidget', () => {
 			const scope = observableValue<URI | undefined>('scope', composer.workbenchScope);
 			const widget = Object.assign(Object.create(NewChatWidget.prototype), {
 				_inEditorWindowHost: composer.inEditorWindow,
-				_composesForAllSessions: derived(reader => composesForAllSessions({ ...composer, workbenchScope: scope.read(reader) })),
+				_composesForAllSessions: derived(reader => composesForAllSessions({ ...composer, allowedFolders: undefined, workbenchScope: scope.read(reader) })),
 				_environment: constObservable(undefined),
 				_isWorkspacePickerQuickChat: constObservable(false),
 				_session: constObservable(undefined),
@@ -3271,6 +3271,35 @@ suite('NewChatWidget', () => {
 			folderWindowChatArea: [false, false, !isWeb],
 			allSessionsChatView: [false, false, false],
 			agentsWindow: [!isWeb, !isWeb, !isWeb],
+		});
+	});
+
+	test('a chat-area composer follows its host\'s folders rather than the window\'s scope, which in Agents mode is the shown session\'s', () => {
+		const cases = {
+			// An empty window in Agents mode, scoped to the workspace of the session it shows
+			emptyWindowShowingSession: { allowedFolders: [], workbenchScope: URI.file('/shown') },
+			// A folder window in Agents mode showing all workspaces
+			folderWindowShowingAll: { allowedFolders: [], workbenchScope: undefined },
+			// A folder window in Agents mode showing only its own workspace, while it shows a quick chat
+			folderWindowShowingOwn: { allowedFolders: [URI.file('/own')], workbenchScope: undefined },
+		};
+		const results = Object.fromEntries(Object.entries(cases).map(([name, composer]) => {
+			const widget = Object.assign(Object.create(NewChatWidget.prototype), {
+				_inEditorWindowHost: true,
+				_composesForAllSessions: constObservable(composesForAllSessions({ inEditorWindow: true, inChatArea: true, ...composer })),
+				_environment: constObservable(undefined),
+				_isWorkspacePickerQuickChat: constObservable(false),
+				_session: constObservable(undefined),
+				sessionsProvidersService: { getProviders: () => [] },
+				sessionsManagementService: { isQuickChatTargetAvailable: () => true },
+			});
+			return [name, { composesForAllSessions: widget._composesForAllSessions.get(), offersChat: !!getNoWorkspaceOption.call(widget) }];
+		}));
+
+		assert.deepStrictEqual(results, {
+			emptyWindowShowingSession: { composesForAllSessions: true, offersChat: !isWeb },
+			folderWindowShowingAll: { composesForAllSessions: true, offersChat: !isWeb },
+			folderWindowShowingOwn: { composesForAllSessions: false, offersChat: false },
 		});
 	});
 

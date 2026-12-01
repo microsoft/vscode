@@ -168,14 +168,16 @@ export function isSessionWorkspaceOptOutEnabled(configurationService: IConfigura
 
 /**
  * Whether a new-session composer composes as the Agents window's does, with its welcome, chats without a workspace and
- * any folder, while it is in an editor window: only in the chat area (a composer with a draft host there), while the
- * window is about all sessions (it has no {@link IWorkspaceContextService.getWorkbenchScope workbench scope}), such as an
- * empty window. Not in a folder window, whose composers work in its folders, nor in the Chat view.
+ * any folder, while it is in an editor window: only in the chat area (a composer with a draft host there), while its host
+ * restricts it to no folders, such as in an empty window or while a window in Agents mode shows all workspaces. A host that
+ * does not restrict it at all leaves it to the window: while the window is about all sessions (it has no
+ * {@link IWorkspaceContextService.getWorkbenchScope workbench scope}). Not in a folder window, whose composers work in its
+ * folders, nor in the Chat view.
  *
  * Exported for tests only.
  */
-export function composesForAllSessions(composer: { readonly inEditorWindow: boolean; readonly inChatArea: boolean; readonly workbenchScope: URI | undefined }): boolean {
-	return composer.inEditorWindow && composer.inChatArea && composer.workbenchScope === undefined;
+export function composesForAllSessions(composer: { readonly inEditorWindow: boolean; readonly inChatArea: boolean; readonly allowedFolders: readonly URI[] | undefined; readonly workbenchScope: URI | undefined }): boolean {
+	return composer.inEditorWindow && composer.inChatArea && (composer.allowedFolders ? composer.allowedFolders.length === 0 : composer.workbenchScope === undefined);
 }
 
 export function isSessionEnvironmentPickerEnabled(configurationService: IConfigurationService): boolean {
@@ -377,7 +379,7 @@ export class NewChatWidget extends Disposable {
 			this._register(registerSessionsListConfiguration());
 		}
 		const workbenchScope = observableFromEvent(this, workspaceContextService.onDidChangeWorkbenchScope, () => workspaceContextService.getWorkbenchScope());
-		this._composesForAllSessions = derived(this, reader => composesForAllSessions({ inEditorWindow: this._inEditorWindowHost, inChatArea: !!this._draftHost, workbenchScope: workbenchScope.read(reader) }));
+		this._composesForAllSessions = derived(this, reader => composesForAllSessions({ inEditorWindow: this._inEditorWindowHost, inChatArea: !!this._draftHost, allowedFolders: this._draftHost?.allowedFolders?.read(reader), workbenchScope: workbenchScope.read(reader) }));
 		this._detached = this._preserveCustomView || !!this._draftHost;
 		this._savedDraftComposer = this._detached ? undefined : sessionDraftsService.createComposer();
 		this._draftSlot = this._draftHost?.slot ?? this.sessionsManagementService.defaultNewSessionSlot;
@@ -529,6 +531,7 @@ export class NewChatWidget extends Disposable {
 			getNoWorkspaceOption: (this._inEditorWindowHost && this._draftHost) || (!this._inEditorWindowHost && !this._draftHost?.allowedFolders) ? () => this._getNoWorkspaceOption() : undefined,
 			ownNoWorkspaceSelection: !!this._draftHost,
 			allowedFolders: this._draftHost?.allowedFolders,
+			allowedWorkspace: this._draftHost?.allowedWorkspace,
 			getAllowedFolderPresentation: this._draftHost?.getFolderPresentation && (folderUri => this._draftHost?.getFolderPresentation?.(folderUri)),
 			newWorktree: newWorktree && this._getPickerNewWorktree(newWorktree),
 		}));
