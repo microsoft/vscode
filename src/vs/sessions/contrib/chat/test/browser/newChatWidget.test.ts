@@ -32,7 +32,7 @@ import { IOpenNewSessionOptions, IOpenNewSessionResult, IOpenSessionOptions } fr
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { ISessionsProvidersService, SessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IPickedSessionType, IPreferredSessionType } from '../../../../../workbench/contrib/sessions/browser/chat/sessionTypePicker.js';
-import { BackgroundSendStatus, composesForAllSessions, NewChatWidget, shouldShowNewSessionChatTip } from '../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
+import { BackgroundSendStatus, composesForAllSessions, getNewWorktreeFolders, NewChatWidget, shouldShowNewSessionChatTip } from '../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
 import { INewSessionWorktreeSendChoiceProvider, NewSessionWorktreeSendChoiceService } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionWorktreeSendChoice.js';
 import { findOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { OnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/browser/onboardingService.js';
@@ -3301,6 +3301,23 @@ suite('NewChatWidget', () => {
 			folderWindowShowingAll: { composesForAllSessions: true, offersChat: !isWeb },
 			folderWindowShowingOwn: { composesForAllSessions: false, offersChat: false },
 		});
+	});
+
+	test('a chat-area composer offers New Worktree itself for its folders unless its host leaves it to the agent\'s isolation picker, as in the Agents mode', () => {
+		const offers = observableValue('offersNewWorktree', true);
+		const folders = getNewWorktreeFolders({}, { allowedFolders: constObservable([URI.file('/own')]), offersNewWorktree: offers });
+		const read = () => folders?.get().map(folder => folder.path);
+		const editorMode = read();
+		offers.set(false, undefined);
+		const agentsMode = read();
+
+		assert.deepStrictEqual({
+			editorMode,
+			agentsMode,
+			// A host that does not say keeps offering it, and a composer not restricted to folders has none
+			unsaid: getNewWorktreeFolders({}, { allowedFolders: constObservable([URI.file('/own')]) })?.get().map(folder => folder.path),
+			unrestricted: getNewWorktreeFolders({}, {}),
+		}, { editorMode: ['/own'], agentsMode: [], unsaid: ['/own'], unrestricted: undefined });
 	});
 
 	test('offers quick chat providers as a host submenu and forwards the selection', async () => {

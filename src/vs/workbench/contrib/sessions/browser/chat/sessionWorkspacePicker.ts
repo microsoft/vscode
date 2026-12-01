@@ -2170,7 +2170,7 @@ export class WorkspacePicker extends Disposable {
 		if (folderUri && this._isSelectedFolder(folderUri) && this._isNewWorktreeSelected()) {
 			return WORKSPACE_PICKER_WORKTREE_ICON;
 		}
-		const presentationIcon = folderUri && this._getAllowedFolderIcon(this.options.getAllowedFolderPresentation?.(folderUri));
+		const presentationIcon = folderUri && this._getAllowedFolderIcon(this._getAllowedFolderPresentation(folderUri));
 		if (presentationIcon) {
 			return presentationIcon;
 		}
@@ -2992,7 +2992,7 @@ export class WorkspacePicker extends Disposable {
 
 	private _getWorkspaceLabel(workspace: ISessionWorkspace, providerId: string | undefined): string {
 		const folderUri = workspace.folders[0]?.root;
-		const label = (folderUri && this.options.getAllowedFolderPresentation?.(folderUri)?.label) || this._getFolderWorkspaceLabel(workspace, providerId);
+		const label = (folderUri && this._getAllowedFolderPresentation(folderUri)?.label) || this._getFolderWorkspaceLabel(workspace, providerId);
 		return folderUri && this._isNewWorktreeSelected() && this._isSelectedFolder(folderUri)
 			? localize('workspacePicker.newWorktree.label', "{0} - New Worktree", label)
 			: label;
@@ -3380,6 +3380,14 @@ export class WorkspacePicker extends Disposable {
 			});
 		}
 		return items;
+	}
+
+	/**
+	 * How the picker shows `folderUri` while it is restricted to its allowed folders, such as a worktree of the window's folder;
+	 * an unrestricted picker shows every workspace as it is, as the Agents window's does.
+	 */
+	private _getAllowedFolderPresentation(folderUri: URI): IAllowedFolderPresentation | undefined {
+		return this._getAllowedFolders() ? this.options.getAllowedFolderPresentation?.(folderUri) : undefined;
 	}
 
 	/** The icon of an allowed folder as the picker shows it: a worktree's is the picker's worktree icon. */

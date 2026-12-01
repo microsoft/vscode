@@ -132,10 +132,13 @@ suite('EditorWindowComposerFoldersService', () => {
 			const showAll = read();
 			changeScope(ownFolders[0]);
 			const showOnlyAgain = read();
+			// In the mode the agent's isolation picker offers New Worktree, as in the Agents window, not the folder picker
+			const offersNewWorktree = options.offersNewWorktree?.get();
 			changeMode(WorkbenchMode.Editor);
 			const editor = read();
+			const editorOffersNewWorktree = options.offersNewWorktree?.get();
 			provider.dispose();
-			return { showing, showOnly, showAll, showOnlyAgain, editor };
+			return { showing, showOnly, showAll, showOnlyAgain, editor, offersNewWorktree, editorOffersNewWorktree };
 		};
 
 		assert.deepStrictEqual({
@@ -145,11 +148,11 @@ suite('EditorWindowComposerFoldersService', () => {
 			remote: run([URI.from({ scheme: 'vscode-remote', authority: 'host', path: '/own' })]),
 		}, {
 			// Anywhere, as the Agents window: also while it shows a session's folder
-			empty: { showing: [], showOnly: [], showAll: [], showOnlyAgain: [], editor: [] },
-			folder: { showing: ['/own'], showOnly: ['/own'], showAll: [], showOnlyAgain: ['/own'], editor: ['/repo'] },
-			workspace: { showing: ['/alpha'], showOnly: ['/alpha'], showAll: [], showOnlyAgain: ['/alpha'], editor: ['/repo'] },
+			empty: { showing: [], showOnly: [], showAll: [], showOnlyAgain: [], editor: [], offersNewWorktree: false, editorOffersNewWorktree: true },
+			folder: { showing: ['/own'], showOnly: ['/own'], showAll: [], showOnlyAgain: ['/own'], editor: ['/repo'], offersNewWorktree: false, editorOffersNewWorktree: true },
+			workspace: { showing: ['/alpha'], showOnly: ['/alpha'], showAll: [], showOnlyAgain: ['/alpha'], editor: ['/repo'], offersNewWorktree: false, editorOffersNewWorktree: true },
 			// A remote folder is not one this window can start a session in: anywhere, as with all workspaces
-			remote: { showing: [], showOnly: [], showAll: [], showOnlyAgain: [], editor: ['/repo'] },
+			remote: { showing: [], showOnly: [], showAll: [], showOnlyAgain: [], editor: ['/repo'], offersNewWorktree: false, editorOffersNewWorktree: true },
 		});
 	});
 

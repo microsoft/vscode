@@ -16,7 +16,7 @@ import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { IChatWindowComposerInit } from '../chatEditor/chatWindowComposer.js';
 
 /** The folders new-session composers create sessions in, besides the folder each aims at, and how they show them. */
-export type IEditorWindowComposerFolderOptions = Pick<IChatWindowComposerInit, 'allowedFolders' | 'getFolderPresentation' | 'allowedWorkspace'> & {
+export type IEditorWindowComposerFolderOptions = Pick<IChatWindowComposerInit, 'allowedFolders' | 'getFolderPresentation' | 'allowedWorkspace' | 'offersNewWorktree'> & {
 	/**
 	 * Whether `uri` is the allowed folder `folder`, also by another form of it, such as the real path of a folder that is
 	 * offered by a link. Without it, they are the same only by their URIs.
@@ -138,6 +138,9 @@ export class EditorWindowComposerFoldersService implements IEditorWindowComposer
 				const workspace = sessionWorkspacesService.workspaces.read(reader).find(candidate => extUri.isEqual(candidate.uri, ownWorkspaceFile));
 				return workspace && !workspace.missing && extUri.isEqual(workspace.folders.at(0), defaultFolder) ? workspace.uri : undefined;
 			}),
+			// In the Agents mode the composers' folder picker shows the window's own workspace alone, and the agent's isolation
+			// picker offers New Worktree, as in the Agents window
+			offersNewWorktree: derived(this, reader => !workbench.read(reader).agentsMode),
 			getFolderPresentation: folderUri => this._providedOptions.get()?.getFolderPresentation?.(folderUri),
 		};
 	}

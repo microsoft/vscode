@@ -180,6 +180,19 @@ export function composesForAllSessions(composer: { readonly inEditorWindow: bool
 	return composer.inEditorWindow && composer.inChatArea && (composer.allowedFolders ? composer.allowedFolders.length === 0 : composer.workbenchScope === undefined);
 }
 
+/**
+ * The folders a hosted composer offers New Worktree for itself, in its folder picker or as a checkbox: its allowed folders,
+ * unless its host leaves New Worktree to the agent's isolation picker, as in the Agents mode; `undefined` for a composer that
+ * is not restricted to folders.
+ *
+ * Exported for tests only.
+ */
+export function getNewWorktreeFolders(owner: object, host: Pick<INewSessionDraftHost, 'allowedFolders' | 'offersNewWorktree'> | undefined): IObservable<readonly URI[]> | undefined {
+	const allowedFolders = host?.allowedFolders;
+	const offers = host?.offersNewWorktree;
+	return allowedFolders && derived(owner, reader => offers?.read(reader) === false ? [] : allowedFolders.read(reader));
+}
+
 export function isSessionEnvironmentPickerEnabled(configurationService: IConfigurationService): boolean {
 	return !isWeb
 		&& configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING) === true;
@@ -483,11 +496,10 @@ export class NewChatWidget extends Disposable {
 		// which scopes recents to the active host and renders as a bottom
 		// sheet on phone-layout viewports. On Electron desktop, the regular
 		// {@link WorkspacePicker} is fine — phones never run there.
-		const draftHostAllowedFolders = this._draftHost?.allowedFolders;
-		this._newWorktree = draftHostAllowedFolders && this.instantiationService.createInstance(NewWorktreeChoice, this._session, derived(this, reader => draftHostAllowedFolders.read(reader).length > 0));
-		this._newWorktreeCheckboxVisible = this._createNewWorktreeCheckboxVisible(this._newWorktree, draftHostAllowedFolders);
-		// Restricted to its folders, the composer offers New Worktree itself, in its folder picker or as a checkbox
-		this._register(bindNewSessionFolderPickerOffersNewWorktree(this.contextKeyService, draftHostAllowedFolders));
+		const newWorktreeFolders = getNewWorktreeFolders(this, this._draftHost);
+		this._newWorktree = newWorktreeFolders && this.instantiationService.createInstance(NewWorktreeChoice, this._session, derived(this, reader => newWorktreeFolders.read(reader).length > 0));
+		this._newWorktreeCheckboxVisible = this._createNewWorktreeCheckboxVisible(this._newWorktree, newWorktreeFolders);
+		this._register(bindNewSessionFolderPickerOffersNewWorktree(this.contextKeyService, newWorktreeFolders));
 		const newWorktree = this._newWorktree;
 		if (newWorktree) {
 			// As its first request is sent in its folder, the draft can be asked to work in a new worktree instead
