@@ -129,7 +129,11 @@ The shared sessions code lives in `vs/workbench` so that other workbench windows
 | `vs/workbench/contrib/sessionChanges/` | The Changes editor and view | What any workbench contribution may import. It depends on `contrib/sessions`, never the reverse |
 
 - `vs/workbench/contrib/sessions/providers/*/~` may additionally import sibling providers. Nothing else in `vs/workbench` may import a provider; in `vs/sessions`, only provider contributions and the entry points may.
-- Modules there register nothing at module level. Their services, contributions, actions, menus, keybindings and Sessions part content kinds are registered from `vs/sessions` (for example `services/sessions/browser/sessionsServices.registration.ts`, `browser/parts/sessionsPartContent.registration.ts` and the `*.contribution.ts` modules), so only the windows whose entry points import those modules load them.
+- Each window registers the shared code it uses, so importing a module that registers at module level loads its registrations into every window that imports it:
+  - The Agents window registers its services, contributions and Sessions part content kinds from `vs/sessions`, for example `services/sessions/browser/sessionsServices.registration.ts`, `browser/parts/sessionsPartContent.registration.ts` and the `vs/sessions` `*.contribution.ts` modules.
+  - Editor windows register the shared sessions services they need in `contrib/sessions/browser/editorWindow/editorWindowSessions.contribution.ts`, which `workbench.common.main.ts` imports.
+  - Some shared modules that both windows load register themselves at module level: `contrib/sessions/browser/sessionAttentionService.ts` and `contrib/sessions/browser/views/sessionsView.ts` register singletons, and `contrib/sessions/browser/chatBackgroundActions.ts`, `contrib/sessions/browser/github/gitHubReferenceActions.ts` and `contrib/sessionChanges/browser/changesEditorActions.ts` register actions.
+  - The shared `*.contribution.ts` modules under `contrib/sessions/` and `contrib/sessionChanges/` register their contributions themselves. Editor windows import them from `workbench.common.main.ts`, directly or through another shared contribution; the Agents window imports the ones it needs from its entry points or its own contributions.
 
 ## Key Constraint
 
