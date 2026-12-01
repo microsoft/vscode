@@ -797,6 +797,14 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._requireClient().invokeChangesetOperation(params);
 	}
 
+	listMcpPrompts(chat: URI, token?: CancellationToken) {
+		return this._requireClient().listMcpPrompts(chat, token);
+	}
+
+	getMcpPrompt(chat: URI, serverName: string, promptName: string, args: Record<string, string>, token?: CancellationToken) {
+		return this._requireClient().getMcpPrompt(chat, serverName, promptName, args, token);
+	}
+
 	handleMcpRequest(channel: string, method: string, params: Record<string, unknown> | undefined): Promise<unknown> {
 		return this._requireClient().handleMcpRequest(channel, method, params);
 	}

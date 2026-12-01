@@ -28352,6 +28352,72 @@ suite('AgentHostChatContribution', () => {
 
 	// ---- Chat input completions delegation -----------------------------
 
+	suite('Agent Host MCP prompt target', () => {
+		function seedPromptChats(agentHostService: MockAgentHostService, backend: URI) {
+			const defaultChat = 'host-conversation://owner/main';
+			const peerChat = 'host-conversation://owner/opaque-peer';
+			const time = new Date().toISOString();
+			const summary: SessionSummary = {
+				resource: backend.toString(), provider: 'copilot', title: 'MCP prompts', status: SessionStatus.Idle,
+				createdAt: time, modifiedAt: time,
+			};
+			agentHostService.sessionStates.set(backend.toString(), {
+				...createSessionState(summary),
+				defaultChat,
+				chats: [createDefaultChatSummary(summary, defaultChat), createDefaultChatSummary(summary, peerChat)],
+			});
+			Object.assign(agentHostService, {
+				listMcpPrompts: async () => [],
+				getMcpPrompt: async () => ({ messages: [] }),
+			});
+			return { defaultChat, peerChat };
+		}
+
+		test('uses the owner and advertised default and peer chats, never a guessed chat', async () => {
+			const { sessionHandler, agentHostService, instantiationService } = createContribution(disposables);
+			const backend = URI.parse('host-session://owner/private-session');
+			const { defaultChat, peerChat } = seedPromptChats(agentHostService, backend);
+			const resource = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostConnectionsService))
+				.registerSessionResource(backend, undefined, 'copilot');
+			const main = await sessionHandler.resolveAgentHostMcpPromptTarget(resource, CancellationToken.None);
+			const peer = await sessionHandler.resolveAgentHostMcpPromptTarget(resource.with({ fragment: getAgentHostChatId(peerChat) }), CancellationToken.None);
+			const unknown = await sessionHandler.resolveAgentHostMcpPromptTarget(resource.with({ fragment: 'unadvertised' }), CancellationToken.None);
+			assert.deepStrictEqual({
+				ownsBoth: main?.connection === agentHostService && peer?.connection === agentHostService,
+				chats: [main?.chat.toString(), peer?.chat.toString(), unknown],
+			}, { ownsBoth: true, chats: [defaultChat, peerChat, undefined] });
+		});
+
+		test('waits for the provisional generation before the first turn and invalidates a replaced generation', async () => {
+			const resource = URI.parse('agent-host-copilot:/untitled-mcp-prompts');
+			const backend = URI.parse('host-session://owner/draft-123');
+			const ready = new DeferredPromise<void>();
+			let provisional: URI | undefined;
+			const { sessionHandler, agentHostService } = createContribution(disposables, {
+				provisionalServiceOverride: {
+					get: () => provisional,
+					waitForPending: async () => { await ready.p; return provisional; },
+				},
+			});
+			const { defaultChat } = seedPromptChats(agentHostService, backend);
+			const targetPromise = sessionHandler.resolveAgentHostMcpPromptTarget(resource, CancellationToken.None);
+			assert.strictEqual(agentHostService.subscriptionRequests.length, 0);
+			provisional = backend;
+			await ready.complete();
+			const target = await targetPromise;
+			const current = target?.isCurrent();
+			provisional = URI.parse('host-session://owner/draft-456');
+			assert.deepStrictEqual({ chat: target?.chat.toString(), current, afterReplacement: target?.isCurrent() },
+				{ chat: defaultChat, current: true, afterReplacement: false });
+		});
+
+		test('returns no target for older hosts without requesting session state', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables);
+			const target = await sessionHandler.resolveAgentHostMcpPromptTarget(URI.parse('agent-host-copilot:/untitled-mcp-prompts'), CancellationToken.None);
+			assert.deepStrictEqual({ target, requests: agentHostService.subscriptionRequests }, { target: undefined, requests: [] });
+		});
+	});
+
 	suite('provideChatInputCompletions', () => {
 
 		test('forwards text/offset to the agent host and maps file attachments back to chat input items', async () => {

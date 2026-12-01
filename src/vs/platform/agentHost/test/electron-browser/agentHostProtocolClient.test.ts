@@ -466,6 +466,38 @@ suite('AgentHostProtocolClient', () => {
 		return response.error ? response.error.message : response.result;
 	}
 
+	test('MCP prompt requests use the negotiated capability and the opaque chat URI', async () => {
+		const chat = URI.parse('other-host-chat://tenant/conversation?opaque=yes#peer');
+		const legacy = createClient();
+		await connectClient(legacy.client, legacy.transport, { 'vscode.mcpPrompts': 'true' });
+		const legacyCount = legacy.transport.sentMessages.length;
+		assert.deepStrictEqual(await legacy.client.listMcpPrompts(chat), []);
+		await assert.rejects(legacy.client.getMcpPrompt(chat, 'srv/opaque', 'prompt/name', {}), /does not support MCP prompts/);
+		assert.strictEqual(legacy.transport.sentMessages.length, legacyCount);
+
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { 'vscode.mcpPrompts': true });
+		async function reply<T>(method: string, operation: () => Promise<T>, result: T) {
+			const findRequest = () => transport.sentMessages.findLast((message): message is JsonRpcRequest => hasKey(message, { id: true, method: true }) && message.method === method);
+			const sent = Event.toPromise(Event.filter(transport.onDidSend, () => !!findRequest()));
+			const response = operation();
+			await sent;
+			const request = findRequest();
+			assert.ok(request);
+			transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result });
+			return { params: request.params, result: await response };
+		}
+		const prompts = [{ serverName: 'srv/opaque', serverLabel: 'Server', prompt: { name: 'prompt/name' } }];
+		const expansion = { messages: [{ role: 'assistant' as const, content: { type: 'audio' as const, data: 'YQ==', mimeType: 'audio/wav' } }] };
+		assert.deepStrictEqual({
+			list: await reply('vscode/listMcpPrompts', () => client.listMcpPrompts(chat), prompts),
+			get: await reply('vscode/getMcpPrompt', () => client.getMcpPrompt(chat, 'srv/opaque', 'prompt/name', { topic: 'private' }), expansion),
+		}, {
+			list: { params: { chat: chat.toString() }, result: prompts },
+			get: { params: { chat: chat.toString(), serverName: 'srv/opaque', promptName: 'prompt/name', arguments: { topic: 'private' } }, result: expansion },
+		});
+	});
+
 	for (const nativeHost of [true, false]) {
 		test(`normalizes legacy skill completions only for VS Code hosts (native=${nativeHost})`, async () => {
 			const { client, transport } = createClient();

@@ -4,16 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../../base/common/event.js';
 import { fuzzyScore, FuzzyScoreOptions } from '../../../../../../../../base/common/filters.js';
-import { DisposableStore, IDisposable } from '../../../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../../../base/common/uri.js';
 import { Schemas } from '../../../../../../../../base/common/network.js';
-import { upcastDeepPartial, upcastPartial } from '../../../../../../../../base/test/common/mock.js';
+import { mockObject, upcastDeepPartial, upcastPartial } from '../../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
 import { ICodeEditorService } from '../../../../../../../../editor/browser/services/codeEditorService.js';
+import { ICodeEditor } from '../../../../../../../../editor/browser/editorBrowser.js';
 import { EditorOptions } from '../../../../../../../../editor/common/config/editorOptions.js';
 import { Position } from '../../../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../../../editor/common/core/range.js';
@@ -36,8 +37,10 @@ import { createTextModel } from '../../../../../../../../editor/test/common/test
 import { TestConfigurationService } from '../../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileService } from '../../../../../../../../platform/files/common/files.js';
 import { ServiceCollection } from '../../../../../../../../platform/instantiation/common/serviceCollection.js';
+import { IInstantiationService, ServicesAccessor } from '../../../../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../../../../platform/label/common/label.js';
 import { NullLogService } from '../../../../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../../../../platform/notification/common/notification.js';
 import { TestThemeService } from '../../../../../../../../platform/theme/test/common/testThemeService.js';
 import { ISharedWebContentExtractorService } from '../../../../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { workbenchInstantiationService } from '../../../../../../../test/browser/workbenchTestServices.js';
@@ -49,9 +52,10 @@ import { IChatWidget, IChatWidgetService } from '../../../../../browser/chat.js'
 import { ChatWidget, IChatWidgetContrib } from '../../../../../browser/widget/chatWidget.js';
 import { AgentHostInputCompletionsBase } from '../../../../../browser/widget/input/editor/agentHostInputCompletionsBase.js';
 import { AgentHostInputCompletions } from '../../../../../browser/widget/input/editor/agentHostInputCompletions.js';
+import { AgentHostMcpPromptCompletions } from '../../../../../browser/widget/input/editor/agentHostMcpPromptCompletions.js';
 import { AgentCompletions, BuiltinDynamicCompletions, SlashCommandCompletions } from '../../../../../browser/widget/input/editor/chatInputCompletions.js';
 import { InputEditorCommandArgumentHint } from '../../../../../browser/widget/input/editor/chatInputCommandArgumentHint.js';
-import { AgentHostCompletionReferenceKind, createChatReferenceVariableEntry, toAgentHostCompletionVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
+import { AgentHostCompletionReferenceKind, createChatReferenceVariableEntry, IChatRequestVariableEntry, toAgentHostCompletionVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
 import { IChatVariablesService, IDynamicVariable } from '../../../../../common/attachments/chatVariables.js';
 import { attachedContextCompletionAdditionalTriggerCharacters, attachedContextCompletionSortText, computeCompletionRanges, escapeForCharClass, getAttachedContextCompletionMatch, getAttachedContextCompletionSortText, getCompletionRangeWord, getPromptSlashCommandFilterText, isAtTriggerCharacterToken } from '../../../../../browser/widget/input/editor/chatInputCompletionUtils.js';
 import { IChatInputCompletionItem, IChatInputCompletionsParams, IChatInputCompletionsResult, IChatSession, IChatSessionContentProvider, IChatSessionsService, SessionType } from '../../../../../common/chatSessionsService.js';
@@ -59,6 +63,7 @@ import { IChatService } from '../../../../../common/chatService/chatService.js';
 import { ICustomizationHarnessService } from '../../../../../common/customizationHarnessService.js';
 import { IChatSlashCommandService, IChatSlashData } from '../../../../../common/participants/chatSlashCommands.js';
 import { IMcpService } from '../../../../../../mcp/common/mcpTypes.js';
+import { McpPromptArgumentPick } from '../../../../../../mcp/browser/mcpPromptArgumentPick.js';
 import { ChatRequestAgentPart, ChatRequestDynamicVariablePart, ChatRequestTextPart, IParsedChatRequest, chatAgentLeader, chatVariableLeader } from '../../../../../common/requestParser/chatParserTypes.js';
 import { ChatRequestParser } from '../../../../../common/requestParser/chatRequestParser.js';
 import { ToolAndToolSetEnablementMap } from '../../../../../common/tools/languageModelToolsService.js';
@@ -71,6 +76,10 @@ import { IChatModel } from '../../../../../common/model/chatModel.js';
 import { ChatInputPart } from '../../../../../browser/widget/input/chatInputPart.js';
 import { MockContextKeyService } from '../../../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IAgentHostConnectionsService } from '../../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import type { IAgentConnection } from '../../../../../../../../platform/agentHost/common/agentService.js';
+import type { IAgentHostMcpPrompt } from '../../../../../../../../platform/agentHost/common/agentHostMcpPrompts.js';
+import { agentHostConnectionKinds } from '../../../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import type { MCP } from '../../../../../../../../platform/mcp/common/modelContextProtocol.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { IsSessionsWindowContext } from '../../../../../../../common/contextkeys.js';
 import { PromptsType } from '../../../../../common/promptSyntax/promptTypes.js';
@@ -130,6 +139,157 @@ suite('BuiltinDynamicCompletions symbols', () => {
 			});
 		});
 	}
+});
+
+suite('Agent Host MCP prompt slash completions', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const prompt = { serverName: 'server-key', serverLabel: 'Server label', prompt: { name: 'write/report', description: 'Report' } };
+	const chat = URI.parse('host-conversation://owner/published-peer');
+
+	function setup(
+		list: IAgentConnection['listMcpPrompts'],
+		get: IAgentConnection['getMcpPrompt'],
+		connectionKind = agentHostConnectionKinds[0],
+		picker?: IInstantiationService,
+	) {
+		const languageFeatures = new LanguageFeaturesService();
+		const model = store.add(createTextModel('/', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/prompt' })));
+		const sessionResource = URI.parse('editor-chat-test:/session#peer');
+		const viewModel = upcastPartial<IChatViewModel>({ model: upcastPartial<IChatModel>({ sessionResource }) });
+		const attachments: IChatRequestVariableEntry[] = [];
+		const probedResources: URI[] = [];
+		const errors: string[] = [];
+		const widget = upcastPartial<IChatWidget>({
+			viewModel,
+			lockedAgentId: 'session-agent',
+			inputEditor: upcastPartial<ICodeEditor>({
+				getContribution: () => null,
+				getModel: () => model,
+				executeEdits: (_source, edits) => { model.applyEdits(edits); return true; },
+			}),
+			onDidChangeViewModel: Event.None,
+			onDidChangeActiveInputEditor: Event.None,
+			onDidHide: Event.None,
+			input: upcastPartial<ChatInputPart>({ startGenerating: () => Disposable.None }),
+			attachmentModel: upcastPartial<ChatAttachmentModel>({ addContext: (...entries) => { attachments.push(...entries); } }),
+			acceptInput: async () => { assert.fail('MCP prompt completion must not submit the draft'); },
+		});
+		const widgets = new MockChatWidgetService();
+		widgets.getWidgetByInputUri = () => widget;
+		const connection = upcastPartial<IAgentConnection>({ listMcpPrompts: list, getMcpPrompt: get, resourceUris: connectionKind.resourceUris });
+		store.add(new AgentHostMcpPromptCompletions(
+			languageFeatures,
+			widgets,
+			upcastPartial<IChatSessionsService>({
+				resolveAgentHostMcpPromptTarget: async resource => resource === sessionResource && list && get ? { connection, chat, isCurrent: () => true } : undefined,
+			}),
+			picker ?? upcastPartial<IInstantiationService>({ createInstance: () => assert.fail('A prompt without arguments must not open the picker') }),
+			upcastPartial<IFileService>({ exists: async resource => { probedResources.push(resource); return true; } }),
+			upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); } }),
+			new NullLogService(),
+		));
+		const provider = languageFeatures.completionProvider.ordered(model).find(provider => provider._debugDisplayName === 'agentHostMcpPromptSlashCommands')!;
+		const complete = () => provider.provideCompletionItems(model, new Position(1, 2), { triggerKind: CompletionTriggerKind.TriggerCharacter, triggerCharacter: '/' }, CancellationToken.None);
+		const accept = async () => {
+			const suggestion = (await complete())?.suggestions[0];
+			assert.ok(suggestion?.command);
+			const { id, arguments: args } = suggestion.command;
+			const command = CommandsRegistry.getCommand(id);
+			assert.ok(command);
+			model.setValue(suggestion.insertText + 'draft suffix');
+			await command.handler(upcastPartial<ServicesAccessor>({}), ...(args ?? []));
+		};
+		return { model, attachments, probedResources, errors, complete, accept };
+	}
+
+	for (const connectionKind of agentHostConnectionKinds) {
+		test(`lists without blocking, expands only on accept, and maps resources once (${connectionKind.name})`, async () => {
+			const catalog = new DeferredPromise<readonly IAgentHostMcpPrompt[]>();
+			const calls: (['list', URI] | ['get', URI, string, string, Record<string, string>])[] = [];
+			const file = URI.file('/workspace/report #1.txt');
+			const fixture = setup(async channel => {
+				calls.push(['list', channel]);
+				return catalog.p;
+			}, async (channel, server, name, args) => {
+				calls.push(['get', channel, server, name, args]);
+				return {
+					messages: [
+						{ role: 'user', content: { type: 'text', text: 'Expanded prompt. ' } },
+						{ role: 'user', content: { type: 'resource', resource: { uri: file.toString(), text: 'report' } } },
+						{ role: 'user', content: { type: 'resource', resource: { uri: 'command:example', text: 'embedded only' } } },
+					],
+				};
+			}, connectionKind);
+			assert.strictEqual(await fixture.complete(), undefined);
+			await catalog.complete([prompt]);
+			await timeout(0);
+			const suggestions = await fixture.complete();
+			assert.deepStrictEqual({ calls, label: suggestions?.suggestions[0].label }, {
+				calls: [['list', chat]],
+				label: { label: '/mcp.Server_label.write_report', description: 'Report' },
+			});
+			await fixture.accept();
+			assert.deepStrictEqual({
+				call: calls[1],
+				draft: fixture.model.getValue(),
+				probedResources: fixture.probedResources.map(resource => resource.toString()),
+				attachments: fixture.attachments.map(({ kind, value }) => ({ kind, value: URI.isUri(value) ? value.toString() : value })),
+			}, {
+				call: ['get', chat, 'server-key', 'write/report', {}],
+				draft: 'Expanded prompt. draft suffix',
+				probedResources: [connectionKind.toClient(file).toString()],
+				attachments: [{ kind: 'file', value: connectionKind.toClient(file).toString() }, { kind: 'generic', value: 'embedded only' }],
+			});
+		});
+	}
+
+	test('reuses the argument picker on accept and sends only supplied values', async () => {
+		const args = new DeferredPromise<Record<string, string | undefined>>();
+		const instantiation = mockObject<IInstantiationService>()();
+		instantiation.createInstance.withArgs(McpPromptArgumentPick).returns(upcastPartial<McpPromptArgumentPick>({
+			createArgs: () => args.p,
+			dispose: () => { },
+		}));
+		const requests: Record<string, string>[] = [];
+		const fixture = setup(async () => [{
+			...prompt,
+			prompt: { ...prompt.prompt, arguments: [{ name: 'required', required: true }, { name: 'optional' }] },
+		}], async (_chat, _server, _name, args) => {
+			requests.push(args);
+			return { messages: [{ role: 'user', content: { type: 'text', text: 'Expanded. ' } }] };
+		}, agentHostConnectionKinds[0], upcastPartial<IInstantiationService>({ createInstance: instantiation.createInstance }));
+
+		await fixture.complete();
+		await timeout(0);
+		assert.strictEqual(instantiation.createInstance.callCount, 0);
+		const accepting = fixture.accept();
+		await timeout(0);
+		assert.deepStrictEqual({ picks: instantiation.createInstance.callCount, requests }, { picks: 1, requests: [] });
+		await args.complete({ required: 'from picker', optional: undefined });
+		await accepting;
+		assert.deepStrictEqual({ requests, draft: fixture.model.getValue() }, { requests: [{ required: 'from picker' }], draft: 'Expanded. draft suffix' });
+	});
+
+	test('ignores a late result after the caller edits the draft', async () => {
+		const response = new DeferredPromise<MCP.GetPromptResult>();
+		const fixture = setup(async () => [prompt], () => response.p);
+		await fixture.complete();
+		await timeout(0);
+		const invocation = fixture.accept();
+		await timeout(0);
+		fixture.model.setValue('new draft');
+		await response.complete({ messages: [{ role: 'assistant', content: { type: 'text', text: 'stale' } }] });
+		await invocation;
+		assert.deepStrictEqual({ draft: fixture.model.getValue(), attachments: fixture.attachments, errors: fixture.errors }, { draft: 'new draft', attachments: [], errors: [] });
+	});
+
+	test('notifies on explicit invocation errors and removes only the inserted prompt', async () => {
+		const fixture = setup(async () => [prompt], async () => { throw new Error('server unavailable'); });
+		await fixture.complete();
+		await timeout(0);
+		await fixture.accept();
+		assert.deepStrictEqual({ draft: fixture.model.getValue(), errors: fixture.errors }, { draft: 'draft suffix', errors: ['Error resolving prompt: Error: server unavailable'] });
+	});
 });
 
 suite('AgentCompletions in agent-host chats', () => {

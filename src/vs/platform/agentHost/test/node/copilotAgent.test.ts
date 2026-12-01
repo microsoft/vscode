@@ -28147,6 +28147,87 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('MCP prompts list and resolve before the first turn in a trusted draft', async () => {
+			const client = new TestCopilotClient([]);
+			const directory = URI.file('/workspace');
+			const logService = new NullLogService();
+			const warnings = spy(logService, 'warn');
+			const agent = createTestAgent(disposables, {
+				copilotClient: client,
+				sessionDataService: disposables.add(new TestSessionDataService()),
+				logService,
+				rootConfig: { [AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [directory.toString()] } },
+			});
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'draft-prompts');
+			const chat = defaultChatUri(session);
+			let runtime: MockCopilotSession | undefined;
+			const calls: unknown[] = [];
+			let creates = 0;
+			await agent.authenticate('https://api.github.com', 'token');
+			const name = 'opaque:prompt / 一';
+			const first = { name, title: 'Review', arguments: [{ name: 'scope', required: true }] };
+			const second = { name: 'second' };
+			const result = { messages: [{ role: 'user' as const, content: { type: 'image', data: 'aW1n', mimeType: 'image/png' } }] };
+			const mcp: Pick<CopilotSession['rpc']['mcp'], 'listConfigured' | 'prompts'> = {
+				listConfigured: async () => ({ servers: [
+					{ name: 'unavailable', enabled: true, live: { status: 'failed' } },
+					{ name: 'prompt/server', displayName: 'Prompt server', enabled: true, live: { status: 'not_configured' } },
+					{ name: 'disabled', enabled: false, live: { status: 'disabled' } },
+				] }),
+				prompts: {
+					list: async ({ serverName, cursor }) => {
+						calls.push(['list', serverName, cursor]);
+						if (serverName === 'unavailable') {
+							throw new Error('Server unavailable');
+						}
+						return cursor === undefined ? { prompts: [first], nextCursor: 'opaque cursor' } : { prompts: [second] };
+					},
+					get: async request => {
+						calls.push(['get', request]);
+						return result;
+					},
+				},
+			};
+			client.createSession = async config => {
+				creates++;
+				runtime = new MockCopilotSession(config.sessionId);
+				Object.assign(runtime.rpc.mcp, mcp);
+				return runtime as unknown as CopilotSession;
+			};
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			const prompts = await agent.listMcpPrompts(chat);
+			assert.ok(runtime && prompts.length, warnings.args.map(args => args.map(arg => arg instanceof Error ? arg.stack : String(arg)).join(' ')).join('\n') || 'No prompts in trusted draft');
+			const listingCalls = [...calls];
+			const expanded = await agent.getMcpPrompt(chat, 'prompt/server', name, { scope: 'example' });
+			const rejectedDisabled = await agent.getMcpPrompt(chat, 'disabled', name, {}).then(() => false, () => true);
+			assert.deepStrictEqual({ prompts, listingCalls, expanded, rejectedDisabled, calls, creates, starts: runtime.mcpStartCalls, sends: runtime.sendCalls }, {
+				prompts: [first, second].map(prompt => ({ serverName: 'prompt/server', serverLabel: 'Prompt server', prompt })),
+				listingCalls: [['list', 'unavailable', undefined], ['list', 'prompt/server', undefined], ['list', 'prompt/server', 'opaque cursor']],
+				expanded: result,
+				rejectedDisabled: true,
+				calls: [...listingCalls, ['get', { serverName: 'prompt/server', promptName: name, arguments: { scope: 'example' } }]],
+				creates: 1,
+				starts: ['prompt/server'],
+				sends: 0,
+			});
+		});
+
+		test('MCP prompts do not launch an untrusted draft or use its session as a chat address', async () => {
+			const client = new TestCopilotClient([]);
+			const agent = createTestAgent(disposables, {
+				copilotClient: client,
+				rootConfig: { [AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [] } },
+			});
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'untrusted-draft-prompts');
+			const chat = defaultChatUri(session);
+			await provisionSession(agent, { session, workingDirectories: [URI.file(process.cwd())] });
+			assert.deepStrictEqual({ exact: await agent.listMcpPrompts(chat), session: await agent.listMcpPrompts(session), live: hasLiveChat(agent, chat) }, {
+				exact: [], session: [], live: false,
+			});
+		});
+
 		test('MCP requests do not materialize a provisional chat', async () => {
 			const client = new TestCopilotClient([]);
 			const agent = createTestAgent(disposables, { copilotClient: client });

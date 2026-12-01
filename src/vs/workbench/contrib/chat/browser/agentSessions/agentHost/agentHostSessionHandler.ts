@@ -127,7 +127,7 @@ import { ChatErrorLevel, ChatRequestQueueKind, ConfirmedReason, ElicitationState
 import { isInConversationModelChoice } from '../../../common/modelSelection.js';
 import { readAgentRuntimeModelConfiguration } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { readAgentModelConfigurationReport, type IAgentModelConfigurationReport } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
-import { ChatSessionForkError, getChatSessionInitialMessageVariables, IChatSession, IChatSessionContentProvider, IChatSessionForkOptions, IChatSessionHistoryItem, IChatSessionItem, IChatSessionRequestHistoryItem, isTerminalCommandPrompt, type IChatInputCompletionItem, type IChatInputCompletionsParams, type IChatInputCompletionsResult, type IChatSessionInitialMessage, type IChatSessionServerRequest } from '../../../common/chatSessionsService.js';
+import { ChatSessionForkError, getChatSessionInitialMessageVariables, IChatSession, IChatSessionContentProvider, IChatSessionForkOptions, IChatSessionHistoryItem, IChatSessionItem, IChatSessionRequestHistoryItem, isTerminalCommandPrompt, type IAgentHostMcpPromptTarget, type IChatInputCompletionItem, type IChatInputCompletionsParams, type IChatInputCompletionsResult, type IChatSessionInitialMessage, type IChatSessionServerRequest } from '../../../common/chatSessionsService.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkingCopyService } from '../../../../../services/workingCopy/common/workingCopyService.js';
 import { ChatMode } from '../../../common/chatModes.js';
@@ -1750,6 +1750,54 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private _isAutoModelFusion(sessionResource: URI): boolean {
 		const autoModelId = this._toLanguageModelId(sessionResource, AUTO_RAW_MODEL_ID);
 		return !!autoModelId && !!this._languageModelsService.lookupLanguageModel(autoModelId)?.autoModelFusion;
+	}
+
+	async resolveAgentHostMcpPromptTarget(sessionResource: URI, token: CancellationToken): Promise<IAgentHostMcpPromptTarget | undefined> {
+		const { connection } = this._config;
+		if (!connection.listMcpPrompts || !connection.getMcpPrompt || token.isCancellationRequested || this._store.isDisposed) {
+			return undefined;
+		}
+
+		const isUntitled = isUntitledChatSession(sessionResource);
+		const getSession = () => this._provisionalService.get(sessionResource) ?? this._resolveAdvertisedSessionUri(sessionResource);
+		const backendSession = isUntitled
+			? await raceCancellation(this._provisionalService.waitForPending(sessionResource), token) ?? getSession()
+			: getSession();
+		if (!backendSession || token.isCancellationRequested || this._store.isDisposed) {
+			return undefined;
+		}
+
+		const ref = connection.getSubscription(StateComponents.Session, backendSession, 'AgentHostMcpPrompts');
+		try {
+			await this._whenSubscriptionHydrated(ref.object, token);
+			const explicitChat = new URLSearchParams(sessionResource.query).get(CHAT_SUBAGENT_RESOURCE_QUERY_PARAM);
+			const readChat = (state: SessionState | Error | undefined) => {
+				if (!state || state instanceof Error) {
+					return undefined;
+				}
+				if (explicitChat) {
+					return state.chats.find(chat => chat.resource.toString() === explicitChat)?.resource;
+				}
+				return sessionResource.fragment ? getSessionChatResource(state, sessionResource.fragment, state.defaultChat) : state.defaultChat;
+			};
+			const chat = readChat(ref.object.value);
+			if (!chat || token.isCancellationRequested || this._store.isDisposed || !isEqual(getSession(), backendSession)) {
+				return undefined;
+			}
+			return {
+				connection,
+				chat: URI.parse(chat),
+				isCurrent: () => {
+					if (this._store.isDisposed || !isEqual(getSession(), backendSession)) {
+						return false;
+					}
+					const current = connection.getSubscriptionUnmanaged(StateComponents.Session, backendSession);
+					return !current || readChat(current.value) === chat;
+				},
+			};
+		} finally {
+			ref.dispose();
+		}
 	}
 
 	async provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined> {

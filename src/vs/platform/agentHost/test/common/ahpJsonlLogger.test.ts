@@ -15,7 +15,7 @@ import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesy
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AhpJsonlLogger, AhpJsonlLogRetention, getAhpLogByteLength, isAhpJsonlLoggingEnabled, isAhpLogFileFor, stringifyAhpLogEntry } from '../../common/ahpJsonlLogger.js';
-import { AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
+import { AnswerShellAuthenticationExtensionMethod, GetMcpPromptExtensionMethod, RegisterGitHubEnvironmentExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
 import { ClientForwardingDataNotification, ClientGitCredentialExtensionMethod } from '../../common/clientForwardingProtocol.js';
 
 suite('AhpJsonlLogger', () => {
@@ -29,6 +29,22 @@ suite('AhpJsonlLogger', () => {
 			assert.deepStrictEqual(logged, { ...message, params: { ...message.params, data: '<redacted channel payload>' } });
 			assert.strictEqual(message.params.data, 'private bytes');
 		}
+	});
+
+	test('redacts MCP prompt arguments and expanded content without changing the wire messages', async () => {
+		const files = createInMemoryFileService(store, Schemas.file);
+		const logger = store.add(new AhpJsonlLogger({
+			logsHome: URI.file('/prompt-logs'), logId: 'host', connectionId: 'client', transport: 'ipc',
+		}, files, new NullLogService()));
+		const params = { chat: 'ahp-chat:/draft', serverName: 'server', promptName: 'review', arguments: { subject: 'private value' } };
+		const result = { messages: [{ role: 'user', content: { type: 'text', text: 'expanded private value' } }] };
+		logger.log({ jsonrpc: '2.0', id: 1, method: GetMcpPromptExtensionMethod, params }, 'c2s');
+		logger.log({ jsonrpc: '2.0', id: 1, result }, 's2c');
+		await logger.flush();
+		const [request, response] = (await files.readFile(logger.resource)).value.toString().trim().split('\n').map(line => JSON.parse(line));
+		assert.deepStrictEqual([request.params, response.result, params.arguments.subject, result.messages[0].content.text], [
+			{ ...params, arguments: '<redacted>' }, '<redacted MCP prompt result>', 'private value', 'expanded private value',
+		]);
 	});
 
 	test('does not record inspection of its own logs or log-only file-watch changes', async () => {

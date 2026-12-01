@@ -7,6 +7,8 @@ import { ValidatorBase, vArray, vBoolean, vEnum, vNumber, vObj, vOptionalProp, v
 import { LoadClientCertificatesExtensionMethod, loadClientCertificatesResultValidator } from './clientCertificatesProtocol.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationParamsValidator, lookupClientProxyBasicAuthorizationResultValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationParamsValidator, lookupClientProxyKerberosAuthorizationResultValidator, ResolveClientProxyExtensionMethod, resolveClientProxyParamsValidator, resolveClientProxyResultValidator } from './clientProxyProtocol.js';
 import type { IJSONSchema } from '../../../base/common/jsonSchema.js';
+import type { MCP } from '../../mcp/common/modelContextProtocol.js';
+import type { IAgentHostMcpPrompt } from './agentHostMcpPrompts.js';
 import type { IDevContainerAgentHostConnectResult, IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
 import type { AgentExtensionMode, AgentExtensionSource, AgentExtensionStatus, IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from './agent.js';
 import type { AgentHostDebugLogsArtifactKind, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult } from './agentService.js';
@@ -14,6 +16,7 @@ import type { McpServerAuthenticateTarget } from './state/sessionProtocol.js';
 import type { InitializeResult } from './state/protocol/common/commands.js';
 import type { McpAuthRequirement } from './state/protocol/channels-session/state.js';
 import { AgentHostArtifactRemovalCapabilityMetaKey } from './meta/agentHostArtifactRemovalMeta.js';
+import { AgentHostMcpPromptsCapabilityMetaKey } from './meta/agentHostMcpPromptsMeta.js';
 import { AgentHostSessionImportCapabilityMetaKey } from './meta/agentHostSessionImportMeta.js';
 import { AgentHostSessionMoveCapabilityMetaKey } from './meta/agentHostSessionMoveMeta.js';
 import { AgentHostSavedChatCapabilityMetaKey, AgentHostSavedChatContinuationCapabilityMetaKey } from './meta/agentHostSavedChatMeta.js';
@@ -140,6 +143,8 @@ export const RequestAgentHostMcpAuthenticationExtensionMethod = 'vscode/requestM
 export const RemoveSessionArtifactExtensionMethod = 'vscode/removeSessionArtifact';
 export const StopBackgroundWorkExtensionMethod = 'vscode/stopBackgroundWork';
 export const DetachSessionsFromWorkspaceExtensionMethod = 'vscode/detachSessionsFromWorkspace';
+export const ListMcpPromptsExtensionMethod = 'vscode/listMcpPrompts';
+export const GetMcpPromptExtensionMethod = 'vscode/getMcpPrompt';
 export const AnswerShellAuthenticationExtensionMethod = 'vscode/answerShellAuthentication';
 export const MeasureWorktreeDiskUsageExtensionMethod = 'vscode/measureWorktreeDiskUsage';
 export const CancelWorktreeDiskUsageExtensionMethod = 'vscode/cancelWorktreeDiskUsage';
@@ -203,6 +208,7 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostChatUrisCapabilityMetaKey]?: true;
 	readonly [AgentHostNativeImplementationMetaKey]?: true;
 	readonly [AgentHostChatStateFileCapabilityMetaKey]?: true;
+	readonly [AgentHostMcpPromptsCapabilityMetaKey]?: true;
 	readonly [AgentHostDetachedWorktreeCapabilityMetaKey]?: true;
 	/** Present when `createChat` honors a requested chat workspace (folder, worktree or scratch folder). */
 	readonly [AgentHostCreateChatWorkspaceCapabilityMetaKey]?: true;
@@ -481,6 +487,14 @@ export interface IAgentHostExtensionCommandMap {
 		params: ValidatorType<typeof stopBackgroundWorkParamsValidator>;
 		/** `stopped` is false when the work had already finished or the host no longer tracks it. */
 		result: { stopped: boolean };
+	};
+	[ListMcpPromptsExtensionMethod]: {
+		params: { chat: string };
+		result: readonly IAgentHostMcpPrompt[];
+	};
+	[GetMcpPromptExtensionMethod]: {
+		params: { chat: string; serverName: string; promptName: string; arguments: Record<string, string> };
+		result: MCP.GetPromptResult;
 	};
 	[AnswerShellAuthenticationExtensionMethod]: {
 		params: ValidatorType<typeof answerShellAuthenticationParamsValidator>;

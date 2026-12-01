@@ -599,9 +599,10 @@ export function getCopilotWorkingDirectoryTrust(plan: Pick<CopilotSessionLaunchP
  * from other locations, or taken from another chat), so they run only when every folder of the session is trusted.
  */
 export function areCopilotCustomAgentHooksTrusted(plan: Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'additionalDirectories' | 'workspace'>, trust: IAgentHostWorkspaceTrust | undefined): boolean {
-	if (plan.workspace?.kind === 'virtual') {
-		return false;
-	}
+	return plan.workspace?.kind !== 'virtual' && areCopilotWorkingDirectoriesTrusted(plan, trust);
+}
+
+export function areCopilotWorkingDirectoriesTrusted(plan: Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'additionalDirectories'>, trust: IAgentHostWorkspaceTrust | undefined): boolean {
 	if (plan.workingDirectory && !plan.workspaceless && getCopilotWorkingDirectoryTrust(plan, trust) === undefined) {
 		return false;
 	}

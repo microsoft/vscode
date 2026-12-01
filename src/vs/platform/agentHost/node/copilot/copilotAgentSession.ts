@@ -3,6 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { MCP } from '../../../mcp/common/modelContextProtocol.js';
+import type { IAgentHostMcpPrompt } from '../../common/agentHostMcpPrompts.js';
+import { errorCodeForLog } from '../../common/logRedaction.js';
+
 import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
@@ -57,7 +61,7 @@ import { readCopilotShellAttachment, readCopilotShellId, toCopilotBackgroundShel
 import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, SESSION_SANDBOX_PATHS_CHANGED, type ISandboxPathGrant } from '../../common/sandboxPathGrant.js';
 import { getSessionPathDisplay, type ISessionPathDisplay, type ISessionPathRoot } from '../../common/sessionPathDisplay.js';
 import { getCopilotBrowserSandboxNetworkRestrictions } from './copilotSandboxPolicy.js';
-import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, AgentHostWorkspaceTrustConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { copilotConnectorServers, reconcileCopilotConnectors, type ICopilotConnectorServer, type ICopilotConnectorServers } from './copilotConnectors.js';
 import { copilotConnectorsScope } from '../../../github/common/connectors/connectors.js';
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
@@ -97,7 +101,7 @@ import { getCopilotSdkToolResourceUri } from './copilotSdkMeta.js';
 import { isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { isAutoModel } from './modelIdentifiers.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
-import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
+import { areCopilotCustomAgentHooksTrusted, areCopilotWorkingDirectoriesTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
 import { findOwnedMcpInstallationId } from './customizations/copilotCustomizationInstallations.js';
 import type { ICopilotCreatedWorktree, ICopilotProjectExtensionTrustReconciliation } from './copilotProjectExtensionLaunchPolicy.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, NON_DEFERRED_CLIENT_TOOL_NAMES, RUNTIME_TOOL_SEARCH_TOOL_NAME, searchToolsWithoutClient } from './toolSearchDeferral.js';
@@ -685,6 +689,7 @@ const CONTROL_PLANE_RPC_TIMEOUT_MS = 30_000;
 const CANVAS_OPEN_EXTENSION_READ_TIMEOUT_MS = 1_000;
 /** Bounds reading which install a plugin's extension comes from; when unknown, its consent is not remembered across sessions. */
 const PLUGIN_SOURCE_LOOKUP_TIMEOUT_MS = 5_000;
+const MCP_PROMPT_DISCOVERY_TIMEOUT_MS = 5_000;
 
 function canvasConsentOpenKey(consentId: string, instanceId: string): string {
 	return `${consentId}\u0000${instanceId}`;
@@ -9118,6 +9123,89 @@ export class CopilotAgentSession extends Disposable {
 
 	subscribeMcpServerLogs(serverName: string, level: OtlpLogLevelName, onRecords: (records: readonly IOtlpLogRecord[]) => void): IDisposable {
 		return this._mcpServerLogs.subscribe(serverName, level, onRecords);
+	}
+
+	async listMcpPrompts(token: CancellationToken): Promise<readonly IAgentHostMcpPrompt[]> {
+		const servers = await this._getMcpPromptServers(token);
+		const lists = await Promise.all(servers.map(server => this._listMcpServerPrompts(server, token)));
+		return lists.flat();
+	}
+
+	async getMcpPrompt(serverName: string, promptName: string, args: Record<string, string>, token: CancellationToken): Promise<MCP.GetPromptResult> {
+		const servers = await this._getMcpPromptServers(token);
+		const prompts = this._wrapper.session.rpc.mcp.prompts;
+		if (!prompts || !servers.some(server => server.name === serverName) || !this._canQueryMcpPromptServer(serverName)) {
+			throw new Error(localize('copilot.mcpPromptServerUnavailable', "The MCP prompt server is no longer available in this chat."));
+		}
+		const result = await raceCancellationError(prompts.get({ serverName, promptName, arguments: args }), token);
+		// The SDK transports the original MCP content block as opaque JSON.
+		return result as unknown as MCP.GetPromptResult;
+	}
+
+	private async _getMcpPromptServers(token: CancellationToken): Promise<ConfiguredMcpServer[]> {
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		const mcp = this._wrapper.session.rpc.mcp;
+		if (!mcp.prompts || !this._canQueryMcpPrompts()) {
+			return [];
+		}
+		const result = await raceCancellationError(raceTimeout(mcp.listConfigured(), MCP_PROMPT_DISCOVERY_TIMEOUT_MS), token);
+		if (!result || !this._canQueryMcpPrompts()) {
+			return [];
+		}
+		const desired = this._getDesiredMcpServerEnablementByName(result.servers.map(server => server.name));
+		return result.servers.filter(server => server.enabled && server.live?.status !== 'disabled' && desired.get(server.name) !== false);
+	}
+
+	private _canQueryMcpPrompts(): boolean {
+		return !this.isDisposed && areCopilotWorkingDirectoriesTrusted(this._launchPlan, this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey));
+	}
+
+	private _canQueryMcpPromptServer(serverName: string): boolean {
+		return this._canQueryMcpPrompts() && this._mcpSdkStatus.get(serverName) !== 'disabled' && this._getDesiredMcpServerEnablementByName([serverName]).get(serverName) !== false;
+	}
+
+	private async _listMcpServerPrompts(server: ConfiguredMcpServer, token: CancellationToken): Promise<IAgentHostMcpPrompt[]> {
+		const prompts: IAgentHostMcpPrompt[] = [];
+		const seen = new Set<string>();
+		const deadline = Date.now() + MCP_PROMPT_DISCOVERY_TIMEOUT_MS;
+		let cursor: string | undefined;
+		try {
+			// Prompt RPCs require a connected server; start only a not-yet-loaded, already admitted configuration by name.
+			if ((!server.live || server.live.status === 'not_configured') && !token.isCancellationRequested && this._canQueryMcpPromptServer(server.name)) {
+				await raceCancellationError(raceTimeout(this._wrapper.session.rpc.mcp.startServer({ serverName: server.name }), MCP_PROMPT_DISCOVERY_TIMEOUT_MS), token);
+			}
+			do {
+				if (token.isCancellationRequested) {
+					throw new CancellationError();
+				}
+				if (!this._canQueryMcpPromptServer(server.name)) {
+					return [];
+				}
+				if (cursor !== undefined) {
+					seen.add(cursor);
+				}
+				const remaining = deadline - Date.now();
+				if (remaining <= 0) {
+					break;
+				}
+				const page = await raceCancellationError(raceTimeout(this._wrapper.session.rpc.mcp.prompts.list({ serverName: server.name, cursor }), remaining), token);
+				if (!page) {
+					break;
+				}
+				for (const prompt of page.prompts) {
+					prompts.push({ serverName: server.name, serverLabel: server.displayName ?? server.name, prompt: prompt as MCP.Prompt });
+				}
+				cursor = page.nextCursor;
+			} while (cursor !== undefined && !seen.has(cursor));
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			this._logService.debug(`[Copilot:${this.sessionId}] MCP prompt discovery failed for a server (${errorCodeForLog(error)})`);
+		}
+		return this._canQueryMcpPromptServer(server.name) ? prompts : [];
 	}
 
 	/**

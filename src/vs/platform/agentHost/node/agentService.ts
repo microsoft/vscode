@@ -3,6 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { MCP } from '../../mcp/common/modelContextProtocol.js';
+import type { IAgentHostMcpPrompt } from '../common/agentHostMcpPrompts.js';
+
 import type { IOtlpLogRecord, OtlpLogLevelName } from '../common/otlp/otlpLogEmitter.js';
 import { withMessageReplacedTurn, withMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
 import { readRuntimePluginEnablement } from '../common/meta/pluginEnablementMeta.js';
@@ -2531,6 +2534,33 @@ export class AgentService extends Disposable implements IAgentService {
 
 	async handleMcpRequest(channel: string, method: string, params: Record<string, unknown> | undefined): Promise<unknown> {
 		return this._providerService.handleMcpRequest(channel, method, params);
+	}
+
+	async listMcpPrompts(chat: URI, token = CancellationToken.None): Promise<readonly IAgentHostMcpPrompt[]> {
+		return await this._getMcpPromptProvider(chat)?.listMcpPrompts?.(chat, token) ?? [];
+	}
+
+	async getMcpPrompt(chat: URI, serverName: string, promptName: string, args: Record<string, string>, token = CancellationToken.None): Promise<MCP.GetPromptResult> {
+		const provider = this._getMcpPromptProvider(chat);
+		if (!provider?.getMcpPrompt) {
+			throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'MCP prompts are not supported for this chat');
+		}
+		return provider.getMcpPrompt(chat, serverName, promptName, args, token);
+	}
+
+	private _getMcpPromptProvider(chat: URI): IAgent | undefined {
+		const resource = chat.toString();
+		const owner = this._chatOwnership.getChatOwner(resource);
+		if (owner === undefined) {
+			throw new ProtocolError(AHP_SESSION_NOT_FOUND, 'MCP prompt chat not found');
+		}
+		const session = this._stateManager.getSessionState(owner);
+		const summary = session?.chats.find(candidate => candidate.resource === resource);
+		if ((session && isSessionStatusArchived(session.status))
+			|| summary?.interactivity === ChatInteractivity.ReadOnly || summary?.interactivity === ChatInteractivity.Hidden || summary?.origin?.kind === ChatOriginKind.Tool) {
+			return undefined;
+		}
+		return this._providerService.getProviderForChat(owner, chat);
 	}
 
 	// ---- session management -------------------------------------------------

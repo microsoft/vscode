@@ -14,7 +14,7 @@ import { isEqual, isEqualOrParent, joinPath } from '../../../base/common/resourc
 import { isUriComponents, URI, UriComponents } from '../../../base/common/uri.js';
 import { FileOperationResult, IFileService, IFileStatWithMetadata, toFileOperationResult } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
-import { AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod } from './agentHostExtensionProtocol.js';
+import { AnswerShellAuthenticationExtensionMethod, GetMcpPromptExtensionMethod, RegisterGitHubEnvironmentExtensionMethod } from './agentHostExtensionProtocol.js';
 import { AHP_CANVAS_SCHEME } from './canvasUri.js';
 import { ClientForwardingDataNotification, ClientGitCredentialExtensionMethod } from './clientForwardingProtocol.js';
 import { redactAgentPermissionFeedback } from './meta/agentPermissionResponseMeta.js';
@@ -128,6 +128,7 @@ export class AhpJsonlLogger extends Disposable {
 	private static readonly _budgets = new ResourceMap<{ remainingBytes: number; exhausted: boolean }>();
 	private readonly _budget: { remainingBytes: number; exhausted: boolean };
 	private readonly _logReadRequests = new LRUCache<string | number, boolean>(1024);
+	private readonly _mcpPromptRequests = new LRUCache<string | number, boolean>(1024);
 	private readonly _directory: URI;
 	private readonly _baseName: string;
 	private readonly _maxFileSizeBytes: number;
@@ -170,6 +171,7 @@ export class AhpJsonlLogger extends Disposable {
 	}
 
 	log(message: object, dir: AhpLogDirection, byteLength?: number): void {
+		message = this._redactMcpPromptResponse(message, dir);
 		if (this._budget.exhausted || this._options.isEnabled?.() === false || this._isLogInspection(message, dir)) {
 			return;
 		}
@@ -208,6 +210,22 @@ export class AhpJsonlLogger extends Disposable {
 		}
 		const line = `${body}\n`;
 		this._enqueue(VSBuffer.fromString(line));
+	}
+
+	private _redactMcpPromptResponse(message: object, dir: AhpLogDirection): object {
+		if (!isRecord(message) || (typeof message.id !== 'number' && typeof message.id !== 'string')) {
+			return message;
+		}
+		if (dir === 'c2s' && message.method === GetMcpPromptExtensionMethod) {
+			this._mcpPromptRequests.set(message.id, true);
+		} else if (dir === 's2c' && message.method === undefined && this._mcpPromptRequests.delete(message.id)) {
+			return {
+				...message,
+				...(message.result !== undefined ? { result: '<redacted MCP prompt result>' } : {}),
+				...(isRecord(message.error) ? { error: { code: message.error.code, message: '<redacted MCP prompt error>' } } : {}),
+			};
+		}
+		return message;
 	}
 
 	/** Avoids recording log contents or generating new log writes in response to watching those logs. */
@@ -487,6 +505,10 @@ function _ahpReplacer(this: unknown, _key: string, value: unknown): unknown {
 		if (value.method === AnswerShellAuthenticationExtensionMethod && isRecord(value.params) && value.params.answer !== undefined
 			&& value.params.answer !== '<redacted>') {
 			return { ...value, params: { ...value.params, answer: '<redacted>' } };
+		}
+		if (value.method === GetMcpPromptExtensionMethod && isRecord(value.params) && value.params.arguments !== undefined
+			&& value.params.arguments !== '<redacted>') {
+			return { ...value, params: { ...value.params, arguments: '<redacted>' } };
 		}
 		if (value.type === 'canvas/stateChanged' && isRecord(value.canvas) && (value.canvas.uri !== undefined || value.canvas.url !== undefined)) {
 			return {
