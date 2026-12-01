@@ -1699,8 +1699,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 			// deleted or nested, since the order only keeps top-level headers.
 			// Group changes are user-driven and happen after sessions have
 			// loaded, so pruning here is safe (unlike at render time during the
-			// asynchronous initial load).
-			if (e.groupsChanged) {
+			// asynchronous initial load). Another window's change is pruned by
+			// that window: this one may not have loaded its sessions yet.
+			if (e.groupsChanged && !e.external) {
 				this._sessionSectionOrderService.retain(this.liveSectionOrderIds());
 			}
 		}));

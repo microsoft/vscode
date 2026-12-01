@@ -19,24 +19,25 @@ export interface IMigratedSessionsListState {
  * Reads Sessions list state that every window on this device shares and that stays on this device:
  * {@link storeMachineSessionsListState} stores it under `key` in the application with
  * {@link StorageTarget.MACHINE}, so it does not depend on the window's profile and Settings Sync
- * does not roam it.
+ * does not roam it. `key` must differ from `profileKey`: the default profile's storage is the
+ * application's.
  *
- * Older builds kept the state per profile under `key`, and before that as user state under
+ * Older builds kept the state per profile under `profileKey`, and before that as user state under
  * `legacySyncedKey`, which Settings Sync roamed across devices. Until the device owns its state,
  * each read combines the state of the window's profile, which itself combines the profile's legacy
- * value, with the device's value through `migrate`. `migrate` adopts a previous value that holds
- * anything the user made, which makes the device own its state, and may keep bookkeeping, which
- * older builds also stored alone, without doing so. Once the device owns its state, emptying that
- * state does not bring a previous value back. Previous values are left in place for older builds:
- * removing the legacy key would sync the removal to devices that still run them, which would then
- * lose their state.
+ * value as older builds did, with the device's value through `migrate`. `migrate` adopts a previous
+ * value that holds anything the user made, which makes the device own its state, and may keep
+ * bookkeeping, which older builds also stored alone, without doing so. Once the device owns its
+ * state, emptying that state does not bring a previous value back. Previous values are left in
+ * place for older builds: removing the legacy value would sync the removal to devices that still
+ * run them, which would then lose their state.
  */
-export function readMachineSessionsListState(storageService: IStorageService, key: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
+export function readMachineSessionsListState(storageService: IStorageService, key: string, profileKey: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
 	const value = storageService.get(key, StorageScope.APPLICATION);
 	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false)) {
 		return value;
 	}
-	const profileValue = readProfileSessionsListState(storageService, key, legacySyncedKey, migrate);
+	const profileValue = readProfileSessionsListState(storageService, profileKey, legacySyncedKey, migrate);
 	if (profileValue === undefined) {
 		return value;
 	}
@@ -71,9 +72,9 @@ export function onDidChangeMachineSessionsListStateExternally(storageService: IS
 }
 
 /** The state that older builds kept per profile, combined with the profile's legacy synced value as they did. */
-function readProfileSessionsListState(storageService: IStorageService, key: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
-	const value = storageService.get(key, StorageScope.PROFILE);
-	if (storageService.getBoolean(getOwnedKey(key), StorageScope.PROFILE, false)) {
+function readProfileSessionsListState(storageService: IStorageService, profileKey: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
+	const value = storageService.get(profileKey, StorageScope.PROFILE);
+	if (storageService.getBoolean(getOwnedKey(profileKey), StorageScope.PROFILE, false)) {
 		return value;
 	}
 	const legacyValue = storageService.get(legacySyncedKey, StorageScope.PROFILE);

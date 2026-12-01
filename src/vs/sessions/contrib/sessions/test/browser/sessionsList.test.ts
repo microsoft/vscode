@@ -261,6 +261,32 @@ suite('Sessions - SessionsList', () => {
 		});
 	});
 
+	test('prunes the shared section order on its own group changes, not on another window\'s, which may come before its sessions load', () => {
+		const session = createTestSession('Kept', { workspaceLabel: 'kept' }).session;
+		const groupChanges = disposables.add(new Emitter<ISessionGroupsChangeEvent>());
+		let retainCalls = 0;
+		const harness = createListHarness(disposables, [session], instantiationService => {
+			instantiationService.stub(ISessionGroupsService, Object.assign(Object.create(instantiationService.get(ISessionGroupsService)) as ISessionGroupsService, { onDidChange: groupChanges.event }));
+			instantiationService.stub(ISessionSectionOrderService, new class extends mock<ISessionSectionOrderService>() {
+				override readonly onDidChange = Event.None;
+				override resolveOrder(ids: readonly string[]) { return [...ids]; }
+				override isPromoted() { return false; }
+				override retain(): void { retainCalls++; }
+				override capturePositions() { return { ids: [], order: [], promoted: [] }; }
+			});
+		});
+		const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+			grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created, onSessionOpen: () => { },
+		}));
+		list.layout(400, 400);
+
+		groupChanges.fire({ groupsChanged: true, membershipChanged: new Set(), external: true });
+		const afterOtherWindow = retainCalls;
+		groupChanges.fire({ groupsChanged: true, membershipChanged: new Set() });
+
+		assert.deepStrictEqual({ afterOtherWindow, afterOwn: retainCalls }, { afterOtherWindow: 0, afterOwn: 1 });
+	});
+
 	/** A session of the folder `root`, labelled `label`. */
 	function createFolderSession(id: string, label: string, root: string, createdAt?: Date, options?: ITestSessionOptions): ISession {
 		const { session } = createTestSession(id, { ...options, workspaceLabel: label, createdAt });
@@ -10055,7 +10081,7 @@ suite('Sessions - SessionsList', () => {
 			}
 			if (liveGroups) {
 				const storageService = harness.instantiationService.get(IStorageService);
-				storageService.store('sessionsListControl.localGroups', JSON.stringify({
+				storageService.store('sessionsListControl.sharedGroups', JSON.stringify({
 					groups, membership: Object.fromEntries(memberships), sectionMembership: Object.fromEntries(sectionMemberships),
 				}), StorageScope.APPLICATION, StorageTarget.MACHINE);
 				const orderService = harness.store.add(new SessionSectionOrderService(storageService));
@@ -10656,7 +10682,7 @@ suite('Sessions - SessionsList', () => {
 			const harness = createListHarness(disposables, sessions);
 			const storageService = harness.instantiationService.get(IStorageService);
 			// Release work holds Hotfixes and Docs, and Triage holds Flaky and Perf, newest first by default.
-			storageService.store('sessionsListControl.localGroups', JSON.stringify({
+			storageService.store('sessionsListControl.sharedGroups', JSON.stringify({
 				groups: [
 					{ id: 'release', name: 'Release work', createdAt: 4 },
 					{ id: 'hotfixes', name: 'Hotfixes', createdAt: 8, parentId: 'release' },
@@ -10669,7 +10695,7 @@ suite('Sessions - SessionsList', () => {
 			}), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			// One flat order of every level, as stored before subgroups had an order of their own. Merging a
 			// reorder into it carries the entries that follow a moved header along with it.
-			storageService.store('sessionsListControl.localSectionOrder', JSON.stringify({
+			storageService.store('sessionsListControl.sharedSectionOrder', JSON.stringify({
 				order: ['group:release', 'group:hotfixes', 'group:flaky', 'group:triage', 'group:docs', 'group:perf'],
 				promoted: [],
 			}), StorageScope.APPLICATION, StorageTarget.MACHINE);
@@ -10732,9 +10758,9 @@ suite('Sessions - SessionsList', () => {
 			];
 			const harness = createListHarness(disposables, sessions);
 			const storageService = harness.instantiationService.get(IStorageService);
-			storageService.store('sessionsListControl.localGroups', JSON.stringify({ groups: [release, triage], membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+			storageService.store('sessionsListControl.sharedGroups', JSON.stringify({ groups: [release, triage], membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			if (sectionOrder) {
-				storageService.store('sessionsListControl.localSectionOrder', JSON.stringify({ order: sectionOrder, promoted: [] }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+				storageService.store('sessionsListControl.sharedSectionOrder', JSON.stringify({ order: sectionOrder, promoted: [] }), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			}
 			const orderService = harness.store.add(new SessionSectionOrderService(storageService));
 			const groupsService = harness.store.add(new SessionGroupsService(storageService, upcastPartial<ISessionsManagementService>({
@@ -10822,7 +10848,7 @@ suite('Sessions - SessionsList', () => {
 			];
 			const harness = createListHarness(disposables, sessions);
 			const storageService = harness.instantiationService.get(IStorageService);
-			storageService.store('sessionsListControl.localGroups', JSON.stringify({ groups: [triage], membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+			storageService.store('sessionsListControl.sharedGroups', JSON.stringify({ groups: [triage], membership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			const orderService = harness.store.add(new SessionSectionOrderService(storageService));
 			harness.instantiationService.stub(ISessionSectionOrderService, orderService);
 			harness.instantiationService.stub(ISessionGroupsService, harness.store.add(new SessionGroupsService(storageService, upcastPartial<ISessionsManagementService>({

@@ -45,6 +45,8 @@ export interface ISessionGroupsChangeEvent {
 	readonly groupsChanged: boolean;
 	/** Session ids whose group membership changed. */
 	readonly membershipChanged: ReadonlySet<string>;
+	/** Whether the change is another window's, which this window took from the storage they share. */
+	readonly external?: boolean;
 }
 
 /** Groups and memberships removed by {@link ISessionGroupsService.deleteGroup}, which {@link ISessionGroupsService.restoreGroups} brings back. */
@@ -386,7 +388,8 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 
 	declare readonly _serviceBrand: undefined;
 
-	private static readonly STORAGE_KEY = 'sessionsListControl.localGroups';
+	private static readonly STORAGE_KEY = 'sessionsListControl.sharedGroups';
+	private static readonly PROFILE_STORAGE_KEY = 'sessionsListControl.localGroups';
 	private static readonly LEGACY_SYNCED_STORAGE_KEY = 'sessionsListControl.groups';
 
 	private readonly _onDidChange = this._register(new Emitter<ISessionGroupsChangeEvent>());
@@ -1135,9 +1138,13 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 
 	// -- Storage --
 
-	/** Takes the groups another window stored, and drops the intents of groups it deleted. */
+	/**
+	 * Takes the groups another window stored, reconciled with this window's sessions, and drops the intents of groups
+	 * it deleted. The reconciliation stays in memory: storing it would overwrite the other window's newer state.
+	 */
 	private reload(): void {
-		const previousMembership = new Map(this._membership);
+		const previousSessionIds = new Set([...this._membership.keys(), ...this._inFlightSessionGroups.keys()]);
+		const previousGroupOfSession = new Map([...previousSessionIds].map(sessionId => [sessionId, this.getGroupOfSession(sessionId)]));
 		this._groups.clear();
 		this._childOrders.clear();
 		this._membership.clear();
@@ -1159,17 +1166,21 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 				this.deleteInFlightSessionGroup(sessionId);
 			}
 		}
+		const sessions = this.sessionsManagementService.getSessions();
+		this.migratePreviousIdentities(sessions);
+		this.removeArchivedMembership(sessions, new Set());
+		this.updateDefaultPlacement(sessions, new Set());
 		const membershipChanged = new Set<string>();
-		for (const sessionId of new Set([...previousMembership.keys(), ...this._membership.keys()])) {
-			if (previousMembership.get(sessionId) !== this._membership.get(sessionId)) {
+		for (const sessionId of new Set([...previousSessionIds, ...this._membership.keys(), ...this._inFlightSessionGroups.keys()])) {
+			if (previousGroupOfSession.get(sessionId) !== this.getGroupOfSession(sessionId)) {
 				membershipChanged.add(sessionId);
 			}
 		}
-		this._onDidChange.fire({ groupsChanged: true, membershipChanged });
+		this._onDidChange.fire({ groupsChanged: true, membershipChanged, external: true });
 	}
 
 	private load(): void {
-		const raw = readMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedGroupsState);
+		const raw = readMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.PROFILE_STORAGE_KEY, SessionGroupsService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedGroupsState);
 		if (!raw) {
 			return;
 		}

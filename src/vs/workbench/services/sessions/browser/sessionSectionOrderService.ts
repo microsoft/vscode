@@ -125,7 +125,8 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 
 	declare readonly _serviceBrand: undefined;
 
-	private static readonly STORAGE_KEY = 'sessionsListControl.localSectionOrder';
+	private static readonly STORAGE_KEY = 'sessionsListControl.sharedSectionOrder';
+	private static readonly PROFILE_STORAGE_KEY = 'sessionsListControl.localSectionOrder';
 	private static readonly LEGACY_SYNCED_STORAGE_KEY = 'sessionsListControl.sectionOrder';
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
@@ -232,7 +233,7 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 	}
 
 	private load(): void {
-		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState);
+		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.PROFILE_STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState);
 		if (!raw) {
 			return;
 		}
