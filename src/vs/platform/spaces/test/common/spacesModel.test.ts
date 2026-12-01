@@ -46,6 +46,7 @@ suite('SpacesModel', () => {
 		assert.strictEqual(getDefaultSpaceName(folderA, 1), 'project-a');
 		assert.strictEqual(getDefaultSpaceName(workspaceC, 1), 'project-c');
 		assert.strictEqual(getDefaultSpaceName(undefined, 3), 'Empty Space 3');
+		assert.strictEqual(getDefaultSpaceName({ kind: 'untitledWorkspace', uri: URI.file('/user-data/Workspaces/1/workspace.json') }, 1), 'Untitled (Workspace)');
 
 		const model = createModel();
 		assert.strictEqual(model.add({ windowId: 1 }).name, 'Empty Space 1');

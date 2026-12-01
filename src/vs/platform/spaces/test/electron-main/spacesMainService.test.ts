@@ -82,7 +82,7 @@ class FakeCodeWindow {
 	readonly isExtensionDevelopmentHost: boolean;
 	readonly isExtensionTestHost = false;
 	readonly config = { isSessionsWindow: false };
-	readonly remoteAuthority: string | undefined = undefined;
+	remoteAuthority: string | undefined = undefined;
 	isFullScreen = false;
 	openedWorkspace: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | undefined;
 	focusCalls = 0;
@@ -245,7 +245,7 @@ suite('SpacesMainService', () => {
 		service = store.add(new SpacesMainService(
 			windowsMainService as unknown as IWindowsMainService,
 			{ getWindows: () => auxiliaryWindows } as unknown as IAuxiliaryWindowsMainService,
-			{ args: { _: [] } } as unknown as IEnvironmentMainService,
+			{ args: { _: [] }, untitledWorkspacesHome: URI.file('/user-data/Workspaces') } as unknown as IEnvironmentMainService,
 			lifecycleMainService as unknown as ILifecycleMainService,
 			configurationService,
 			new NullLogService()
@@ -540,6 +540,31 @@ suite('SpacesMainService', () => {
 		assert.strictEqual(windowsMainService.openCalls.length, openCallsBefore);
 	});
 
+	test('a space that has to be seen is shown next to a full screen space, which stays visible until the user switches back', async () => {
+		const { a, b } = await createTwoSpaces();
+		b.isFullScreen = true;
+
+		a.focus(); // e.g. `code <file>` for a file in that space, or a notification of that space
+		const afterReveal = { active: await activeWindowId(), visible: [a.win.visible, b.win.visible] };
+
+		const switchBack = (await service.switchToSpace(a.id, (await spaceOf(b)).id)).result;
+
+		assert.deepStrictEqual(
+			{ afterReveal, switchBack, active: await activeWindowId(), visible: [a.win.visible, b.win.visible] },
+			{ afterReveal: { active: a.id, visible: [true, true] }, switchBack: SpaceOperationResult.Ok, active: b.id, visible: [false, true] }
+		);
+	});
+
+	test('refuses to open a space while new windows open in full screen', async () => {
+		const a = windowsMainService.createWindow(1, '/work/project-a');
+		await configurationService.setUserConfiguration('window', { newWindowDimensions: 'fullscreen' });
+
+		assert.deepStrictEqual(
+			{ result: (await service.createEmptySpace(a.id)).result, openCalls: windowsMainService.openCalls.length, spaces: (await service.getSpaces(a.id)).spaces.length },
+			{ result: SpaceOperationResult.FullScreen, openCalls: 0, spaces: 0 }
+		);
+	});
+
 	test('refuses to add a full screen window as a space', async () => {
 		const { a, b } = await createTwoSpaces();
 		const c = windowsMainService.createWindow(3, '/work/project-c');
@@ -628,6 +653,18 @@ suite('SpacesMainService', () => {
 		);
 	});
 
+	test('a space that enters an untitled workspace is named like one', async () => {
+		const { b } = await createTwoSpaces();
+
+		b.openedWorkspace = { id: '1700000000000', configPath: URI.file('/user-data/Workspaces/1700000000000/workspace.json') }; // e.g. Add Folder to Workspace
+		windowsMainService.onDidSignalReadyWindowEmitter.fire(b);
+
+		assert.deepStrictEqual(
+			{ name: (await spaceOf(b)).name, workspace: (await spaceOf(b)).workspace?.kind },
+			{ name: 'Untitled (Workspace)', workspace: 'untitledWorkspace' }
+		);
+	});
+
 	test('reopening a crashed active space keeps the space in the replacement window', async () => {
 		const { a, b } = await createTwoSpaces();
 		const spaceB = await spaceOf(b);
@@ -678,8 +715,11 @@ suite('SpacesMainService', () => {
 		b.fireDidDestroy();
 		windowsMainService.windows.delete(b.id);
 		const newWindow = windowsMainService.createWindow(4, undefined); // e.g. New Window or `code -n` at the same moment
+		const remoteWindow = windowsMainService.createWindow(5, undefined);
+		remoteWindow.remoteAuthority = 'ssh-remote+host'; // same folder path on another machine
 		const replacement = windowsMainService.createWindow(3, '/work/project-b');
 		newWindow.fireWillLoad(undefined);
+		remoteWindow.fireWillLoad('/work/project-b');
 		replacement.fireWillLoad('/work/project-b');
 		b.fireDidClose();
 

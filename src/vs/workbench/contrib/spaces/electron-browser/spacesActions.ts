@@ -351,7 +351,11 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 		for (const space of spaces) {
 			const isCurrent = space.id === current?.id;
 			const name = escapeIcons(space.name);
-			const description = space.workspace ? labelService.getUriLabel(space.workspace.uri) : localize('spaces.empty', "No folder");
+			const description = !space.workspace
+				? localize('spaces.empty', "No folder")
+				: space.workspace.kind === 'untitledWorkspace'
+					? localize('spaces.untitledWorkspace', "Workspace not saved")
+					: labelService.getUriLabel(space.workspace.uri);
 			items.push({
 				space,
 				label: space.needsAttention

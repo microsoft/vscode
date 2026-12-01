@@ -18,7 +18,7 @@ import { ILogService } from '../../log/common/log.js';
 import { IWindowSettings } from '../../window/common/window.js';
 import { IBaseWindow, ICodeWindow } from '../../window/electron-main/window.js';
 import { IWindowsMainService, OpenContext } from '../../windows/electron-main/windows.js';
-import { ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
+import { ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isUntitledWorkspace, isWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { ICommonSpacesService, ISpaceOperationResult, ISpacesSnapshot, ISpaceWorkspace, SPACES_ENABLED_SETTING, SpaceOperationResult } from '../common/spaces.js';
 import { SpacesModel } from '../common/spacesModel.js';
 
@@ -213,7 +213,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 				this.revealedDuringQuit = true;
 			}
 
-			this.activate(space.id);
+			this.activate(space.id, { reveal: true });
 		}
 	}
 
@@ -239,6 +239,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		const blocked = this.getBlockingResult([this.getActiveSpaceWindow(), callerWindow]);
 		if (blocked) {
 			return { result: blocked };
+		}
+
+		// New windows would open in full screen
+		if (this.getWindowSettings()?.newWindowDimensions === 'fullscreen') {
+			return { result: SpaceOperationResult.FullScreen };
 		}
 
 		// The window that runs the first Spaces command becomes a Space itself
@@ -311,7 +316,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			return existing;
 		}
 
-		const space = this.model.add({ windowId: window.id, workspace: toSpaceWorkspace(window.openedWorkspace) });
+		const space = this.model.add({ windowId: window.id, workspace: this.toSpaceWorkspace(window.openedWorkspace) });
 		this.logService.trace(`[spaces] window ${window.id} added as Space '${space.name}' (${space.id})`);
 
 		this.registerWindowListeners(window, space.id);
@@ -346,7 +351,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 				frame: win && !win.isDestroyed() ? captureFrame(win) : undefined
 			};
 		}));
-		disposables.add(window.onWillLoad(e => this.model.updateWorkspace(spaceId, toSpaceWorkspace(e.workspace))));
+		disposables.add(window.onWillLoad(e => this.model.updateWorkspace(spaceId, this.toSpaceWorkspace(e.workspace))));
 		disposables.add(window.onDidClose(() => this.onDidCloseWindow(window.id)));
 	}
 
@@ -378,7 +383,13 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 	}
 
-	private activate(spaceId: string, options?: { keepTargetFrame?: boolean }): ISpaceOperationResult {
+	/**
+	 * Shows the Space in the shared frame and hides the previously active Space.
+	 * @param options.keepTargetFrame the target keeps its own bounds, e.g. a window that joins
+	 * @param options.reveal the Space has to be seen, e.g. because it was focused by another
+	 * route or shows a prompt, rather than switched to with a Spaces command
+	 */
+	private activate(spaceId: string, options?: { keepTargetFrame?: boolean; reveal?: boolean }): ISpaceOperationResult {
 		const target = this.model.getSpace(spaceId);
 		const targetWindow = target ? this.windowsMainService.getWindowById(target.windowId) : undefined;
 		const targetWin = targetWindow?.win;
@@ -397,7 +408,12 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			return { result: SpaceOperationResult.Ok, space: target };
 		}
 
-		if (previousWindow?.isFullScreen) {
+		// A full screen window does not follow the shared frame, and hiding a
+		// macOS native full screen window leaves an empty desktop behind. Spaces
+		// commands are refused. A Space that has to be seen is shown anyway and
+		// the full screen Space stays visible until the user switches back to it.
+		const keepPreviousVisible = !!previousWindow?.isFullScreen;
+		if (keepPreviousVisible && !options?.reveal) {
 			return { result: SpaceOperationResult.FullScreen };
 		}
 
@@ -409,7 +425,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		const activation = this.model.activate(target.id);
 		this.logService.trace(`[spaces] switching from '${activation?.previous?.name}' to '${target.name}'`);
 
-		if (!options?.keepTargetFrame) {
+		if (!options?.keepTargetFrame && !targetWindow.isFullScreen) {
 			const frame = previousWin ? captureFrame(previousWin) : this.lastFrame;
 			if (frame) {
 				applyFrame(targetWin, frame);
@@ -424,7 +440,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		this.showAuxiliaryWindows(targetWindow.id);
 		targetWindow.focus();
 
-		if (previousWindow && previousWin?.isVisible()) {
+		if (previousWindow && previousWin?.isVisible() && !keepPreviousVisible) {
 			this.lastFrame = captureFrame(previousWin);
 			this.hideAuxiliaryWindows(previousWindow.id);
 			previousWin.hide();
@@ -514,7 +530,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	private onDidRevealWindow(spaceWindowId: number): void {
 		const space = this.model.getSpaceByWindowId(spaceWindowId);
 		if (space && space.state !== 'active') {
-			this.activate(space.id);
+			this.activate(space.id, { reveal: true });
 		}
 	}
 
@@ -533,7 +549,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	private onDidSignalReadyWindow(window: ICodeWindow): void {
 		const space = this.model.getSpaceByWindowId(window.id);
 		if (space) {
-			this.model.updateWorkspace(space.id, toSpaceWorkspace(window.openedWorkspace));
+			this.model.updateWorkspace(space.id, this.toSpaceWorkspace(window.openedWorkspace));
 		}
 	}
 
@@ -544,9 +560,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	 * not end up as a separate window next to another revealed Space.
 	 *
 	 * A window has no configuration yet when it opens, so the replacement is
-	 * recognized when it loads the workspace of the crashed window. Windows
-	 * that open meanwhile for other workspaces, e.g. from New Window or the
-	 * command line, are left alone.
+	 * recognized when it loads the workspace of the crashed window, with the
+	 * same remote authority. Windows that open meanwhile for other workspaces,
+	 * e.g. from the command line, are left alone. An empty window that opens
+	 * at the same moment as the replacement of an empty Space cannot be told
+	 * apart from it.
 	 */
 	private onDidOpenWindow(window: ICodeWindow): void {
 		if (this.destroyedSpace) {
@@ -574,11 +592,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		this.logService.info(`[spaces] Space '${space.name}' (${space.id}) moved from crashed window ${destroyed.windowId} to window ${window.id}`);
 
 		if (space.state === 'active') {
-			if (destroyed.frame && window.win) {
+			if (destroyed.frame && window.win && !window.isFullScreen) {
 				applyFrame(window.win, destroyed.frame);
 			}
 		} else {
-			this.activate(space.id); // the replacement window opens visible
+			this.activate(space.id, { reveal: true }); // the replacement window opens visible
 		}
 	}
 
@@ -634,24 +652,28 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 
 	private isNativeTabsEnabled(): boolean {
-		return isMacintosh && this.configurationService.getValue<IWindowSettings | undefined>('window')?.nativeTabs === true;
+		return isMacintosh && this.getWindowSettings()?.nativeTabs === true;
+	}
+
+	private getWindowSettings(): IWindowSettings | undefined {
+		return this.configurationService.getValue<IWindowSettings | undefined>('window');
 	}
 
 	private isEnabled(): boolean {
 		return this.configurationService.getValue<boolean>(SPACES_ENABLED_SETTING) === true;
 	}
-}
 
-function toSpaceWorkspace(workspace: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | undefined): ISpaceWorkspace | undefined {
-	if (isSingleFolderWorkspaceIdentifier(workspace)) {
-		return { kind: 'folder', uri: workspace.uri };
+	private toSpaceWorkspace(workspace: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | undefined): ISpaceWorkspace | undefined {
+		if (isSingleFolderWorkspaceIdentifier(workspace)) {
+			return { kind: 'folder', uri: workspace.uri };
+		}
+
+		if (isWorkspaceIdentifier(workspace)) {
+			return { kind: isUntitledWorkspace(workspace.configPath, this.environmentMainService) ? 'untitledWorkspace' : 'workspace', uri: workspace.configPath };
+		}
+
+		return undefined;
 	}
-
-	if (isWorkspaceIdentifier(workspace)) {
-		return { kind: 'workspace', uri: workspace.configPath };
-	}
-
-	return undefined;
 }
 
 function captureFrame(win: electron.BrowserWindow): ISpaceFrame {

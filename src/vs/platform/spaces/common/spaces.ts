@@ -23,8 +23,9 @@ export type SpaceState = 'active' | 'inactive';
 
 /** The folder or multi-root workspace that is open in a Space. */
 export interface ISpaceWorkspace {
-	readonly kind: 'folder' | 'workspace';
-	/** The folder, or the `.code-workspace` file of a multi-root workspace. */
+	/** `untitledWorkspace`: a multi-root workspace that was not saved, e.g. created by adding a folder. */
+	readonly kind: 'folder' | 'workspace' | 'untitledWorkspace';
+	/** The folder, or the configuration file of a multi-root workspace. */
 	readonly uri: URI;
 }
 
@@ -147,11 +148,16 @@ export function getSpaceOfWindow(spaces: readonly ISpace[], windowId: number): I
 
 /**
  * The name of a Space without a custom name: the folder name, the name of the
- * `.code-workspace` file without its extension, or "Empty Space {n}".
+ * `.code-workspace` file without its extension, "Untitled (Workspace)" or
+ * "Empty Space {n}".
  */
 export function getDefaultSpaceName(workspace: ISpaceWorkspace | undefined, emptyIndex: number): string {
 	if (!workspace) {
 		return localize('emptySpaceName', "Empty Space {0}", emptyIndex);
+	}
+
+	if (workspace.kind === 'untitledWorkspace') {
+		return localize('untitledWorkspaceSpaceName', "Untitled (Workspace)");
 	}
 
 	const name = basename(workspace.uri);
