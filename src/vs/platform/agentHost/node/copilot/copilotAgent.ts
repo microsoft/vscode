@@ -1726,7 +1726,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (this._copilotApiService.onDidRefreshCopilotUser) {
 			this._register(this._copilotApiService.onDidRefreshCopilotUser(({ githubToken, context }) => {
 				if (this._githubCredentials.token === githubToken) {
-					this._applyRestrictedTelemetry({
+					this._applyRestrictedTelemetry(context && {
 						...context,
 						telemetryEndpoint: toRestrictedTelemetryEndpoint(context.telemetryEndpoint),
 					});

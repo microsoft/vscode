@@ -777,7 +777,7 @@ suite('CopilotApiService', () => {
 			const refreshed: { githubToken: string; restrictedTelemetryEnabled: boolean }[] = [];
 			disposables.add(service.onDidRefreshCopilotUser(e => refreshed.push({
 				githubToken: e.githubToken,
-				restrictedTelemetryEnabled: e.context.restrictedTelemetryEnabled,
+				restrictedTelemetryEnabled: e.context?.restrictedTelemetryEnabled === true,
 			})));
 
 			await service.resolveRestrictedTelemetryContext('gh-token');

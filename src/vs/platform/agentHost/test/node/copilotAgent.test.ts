@@ -8384,7 +8384,8 @@ suite('CopilotAgent', () => {
 	});
 
 	test('applies restricted telemetry on authentication when user discovery for the token is already cached', async () => {
-		const copilotApiService = disposables.add(new CopilotApiService(async () => new Response(JSON.stringify({
+		let rejectRefresh = false;
+		const copilotApiService = disposables.add(new CopilotApiService(async () => rejectRefresh ? new Response(null, { status: 403 }) : new Response(JSON.stringify({
 			access_type_sku: 'no_access',
 			analytics_tracking_id: 'tid-1',
 			restricted_telemetry: true,
@@ -8408,6 +8409,9 @@ suite('CopilotAgent', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual(enabledStates, [false, true]);
+		rejectRefresh = true;
+		await assert.rejects(copilotApiService.refreshCopilotUser('active-token', 'tid-1', 'free'));
+		assert.deepStrictEqual(enabledStates, [false, true, false]);
 	});
 
 	test('advertises Copilot as its display name', async () => {
