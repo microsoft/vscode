@@ -9,6 +9,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { LRUCache } from '../../../../../base/common/map.js';
 import { derived, observableSignalFromEvent, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
@@ -1174,6 +1175,16 @@ The change uses the current tool-approval policy. When approval is required, the
 		return appendDisableConditionsConfirmation(message, patch.disableConditions ?? existing.disableConditions, patch.enabled ?? existing.enabled);
 	}
 
+	/** Resolves the provider a create would target, or `undefined` while its destination cannot be established. */
+	resolveCreateProviderId(parameters: unknown, sessionResource: URI | undefined, originatingChatResource: URI | undefined, toolCallId: string): string | undefined {
+		try {
+			const proposal = this.parseProposal(parameters, sessionResource, originatingChatResource, toolCallId);
+			return proposal.kind === 'create' ? proposal.initialValues.target.providerId : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	private getCurrentSessionTarget(resource: URI | undefined): AutomationTarget | undefined {
 		if (!resource) {
 			return undefined;
@@ -1184,7 +1195,20 @@ The change uses the current tool-approval policy. When approval is required, the
 	}
 }
 
+interface IAutomationMutationScope {
+	readonly phase: 'prepare' | 'invoke';
+	readonly callId: string;
+	readonly parameters: unknown;
+	readonly sessionResource: URI | undefined;
+	readonly originatingChatResource: URI | undefined;
+	readonly resolveCreateProviderId: ((scope: IAutomationMutationScope) => string | undefined) | undefined;
+}
+
 export class AutomationTools extends Disposable {
+
+	/** Provider that owned each confirmed automation, keyed by tool call, so invocation can tell a removed provider from a missing automation. */
+	private readonly confirmedOwners = new LRUCache<string, string>(100);
+
 	constructor(
 		private readonly acquireProviders: (() => IDisposable) | undefined,
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
@@ -1199,18 +1223,26 @@ export class AutomationTools extends Disposable {
 			_serviceBrand: undefined,
 			runOnce: (automation, token) => this.runOnce(automation, token),
 		};
+		const configureTool = instantiationService.createInstance(ConfigureAutomationTool);
 		for (const tool of [
 			instantiationService.createInstance(ListAutomationsTool),
-			instantiationService.createInstance(ConfigureAutomationTool),
+			configureTool,
 			new RunAutomationTool(automationService, runner, configurationService),
 			instantiationService.createInstance(DeleteAutomationTool),
 		]) {
 			const mutation = tool.getToolData().id !== ListAutomationsToolId;
+			const resolveCreateProviderId = tool === configureTool
+				? (scope: IAutomationMutationScope) => configureTool.resolveCreateProviderId(scope.parameters, scope.sessionResource, scope.originatingChatResource, scope.callId)
+				: undefined;
 			this._register(toolsService.registerTool(tool.getToolData(), acquireProviders ? {
-				prepareToolInvocation: (context, token) => this.withProviders(token, mutation, context.parameters, () => tool.prepareToolInvocation(context, token)),
+				prepareToolInvocation: (context, token) => this.withProviders(token, mutation ? {
+					phase: 'prepare', callId: context.toolCallId, parameters: context.parameters, sessionResource: context.chatSessionResource, originatingChatResource: context.originatingChatResource, resolveCreateProviderId,
+				} : undefined, () => tool.prepareToolInvocation(context, token)),
 				invoke: async (invocation, countTokens, progress, token) => {
 					try {
-						return await this.withProviders(token, mutation, invocation.parameters, () => tool.invoke(invocation, countTokens, progress, token));
+						return await this.withProviders(token, mutation ? {
+							phase: 'invoke', callId: invocation.callId, parameters: invocation.parameters, sessionResource: invocation.context?.sessionResource, originatingChatResource: invocation.originatingChatResource, resolveCreateProviderId,
+						} : undefined, () => tool.invoke(invocation, countTokens, progress, token));
 					} catch (error) {
 						if (error instanceof AutomationUnavailableError) {
 							return automationToolError(error.message);
@@ -1222,11 +1254,11 @@ export class AutomationTools extends Disposable {
 		}
 	}
 
-	private async withProviders<T>(token: CancellationToken, mutation: boolean, parameters: unknown, run: () => Promise<T>): Promise<T> {
+	private async withProviders<T>(token: CancellationToken, scope: IAutomationMutationScope | undefined, run: () => Promise<T>): Promise<T> {
 		const hold = !token.isCancellationRequested && isAutomationsEnabled(this.configurationService) ? this.acquireProviders?.() : undefined;
 		try {
-			if (hold && mutation) {
-				await this.waitForMutationProviders(parameters, token);
+			if (hold && scope) {
+				await this.waitForMutationProviders(scope, token);
 			}
 			return await run();
 		} finally {
@@ -1234,26 +1266,38 @@ export class AutomationTools extends Disposable {
 		}
 	}
 
-	private async waitForMutationProviders(parameters: unknown, token: CancellationToken): Promise<void> {
-		const input = isRecord(parameters) ? parameters : undefined;
+	/**
+	 * Waits for the catalogue of the provider a mutation targets, or of every provider when the target is not yet known.
+	 * A provider that owned an automation at confirmation and is gone at invocation makes the automation unavailable, not missing.
+	 */
+	private async waitForMutationProviders(scope: IAutomationMutationScope, token: CancellationToken): Promise<void> {
+		const input = isRecord(scope.parameters) ? scope.parameters : undefined;
+		const automationId = typeof input?.automationId === 'string' ? input.automationId : undefined;
 		const target = isRecord(input?.target) ? input.target : undefined;
+		const explicitProviderId = typeof target?.providerId === 'string' ? target.providerId : undefined;
+		const confirmedOwner = automationId !== undefined && scope.phase === 'invoke' ? this.confirmedOwners.get(scope.callId) : undefined;
+		this.confirmedOwners.delete(scope.callId);
 		const providersChanged = observableSignalFromEvent(this, this.providersService.onDidChangeProviders);
-		const states = derived(this, reader => {
+		const readiness = derived(this, reader => {
 			providersChanged.read(reader);
 			const providers = this.providersService.getProviders().flatMap(provider =>
 				provider.automations && provider.automations.enabled?.read(reader) !== false ? [{ id: provider.id, store: provider.automations }] : []);
-			const owner = typeof input?.automationId === 'string'
-				? providers.find(provider => provider.store.automations.read(reader).some(automation => automation.id === input.automationId))?.id
-				: target?.providerId;
-			return providers.filter(provider => owner === undefined || provider.id === owner)
-				.map(provider => provider.store.catalogueState.read(reader));
+			const owner = automationId !== undefined
+				? confirmedOwner ?? providers.find(provider => provider.store.automations.read(reader).some(automation => automation.id === automationId))?.id
+				: explicitProviderId ?? scope.resolveCreateProviderId?.(scope);
+			const scoped = owner === undefined ? providers : providers.filter(provider => provider.id === owner);
+			return { owner, states: scoped.map(provider => provider.store.catalogueState.read(reader)) };
 		});
 		const cancellation = new CancellationTokenSource(token);
 		const timeout = disposableTimeout(() => cancellation.cancel(), 30_000);
 		try {
-			const settled = await waitForState(states, states => !states.includes('loading'), undefined, cancellation.token);
-			if ((typeof input?.automationId === 'string' || typeof target?.providerId === 'string') && settled.some(state => state !== 'ready')) {
+			const settled = await waitForState(readiness, state => !state.states.includes('loading'), undefined, cancellation.token);
+			const notReady = settled.states.some(state => state !== 'ready');
+			if (automationId !== undefined ? notReady || settled.states.length === 0 : explicitProviderId !== undefined && notReady) {
 				throw new AutomationUnavailableError(localize('automation.tool.providerNotReady', "Automation definitions could not be loaded from the selected Agent Host. List automations to check provider availability before trying again."));
+			}
+			if (automationId !== undefined && scope.phase === 'prepare' && settled.owner !== undefined) {
+				this.confirmedOwners.set(scope.callId, settled.owner);
 			}
 		} catch (error) {
 			if (cancellation.token.isCancellationRequested && !token.isCancellationRequested) {

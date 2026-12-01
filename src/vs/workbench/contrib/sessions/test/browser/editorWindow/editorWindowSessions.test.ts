@@ -43,7 +43,7 @@ import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../chat/common/automa
 import { ILanguageModelToolsService, IToolData, IToolImpl } from '../../../../chat/common/tools/languageModelToolsService.js';
 import { IAgentsViewProvidersService } from '../../../browser/agentsView/agentsViewProviders.js';
 import { AutomationRunner } from '../../../browser/automations/automationRunner.js';
-import { DeleteAutomationToolId, ListAutomationsToolId, RunAutomationToolId } from '../../../browser/automations/automationTools.js';
+import { ConfigureAutomationToolId, DeleteAutomationToolId, ListAutomationsToolId, RunAutomationToolId } from '../../../browser/automations/automationTools.js';
 import { ProviderAutomationService } from '../../../browser/automations/providerAutomationService.js';
 import { AgentHostFilterService } from '../../../browser/agentHostFilterService.js';
 import { AgentsWindowExtensionSuggestionsService, IAgentsWindowExtensionSuggestionsService } from '../../../browser/agentsWindowExtensionSuggestions.js';
@@ -75,6 +75,7 @@ import { IAgentFeedbackService } from '../../../browser/agentFeedback.js';
 import { IAquariumService } from '../../../browser/aquarium.js';
 import { ICodeReviewService } from '../../../browser/codeReviewService.js';
 import { ISessionActivityBarActivityService, SessionActivityBarActivityService } from '../../../common/sessionActivityBarActivityService.js';
+import { ISession } from '../../../../../services/sessions/common/session.js';
 import { IDiffEditorOptionsService } from '../../../../../services/editor/common/diffEditorOptionsService.js';
 import { DiffEditorOptionsService } from '../../../../../services/editor/browser/diffEditorOptionsService.js';
 import { EditorWindowSessionsHostLayout } from '../../../browser/editorWindow/editorWindowSessionsHostLayout.js';
@@ -216,10 +217,12 @@ suite('Editor window sessions services', () => {
 		});
 	});
 
-	function createColdAutomationTools() {
+	function createColdAutomationTools({ withCloud = false } = {}) {
 		const instantiationService = store.add(new TestInstantiationService());
 		const tools = new Map<string, IToolImpl>();
 		const catalogueState = observableValue<AutomationCatalogueState>('catalogue', 'loading');
+		const cloudCatalogueState = observableValue<AutomationCatalogueState>('cloudCatalogue', 'loading');
+		let localRegistered = true;
 		const automations = observableValue<readonly IAutomationDescriptor[]>('automations', []);
 		const completion = new DeferredPromise<void>();
 		const automation: IAutomationDescriptor = {
@@ -239,6 +242,19 @@ suite('Editor window sessions services', () => {
 				override readonly enabled = undefined;
 			}();
 		}();
+		const cloud = new class extends mock<ISessionsProvider>() {
+			override readonly id = 'cloud';
+			override readonly automations = new class extends mock<ISessionsProviderAutomations>() {
+				override readonly catalogueState = cloudCatalogueState;
+				override readonly automations = constObservable([]);
+				override readonly enabled = undefined;
+			}();
+		}();
+		const currentSession = new class extends mock<ISession>() {
+			override readonly providerId = 'local';
+			override readonly sessionType = 'copilot';
+			override readonly isQuickChat = constObservable(true);
+		}();
 		instantiationService.stub(IAgentsViewProvidersService, new class extends mock<IAgentsViewProvidersService>() {
 			override acquire() {
 				holds++;
@@ -257,7 +273,7 @@ suite('Editor window sessions services', () => {
 		}());
 		instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 			override readonly onDidChangeProviders = Event.None;
-			override getProviders() { return holds ? [provider] : []; }
+			override getProviders() { return holds ? [...localRegistered ? [provider] : [], ...withCloud ? [cloud] : []] : []; }
 		}());
 		instantiationService.stub(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() {
 			override registerTool(data: IToolData, tool: IToolImpl) {
@@ -288,20 +304,25 @@ suite('Editor window sessions services', () => {
 				};
 			}
 		}());
-		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() { }());
+		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
+			override getSession(resource: URI) { return resource.toString() === 'test:/chat' ? currentSession : undefined; }
+			override getSessionForChatResource() { return undefined; }
+		}());
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IScheduledChatsService, new class extends mock<IScheduledChatsService>() { }());
 		store.add(instantiationService.createInstance(EditorWindowAutomationToolsContribution));
 		return {
 			catalogueState,
+			cloudCatalogueState,
+			removeLocal: () => { localRegistered = false; },
 			completion,
 			snapshot: () => ({ holds, deleted }),
 			hydrate: () => transaction(tx => {
 				automations.set([automation], tx);
 				catalogueState.set('ready', tx);
 			}),
-			prepare: (id: string, token = CancellationToken.None) => tools.get(id)!.prepareToolInvocation!({
-				parameters: { automationId: automation.id }, toolCallId: 'call', chatSessionResource: URI.parse('test:/chat'),
+			prepare: (id: string, token = CancellationToken.None, parameters: object = { automationId: automation.id }) => tools.get(id)!.prepareToolInvocation!({
+				parameters, toolCallId: 'call', chatSessionResource: URI.parse('test:/chat'),
 			}, token),
 			invoke: (id: string, token = CancellationToken.None) => tools.get(id)!.invoke({
 				callId: 'call', toolId: id, parameters: { automationId: automation.id }, context: undefined,
@@ -360,6 +381,33 @@ suite('Editor window sessions services', () => {
 			});
 		});
 	}
+
+	test('waits only for the provider of the current session when creating there', () => runWithFakedTimers({}, async () => {
+		const fixture = createColdAutomationTools({ withCloud: true });
+		const start = Date.now();
+		const prepared = fixture.prepare(ConfigureAutomationToolId, CancellationToken.None, {
+			name: 'Review', prompt: 'Review the code', schedule: { interval: 'manual' }, target: { kind: 'currentSession' },
+		});
+		fixture.hydrate();
+		const result = await prepared;
+		assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, cloud: fixture.cloudCatalogueState.get(), title: result?.confirmationMessages?.title }, {
+			holds: 0, deleted: false, elapsed: 0, cloud: 'loading', title: 'Create Automation?',
+		});
+	}));
+
+	test('reports an automation whose provider is removed after confirmation as unavailable rather than missing', async () => {
+		const fixture = createColdAutomationTools({ withCloud: true });
+		fixture.cloudCatalogueState.set('ready', undefined);
+		const prepared = fixture.prepare(DeleteAutomationToolId);
+		fixture.hydrate();
+		await prepared;
+		fixture.removeLocal();
+		const result = await fixture.invoke(DeleteAutomationToolId);
+		assert.deepStrictEqual({ ...fixture.snapshot(), error: result.toolResultError }, {
+			holds: 0, deleted: false,
+			error: 'Automation definitions could not be loaded from the selected Agent Host. List automations to check provider availability before trying again.',
+		});
+	});
 
 	test('retains the provider for a dispatched run beyond the idle period until completion', () => runWithFakedTimers({}, async () => {
 		const fixture = createColdAutomationTools();
