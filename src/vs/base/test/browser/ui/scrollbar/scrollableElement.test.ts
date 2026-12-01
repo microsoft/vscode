@@ -4,7 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { getZoomFactor, isChrome, setZoomFactor } from '../../../../browser/browser.js';
+import { StandardWheelEvent } from '../../../../browser/mouseEvent.js';
 import { MouseWheelClassifier } from '../../../../browser/ui/scrollbar/scrollableElement.js';
+import { mainWindow } from '../../../../browser/window.js';
+import { isLinux } from '../../../../common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 export type IMouseWheelEvent = [number, number, number];
@@ -12,6 +16,32 @@ export type IMouseWheelEvent = [number, number, number];
 suite('MouseWheelClassifier', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	(isLinux && isChrome ? test : test.skip)('distinguishes a zoomed Linux wheel notch from fractional input with the same legacy delta', () => {
+		const zoom = 1.2 ** 4;
+		const previousZoom = getZoomFactor(mainWindow);
+		const classify = (pixels: number, legacyDelta: number, deltaMode: number = WheelEvent.DOM_DELTA_PIXEL) => {
+			const event = new class extends WheelEvent {
+				get wheelDelta() { return legacyDelta; }
+				get wheelDeltaY() { return legacyDelta; }
+				get wheelDeltaX() { return 0; }
+			}('wheel', { view: mainWindow, deltaY: pixels, deltaMode });
+			const classifier = new MouseWheelClassifier();
+			classifier.acceptStandardWheelEvent(new StandardWheelEvent(event));
+			return classifier.isPhysicalMouseWheel();
+		};
+		try {
+			setZoomFactor(zoom, mainWindow);
+			const notch = 120 / zoom;
+			assert.deepStrictEqual([
+				classify(notch, -57), classify(-notch, 57),
+				classify(57.01, -57), classify(notch, -32),
+				classify(notch, -57, WheelEvent.DOM_DELTA_LINE),
+			], [true, true, false, false, false]);
+		} finally {
+			setZoomFactor(previousZoom, mainWindow);
+		}
+	});
 
 	test('OSX - Apple Magic Mouse', () => {
 		const testData: IMouseWheelEvent[] = [
