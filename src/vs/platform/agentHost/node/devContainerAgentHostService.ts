@@ -836,6 +836,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	private async _getServerCacheMountArgs(connectionId: string, configuration: Promise<string>, token: CancellationToken): Promise<readonly string[]> {
 		if (!canEngineShareVolumes(this._getConnectionEngine(connectionId))) {
+			// Nothing else may wait for the configuration; the Dev Container CLI reports its errors when starting the container.
+			configuration.catch(error => this._logService.trace(`${LOG_PREFIX} Cannot read the Dev Container configuration`, error));
 			return [];
 		}
 		try {

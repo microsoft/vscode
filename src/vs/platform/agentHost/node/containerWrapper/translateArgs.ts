@@ -171,7 +171,8 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 			args.push('--cpus', defaults.cpus);
 		}
 	}
-	args.push('--progress', 'none', image, ...containerArgs);
+	// Apple's `create` has no progress option.
+	args.push(...command === 'run' ? ['--progress', 'none'] : [], image, ...containerArgs);
 	return {
 		args,
 		ignored,
