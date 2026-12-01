@@ -110,7 +110,7 @@ suite('ShellIntegrationAddon', () => {
 				// A POSIX path is never compared as a drive path
 				'\x1b]633;P;Cwd=/C:/x;\x07',
 				'\x1b]9;9;C:\\x\x07',
-				// oh-my-posh's OSC 7 in a UNC folder
+				// oh-my-posh's OSC 7 in a UNC folder names another path, so it doesn't keep the cwd trusted
 				'\x1b]633;P;Cwd=\\\\\\\\srv\\\\share\\\\x;\x07',
 				'\x1b]7;file://host/\\\\srv\\share\\x\x07',
 			]) {
@@ -128,7 +128,7 @@ suite('ShellIntegrationAddon', () => {
 				{ cwd: '/C:/x', isTrusted: true },
 				{ cwd: 'C:\\x', isTrusted: false },
 				{ cwd: '\\\\srv\\share\\x', isTrusted: true },
-				{ cwd: '/\\\\srv\\share\\x', isTrusted: true },
+				{ cwd: '/\\\\srv\\share\\x', isTrusted: false },
 			]);
 		});
 
