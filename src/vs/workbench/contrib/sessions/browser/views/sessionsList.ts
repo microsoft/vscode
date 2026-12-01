@@ -4769,13 +4769,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const disposables = new DisposableStore();
 		this._sessionContextMenuDisposables.value = disposables;
 		const menu = disposables.add(this.menuService.createMenu(Menus.SidebarSessionsNew, this.contextKeyService));
-		const groups: IAction[][] = menu.getActions().map(([, actions]) => actions.flatMap(action =>
-			action.id !== NEW_SESSION_GROUP_COMMAND_ID ? [action] : this.isInboxLayout() ? [] : [this.getCreateGroupAction()]));
-		// Without the Group editor, the New menu has no New Group...: the group's row is named inline
-		if (!this.canOpenWorkspaceEditor() && !this.isInboxLayout()) {
-			groups.push([this.getCreateGroupAction()]);
-		}
-		const actions = Separator.join(...groups);
+		// Exactly the New menu; without the Group editor it has no New Group..., and groups are created from a session's or a header's context menu
+		const actions = Separator.join(...menu.getActions().map(([, actions]) => actions.flatMap(action =>
+			action.id !== NEW_SESSION_GROUP_COMMAND_ID ? [action] : this.isInboxLayout() ? [] : [this.getCreateGroupAction()])));
 		if (actions.length === 0) {
 			this._sessionContextMenuDisposables.clear();
 			return;

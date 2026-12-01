@@ -834,12 +834,13 @@ suite('Sessions rename', () => {
 			if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
 				disposables.add(registerAction2(NewChatInSessionsWindowAction));
 			}
-			const menus = (separateNavigation: boolean) => {
+			const menus = (separateNavigation: boolean, editorAvailable = true) => {
 				const harness = createListHarness(disposables, [createTestSession('Session').session]);
 				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
-				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, SessionWorkspaceEditorAvailableContext, AGENT_HOST_ENABLED_CONTEXT_KEY]) {
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY]) {
 					key.bindTo(contextKeyService).set(true);
 				}
+				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);
 				harness.instantiationService.stub(IContextKeyService, contextKeyService);
 				const menuService = disposables.add(harness.instantiationService.createInstance(MenuService));
 				harness.instantiationService.stub(IMenuService, menuService);
@@ -865,10 +866,13 @@ suite('Sessions rename', () => {
 			};
 			const separate = menus(true);
 			const tree = menus(false);
+			// Without the Group editor, neither offers a workspace or a group
+			const noEditor = menus(true, false);
 
-			assert.deepStrictEqual({ separate: separate.emptySpace, tree: tree.emptySpace, sameAsNewMenu: [separate, tree].every(({ emptySpace, newMenu }) => emptySpace.join('|') === newMenu.join('|')) }, {
+			assert.deepStrictEqual({ separate: separate.emptySpace, tree: tree.emptySpace, noEditor: noEditor.emptySpace, sameAsNewMenu: [separate, tree, noEditor].every(({ emptySpace, newMenu }) => emptySpace.join('|') === newMenu.join('|')) }, {
 				separate: ['New Session', 'New Quick Chat', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
 				tree: ['New Session', 'New Quick Chat', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
+				noEditor: ['New Session', 'New Quick Chat', 'New Session in Folder...'],
 				sameAsNewMenu: true,
 			});
 		});
