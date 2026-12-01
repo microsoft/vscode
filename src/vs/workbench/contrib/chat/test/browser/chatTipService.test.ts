@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -749,7 +750,7 @@ suite('ChatTipService', () => {
 		const treatment = `config.${ChatConfiguration.ComputerUseTipEnabled}`;
 
 		/** Shows the welcome tip of a local Copilot agent host chat in an arm, with every other tip but `keep` dismissed. */
-		function pick(enabled: boolean, options?: { readonly availability?: string; readonly dismissed?: boolean; readonly keep?: string }) {
+		async function pick(enabled: boolean, options?: { readonly availability?: string; readonly dismissed?: boolean; readonly keep?: string }) {
 			configurationService = new class extends TestConfigurationService {
 				override inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
 					const inspected = super.inspect<T>(key, overrides);
@@ -765,26 +766,38 @@ suite('ChatTipService', () => {
 			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
 			const availability = contextKeyService.createKey<string>(ChatContextKeys.computerUseAvailability.key, options?.availability ?? 'off');
 			const service = createService();
-			return { service, availability, telemetry, tip: service.getWelcomeTip(contextKeyService)?.id };
+			// The tip is not eligible until the first read of its copy treatment finished.
+			await timeout(0);
+			const shown = service.getWelcomeTip(contextKeyService);
+			return { service, availability, telemetry, tip: shown?.id, message: shown?.content.value };
 		}
 
-		test('logs the trigger in both arms when the welcome pick lands on the tip, and only treatment shows it', () => {
+		/** Resolves the copy treatment to `copy`, and leaves every other treatment unassigned. */
+		function stubCopyTreatment(copy: Promise<string | undefined>): void {
+			instantiationService.stub(IWorkbenchAssignmentService, new class extends NullWorkbenchAssignmentService {
+				override async getTreatment<T extends string | number | boolean>(name: string): Promise<T | undefined> {
+					return name === 'chatComputerUseTipCopy' ? await copy as T | undefined : undefined;
+				}
+			});
+		}
+
+		test('logs the trigger in both arms when the welcome pick lands on the tip, and only treatment shows it', async () => {
 			const originalRandom = Math.random;
 			testDisposables.add(toDisposable(() => Math.random = originalRandom));
 			// Lands on the last of the remaining tips, which is the Computer Use tip while it is eligible.
 			Math.random = () => 0.9999;
-			const result = (enabled: boolean, options?: Parameters<typeof pick>[1]) => {
-				const { tip, telemetry } = pick(enabled, options);
+			const result = async (enabled: boolean, options?: Parameters<typeof pick>[1]) => {
+				const { tip, telemetry } = await pick(enabled, options);
 				return { tip, triggers: telemetry.triggers };
 			};
 
 			assert.deepStrictEqual({
-				treatment: result(true),
-				control: result(false),
-				treatmentAfterDismissal: result(true, { dismissed: true }),
-				controlWithAnotherTip: result(false, { keep: 'tip.attachFiles' }),
-				treatmentWhileOn: result(true, { availability: 'on', keep: 'tip.attachFiles' }),
-				controlWhileOn: result(false, { availability: 'on', keep: 'tip.attachFiles' }),
+				treatment: await result(true),
+				control: await result(false),
+				treatmentAfterDismissal: await result(true, { dismissed: true }),
+				controlWithAnotherTip: await result(false, { keep: 'tip.attachFiles' }),
+				treatmentWhileOn: await result(true, { availability: 'on', keep: 'tip.attachFiles' }),
+				controlWhileOn: await result(false, { availability: 'on', keep: 'tip.attachFiles' }),
 			}, {
 				treatment: { tip: 'tip.computerUse', triggers: [treatment] },
 				control: { tip: undefined, triggers: [treatment] },
@@ -795,15 +808,49 @@ suite('ChatTipService', () => {
 			});
 		});
 
-		test('never reaches the tip through navigation in either arm', () => {
-			const navigation = (enabled: boolean) => {
-				const { service, availability, telemetry, tip } = pick(enabled, { availability: 'on', keep: 'tip.attachFiles' });
+		test('never reaches the tip through navigation in either arm', async () => {
+			const navigation = async (enabled: boolean) => {
+				const { service, availability, telemetry, tip } = await pick(enabled, { availability: 'on', keep: 'tip.attachFiles' });
 				availability.set('off');
 				return { tip, hasMultipleTips: service.hasMultipleTips(), next: service.navigateToNextTip()?.id, previous: service.navigateToPreviousTip()?.id, triggers: telemetry.triggers };
 			};
 
 			const expected = { tip: 'tip.attachFiles', hasMultipleTips: false, next: undefined, previous: undefined, triggers: [] };
-			assert.deepStrictEqual({ treatment: navigation(true), control: navigation(false) }, { treatment: expected, control: expected });
+			assert.deepStrictEqual({ treatment: await navigation(true), control: await navigation(false) }, { treatment: expected, control: expected });
+		});
+
+		test('shows the copy that the treatment selects', async () => {
+			const messages: Record<string, string | undefined> = {};
+			for (const copy of [undefined, 'technical', 'plain', 'example', 'unknown']) {
+				stubCopyTreatment(Promise.resolve(copy));
+				messages[String(copy)] = (await pick(true)).message;
+			}
+
+			const technical = '**Tip:** Working with an app that has no CLI or API? [Turn on Computer Use](command:workbench.action.chat.turnOnComputerUse "Turn On Computer Use") so Copilot can click and type in it.';
+			assert.deepStrictEqual(messages, {
+				undefined: technical,
+				technical,
+				plain: '**Tip:** [Turn on Computer Use](command:workbench.action.chat.turnOnComputerUse "Turn On Computer Use") so Copilot can work in other apps, like Excel or Figma. It asks before using each app.',
+				example: '**Tip:** [Turn on Computer Use](command:workbench.action.chat.turnOnComputerUse "Turn On Computer Use"), then ask Copilot to "open my team deck in PowerPoint and fix any text that runs off the slide." It works in the app like you would.',
+				unknown: technical,
+			});
+		});
+
+		test('never picks the tip or logs the trigger in either arm until the copy treatment is read', async () => {
+			const arm = async (enabled: boolean) => {
+				const copy = new DeferredPromise<string | undefined>();
+				stubCopyTreatment(copy.p);
+				const { service, telemetry, tip } = await pick(enabled);
+				const pending = { tip, triggers: [...telemetry.triggers] };
+				await copy.complete(undefined);
+				await timeout(0);
+				return { pending, resolved: { tip: service.getWelcomeTip(contextKeyService)?.id, triggers: telemetry.triggers } };
+			};
+
+			assert.deepStrictEqual({ treatment: await arm(true), control: await arm(false) }, {
+				treatment: { pending: { tip: undefined, triggers: [] }, resolved: { tip: 'tip.computerUse', triggers: [treatment] } },
+				control: { pending: { tip: undefined, triggers: [] }, resolved: { tip: undefined, triggers: [treatment] } },
+			});
 		});
 	});
 

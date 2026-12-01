@@ -29,6 +29,8 @@ import { TipEligibilityTracker } from './chatTipEligibilityTracker.js';
 import { ChatTipExperiment, ChatTipTier, extractCommandIds, ITipBuildContext, ITipDefinition, TIP_CATALOG } from './chatTipCatalog.js';
 import { ChatTipStorageKeys, TipTrackingCommands } from './chatTipStorageKeys.js';
 import { IWorkbenchAssignmentService } from '../../../services/assignment/common/assignmentService.js';
+import { registerExperimentTreatments } from '../../../services/assignment/common/experimentTreatments.js';
+import { coalesce } from '../../../../base/common/arrays.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
 import { IChatWidgetService } from './chat.js';
 
@@ -264,6 +266,7 @@ export class ChatTipService extends Disposable implements IChatTipService {
 	private _tipsHiddenForSession = false;
 	private readonly _tipCommandListener = this._register(new MutableDisposable());
 	private readonly _experimentalTipMessages = new Map<string, string>();
+	private readonly _resolvedCopyTreatments = new Set<string>();
 
 	constructor(
 		@IProductService private readonly _productService: IProductService,
@@ -284,6 +287,18 @@ export class ChatTipService extends Disposable implements IChatTipService {
 		this._createSlashCommandsUsageTracker = this._register(new CreateSlashCommandsUsageTracker(this._chatService, this._storageService, () => this._contextKeyService));
 		this._fetchExperimentalTipMessages();
 		this._register(this._assignmentService.onDidRefetchAssignments(() => this._fetchExperimentalTipMessages()));
+		const copyTreatments = [...new Set(coalesce(TIP_CATALOG.map(tip => tip.copyTreatment)))];
+		this._register(registerExperimentTreatments(copyTreatments, 'ChatTips', values => {
+			copyTreatments.forEach((treatment, index) => {
+				const value = values[index];
+				if (value === undefined) {
+					this._experimentalTipMessages.delete(treatment);
+				} else {
+					this._experimentalTipMessages.set(treatment, value);
+				}
+				this._resolvedCopyTreatments.add(treatment);
+			});
+		}, this._assignmentService, this._logService));
 		this._register(this._chatEntitlementService.onDidChangeQuotaExceeded(() => {
 			if (this._chatEntitlementService.quotas.chat?.percentRemaining === 0 && this._shownTip) {
 				this.hideTip();
@@ -943,6 +958,10 @@ export class ChatTipService extends Disposable implements IChatTipService {
 	}
 
 	private _isEligible(tip: ITipDefinition, contextKeyService: IContextKeyService): boolean {
+		if (tip.copyTreatment !== undefined && !this._resolvedCopyTreatments.has(tip.copyTreatment)) {
+			this._logService.debug('#ChatTips: tip is not eligible until its copy treatment is resolved', tip.id, tip.copyTreatment);
+			return false;
+		}
 		if (tip.onlyWhenModelIds?.length) {
 			const currentModelId = this._getCurrentChatModelId(contextKeyService);
 			const isModelMatch = tip.onlyWhenModelIds.some(modelId => currentModelId === modelId || currentModelId.startsWith(`${modelId}-`));
