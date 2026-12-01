@@ -23,7 +23,9 @@ export class LinkedText {
 	}
 }
 
-const LINK_REGEX = /\[([^\]]+)\]\(((?:https?:\/\/|command:|file:)[^\)\s]+)(?: (["'])(.+?)(\3))?\)/gi;
+// The link target may contain parentheses as long as they are balanced, as in
+// `https://en.wikipedia.org/wiki/Rust_(programming_language)`.
+const LINK_REGEX = /\[([^\]]+)\]\(((?:https?:\/\/|command:|file:)(?:\([^()\s]*\)|[^\)\s])+)(?: (["'])(.+?)(\3))?\)/gi;
 
 export function parseLinkedText(text: string): LinkedText {
 	const result: LinkedTextNode[] = [];
