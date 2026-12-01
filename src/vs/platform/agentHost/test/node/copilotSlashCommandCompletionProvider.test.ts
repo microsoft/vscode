@@ -294,7 +294,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			assert.deepStrictEqual(items, []);
 		});
 
-		test('offers /sandbox policy while keeping other SDK sandbox subcommands hidden', async () => {
+		test('offers /sandbox grants and policy while keeping other SDK sandbox subcommands hidden', async () => {
 			const commands = new CopilotSlashCommandProvider(async () => [sandboxCommand], undefined, new NullLogService());
 			const provider = new CopilotSlashCommandCompletionProvider('copilotcli', {
 				getRuntimeSlashCommands: (_sessionId, options) => commands.getSlashCommands(options),
@@ -306,6 +306,18 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			}, { chat: undefined }, CancellationToken.None);
 
 			assert.deepStrictEqual(runtimeOnly(items), [{
+				insertText: '/sandbox grants ',
+				rangeStart: 0,
+				rangeEnd: 5,
+				attachment: {
+					type: MessageAttachmentKind.Simple,
+					label: 'sandbox grants',
+					_meta: {
+						command: 'sandbox',
+						description: 'List or remove sandbox path grants saved for this session',
+					},
+				},
+			}, {
 				insertText: '/sandbox policy ',
 				rangeStart: 0,
 				rangeEnd: 5,
@@ -355,10 +367,13 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			const commands = new CopilotSlashCommandProvider(async () => [sandboxCommand], undefined, new NullLogService());
 			assert.deepStrictEqual((await commands.getSlashCommands()).map(command => ({
 				name: command.name, input: command.input,
-			})), [{ name: 'sandbox', input: { hint: '', choices: [{ name: 'policy', description: 'Open the latest effective sandbox policy for this session in the editor' }] } }]);
+			})), [{ name: 'sandbox', input: { hint: '', choices: [
+				{ name: 'policy', description: 'Open the latest effective sandbox policy for this session in the editor' },
+				{ name: 'grants', description: 'List or remove sandbox path grants saved for this session' },
+			] } }]);
 		});
 
-		test('offers only policy even when the SDK only advertises configuration choices', async () => {
+		test('offers only the host choices even when the SDK advertises configuration choices', async () => {
 			const provider = new CopilotSlashCommandCompletionProvider('copilotcli', {
 				getRuntimeSlashCommands: async () => [{
 					...sandboxCommand,
@@ -368,7 +383,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			assert.deepStrictEqual((await provider.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/sand', offset: 5,
-			}, { chat: undefined }, CancellationToken.None)).map(item => item.insertText), ['/sandbox policy ']);
+			}, { chat: undefined }, CancellationToken.None)).map(item => item.insertText), ['/sandbox grants ', '/sandbox policy ']);
 		});
 
 		test('completes the policy argument and removes the old command', async () => {
@@ -389,7 +404,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				old: await complete('/sandbox-policy'),
 				resolvedOld: await commands.resolveSlashCommand('sandbox-policy'),
 			}, {
-				arguments: [{ insertText: '/sandbox policy ', rangeStart: 0, rangeEnd: 9 }],
+				arguments: [{ insertText: '/sandbox grants ', rangeStart: 0, rangeEnd: 9 }, { insertText: '/sandbox policy ', rangeStart: 0, rangeEnd: 9 }],
 				partial: [{ insertText: '/sandbox policy ', rangeStart: 0, rangeEnd: 10 }],
 				hidden: [],
 				old: [],

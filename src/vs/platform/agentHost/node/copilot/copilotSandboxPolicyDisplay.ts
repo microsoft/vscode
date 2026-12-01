@@ -20,7 +20,10 @@ export const copilotSandboxPolicyCommand: RuntimeSlashCommandInfo = {
 	allowDuringAgentExecution: true,
 	input: {
 		hint: '',
-		choices: [{ name: 'policy', description: localize('copilotSlashCommand.sandboxPolicy', "Open the latest effective sandbox policy for this session in the editor") }],
+		choices: [
+			{ name: 'policy', description: localize('copilotSlashCommand.sandboxPolicy', "Open the latest effective sandbox policy for this session in the editor") },
+			{ name: 'grants', description: localize('copilotSlashCommand.sandboxGrants', "List or remove sandbox path grants saved for this session") },
+		],
 	},
 };
 
