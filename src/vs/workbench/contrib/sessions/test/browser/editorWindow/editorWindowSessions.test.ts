@@ -7,7 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -65,7 +65,7 @@ import { EditorWindowSessionsProvidersService } from '../../../browser/editorWin
 import { ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
 import { IAgentHostFilterService } from '../../../common/agentHostFilter.js';
 import { ISessionComparisonService } from '../../../common/sessionComparison.js';
-import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
+import { ISessionsChangeEvent, ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { ISessionsProvider, ISessionsProviderAutomations } from '../../../common/sessionsProvider.js';
 import { EditorWindowAgentFeedbackService, EditorWindowAquariumService, EditorWindowCodeReviewService, EditorWindowCustomViewService, EditorWindowPinnedCanvasService } from '../../../browser/editorWindow/editorWindowNullServices.js';
 import { ISessionsChatViewStateService, SessionsChatViewStateService } from '../../../browser/chat/chatViewStateService.js';
@@ -217,9 +217,10 @@ suite('Editor window sessions services', () => {
 		});
 	});
 
-	function createColdAutomationTools({ withCloud = false } = {}) {
+	function createColdAutomationTools({ withCloud = false, sessionsListed = true } = {}) {
 		const instantiationService = store.add(new TestInstantiationService());
 		const tools = new Map<string, IToolImpl>();
+		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
 		const catalogueState = observableValue<AutomationCatalogueState>('catalogue', 'loading');
 		const cloudCatalogueState = observableValue<AutomationCatalogueState>('cloudCatalogue', 'loading');
 		let localRegistered = true;
@@ -309,8 +310,9 @@ suite('Editor window sessions services', () => {
 			}
 		}());
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
-			override getSession(resource: URI) { return resource.toString() === 'test:/chat' ? currentSession : undefined; }
-			override getSessionForChatResource(resource: URI) { return resource.toString() === 'test:/chat' ? { session: currentSession, chat: currentChat } : undefined; }
+			override readonly onDidChangeSessions = onDidChangeSessions.event;
+			override getSession(resource: URI) { return sessionsListed && resource.toString() === 'test:/chat' ? currentSession : undefined; }
+			override getSessionForChatResource(resource: URI) { return sessionsListed && resource.toString() === 'test:/chat' ? { session: currentSession, chat: currentChat } : undefined; }
 		}());
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IScheduledChatsService, new class extends mock<IScheduledChatsService>() {
@@ -321,6 +323,10 @@ suite('Editor window sessions services', () => {
 			catalogueState,
 			cloudCatalogueState,
 			removeLocal: () => { localRegistered = false; },
+			listSessions: () => {
+				sessionsListed = true;
+				onDidChangeSessions.fire({ added: [currentSession], removed: [], changed: [] });
+			},
 			completion,
 			snapshot: () => ({ holds, deleted }),
 			hydrate: () => transaction(tx => {
@@ -398,6 +404,33 @@ suite('Editor window sessions services', () => {
 		const result = await prepared;
 		assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, cloud: fixture.cloudCatalogueState.get(), title: result?.confirmationMessages?.title }, {
 			holds: 0, deleted: false, elapsed: 0, cloud: 'loading', title: 'Create Automation?',
+		});
+	}));
+
+	test('waits for the providers to list the current session before creating there', () => runWithFakedTimers({}, async () => {
+		const fixture = createColdAutomationTools({ withCloud: true, sessionsListed: false });
+		const start = Date.now();
+		const prepared = fixture.prepare(ConfigureAutomationToolId, CancellationToken.None, {
+			name: 'Review', prompt: 'Review the code', schedule: { interval: 'manual' }, target: { kind: 'currentSession' },
+		});
+		await timeout(1_000);
+		fixture.hydrate();
+		fixture.listSessions();
+		const result = await prepared;
+		assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, cloud: fixture.cloudCatalogueState.get(), title: result?.confirmationMessages?.title }, {
+			holds: 0, deleted: false, elapsed: 1_000, cloud: 'loading', title: 'Create Automation?',
+		});
+	}));
+
+	test('reports a current session that no provider lists after a bounded wait', () => runWithFakedTimers({}, async () => {
+		const fixture = createColdAutomationTools({ withCloud: true, sessionsListed: false });
+		const start = Date.now();
+		const prepared = fixture.prepare(ConfigureAutomationToolId, CancellationToken.None, {
+			name: 'Review', prompt: 'Review the code', schedule: { interval: 'manual' }, target: { kind: 'currentSession' },
+		});
+		const error = await prepared.then(() => undefined, (error: Error) => error.message);
+		assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, error }, {
+			holds: 0, deleted: false, elapsed: 30_000, error: 'The current session does not have a resolved automation target.',
 		});
 	}));
 

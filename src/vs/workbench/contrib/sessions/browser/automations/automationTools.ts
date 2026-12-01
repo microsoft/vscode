@@ -132,6 +132,9 @@ type IAutomationProposal =
 
 class AutomationToolInputError extends Error { }
 
+/** The calling conversation or session is named but not (yet) known to any provider, as while providers still list their sessions. */
+class AutomationContextUnresolvedError extends AutomationToolInputError { }
+
 class AutomationToolMutationBlockedError extends Error {
 	constructor(readonly result: IToolResult) {
 		super('Automation mutation blocked');
@@ -1164,32 +1167,34 @@ The change uses the current tool-approval policy. When approval is required, the
 		return appendDisableConditionsConfirmation(message, patch.disableConditions ?? existing.disableConditions, patch.enabled ?? existing.enabled);
 	}
 
-	/** Resolves the provider a create would target, or `undefined` while its destination cannot be established. */
 	/**
 	 * Resolves the provider a create targets without validating the rest of the request.
-	 * Returns `undefined` when the input does not describe a resolvable create; the result's
-	 * provider is `undefined` when a provider is only chosen later from the available ones.
+	 * Returns `undefined` when the input does not describe a resolvable create, and `'unresolvedContext'` when it targets
+	 * the calling conversation or session that no provider knows yet; the result's provider is `undefined` when a
+	 * provider is only chosen later from the available ones.
 	 */
-	resolveCreateDestination(parameters: unknown, sessionResource: URI | undefined, originatingChatResource: URI | undefined): { readonly providerId: string | undefined } | undefined {
+	resolveCreateDestination(parameters: unknown, sessionResource: URI | undefined, originatingChatResource: URI | undefined): { readonly providerId: string | undefined } | 'unresolvedContext' | undefined {
 		if (!isRecord(parameters) || parameters.automationId !== undefined) {
 			return undefined;
 		}
 		const interval = isRecord(parameters.schedule) && parameters.schedule.interval === 'once' ? 'once' : undefined;
 		try {
 			return { providerId: this.resolveDestination(parameters, undefined, interval, sessionResource, originatingChatResource).target?.providerId };
-		} catch {
-			return undefined;
+		} catch (error) {
+			return error instanceof AutomationContextUnresolvedError ? 'unresolvedContext' : undefined;
 		}
 	}
 
 	private resolveDestination(input: Record<string, unknown>, existing: IAutomationDescriptor | undefined, interval: AutomationInterval | undefined, sessionResource: URI | undefined, originatingChatResource: URI | undefined) {
 		const currentChat = originatingChatResource ? this.sessionsManagementService.getSessionForChatResource(originatingChatResource) : undefined;
-		const currentTarget = this.getCurrentSessionTarget(interval === 'once' ? originatingChatResource : sessionResource);
+		const contextResource = interval === 'once' ? originatingChatResource : sessionResource;
+		const currentTarget = this.getCurrentSessionTarget(contextResource);
 		const useCurrentChat = !existing && interval === 'once' && (input.target === undefined || isRecord(input.target) && input.target.kind === 'currentChat');
 		if (useCurrentChat && !currentChat) {
-			throw new AutomationToolInputError('The exact calling conversation could not be resolved. No new conversation will be created.');
+			const message = 'The exact calling conversation could not be resolved. No new conversation will be created.';
+			throw originatingChatResource ? new AutomationContextUnresolvedError(message) : new AutomationToolInputError(message);
 		}
-		const parsedTarget = parseTarget(input, existing, currentTarget);
+		const parsedTarget = parseTarget(input, existing, currentTarget, !!contextResource);
 		if (isRecord(input.target) && input.target.kind === 'currentChat' && !useCurrentChat) {
 			throw new AutomationToolInputError('"currentChat" is only supported when creating a one-time request.');
 		}
@@ -1216,7 +1221,7 @@ interface IAutomationMutationScope {
 	readonly parameters: unknown;
 	readonly sessionResource: URI | undefined;
 	readonly originatingChatResource: URI | undefined;
-	readonly resolveCreateDestination: ((scope: IAutomationMutationScope) => { readonly providerId: string | undefined } | undefined) | undefined;
+	readonly resolveCreateDestination: ((scope: IAutomationMutationScope) => { readonly providerId: string | undefined } | 'unresolvedContext' | undefined) | undefined;
 }
 
 export class AutomationTools extends Disposable {
@@ -1232,6 +1237,7 @@ export class AutomationTools extends Disposable {
 		@ISessionsProvidersService private readonly providersService: ISessionsProvidersService,
 		@IAutomationService automationService: IAutomationService,
 		@IAutomationRunner private readonly automationRunner: IAutomationRunner,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 	) {
 		super();
 		const runner: IAutomationRunner = {
@@ -1270,10 +1276,13 @@ export class AutomationTools extends Disposable {
 	}
 
 	private async withProviders<T>(token: CancellationToken, scope: IAutomationMutationScope | undefined, run: () => Promise<T>): Promise<T> {
-		const hold = !token.isCancellationRequested && isAutomationsEnabled(this.configurationService) ? this.acquireProviders?.() : undefined;
+		const acquire = !token.isCancellationRequested && isAutomationsEnabled(this.configurationService) ? this.acquireProviders : undefined;
+		const registered = acquire && scope ? new Set(this.providersService.getProviders()) : undefined;
+		const hold = acquire?.();
 		try {
-			if (hold && scope) {
-				await this.waitForMutationProviders(scope, token);
+			if (hold && scope && registered) {
+				const acquiredCold = this.providersService.getProviders().some(provider => !registered.has(provider));
+				await this.waitForMutationProviders(scope, acquiredCold, token);
 			}
 			return await run();
 		} finally {
@@ -1283,33 +1292,47 @@ export class AutomationTools extends Disposable {
 
 	/**
 	 * Waits for the catalogue of the provider a mutation targets, or of every provider when the target is not yet known.
-	 * A create whose destination cannot be resolved does not wait; the tool reports why.
+	 * When the providers were only just registered, a create targeting the calling conversation or session first waits for
+	 * a provider to list it. A create whose destination cannot otherwise be resolved does not wait; the tool reports why.
 	 * A provider that owned an automation at confirmation and is gone at invocation makes the automation unavailable, not missing.
 	 */
-	private async waitForMutationProviders(scope: IAutomationMutationScope, token: CancellationToken): Promise<void> {
+	private async waitForMutationProviders(scope: IAutomationMutationScope, acquiredCold: boolean, token: CancellationToken): Promise<void> {
 		const rawAutomationId = isRecord(scope.parameters) ? scope.parameters.automationId : undefined;
 		const automationId = typeof rawAutomationId === 'string' && rawAutomationId.trim() ? rawAutomationId.trim() : undefined;
-		const destination = automationId === undefined ? scope.resolveCreateDestination?.(scope) : undefined;
-		if (automationId === undefined && !destination) {
+		const resolveDestination = () => automationId === undefined ? scope.resolveCreateDestination?.(scope) : undefined;
+		const initialDestination = resolveDestination();
+		if (automationId === undefined && (!initialDestination || initialDestination === 'unresolvedContext' && !acquiredCold)) {
 			return;
 		}
 		const confirmedOwner = automationId !== undefined && scope.phase === 'invoke' ? this.confirmedOwners.get(scope.callId) : undefined;
 		this.confirmedOwners.delete(scope.callId);
 		const providersChanged = observableSignalFromEvent(this, this.providersService.onDidChangeProviders);
+		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
 		const readiness = derived(this, reader => {
 			providersChanged.read(reader);
+			let destination = initialDestination;
+			if (destination === 'unresolvedContext') {
+				sessionsChanged.read(reader);
+				destination = resolveDestination();
+				if (destination === 'unresolvedContext') {
+					return { contextPending: true, owner: undefined, states: [] };
+				}
+			}
 			const providers = this.providersService.getProviders().flatMap(provider =>
 				provider.automations && provider.automations.enabled?.read(reader) !== false ? [{ id: provider.id, store: provider.automations }] : []);
 			const owner = automationId !== undefined
 				? confirmedOwner ?? providers.find(provider => provider.store.automations.read(reader).some(automation => automation.id === automationId))?.id
 				: destination?.providerId;
+			if (automationId === undefined && !destination) {
+				return { contextPending: false, owner, states: [] };
+			}
 			const scoped = owner === undefined ? providers : providers.filter(provider => provider.id === owner);
-			return { owner, states: scoped.map(provider => provider.store.catalogueState.read(reader)) };
+			return { contextPending: false, owner, states: scoped.map(provider => provider.store.catalogueState.read(reader)) };
 		});
 		const cancellation = new CancellationTokenSource(token);
 		const timeout = disposableTimeout(() => cancellation.cancel(), 30_000);
 		try {
-			const settled = await waitForState(readiness, state => !state.states.includes('loading'), undefined, cancellation.token);
+			const settled = await waitForState(readiness, state => !state.contextPending && !state.states.includes('loading'), undefined, cancellation.token);
 			if (automationId !== undefined && (settled.states.length === 0 || settled.states.some(state => state !== 'ready'))) {
 				throw new AutomationUnavailableError(localize('automation.tool.providerNotReady', "Automation definitions could not be loaded from the selected Agent Host. List automations to check provider availability before trying again."));
 			}
@@ -1318,6 +1341,10 @@ export class AutomationTools extends Disposable {
 			}
 		} catch (error) {
 			if (cancellation.token.isCancellationRequested && !token.isCancellationRequested) {
+				if (readiness.get().contextPending) {
+					// No provider listed the calling conversation in time: let the tool report it as unresolved.
+					return;
+				}
 				throw new AutomationUnavailableError(localize('automation.tool.providerLoadingTimeout', "Automation definitions are still loading. List automations to check provider readiness before trying again."));
 			}
 			throw error;
@@ -1442,7 +1469,7 @@ function parseSchedule(input: Record<string, unknown>, existing: IAutomationSche
 	return { interval, scheduleHour, scheduleMinute, scheduleDay, ...(timeZone ? { timeZone } : {}) };
 }
 
-function parseTarget(input: Record<string, unknown>, existing: IAutomationDescriptor | undefined, currentTarget: AutomationTarget | undefined): AutomationTarget | undefined {
+function parseTarget(input: Record<string, unknown>, existing: IAutomationDescriptor | undefined, currentTarget: AutomationTarget | undefined, hasContext: boolean): AutomationTarget | undefined {
 	const value = readOptionalObject(input, 'target');
 	if (!value) {
 		return existing ? undefined : currentTarget;
@@ -1453,7 +1480,8 @@ function parseTarget(input: Record<string, unknown>, existing: IAutomationDescri
 	if (kind === 'currentSession' || kind === 'currentChat') {
 		assertPropertiesAbsent(value, ['folderUri', 'providerId', 'sessionTypeId', 'isolation', 'branch'], 'A currentSession target');
 		if (!currentTarget) {
-			throw new AutomationToolInputError('The current session does not have a resolved automation target.');
+			const message = 'The current session does not have a resolved automation target.';
+			throw hasContext ? new AutomationContextUnresolvedError(message) : new AutomationToolInputError(message);
 		}
 		return currentTarget;
 	}
