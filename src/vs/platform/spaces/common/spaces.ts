@@ -9,25 +9,38 @@ import { URI, UriComponents } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
-export const SPACES_ENABLED_SETTING = 'workbench.experimental.spaces.enabled';
+/**
+ * Application scoped setting that enables Spaces. It is read by the renderer
+ * (commands and UI) and by the main process, which rejects Space operations
+ * and turns all Spaces back into regular windows while it is off.
+ */
+export const SPACES_ENABLED_SETTING = 'workbench.spaces.enabled';
 
 export const SPACES_CHANNEL_NAME = 'spaces';
 
+/** Whether a Space is the visible one (`active`) or hidden and running in the background (`inactive`). */
 export type SpaceState = 'active' | 'inactive';
 
+/** The folder or multi-root workspace that is open in a Space. */
 export interface ISpaceWorkspace {
 	readonly kind: 'folder' | 'workspace';
+	/** The folder, or the `.code-workspace` file of a multi-root workspace. */
 	readonly uri: URI;
 }
 
+/** A Space: a regular window that is part of the application's Space group. */
 export interface ISpace {
+	/** Stable for the life of the Space, also when a crashed window is replaced. */
 	readonly id: string;
+	/** The custom name, or the name of the folder or workspace. */
 	readonly name: string;
 	/** Identifier of the window that hosts this Space. */
 	readonly windowId: number;
 	/** `undefined` for an empty Space. */
 	readonly workspace: ISpaceWorkspace | undefined;
+	/** Epoch milliseconds. */
 	readonly createdAt: number;
+	/** Epoch milliseconds; `0` until the Space is activated for the first time. */
 	readonly lastActiveAt: number;
 	readonly state: SpaceState;
 	/**
@@ -37,34 +50,55 @@ export interface ISpace {
 	readonly needsAttention: boolean;
 }
 
+/** The state of the Space group at one point in time. */
 export interface ISpacesSnapshot {
 	/** Spaces in creation order. */
 	readonly spaces: readonly ISpace[];
 	readonly activeSpaceId: string | undefined;
 }
 
+/** Outcome of an operation of `ICommonSpacesService`. */
 export const enum SpaceOperationResult {
 	Ok = 'ok',
+	/** The Space does not exist (anymore) or its window is gone. */
 	UnknownSpace = 'unknownSpace',
+	/** The window cannot be a Space: the Agents window, an extension development host or an extension test host. */
 	UnsupportedWindow = 'unsupportedWindow',
+	/** macOS: hiding a native full screen window leaves an empty desktop Space behind. */
 	NativeFullScreen = 'nativeFullScreen',
-	OpenFailed = 'openFailed'
+	/** macOS: native tabs (`window.nativeTabs`) group windows themselves. */
+	NativeTabs = 'nativeTabs',
+	/** The window could not be opened, or the window that opened cannot be a Space. */
+	OpenFailed = 'openFailed',
+	/** The `workbench.spaces.enabled` setting is off. */
+	Disabled = 'disabled'
 }
 
+/** Result of an operation of `ICommonSpacesService`. */
 export interface ISpaceOperationResult {
 	readonly result: SpaceOperationResult;
+	/** The affected Space when the operation succeeded. */
 	readonly space?: ISpace;
 }
 
 /**
- * Service surface shared by the main process implementation and the renderer
- * proxy. The main process variant receives the calling window id as first
- * argument (see `ISpacesMainService`).
+ * Spaces group several independent workbench windows behind one on-screen
+ * frame. Each Space is a regular window with its own renderer, extension
+ * host, terminals, storage and lifecycle. Only the active Space is visible;
+ * the others are hidden and keep running, and switching never reloads a
+ * window. There is one Space group per application.
+ *
+ * The main process implements this as `ISpacesMainService`. The renderer
+ * proxy (`ISpacesService`) passes its own window id as the calling window.
  */
 export interface ICommonSpacesService {
 
 	readonly _serviceBrand: undefined;
 
+	/**
+	 * Fires with the full snapshot on every change. Events are not replayed:
+	 * call `getSpaces` for the initial state.
+	 */
 	readonly onDidChangeSpaces: Event<ISpacesSnapshot>;
 
 	getSpaces(): Promise<ISpacesSnapshot>;
@@ -81,11 +115,13 @@ export interface ICommonSpacesService {
 	/** Adds the calling window as a Space without opening anything. */
 	addCurrentWindowAsSpace(): Promise<ISpaceOperationResult>;
 
+	/** Shows the Space in the frame of the active Space and hides the active Space. */
 	switchToSpace(spaceId: string): Promise<ISpaceOperationResult>;
 
 	/** Closes the Space's window through the regular window lifecycle (may be vetoed, e.g. for unsaved changes). */
 	closeSpace(spaceId: string): Promise<ISpaceOperationResult>;
 
+	/** Sets a custom name. A blank name restores the default name. */
 	renameSpace(spaceId: string, name: string): Promise<ISpaceOperationResult>;
 
 	/** Makes the calling window the active Space if it is a hidden Space. */
@@ -96,8 +132,19 @@ export interface ICommonSpacesService {
 }
 
 export const ISpacesService = createDecorator<ISpacesService>('spacesService');
+
+/** Renderer side of `ICommonSpacesService`, bound to the calling window. */
 export interface ISpacesService extends ICommonSpacesService { }
 
+/** The Space that is hosted by the given window, if any. */
+export function getSpaceOfWindow(spaces: readonly ISpace[], windowId: number): ISpace | undefined {
+	return spaces.find(space => space.windowId === windowId);
+}
+
+/**
+ * The name of a Space without a custom name: the folder name, the name of the
+ * `.code-workspace` file without its extension, or "Empty Space {n}".
+ */
 export function getDefaultSpaceName(workspace: ISpaceWorkspace | undefined, emptyIndex: number): string {
 	if (!workspace) {
 		return localize('emptySpaceName', "Empty Space {0}", emptyIndex);

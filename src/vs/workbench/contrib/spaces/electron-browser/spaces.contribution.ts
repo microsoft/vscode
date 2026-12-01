@@ -6,22 +6,27 @@
 import './media/spaces.css';
 import { $, append } from '../../../../base/browser/dom.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { status } from '../../../../base/browser/ui/aria/aria.js';
+import { IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { IAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { escapeIcons } from '../../../../base/common/iconLabels.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INativeHostService } from '../../../../platform/native/common/native.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { ISpace, ISpacesService, ISpacesSnapshot, SPACES_ENABLED_SETTING } from '../../../../platform/spaces/common/spaces.js';
+import { getSpaceOfWindow, ISpace, ISpacesService, ISpacesSnapshot, SPACES_ENABLED_SETTING } from '../../../../platform/spaces/common/spaces.js';
+import { hasNativeTitlebar } from '../../../../platform/window/common/window.js';
 import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
@@ -37,8 +42,9 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[SPACES_ENABLED_SETTING]: {
 			type: 'boolean',
 			default: false,
+			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
-			markdownDescription: localize('spaces.enabled', "Enables Spaces: several fully independent windows (own workspace, extension host, terminals and state) hosted behind one window frame. Switching Spaces keeps inactive Spaces running.")
+			markdownDescription: localize('spaces.enabled', "Controls whether Spaces are enabled. A Space is a complete window, with its own folder or workspace, extension host and terminals, that is shown in place of the current window. Only the active Space is visible; the others keep running in the background and use as much memory as separate windows. Spaces are not restored after a restart.")
 		}
 	}
 });
@@ -59,11 +65,7 @@ registerAction2(TitleBarSpacesPickerAction);
 
 //#endregion
 
-//#region Current Space tracking
-
-function getCurrentSpace(snapshot: ISpacesSnapshot | undefined, windowId: number): ISpace | undefined {
-	return snapshot?.spaces.find(space => space.windowId === windowId);
-}
+//#region Labels
 
 function getSpaceLabel(space: ISpace | undefined): string {
 	return space ? localize('spaces.label', "Space: {0}", space.name) : localize('spaces.noSpace', "Spaces");
@@ -77,6 +79,14 @@ function getAttentionLabel(count: number): string {
 	return count === 1 ? localize('spaces.attentionOne', "1 Space needs attention") : localize('spaces.attentionMany', "{0} Spaces need attention", count);
 }
 
+function getAriaLabel(space: ISpace | undefined, attentionCount: number): string {
+	const label = getSpaceLabel(space);
+
+	return attentionCount > 0
+		? localize({ key: 'spaces.ariaLabelAttention', comment: ['{0} is the label of the current Space, {1} says how many Spaces need attention'] }, "{0}, {1}", label, getAttentionLabel(attentionCount))
+		: label;
+}
+
 //#endregion
 
 //#region Title bar
@@ -85,6 +95,7 @@ class SpacesTitleBarWidget extends BaseActionViewItem {
 
 	private labelElement: HTMLElement | undefined;
 	private attentionElement: HTMLElement | undefined;
+	private hover: IManagedHover | undefined;
 
 	constructor(
 		action: IAction,
@@ -101,17 +112,16 @@ class SpacesTitleBarWidget extends BaseActionViewItem {
 
 		container.classList.add('spaces-titlebar-widget');
 		container.setAttribute('role', 'button');
-		container.setAttribute('aria-haspopup', 'listbox');
-		this._register(this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), container, localize('spaces.titleBarHover', "Switch Space")));
+		this.hover = this._register(this.hoverService.setupManagedHover(this.options.hoverDelegate ?? getDefaultHoverDelegate('element'), container, localize('spaces.titleBarHover', "Switch Space")));
 
-		append(container, $(`span.spaces-titlebar-widget-icon${ThemeIcon.asCSSSelector(Codicon.window)}`));
+		append(container, $(`span.spaces-titlebar-widget-icon${ThemeIcon.asCSSSelector(Codicon.windowCompact)}`, { 'aria-hidden': 'true' }));
 		this.labelElement = append(container, $('span.spaces-titlebar-widget-label'));
-		this.attentionElement = append(container, $(`span.spaces-titlebar-widget-attention${ThemeIcon.asCSSSelector(Codicon.bellDot)}`));
-		append(container, $(`span.spaces-titlebar-widget-chevron${ThemeIcon.asCSSSelector(Codicon.chevronDown)}`));
+		this.attentionElement = append(container, $(`span.spaces-titlebar-widget-attention${ThemeIcon.asCSSSelector(Codicon.reportQuestion)}`, { 'aria-hidden': 'true' }));
+		append(container, $(`span.spaces-titlebar-widget-chevron${ThemeIcon.asCSSSelector(Codicon.chevronDownCompact)}`, { 'aria-hidden': 'true' }));
 
 		this.update(undefined);
 		this._register(this.spacesService.onDidChangeSpaces(snapshot => this.update(snapshot)));
-		this.spacesService.getSpaces().then(snapshot => this.update(snapshot));
+		this.spacesService.getSpaces().then(snapshot => this.update(snapshot), onUnexpectedError);
 	}
 
 	private update(snapshot: ISpacesSnapshot | undefined): void {
@@ -119,11 +129,14 @@ class SpacesTitleBarWidget extends BaseActionViewItem {
 			return;
 		}
 
-		const label = getSpaceLabel(getCurrentSpace(snapshot, this.nativeHostService.windowId));
+		const space = getSpaceOfWindow(snapshot?.spaces ?? [], this.nativeHostService.windowId);
 		const attentionCount = getAttentionCount(snapshot);
-		this.labelElement.textContent = label;
+		this.labelElement.textContent = getSpaceLabel(space);
 		this.attentionElement.style.display = attentionCount > 0 ? '' : 'none';
-		this.element.setAttribute('aria-label', attentionCount > 0 ? `${label}, ${getAttentionLabel(attentionCount)}` : label);
+		this.element.setAttribute('aria-label', getAriaLabel(space, attentionCount));
+		this.hover?.update(attentionCount > 0
+			? localize({ key: 'spaces.titleBarHoverAttention', comment: ['{0} says how many Spaces need attention'] }, "Switch Space ({0})", getAttentionLabel(attentionCount))
+			: localize('spaces.titleBarHover', "Switch Space"));
 	}
 }
 
@@ -147,7 +160,7 @@ registerWorkbenchContribution2(SpacesTitleBarContribution.ID, SpacesTitleBarCont
 
 //#endregion
 
-//#region Status bar and dialog guard
+//#region Status bar, announcements and dialog guard
 
 class SpacesStatusContribution extends Disposable implements IWorkbenchContribution {
 
@@ -158,6 +171,7 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 
 	private snapshot: ISpacesSnapshot | undefined;
 	private shutdownRequested = false;
+	private lastAttentionCount = 0;
 
 	constructor(
 		@ISpacesService private readonly spacesService: ISpacesService,
@@ -181,6 +195,8 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		if (!this.configurationService.getValue<boolean>(SPACES_ENABLED_SETTING)) {
 			this.enablementListeners.clear();
 			this.statusEntry.clear();
+			this.snapshot = undefined;
+			this.lastAttentionCount = 0;
 			return;
 		}
 
@@ -191,22 +207,29 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		const store = this.enablementListeners.value = new DisposableStore();
 
 		store.add(this.spacesService.onDidChangeSpaces(snapshot => this.updateStatus(snapshot)));
-		this.spacesService.getSpaces().then(snapshot => this.updateStatus(snapshot));
+		this.spacesService.getSpaces().then(snapshot => this.updateStatus(snapshot), onUnexpectedError);
 
 		// A dialog in a hidden Space is invisible. When the Space is asked to shut
 		// down (e.g. on quit, asking about unsaved changes) show it first; otherwise
 		// mark it as needing attention in the Spaces UI of the visible Space.
 		store.add(this.lifecycleService.onBeforeShutdown(() => this.shutdownRequested = true));
-		store.add(this.lifecycleService.onShutdownVeto(() => this.shutdownRequested = false));
+		store.add(this.lifecycleService.onShutdownVeto(() => {
+			this.shutdownRequested = false;
+
+			// A cancelled quit must not leave the application with hidden windows only
+			if (this.snapshot && !this.snapshot.activeSpaceId) {
+				this.spacesService.revealCurrentSpace().catch(onUnexpectedError);
+			}
+		}));
 		store.add(this.dialogService.onWillShowDialog(() => {
-			if (getCurrentSpace(this.snapshot, this.nativeHostService.windowId)?.state !== 'inactive') {
+			if (getSpaceOfWindow(this.snapshot?.spaces ?? [], this.nativeHostService.windowId)?.state !== 'inactive') {
 				return;
 			}
 
 			if (this.shutdownRequested) {
-				this.spacesService.revealCurrentSpace();
+				this.spacesService.revealCurrentSpace().catch(onUnexpectedError);
 			} else {
-				this.spacesService.requestAttention();
+				this.spacesService.requestAttention().catch(onUnexpectedError);
 			}
 		}));
 	}
@@ -218,21 +241,36 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 
 		this.snapshot = snapshot;
 
-		const current = getCurrentSpace(snapshot, this.nativeHostService.windowId);
+		const current = getSpaceOfWindow(snapshot.spaces, this.nativeHostService.windowId);
 		const attentionCount = getAttentionCount(snapshot);
+
+		// Screen readers learn about Spaces that start to need attention from the visible Space
+		if (attentionCount > this.lastAttentionCount && current?.state === 'active') {
+			status(getAttentionLabel(attentionCount));
+		}
+		this.lastAttentionCount = attentionCount;
+
+		// The title bar widget is the entry point. The status bar entry is only
+		// shown with the native title bar, where the widget cannot be shown.
+		if (!hasNativeTitlebar(this.configurationService)) {
+			this.statusEntry.clear();
+			return;
+		}
+
+		const label = escapeIcons(getSpaceLabel(current));
 		const text = attentionCount > 0
-			? `$(${Codicon.window.id}) ${getSpaceLabel(current)} $(${Codicon.bellDot.id}) ${attentionCount}`
-			: `$(${Codicon.window.id}) ${getSpaceLabel(current)}`;
+			? `$(${Codicon.window.id}) ${label} $(${Codicon.reportQuestion.id}) ${attentionCount}`
+			: `$(${Codicon.window.id}) ${label}`;
 		const tooltip = [
 			current
-				? localize('spaces.statusTooltip', "{0} of {1} Spaces. Click to switch.", snapshot.spaces.indexOf(current) + 1, snapshot.spaces.length)
-				: localize('spaces.statusTooltipNone', "Spaces: open folders as independent Spaces in this window frame."),
+				? localize('spaces.statusTooltip', "Space {0} of {1}", snapshot.spaces.indexOf(current) + 1, snapshot.spaces.length)
+				: localize('spaces.statusTooltipNone', "Open a folder as a new Space to switch between workspaces in this window."),
 			...(attentionCount > 0 ? [getAttentionLabel(attentionCount)] : [])
 		].join('\n');
 		const entry = {
 			name: localize('spaces.statusName', "Spaces"),
 			text,
-			ariaLabel: attentionCount > 0 ? `${getSpaceLabel(current)}, ${getAttentionLabel(attentionCount)}` : getSpaceLabel(current),
+			ariaLabel: getAriaLabel(current, attentionCount),
 			tooltip,
 			command: SpacesCommandId.SwitchSpace
 		};
@@ -240,7 +278,8 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		if (this.statusEntry.value) {
 			this.statusEntry.value.update(entry);
 		} else {
-			this.statusEntry.value = this.statusbarService.addEntry(entry, 'status.workbench.spaces', StatusbarAlignment.LEFT, 10000);
+			// Left of the folder location (10000.1) and source control (10000) entries
+			this.statusEntry.value = this.statusbarService.addEntry(entry, 'status.workbench.spaces', StatusbarAlignment.LEFT, 10000.2);
 		}
 	}
 }

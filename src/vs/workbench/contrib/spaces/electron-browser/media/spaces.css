@@ -6,19 +6,25 @@
 .monaco-workbench .spaces-titlebar-widget {
 	display: inline-flex;
 	align-items: center;
-	gap: 4px;
+	gap: var(--vscode-spacing-size40);
 	height: 22px;
-	max-width: 260px;
-	padding: 0 6px;
-	border-radius: 5px;
+	max-width: 200px;
+	padding: 0 var(--vscode-spacing-size60);
+	border-radius: var(--vscode-cornerRadius-medium);
 	cursor: pointer;
 	color: var(--vscode-titleBar-activeForeground);
 	-webkit-app-region: no-drag;
 	white-space: nowrap;
 }
 
+.monaco-workbench .part.titlebar.inactive .spaces-titlebar-widget {
+	color: var(--vscode-titleBar-inactiveForeground);
+}
+
 .monaco-workbench .spaces-titlebar-widget:hover {
 	background-color: var(--vscode-toolbar-hoverBackground);
+	outline: 1px dashed var(--vscode-toolbar-hoverOutline);
+	outline-offset: -1px;
 }
 
 .monaco-workbench .spaces-titlebar-widget:focus-visible {
@@ -33,9 +39,9 @@
 
 .monaco-workbench .spaces-titlebar-widget > .codicon {
 	flex: 0 0 auto;
-	font-size: 14px;
+	font-size: var(--vscode-codiconFontSize-compact);
 }
 
 .monaco-workbench .spaces-titlebar-widget > .spaces-titlebar-widget-attention {
-	color: var(--vscode-activityBarBadge-background);
+	color: var(--vscode-notificationsWarningIcon-foreground);
 }

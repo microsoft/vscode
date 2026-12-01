@@ -15,15 +15,19 @@ import { IEnvironmentMainService } from '../../environment/electron-main/environ
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILifecycleMainService } from '../../lifecycle/electron-main/lifecycleMainService.js';
 import { ILogService } from '../../log/common/log.js';
-import { useNativeFullScreen } from '../../window/common/window.js';
+import { IWindowSettings, useNativeFullScreen } from '../../window/common/window.js';
 import { ICodeWindow } from '../../window/electron-main/window.js';
 import { IWindowsMainService, OpenContext } from '../../windows/electron-main/windows.js';
 import { ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
-import { ICommonSpacesService, ISpaceOperationResult, ISpacesSnapshot, ISpaceWorkspace, SpaceOperationResult } from '../common/spaces.js';
+import { ICommonSpacesService, ISpaceOperationResult, ISpacesSnapshot, ISpaceWorkspace, SPACES_ENABLED_SETTING, SpaceOperationResult } from '../common/spaces.js';
 import { SpacesModel } from '../common/spacesModel.js';
 
 export const ISpacesMainService = createDecorator<ISpacesMainService>('spacesMainService');
 
+/**
+ * Main process side of `ICommonSpacesService`: every method first takes the id
+ * of the calling window (`undefined` when called from the main process).
+ */
 export interface ISpacesMainService extends AddFirstParameterToFunctions<ICommonSpacesService, Promise<unknown> /* only methods, not events */, number | undefined /* window ID */> { }
 
 interface ISpaceFrame {
@@ -40,6 +44,12 @@ interface ISpaceFrame {
  * (bound to window load/close in `WindowUtilityProcess`), terminals (killed
  * only on renderer shutdown) and all workbench state of inactive Spaces stay
  * alive.
+ *
+ * There is one Space group per application and windows only join it through
+ * Spaces commands. The service is created at startup to serve the `spaces`
+ * channel and holds no windows until one is added to a Space. While
+ * `workbench.spaces.enabled` is off, operations return `Disabled`; turning
+ * the setting off shows every Space window again and empties the group.
  */
 export class SpacesMainService extends Disposable implements ISpacesMainService {
 
@@ -65,6 +75,13 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	 */
 	private destroyedSpace: { readonly spaceId: string; readonly windowId: number; readonly frame: ISpaceFrame | undefined } | undefined;
 
+	/**
+	 * Set when a hidden Space had to be revealed while quitting, e.g. to ask
+	 * about unsaved changes. Other Spaces may be waiting with a prompt too, so
+	 * the next Space is shown when the revealed one closes.
+	 */
+	private revealedDuringQuit = false;
+
 	constructor(
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
 		@IAuxiliaryWindowsMainService private readonly auxiliaryWindowsMainService: IAuxiliaryWindowsMainService,
@@ -77,6 +94,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 		this._register(this.model.onDidChange(() => this._onDidChangeSpaces.fire(this.model.snapshot())));
 		this._register(this.windowsMainService.onDidOpenWindow(window => this.onDidOpenWindow(window)));
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(SPACES_ENABLED_SETTING) && !this.isEnabled()) {
+				this.dissolve();
+			}
+		}));
 	}
 
 	async getSpaces(windowId: number | undefined): Promise<ISpacesSnapshot> {
@@ -84,9 +106,19 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 
 	async addCurrentWindowAsSpace(windowId: number | undefined): Promise<ISpaceOperationResult> {
+		if (!this.isEnabled()) {
+			return { result: SpaceOperationResult.Disabled };
+		}
+
 		const window = this.getSupportedWindow(windowId);
 		if (!window) {
 			return { result: SpaceOperationResult.UnsupportedWindow };
+		}
+
+		const activeWindow = this.getActiveSpaceWindow();
+		const blocked = this.getBlockingResult(activeWindow !== window ? [activeWindow] : []);
+		if (blocked) {
+			return { result: blocked };
 		}
 
 		return this.adoptAsActiveSpace(window);
@@ -120,6 +152,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 
 	async switchToSpace(windowId: number | undefined, spaceId: string): Promise<ISpaceOperationResult> {
+		if (!this.isEnabled()) {
+			return { result: SpaceOperationResult.Disabled };
+		}
+
 		return this.activate(spaceId);
 	}
 
@@ -138,7 +174,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 		// Regular window close: goes through the lifecycle and may be vetoed.
 		// Removal and activation of the next Space happen in `onDidCloseWindow`.
-		window.win.close();
+		window.close();
 
 		return { result: SpaceOperationResult.Ok, space };
 	}
@@ -154,6 +190,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	async revealCurrentSpace(windowId: number | undefined): Promise<void> {
 		const space = typeof windowId === 'number' ? this.model.getSpaceByWindowId(windowId) : undefined;
 		if (space && space.state !== 'active') {
+			if (this.lifecycleMainService.quitRequested) {
+				this.revealedDuringQuit = true;
+			}
+
 			this.activate(space.id);
 		}
 	}
@@ -172,15 +212,18 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 
 	private async openAsSpace(callerWindowId: number | undefined, open: () => Promise<ICodeWindow[]>): Promise<ISpaceOperationResult> {
+		if (!this.isEnabled()) {
+			return { result: SpaceOperationResult.Disabled };
+		}
 
-		// Hiding a native fullscreen window leaves an empty desktop behind on macOS
-		const activeWindow = this.getActiveSpaceWindow();
-		if (activeWindow && this.isInNativeFullScreen(activeWindow)) {
-			return { result: SpaceOperationResult.NativeFullScreen };
+		// Both the active Space and the calling window are hidden once the new Space is shown
+		const callerWindow = this.getSupportedWindow(callerWindowId);
+		const blocked = this.getBlockingResult([this.getActiveSpaceWindow(), callerWindow]);
+		if (blocked) {
+			return { result: blocked };
 		}
 
 		// The window that runs the first Spaces command becomes a Space itself
-		const callerWindow = this.getSupportedWindow(callerWindowId);
 		if (callerWindow) {
 			const adoption = this.adoptAsActiveSpace(callerWindow);
 			if (adoption.result !== SpaceOperationResult.Ok) {
@@ -199,13 +242,34 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 
 	/**
-	 * Adds the window as Space and makes it the active one without moving it:
-	 * the window keeps its own frame and the previously active Space is hidden.
+	 * Returns why Space windows cannot be hidden right now, if they cannot.
+	 * @param windowsToHide the windows that the operation would hide
+	 */
+	private getBlockingResult(windowsToHide: ReadonlyArray<ICodeWindow | undefined>): SpaceOperationResult | undefined {
+
+		// Native tabs group windows in one OS frame themselves
+		if (isMacintosh && this.configurationService.getValue<IWindowSettings | undefined>('window')?.nativeTabs === true) {
+			return SpaceOperationResult.NativeTabs;
+		}
+
+		// Hiding a native full screen window leaves an empty desktop behind on macOS
+		if (windowsToHide.some(window => window && this.isInNativeFullScreen(window))) {
+			return SpaceOperationResult.NativeFullScreen;
+		}
+
+		return undefined;
+	}
+
+	/**
+	 * Adds the window as Space and makes it the active one. A window that joins
+	 * keeps its own frame and the previously active Space is hidden; a window
+	 * that already is a hidden Space takes over the frame of the active Space.
 	 */
 	private adoptAsActiveSpace(window: ICodeWindow): ISpaceOperationResult {
+		const isNewSpace = !this.model.getSpaceByWindowId(window.id);
 		const space = this.adopt(window);
 
-		return this.activate(space.id, { keepTargetFrame: true });
+		return this.activate(space.id, { keepTargetFrame: isNewSpace });
 	}
 
 	private adopt(window: ICodeWindow) {
@@ -215,7 +279,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 
 		const space = this.model.add({ windowId: window.id, workspace: toSpaceWorkspace(window.openedWorkspace) });
-		this.logService.info(`[spaces] window ${window.id} added as Space '${space.name}' (${space.id})`);
+		this.logService.trace(`[spaces] window ${window.id} added as Space '${space.name}' (${space.id})`);
 
 		this.registerWindowListeners(window, space.id);
 
@@ -224,12 +288,13 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 	private registerWindowListeners(window: ICodeWindow, spaceId: string): void {
 		const disposables = new DisposableStore();
+		this.windowListeners.set(window.id, disposables);
 
 		// A hidden Space that gets focused by any other route (window switcher,
 		// opening a file into it, dock, CLI) becomes the active Space. Programmatic
 		// focus of a hidden window emits no Electron events on macOS, so listen
-		// on the window's own focus request; the native `focus` event covers
-		// the user focusing the window directly.
+		// on the window's own focus request; the native `focus` and `show` events
+		// cover the user focusing the window and code that shows it directly.
 		disposables.add(window.onWillFocus(() => this.onDidRevealWindow(window)));
 
 		// Attention requests (dock bounce / taskbar flash, e.g. chat waiting for
@@ -239,6 +304,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		const win = window.win;
 		if (win) {
 			disposables.add(Event.fromNodeEventEmitter(win, 'focus')(() => this.onDidRevealWindow(window)));
+			disposables.add(Event.fromNodeEventEmitter(win, 'show')(() => this.onDidRevealWindow(window)));
 
 			// Remember the frame before the window is destroyed so the next Space can take its place
 			disposables.add(Event.fromNodeEventEmitter(win, 'close')(() => {
@@ -253,8 +319,6 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}));
 		disposables.add(window.onWillLoad(e => this.model.updateWorkspace(spaceId, toSpaceWorkspace(e.workspace))));
 		disposables.add(window.onDidClose(() => this.onDidCloseWindow(window.id)));
-
-		this.windowListeners.set(window.id, disposables);
 	}
 
 	private activate(spaceId: string, options?: { keepTargetFrame?: boolean }): ISpaceOperationResult {
@@ -282,8 +346,9 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 		const previousWin = previousWindow?.win && !previousWindow.win.isDestroyed() ? previousWindow.win : undefined;
 
-		// Update the model first: the `show` and `focus` events fired below
-		// must see the target as already active
+		// Update the model first: the `show` and `focus` events and the
+		// `onWillFocus` call fired below re-enter `onDidRevealWindow`, which
+		// must see the target as already active and do nothing
 		const activation = this.model.activate(target.id);
 		this.logService.trace(`[spaces] switching from '${activation?.previous?.name}' to '${target.name}'`);
 
@@ -309,6 +374,34 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 
 		return { result: SpaceOperationResult.Ok, space: this.model.getSpace(target.id) };
+	}
+
+	/**
+	 * Turns every Space back into a regular, visible window, e.g. when the
+	 * setting is turned off.
+	 */
+	private dissolve(): void {
+		const spaces = this.model.snapshot().spaces;
+		if (spaces.length === 0) {
+			return;
+		}
+
+		for (const space of spaces) {
+			this.windowListeners.deleteAndDispose(space.windowId);
+			this.showAuxiliaryWindows(space.windowId);
+
+			const win = this.windowsMainService.getWindowById(space.windowId)?.win;
+			if (win && !win.isDestroyed() && !win.isVisible()) {
+				win.showInactive();
+			}
+
+			this.model.remove(space.id);
+		}
+
+		this.lastFrame = undefined;
+		this.destroyedSpace = undefined;
+		this.revealedDuringQuit = false;
+		this.logService.info(`[spaces] Spaces turned off, ${spaces.length} window(s) shown again`);
 	}
 
 	/**
@@ -396,10 +489,16 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 
 		const removal = this.model.remove(space.id);
-		this.logService.info(`[spaces] Space '${space.name}' (${space.id}) closed`);
+		this.logService.trace(`[spaces] Space '${space.name}' (${space.id}) closed`);
 
-		// Do not flash hidden Spaces while the application is quitting
-		if (removal?.nextActiveSpace && !this.lifecycleMainService.quitRequested) {
+		// Do not flash hidden Spaces while the application is quitting, unless a
+		// hidden Space had to be revealed for a prompt: others may be waiting too
+		const quitting = this.lifecycleMainService.quitRequested;
+		if (!quitting) {
+			this.revealedDuringQuit = false;
+		}
+
+		if (removal?.nextActiveSpace && (!quitting || this.revealedDuringQuit)) {
 			this.activate(removal.nextActiveSpace.id);
 		}
 	}
@@ -425,6 +524,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 	private isInNativeFullScreen(window: ICodeWindow): boolean {
 		return isMacintosh && window.isFullScreen && useNativeFullScreen(this.configurationService);
+	}
+
+	private isEnabled(): boolean {
+		return this.configurationService.getValue<boolean>(SPACES_ENABLED_SETTING) === true;
 	}
 }
 

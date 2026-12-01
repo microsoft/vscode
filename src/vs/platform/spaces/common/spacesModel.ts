@@ -9,17 +9,20 @@ import { isEqual } from '../../../base/common/resources.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { getDefaultSpaceName, ISpace, ISpacesSnapshot, ISpaceWorkspace } from './spaces.js';
 
+/** The window and workspace of a Space that is added to the model. */
 export interface ISpaceInit {
 	readonly windowId: number;
 	readonly workspace?: ISpaceWorkspace;
 }
 
+/** Result of activating a Space in the model. */
 export interface ISpaceActivation {
 	/** The previously active Space, which is the same as `current` when nothing changed. */
 	readonly previous: ISpace | undefined;
 	readonly current: ISpace;
 }
 
+/** Result of removing a Space from the model. */
 export interface ISpaceRemoval {
 	readonly removed: ISpace;
 	/** Set when the removed Space was active and another Space should take its place. */

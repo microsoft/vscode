@@ -10,6 +10,7 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAuxiliaryWindowsMainService } from '../../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
+import { ConfigurationTarget, IConfigurationChangeEvent } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { IEnvironmentMainService } from '../../../environment/electron-main/environmentMainService.js';
 import { ILifecycleMainService } from '../../../lifecycle/electron-main/lifecycleMainService.js';
@@ -18,7 +19,7 @@ import { FocusMode } from '../../../native/common/native.js';
 import { ILoadEvent, LoadReason } from '../../../window/electron-main/window.js';
 import { IOpenConfiguration, IWindowsMainService } from '../../../windows/electron-main/windows.js';
 import { ISingleFolderWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
-import { ISpace, ISpacesSnapshot, SpaceOperationResult } from '../../common/spaces.js';
+import { ISpace, ISpacesSnapshot, SPACES_ENABLED_SETTING, SpaceOperationResult } from '../../common/spaces.js';
 import { SpacesMainService } from '../../electron-main/spacesMainService.js';
 
 interface IBounds { x: number; y: number; width: number; height: number }
@@ -85,6 +86,7 @@ class FakeCodeWindow {
 	isFullScreen = false;
 	openedWorkspace: ISingleFolderWorkspaceIdentifier | undefined;
 	focusCalls = 0;
+	closeCalls = 0;
 
 	private readonly _onWillFocus: Emitter<void>;
 	readonly onWillFocus;
@@ -123,6 +125,11 @@ class FakeCodeWindow {
 		this._onWillFocus.fire();
 		this.focusCalls++;
 		this.win.focus();
+	}
+
+	/** Records the request; the test decides whether the window really closes. */
+	close(): void {
+		this.closeCalls++;
 	}
 
 	fireDidClose(): void {
@@ -198,6 +205,7 @@ suite('SpacesMainService', () => {
 	let windowsMainService: FakeWindowsMainService;
 	let auxiliaryWindows: FakeAuxiliaryWindow[];
 	let lifecycleMainService: { quitRequested: boolean };
+	let configurationService: TestConfigurationService;
 	let service: SpacesMainService;
 	let changes: ISpacesSnapshot[];
 
@@ -205,6 +213,7 @@ suite('SpacesMainService', () => {
 		windowsMainService = new FakeWindowsMainService(store);
 		auxiliaryWindows = [];
 		lifecycleMainService = { quitRequested: false };
+		configurationService = new TestConfigurationService({ [SPACES_ENABLED_SETTING]: true });
 		changes = [];
 
 		service = store.add(new SpacesMainService(
@@ -212,7 +221,7 @@ suite('SpacesMainService', () => {
 			{ getWindows: () => auxiliaryWindows } as unknown as IAuxiliaryWindowsMainService,
 			{ args: { _: [] } } as unknown as IEnvironmentMainService,
 			lifecycleMainService as unknown as ILifecycleMainService,
-			new TestConfigurationService(),
+			configurationService,
 			new NullLogService()
 		));
 		store.add(service.onDidChangeSpaces(snapshot => changes.push(snapshot)));
@@ -388,6 +397,76 @@ suite('SpacesMainService', () => {
 		assert.strictEqual(await activeWindowId(), a.id);
 		assert.strictEqual(a.win.visible, true);
 		assert.strictEqual(b.win.visible, false);
+	});
+
+	test('a space revealed for a prompt while quitting hands over to the next space when it closes', async () => {
+		const { a, b } = await createTwoSpaces();
+		lifecycleMainService.quitRequested = true;
+
+		await service.revealCurrentSpace(a.id);
+		windowsMainService.closeWindow(a);
+
+		assert.deepStrictEqual({ active: await activeWindowId(), visible: b.win.visible }, { active: b.id, visible: true });
+	});
+
+	test('closing a hidden space reveals it before closing it through the window lifecycle', async () => {
+		const { a, b } = await createTwoSpaces();
+
+		const result = await service.closeSpace(b.id, (await spaceOf(a)).id);
+
+		assert.deepStrictEqual(
+			{ result: result.result, active: await activeWindowId(), visible: [a.win.visible, b.win.visible], closeCalls: [a.closeCalls, b.closeCalls] },
+			{ result: SpaceOperationResult.Ok, active: a.id, visible: [true, false], closeCalls: [1, 0] }
+		);
+	});
+
+	test('rejects operations while the setting is off', async () => {
+		await configurationService.setUserConfiguration(SPACES_ENABLED_SETTING, false);
+		const a = windowsMainService.createWindow(1, '/work/project-a');
+
+		assert.deepStrictEqual(
+			{
+				add: (await service.addCurrentWindowAsSpace(a.id)).result,
+				open: (await service.openFolderAsSpace(a.id, URI.file('/work/project-b'))).result,
+				openCalls: windowsMainService.openCalls.length,
+				spaces: (await service.getSpaces(a.id)).spaces.length
+			},
+			{ add: SpaceOperationResult.Disabled, open: SpaceOperationResult.Disabled, openCalls: 0, spaces: 0 }
+		);
+	});
+
+	test('turning the setting off shows every space window again and empties the group', async () => {
+		const { a, b } = await createTwoSpaces();
+		const auxiliary = new FakeAuxiliaryWindow(10, b.id);
+		auxiliaryWindows.push(auxiliary);
+		await service.switchToSpace(b.id, (await spaceOf(a)).id);
+		assert.deepStrictEqual([a.win.visible, b.win.visible, auxiliary.win.visible], [true, false, false]);
+
+		await configurationService.setUserConfiguration(SPACES_ENABLED_SETTING, false);
+		const change: IConfigurationChangeEvent = {
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([SPACES_ENABLED_SETTING]),
+			change: { keys: [SPACES_ENABLED_SETTING], overrides: [] },
+			affectsConfiguration: key => key === SPACES_ENABLED_SETTING
+		};
+		configurationService.onDidChangeConfigurationEmitter.fire(change);
+
+		assert.deepStrictEqual(
+			{ visible: [a.win.visible, b.win.visible, auxiliary.win.visible], spaces: (await service.getSpaces(a.id)).spaces.length },
+			{ visible: [true, true, true], spaces: 0 }
+		);
+	});
+
+	(isMacintosh ? test : test.skip)('refuses to open a space next to a native fullscreen window that is not a space yet', async () => {
+		const a = windowsMainService.createWindow(1, '/work/project-a');
+		a.isFullScreen = true;
+
+		const result = await service.openFolderAsSpace(a.id, URI.file('/work/project-b'));
+
+		assert.deepStrictEqual(
+			{ result: result.result, openCalls: windowsMainService.openCalls.length, spaces: (await service.getSpaces(a.id)).spaces.length },
+			{ result: SpaceOperationResult.NativeFullScreen, openCalls: 0, spaces: 0 }
+		);
 	});
 
 	(isMacintosh ? test : test.skip)('refuses to switch away from or open next to a native fullscreen space', async () => {

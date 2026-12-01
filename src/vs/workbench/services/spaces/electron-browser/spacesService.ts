@@ -12,6 +12,10 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { INativeHostService } from '../../../../platform/native/common/native.js';
 import { ISpaceOperationResult, ISpacesService, ISpacesSnapshot, SPACES_CHANNEL_NAME } from '../../../../platform/spaces/common/spaces.js';
 
+/**
+ * Renderer proxy of the main process `ISpacesMainService`. Every call passes
+ * this window's id as the calling window.
+ */
 export class SpacesService implements ISpacesService {
 
 	declare readonly _serviceBrand: undefined;
@@ -32,7 +36,7 @@ export class SpacesService implements ISpacesService {
 			context: nativeHostService.windowId
 		});
 
-		this.onDidChangeSpaces = (listener, thisArgs, disposables) => this.proxy.onDidChangeSpaces(snapshot => listener.call(thisArgs, revive<ISpacesSnapshot>(snapshot)), undefined, disposables);
+		this.onDidChangeSpaces = Event.map(this.proxy.onDidChangeSpaces, snapshot => revive<ISpacesSnapshot>(snapshot));
 	}
 
 	getSpaces(): Promise<ISpacesSnapshot> { return this.proxy.getSpaces(); }

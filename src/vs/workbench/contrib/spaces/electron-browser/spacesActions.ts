@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
+import { fromNow } from '../../../../base/common/date.js';
+import { escapeIcons } from '../../../../base/common/iconLabels.js';
 import { mnemonicButtonLabel } from '../../../../base/common/labels.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -18,12 +20,12 @@ import { ILabelService } from '../../../../platform/label/common/label.js';
 import { INativeHostService } from '../../../../platform/native/common/native.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputButton, IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
-import { ISpace, ISpaceOperationResult, ISpacesService, SPACES_ENABLED_SETTING, SpaceOperationResult } from '../../../../platform/spaces/common/spaces.js';
+import { getSpaceOfWindow, ISpace, ISpaceOperationResult, ISpacesService, SPACES_ENABLED_SETTING, SpaceOperationResult } from '../../../../platform/spaces/common/spaces.js';
 import { WORKSPACE_FILTER } from '../../../../platform/workspace/common/workspace.js';
 
-export const SPACES_CATEGORY = localize2('spaces', "Spaces");
+const SPACES_CATEGORY = localize2('spaces', "Spaces");
 
-export const SpacesEnabledContext = ContextKeyExpr.equals(`config.${SPACES_ENABLED_SETTING}`, true);
+const SpacesEnabledContext = ContextKeyExpr.equals(`config.${SPACES_ENABLED_SETTING}`, true);
 
 export const enum SpacesCommandId {
 	NewEmptySpace = 'workbench.action.spaces.newEmptySpace',
@@ -37,27 +39,30 @@ export const enum SpacesCommandId {
 	TitleBarPicker = 'workbench.action.spaces.titleBarPicker'
 }
 
-function reportResult(notificationService: INotificationService, operation: ISpaceOperationResult): boolean {
+/** Tells the user why an operation did not happen. */
+function reportResult(notificationService: INotificationService, operation: ISpaceOperationResult): void {
 	switch (operation.result) {
 		case SpaceOperationResult.Ok:
-			return true;
+			return;
 		case SpaceOperationResult.NativeFullScreen:
 			notificationService.info(localize('spaces.nativeFullScreen', "Exit full screen before switching or creating Spaces."));
-			return false;
+			return;
+		case SpaceOperationResult.NativeTabs:
+			notificationService.info(localize('spaces.nativeTabs', "Spaces are not available while the 'window.nativeTabs' setting is enabled."));
+			return;
 		case SpaceOperationResult.UnsupportedWindow:
-			notificationService.info(localize('spaces.unsupportedWindow', "Spaces are not supported in this window."));
-			return false;
+			notificationService.info(localize('spaces.unsupportedWindow', "Spaces are not available in the Agents window or in extension development and test windows."));
+			return;
 		case SpaceOperationResult.UnknownSpace:
 			notificationService.warn(localize('spaces.unknownSpace', "The Space no longer exists."));
-			return false;
+			return;
 		case SpaceOperationResult.OpenFailed:
 			notificationService.error(localize('spaces.openFailed', "Unable to open the Space."));
-			return false;
+			return;
+		case SpaceOperationResult.Disabled:
+			notificationService.info(localize('spaces.disabled', "Spaces are turned off. Enable the 'workbench.spaces.enabled' setting to use them."));
+			return;
 	}
-}
-
-function getCurrentSpace(spaces: readonly ISpace[], windowId: number): ISpace | undefined {
-	return spaces.find(space => space.windowId === windowId);
 }
 
 export class NewEmptySpaceAction extends Action2 {
@@ -91,7 +96,7 @@ export class OpenFolderAsNewSpaceAction extends Action2 {
 	}
 
 	/**
-	 * @param folder optional folder to open without showing a dialog (for automation)
+	 * @param folder optional folder to open without showing a dialog (for keybindings and automation)
 	 */
 	async run(accessor: ServicesAccessor, folder?: URI | string): Promise<void> {
 		const spacesService = accessor.get(ISpacesService);
@@ -129,7 +134,7 @@ export class OpenWorkspaceAsNewSpaceAction extends Action2 {
 	}
 
 	/**
-	 * @param workspace optional `.code-workspace` file to open without showing a dialog (for automation)
+	 * @param workspace optional `.code-workspace` file to open without showing a dialog (for keybindings and automation)
 	 */
 	async run(accessor: ServicesAccessor, workspace?: URI | string): Promise<void> {
 		const spacesService = accessor.get(ISpacesService);
@@ -187,7 +192,7 @@ export class SwitchSpaceAction extends Action2 {
 	}
 
 	/**
-	 * @param target optional Space id or name to switch to without showing the picker (for automation)
+	 * @param target optional Space id, or a Space name that only one Space has, to switch to without showing the picker (for keybindings and automation)
 	 */
 	async run(accessor: ServicesAccessor, target?: string): Promise<void> {
 		if (typeof target === 'string') {
@@ -195,7 +200,8 @@ export class SwitchSpaceAction extends Action2 {
 			const notificationService = accessor.get(INotificationService);
 
 			const { spaces } = await spacesService.getSpaces();
-			const space = spaces.find(space => space.id === target) ?? spaces.find(space => space.name === target);
+			const spacesWithName = spaces.filter(space => space.name === target);
+			const space = spaces.find(space => space.id === target) ?? (spacesWithName.length === 1 ? spacesWithName[0] : undefined);
 			reportResult(notificationService, space ? await spacesService.switchToSpace(space.id) : { result: SpaceOperationResult.UnknownSpace });
 			return;
 		}
@@ -241,7 +247,7 @@ export class CloseCurrentSpaceAction extends Action2 {
 		const notificationService = accessor.get(INotificationService);
 
 		const { spaces } = await spacesService.getSpaces();
-		const current = getCurrentSpace(spaces, nativeHostService.windowId);
+		const current = getSpaceOfWindow(spaces, nativeHostService.windowId);
 		if (!current) {
 			notificationService.info(localize('spaces.notASpace', "This window is not a Space."));
 			return;
@@ -263,7 +269,7 @@ export class RenameCurrentSpaceAction extends Action2 {
 	}
 
 	/**
-	 * @param newName optional name to apply without showing an input box (for automation)
+	 * @param newName optional name to apply without showing an input box (for keybindings and automation)
 	 */
 	async run(accessor: ServicesAccessor, newName?: string): Promise<void> {
 		const spacesService = accessor.get(ISpacesService);
@@ -272,7 +278,7 @@ export class RenameCurrentSpaceAction extends Action2 {
 		const notificationService = accessor.get(INotificationService);
 
 		const { spaces } = await spacesService.getSpaces();
-		const current = getCurrentSpace(spaces, nativeHostService.windowId);
+		const current = getSpaceOfWindow(spaces, nativeHostService.windowId);
 		if (!current) {
 			notificationService.info(localize('spaces.notASpace', "This window is not a Space."));
 			return;
@@ -286,7 +292,7 @@ export class ListSpacesAction extends Action2 {
 	constructor() {
 		super({
 			id: SpacesCommandId.ListSpaces,
-			title: localize2('spaces.listSpaces', "List Spaces"),
+			title: localize2('spaces.manageSpaces', "Manage Spaces..."),
 			category: SPACES_CATEGORY,
 			precondition: SpacesEnabledContext,
 			f1: true
@@ -315,6 +321,10 @@ interface ISpacePickItem extends IQuickPickItem {
 	readonly commandId?: SpacesCommandId;
 }
 
+function isSamePickItem(a: ISpacePickItem, b: ISpacePickItem): boolean {
+	return a.space ? a.space.id === b.space?.id : !!a.commandId && a.commandId === b.commandId;
+}
+
 /**
  * The Spaces dropdown: all Spaces followed by Space management actions.
  * `manage` mode adds details and inline rename/close buttons.
@@ -331,7 +341,7 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 	const closeButton: IQuickInputButton = { iconClass: ThemeIcon.asClassName(Codicon.close), tooltip: localize('spaces.closeButton', "Close Space") };
 
 	const toItems = (spaces: readonly ISpace[]): Array<ISpacePickItem | IQuickPickSeparator> => {
-		const current = getCurrentSpace(spaces, nativeHostService.windowId);
+		const current = getSpaceOfWindow(spaces, nativeHostService.windowId);
 		const items: Array<ISpacePickItem | IQuickPickSeparator> = [];
 
 		if (spaces.length > 0) {
@@ -340,14 +350,21 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 
 		for (const space of spaces) {
 			const isCurrent = space.id === current?.id;
+			const name = escapeIcons(space.name);
+			const description = space.workspace ? labelService.getUriLabel(space.workspace.uri) : localize('spaces.empty', "No folder");
 			items.push({
 				space,
 				label: space.needsAttention
-					? `$(${Codicon.bellDot.id}) ${localize('spaces.needsAttention', "{0} — needs attention", space.name)}`
-					: `$(${isCurrent ? Codicon.check.id : Codicon.blank.id}) ${space.name}`,
-				description: space.workspace ? labelService.getUriLabel(space.workspace.uri) : localize('spaces.empty', "No folder"),
+					? `$(${Codicon.reportQuestion.id}) ${localize('spaces.needsAttention', "{0} — needs attention", name)}`
+					: `$(${isCurrent ? Codicon.check.id : Codicon.blank.id}) ${name}`,
+				ariaLabel: isCurrent ? localize('spaces.currentAria', "{0}, current Space, {1}", space.name, description) : undefined,
+				description,
 				detail: mode === 'manage'
-					? localize('spaces.detailState', "{0} · last active {1}", space.state === 'active' ? localize('spaces.stateActive', "Active") : localize('spaces.stateInactive', "Running in background"), space.lastActiveAt ? new Date(space.lastActiveAt).toLocaleTimeString() : localize('spaces.never', "never"))
+					? space.state === 'active'
+						? localize('spaces.stateActive', "Active")
+						: space.lastActiveAt
+							? localize('spaces.stateInactiveSince', "Running in the background, last active {0}", fromNow(space.lastActiveAt, true))
+							: localize('spaces.stateInactive', "Running in the background")
 					: undefined,
 				buttons: mode === 'manage' ? [renameButton, closeButton] : [closeButton]
 			});
@@ -370,19 +387,26 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 		return items;
 	};
 
+	const snapshot = await spacesService.getSpaces();
+
 	const disposables = new DisposableStore();
 	const picker = disposables.add(quickInputService.createQuickPick<ISpacePickItem>({ useSeparators: true }));
 	picker.title = mode === 'manage' ? localize('spaces.manageTitle', "Manage Spaces") : localize('spaces.switchTitle', "Switch Space");
 	picker.placeholder = localize('spaces.placeholder', "Select a Space to switch to");
 	picker.matchOnDescription = true;
-
-	const snapshot = await spacesService.getSpaces();
 	picker.items = toItems(snapshot.spaces);
 	picker.activeItems = picker.items.filter((item): item is ISpacePickItem => item.type !== 'separator' && item.space?.windowId === nativeHostService.windowId);
 
 	disposables.add(spacesService.onDidChangeSpaces(snapshot => {
+
+		// Setting the items selects the first one: keep the item the user is on
+		const [active] = picker.activeItems;
 		picker.keepScrollPosition = true;
 		picker.items = toItems(snapshot.spaces);
+		const restored = active ? picker.items.find((item): item is ISpacePickItem => item.type !== 'separator' && isSamePickItem(active, item)) : undefined;
+		if (restored) {
+			picker.activeItems = [restored];
+		}
 	}));
 
 	disposables.add(picker.onDidTriggerItemButton(async ({ item, button }) => {

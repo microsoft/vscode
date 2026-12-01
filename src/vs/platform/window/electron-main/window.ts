@@ -56,14 +56,17 @@ export interface ICodeWindow extends IBaseWindow {
 	readonly onDidDestroy: Event<void>;
 
 	/**
-	 * Fires before the window is focused on request (not for attention requests).
-	 * Allows the window to be revealed first when it is intentionally hidden.
+	 * Fires synchronously when `focus()` is called with `FocusMode.Transfer` or
+	 * `FocusMode.Force`, before focus is applied and also when the window is
+	 * already focused. Not fired in hidden window mode. Lets an owner that hid
+	 * the window on purpose reveal it first; listeners may call `focus()` again.
 	 */
 	readonly onWillFocus: Event<void>;
 
 	/**
-	 * Fires when the window asks for the user's attention without taking
-	 * focus (`FocusMode.Notify`, e.g. a dock bounce or taskbar flash).
+	 * Fires when `focus()` is called with `FocusMode.Notify`, before the dock
+	 * bounce or taskbar flash: the window asks for the user's attention without
+	 * taking focus. Not fired in hidden window mode.
 	 */
 	readonly onDidRequestAttention: Event<void>;
 
