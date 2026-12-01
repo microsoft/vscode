@@ -1687,13 +1687,13 @@ suite('DesktopLayoutController', () => {
 		});
 	});
 
-	for (const composition of [
-		{ editor: false, auxiliaryBar: true },
-		{ editor: true, auxiliaryBar: true },
-		{ editor: true, auxiliaryBar: false },
-		{ editor: false, auxiliaryBar: false },
+	for (const { composition, noWorkspace } of [
+		{ composition: { editor: false, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: true, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: true, auxiliaryBar: false }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: false, auxiliaryBar: false }, noWorkspace: { editor: false, auxiliaryBar: false } },
 	]) {
-		test(`[desktop] draft replacement preserves ${JSON.stringify(composition)} after managed tabs settle`, async () => {
+		test(`[desktop] draft replacement shows ${JSON.stringify(composition)} as Editor only in No workspace and restores it after managed tabs settle`, async () => {
 			createDesktopController({ desktopLayout: true, activateAux: true });
 			const workspace = makeSession(URI.parse('session:workspace'), { isCreated: false, status: SessionStatus.Untitled });
 			const quickChat = makeSession(URI.parse('session:quick'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
@@ -1702,20 +1702,23 @@ suite('DesktopLayoutController', () => {
 			await timeout(0);
 			harness.partVisibility.set(Parts.EDITOR_PART, composition.editor);
 			harness.partVisibility.set(Parts.AUXILIARYBAR_PART, composition.auxiliaryBar);
-			harness.setPartHiddenCalls.length = 0;
+			const visibility = () => ({
+				editor: harness.partVisibility.get(Parts.EDITOR_PART),
+				auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+			});
 
 			harness.activeSessionObs.set(quickChat, undefined);
 			await timeout(0);
+			const noWorkspaceVisibility = visibility();
 			harness.activeSessionObs.set(replacement, undefined);
 			await timeout(0);
 
 			assert.deepStrictEqual({
-				editor: harness.partVisibility.get(Parts.EDITOR_PART),
-				auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
-				visibilityChanges: harness.setPartHiddenCalls,
+				noWorkspace: noWorkspaceVisibility,
+				restored: visibility(),
 			}, {
-				...composition,
-				visibilityChanges: [],
+				noWorkspace,
+				restored: composition,
 			});
 		});
 	}
