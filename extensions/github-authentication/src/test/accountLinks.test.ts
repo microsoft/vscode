@@ -10,7 +10,7 @@ import { AccountLinks } from '../common/accountLinks';
 import { AuthProviderType } from '../github';
 import { Log } from '../common/logger';
 import { SecretStorageMemento } from '../common/secretStorageMemento';
-import { holdNextWrite, rewriteSameValue, TestSecretStorage } from './testSecretStorage';
+import { holdNextWrite, rewriteSameValue, spyOnWrites, TestSecretStorage } from './testSecretStorage';
 
 const STORAGE_KEY = 'github.auth.microsoftAccountLinks';
 const PREFIX = `${STORAGE_KEY}/`;
@@ -456,12 +456,11 @@ suite('AccountLinks', () => {
 		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 		const matching = await storedAccounts();
 		await links.link('other@contoso.com', account('1', 'mona_contoso'));
-		const stores = sinon.spy(secrets, 'store');
-		const deletes = sinon.spy(secrets, 'delete');
+		const writes = spyOnWrites(secrets);
 		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 		await links.unlinkIfLinkedThrough('unknown', 'mona@contoso.com');
 
-		assert.deepStrictEqual({ matching, current: await links.microsoftAccountFor('mona_contoso'), writes: stores.callCount + deletes.callCount }, {
+		assert.deepStrictEqual({ matching, current: await links.microsoftAccountFor('mona_contoso'), writes: writes().length }, {
 			matching: [], current: 'other@contoso.com', writes: 0
 		});
 	});
@@ -490,8 +489,7 @@ suite('AccountLinks', () => {
 	test('a conditional removal whose read failed neither writes nor hides the row', async () => {
 		await openTable().link('mona@contoso.com', account('1', 'mona_contoso'));
 		const read = sinon.stub(secrets, 'get').rejects(new Error('the keychain is locked'));
-		const stores = sinon.spy(secrets, 'store');
-		const deletes = sinon.spy(secrets, 'delete');
+		const writes = spyOnWrites(secrets);
 
 		await links.unlinkIfLinkedThrough('mona_contoso', 'mona@contoso.com');
 		read.restore();
@@ -499,7 +497,7 @@ suite('AccountLinks', () => {
 		assert.deepStrictEqual({
 			stored: await storedAccounts(),
 			current: await links.microsoftAccountFor('mona_contoso'),
-			writes: stores.callCount + deletes.callCount
+			writes: writes().length
 		}, { stored: ['mona_contoso'], current: 'mona@contoso.com', writes: 0 });
 	});
 });

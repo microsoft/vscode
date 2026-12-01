@@ -69,6 +69,13 @@ export function holdNextWrite(secrets: TestSecretStorage): { readonly started: P
 	return { started, release };
 }
 
+/** The keys storage is asked to store or delete from here on. */
+export function spyOnWrites(secrets: TestSecretStorage): () => string[] {
+	const stores = sinon.spy(secrets, 'store');
+	const deletes = sinon.spy(secrets, 'delete');
+	return () => [...stores.getCalls(), ...deletes.getCalls()].map(call => call.args[0]);
+}
+
 /** Another window writing the same rows as a different string, so that every window reads them again. */
 export async function rewriteSameValue(secrets: vscode.SecretStorage, key: string): Promise<void> {
 	await secrets.store(key, JSON.stringify(JSON.parse((await secrets.get(key))!), undefined, 1));

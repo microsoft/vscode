@@ -16,7 +16,7 @@ import { AuthProviderType, GitHubSessionEngine, UriEventHandler } from '../githu
 import { IGitHubServer } from '../githubServer';
 import { createTestExtensionContext } from './testExtensionContext';
 import { TestMemento } from './testMemento';
-import { holdNextWrite, rewriteSameValue, TestSecretStorage } from './testSecretStorage';
+import { holdNextWrite, rewriteSameValue, spyOnWrites, TestSecretStorage } from './testSecretStorage';
 
 interface TestGitHubAuthenticationProvider {
 	readonly _keychain: {
@@ -504,9 +504,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 	/** The keys under the links prefix the double was asked to store or delete. */
 	function linkWrites(harness: IHarness): () => string[] {
-		const stores = sinon.spy(harness.secrets, 'store');
-		const deletes = sinon.spy(harness.secrets, 'delete');
-		return () => [...stores.getCalls(), ...deletes.getCalls()].map(call => call.args[0]).filter(key => key.startsWith(STORAGE_KEY));
+		const writes = spyOnWrites(harness.secrets);
+		return () => writes().filter(key => key.startsWith(STORAGE_KEY));
 	}
 
 	test('a session restored for an account renamed since its link was agreed to keeps the login of its link', async () => {

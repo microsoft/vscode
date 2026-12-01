@@ -8,7 +8,7 @@ import * as sinon from 'sinon';
 import { AuthProviderType } from '../github';
 import { Log } from '../common/logger';
 import { SecretStorageMemento } from '../common/secretStorageMemento';
-import { TestSecretStorage } from './testSecretStorage';
+import { holdNextWrite, TestSecretStorage } from './testSecretStorage';
 
 suite('SecretStorageMemento', () => {
 
@@ -124,16 +124,11 @@ suite('SecretStorageMemento', () => {
 	});
 
 	test('lists a key from the moment it is updated, before its write has reached storage', async () => {
-		let land!: () => void;
-		const landed = new Promise<void>(resolve => land = resolve);
-		const store = sinon.stub(secrets, 'store').callsFake(async (key, value) => {
-			await landed;
-			return store.wrappedMethod.call(secrets, key, value);
-		});
+		const held = holdNextWrite(secrets);
 
 		const update = memento.update('key', 'value');
 		const listed = await memento.keys();
-		land();
+		held.release();
 		await update;
 
 		assert.deepStrictEqual({ listed, stored: await secrets.keys() }, { listed: ['key'], stored: ['key'] });
