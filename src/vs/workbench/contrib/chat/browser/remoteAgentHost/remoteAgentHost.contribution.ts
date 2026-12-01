@@ -167,7 +167,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[CloudSandboxPortForwardingEnabledSettingId]: {
 			type: 'boolean',
-			description: localize('chat.agentHost.cloudSandbox.portForwarding.enabled', "Show a Ports panel in the Agents Window for forwarding ports of a cloud sandbox to private URLs. Requires port forwarding to be enabled for your GitHub account."),
+			description: localize('chat.agentHost.cloudSandbox.portForwarding.enabled', "Show a panel for forwarding ports of a cloud sandbox session to private URLs. Requires port forwarding to be enabled for your GitHub account."),
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
