@@ -30401,6 +30401,45 @@ suite('AgentService (node dispatcher)', () => {
 			});
 		});
 
+		test('pinning folders leaves out a chat the host only shows, which has no saved row', async () => {
+			const session = URI.parse('ahp-session:/shown-only-chat');
+			const defaultChat = buildDefaultChatUri(session);
+			// As a model router's decisions chat is: in the session's state, named by a tool call no agent ran, and never saved.
+			const decisions = buildSubagentChatUri(session.toString(), 'modelRouterDecisions');
+			const folder = URI.file('/workspace/original').toString();
+			const database = disposables.add(new AgentHostDatabase(':memory:'));
+			await database.registerSessionV2(session.toString(), { provider: 'copilot', startTime: 1, source: 'explicit' }, { checkTombstone: false });
+			await database.updateSessionV2External([{ session: session.toString(), external: false }]);
+			await database.registerChatCatalogV2(session.toString(), { defaultChat: { chat: defaultChat, order: 0 }, peers: [], privateDescendants: [] });
+			const svc = disposables.add(createTestAgentService(
+				new NullLogService(), fileService, createPerSessionDataService().service, { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+				undefined, undefined, undefined, undefined, undefined, [], undefined, undefined, database,
+			));
+			registerTestAgentProvider(svc, disposables.add(new MockAgent('copilot')));
+			const now = new Date().toISOString();
+			getStateManager(svc).restoreSession({
+				resource: session.toString(), defaultChat, provider: 'copilot', title: 'Owner', status: SessionStatus.Idle, createdAt: now, modifiedAt: now, workingDirectories: [folder],
+			}, [], creationTimeChatStorageResource);
+			getStateManager(svc).addChat(session.toString(), decisions, decisions, {
+				title: 'Routing decisions',
+				turns: [{ id: 'decision', state: TurnState.Complete, message: { text: 'fix the bug', origin: { kind: MessageKind.Tool } }, responseParts: [], usage: undefined }],
+				origin: { kind: ChatOriginKind.Tool, chat: defaultChat, toolCallId: 'modelRouterDecision:turn:0' },
+				interactivity: ChatInteractivity.ReadOnly,
+			});
+
+			await (svc as unknown as { _pinInheritedChatWorkingDirectories(session: URI, workingDirectories: readonly string[]): Promise<void> })
+				._pinInheritedChatWorkingDirectories(session, [folder]);
+
+			const chats = getStateManager(svc).getSessionState(session.toString())?.chats;
+			assert.deepStrictEqual({
+				row: (await database.readChatV2(session.toString(), decisions)).chat,
+				folders: chats?.map(chat => [chat.resource === decisions ? 'decisions' : 'default', chat.workingDirectories]),
+			}, {
+				row: undefined,
+				folders: [['default', [folder]], ['decisions', undefined]],
+			});
+		});
+
 		test('retries historical subagent admission after legacy authority activation', async () => {
 			const session = AgentSession.uri('copilot', 'legacy-historical-subagent');
 			const defaultChat = buildDefaultChatUri(session);
