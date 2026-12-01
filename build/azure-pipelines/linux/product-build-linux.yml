@@ -141,21 +141,8 @@ jobs:
 
         - template: ./steps/product-build-linux-download-compilation.yml@self
 
-        - task: DownloadPipelineArtifact@2
-          inputs:
-            artifact: vscode_cli_linux_$(VSCODE_ARCH)_cli
-            patterns: "**"
-            path: $(Build.ArtifactStagingDirectory)/cli
-          displayName: Download VS Code CLI
-
         # The dependency checks include the CLI, so it must be in the build like in the packages
-        - script: |
-            set -e
-            tar -xzvf $(Build.ArtifactStagingDirectory)/cli/*.tar.gz -C $(Build.ArtifactStagingDirectory)/cli
-            CLI_APP_NAME=$(node -p "require(\"$(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/resources/app/product.json\").tunnelApplicationName")
-            APP_NAME=$(node -p "require(\"$(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/resources/app/product.json\").applicationName")
-            mv $(Build.ArtifactStagingDirectory)/cli/$APP_NAME $(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/bin/$CLI_APP_NAME
-          displayName: Mix in CLI
+        - template: ./steps/product-build-linux-mixin-cli.yml@self
 
         - script: |
             set -e

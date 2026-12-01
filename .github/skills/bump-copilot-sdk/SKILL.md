@@ -133,7 +133,7 @@ Snapshots and fixtures are generated; never hand-edit them. Don't loosen asserti
    ```
 3. Watch the GitHub workflow runs with `gh run watch <run-id> --exit-status`, also in the background.
 
-GitHub CI runs the Agent Host tests from sources. Pipeline 720 builds the shipped product for every desktop platform and architecture, which catches SDK platform packages that are missing from the VS Code feed or not packaged correctly. It also runs the Agent Host E2E tests against the packaged app on Windows x64 and Linux x64 (and on a CI build on macOS arm64), and checks the Linux x64 and arm64 deb and rpm package dependencies. It doesn't sign or publish anything, and it doesn't build Alpine or web. It takes about 45 minutes, plus any wait for build machines, while GitHub CI takes about 15.
+GitHub CI runs the Agent Host tests from sources. Pipeline 720 builds the shipped product for every desktop platform, so it catches SDK platform packages that are missing from the VS Code feed or packaged wrong; the header of `build/azure-pipelines/sdk-validation-build.yml` lists what else it covers. It takes about 45 minutes, plus any wait for build machines.
 
 One passing 720 build on the final commit is enough. After pushing a fix, queue a new build and cancel the obsolete one. When a job fails, read its log: retry infrastructure failures once, and fix real failures.
 
