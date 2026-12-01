@@ -703,9 +703,8 @@ export class ShellIntegrationAddon extends Disposable implements IShellIntegrati
 			case '9':
 				// Encountered `OSC 9 ; 9 ; <cwd> ST`. The ConEmu/Windows-friendly cwd protocol
 				// has no nonce, so cwd updates received this way are always considered untrusted.
-				// The cwd can contain `;`, so it's everything after `9 ; 9 ;`.
 				if (args.length) {
-					this._updateCwd(args.join(';'), false);
+					this._updateCwd(args[0], false);
 				}
 				return true;
 		}

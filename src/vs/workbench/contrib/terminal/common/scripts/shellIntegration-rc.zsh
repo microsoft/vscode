@@ -170,12 +170,12 @@ __vsc_prompt_end() {
 	builtin printf '\e]633;B\a'
 }
 
-# Whether an escaped value still contains a character that ends the sequence early: BEL, ESC, CAN,
-# SUB or a C1 control.
+# Whether an escaped value still contains a C1 control, which ends the sequence early. The escaper
+# already hex-encodes the lower control characters.
 __vsc_ends_sequence() {
 	builtin emulate -L zsh
 	builtin local LC_ALL=C
-	[[ "$1" == *[$'\a\e\x18\x1a']* || "$1" == *$'\xc2'[$'\x80'-$'\x9f']* ]]
+	[[ "$1" == *$'\xc2'[$'\x80'-$'\x9f']* ]]
 }
 
 __vsc_update_cwd() {
