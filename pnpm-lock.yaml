@@ -3933,22 +3933,22 @@ packages:
     resolution: {integrity: sha512-nlKjWricDj0Tn68Dt0P8lX9a+X7LYrqJ6/iSfQwMfDhRIGLqW+wxx8gxS+iGWC/oc8zMQAeiZaemUpCwQcwpRQ==}
 
   '@microsoft/applicationinsights-channel-js@3.3.10':
-    resolution: {integrity: sha1-moE3HyFDtTful36XSIKdhVMtV4A=}
+    resolution: {integrity: sha512-iolFLz1ocWAzIQqHIEjjov3gNTPkgFQ4ArHnBcJEYoffOGWlJt6copaevS5YPI5rHzmbySsengZ8cLJJBBrXzQ==}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-channel-js@3.3.4':
-    resolution: {integrity: sha1-FC90ky04SOESN/8cT0hMCtPaShU=}
+    resolution: {integrity: sha512-Z4nrxYwGKP9iyrYtm7iPQXVOFy4FsEsX0nDKkAi96Qpgw+vEh6NH4ORxMMuES0EollBQ3faJyvYCwckuCVIj0g==}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-common@3.3.10':
-    resolution: {integrity: sha1-geOljyU801CKZV6tdCh/fxRFzO0=}
+    resolution: {integrity: sha512-RVIenPIvNgZCbjJdALvLM4rNHgAFuHI7faFzHCgnI6S2WCUNGHeXlQTs9EUUrL+n2TPp9/cd0KKMILU5VVyYiA==}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-common@3.3.4':
-    resolution: {integrity: sha1-STTbpg5sxM2gTGmAQhXVt3BwWbk=}
+    resolution: {integrity: sha512-4ms16MlIvcP4WiUPqopifNxcWCcrXQJ2ADAK/75uok2mNQe6ZNRsqb/P+pvhUxc8A5HRlvoXPP1ptDSN5Girgw==}
     peerDependencies:
       tslib: '>= 1.0.0'
 
@@ -3958,12 +3958,12 @@ packages:
       tslib: '*'
 
   '@microsoft/applicationinsights-core-js@3.3.10':
-    resolution: {integrity: sha1-owq2HBszyCImR5ua37rzvEyFz/k=}
+    resolution: {integrity: sha512-5yKeyassZTq2l+SAO4npu6LPnbS++UD+M+Ghjm9uRzoBwD8tumFx0/F8AkSVqbniSREd+ztH/2q2foewa2RZyg==}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-core-js@3.3.4':
-    resolution: {integrity: sha1-r5wrUwhkeKBTn/C0ap9oGZ+RmsI=}
+    resolution: {integrity: sha512-MummANF0mgKIkdvVvfmHQTBliK114IZLRhTL0X0Ep+zjDwWMHqYZgew0nlFKAl6ggu42abPZFK5afpE7qjtYJA==}
     peerDependencies:
       tslib: '>= 1.0.0'
 
@@ -3974,12 +3974,12 @@ packages:
     resolution: {integrity: sha512-DKwboF47H1nb33rSUfjqI6ryX29v+2QWcTrRvcQDA32AZr5Ilkr7whOOSsD1aBzwqX0RJEIP1Z81jfE3NBm/Lg==}
 
   '@microsoft/applicationinsights-web-basic@3.3.10':
-    resolution: {integrity: sha1-mj7LfhJLb7Oeb5XwoWikf5Q8MbY=}
+    resolution: {integrity: sha512-AZib5DAT3NU0VT0nLWEwXrnoMDDgZ/5S4dso01CNU5ELNxLdg+1fvchstlVdMy4FrAnxzs8Wf/GIQNFYOVgpAw==}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-web-basic@3.3.4':
-    resolution: {integrity: sha1-k2K2StVrz7U6gPciLYkZOwq4+2s=}
+    resolution: {integrity: sha512-OpEPXr8vU/t/M8T9jvWJzJx/pCyygIiR1nGM/2PTde0wn7anl71Gxl5fWol7K/WwFEORNjkL3CEyWOyDc+28AA==}
     peerDependencies:
       tslib: '>= 1.0.0'
 
