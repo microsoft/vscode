@@ -955,7 +955,7 @@ suite('Mission Control client', () => {
 			assert.deepStrictEqual(requests, []);
 		});
 
-		test('does not authorize other PUT routes, methods, or forwarding visibility at the execution boundary', async () => {
+		test('does not send other port routes, methods, or forwarding visibility to any endpoint', async () => {
 			const { providers, requests } = setup(() => Response.json(forwarded), portsOptions());
 			const client = new MissionControlClient(providers.missionControl);
 			const valid: ApiRequest = { method: 'PUT', path: '/environments/env/ports/3030', body: { visibility: 'private' }, expectedStatus: 200 };
@@ -969,6 +969,18 @@ suite('Mission Control client', () => {
 				{ path: '/environments/../ports/3030' },
 				{ path: '/environments/env%2Fother/ports/3030' },
 				{ path: '/environments/%zz/ports/3030' },
+				{ method: 'GET', path: '/environments/env/ports?visibility=public', body: undefined },
+				{ method: 'GET', path: '/environments/env/ports/', body: undefined },
+				{ method: 'GET', path: '/Environments/env/PORTS', body: undefined },
+				{ method: 'GET', path: '/environments/env/%70orts', body: undefined },
+				{ method: 'GET', path: '/environments/env/ports.json', body: undefined },
+				{ method: 'GET', path: '/./environments/env/ports?visibility=public', body: undefined },
+				{ method: 'GET', path: '/%2e/environments/env/ports', body: undefined },
+				{ method: 'GET', path: '/../agents/environments/env/ports', body: undefined },
+				{ method: 'GET', path: '/environments/a%0Ab/ports?visibility=public', body: undefined },
+				{ method: 'DELETE', path: '/x/../environments/env/ports/0', body: undefined },
+				{ method: 'DELETE', path: '/environments/env/ports/0', body: undefined },
+				{ method: 'DELETE', path: '/environments/env/ports/3030?visibility=public' },
 				{ method: 'POST' },
 				{ method: 'DELETE' },
 				{ method: 'GET', body: undefined },

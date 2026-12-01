@@ -69,6 +69,27 @@ function getMissionControlNextPagePath(apiBaseUri: string, responseUrl: string, 
 	return `${target.pathname}${target.search}`;
 }
 
+/**
+ * Whether the API endpoint could route the path to the environment ports API, also through a query string, dot
+ * segments, a different case, or percent-encoding. Only canonical port operations may be sent, and only to the
+ * ports gateway, so other paths of this family must not fall back to the default API endpoint.
+ */
+function isEnvironmentPortsRoute(apiBaseUri: string, path: string): boolean {
+	let pathname: string;
+	try {
+		// Resolve dot segments, including encoded ones, the same way as the request URL.
+		const resolved = new URL(`${apiBaseUri}${path}`).pathname;
+		const basePath = new URL(apiBaseUri).pathname.replace(/\/+$/, '');
+		pathname = resolved.startsWith(`${basePath}/`) ? resolved.slice(basePath.length) : resolved;
+	} catch {
+		// The request URL can't be built either, so nothing is sent.
+		return false;
+	}
+	// The route's own characters are ASCII, so decoding ASCII escapes is enough, and can't fail on malformed ones.
+	pathname = pathname.replace(/%[0-7][0-9a-f]/gi, escape => String.fromCharCode(parseInt(escape.slice(1), 16)));
+	return /^\/environments\/.+\/ports(?:[/;.]|$)/is.test(pathname);
+}
+
 /** Enforces service-specific credential, retry, and response privacy policy at the execution boundary. */
 export class LocalMissionControlRequestProvider extends BufferedApiRequestProvider {
 	constructor(
@@ -92,6 +113,9 @@ export class LocalMissionControlRequestProvider extends BufferedApiRequestProvid
 	protected async execute(request: Omit<ApiRequest, 'body'>, cancellationToken: CancellationToken, bodyText?: string): Promise<ApiResponse<string | undefined>> {
 		const metadata = parseRequest(request);
 		const ports = /^\/environments\/(?<environmentId>[^/?#]+)\/ports(?:\/(?<port>[1-9]\d{0,4}))?$/.exec(metadata.path)?.groups;
+		if (!ports && isEnvironmentPortsRoute(this.endpoint.apiBaseUri, metadata.path)) {
+			throw new GitHubRequestError('Invalid or unconfigured environment port operation', 'validation');
+		}
 		if (metadata.method === 'HEAD' || metadata.method === 'PUT' && !ports || metadata.redirect || metadata.responseBody === 'json'
 			|| metadata.method === 'GET' && bodyText !== undefined || /[\t]/.test(metadata.path)) {
 			throw new GitHubRequestError('Invalid Mission Control operation', 'validation');
