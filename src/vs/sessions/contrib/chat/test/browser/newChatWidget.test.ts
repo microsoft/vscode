@@ -2529,6 +2529,8 @@ suite('NewChatWidget', () => {
 		disposables.add(toDisposable(() => container.remove()));
 		const harnessLabels = ['Copilot', 'Claude'];
 		const workspaceTriggers: { readonly tooltip: string | undefined; readonly icon: string | undefined; readonly attachesContext: boolean | undefined }[] = [];
+		let selectedLocationDescription: string | undefined;
+		let getWorkspaceTooltip: (() => string | undefined) | undefined;
 		const pickerVisibility = disposables.add(new SessionInputPickerVisibility());
 		const workspaceVisibility: boolean[] = [];
 		const telemetryService = new TestExperimentTriggerTelemetryService();
@@ -2554,12 +2556,15 @@ suite('NewChatWidget', () => {
 			_workspacePicker: {
 				selectedFolderUri: undefined,
 				onDidChangeSelection: Event.None,
-				getSelectedLocationDescription: () => undefined,
+				getSelectedLocationDescription: () => selectedLocationDescription,
 				renderCategoryTriggers: (target, triggers) => {
 					workspaceVisibility.push(pickerVisibility.visibility.get().workspace);
 					const row = document.createElement('div');
 					target.appendChild(row);
 					for (const trigger of triggers) {
+						if (typeof trigger.tooltip === 'function') {
+							getWorkspaceTooltip = trigger.tooltip;
+						}
 						const item = document.createElement('a');
 						item.role = 'button';
 						item.tabIndex = 0;
@@ -2646,7 +2651,7 @@ suite('NewChatWidget', () => {
 				{ label: 'WorktreeBranch', className: 'new-chat-repository-controls-host' },
 				{ label: 'Copilot', className: 'sessions-chat-session-type-picker sessions-workspace-category-picker-slot' },
 			],
-			workspaceTriggers: [{ tooltip: 'Project for the agent to work on', icon: isWeb ? 'repo' : 'project', attachesContext: false }],
+			workspaceTriggers: [{ tooltip: 'Workspace for the agent to work on', icon: isWeb ? 'repo' : 'folder', attachesContext: false }],
 			workspaceVisibility: [false, true],
 			collapsed: { hidden: true, inert: true, expanded: 'false', label: 'Show Session Options', chevron: 'right' },
 			expanded: { hidden: false, inert: false, expanded: 'true', label: 'Hide Session Options', chevron: 'left' },
@@ -2654,6 +2659,17 @@ suite('NewChatWidget', () => {
 			controlsTarget: true,
 			sameDetails: true,
 		});
+
+		const tooltips = [undefined, 'Folder: local/vscode', 'Workspace Product: /work/app, /work/docs', undefined].map(description => {
+			selectedLocationDescription = description;
+			return getWorkspaceTooltip?.();
+		});
+		assert.deepStrictEqual(tooltips, [
+			'Workspace for the agent to work on',
+			'Folder: local/vscode',
+			'Workspace Product: /work/app, /work/docs',
+			'Workspace for the agent to work on',
+		]);
 
 		const workspace = container.querySelector<HTMLElement>('[role="button"]')!;
 		const focused: (string | null | undefined)[] = [];
