@@ -71,7 +71,7 @@ suite('ModelRouterDetails', () => {
 					{ name: 'quick', model: 'Claude Haiku 5.5', settings: undefined },
 					{ name: undefined, model: 'GPT-6.1 Sol', settings: 'Auto' },
 				],
-				explanations: ['Used when no route clearly fits.', 'A chat moves to another route when the work clearly changes.'],
+				explanations: ['Used when no route clearly fits.', 'A chat moves to another route when a message starts other work, which resets the prompt cache when the model changes.'],
 				events: ['close picker', { resource: file }],
 			},
 			link: 'daily.model-router.yaml',

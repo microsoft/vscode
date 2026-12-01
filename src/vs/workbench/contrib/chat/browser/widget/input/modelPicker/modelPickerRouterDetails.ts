@@ -113,7 +113,7 @@ export class ModelRouterDetails extends Disposable {
 			? localize('chat.modelPicker.routeSwitchingAutomatic', "Automatic")
 			: localize('chat.modelPicker.routeSwitchingOff', "Off"));
 		this._explain(section, automatic
-			? localize('chat.modelPicker.routeSwitchingAutomaticHover', "A chat moves to another route when the work clearly changes.")
+			? localize('chat.modelPicker.routeSwitchingAutomaticHover', "A chat moves to another route when a message starts other work, which resets the prompt cache when the model changes.")
 			: localize('chat.modelPicker.routeSwitchingOffHover', "A chat keeps the route picked for its first message."));
 	}
 
