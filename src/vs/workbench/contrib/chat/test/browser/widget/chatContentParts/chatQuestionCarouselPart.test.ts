@@ -20,12 +20,15 @@ import { IChatQuestionAnswerValue, IChatQuestionCarousel } from '../../../../com
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatQuestionCarouselData } from '../../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
+import { IAccessibilityService } from '../../../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
 import { IUserInteractionService, MockUserInteractionService } from '../../../../../../../platform/userInteraction/browser/userInteractionService.js';
 import '../../../../../../browser/media/style.css';
+import '../../../../browser/widget/media/chat.css';
 
 function createMockCarousel(questions: IChatQuestionCarousel['questions'], allowSkip: boolean = true): IChatQuestionCarousel {
 	return {
@@ -274,6 +277,202 @@ suite('ChatQuestionCarouselPart', () => {
 				],
 				paragraphGap: 8,
 			});
+		});
+
+		test('separates carousel context from the first question-specific content', () => {
+			const container = mainWindow.document.createElement('div');
+			container.className = 'interactive-session';
+			container.style.cssText = 'width: 400px; --vscode-spacing-size120: 12px; --vscode-spacing-size160: 16px; --vscode-strokeThickness: 1px; --vscode-chat-requestBorder: rgb(80, 90, 100);';
+			mainWindow.document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+
+			const cases: { name: string; fields: Partial<IChatQuestionCarousel['questions'][number]>; selector: string }[] = [
+				{ name: 'message', fields: { message: 'What should happen?' }, selector: '.chat-question-message' },
+				{ name: 'context', fields: { context: 'Command details' }, selector: '.chat-question-context' },
+				{ name: 'description', fields: { description: 'Field details' }, selector: '.chat-question-description' },
+				{ name: 'detailed message', fields: { detailedMessage: 'What should happen?' }, selector: '.chat-question-detailed-message' },
+				{ name: 'note', fields: { note: { text: 'A note' } }, selector: '.chat-question-note' },
+				{ name: 'answers', fields: {}, selector: '.chat-question-answers' },
+			];
+			const rendered = cases.map(({ name, fields, selector }) => {
+				const carousel = createMockCarousel([{ id: name, type: 'text', title: 'Question', ...fields }]);
+				carousel.message = 'Supporting context';
+				createWidget(carousel, undefined, container);
+				const context = widget.domNode.querySelector<HTMLElement>('.chat-question-carousel-message')!;
+				const contextText = context.querySelector<HTMLElement>('.rendered-markdown')!;
+				const section = widget.domNode.querySelector<HTMLElement>(selector)!;
+				const style = getWindow(section).getComputedStyle(section);
+				const sectionBounds = section.getBoundingClientRect();
+				const contextBounds = contextText.getBoundingClientRect();
+				return {
+					name,
+					followsContext: section.previousElementSibling === context,
+					border: style.borderTop,
+					gap: sectionBounds.top - context.getBoundingClientRect().bottom,
+					paddingTop: style.paddingTop,
+					aligned: sectionBounds.left === contextBounds.left && sectionBounds.right === contextBounds.right,
+				};
+			});
+			assert.deepStrictEqual(rendered, cases.map(({ name }) => ({
+				name,
+				followsContext: true,
+				border: '1px solid rgb(80, 90, 100)',
+				gap: 12,
+				paddingTop: '12px',
+				aligned: true,
+			})));
+		});
+
+		test('omits the context divider when the carousel message is absent or blank', () => {
+			const container = mainWindow.document.createElement('div');
+			container.className = 'interactive-session';
+			container.style.cssText = '--vscode-spacing-size120: 12px; --vscode-spacing-size160: 16px; --vscode-strokeThickness: 1px; --vscode-chat-requestBorder: rgb(80, 90, 100);';
+			mainWindow.document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+
+			const rendered = [undefined, '', ' \n ', new MarkdownString(' \n ')].map(message => {
+				const carousel = createMockCarousel([{ id: 'q1', type: 'text', title: 'Question', detailedMessage: 'What should happen?' }]);
+				carousel.message = message;
+				createWidget(carousel, undefined, container);
+				const question = widget.domNode.querySelector<HTMLElement>('.chat-question-detailed-message')!;
+				return {
+					context: !!widget.domNode.querySelector('.chat-question-carousel-message'),
+					border: getWindow(question).getComputedStyle(question).borderTopWidth,
+				};
+			});
+			assert.deepStrictEqual(rendered, Array.from({ length: 4 }, () => ({ context: false, border: '0px' })));
+		});
+
+		test('updates the context divider when navigating between questions', () => {
+			const container = mainWindow.document.createElement('div');
+			container.className = 'interactive-session';
+			container.style.cssText = '--vscode-spacing-size120: 12px; --vscode-spacing-size160: 16px; --vscode-strokeThickness: 1px; --vscode-chat-requestBorder: rgb(80, 90, 100);';
+			mainWindow.document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+			const carousel = createMockCarousel([
+				{ id: 'q1', type: 'text', title: 'First question', detailedMessage: 'First details' },
+				{ id: 'q2', type: 'text', title: 'Second question', detailedMessage: 'Second details' },
+			]);
+			carousel.message = 'Supporting context';
+			createWidget(carousel, undefined, container);
+
+			const state = () => {
+				const question = widget.domNode.querySelector<HTMLElement>('.chat-question-detailed-message')!;
+				return {
+					context: !!widget.domNode.querySelector('.chat-question-carousel-message'),
+					border: getWindow(question).getComputedStyle(question).borderTopWidth,
+				};
+			};
+			const first = state();
+			widget.navigateToNextQuestion();
+			const second = state();
+			widget.navigateToPreviousQuestion();
+			const restored = state();
+			assert.deepStrictEqual({ first, second, restored }, {
+				first: { context: true, border: '1px' },
+				second: { context: false, border: '0px' },
+				restored: { context: true, border: '1px' },
+			});
+		});
+
+		for (const { theme, placement } of ['vs', 'vs-dark', 'hc-black', 'hc-light'].flatMap(theme => ['input', 'transcript'].map(placement => ({ theme, placement })))) {
+			test(`renders question markdown like transcript text in ${theme} ${placement}`, () => {
+				const root = mainWindow.document.createElement('div');
+				root.className = `monaco-workbench ${theme}`;
+				root.style.cssText = 'font-size: 16px; color: var(--vscode-foreground); --vscode-foreground: rgb(10, 20, 30); --vscode-descriptionForeground: rgb(100, 110, 120); --vscode-chat-requestBorder: rgb(80, 90, 100); --vscode-strokeThickness: 1px; --vscode-spacing-size80: 8px; --vscode-spacing-size120: 12px; --vscode-spacing-size160: 16px; --vscode-cornerRadius-medium: 4px;';
+				const container = mainWindow.document.createElement('div');
+				container.className = 'interactive-session';
+				root.appendChild(container);
+				mainWindow.document.body.appendChild(root);
+				store.add(toDisposable(() => root.remove()));
+
+				const message = 'First paragraph\n\nSecond paragraph\n\n| Name | Value |\n| --- | --- |\n| One | Two |\n| Three | Four |\n\nLast paragraph';
+				const carousel = createMockCarousel([{ id: 'q1', type: 'text', title: 'Question', message, detailedMessage: `Details\n\n${message}` }]);
+				carousel.message = message;
+				const carouselContainer = mainWindow.document.createElement('div');
+				if (placement === 'transcript') {
+					const item = mainWindow.document.createElement('div');
+					item.className = 'interactive-item-container';
+					carouselContainer.className = 'value';
+					item.appendChild(carouselContainer);
+					container.appendChild(item);
+				} else {
+					container.appendChild(carouselContainer);
+				}
+				createWidget(carousel, undefined, carouselContainer);
+
+				const transcript = mainWindow.document.createElement('div');
+				transcript.className = 'interactive-item-container';
+				const value = mainWindow.document.createElement('div');
+				value.className = 'value';
+				value.appendChild(widget.domNode.querySelector('.chat-question-carousel-message .rendered-markdown')!.cloneNode(true));
+				transcript.appendChild(value);
+				container.appendChild(transcript);
+
+				const inspect = (markdown: Element) => {
+					const style = getWindow(markdown).getComputedStyle(markdown);
+					const table = getWindow(markdown).getComputedStyle(markdown.querySelector('table')!);
+					const header = getWindow(markdown).getComputedStyle(markdown.querySelector('th')!);
+					const cell = getWindow(markdown).getComputedStyle(markdown.querySelector('td')!);
+					return {
+						color: style.color,
+						fontSize: style.fontSize,
+						lineHeight: style.lineHeight,
+						tableBorder: table.borderTop,
+						headerBorder: header.borderBottom,
+						cellBorder: cell.borderRight,
+						cellPadding: cell.padding,
+					};
+				};
+				const expected = inspect(value.querySelector('.rendered-markdown')!);
+				assert.deepStrictEqual(
+					['.chat-question-carousel-message', '.chat-question-message', '.chat-question-detailed-message'].map(selector => inspect(widget.domNode.querySelector(`${selector} .rendered-markdown`)!)),
+					[expected, expected, expected],
+				);
+				assert.deepStrictEqual({
+					color: expected.color,
+					fontSize: expected.fontSize,
+					tableBorder: expected.tableBorder,
+					headerBorder: expected.headerBorder,
+					cellBorder: expected.cellBorder,
+				}, {
+					color: 'rgb(10, 20, 30)',
+					fontSize: '16px',
+					tableBorder: '1px solid rgb(80, 90, 100)',
+					headerBorder: '1px solid rgb(80, 90, 100)',
+					cellBorder: '1px solid rgb(80, 90, 100)',
+				});
+				const question = widget.domNode.querySelector<HTMLElement>('.chat-question-message')!;
+				const detail = widget.domNode.querySelector<HTMLElement>('.chat-question-detailed-message')!;
+				assert.deepStrictEqual({
+					questionBorder: getWindow(question).getComputedStyle(question).borderTop,
+					detailBorder: getWindow(detail).getComputedStyle(detail).borderTopWidth,
+				}, {
+					questionBorder: '1px solid rgb(80, 90, 100)',
+					detailBorder: '0px',
+				});
+			});
+		}
+
+		test('keeps wide question tables horizontally scrollable', () => {
+			const container = mainWindow.document.createElement('div');
+			container.className = 'interactive-session';
+			container.style.width = '200px';
+			mainWindow.document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+			const columns = Array<string>(30).fill('Column');
+			const row = `| ${columns.join(' | ')} |`;
+			const separator = `| ${columns.map(() => '---').join(' | ')} |`;
+			const carousel = createMockCarousel([{ id: 'q1', type: 'text', title: 'Question', message: `${row}\n${separator}\n${row}` }]);
+			createWidget(carousel, undefined, container);
+
+			const table = widget.domNode.querySelector<HTMLElement>('.chat-question-message .rendered-markdown-table-scroll-wrapper table')!;
+			const scrollContainer = table.parentElement!;
+			scrollContainer.scrollLeft = 50;
+			assert.deepStrictEqual({
+				hasOverflow: scrollContainer.scrollWidth > scrollContainer.clientWidth,
+				scrolled: scrollContainer.scrollLeft > 0,
+			}, { hasOverflow: true, scrolled: true });
 		});
 
 		for (const { name, question, expectedDetail } of [
@@ -647,14 +846,61 @@ suite('ChatQuestionCarouselPart', () => {
 		};
 		const maxHeight = () => Math.min(420, mainWindow.innerHeight * 0.45);
 
-		function createLayoutWidget(carousel: IChatQuestionCarousel): void {
+		function createLayoutWidget(carousel: IChatQuestionCarousel, motionReduced = true): void {
 			const container = mainWindow.document.createElement('div');
 			container.className = 'interactive-session';
 			container.style.width = '400px';
 			mainWindow.document.body.appendChild(container);
 			store.add(toDisposable(() => container.remove()));
-			createWidget(carousel, undefined, container);
+			createWidget(carousel, undefined, container, instantiationService => {
+				instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
+					override isMotionReduced(): boolean { return motionReduced; }
+				});
+			});
 		}
+
+		test('aligns the title with header actions across resizing and acknowledgement', () => {
+			const container = mainWindow.document.createElement('div');
+			container.className = 'interactive-session';
+			container.style.cssText = 'width: 400px; --vscode-fontSize-heading3: 13px; --vscode-fontWeight-semiBold: 600; --vscode-spacing-size40: 4px; --vscode-spacing-size80: 8px; --vscode-spacing-size160: 16px; --vscode-strokeThickness: 1px; --vscode-chat-requestBorder: #888;';
+			mainWindow.document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+			createWidget(createMockCarousel([{ id: 'q1', type: 'text', title: 'Verification option' }]), undefined, container, undefined, {
+				submissionAcknowledgement: {
+					message: 'Thank you',
+					dismissLabel: 'Dismiss',
+					onDidDismiss: () => { },
+				},
+			});
+
+			const layout = () => {
+				const title = widget.domNode.querySelector<HTMLElement>('.chat-question-title')!;
+				const actions = widget.domNode.querySelector<HTMLElement>('.chat-question-header-actions')!;
+				const titleBounds = title.getBoundingClientRect();
+				const actionBounds = actions.getBoundingClientRect();
+				return {
+					wrapped: titleBounds.height > parseFloat(getWindow(title).getComputedStyle(title).lineHeight) + 0.5,
+					centered: Math.abs((titleBounds.top + titleBounds.bottom - actionBounds.top - actionBounds.bottom) / 2) < 0.5,
+					topAligned: Math.abs(titleBounds.top - actionBounds.top) < 0.5,
+				};
+			};
+
+			const wide = layout();
+			container.style.width = '140px';
+			const narrow = layout();
+			container.style.width = '400px';
+			const restored = layout();
+			widget.skip();
+			const acknowledgement = layout();
+
+			const singleLine = { wrapped: false, centered: true, topAligned: false };
+			assert.deepStrictEqual({ wide, narrow, restored, acknowledgement }, {
+				wide: singleLine,
+				narrow: { wrapped: true, centered: false, topAligned: true },
+				restored: singleLine,
+				acknowledgement: singleLine,
+			});
+		});
 
 		for (const longContent of ['carousel message', 'question message', 'detailed message', 'description']) {
 			test(`scrolls a long ${longContent} in the single body below the pinned title`, async () => {
@@ -757,9 +1003,68 @@ suite('ChatQuestionCarouselPart', () => {
 			const initial = getLabel();
 			button.click();
 
-			assert.deepStrictEqual({ initial, revealed: getLabel(), submittedAnswers }, {
+			assert.deepStrictEqual({ initial, revealed: getLabel(), animations: button.getAnimations({ subtree: true }).length, submittedAnswers }, {
 				initial: 'Scroll to Answers',
 				revealed: 'Submit',
+				animations: 0,
+				submittedAnswers: null,
+			});
+		});
+
+		layoutTestUnlessWebKit('primary button morphs its painted radius continuously in both directions and when interrupted', async () => {
+			const carousel = createMockCarousel([{
+				id: 'q1',
+				type: 'singleSelect',
+				title: 'Choose a deployment strategy',
+				options: [{ id: 'a', label: 'Option A', value: 'a' }],
+			}]);
+			carousel.message = 'Review the deployment requirements before choosing an option. '.repeat(80);
+			createLayoutWidget(carousel, false);
+			widget.domNode.style.setProperty('--vscode-cornerRadius-circle', '9999px');
+			await settleLayout();
+
+			const button = widget.domNode.querySelector<HTMLElement>('.chat-question-submit-button')!;
+			const radius = () => parseFloat(mainWindow.getComputedStyle(button).borderTopLeftRadius);
+			const circleRadius = button.getBoundingClientRect().height / 2;
+			button.click();
+			const expanding = button.getAnimations()[0];
+			expanding.pause();
+			expanding.currentTime = 100;
+			const expandingRadius = radius();
+			expanding.finish();
+			const actionRadius = radius();
+
+			const bodyNode = widget.domNode.querySelector<HTMLElement>('.chat-question-body-scrollable')!;
+			bodyNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', keyCode: 36, bubbles: true, cancelable: true }));
+			const shrinking = button.getAnimations()[0];
+			shrinking.pause();
+			shrinking.currentTime = 100;
+			const shrinkingRadius = radius();
+			const interruptedWidth = button.getBoundingClientRect().width;
+
+			button.click();
+			const resuming = button.getAnimations()[0];
+			resuming.pause();
+			resuming.currentTime = 0;
+			const resumedRadius = radius();
+			const resumedWidth = button.getBoundingClientRect().width;
+			resuming.finish();
+
+			assert.deepStrictEqual({
+				expandingMorphs: expandingRadius > actionRadius && expandingRadius < circleRadius,
+				shrinkingMorphs: shrinkingRadius > actionRadius && shrinkingRadius < circleRadius,
+				radiusContinuous: Math.abs(resumedRadius - shrinkingRadius) < 0.01,
+				widthContinuous: Math.abs(resumedWidth - interruptedWidth) < 0.1,
+				finalRadius: radius(),
+				label: button.getAttribute('aria-label'),
+				submittedAnswers,
+			}, {
+				expandingMorphs: true,
+				shrinkingMorphs: true,
+				radiusContinuous: true,
+				widthContinuous: true,
+				finalRadius: actionRadius,
+				label: 'Submit',
 				submittedAnswers: null,
 			});
 		});
@@ -2118,8 +2423,6 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.ok(message, 'Carousel message should be rendered');
 			assert.ok(message?.querySelector('.rendered-markdown'), 'Message should be rendered as markdown');
 		});
-
-
 
 		test('renders tables in question text inside a horizontal scroll wrapper', () => {
 			createWidget(createMockCarousel([
