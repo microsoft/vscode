@@ -13,7 +13,8 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatEntitlementContextKeys } from '../../../../services/chat/common/chatEntitlementService.js';
-import { bindSessionsViewGroupings, ChatViewSessionsListContext, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsView } from '../../browser/views/sessionsView.js';
+import { bindSessionsViewGroupings, ChatViewSessionsListContext, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsView, SessionsViewGroupingContext } from '../../browser/views/sessionsView.js';
+import { IsPhoneLayoutContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -78,6 +79,47 @@ suite('Chat view sessions list title actions', () => {
 				aiHidden: shows({ setupHidden: true }),
 				notOffered: shows({ offered: EDITOR_WINDOW_SESSIONS_GROUPINGS.offered }),
 			}, { on: true, settingOff: false, oldChatList: false, aiDisabled: false, aiHidden: false, notOffered: false });
+		} finally {
+			store.dispose();
+		}
+	});
+
+	test('the Chat view title offers Separate Groups and Workspaces next to Compact View only while grouped by workspace with workspaces and AI enabled', () => {
+		const store = registerSessionsListActions();
+		try {
+			const offered = ({ grouping = SessionsGrouping.Workspace, workspaces = true, aiEnabled = true, phone = false, list = true }: { grouping?: SessionsGrouping; workspaces?: boolean; aiEnabled?: boolean; phone?: boolean; list?: boolean }) => {
+				const contextKeyService = new ContextKeyService(new TestConfigurationService());
+				try {
+					contextKeyService.createKey('view', 'workbench.panel.chat.view.copilot');
+					ChatViewSessionsListContext.bindTo(contextKeyService).set(list);
+					ChatContextKeys.enabled.bindTo(contextKeyService).set(aiEnabled);
+					ChatContextKeys.agentSessionsViewerVisible.bindTo(contextKeyService).set(true);
+					SessionsViewGroupingContext.bindTo(contextKeyService).set(grouping);
+					SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(workspaces);
+					IsPhoneLayoutContext.bindTo(contextKeyService).set(phone);
+					return MenuRegistry.getMenuItems(MenuId.ViewTitle).filter(isIMenuItem)
+						.filter(item => item.group === '1_view' && contextKeyService.contextMatchesRules(item.when))
+						.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+						.map(item => item.command.id);
+				} finally {
+					contextKeyService.dispose();
+				}
+			};
+			assert.deepStrictEqual({
+				byWorkspace: offered({}),
+				byTime: offered({ grouping: SessionsGrouping.Date }),
+				workspacesOff: offered({ workspaces: false }),
+				aiDisabled: offered({ aiEnabled: false }),
+				phone: offered({ phone: true }),
+				oldChatList: offered({ list: false }),
+			}, {
+				byWorkspace: ['sessionsViewPane.toggleCompact', 'sessionsViewPane.toggleSeparateGroupsAndWorkspaces', 'sessionsViewPane.collapseAllGroups'],
+				byTime: ['sessionsViewPane.toggleCompact', 'sessionsViewPane.collapseAllGroups'],
+				workspacesOff: ['sessionsViewPane.toggleCompact', 'sessionsViewPane.collapseAllGroups'],
+				aiDisabled: [],
+				phone: ['sessionsViewPane.collapseAllGroups'],
+				oldChatList: [],
+			});
 		} finally {
 			store.dispose();
 		}

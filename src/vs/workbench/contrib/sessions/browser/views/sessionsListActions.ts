@@ -1415,13 +1415,17 @@ function createSessionsListActions(): DisposableStore {
 				category: SessionsCategories.Sessions,
 				toggled: SessionsViewSeparateGroupsAndWorkspacesContext,
 				precondition: when,
-				// The Agents window's Sessions view; the phone offers it in its sort and group sheet, and the Chat view's sessions list
-				// does not group by workspace
+				// The Agents window's Sessions view and the Chat view's sessions list; the phone offers it in its sort and group sheet
 				menu: [{
 					id: Menus.SidebarSessionsHeader,
 					group: '1_view',
 					order: 1,
 					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate()),
+				}, {
+					id: MenuId.ViewTitle,
+					group: '1_view',
+					order: 1,
+					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext),
 				}]
 			});
 		}
