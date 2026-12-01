@@ -9057,13 +9057,12 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			ref.dispose();
 			this._workingDirectoryRegistrations.deleteAndDispose(sessionUri);
 			this._shellInitRegistrations.deleteAndDispose(sessionUri);
-			this._publishedScopeLeases.deleteAndDispose(sessionUri);
 			ref = undefined;
 		}
 		if (!ref) {
 			ref = this._config.connection.getSubscription(StateComponents.Session, URI.parse(sessionUri), 'AgentHostSessionHandler');
 			this._sessionSubscriptions.set(sessionUri, ref);
-			this._publishedScopeLeases.set(sessionUri, retainPublishedSessionScopes(this._activeClientService, this._config.connection, ref.object));
+			this._publishedScopeLeases.set(sessionUri, retainPublishedSessionScopes(this._activeClientService, this._config.connection, URI.parse(sessionUri), ref.object));
 			this._workingDirectoryRegistrations.set(sessionUri, this._workingDirectorySynchronizer.register({
 				session: URI.parse(sessionUri),
 				provider: this._config.provider,

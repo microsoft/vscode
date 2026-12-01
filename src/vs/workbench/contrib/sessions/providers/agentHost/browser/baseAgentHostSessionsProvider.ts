@@ -10586,7 +10586,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		// The host remains a consumer of the published bundles while this summary
 		// reference outlives the local chat model, and after it while other holders
 		// keep the session or its chats subscribed.
-		store.add(retainPublishedSessionScopes(this._activeClientService, connection, ref.object));
+		store.add(retainPublishedSessionScopes(this._activeClientService, connection, sessionUri, ref.object));
 		store.add(ref.object.onDidChange(state => {
 			this._sessionStateErrorRetries.delete(sessionId);
 			this._applySessionStateUpdate(sessionId, state);

@@ -41,7 +41,7 @@ import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatStat
 import { chatReducer, sessionReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { ContentEncoding } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { ConfirmationOptionKind, McpAuthRequiredReason, ResponsePartKind, SessionInputRequestKind, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, type ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ConfirmationOptionKind, CustomizationType, McpAuthRequiredReason, ResponsePartKind, SessionInputRequestKind, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, type ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ConfirmedReason, IChatProgress, IChatService, IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
@@ -316,14 +316,15 @@ suite('AgentHostClientTools', () => {
 		assert.strictEqual(await fileService.exists(root), false);
 	});
 
-	test('published session scopes outlive local holders until the connection unsubscribes the session and its chats', async () => {
-		const { service, fileService, scope, refs, root, whenRemoved } = await createPublishedMcpScope();
+	/** Publishes one bundle root to a session served by a real subscription manager, and counts live published-scope leases. */
+	async function createPublishedSessionFixture() {
+		const published = await createPublishedMcpScope();
 		const session = AgentSession.uri('copilotcli', 'shared');
-		const defaultChat = buildDefaultChatUri(session);
+		const defaultChat = URI.parse(buildDefaultChatUri(session));
 		const summary: SessionSummary = { resource: session.toString(), provider: 'copilotcli', title: 'Shared', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' };
 		const states = new Map<string, SessionState | ChatState>([
-			[session.toString(), { ...createSessionState(summary), defaultChat, chats: [createDefaultChatSummary(summary, defaultChat)], activeClients: [{ clientId: 'test-client', tools: [], customizations: [...refs] }] }],
-			[defaultChat, createChatState(createDefaultChatSummary(summary, defaultChat))],
+			[session.toString(), { ...createSessionState(summary), defaultChat: defaultChat.toString(), chats: [createDefaultChatSummary(summary, defaultChat.toString())], activeClients: [{ clientId: 'test-client', tools: [], customizations: [...published.refs] }] }],
+			[defaultChat.toString(), createChatState(createDefaultChatSummary(summary, defaultChat.toString()))],
 		]);
 		const wireOps: string[] = [];
 		let sequence = 0;
@@ -332,20 +333,25 @@ suite('AgentHostClientTools', () => {
 			return { resource: resource.toString(), state: states.get(resource.toString())!, fromSeq: 0 };
 		}, resource => wireOps.push(`unsubscribe ${resource.toString() === session.toString() ? 'session' : 'chat'}`)));
 		const connection = { clientId: 'test-client', getSubscriptionUnmanaged: <T extends StateComponents>(_kind: T, resource: URI) => manager.getSubscriptionUnmanaged<ComponentToState[T]>(resource) };
-		// Independent holders such as the Session Settings watch and an artifact runtime share the wire subscriptions.
-		const settingsWatch = manager.getSubscription<SessionState>(StateComponents.Session, session, 'settings');
-		const artifactChat = manager.getSubscription<ChatState>(StateComponents.Chat, URI.parse(defaultChat), 'artifact');
 		let liveLeases = 0;
 		const countingService = {
 			retainPublishedScopes: (customizations: readonly ClientPluginCustomization[]) => {
 				liveLeases++;
-				const retained = service.retainPublishedScopes(customizations);
+				const retained = published.service.retainPublishedScopes(customizations);
 				return toDisposable(() => { liveLeases--; retained.dispose(); });
 			},
 		};
+		return { ...published, session, defaultChat, manager, connection, countingService, wireOps, liveLeases: () => liveLeases };
+	}
+
+	test('published session scopes outlive local holders until the connection unsubscribes the session and its chats', async () => {
+		const { fileService, scope, root, whenRemoved, session, defaultChat, manager, connection, countingService, wireOps, liveLeases } = await createPublishedSessionFixture();
+		// Independent holders such as the Session Settings watch and an artifact runtime share the wire subscriptions.
+		const settingsWatch = manager.getSubscription<SessionState>(StateComponents.Session, session, 'settings');
+		const artifactChat = manager.getSubscription<ChatState>(StateComponents.Chat, defaultChat, 'artifact');
 		const summaryRef = manager.getSubscription<SessionState>(StateComponents.Session, session, 'summary');
 		await timeout(0);
-		const lease = retainPublishedSessionScopes(countingService, connection, summaryRef.object);
+		const lease = retainPublishedSessionScopes(countingService, connection, session, summaryRef.object);
 		const removed = whenRemoved();
 		// The chat closes and the summary is released after idling: the host still lists this client.
 		scope.dispose();
@@ -354,11 +360,11 @@ suite('AgentHostClientTools', () => {
 		// The summary reopens and idles out again while the shared session subscription stays alive.
 		for (let i = 0; i < 3; i++) {
 			const reopenedSummary = manager.getSubscription<SessionState>(StateComponents.Session, session, 'summary');
-			const reopenedLease = retainPublishedSessionScopes(countingService, connection, reopenedSummary.object);
+			const reopenedLease = retainPublishedSessionScopes(countingService, connection, session, reopenedSummary.object);
 			reopenedSummary.dispose();
 			reopenedLease.dispose();
 		}
-		const leasesAfterReopening = liveLeases;
+		const leasesAfterReopening = liveLeases();
 		await timeout(0);
 		const afterLocalRelease = await fileService.exists(root);
 		settingsWatch.dispose();
@@ -366,13 +372,71 @@ suite('AgentHostClientTools', () => {
 		const afterSessionUnsubscribe = await fileService.exists(root);
 		artifactChat.dispose();
 		await removed;
-		assert.deepStrictEqual({ leasesAfterReopening, afterLocalRelease, afterSessionUnsubscribe, afterChatUnsubscribe: await fileService.exists(root), leasesAfterUnsubscribe: liveLeases, wireOps }, {
+		assert.deepStrictEqual({ leasesAfterReopening, afterLocalRelease, afterSessionUnsubscribe, afterChatUnsubscribe: await fileService.exists(root), leasesAfterUnsubscribe: liveLeases(), wireOps }, {
 			leasesAfterReopening: 1,
 			afterLocalRelease: true,
 			afterSessionUnsubscribe: true,
 			afterChatUnsubscribe: false,
 			leasesAfterUnsubscribe: 0,
 			wireOps: ['subscribe session', 'subscribe chat', 'unsubscribe session', 'unsubscribe chat'],
+		});
+	});
+
+	test('published session scopes follow a session that is subscribed again while only a chat keeps the client listed', async () => {
+		const { fileService, scope, root, whenRemoved, session, defaultChat, manager, connection, countingService, liveLeases } = await createPublishedSessionFixture();
+		const summaryRef = manager.getSubscription<SessionState>(StateComponents.Session, session, 'summary');
+		// A pinned canvas or a subagent hold keeps only the chat subscribed.
+		const chatOnly = manager.getSubscription<ChatState>(StateComponents.Chat, defaultChat, 'canvas');
+		await timeout(0);
+		const lease = retainPublishedSessionScopes(countingService, connection, session, summaryRef.object);
+		const removed = whenRemoved();
+		scope.dispose();
+		summaryRef.dispose();
+		lease.dispose();
+		// The chat bridges repeated session re-subscriptions without accumulating leases.
+		for (let i = 0; i < 3; i++) {
+			const reopenedSummary = manager.getSubscription<SessionState>(StateComponents.Session, session, 'summary');
+			await timeout(0);
+			const reopenedLease = retainPublishedSessionScopes(countingService, connection, session, reopenedSummary.object);
+			reopenedSummary.dispose();
+			reopenedLease.dispose();
+		}
+		const leasesAfterReopening = liveLeases();
+		// A holder without a lease, such as the Agent Merge state, subscribes the session again before the chat is released.
+		const merge = manager.getSubscription<SessionState>(StateComponents.Session, session, 'agentMergeState');
+		chatOnly.dispose();
+		await timeout(0);
+		const whileSessionSubscribed = await fileService.exists(root);
+		merge.dispose();
+		await removed;
+		assert.deepStrictEqual({ leasesAfterReopening, whileSessionSubscribed, afterSessionUnsubscribe: await fileService.exists(root), leasesAfterUnsubscribe: liveLeases() }, {
+			leasesAfterReopening: 1,
+			whileSessionSubscribed: true,
+			afterSessionUnsubscribe: false,
+			leasesAfterUnsubscribe: 0,
+		});
+	});
+
+	test('published session scopes are released when the connection closes', async () => {
+		const { fileService, scope, root, whenRemoved, session, defaultChat, manager, connection, countingService, liveLeases } = await createPublishedSessionFixture();
+		// The chat is subscribed before its session, so the connection tears it down first.
+		const chatOnly = manager.getSubscription<ChatState>(StateComponents.Chat, defaultChat, 'canvas');
+		const summaryRef = manager.getSubscription<SessionState>(StateComponents.Session, session, 'summary');
+		await timeout(0);
+		const lease = retainPublishedSessionScopes(countingService, connection, session, summaryRef.object);
+		const removed = whenRemoved();
+		scope.dispose();
+		summaryRef.dispose();
+		lease.dispose();
+		await timeout(0);
+		const afterHandOver = await fileService.exists(root);
+		manager.dispose();
+		await removed;
+		chatOnly.dispose();
+		assert.deepStrictEqual({ afterHandOver, afterClose: await fileService.exists(root), leasesAfterClose: liveLeases() }, {
+			afterHandOver: true,
+			afterClose: false,
+			leasesAfterClose: 0,
 		});
 	});
 
@@ -1248,14 +1312,29 @@ suite('AgentHostClientTools', () => {
 			}
 		}
 
+		/** Serves session and chat subscriptions from a real subscription manager, so holders share them and observe their teardown. */
+		class ManagedSubscriptionsAgentHostConnection extends MockAgentHostConnection {
+			readonly states = new Map<string, SessionState | ChatState>();
+			private _sequence = 0;
+			readonly manager = disposables.add(new AgentSubscriptionManager(this.clientId, () => ++this._sequence, () => { }, async resource => ({ resource: resource.toString(), state: this.states.get(resource.toString())!, fromSeq: 0 }), () => { }));
+
+			override getSubscription<T>(kind: StateComponents, resource: URI, owner = 'MockAgentHostConnection'): IReference<IAgentSubscription<T>> {
+				return this.manager.getSubscription<T>(kind, resource, owner);
+			}
+
+			override getSubscriptionUnmanaged<T extends StateComponents>(_kind: T, resource: URI): IAgentSubscription<ComponentToState[T]> | undefined {
+				return this.manager.getSubscriptionUnmanaged<ComponentToState[T]>(resource);
+			}
+		}
+
 		function createHandlerWithMocks(
 			disposables: DisposableStore,
 			tools: IToolData[],
 			toolServiceOptions?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult> },
 			sessionType: string = AGENT_HOST_COPILOT_CLI_SESSION_TYPE,
+			connection: MockAgentHostConnection = new MockAgentHostConnection(),
 		) {
 			const instantiationService = disposables.add(new TestInstantiationService());
-			const connection = new MockAgentHostConnection();
 
 			instantiationService.stub(IAccessibilitySignalService, {
 				playSignal: async () => { },
@@ -1788,6 +1867,45 @@ suite('AgentHostClientTools', () => {
 			// before reaching getClientTools.
 			const def = toolDataToDefinition(testRunTestsTool);
 			assert.strictEqual(def.name, 'runTests');
+		});
+
+		test('keeps the scopes this client published to a session while another holder keeps it subscribed after the chat closes', async () => {
+			const connection = new ManagedSubscriptionsAgentHostConnection();
+			const backendSession = AgentSession.uri('copilot', 'session-1');
+			const defaultChat = buildDefaultChatUri(backendSession);
+			const summary: SessionSummary = { resource: backendSession.toString(), provider: 'copilot', title: 'Test', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' };
+			const customization = { type: CustomizationType.Plugin, id: 'bundle', name: 'Bundle', uri: 'synced-customization:/bundle' } as ClientPluginCustomization;
+			connection.states.set(backendSession.toString(), {
+				...createSessionState(summary),
+				lifecycle: SessionLifecycle.Ready,
+				defaultChat,
+				chats: [createDefaultChatSummary(summary, defaultChat)],
+				activeClients: [{ clientId: connection.clientId, tools: [], customizations: [customization] }, { clientId: 'other-client', tools: [], customizations: [{ ...customization, uri: 'synced-customization:/other' }] }],
+			});
+			connection.states.set(defaultChat, createChatState(createDefaultChatSummary(summary, defaultChat)));
+			const { handler, activeClientService } = createHandlerWithMocks(disposables, [], undefined, undefined, connection);
+			const retained = new Set<readonly string[]>();
+			activeClientService.retainPublishedScopes = customizations => {
+				const uris = customizations.map(c => c.uri);
+				retained.add(uris);
+				return toDisposable(() => retained.delete(uris));
+			};
+			const retainedUris = () => [...new Set([...retained].flat())];
+
+			const chat = await handler.provideChatSessionContent(URI.parse('agent-host-copilot:/session-1'), CancellationToken.None);
+			await timeout(0);
+			const whileChatOpen = retainedUris();
+			// An independent holder such as the Session Settings watch keeps the host listing this client.
+			const settingsWatch = connection.getSubscription<SessionState>(StateComponents.Session, backendSession, 'settings');
+			chat.dispose();
+			await timeout(0);
+			const afterChatClose = retainedUris();
+			settingsWatch.dispose();
+			assert.deepStrictEqual({ whileChatOpen, afterChatClose, afterSessionUnsubscribe: retainedUris() }, {
+				whileChatOpen: ['synced-customization:/bundle'],
+				afterChatClose: ['synced-customization:/bundle'],
+				afterSessionUnsubscribe: [],
+			});
 		});
 
 		test('shows sandbox diagnostics for a provided session and clears them on disposal', async () => {

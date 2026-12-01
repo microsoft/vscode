@@ -8,6 +8,7 @@ import { DeferredPromise, Delayer } from '../../../../../../base/common/async.js
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { hash } from '../../../../../../base/common/hash.js';
+import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { equals } from '../../../../../../base/common/objects.js';
@@ -266,73 +267,130 @@ class AgentCustomizationScope extends Disposable {
 	}
 }
 
-/** Leases handed to the connection, by the session subscription they wait on. */
-const handedOverSessionScopeLeases = new Map<IAgentSubscription<SessionState>, IDisposable>();
+type PublishedScopeConnection = Pick<IAgentConnection, 'clientId' | 'getSubscriptionUnmanaged'>;
 
-/**
- * Retains the existing scopes a connection's client publishes to the session of `session` for as long as the host can
- * read them. The host lists the client while any subscription from it to the session or its chats remains, so
- * disposing the returned lease only hands it to the connection: it ends once the connection has torn down the session
- * subscription and every subscription to the session's chats, all of which other holders may share. A new lease on the
- * same subscription takes over a handed-over one, so holders that reopen leases do not accumulate them.
- */
-export function retainPublishedSessionScopes(activeClientService: Pick<IAgentHostActiveClientService, 'retainPublishedScopes'>, connection: Pick<IAgentConnection, 'clientId' | 'getSubscriptionUnmanaged'>, session: IAgentSubscription<SessionState>): IDisposable {
-	const store = new DisposableStore();
-	store.add(toDisposable(() => {
-		if (handedOverSessionScopeLeases.get(session) === store) {
-			handedOverSessionScopeLeases.delete(session);
+/** Retentions by connection object, so connections that share a client id never share one, and then by session. */
+const publishedSessionScopeRetentions = new Map<PublishedScopeConnection, ResourceMap<PublishedSessionScopeRetention>>();
+
+/** Retains the published scopes for every lease on one session of one connection, following whichever subscription is live. */
+class PublishedSessionScopeRetention extends Disposable {
+	private _leases = 0;
+	private _session: IAgentSubscription<SessionState> | undefined;
+	private _chats: readonly string[] = [];
+	private readonly _sessionListeners = this._register(new MutableDisposable<DisposableStore>());
+	private readonly _publishedScopes = this._register(new MutableDisposable<IDisposable>());
+	private readonly _chatTeardownListeners = this._register(new DisposableMap<IAgentSubscription<unknown>>());
+
+	constructor(
+		readonly activeClientService: Pick<IAgentHostActiveClientService, 'retainPublishedScopes'>,
+		private readonly _connection: PublishedScopeConnection,
+		private readonly _sessionUri: URI,
+		private readonly _onDidEnd: () => void,
+	) {
+		super();
+	}
+
+	lease(session: IAgentSubscription<SessionState>): IDisposable {
+		this._leases++;
+		this._bind(session);
+		let isReleased = false;
+		return toDisposable(() => {
+			if (!isReleased) {
+				isReleased = true;
+				this._leases--;
+				this._releaseIfUnsubscribed();
+			}
+		});
+	}
+
+	private _bind(session: IAgentSubscription<SessionState> | undefined): void {
+		if (session === this._session) {
+			return;
 		}
-	}));
-	const publishedScopes = store.add(new MutableDisposable<IDisposable>());
-	let chats: readonly string[] = [];
-	const retain = (state: SessionState | Error | undefined): void => {
+		this._session = session;
+		const listeners = new DisposableStore();
+		if (session) {
+			listeners.add(session.onDidChange(state => this._retain(state)));
+			if (session.onDidUnsubscribe) {
+				listeners.add(Event.once(session.onDidUnsubscribe)(() => {
+					this._bind(undefined);
+					this._releaseIfUnsubscribed();
+				}));
+			}
+			this._retain(session.value);
+		}
+		this._sessionListeners.value = listeners;
+	}
+
+	private _retain(state: SessionState | Error | undefined): void {
 		if (!state || state instanceof Error) {
 			return;
 		}
 		// Keep the confirmed client's bundles during an optimistic replacement,
 		// and the proposed bundles until the host accepts or rejects it.
-		const clients = [...state.activeClients, ...(session.verifiedValue?.activeClients ?? [])];
-		publishedScopes.value = activeClientService.retainPublishedScopes(
-			clients.filter(client => client.clientId === connection.clientId).flatMap(client => client.customizations ?? []),
+		const clients = [...state.activeClients, ...(this._session?.verifiedValue?.activeClients ?? [])];
+		this._publishedScopes.value = this.activeClientService.retainPublishedScopes(
+			clients.filter(client => client.clientId === this._connection.clientId).flatMap(client => client.customizations ?? []),
 		);
-		chats = [...(state.defaultChat ? [state.defaultChat.toString()] : []), ...state.chats.map(chat => chat.resource.toString())];
-	};
-	store.add(session.onDidChange(retain));
-	retain(session.value);
+		this._chats = [...(state.defaultChat ? [state.defaultChat.toString()] : []), ...state.chats.map(chat => chat.resource.toString())];
+	}
 
-	let isHandedOver = false;
-	const subscriptions = new Set<IAgentSubscription<unknown>>();
-	const awaitUnsubscribe = (subscription: IAgentSubscription<unknown> | undefined): void => {
-		if (subscription?.onDidUnsubscribe && !subscriptions.has(subscription)) {
-			subscriptions.add(subscription);
-			store.add(subscription.onDidUnsubscribe(() => {
-				subscriptions.delete(subscription);
-				releaseIfUnsubscribed();
-			}));
-		}
-	};
-	const releaseIfUnsubscribed = (): void => {
-		if (!isHandedOver || subscriptions.size > 0) {
+	private _isSessionSubscribed(): boolean {
+		return !!this._session?.onDidUnsubscribe;
+	}
+
+	private _releaseIfUnsubscribed(): void {
+		if (this._store.isDisposed || this._leases > 0 || this._isSessionSubscribed()) {
 			return;
 		}
-		for (const chat of chats) {
-			awaitUnsubscribe(connection.getSubscriptionUnmanaged(StateComponents.Chat, URI.parse(chat)));
+		this._bind(this._connection.getSubscriptionUnmanaged(StateComponents.Session, this._sessionUri));
+		if (this._isSessionSubscribed()) {
+			return;
 		}
-		if (subscriptions.size === 0) {
-			store.dispose();
+		for (const chat of this._chats) {
+			this._awaitChatTeardown(this._connection.getSubscriptionUnmanaged(StateComponents.Chat, URI.parse(chat)));
 		}
-	};
-	awaitUnsubscribe(session);
-	// Acquire the new scope leases before releasing the previous handed-over lease, so shared scopes stay alive.
-	handedOverSessionScopeLeases.get(session)?.dispose();
-	return toDisposable(() => {
-		isHandedOver = true;
-		releaseIfUnsubscribed();
-		if (!store.isDisposed) {
-			handedOverSessionScopeLeases.get(session)?.dispose();
-			handedOverSessionScopeLeases.set(session, store);
+		if (this._chatTeardownListeners.size === 0) {
+			this._onDidEnd();
+			this.dispose();
 		}
-	});
+	}
+
+	private _awaitChatTeardown(chat: IAgentSubscription<unknown> | undefined): void {
+		if (chat?.onDidUnsubscribe && !this._chatTeardownListeners.has(chat)) {
+			this._chatTeardownListeners.set(chat, Event.once(chat.onDidUnsubscribe)(() => {
+				this._chatTeardownListeners.deleteAndDispose(chat);
+				this._releaseIfUnsubscribed();
+			}));
+		}
+	}
+}
+
+/**
+ * Retains the scopes the connection's client publishes to `sessionUri` while the lease is held, and after that until
+ * the connection subscribes neither the session nor any of its chats, since the host lists the client until then.
+ */
+export function retainPublishedSessionScopes(activeClientService: Pick<IAgentHostActiveClientService, 'retainPublishedScopes'>, connection: PublishedScopeConnection, sessionUri: URI, session: IAgentSubscription<SessionState>): IDisposable {
+	let retentions = publishedSessionScopeRetentions.get(connection);
+	if (!retentions) {
+		retentions = new ResourceMap<PublishedSessionScopeRetention>();
+		publishedSessionScopeRetentions.set(connection, retentions);
+	}
+	let retention = retentions.get(sessionUri);
+	if (retention?.activeClientService !== activeClientService) {
+		const connectionRetentions = retentions;
+		const created = new PublishedSessionScopeRetention(activeClientService, connection, sessionUri, () => {
+			if (connectionRetentions.get(sessionUri) === created) {
+				connectionRetentions.delete(sessionUri);
+			}
+			if (connectionRetentions.size === 0 && publishedSessionScopeRetentions.get(connection) === connectionRetentions) {
+				publishedSessionScopeRetentions.delete(connection);
+			}
+		});
+		retentions.set(sessionUri, created);
+		retention = created;
+	}
+	return retention.lease(session);
 }
 
 export class AgentHostActiveClientService extends Disposable implements IAgentHostActiveClientService {

@@ -14,7 +14,7 @@ import { ActionType, type ActionEnvelope, type ChatTurnStartedAction, type Clien
 import { chatToolCallStart, chatTurnComplete, chatTurnStarted } from './chatActionBuilders.js';
 import { AutomationOperation, AutomationRunOriginKind, AutomationRunStatus, ChangesetStatus, ChatInteractivity, MessageKind, ResponsePartKind, SessionLifecycle, SessionStatus, TerminalClaimKind, TerminalLifecycleStatus, TurnState, type AnnotationsState, type AutomationRunState, type AutomationState, type ChangesetState, type ErrorInfo, type RootState, type SessionState, type SessionSummary, type TerminalState, type Turn } from '../../common/state/protocol/state.js';
 import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createDefaultChatSummary, getTurnError, ROOT_STATE_URI, StateComponents, type ChatState } from '../../common/state/sessionState.js';
-import { AgentSubscriptionManager, AutomationCatalogSubscription, AutomationRunSubscription, CanvasStateSubscription, ChangesetStateSubscription, ChatStateSubscription, isActionEnvelopeRelevantToSubscriptionUris, RootStateSubscription, SessionStateSubscription, TerminalStateSubscription } from '../../common/state/agentSubscription.js';
+import { AgentSubscriptionManager, AutomationCatalogSubscription, type IAgentSubscription, AutomationRunSubscription, CanvasStateSubscription, ChangesetStateSubscription, ChatStateSubscription, isActionEnvelopeRelevantToSubscriptionUris, RootStateSubscription, SessionStateSubscription, TerminalStateSubscription } from '../../common/state/agentSubscription.js';
 import type { CanvasState } from '../../common/state/protocol/channels-canvas/state.js';
 import { normalizeLegacyActionEnvelope, readLegacyTurnError } from '../../common/state/legacyProtocolCompatibility.js';
 import { chatReducer } from '../../common/state/sessionReducers.js';
@@ -1543,6 +1543,27 @@ suite('AgentSubscriptionManager', () => {
 
 		retryRef.dispose();
 		assert.strictEqual(mgr.getSubscriptionUnmanaged<SessionState>(uri), undefined);
+	});
+
+	test('evicting a failed subscription reports its teardown once', async () => {
+		let subscribeAttempts = 0;
+		const mgr = createManager(async resource => {
+			if (++subscribeAttempts === 1) {
+				throw new Error('not found yet');
+			}
+			return { resource: resource.toString(), state: makeSessionState(resource.toString()), fromSeq: 0 };
+		});
+		const uri = URI.parse(sessionUri);
+		const failedRef = mgr.getSubscription<SessionState>(StateComponents.Session, uri, 'test');
+		await new Promise(r => setTimeout(r, 0));
+		const teardowns: (IAgentSubscription<SessionState> | undefined)[] = [];
+		disposables.add(failedRef.object.onDidUnsubscribe!(() => teardowns.push(mgr.getSubscriptionUnmanaged<SessionState>(uri))));
+
+		const retryRef = mgr.getSubscription<SessionState>(StateComponents.Session, uri, 'test');
+		failedRef.dispose();
+		retryRef.dispose();
+
+		assert.deepStrictEqual(teardowns, [undefined]);
 	});
 
 	test('getActiveSubscriptions reports kind, refCount, holders and status per active subscription', async () => {

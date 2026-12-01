@@ -73,9 +73,8 @@ export interface IAgentSubscription<T> {
 	readonly onDidCancelSnapshotRefresh?: Event<readonly ActionEnvelope[]>;
 
 	/**
-	 * Fires once when the connection tears this subscription down: after its
-	 * last reference is released and the host is unsubscribed, or when the
-	 * connection closes.
+	 * Fires once when the connection tears this subscription down: after its last
+	 * reference is released, when an errored entry is evicted, or when the connection closes.
 	 */
 	readonly onDidUnsubscribe?: Event<void>;
 }
