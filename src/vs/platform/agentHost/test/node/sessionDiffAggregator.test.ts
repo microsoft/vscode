@@ -150,8 +150,7 @@ suite('computeSessionDiffs', () => {
 			beforeContent: encodeString('bye'),
 		});
 
-		// A line diff against empty content counts its single empty line, as the real diff service does.
-		const result = await computeSessionDiffs(TEST_SESSION_URI, db, new TestDiffComputeService({ added: 1, removed: 1, changes: [] }));
+		const result = await computeSessionDiffs(TEST_SESSION_URI, db, new InProcessDiffComputeService());
 
 		assert.deepStrictEqual(result.map(diff => [getDiffUri(diff)?.split('/').at(-1), diff.diff]).sort(), [
 			['created.txt', { added: 1, removed: 0 }],
