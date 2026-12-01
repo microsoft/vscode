@@ -107,7 +107,6 @@ function isGitHubAuthenticationProviderOptions(object: unknown): object is GitHu
 /**
  * The GitHub accounts a requested name stands for: that GitHub account when it is held or linked,
  * else those linked through a Microsoft account of that name, none when the links cannot be read.
- * Exported for its test.
  */
 export function gitHubAccountsNamedBy(name: string, gitHubAccounts: readonly string[], links: readonly IAccountLink[] | undefined): ReadonlySet<string> {
 	if (gitHubAccounts.includes(name) || links?.some(link => link.gitHubAccountLabel === name)) {
