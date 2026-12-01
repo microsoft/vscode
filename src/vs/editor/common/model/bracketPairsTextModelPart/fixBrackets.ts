@@ -21,7 +21,7 @@ export function fixBracketsInLine(tokens: IViewLineTokens, languageConfiguration
 		new StaticTokenizerSource([tokens]),
 		bracketTokens
 	);
-	const node = parseDocument(tokenizer, [], undefined, true);
+	const node = parseDocument(tokenizer, [], undefined, true, false);
 
 	let str = '';
 	const line = tokens.getLineContent();
