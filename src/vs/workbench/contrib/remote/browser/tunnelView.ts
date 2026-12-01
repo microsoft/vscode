@@ -19,18 +19,15 @@ import { ICommandService, ICommandHandler, CommandsRegistry } from '../../../../
 import { Event } from '../../../../base/common/event.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { toDisposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
-import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { ActionRunner, IAction } from '../../../../base/common/actions.js';
 import { IMenuService, MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { ILocalizedString } from '../../../../platform/action/common/action.js';
-import { createActionViewItem, getFlatActionBarActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { getFlatActionBarActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IRemoteExplorerService, TunnelType, ITunnelItem, TUNNEL_VIEW_ID, TunnelEditId } from '../../../services/remote/common/remoteExplorerService.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { InlineEditInputBox } from '../../../browser/parts/views/inlineEditInputBox.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -42,30 +39,27 @@ import { ActionViewItem } from '../../../../base/browser/ui/actionbar/actionView
 import { copyAddressIcon, forwardedPortWithoutProcessIcon, forwardedPortWithProcessIcon, forwardPortIcon, labelPortIcon, openBrowserIcon, openPreviewIcon, portsViewIcon, privatePortIcon, stopForwardIcon } from './remoteIcons.js';
 import { IExternalUriOpenerService } from '../../externalUriOpener/common/externalUriOpenerService.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { isMacintosh } from '../../../../base/common/platform.js';
-import { ITableColumn, ITableContextMenuEvent, ITableEvent, ITableMouseEvent, ITableRenderer, ITableVirtualDelegate } from '../../../../base/browser/ui/table/table.js';
+import { ITableColumn, ITableContextMenuEvent, ITableEvent, ITableMouseEvent, ITableVirtualDelegate } from '../../../../base/browser/ui/table/table.js';
 import { WorkbenchTable } from '../../../../platform/list/browser/listService.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { registerColor } from '../../../../platform/theme/common/colorRegistry.js';
-import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
-import { IHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegate.js';
 import { STATUS_BAR_REMOTE_ITEM_BACKGROUND } from '../../../common/theme.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { Attributes, CandidatePort, Tunnel, TunnelCloseReason, TunnelModel, TunnelSource, forwardedPortsViewEnabled, makeAddress, mapHasAddressLocalhostOrAllInterfaces, parseAddress } from '../../../services/remote/common/tunnelModel.js';
-import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { appendPortsTableContainer, getPortsTableAddressHover, hasPortsTableOpenLinkModifier, IPortsTableCell, IPortsTableCellTemplateData, PORTS_TABLE_CELL_TEMPLATE_ID, PORTS_TABLE_ROW_HEIGHT, PortsTableCellRenderer } from './portsTable.js';
 
 export const openPreviewEnabledContext = new RawContextKey<boolean>('openPreviewEnabled', false);
 
 class TunnelTreeVirtualDelegate implements ITableVirtualDelegate<ITunnelItem> {
 
-	readonly headerRowHeight: number = 22;
+	readonly headerRowHeight: number = PORTS_TABLE_ROW_HEIGHT;
 
 	constructor(private readonly remoteExplorerService: IRemoteExplorerService) { }
 
 	getHeight(row: ITunnelItem): number {
-		return (row.tunnelType === TunnelType.Add && !this.remoteExplorerService.getEditableData(undefined)) ? 30 : 22;
+		return (row.tunnelType === TunnelType.Add && !this.remoteExplorerService.getEditableData(undefined)) ? 30 : PORTS_TABLE_ROW_HEIGHT;
 	}
 }
 
@@ -169,7 +163,7 @@ export class TunnelViewModel implements ITunnelViewModel {
 }
 
 function emptyCell(item: ITunnelItem): ActionBarCell {
-	return { label: '', tunnel: item, editId: TunnelEditId.None, tooltip: '' };
+	return { label: '', row: item, editId: TunnelEditId.None, tooltip: '' };
 }
 
 class IconColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
@@ -178,7 +172,7 @@ class IconColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 	readonly weight: number = 1;
 	readonly minimumWidth = 40;
 	readonly maximumWidth = 40;
-	readonly templateId: string = 'actionbar';
+	readonly templateId: string = PORTS_TABLE_CELL_TEMPLATE_ID;
 	project(row: ITunnelItem): ActionBarCell {
 		if (row.tunnelType === TunnelType.Add) {
 			return emptyCell(row);
@@ -190,7 +184,7 @@ class IconColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 			tooltip = `${row.iconTooltip} ${row.tooltipPostfix}`;
 		}
 		return {
-			label: '', icon, tunnel: row, editId: TunnelEditId.None, tooltip
+			label: '', icon, row, editId: TunnelEditId.None, tooltip
 		};
 	}
 }
@@ -199,7 +193,7 @@ class PortColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 	readonly label: string = nls.localize('tunnel.portColumn.label', "Port");
 	readonly tooltip: string = nls.localize('tunnel.portColumn.tooltip', "The label and remote port number of the forwarded port.");
 	readonly weight: number = 1;
-	readonly templateId: string = 'actionbar';
+	readonly templateId: string = PORTS_TABLE_CELL_TEMPLATE_ID;
 	project(row: ITunnelItem): ActionBarCell {
 		const isAdd = row.tunnelType === TunnelType.Add;
 		const label = row.label;
@@ -210,7 +204,7 @@ class PortColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 			tooltip = label;
 		}
 		return {
-			label, tunnel: row, menuId: MenuId.TunnelPortInline,
+			label, row, menuId: MenuId.TunnelPortInline,
 			editId: row.tunnelType === TunnelType.Add ? TunnelEditId.New : TunnelEditId.Label, tooltip
 		};
 	}
@@ -220,7 +214,7 @@ class LocalAddressColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 	readonly label: string = nls.localize('tunnel.addressColumn.label', "Forwarded Address");
 	readonly tooltip: string = nls.localize('tunnel.addressColumn.tooltip', "The address that the forwarded port is available at.");
 	readonly weight: number = 1;
-	readonly templateId: string = 'actionbar';
+	readonly templateId: string = PORTS_TABLE_CELL_TEMPLATE_ID;
 	project(row: ITunnelItem): ActionBarCell {
 		if (row.tunnelType === TunnelType.Add) {
 			return emptyCell(row);
@@ -234,35 +228,11 @@ class LocalAddressColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 		return {
 			label,
 			menuId: MenuId.TunnelLocalAddressInline,
-			tunnel: row,
+			link: true,
+			row,
 			editId: TunnelEditId.LocalPort,
 			tooltip,
-			markdownTooltip: label ? LocalAddressColumn.getHoverText(label) : undefined
-		};
-	}
-
-	private static getHoverText(localAddress: string) {
-		return function (configurationService: IConfigurationService) {
-			const editorConf = configurationService.getValue<{ multiCursorModifier: 'ctrlCmd' | 'alt' }>('editor');
-
-			let clickLabel = '';
-			if (editorConf.multiCursorModifier === 'ctrlCmd') {
-				if (isMacintosh) {
-					clickLabel = nls.localize('portsLink.followLinkAlt.mac', "option + click");
-				} else {
-					clickLabel = nls.localize('portsLink.followLinkAlt', "alt + click");
-				}
-			} else {
-				if (isMacintosh) {
-					clickLabel = nls.localize('portsLink.followLinkCmd', "cmd + click");
-				} else {
-					clickLabel = nls.localize('portsLink.followLinkCtrl', "ctrl + click");
-				}
-			}
-
-			const markdown = new MarkdownString('', true);
-			const uri = localAddress.startsWith('http') ? localAddress : `http://${localAddress}`;
-			return markdown.appendLink(uri, 'Follow link').appendMarkdown(` (${clickLabel})`);
+			markdownTooltip: label ? getPortsTableAddressHover(label) : undefined
 		};
 	}
 }
@@ -271,14 +241,14 @@ class RunningProcessColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 	readonly label: string = nls.localize('tunnel.processColumn.label', "Running Process");
 	readonly tooltip: string = nls.localize('tunnel.processColumn.tooltip', "The command line of the process that is using the port.");
 	readonly weight: number = 2;
-	readonly templateId: string = 'actionbar';
+	readonly templateId: string = PORTS_TABLE_CELL_TEMPLATE_ID;
 	project(row: ITunnelItem): ActionBarCell {
 		if (row.tunnelType === TunnelType.Add) {
 			return emptyCell(row);
 		}
 
 		const label = row.processDescription ?? '';
-		return { label, tunnel: row, editId: TunnelEditId.None, tooltip: row instanceof TunnelItem ? row.processTooltip : '' };
+		return { label, row, editId: TunnelEditId.None, tooltip: row instanceof TunnelItem ? row.processTooltip : '' };
 	}
 }
 
@@ -286,7 +256,7 @@ class OriginColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 	readonly label: string = nls.localize('tunnel.originColumn.label', "Origin");
 	readonly tooltip: string = nls.localize('tunnel.originColumn.tooltip', "The source that a forwarded port originates from. Can be an extension, user forwarded, statically forwarded, or automatically forwarded.");
 	readonly weight: number = 1;
-	readonly templateId: string = 'actionbar';
+	readonly templateId: string = PORTS_TABLE_CELL_TEMPLATE_ID;
 	project(row: ITunnelItem): ActionBarCell {
 		if (row.tunnelType === TunnelType.Add) {
 			return emptyCell(row);
@@ -294,7 +264,7 @@ class OriginColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 
 		const label = row.source.description;
 		const tooltip = `${row instanceof TunnelItem ? row.originTooltip : ''}. ${row instanceof TunnelItem ? row.tooltipPostfix : ''}`;
-		return { label, menuId: MenuId.TunnelOriginInline, tunnel: row, editId: TunnelEditId.None, tooltip };
+		return { label, menuId: MenuId.TunnelOriginInline, row, editId: TunnelEditId.None, tooltip };
 	}
 }
 
@@ -302,7 +272,7 @@ class PrivacyColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 	readonly label: string = nls.localize('tunnel.privacyColumn.label', "Visibility");
 	readonly tooltip: string = nls.localize('tunnel.privacyColumn.tooltip', "The availability of the forwarded port.");
 	readonly weight: number = 1;
-	readonly templateId: string = 'actionbar';
+	readonly templateId: string = PORTS_TABLE_CELL_TEMPLATE_ID;
 	project(row: ITunnelItem): ActionBarCell {
 		if (row.tunnelType === TunnelType.Add) {
 			return emptyCell(row);
@@ -313,99 +283,99 @@ class PrivacyColumn implements ITableColumn<ITunnelItem, ActionBarCell> {
 		if (row instanceof TunnelItem) {
 			tooltip = `${row.privacy.label} ${row.tooltipPostfix}`;
 		}
-		return { label, tunnel: row, icon: { id: row.privacy.themeIcon }, editId: TunnelEditId.None, tooltip };
+		return { label, row, icon: { id: row.privacy.themeIcon }, editId: TunnelEditId.None, tooltip };
 	}
 }
 
-interface IActionBarTemplateData {
-	readonly elementDisposables: DisposableStore;
-	readonly templateDisposables: DisposableStore;
-	container: HTMLElement;
-	label: IconLabel;
+interface IActionBarTemplateData extends IPortsTableCellTemplateData {
 	button?: Button;
-	icon: HTMLElement;
-	actionBar: ActionBar;
 }
 
-interface ActionBarCell {
-	label: string;
-	icon?: ThemeIcon;
-	tooltip: string;
-	markdownTooltip?: (configurationService: IConfigurationService) => IMarkdownString;
-	menuId?: MenuId;
-	tunnel: ITunnelItem;
-	editId: TunnelEditId;
+interface ActionBarCell extends IPortsTableCell<ITunnelItem> {
+	readonly editId: TunnelEditId;
 }
 
-class ActionBarRenderer implements ITableRenderer<ActionBarCell, IActionBarTemplateData> {
-	readonly templateId = 'actionbar';
+function tunnelContext(tunnel: ITunnelItem): ITunnelItem {
+	let context: ITunnelItem | undefined;
+	if (tunnel instanceof TunnelItem) {
+		context = tunnel.strip();
+	}
+	if (!context) {
+		context = {
+			tunnelType: tunnel.tunnelType,
+			remoteHost: tunnel.remoteHost,
+			remotePort: tunnel.remotePort,
+			localAddress: tunnel.localAddress,
+			protocol: tunnel.protocol,
+			localUri: tunnel.localUri,
+			localPort: tunnel.localPort,
+			name: tunnel.name,
+			closeable: tunnel.closeable,
+			source: tunnel.source,
+			privacy: tunnel.privacy,
+			processDescription: tunnel.processDescription,
+			label: tunnel.label
+		};
+	}
+	return context;
+}
+
+/** Renders the cells of the Ports view, adding the inline editing of a port and the Add Port button to the shared cells. */
+class ActionBarRenderer extends PortsTableCellRenderer<ITunnelItem, ActionBarCell> {
 	private inputBox: InlineEditInputBox | undefined;
-	private _actionRunner: ActionRunner | undefined;
-	private readonly _hoverDelegate: IHoverDelegate;
 
 	constructor(
-		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@IContextKeyService private readonly contextKeyService: IContextKeyService,
-		@IMenuService private readonly menuService: IMenuService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IMenuService menuService: IMenuService,
 		@IRemoteExplorerService private readonly remoteExplorerService: IRemoteExplorerService,
 		@ICommandService private readonly commandService: ICommandService,
-		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
-		this._hoverDelegate = getDefaultHoverDelegate('mouse');
+		super({
+			getContextKeys: tunnel => [
+				['view', TUNNEL_VIEW_ID],
+				[TunnelTypeContextKey.key, tunnel.tunnelType],
+				[TunnelCloseableContextKey.key, tunnel.closeable],
+				[TunnelPrivacyContextKey.key, tunnel.privacy.id],
+				[TunnelProtocolContextKey.key, tunnel.protocol]
+			],
+			getActionContext: tunnel => tunnelContext(tunnel),
+			filterActions: actions => {
+				const labelActions = actions.filter(action => action.id.toLowerCase().indexOf('label') >= 0);
+				if (labelActions.length > 1) {
+					labelActions.sort((a, b) => a.label.length - b.label.length);
+					labelActions.pop();
+					return actions.filter(action => labelActions.indexOf(action) < 0);
+				}
+				return actions;
+			}
+		}, instantiationService, contextKeyService, menuService, configurationService);
 	}
 
-	set actionRunner(actionRunner: ActionRunner) {
-		this._actionRunner = actionRunner;
-	}
-
-	renderTemplate(container: HTMLElement): IActionBarTemplateData {
-		const cell = dom.append(container, dom.$('.ports-view-actionbar-cell'));
-		const icon = dom.append(cell, dom.$('.ports-view-actionbar-cell-icon'));
-		const templateDisposables = new DisposableStore();
-		const elementDisposables = new DisposableStore();
-		templateDisposables.add(elementDisposables);
-		const label = templateDisposables.add(new IconLabel(cell,
-			{
-				supportHighlights: true,
-				hoverDelegate: this._hoverDelegate
-			}));
-		const actionsContainer = dom.append(cell, dom.$('.actions'));
-		const actionBar = templateDisposables.add(new ActionBar(actionsContainer, {
-			actionViewItemProvider: createActionViewItem.bind(undefined, this.instantiationService),
-			hoverDelegate: this._hoverDelegate
-		}));
-		return { label, icon, actionBar, container: cell, templateDisposables, elementDisposables };
-	}
-
-	renderElement(element: ActionBarCell, index: number, templateData: IActionBarTemplateData): void {
-		// reset
-		templateData.actionBar.clear();
-		templateData.icon.className = 'ports-view-actionbar-cell-icon';
-		templateData.icon.style.display = 'none';
-		templateData.label.setLabel('');
-		templateData.label.element.style.display = 'none';
-		templateData.container.style.height = '22px';
-		if (templateData.button) {
-			templateData.button.element.style.display = 'none';
-		}
-		templateData.container.style.paddingLeft = '0px';
-
-		templateData.elementDisposables.clear();
-
+	override renderElement(element: ActionBarCell, index: number, templateData: IActionBarTemplateData): void {
+		this.clearTemplate(templateData);
 
 		let editableData: IEditableData | undefined;
 		if (element.editId === TunnelEditId.New && (editableData = this.remoteExplorerService.getEditableData(undefined))) {
 			this.renderInputBox(templateData, editableData);
 		} else {
-			editableData = this.remoteExplorerService.getEditableData(element.tunnel, element.editId);
+			editableData = this.remoteExplorerService.getEditableData(element.row, element.editId);
 			if (editableData) {
 				this.renderInputBox(templateData, editableData);
-			} else if ((element.tunnel.tunnelType === TunnelType.Add) && (element.menuId === MenuId.TunnelPortInline)) {
+			} else if ((element.row.tunnelType === TunnelType.Add) && (element.menuId === MenuId.TunnelPortInline)) {
 				this.renderButton(element, templateData);
 			} else {
-				this.renderActionBarItem(element, templateData);
+				this.renderLabelAndActions(element, templateData);
 			}
 		}
+	}
+
+	protected override clearTemplate(templateData: IActionBarTemplateData): void {
+		if (templateData.button) {
+			templateData.button.element.style.display = 'none';
+		}
+		super.clearTemplate(templateData);
 	}
 
 	renderButton(element: ActionBarCell, templateData: IActionBarTemplateData): void {
@@ -417,74 +387,6 @@ class ActionBarRenderer implements ITableRenderer<ActionBarCell, IActionBarTempl
 		templateData.elementDisposables.add(templateData.button.onDidClick(() => {
 			this.commandService.executeCommand(ForwardPortAction.INLINE_ID);
 		}));
-	}
-
-	private tunnelContext(tunnel: ITunnelItem): ITunnelItem {
-		let context: ITunnelItem | undefined;
-		if (tunnel instanceof TunnelItem) {
-			context = tunnel.strip();
-		}
-		if (!context) {
-			context = {
-				tunnelType: tunnel.tunnelType,
-				remoteHost: tunnel.remoteHost,
-				remotePort: tunnel.remotePort,
-				localAddress: tunnel.localAddress,
-				protocol: tunnel.protocol,
-				localUri: tunnel.localUri,
-				localPort: tunnel.localPort,
-				name: tunnel.name,
-				closeable: tunnel.closeable,
-				source: tunnel.source,
-				privacy: tunnel.privacy,
-				processDescription: tunnel.processDescription,
-				label: tunnel.label
-			};
-		}
-		return context;
-	}
-
-	renderActionBarItem(element: ActionBarCell, templateData: IActionBarTemplateData): void {
-		templateData.label.element.style.display = 'flex';
-		templateData.label.setLabel(element.label, undefined,
-			{
-				title: element.markdownTooltip ?
-					{ markdown: element.markdownTooltip(this.configurationService), markdownNotSupportedFallback: element.tooltip }
-					: element.tooltip,
-				extraClasses: element.menuId === MenuId.TunnelLocalAddressInline ? ['ports-view-actionbar-cell-localaddress'] : undefined
-			});
-		templateData.actionBar.context = this.tunnelContext(element.tunnel);
-		templateData.container.style.paddingLeft = '10px';
-		const context: [string, any][] =
-			[
-				['view', TUNNEL_VIEW_ID],
-				[TunnelTypeContextKey.key, element.tunnel.tunnelType],
-				[TunnelCloseableContextKey.key, element.tunnel.closeable],
-				[TunnelPrivacyContextKey.key, element.tunnel.privacy.id],
-				[TunnelProtocolContextKey.key, element.tunnel.protocol]
-			];
-		const contextKeyService = this.contextKeyService.createOverlay(context);
-		if (element.menuId) {
-			const menu = templateData.elementDisposables.add(this.menuService.createMenu(element.menuId, contextKeyService));
-			let actions = getFlatActionBarActions(menu.getActions({ shouldForwardArgs: true }));
-			if (actions) {
-				const labelActions = actions.filter(action => action.id.toLowerCase().indexOf('label') >= 0);
-				if (labelActions.length > 1) {
-					labelActions.sort((a, b) => a.label.length - b.label.length);
-					labelActions.pop();
-					actions = actions.filter(action => labelActions.indexOf(action) < 0);
-				}
-				templateData.actionBar.push(actions, { icon: true, label: false });
-				if (this._actionRunner) {
-					templateData.actionBar.actionRunner = this._actionRunner;
-				}
-			}
-		}
-		if (element.icon) {
-			templateData.icon.className = `ports-view-actionbar-cell-icon ${ThemeIcon.asClassName(element.icon)}`;
-			templateData.icon.title = element.tooltip;
-			templateData.icon.style.display = 'inline';
-		}
 	}
 
 	private renderInputBox(templateData: IActionBarTemplateData, editableData: IEditableData): void {
@@ -501,14 +403,6 @@ class ActionBarRenderer implements ITableRenderer<ActionBarCell, IActionBarTempl
 				this.inputBox = undefined;
 			}
 		}));
-	}
-
-	disposeElement(element: ActionBarCell, index: number, templateData: IActionBarTemplateData) {
-		templateData.elementDisposables.clear();
-	}
-
-	disposeTemplate(templateData: IActionBarTemplateData): void {
-		templateData.templateDisposables.dispose();
 	}
 }
 
@@ -800,13 +694,9 @@ export class TunnelPanel extends ViewPane {
 
 		dom.clearNode(this.panelContainer);
 
-		const widgetContainer = dom.append(this.panelContainer, dom.$('.customview-tree'));
-		widgetContainer.classList.add('ports-view');
-		widgetContainer.classList.add('file-icon-themable-tree', 'show-file-icons');
+		const widgetContainer = appendPortsTableContainer(this.panelContainer);
 
-		const actionBarRenderer = new ActionBarRenderer(this.instantiationService, this.contextKeyService,
-			this.menuService, this.remoteExplorerService, this.commandService,
-			this.configurationService);
+		const actionBarRenderer = this.instantiationService.createInstance(ActionBarRenderer);
 		const columns = [new IconColumn(), new PortColumn(), new LocalAddressColumn(), new RunningProcessColumn()];
 		if (this.tunnelService.canChangePrivacy) {
 			columns.push(new PrivacyColumn());
@@ -865,7 +755,7 @@ export class TunnelPanel extends ViewPane {
 		}));
 
 		this.tableDisposables.add(this.table.onMouseClick(e => {
-			if (this.hasOpenLinkModifier(e.browserEvent) && this.table) {
+			if (hasPortsTableOpenLinkModifier(e.browserEvent, this.configurationService) && this.table) {
 				const selection = this.table.getSelectedElements();
 				if ((selection.length === 0) ||
 					((selection.length === 1) && (selection[0] === e.element))) {
@@ -945,22 +835,6 @@ export class TunnelPanel extends ViewPane {
 			this.tunnelProtocolContext.reset();
 			this.portChangableContextKey.reset();
 		}
-	}
-
-	private hasOpenLinkModifier(e: MouseEvent): boolean {
-		const editorConf = this.configurationService.getValue<{ multiCursorModifier: 'ctrlCmd' | 'alt' }>('editor');
-
-		let modifierKey = false;
-		if (editorConf.multiCursorModifier === 'ctrlCmd') {
-			modifierKey = e.altKey;
-		} else {
-			if (isMacintosh) {
-				modifierKey = e.metaKey;
-			} else {
-				modifierKey = e.ctrlKey;
-			}
-		}
-		return modifierKey;
 	}
 
 	private onSelectionChanged(event: ITableEvent<ITunnelItem>) {
