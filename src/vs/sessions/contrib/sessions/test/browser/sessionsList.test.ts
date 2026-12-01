@@ -5059,7 +5059,7 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ on, off: [...new Set(twisties())] }, { on: ['1 compact', '2 base', '3 base'], off: ['1 base', '2 base'] });
 		});
 
-		test('the row of a workspace without sessions offers no New Session, which would have no session to start like', () => {
+		test('the row of a workspace without sessions offers New Session, which starts in that workspace', () => {
 			const empty: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Empty.code-workspace'), name: 'Empty', folders: [URI.file('/work/notes')], owned: true };
 			const menus: string[][] = [];
 			const { container } = render(harness => {
@@ -5083,7 +5083,7 @@ suite('Sessions - SessionsList', () => {
 				rowOf(label).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
 			}
 
-			assert.deepStrictEqual(menus.map(menu => menu.includes('New Session')), [false, true]);
+			assert.deepStrictEqual(menus.map(menu => menu.includes('New Session')), [true, true]);
 		});
 
 		test('a pinned workspace row dropped on a group row, or a group row dropped on a workspace row, is not moved, as the workspace rows are listed by name', () => {

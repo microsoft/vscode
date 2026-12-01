@@ -50,6 +50,7 @@ import { createSessionsPartTestHarness, createTestActiveSession, renderTestPanes
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsNavigationService.js';
 import { SessionsServiceNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsServiceNavigationService.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { type ICloseChatOptions, type IOpenNewSessionOptions, type IOpenNewSessionResult, type IOpenSessionOptions, type IOpenSessionsOptions, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
@@ -2686,6 +2687,78 @@ suite('Sessions - Actions', () => {
 			}],
 		});
 	});
+
+	for (const enabled of [true, false]) {
+		test(`a workspace section starts its new session in its workspace, with or without sessions (workspaces enabled: ${enabled})`, async () => {
+			const folder = URI.file('/work/api');
+			const workspaceFile = URI.file('/workspaces/product.code-workspace');
+			const workspace: IRecentSessionWorkspace = { uri: workspaceFile, name: 'Product', folders: [folder, URI.file('/work/web')], owned: true };
+			const standalone: IRecentSessionWorkspace = { uri: URI.file('/work/tools'), name: 'tools', folders: [URI.file('/work/tools')], owned: false };
+			const missing: IRecentSessionWorkspace = { uri: URI.file('/workspaces/gone.code-workspace'), name: 'gone', folders: [URI.file('/work/gone')], owned: true, missing: true };
+			const workspaces = [workspace, standalone, missing];
+			// The session recorded the workspace's folders as they were when it was created
+			const { session } = createTestSession('in-workspace', { providerId: 'local-provider', folders: [folder], workspaceFile, workspaceLabel: 'product' });
+			const instantiationService = disposables.add(new TestInstantiationService());
+			let opened = 0;
+			const selections: string[] = [];
+			instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
+			instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+				getNewSessionTarget: () => undefined,
+				isNewSessionTargetAvailable: () => true,
+				resolveWorkspace: () => ({ providerId: 'resolved-provider', workspace: upcastPartial<ISessionWorkspace>({}) }),
+			}));
+			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
+				enabled: constObservable(enabled),
+				managedWorkspaces: constObservable(workspaces),
+				getWorkspace: uri => workspaces.find(candidate => isEqual(candidate.uri, uri)),
+			}));
+			instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
+				activeSession: constObservable(undefined),
+				gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
+				focusActiveSession: () => { },
+				openNewSession: async () => {
+					opened++;
+					return { session: undefined, trustDeclined: false };
+				},
+			}));
+			stubMissingSessionHostsFromSessionsService(instantiationService);
+			instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({
+				getSessionView: () => upcastPartial<SessionView>({
+					selectWorkspace: (folder, options) => {
+						selections.push(`${options?.providerId} ${folder.path} ${options?.workspaceConfig?.uri.path}`);
+						return 'applied';
+					},
+				}),
+				focusNewSessionSlot: () => { },
+			}));
+			instantiationService.stub(ICommandService, new TestCommandService());
+			instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
+			const run = (section: Partial<ISessionSection>) => CommandsRegistry.getCommand(NEW_SESSION_FOR_WORKSPACE_ACTION_ID)!.handler(instantiationService, upcastPartial<ISessionSection>(section));
+
+			// With sessions, by its sessions' workspace
+			await run({ label: 'product', sessions: [session] });
+			// Without sessions, by the workspace the separate Workspaces header lists, or by the label that lists it otherwise
+			await run({ label: 'Product', sessions: [], workspace: { uri: workspaceFile, known: true } });
+			await run({ label: 'product', sessions: [] });
+			await run({ label: 'tools', sessions: [] });
+			// A missing workspace has nothing to start in
+			await run({ label: 'gone', sessions: [], workspace: { uri: missing.uri, known: true } });
+
+			assert.deepStrictEqual({ opened, selections }, enabled ? {
+				opened: 4,
+				selections: [
+					'local-provider /work/api /workspaces/product.code-workspace',
+					'resolved-provider /work/api /workspaces/product.code-workspace',
+					'resolved-provider /work/api /workspaces/product.code-workspace',
+					'resolved-provider /work/tools /work/tools',
+				],
+			} : {
+				opened: 1,
+				selections: ['local-provider /work/api undefined'],
+			});
+		});
+	}
 
 	test('a repository section starts like its most recent session in an available environment, or in a chosen environment', async () => {
 		const providers = [

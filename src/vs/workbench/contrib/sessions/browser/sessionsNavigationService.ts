@@ -8,7 +8,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ISessionGridPane } from '../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionHost } from '../../../services/sessions/browser/sessionHost.js';
-import { IChat, ISession } from '../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspaceConfig } from '../../../services/sessions/common/session.js';
 import type { IOpenChatOptions, IOpenSessionOptions } from './sessionsService.js';
 
 export const ISessionsNavigationService = createDecorator<ISessionsNavigationService>('sessionsNavigationService');
@@ -50,6 +50,12 @@ export interface ISessionsNavigationService {
 	 * with its agent only. Without `like`, the new session keeps the window's own choice of workspace and agent.
 	 */
 	openNewSessionLike(like: ISession | undefined, environmentOnly: boolean): Promise<void>;
+
+	/**
+	 * Opens a new session that starts in `workspace`, a workspace of the workspaces service, with the agent of `like` when
+	 * given. A window that starts sessions in one folder only starts it in the workspace's default folder.
+	 */
+	openNewSessionInWorkspace(workspace: ISessionWorkspaceConfig, like: ISession | undefined): Promise<void>;
 
 	/**
 	 * Stops showing `chat` of `session`, which was archived, where the window shows it as an open chat. Where it is the

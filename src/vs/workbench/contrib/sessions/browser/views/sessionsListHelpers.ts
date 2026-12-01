@@ -7,7 +7,8 @@ import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWork
 import { IReader } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { basename, IExtUri, isEqual } from '../../../../../base/common/resources.js';
+import { WORKSPACE_SUFFIX } from '../../../../../platform/workspace/common/workspace.js';
 import { localize } from '../../../../../nls.js';
 import { isSideChat } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -664,6 +665,18 @@ export function groupByWorkspace(sessions: ISession[], listedLabels: readonly st
 	}
 
 	return result;
+}
+
+/**
+ * The label a workspace without sessions lists under by label, which is the one its sessions list under: its workspace
+ * file's name, else its folder's. It follows the name the Agent Host sessions provider gives a session's workspace
+ * configuration (`readSessionWorkspaceConfig`), the file's base name without its suffix.
+ */
+export function getListedWorkspaceLabel(workspace: IRecentSessionWorkspace, extUri: IExtUri): string {
+	const name = basename(workspace.uri);
+	// A standalone folder's URI is its folder, whose name is kept as it is
+	const isWorkspaceFile = !workspace.folders.some(folder => extUri.isEqual(folder, workspace.uri));
+	return isWorkspaceFile && name.endsWith(WORKSPACE_SUFFIX) ? name.slice(0, -WORKSPACE_SUFFIX.length) : name;
 }
 
 /** The workspaces that the separate Workspaces header lists sessions under, as the workspaces service knows them. */
