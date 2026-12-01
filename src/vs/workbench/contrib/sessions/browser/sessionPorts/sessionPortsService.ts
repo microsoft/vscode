@@ -7,6 +7,7 @@ import { Disposable, IDisposable, toDisposable } from '../../../../../base/commo
 import { autorun, derived, IObservable, observableFromEventOpts, observableValue } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { getAgentHostSessionResource } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { IChatWidgetService } from '../../../chat/browser/chat.js';
 import { ISessionPorts, ISessionPortsProvider, ISessionPortsService } from '../../common/sessionPorts.js';
@@ -76,6 +77,10 @@ export class MainWindowSessionPortsService extends SessionPortsService {
  */
 export class FocusedChatSessionPortsService extends SessionPortsService {
 	constructor(@IChatWidgetService chatWidgetService: IChatWidgetService) {
-		super(observableFromEventOpts({ equalsFn: isEqual }, chatWidgetService.onDidChangeFocusedSession, () => chatWidgetService.lastFocusedWidget?.viewModel?.sessionResource));
+		// A subagent editor of a session has its own URI, but shares the ports of the session that owns it.
+		super(observableFromEventOpts({ equalsFn: isEqual }, chatWidgetService.onDidChangeFocusedSession, () => {
+			const resource = chatWidgetService.lastFocusedWidget?.viewModel?.sessionResource;
+			return resource && getAgentHostSessionResource(resource);
+		}));
 	}
 }

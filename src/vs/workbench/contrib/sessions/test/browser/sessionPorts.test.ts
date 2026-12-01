@@ -9,6 +9,7 @@ import { constObservable, IReader, observableValue } from '../../../../../base/c
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 import { FocusedChatSessionPortsService, SessionPortsService } from '../../browser/sessionPorts/sessionPortsService.js';
 import { ISessionPortItem, ISessionPorts, ISessionPortsProvider, parseSessionPort, SessionPortOperationResult, SessionPortsState } from '../../common/sessionPorts.js';
@@ -103,14 +104,16 @@ suite('SessionPortsService', () => {
 		const initial = { calls: calls.splice(0), current: service.current.get()?.id };
 		const opened = focus(sandboxChat);
 		const sameSession = focus(URI.parse(sandboxChat.toString()));
+		const subagent = focus(sandboxChat.with({ query: `${CHAT_SUBAGENT_RESOURCE_QUERY_PARAM}=${encodeURIComponent('test-subagent:/child')}` }));
 		const otherChat = focus(localChat);
 		const back = focus(sandboxChat);
 		const removed = focus(undefined);
 
-		assert.deepStrictEqual({ initial, opened, sameSession, otherChat, back, removed }, {
+		assert.deepStrictEqual({ initial, opened, sameSession, subagent, otherChat, back, removed }, {
 			initial: { calls: [], current: undefined },
 			opened: { calls: ['refresh sandbox'], current: 'sandbox' },
 			sameSession: { calls: [], current: 'sandbox' },
+			subagent: { calls: [], current: 'sandbox' },
 			otherChat: { calls: [], current: undefined },
 			back: { calls: ['refresh sandbox'], current: 'sandbox' },
 			removed: { calls: [], current: undefined },
