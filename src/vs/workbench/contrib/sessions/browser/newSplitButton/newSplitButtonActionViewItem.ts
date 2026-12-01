@@ -35,7 +35,7 @@ export interface INewSplitButtonOptions {
  * Runs the actions of the menu of a {@link NewSplitButtonActionViewItem}, and reports a failure itself: the menu closes as the
  * action starts and no longer listens to its end, and the button may be gone by then too.
  */
-class NewSplitButtonMenuActionRunner extends ActionRunner {
+export class NewSplitButtonMenuActionRunner extends ActionRunner {
 
 	constructor(private readonly _notificationService: INotificationService) {
 		super();
