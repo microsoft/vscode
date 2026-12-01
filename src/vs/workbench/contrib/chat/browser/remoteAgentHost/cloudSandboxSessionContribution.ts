@@ -8,7 +8,7 @@ import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { IObservable } from '../../../../../base/common/observable.js';
+import { IObservable, IReader, observableSignal } from '../../../../../base/common/observable.js';
 import { equalsIgnoreCase } from '../../../../../base/common/strings.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { isObject } from '../../../../../base/common/types.js';
@@ -24,6 +24,7 @@ import {
 	CloudSandboxAuthenticationRequiredError,
 	CloudSandboxRequestError,
 	cloudSandboxAddress,
+	cloudSandboxEnvironmentId,
 	type CloudSandboxTaskCreationPath,
 	ICloudSandboxAgentHostService,
 	ICloudSandboxApiService,
@@ -168,6 +169,8 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 	/** Provider instances keyed by connection address (`cloudsandbox:<envId>`). */
 	protected readonly _providerInstances = new Map<string, T>();
 	protected readonly _tasks = new Map<string, ICloudSandboxTask>();
+	/** Changes when a task binds to or leaves an environment, or a sandbox's sessions provider comes or goes. */
+	private readonly _chatEnvironmentsChanged = observableSignal(this);
 	private readonly _taskIdsByEnvironment = new Map<string, Map<string, string>>();
 	private readonly _providerStores = this._register(new DisposableMap<string, IDisposable & { readonly token: CancellationToken }>());
 	private _persistedInventory = new Map<string, string>();
@@ -750,9 +753,31 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		return tasks;
 	}
 
+	/**
+	 * The sandbox environment a chat runs in: the environment of a task chat (`cloud-sandbox-task:/<taskId>`), or that of
+	 * the sandbox whose sessions provider owns the chat's scheme. Reading it with a reader tracks the changes that can
+	 * change the answer, such as a queued task binding to its environment.
+	 */
+	getChatEnvironmentId(resource: URI, reader: IReader | undefined): string | undefined {
+		this._chatEnvironmentsChanged.read(reader);
+		if (resource.scheme === CLOUD_SANDBOX_TASK_SCHEME) {
+			return this._tasks.get(resource.path.slice(1))?.environmentId;
+		}
+		for (const address of this._providerInstances.keys()) {
+			if (resource.scheme === remoteAgentHostSessionTypeId(agentHostAuthority(address), CLOUD_SANDBOX_AGENT_PROVIDER)) {
+				return cloudSandboxEnvironmentId(address);
+			}
+		}
+		return undefined;
+	}
+
 	private _storeTask(task: ICloudSandboxTask): void {
+		const previousEnvironmentId = this._tasks.get(task.taskId)?.environmentId;
 		this._removeTaskBinding(task.taskId);
 		this._tasks.set(task.taskId, task);
+		if (task.environmentId !== previousEnvironmentId) {
+			this._chatEnvironmentsChanged.trigger(undefined);
+		}
 		if (task.environmentId && task.sessionId) {
 			const address = cloudSandboxAddress(task.environmentId);
 			let bindings = this._taskIdsByEnvironment.get(address);
@@ -765,8 +790,12 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 	}
 
 	private _forgetTask(taskId: string): void {
+		const environmentId = this._tasks.get(taskId)?.environmentId;
 		this._removeTaskBinding(taskId);
 		this._tasks.delete(taskId);
+		if (environmentId) {
+			this._chatEnvironmentsChanged.trigger(undefined);
+		}
 	}
 
 	private _removeTaskBinding(taskId: string): void {
@@ -963,6 +992,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		this._resetTaskCatalog();
 		this._tasks.clear();
 		this._taskIdsByEnvironment.clear();
+		this._chatEnvironmentsChanged.trigger(undefined);
 		this._discoveryController.reset();
 		this._apiService.clearSessionHistory();
 		// Abort in-flight discovery/connects first so nothing commits state after this runs.
@@ -1551,7 +1581,11 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		store.add(this._workspaceTrustManagementService.registerTrustedAuthority(AGENT_HOST_SCHEME, agentHostAuthority(address)));
 		const provider = this._createProvider(env, store);
 		this._providerInstances.set(address, provider);
-		store.add(toDisposable(() => this._providerInstances.delete(address)));
+		this._chatEnvironmentsChanged.trigger(undefined);
+		store.add(toDisposable(() => {
+			this._providerInstances.delete(address);
+			this._chatEnvironmentsChanged.trigger(undefined);
+		}));
 		this._logService.info(`${LOG_PREFIX} Registered sessions provider for ${address}`);
 	}
 

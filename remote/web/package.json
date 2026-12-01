@@ -23,6 +23,6 @@
     "katex": "^0.16.22",
     "tas-client": "0.4.6",
     "vscode-oniguruma": "1.7.0",
-    "vscode-textmate": "^9.3.2"
+    "vscode-textmate": "^9.4.0"
   }
 }

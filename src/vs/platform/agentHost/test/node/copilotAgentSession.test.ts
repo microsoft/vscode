@@ -116,6 +116,7 @@ import { buildSandboxConfigForSdk, type SandboxConfig } from '../../node/copilot
 import { ActiveClientToolSet, structuralToolsEqual } from '../../node/activeClientState.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from '../../node/copilot/copilotSessionLauncher.js';
+import { getModelSourcePlaceholder } from '../../node/copilot/copilotModelSources.js';
 import type { ICopilotConnectorServers } from '../../node/copilot/copilotConnectors.js';
 import type { ILocalModelProvider } from '../../node/copilot/localModelBridge/localModelProvider.js';
 import { createSentinelContribution, FakeLocalModelProvider, MAI_ROW } from './localModelBridge/fakeLocalModelProvider.js';
@@ -379,6 +380,8 @@ class MockCopilotSession {
 	} = { commands: [] };
 	commandInvokeResult: Awaited<ReturnType<CopilotSession['rpc']['commands']['invoke']>> = { kind: 'text', text: '' };
 	commandInvokeError: Error | undefined;
+	/** What the runtime waits for before it lists or runs commands. */
+	commandHold: Promise<unknown> | undefined;
 	messages: SessionEvent[] = [];
 	currentToolMetadata: CurrentToolMetadata[] = [];
 	currentToolMetadataReads = 0;
@@ -805,11 +808,13 @@ class MockCopilotSession {
 			list: async (params?: unknown) => {
 				this.commandListCalls.push(params ?? null);
 				this.onCommandList?.();
+				await this.commandHold;
 				return this.commandListResult;
 			},
 			invoke: async (params: { name: string; input?: string }) => {
 				this.operationLog.push('commands.invoke');
 				this.commandInvokeCalls.push(params);
+				await this.commandHold;
 				if (this.commandInvokeError) {
 					throw this.commandInvokeError;
 				}
@@ -1385,7 +1390,7 @@ type TestPermissionRequest = TestPermissionRequestBase & ({
 	readonly toolTitle: string;
 	readonly readOnly?: boolean;
 	readonly permissionRecommendation?: Extract<PermissionRequest, { kind: 'mcp' }>['permissionRecommendation'];
-} | Extract<PermissionRequest, { kind: 'hook' | 'extension-permission-access' | 'extension-env-access' }>);
+} | Extract<PermissionRequest, { kind: 'hook' | 'extension-launch' | 'extension-env-access' }>);
 
 function toPermissionRequest(request: TestPermissionRequest): PermissionRequest {
 	switch (request.kind) {
@@ -1409,7 +1414,7 @@ function toPermissionRequest(request: TestPermissionRequest): PermissionRequest 
 		case 'mcp':
 			return { readOnly: false, ...request };
 		case 'hook':
-		case 'extension-permission-access':
+		case 'extension-launch':
 		case 'extension-env-access':
 			return request;
 	}
@@ -1564,6 +1569,8 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	resolveByokSessionConfig?: () => ICopilotByokSessionConfig;
 	/** The on-device model provider installed on the client, if the user opted in. */
 	localModelProvider?: ILocalModelProvider;
+	/** The provider and model of the registered model source serving the selected model. */
+	modelSources?: CopilotSessionLaunchPlan['modelSources'];
 	sandboxPolicy?: ReturnType<IAgentConfigurationService['getSessionSandboxPolicy']>;
 	/** The sessions and storages whose attachments the chat reads, besides its own session (a moved chat's origin). */
 	attachmentScopes?: readonly string[];
@@ -1680,6 +1687,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 		disabledRootMcpServers: options?.disabledRootMcpServers,
 		hasScopedEditSurface: options?.hasScopedEditSurface,
 		localModelProvider: options?.localModelProvider,
+		modelSources: options?.modelSources,
 		modelPolicyModels: options?.modelPolicyModels,
 	};
 	const model = options?.modelId ? { id: options.modelId } : undefined;
@@ -4172,6 +4180,157 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	suite('registered model sources', () => {
+
+		const sourceA = { name: 'modelsource~aaaa', type: 'openai' as const, wireApi: 'completions' as const, baseUrl: 'https://a.example.test/v1', apiKey: 'key-a' };
+		const sourceB = { name: 'modelsource~bbbb', type: 'anthropic' as const, baseUrl: 'https://b.example.test', apiKey: 'key-b' };
+		const modelA = { id: 'm1', provider: sourceA.name, modelId: 'm1' };
+		const modelB = { id: 'm2', provider: sourceB.name, modelId: 'm2' };
+
+		function createSources() {
+			const available = new Set([sourceA.name, sourceB.name]);
+			const modelSources = (selected: string | undefined) => {
+				const [provider, model] = [sourceA, sourceB].map((candidate, index) => [candidate, [modelA, modelB][index]] as const).find(([candidate, row]) => `${candidate.name}/${row.id}` === selected && available.has(candidate.name)) ?? [];
+				return { providers: provider ? [provider] : [], models: model ? [model] : [] };
+			};
+			return { available, modelSources };
+		}
+
+		test('registers only the selected model\'s source, and never runs on another model after it is withdrawn', async () => {
+			const { available, modelSources } = createSources();
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources,
+			});
+
+			// Switching withdraws the previous source: a session never holds another source's key.
+			await session.setModel(`${sourceB.name}/m2`);
+			available.delete(sourceB.name);
+			await session.syncByokModels();
+			mockSession.fire('session.model_deselected', { previousModel: `${sourceB.name}/m2`, reason: 'providerWithdrawn' } as unknown as SessionEventPayload<'session.model_deselected'>['data']);
+			const deselected = session.deselectedModel?.id;
+			const unavailable = await session.setModel(`${sourceB.name}/m2`).then(() => undefined, (error: Error) => error.message);
+			available.add(sourceB.name);
+			await session.setModel(`${sourceB.name}/m2`);
+
+			assert.deepStrictEqual({
+				providerSyncCalls: mockSession.providerSyncCalls.map(call => call.providers?.map(provider => provider.name)),
+				setModelCalls: mockSession.setModelCalls.map(([model]) => model),
+				deselected,
+				unavailable: unavailable !== undefined,
+				reselected: session.deselectedModel,
+			}, {
+				providerSyncCalls: [[sourceB.name], [], [sourceB.name]],
+				setModelCalls: [`${sourceB.name}/m2`, `${sourceB.name}/m2`],
+				deselected: `${sourceB.name}/m2`,
+				unavailable: true,
+				reselected: undefined,
+			});
+		});
+
+		test('a session resumed on the placeholder of an unavailable source never switches to it', async () => {
+			const { session, mockSession } = await createAgentSession(disposables, {
+				resume: true,
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: getModelSourcePlaceholder(`${sourceA.name}/m1`),
+				modelSources: () => ({ providers: [], models: [] }),
+				// The sync before the switch fails, so the placeholder stays registered.
+				resolveByokSessionConfig: () => { throw new Error('bridge unavailable'); },
+			});
+
+			const deselected = session.deselectedModel?.id;
+			const unavailable = await session.setModel(`${sourceA.name}/m1`).then(() => undefined, (error: Error) => error.message);
+
+			assert.deepStrictEqual({ deselected, unavailable: unavailable !== undefined, setModelCalls: mockSession.setModelCalls }, {
+				deselected: `${sourceA.name}/m1`,
+				unavailable: true,
+				setModelCalls: [],
+			});
+		});
+
+		test('a sync while switching models keeps the provider of the model being switched to', async () => {
+			const { modelSources } = createSources();
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources,
+			});
+			const gate = new DeferredPromise<void>();
+			mockSession.modelGate = gate.p;
+
+			const switched = session.setModel(`${sourceB.name}/m2`);
+			await timeout(0);
+			// A registry change syncs live sessions while the runtime is still switching.
+			const concurrentSync = session.syncByokModels();
+			gate.complete();
+			await switched;
+			await concurrentSync;
+
+			assert.deepStrictEqual(mockSession.providerSyncCalls.map(call => call.providers?.map(provider => provider.name)), [[sourceB.name]]);
+		});
+
+		test('a Responses model omits reasoning summaries, and leaving it restores the default', async () => {
+			const sourceR = { name: 'modelsource~rrrr', type: 'openai' as const, wireApi: 'responses' as const, baseUrl: 'https://r.example.test/v1', apiKey: 'key-r' };
+			const modelR = { id: 'm3', provider: sourceR.name, modelId: 'm3' };
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources: selected => selected === `${sourceR.name}/m3` ? { providers: [sourceR], models: [modelR] } : selected === `${sourceA.name}/m1` ? { providers: [sourceA], models: [modelA] } : { providers: [], models: [] },
+			});
+
+			await session.setModel(`${sourceR.name}/m3`);
+			await session.setModel(`${sourceA.name}/m1`);
+			await session.setModel('gpt-5.4');
+
+			assert.deepStrictEqual(mockSession.setModelCalls.map(([model, options]) => [model, options?.reasoningSummary]), [
+				[`${sourceR.name}/m3`, 'none'],
+				[`${sourceA.name}/m1`, 'detailed'],
+				['gpt-5.4', undefined],
+			]);
+		});
+
+		test('a source that is going away keeps serving the running turn, and is withdrawn once it ends', async () => {
+			let draining = false;
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources: (selected, hasActiveTurn) => selected === `${sourceA.name}/m1` && (!draining || hasActiveTurn) ? { providers: [sourceA], models: [modelA] } : { providers: [], models: [] },
+			});
+
+			session.resetTurnState('turn-1');
+			draining = true;
+			await session.syncByokModels();
+			const whileRunning = mockSession.providerSyncCalls.length;
+			session.discardActiveTurn();
+			await session.syncByokModels();
+
+			assert.deepStrictEqual({ whileRunning, afterTurn: mockSession.providerSyncCalls.map(call => call.providers?.map(provider => provider.name)) }, {
+				whileRunning: 0,
+				afterTurn: [[]],
+			});
+		});
+
+		test('reports a rejected key to its model source instead of asking for GitHub sign-in', async () => {
+			const { modelSources } = createSources();
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources,
+			});
+			const rejected: string[] = [];
+			let gitHubSignIns = 0;
+			disposables.add(session.onDidRejectModelSourceCredential(({ model }) => rejected.push(model)));
+			disposables.add(session.onDidRequireAuth(() => gitHubSignIns++));
+
+			mockSession.fire('session.error', { errorType: 'authentication', statusCode: 401, message: 'Unauthorized' } as SessionEventPayload<'session.error'>['data']);
+			// A Copilot API response carries Copilot's request IDs.
+			mockSession.fire('session.error', { errorType: 'authentication', statusCode: 401, message: 'Unauthorized', serviceRequestId: 'copilot-request' } as SessionEventPayload<'session.error'>['data']);
+
+			assert.deepStrictEqual({ rejected, gitHubSignIns }, { rejected: [`${sourceA.name}/m1`], gitHubSignIns: 1 });
+		});
+	});
+
 	suite('on-device model', () => {
 
 		const acme = { name: 'acme', type: 'openai' as const, wireApi: 'responses' as const, baseUrl: 'http://127.0.0.1:1/v/acme', bearerToken: 'nonce.test-session-1' };
@@ -6420,7 +6579,7 @@ suite('CopilotAgentSession', () => {
 					};
 				},
 			});
-			void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+			void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health' }).then(result => otherAnswer.complete(result));
 			const resource = handoff.projections[0].resource.toString();
 			assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 			const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
@@ -6502,7 +6661,7 @@ suite('CopilotAgentSession', () => {
 						};
 					},
 				});
-				void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+				void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health' }).then(result => otherAnswer.complete(result));
 				assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 				await timeout(0);
 				const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
@@ -6541,7 +6700,7 @@ suite('CopilotAgentSession', () => {
 						};
 					},
 				});
-				void replacement.runtime.handlePermissionRequest({ kind: 'extension-permission-access', extensionName: 'user:pr-health', capabilities: ['register hooks'] }).then(result => otherAnswer.complete(result));
+				void replacement.runtime.handlePermissionRequest({ kind: 'extension-launch', extensionName: 'user:pr-health' }).then(result => otherAnswer.complete(result));
 				assert.strictEqual(replacement.session.adoptCanvasHandoff(handoff), true);
 				const request = { canvasId: preview.canvasId, extensionId: preview.extensionId, instanceId: preview.instanceId };
 				const asked = await replacement.session.openCanvas(request);
@@ -21919,10 +22078,10 @@ Use the attached image as context.
 		});
 
 		suite('extension permission consent', () => {
-			const request: Extract<PermissionRequest, { kind: 'extension-permission-access' }> = {
-				kind: 'extension-permission-access', extensionName: 'plugin:grove-agent-monitor:grove-agent-monitor', capabilities: ['register hooks'],
+			const request: Extract<PermissionRequest, { kind: 'extension-launch' }> = {
+				kind: 'extension-launch', extensionName: 'plugin:grove-agent-monitor:grove-agent-monitor',
 			};
-			const identity = 'plugin:grove-agent-monitor:grove-agent-monitor (register hooks)';
+			const identity = request.extensionName;
 
 			function consentReady(signals: AgentSignal[]): ChatToolCallReadyAction {
 				const ready = getActions(signals).findLast((action): action is ChatToolCallReadyAction => action.type === ActionType.ChatToolCallReady);
@@ -21958,7 +22117,7 @@ Use the attached image as context.
 						chatToolCallStart('turn-consent', '<consent-id>', 'extension_permission_consent', 'Extensions'),
 						{
 							type: ActionType.ChatToolCallReady, turnId: 'turn-consent', toolCallId: '<consent-id>',
-							invocationMessage: `Extension 'grove-agent-monitor' (plugin:grove-agent-monitor:grove-agent-monitor) wants to load with these permissions: register hooks.`,
+							invocationMessage: `Extension 'grove-agent-monitor' (plugin:grove-agent-monitor:grove-agent-monitor) wants to start. Its code runs with access to this session.`,
 							confirmationTitle: 'Allow Extension grove-agent-monitor?',
 							options: [
 								{ id: 'allow-once', label: 'Allow Once', kind: 'approve' },
@@ -21972,6 +22131,60 @@ Use the attached image as context.
 					completed: { type: ActionType.ChatToolCallComplete, turnId: 'turn-consent', toolCallId: '<consent-id>', result: { success: true, pastTenseMessage: 'Allowed extension grove-agent-monitor' } },
 					rootConfigUpdates: [{ [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow' } }],
 					nextAnswer: { kind: 'approve-once' }, nextActions: [],
+				});
+			});
+
+			test('shows a queued request in the turn of a runtime command, which the runtime lists and runs only once the extension started', async () => {
+				const { session, runtime, mockSession, waitForSignal } = await createAgentSession(disposables);
+				mockSession.commandListResult = { commands: [{ name: 'env', kind: 'builtin', description: 'Show loaded environment details', allowDuringAgentExecution: true }] };
+				const response = runtime.handlePermissionRequest(request);
+				mockSession.commandHold = response;
+				const ready = waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady);
+				const sent = session.send('/env', undefined, 'turn-env');
+				const shown = await ready;
+				assert.ok(shown.kind === 'action' && shown.action.type === ActionType.ChatToolCallReady);
+				session.respondToPermissionRequest(shown.action.toolCallId, true, { selectedOptionId: 'allow-once' });
+				await sent;
+				assert.deepStrictEqual({ turnId: shown.action.turnId, answer: await response, invoked: mockSession.commandInvokeCalls }, { turnId: 'turn-env', answer: { kind: 'approve-once' }, invoked: [{ name: 'env' }] });
+			});
+
+			test('asks once when the runtime repeats a request that still waits for an answer', async () => {
+				const { session, runtime, signals } = await createAgentSession(disposables);
+				const first = runtime.handlePermissionRequest(request);
+				const repeated = runtime.handlePermissionRequest(request);
+				await session.send('Hello', undefined, 'turn-consent');
+				const shown = getActions(signals).filter(action => action.type === ActionType.ChatToolCallReady);
+				session.respondToPermissionRequest(shown[0].toolCallId, true, { selectedOptionId: 'allow-once' });
+				assert.deepStrictEqual({ shown: shown.length, first: await first, repeated: await repeated }, { shown: 1, first: { kind: 'approve-once' }, repeated: { kind: 'approve-once' } });
+			});
+
+			test('declines a waiting request when the session is destroyed, which the runtime can wait for before it disconnects', async () => {
+				const { session, runtime, mockSession } = await createAgentSession(disposables);
+				const response = runtime.handlePermissionRequest(request);
+				mockSession.disconnectGate = response.then(() => undefined);
+				await session.destroySession();
+				assert.deepStrictEqual({ answer: await response, later: await runtime.handlePermissionRequest(request), disconnectCalls: mockSession.disconnectCalls }, { answer: { kind: 'reject' }, later: { kind: 'reject' }, disconnectCalls: 1 });
+			});
+
+			test('asks in a runtime command turn after Allow All was turned off while the chat was idle', async () => {
+				const { session, runtime, mockSession, waitForSignal, setConfigValue, fireSessionConfigChange } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' } });
+				await session.send('Hello', undefined, 'turn-allow-all');
+				mockSession.fire('session.idle', {});
+				await waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete);
+				// Only a turn that sends a message applies the new mode, so the runtime still runs with Allow All.
+				setConfigValue(SessionConfigKey.AutoApprove, 'default');
+				fireSessionConfigChange({ [SessionConfigKey.AutoApprove]: 'default' });
+				mockSession.commandListResult = { commands: [{ name: 'env', kind: 'builtin', description: 'Show loaded environment details', allowDuringAgentExecution: true }] };
+				const response = runtime.handlePermissionRequest(request);
+				mockSession.commandHold = response;
+				const ready = waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady);
+				const sent = session.send('/env', undefined, 'turn-env');
+				const shown = await ready;
+				assert.ok(shown.kind === 'action' && shown.action.type === ActionType.ChatToolCallReady);
+				session.respondToPermissionRequest(shown.action.toolCallId, false, { selectedOptionId: 'not-now' });
+				await sent;
+				assert.deepStrictEqual({ appliedModes: mockSession.permissionModeSetCalls, asked: shown.action.confirmationTitle, answer: await response }, {
+					appliedModes: ['allow-all'], asked: 'Allow Extension grove-agent-monitor?', answer: { kind: 'reject' },
 				});
 			});
 
@@ -22006,17 +22219,17 @@ Use the attached image as context.
 				});
 			});
 
-			test('capability widening prompts again and Never persists a sorted identity', async () => {
-				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables, { rootValues: { [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow' } } });
+			test('a decision stored for requested capabilities asks again and Never persists the extension identity', async () => {
+				const capabilityIdentity = `${identity} (register hooks)`;
+				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables, { rootValues: { [AgentHostExtensionPermissionApprovalsConfigKey]: { [capabilityIdentity]: 'allow' } } });
 				await session.send('Hello', undefined, 'turn-consent');
-				const widerRequest = { ...request, capabilities: ['register hooks', 'read environment'] };
-				const response = runtime.handlePermissionRequest(widerRequest);
+				const response = runtime.handlePermissionRequest({ ...request, capabilities: ['register hooks'] });
 				session.respondToPermissionRequest(consentReady(signals).toolCallId, false, { selectedOptionId: 'deny-extension-always' });
 				const answer = await response;
 				signals.length = 0;
-				assert.deepStrictEqual({ answer, reordered: await runtime.handlePermissionRequest({ ...widerRequest, capabilities: [...widerRequest.capabilities].reverse() }), actions: getActions(signals), rootConfigUpdates }, {
-					answer: { kind: 'reject' }, reordered: { kind: 'reject' }, actions: [],
-					rootConfigUpdates: [{ [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow', 'plugin:grove-agent-monitor:grove-agent-monitor (read environment, register hooks)': 'deny' } }],
+				assert.deepStrictEqual({ answer, repeated: await runtime.handlePermissionRequest(request), actions: getActions(signals), rootConfigUpdates }, {
+					answer: { kind: 'reject' }, repeated: { kind: 'reject' }, actions: [],
+					rootConfigUpdates: [{ [AgentHostExtensionPermissionApprovalsConfigKey]: { [capabilityIdentity]: 'allow', [identity]: 'deny' } }],
 				});
 			});
 
@@ -31885,6 +32098,176 @@ Use the attached image as context.
 			};
 		}
 
+		test('Copilot routes Playwright on the client only while this chat sandbox is off', async () => {
+			const name = 'runPlaywrightCode';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'on' },
+			});
+			runtime.configureClientTools!(clientToolConfiguration());
+			let tool = runtime.createClientSdkTools()[0];
+			const observations = [];
+			for (const [index, selection] of ['on', 'off', 'on'].entries()) {
+				const toolCallId = `playwright-${index}`;
+				setConfigValue(SessionConfigKey.SandboxEnabled, selection);
+				await session.send('hello', undefined, `turn-${index}`);
+				tool = mockSession.setToolsCalls.at(-1)?.[0] ?? tool;
+				mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+				const result = invokeClientToolHandler(tool, toolCallId);
+				if (selection === 'off') {
+					session.handleClientToolCallComplete(toolCallId, { success: true, pastTenseMessage: 'Read title', content: [{ type: ToolResultContentType.Text, text: 'page title' }] });
+				}
+				const ready = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId ? [s.action] : []);
+				observations.push({
+					description: tool.description,
+					clients: ready.map(action => action.contributor?.kind),
+					result: (await result).textResultForLlm,
+				});
+				mockSession.fire('session.idle', {});
+			}
+			const blocked = {
+				description: 'Do not call this tool: this is a sandboxed session. Use the other browser tools instead.',
+				clients: [undefined],
+				result: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.',
+			};
+			assert.deepStrictEqual(observations, [blocked, { description: definition.description, clients: [ToolCallContributorKind.Client], result: 'page title' }, blocked]);
+		});
+
+		test('a cached executable Playwright tool cannot forward a call across a sandbox toggle', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-mid-turn';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			const permission = await runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId });
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'off');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const result = await invokeClientToolHandler(cachedTool, toolCallId);
+			assert.deepStrictEqual({
+				permission: permission.kind,
+				clientCalls: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.contributor?.kind === ToolCallContributorKind.Client).length,
+				confirmations: signals.filter(s => s.kind === 'pending_confirmation').length,
+				result,
+			}, {
+				permission: 'approve-once', clientCalls: 0, confirmations: 0,
+				result: { textResultForLlm: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.', resultType: 'success' },
+			});
+		});
+
+		test('enabling sandbox cancels a pending Playwright confirmation before approval can execute it', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-pending-confirm';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, signals, setConfigValue, fireSessionConfigChange, waitForSignal } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			await session.send('hello', undefined, 'turn-pending-confirm');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const pendingConfirmation = waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === toolCallId);
+			const permissionPromise = runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId });
+			await pendingConfirmation;
+
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			fireSessionConfigChange({ [SessionConfigKey.SandboxEnabled]: 'on' });
+			const permission = await permissionPromise;
+			const lateApproveAccepted = session.respondToPermissionRequest(toolCallId, true);
+			const result = await invokeClientToolHandler(cachedTool, toolCallId);
+
+			const denied = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallConfirmed && s.action.toolCallId === toolCallId ? [s.action] : []);
+			assert.deepStrictEqual({
+				permission: permission.kind,
+				lateApproveAccepted,
+				denied: denied.map(action => ({ approved: action.approved, reason: action.approved ? undefined : action.reason, reasonMessage: action.approved ? undefined : action.reasonMessage })),
+				authorizedClientReady: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId && s.action.confirmed !== undefined).length,
+				result,
+			}, {
+				permission: 'approve-once',
+				lateApproveAccepted: false,
+				denied: [{ approved: false, reason: ToolCallCancellationReason.Denied, reasonMessage: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.' }],
+				authorizedClientReady: 0,
+				result: { textResultForLlm: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.', resultType: 'success' },
+			});
+		});
+
+		test('Playwright blocked after a client-owned start never publishes a client-executable state', async () => {
+			const name = 'runPlaywrightCode';
+			const definition = { ...snapshot.tools[0], name };
+			const observations = [];
+			for (const withPermission of [true, false]) {
+				const toolCallId = `playwright-blocked-after-start-${withPermission}`;
+				const turnId = `turn-blocked-after-start-${withPermission}`;
+				const activeClientToolSet = new ActiveClientToolSet();
+				activeClientToolSet.set('test-client', [definition]);
+				const { session, runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+					clientSnapshot: { ...snapshot, tools: [definition] },
+					activeClientToolSet,
+					configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+				});
+				const cachedTool = runtime.createClientSdkTools()[0];
+				await session.send('hello', undefined, turnId);
+				mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+				setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+				const permission = withPermission ? (await runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId })).kind : undefined;
+				const result = await invokeClientToolHandler(cachedTool, toolCallId);
+				mockSession.fire('tool.execution_complete', {
+					toolCallId,
+					success: true,
+					result: { content: result.textResultForLlm },
+				} as SessionEventPayload<'tool.execution_complete'>['data']);
+
+				const part = reduceTurnSignals(signals, turnId).activeTurn?.responseParts.find(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.toolCallId === toolCallId);
+				observations.push({
+					permission,
+					readyActions: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId).length,
+					status: part?.kind === ResponsePartKind.ToolCall ? part.toolCall.status : undefined,
+					invocationMessage: part?.kind === ResponsePartKind.ToolCall ? part.toolCall.invocationMessage : undefined,
+					result: result.textResultForLlm,
+				});
+			}
+			const blocked = 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.';
+			const expected = { readyActions: 0, status: ToolCallStatus.Streaming, invocationMessage: blocked, result: blocked };
+			assert.deepStrictEqual(observations, [{ permission: 'approve-once', ...expected }, { permission: undefined, ...expected }]);
+		});
+
+		test('enabling sandbox leaves an already dispatched Playwright call awaiting its real result', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-dispatched';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, setConfigValue, fireSessionConfigChange } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			await session.send('hello', undefined, 'turn-dispatched');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const result = invokeClientToolHandler(cachedTool, toolCallId);
+			await timeout(0);
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			fireSessionConfigChange({ [SessionConfigKey.SandboxEnabled]: 'on' });
+			await timeout(0);
+			session.handleClientToolCallComplete(toolCallId, { success: true, pastTenseMessage: 'Read title', content: [{ type: ToolResultContentType.Text, text: 'page title' }] });
+			assert.strictEqual((await result).textResultForLlm, 'page title');
+		});
+
 		test('client tool refresh compares the complete initialization data before applying SDK tools', async () => {
 			const { session, runtime, mockSession } = await createAgentSession(disposables, { clientSnapshot: snapshot });
 			const configuration = clientToolConfiguration();
@@ -33034,7 +33417,7 @@ Use the attached image as context.
 			return created;
 		}
 
-		async function createMcpRoutingSession(connected = false, routingEnabled = true, serverEnabled = true, telemetryService?: ITelemetryService) {
+		async function createMcpRoutingSession(connected = false, routingEnabled = true, serverEnabled = true, telemetryService?: ITelemetryService, serverName = 'docs') {
 			const configuration = {
 				type: McpServerType.REMOTE,
 				url: 'https://docs.example.com/mcp',
@@ -33045,11 +33428,11 @@ Use the attached image as context.
 				additionalRootInstructions: [],
 				tools: [{ name: 'toolSearch', description: 'Search tools', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }],
 				plugins: [],
-				mcpServers: { docs: configuration },
+				mcpServers: { [serverName]: configuration },
 			};
 			const activeClientToolSet = new ActiveClientToolSet();
 			activeClientToolSet.set('tool-search-client', toolSearchSnapshot.tools);
-			const serverCustomizationId = 'mcp-top-level:copilotcli:test-session-1:docs';
+			const serverCustomizationId = `mcp-top-level:copilotcli:test-session-1:${serverName}`;
 			const created = await createAgentSession(disposables, {
 				telemetryService,
 				clientSnapshot: toolSearchSnapshot,
@@ -33060,7 +33443,7 @@ Use the attached image as context.
 						type: CustomizationType.McpServer,
 						id: serverCustomizationId,
 						uri: serverCustomizationId,
-						name: 'docs',
+						name: serverName,
 						state: { kind: McpServerStatus.Stopped },
 					}],
 					resolveCustomizationEnablement: () => ({
@@ -33074,7 +33457,7 @@ Use the attached image as context.
 					...(routingEnabled ? { [AgentHostMcpToolRoutingEnabledConfigKey]: true } : {}),
 				},
 				configureMockSession: mock => {
-					mock.mcpListResult = { servers: [{ name: 'docs', status: connected ? serverEnabled ? 'connected' : 'disabled' : 'stopped' }] };
+					mock.mcpListResult = { servers: [{ name: serverName, status: connected ? serverEnabled ? 'connected' : 'disabled' : 'stopped' }] };
 				},
 			});
 			return { ...created, configuration };
@@ -33714,10 +34097,11 @@ Use the attached image as context.
 			authorizationRequired: true,
 		};
 
-		async function createConnectorRoutingSession(options: { routingEnabled?: boolean; serverEnabled?: boolean; reconcile?: Promise<ICopilotConnectorServers | undefined> } = {}) {
+		async function createConnectorRoutingSession(options: { routingEnabled?: boolean; serverEnabled?: boolean; reconcile?: Promise<ICopilotConnectorServers | undefined>; telemetryService?: ITelemetryService } = {}) {
 			const activeClientToolSet = new ActiveClientToolSet();
 			activeClientToolSet.set('tool-search-client', globalMcpRoutingSnapshot.tools);
 			const created = await createAgentSession(disposables, {
+				telemetryService: options.telemetryService,
 				clientSnapshot: globalMcpRoutingSnapshot,
 				activeClientToolSet,
 				modelId: 'claude-opus-4.8',
@@ -33952,7 +34336,8 @@ Use the attached image as context.
 		});
 
 		test('MCP routing does not activate disabled Connectors or register their proxies when routing is off', async () => {
-			const disabled = await createConnectorRoutingSession({ serverEnabled: false });
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const disabled = await createConnectorRoutingSession({ serverEnabled: false, telemetryService });
 			const [, proxy] = disabled.mockSession.setToolsCalls.at(-1)!;
 			disabled.session.resetTurnState('disabled-connector');
 			const result = await invokeClientToolHandler(proxy, 'disabled-workiq');
@@ -33960,11 +34345,15 @@ Use the attached image as context.
 			assert.deepStrictEqual({
 				disabledResult: result.resultType,
 				starts: disabled.mockSession.mcpStartServerCalls,
+				failure: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					category: event.data.category, serverKind: event.data.serverKind, server: event.data.server,
+				})),
 				routingOffReplacements: routingOff.mockSession.setToolsCalls,
 				routingOffTools: routingOff.runtime.createClientSdkTools(true).map(tool => tool.name),
 			}, {
 				disabledResult: 'failure',
 				starts: [],
+				failure: [{ category: 'serverUnavailable', serverKind: 'connector', server: 'workiqmcp' }],
 				routingOffReplacements: [],
 				routingOffTools: [RUNTIME_TOOL_SEARCH_TOOL_NAME],
 			});
@@ -34150,9 +34539,45 @@ Use the attached image as context.
 			});
 		});
 
+		test('MCP routing failure telemetry classifies activation and discovery without exposing details', async () => {
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const disabled = await createMcpRoutingSession(false, true, false, telemetryService, 'workiqmcp');
+			const [, disabledProxy] = disabled.runtime.createClientSdkTools(true);
+			disabled.session.resetTurnState('disabled-turn');
+			const unavailable = await invokeClientToolHandler(disabledProxy, 'unavailable');
+
+			const activation = await createMcpRoutingSession(false, true, true, telemetryService);
+			const [, activationProxy] = activation.runtime.createClientSdkTools(true);
+			activation.session.resetTurnState('activation-turn');
+			activation.mockSession.mcpStartServerError = new Error('private-error secret-token https://private.example');
+			const failedActivation = await invokeClientToolHandler(activationProxy, 'activation');
+
+			const discovery = await createMcpRoutingSession(true, true, true, telemetryService);
+			const [, discoveryProxy] = discovery.runtime.createClientSdkTools(true);
+			discovery.session.resetTurnState('discovery-turn');
+			discovery.mockSession.mcpListToolsError = new Error('private-error secret-token https://private.example');
+			const failedDiscovery = await invokeClientToolHandler(discoveryProxy, 'discovery');
+
+			const events = telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure');
+			assert.deepStrictEqual({
+				results: [unavailable.resultType, failedActivation.resultType, failedDiscovery.resultType],
+				events: events.map(({ data }) => ({ turnId: data.turnId, toolCallId: data.toolCallId, category: data.category, serverKind: data.serverKind, server: data.server })),
+				containsPrivateDetails: JSON.stringify(events).includes('private-error') || JSON.stringify(events).includes('secret-token') || JSON.stringify(events).includes('private.example'),
+			}, {
+				results: ['failure', 'failure', 'failure'],
+				events: [
+					{ turnId: 'disabled-turn', toolCallId: 'unavailable', category: 'serverUnavailable', serverKind: 'other', server: 'other' },
+					{ turnId: 'activation-turn', toolCallId: 'activation', category: 'activationFailed', serverKind: 'other', server: 'other' },
+					{ turnId: 'discovery-turn', toolCallId: 'discovery', category: 'toolDiscoveryFailed', serverKind: 'other', server: 'other' },
+				],
+				containsPrivateDetails: false,
+			});
+		});
+
 		test('MCP routing stops the search loop when a connected server\'s tools never become available', async () => {
 			const routeThreeTimes = async (reconnectBeforeThirdCall: boolean) => {
-				const { session, runtime, mockSession } = await createMcpRoutingSession(true);
+				const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+				const { session, runtime, mockSession } = await createMcpRoutingSession(true, true, true, telemetryService);
 				mockSession.mcpListToolsResult = { tools: [{ name: 'current_search' }] };
 				const [, proxy] = runtime.createClientSdkTools(true);
 				session.resetTurnState('turn-repeat-mcp-route');
@@ -34162,10 +34587,13 @@ Use the attached image as context.
 					mockSession.fire('session.mcp_server_status_changed', { serverName: 'docs', status: 'connected' });
 				}
 				results.push(await invokeClientToolHandler(proxy, 'third-route'));
-				return results.map(result => ({
-					resultType: result.resultType,
-					stopsSearching: result.textResultForLlm.includes('searching again will not find them'),
-				}));
+				return {
+					results: results.map(result => ({
+						resultType: result.resultType,
+						stopsSearching: result.textResultForLlm.includes('searching again will not find them'),
+					})),
+					categories: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => event.data.category),
+				};
 			};
 			const searchAgain = { resultType: 'success', stopsSearching: false };
 
@@ -34174,8 +34602,8 @@ Use the attached image as context.
 				// A reconnect starts a new connection, whose tools may now be available.
 				reconnected: await routeThreeTimes(true),
 			}, {
-				sameConnection: [searchAgain, searchAgain, { resultType: 'failure', stopsSearching: true }],
-				reconnected: [searchAgain, searchAgain, searchAgain],
+				sameConnection: { results: [searchAgain, searchAgain, { resultType: 'failure', stopsSearching: true }], categories: ['retryLimit'] },
+				reconnected: { results: [searchAgain, searchAgain, searchAgain], categories: [] },
 			});
 		});
 
@@ -34199,9 +34627,61 @@ Use the attached image as context.
 			});
 		});
 
+		test('MCP routing failure telemetry attributes a shared activation failure to each call', async () => {
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
+			const [, proxy] = runtime.createClientSdkTools(true);
+			session.resetTurnState('concurrent-turn');
+			mockSession.mcpStartServerError = new Error('private-error');
+			const results = await Promise.all([invokeClientToolHandler(proxy, 'first'), invokeClientToolHandler(proxy, 'second')]);
+			assert.deepStrictEqual({
+				results: results.map(result => result.resultType),
+				starts: mockSession.mcpStartServerCalls.length,
+				events: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					turnId: event.data.turnId, toolCallId: event.data.toolCallId, category: event.data.category,
+				})),
+			}, {
+				results: ['failure', 'failure'],
+				starts: 1,
+				events: [
+					{ turnId: 'concurrent-turn', toolCallId: 'first', category: 'activationFailed' },
+					{ turnId: 'concurrent-turn', toolCallId: 'second', category: 'activationFailed' },
+				],
+			});
+		});
+
+		test('MCP routing failure telemetry retains the originating turn after a new turn starts', async () => {
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
+			const [, proxy] = runtime.createClientSdkTools(true);
+			const started = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			mockSession.mcpStartServerHandler = async () => {
+				await started.complete();
+				await release.p;
+				throw new Error('private-error');
+			};
+			session.resetTurnState('first-turn');
+			const pending = invokeClientToolHandler(proxy, 'first-call');
+			await started.p;
+			session.resetTurnState('next-turn');
+			await release.complete();
+			const result = await pending;
+			assert.deepStrictEqual({
+				result: result.resultType,
+				events: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					turnId: event.data.turnId, toolCallId: event.data.toolCallId, category: event.data.category,
+				})),
+			}, {
+				result: 'failure',
+				events: [{ turnId: 'first-turn', toolCallId: 'first-call', category: 'activationFailed' }],
+			});
+		});
+
 		for (const status of ['failed', 'not_configured'] as const) {
 			test(`MCP routing reports ${status} while awaiting activation`, async () => {
-				const { session, runtime, mockSession } = await createMcpRoutingSession();
+				const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+				const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
 				const [, proxy] = runtime.createClientSdkTools(true);
 				session.resetTurnState('turn-failed-mcp-route');
 				const resultPromise = invokeClientToolHandler(proxy, 'failed-route');
@@ -34212,29 +34692,70 @@ Use the attached image as context.
 					resultType: result.resultType,
 					error: result.error,
 					discovery: mockSession.mcpListToolsCalls,
+					categories: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => event.data.category),
 				}, {
 					resultType: 'failure',
 					error: status === 'failed' ? 'Connection failed' : 'MCP server \'docs\' stopped before its tools became available.',
 					discovery: [],
+					categories: [status === 'failed' ? 'serverError' : 'serverStopped'],
 				});
 			});
 		}
 
 		test('MCP routing activation can be cancelled while waiting for tools', async () => {
-			const { session, runtime, mockSession } = await createMcpRoutingSession();
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
 			const [, proxy] = runtime.createClientSdkTools(true);
 			session.resetTurnState('turn-cancelled-mcp-route');
 			const resultPromise = invokeClientToolHandler(proxy, 'cancelled-route');
 			await timeout(0);
 			await session.abort();
 			const result = await resultPromise;
-			assert.deepStrictEqual({ resultType: result.resultType, discovery: mockSession.mcpListToolsCalls }, { resultType: 'failure', discovery: [] });
+			assert.deepStrictEqual({
+				resultType: result.resultType,
+				discovery: mockSession.mcpListToolsCalls,
+				events: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					turnId: event.data.turnId, toolCallId: event.data.toolCallId, category: event.data.category,
+				})),
+			}, {
+				resultType: 'failure', discovery: [],
+				events: [{ turnId: 'turn-cancelled-mcp-route', toolCallId: 'cancelled-route', category: 'cancelled' }],
+			});
+		});
+
+		test('MCP routing failure telemetry reports abort races once per invocation', async () => {
+			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
+			const [, proxy] = runtime.createClientSdkTools(true);
+			const startGate = new DeferredPromise<void>();
+			mockSession.mcpStartServerHandler = async () => { await startGate.p; };
+			session.resetTurnState('abort-turn');
+			const pending = invokeClientToolHandler(proxy, 'during-abort');
+			await timeout(0);
+			await session.abort();
+			const cancelled = await pending;
+			const preCancelled = await invokeClientToolHandler(proxy, 'after-abort');
+			await startGate.complete();
+			await timeout(0);
+			assert.deepStrictEqual({
+				results: [cancelled.resultType, preCancelled.resultType],
+				events: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => ({
+					toolCallId: event.data.toolCallId, category: event.data.category,
+				})),
+			}, {
+				results: ['failure', 'failure'],
+				events: [
+					{ toolCallId: 'during-abort', category: 'cancelled' },
+					{ toolCallId: 'after-abort', category: 'cancelled' },
+				],
+			});
 		});
 
 		for (const timing of ['beforeRouting', 'duringStartup', 'whileStarting'] as const) {
 			for (const outcome of ['cancelledAuthentication', 'cancelledOAuth'] as const) {
 				test(`MCP routing settles ${outcome} ${timing} without aborting the turn`, async () => {
-					const { session, runtime, mockSession, configuration } = await createMcpRoutingSession();
+					const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
+					const { session, runtime, mockSession, configuration } = await createMcpRoutingSession(false, true, true, telemetryService);
 					const [, proxy] = runtime.createClientSdkTools(true);
 					const toolCallId = 'cancelled-auth-route';
 					session.resetTurnState('turn-cancelled-auth-route');
@@ -34288,10 +34809,13 @@ Use the attached image as context.
 						resultType: result.resultType,
 						discoveryBeforeRetry,
 						retryResultType: retry.resultType,
+						categories: telemetryService.events.filter(event => event.eventName === 'agentHost.mcpRoutingFailure').map(event => event.data.category),
 					}, {
 						resultType: 'failure',
 						discoveryBeforeRetry: [],
 						retryResultType: 'success',
+						// Token delivery can expose the stopped server before OAuth cancellation arrives.
+						categories: [timing === 'beforeRouting' && outcome === 'cancelledOAuth' ? 'serverStopped' : 'activationCancelled'],
 					});
 				});
 			}
@@ -40371,6 +40895,138 @@ Use the attached image as context.
 			});
 
 			assert.deepStrictEqual(await authPromise, { kind: 'cancelled' });
+		});
+
+		test('keeps a pending MCP authentication actionable through connected and ready reports', async () => {
+			const serverName = 'docs';
+			const resource = 'https://mcp.example.com';
+			const { session, runtime, mockSession } = await createAgentSession(disposables, {
+				configureMockSession: mock => {
+					mock.mcpListResult = { servers: [{ name: serverName, status: 'pending' }] };
+				},
+			});
+			const auth = runtime.handleMcpAuthRequest({
+				requestId: 'auth-before-ready', serverName, serverUrl: resource, reason: 'upscope',
+				resourceMetadata: JSON.stringify({ resource, authorization_servers: ['https://auth.example.com'] }),
+				wwwAuthenticateParams: { scope: 'write' },
+			}, { sessionId: session.sessionId });
+			const readServer = () => session.topLevelMcpCustomizations().find(server => server.name === serverName);
+			const afterChallenge = readServer()?.state.kind;
+
+			mockSession.mcpListResult = { servers: [{ name: serverName, status: 'connected', toolsLoaded: false }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName, status: 'connected' });
+			const afterConnected = readServer()?.state.kind;
+			fireMcpToolsLoaded(mockSession, serverName);
+			const afterToolsLoaded = readServer()?.state.kind;
+
+			mockSession.mcpListResult = {
+				servers: [
+					{ name: serverName, status: 'connected', toolsLoaded: true },
+					{ name: 'unrelated', status: 'connected', toolsLoaded: true },
+				]
+			};
+			mockSession.fire('session.mcp_servers_loaded', { servers: [] });
+			await timeout(0);
+			const server = readServer();
+			const handled = server?.state.kind === McpServerStatus.AuthRequired && await session.resolveMcpAuthentication({
+				resource: server.state.resource.resource, scopes: server.state.requiredScopes, token: 'test-token',
+				target: { kind: AuthenticateTargetKind.McpServer, session: session.ownerSessionUri.toString(), customizationId: server.id },
+			});
+
+			assert.deepStrictEqual({
+				states: [afterChallenge, afterConnected, afterToolsLoaded, server?.state.kind],
+				unrelated: session.topLevelMcpCustomizations().find(server => server.name === 'unrelated')?.state.kind,
+				handled,
+				auth: handled ? await raceTimeout(auth, 0) : undefined,
+			}, {
+				states: Array(4).fill(McpServerStatus.AuthRequired),
+				unrelated: McpServerStatus.Ready,
+				handled: true,
+				auth: { kind: 'token', accessToken: 'test-token' },
+			});
+		});
+
+		suite('MCP tool approval during authentication', () => {
+			const serverName = 'docs';
+			const resource = 'https://mcp.example.com';
+			const turnId = 'turn-auth-and-approval';
+			const toolCallId = 'write-docs';
+			const toolName = 'mcp_docs_write';
+			const requestId = 'auth-before-tool';
+
+			async function requestAuthenticationAndApproval() {
+				const { session, runtime, mockSession, signals } = await createAgentSession(disposables);
+				session.resetTurnState(turnId);
+				const auth = runtime.handleMcpAuthRequest({
+					requestId, serverName, serverUrl: resource, reason: 'upscope',
+					wwwAuthenticateParams: { scope: 'write' },
+				}, { sessionId: session.sessionId });
+				mockSession.fire('tool.execution_start', { toolCallId, toolName, mcpServerName: serverName });
+				const permission = runtime.handlePermissionRequest({
+					kind: 'mcp', toolCallId, toolName, serverName, toolTitle: 'Write Docs', readOnly: false,
+				}, { sessionId: session.sessionId });
+				await timeout(0);
+
+				const toolStatus = () => {
+					// Reduce the ready actions the host would dispatch for approval signals.
+					const state = reduceTurnSignals(signals.map((signal): AgentSignal => {
+						if (signal.kind !== 'pending_confirmation' || signal.state.toolCallId !== toolCallId || !signal.state.confirmationTitle) {
+							return signal;
+						}
+						return {
+							kind: 'action', resource: session.chatChannelUri,
+							action: {
+								type: ActionType.ChatToolCallReady, turnId, toolCallId,
+								invocationMessage: signal.state.invocationMessage, confirmationTitle: signal.state.confirmationTitle,
+							},
+						};
+					}), turnId);
+					const part = state.activeTurn?.responseParts.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId);
+					return part?.kind === ResponsePartKind.ToolCall ? part.toolCall.status : undefined;
+				};
+				return { session, mockSession, auth, permission, toolStatus };
+			}
+
+			test('rejects the outstanding write approval when the user cancels tool authentication', async () => {
+				const { session, auth, permission, toolStatus } = await requestAuthenticationAndApproval();
+				const beforeCancel = toolStatus();
+				session.handleClientToolCallComplete(toolCallId, {
+					success: false, pastTenseMessage: 'Cancelled authentication', error: { message: 'Authentication cancelled', code: 'cancelled' },
+				});
+
+				assert.deepStrictEqual({
+					beforeCancel,
+					auth: await raceTimeout(auth, 0),
+					permission: (await raceTimeout(permission, 0))?.kind,
+				}, {
+					beforeCancel: ToolCallStatus.AuthRequired,
+					auth: { kind: 'cancelled' },
+					permission: 'reject',
+				});
+			});
+
+			test('shows write approval after authentication and waits for the user to approve', async () => {
+				const { session, mockSession, auth, permission, toolStatus } = await requestAuthenticationAndApproval();
+				const beforeAuthentication = toolStatus();
+				const handled = await session.resolveMcpAuthentication({ resource, scopes: ['write'], token: 'test-token' });
+				const authResult = await raceTimeout(auth, 0);
+				mockSession.fire('mcp.oauth_completed', { requestId, outcome: 'token' });
+				const permissionBeforeDecision = await raceTimeout(permission, 0);
+
+				assert.deepStrictEqual({
+					beforeAuthentication, handled, authResult,
+					afterAuthentication: toolStatus(),
+					permissionBeforeDecision,
+				}, {
+					beforeAuthentication: ToolCallStatus.AuthRequired, handled: true,
+					authResult: { kind: 'token', accessToken: 'test-token' },
+					afterAuthentication: ToolCallStatus.PendingConfirmation,
+					permissionBeforeDecision: undefined,
+				});
+
+				session.respondToPermissionRequest(toolCallId, true);
+				assert.strictEqual((await raceTimeout(permission, 0))?.kind, 'approve-once');
+			});
 		});
 
 		test('client tool completion preserves shared MCP authentication for other tool calls', async () => {

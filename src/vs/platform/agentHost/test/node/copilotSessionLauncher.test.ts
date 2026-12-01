@@ -96,10 +96,10 @@ function reportManagedSettings(config: ResumeSessionOptions | undefined): void {
 	});
 }
 
-function returningSession(session: CopilotSession, onConfiguration?: (config: ResumeSessionOptions | undefined) => void): CopilotClient {
+function returningSession(session: CopilotSession, onConfiguration?: (config: ResumeSessionOptions | undefined, method: 'createSession' | 'resumeSession') => void): CopilotClient {
 	return {
-		createSession: async config => { onConfiguration?.(config); reportManagedSettings(config); return session; },
-		resumeSession: async (_id, config) => { onConfiguration?.(config); reportManagedSettings(config); return session; },
+		createSession: async config => { onConfiguration?.(config, 'createSession'); reportManagedSettings(config); return session; },
+		resumeSession: async (_id, config) => { onConfiguration?.(config, 'resumeSession'); reportManagedSettings(config); return session; },
 		rpc: { managedSettings: createUnmanagedCopilotSettings() },
 	} as CopilotClient;
 }
@@ -522,7 +522,7 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const context: Extract<CopilotAccountContext, { kind: 'ready' }> = {
 		kind: 'ready', entraAccountId: 'identity',
-		choice: { service: 'm365', selectionId: 'selected', host: 'https://m365.example', accountName: 'account', resource: 'https://m365.example' },
+		choice: { service: 'm365', accountId: 'selected', host: 'https://m365.example', accountName: 'account', resource: 'https://m365.example' },
 	};
 
 	function setup(workingDirectory = testWorkingDirectory) {
@@ -1859,6 +1859,27 @@ suite('composeByokSessionConfig', () => {
 		});
 	});
 
+	test('replaces registered model sources on every sync, so a removed source or a revoked key is withdrawn', () => {
+		const withKey = { providers: [{ name: 'modelsource~0123456789abcdef', type: 'openai' as const, wireApi: 'completions' as const, baseUrl: 'https://models.example.test/v1', apiKey: 'key-1' }], models: [{ id: 'gpt-x', provider: 'modelsource~0123456789abcdef' }] };
+		const rotated = { providers: [{ ...withKey.providers[0], apiKey: 'key-2' }], models: withKey.models };
+		const none = { providers: [], models: [] };
+		const launched = withLocalModelSessionConfig({ providers: [acme], models: [claude] }, undefined, withKey);
+		assert.deepStrictEqual({
+			launched,
+			unchanged: composeByokSessionConfig(launched, { providers: [acme], models: [claude] }, undefined, withKey),
+			rotated: composeByokSessionConfig(launched, {}, undefined, rotated),
+			removed: composeByokSessionConfig(launched, {}, undefined, none),
+			// Only the agent registers model source providers; a renderer vendor of that shape is dropped.
+			spoofed: composeByokSessionConfig(launched, { providers: [{ ...acme, name: 'modelsource~fedcba9876543210' }], models: [{ id: 'other', provider: 'modelsource~fedcba9876543210' }] }, undefined, withKey),
+		}, {
+			launched: { providers: [acme, ...withKey.providers], models: [claude, ...withKey.models] },
+			unchanged: undefined,
+			rotated: { providers: [acme, ...rotated.providers], models: [claude, ...rotated.models] },
+			removed: { providers: [acme], models: [claude] },
+			spoofed: undefined,
+		});
+	});
+
 	test('resolves the direct family from the provider-qualified selection id', () => {
 		const provider = store.add(new FakeLocalModelProvider([MAI_ROW]));
 		assert.deepStrictEqual([
@@ -1966,6 +1987,54 @@ suite('CopilotSessionLauncher BYOK proxy lifecycle', () => {
 		assert.deepStrictEqual({ config, proxyStarts: proxy.starts }, { config: {}, proxyStarts: 0 });
 	});
 
+	test('a resume waits for the renderer to report the BYOK model its session ran on, and only then (#351155)', async () => {
+		const store = disposables.add(new DisposableStore());
+		const snapshots = store.add(new Emitter<IByokLmModelInfo[]>());
+		const registry = new ByokLmBridgeRegistry();
+		// A chat restored during startup: the renderer is connected, but its extensions have not registered their BYOK models yet.
+		store.add(registry.register('client-1', { chat: async (): Promise<IByokLmChatResult> => ({ output: [] }), onDidChangeModels: snapshots.event, onDidDelta: Event.None }));
+		snapshots.fire([]);
+		// Each launch opens its SDK session through a fake client that records the call and the BYOK models it registers.
+		const sdkCalls: { launch: string; method: string; byokModels: string[] }[] = [];
+		const launch = async (name: string, launcher: CopilotSessionLauncher, plan: { kind: 'create'; model: ModelSelection } | { kind: 'resume'; fallback: { model: ModelSelection } }) => {
+			const client = returningSession(upcastPartial<CopilotSession>({
+				sessionId: name, on: () => () => { }, disconnect: async () => { },
+				rpc: upcastPartial<CopilotSession['rpc']>({ agent: upcastPartial<CopilotSession['rpc']['agent']>(emptyAgentCatalog), options: { update: async () => ({ success: true }) } }),
+			}), (config, method) => sdkCalls.push({ launch: name, method, byokModels: (config?.inference?.models ?? []).map(model => `${model.provider}/${model.id}`) }));
+			store.add(await launcher.launch({
+				client, sessionId: name, workingDirectory: testWorkingDirectory, resolvedAgentName: undefined,
+				snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
+				activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
+				githubCredentials: CopilotGitHubSessionCredentials.fromToken('token'),
+				...plan,
+			}, testRuntime));
+		};
+		const launcherWith = (byokModelsEnabled: boolean) => createTestLauncher(undefined, { [AgentHostByokModelsEnabledConfigKey]: byokModelsEnabled }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { registry, proxyService: fakeProxyService().service });
+		const launcher = launcherWith(true);
+		const byokModel = { id: 'acme/Pool/claude' };
+
+		const resumed = launch('byokModel', launcher, { kind: 'resume', fallback: { model: byokModel } });
+		// These open their SDK session at once: only a resume has a model the runtime insists on, and only a BYOK one
+		// comes from the renderer. They start after the BYOK resume, which would have opened its own by now had it not waited.
+		await launch('create', launcher, { kind: 'create', model: byokModel });
+		await launch('copilotModel', launcher, { kind: 'resume', fallback: { model: { id: 'gpt-5' } } });
+		await launch('onDeviceModel', launcher, { kind: 'resume', fallback: { model: { id: 'vscode-on-device/mai-code-1.1-flash' } } });
+		await launch('byokDisabled', launcherWith(false), { kind: 'resume', fallback: { model: byokModel } });
+		const beforeModelReported = [...sdkCalls];
+		snapshots.fire([{ vendor: 'acme', id: 'claude', modelIdentifier: 'acme/Pool/claude' }]);
+		await resumed;
+
+		assert.deepStrictEqual({ beforeModelReported, afterModelReported: sdkCalls.slice(beforeModelReported.length) }, {
+			beforeModelReported: [
+				{ launch: 'create', method: 'createSession', byokModels: [] },
+				{ launch: 'copilotModel', method: 'resumeSession', byokModels: [] },
+				{ launch: 'onDeviceModel', method: 'resumeSession', byokModels: [] },
+				{ launch: 'byokDisabled', method: 'resumeSession', byokModels: [] },
+			],
+			afterModelReported: [{ launch: 'byokModel', method: 'resumeSession', byokModels: ['acme/Pool/claude'] }],
+		});
+	});
+
 });
 
 suite('CopilotSessionLauncher runtime-default tool search', () => {
@@ -2012,6 +2081,60 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 					name, model: undefined, toolSearch: { enabled: false }, client: false, server: false, configured: false,
 				})),
 			]);
+		});
+
+		test(`defers a registered model source's tools only past the OpenAI-compatible limit, and omits Responses reasoning summaries, on ${kind}`, async () => {
+			const search = { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, inputSchema: { type: 'object' as const, properties: {} } };
+			const provider = { name: 'modelsource~0123456789abcdef', type: 'openai' as const, wireApi: 'responses' as const, baseUrl: 'https://api.openai.com/v1', apiKey: 'key-1' };
+			const sourceModel = `${provider.name}/gpt-5`;
+			const results = [];
+			for (const model of [sourceModel, 'gpt-5']) {
+				let captured: ResumeSessionOptions | undefined;
+				const client = returningSession(upcastPartial<CopilotSession>({
+					sessionId: 'model-source', on: () => () => { }, disconnect: async () => { },
+					rpc: upcastPartial<CopilotSession['rpc']>({ agent: upcastPartial<CopilotSession['rpc']['agent']>(emptyAgentCatalog), options: { update: async () => ({ success: true }) } }),
+				}), config => { captured = config; });
+				const base = {
+					client, sessionId: 'model-source', workingDirectory: testWorkingDirectory, resolvedAgentName: undefined,
+					snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [search], plugins: [], mcpServers: {} },
+					activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
+					githubCredentials: CopilotGitHubSessionCredentials.fromToken('token'),
+					modelSources: (selected: string | undefined) => selected === sourceModel ? { providers: [provider], models: [{ id: 'gpt-5', provider: provider.name, modelId: 'gpt-5' }] } : { providers: [], models: [] },
+				};
+				const plan: CopilotSessionLaunchPlan = kind === 'create' ? { ...base, kind, model: { id: model } } : { ...base, kind, fallback: { model: { id: model } } };
+				store.add(await createTestLauncher().launch(plan, testRuntime));
+				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary });
+			}
+			assert.deepStrictEqual(results, [
+				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none' },
+				{ model: 'gpt-5', toolSearch: { enabled: false }, reasoningSummary: undefined },
+			]);
+		});
+
+		test(`opens on a model source's model whose source is unavailable ${kind === 'resume' ? 'with a keyless placeholder' : 'unselected'}, on ${kind}`, async () => {
+			const sourceModel = 'modelsource~0123456789abcdef/org/model-1';
+			let captured: ResumeSessionOptions | undefined;
+			const client = returningSession(upcastPartial<CopilotSession>({
+				sessionId: 'model-source', on: () => () => { }, disconnect: async () => { },
+				rpc: upcastPartial<CopilotSession['rpc']>({ agent: upcastPartial<CopilotSession['rpc']['agent']>(emptyAgentCatalog), options: { update: async () => ({ success: true }) } }),
+			}), config => { captured = config; });
+			const base = {
+				client, sessionId: 'model-source', workingDirectory: testWorkingDirectory, resolvedAgentName: undefined,
+				snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
+				activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
+				githubCredentials: CopilotGitHubSessionCredentials.fromToken('token'),
+				modelSources: () => ({ providers: [], models: [] }),
+			};
+			const plan: CopilotSessionLaunchPlan = kind === 'create' ? { ...base, kind, model: { id: sourceModel } } : { ...base, kind, fallback: { model: { id: sourceModel } } };
+			store.add(await createTestLauncher().launch(plan, testRuntime));
+			assert.deepStrictEqual({ model: captured?.model, providers: captured?.inference?.providers, models: captured?.inference?.models }, kind === 'create'
+				? { model: undefined, providers: undefined, models: undefined }
+				// The runtime resumes on the journaled model, which needs its provider registered.
+				: {
+					model: undefined,
+					providers: [{ name: 'modelsource~0123456789abcdef', type: 'openai', wireApi: 'completions', baseUrl: 'https://model-source-unavailable.invalid/v1' }],
+					models: [{ id: 'org/model-1', provider: 'modelsource~0123456789abcdef', modelId: 'org/model-1' }],
+				});
 		});
 	}
 });

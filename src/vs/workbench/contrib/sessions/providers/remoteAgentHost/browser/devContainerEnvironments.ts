@@ -15,7 +15,7 @@ import { supportsAgentHostDevContainerEnvironments } from '../../../../../../pla
 import { agentHostUri } from '../../../../../../platform/agentHost/common/agentHostFileSystemProvider.js';
 import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { DevContainerEngine, isDevContainerEngine, isDevContainerEngineAvailable } from '../../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DevContainerEngine, isDevContainerEngine } from '../../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { devContainerEnvironmentUri, isDevContainerEnvironmentId, localDevContainerEnvironmentUri } from '../../../../../../platform/agentHost/common/devContainerEnvironments.js';
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -23,7 +23,7 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { resolveRemoteAgentHostEntryAuthority } from '../../../browser/openInVSCodeUtils.js';
-import { areDevContainerEnvironmentsEnabled, canUseDevContainerEnvironments, DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, IDevContainerEngineOptions, IDevContainerEnvironment, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
+import { areDevContainerEnvironmentsEnabled, canUseDevContainerEnvironments, DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerWslcEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, IDevContainerEngineOptions, IDevContainerEnvironment, isDevContainerWslcEnabled, isNewDevContainerEngineAvailable, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
 import { getDevContainerSourceEntry, resolveDevContainerSourceConnection } from './devContainerSource.js';
 import type { IRemoteAgentHostSessionsProviderConfig, RemoteAgentHostSessionsProvider } from './remoteAgentHostSessionsProvider.js';
 
@@ -120,6 +120,11 @@ export class DevContainerEnvironments extends Disposable {
 				this._localEngineCheck = undefined;
 				this._updateEnvironmentHosts();
 			}
+			if (e.affectsConfiguration(DevContainerWslcEnabledSettingId)) {
+				this._localEngineCheck = undefined;
+				this._engineChecks.clear();
+				this._updateEnvironmentHosts();
+			}
 			if (e.affectsConfiguration(DevContainerEnvironmentsEnabledSettingId) || e.affectsConfiguration(DevContainerAgentHostEnabledSettingId) || e.affectsConfiguration(RemoteAgentHostsEnabledSettingId) || e.affectsConfiguration('chat.disableAIFeatures')) {
 				this._restore();
 			}
@@ -137,7 +142,9 @@ export class DevContainerEnvironments extends Disposable {
 			throw new Error(localize('devContainerEnvironment.disabled', "Dev Container environments are not enabled."));
 		}
 		if (!this._environmentHosts.get().has(sourceAddress)) {
-			throw new Error(localize('devContainerEnvironment.hostUnavailable', "Dev Container environments are not available on this host. Connect to it and make sure Docker or WSL containers are installed."));
+			throw new Error(isDevContainerWslcEnabled(this._configurationService)
+				? localize('devContainerEnvironment.hostUnavailable', "Dev Container environments are not available on this host. Connect to it and make sure Docker or WSL containers are installed.")
+				: localize('devContainerEnvironment.hostUnavailableWithoutWslc', "Dev Container environments are not available on this host. Connect to it and make sure Docker is installed."));
 		}
 		const stored: IStoredDevContainerEnvironment = { id: generateUuid(), sourceAddress, name: this._nextName() };
 		// The current host connection is followed explicitly below rather than automatically.
@@ -429,7 +436,7 @@ export class DevContainerEnvironments extends Disposable {
 					const current = { connection, available: undefined as boolean | undefined };
 					this._engineChecks.set(address, current);
 					check = current;
-					isDevContainerEngineAvailable(devContainerService).then(available => current.available = available, error => {
+					isNewDevContainerEngineAvailable(devContainerService, this._configurationService).then(available => current.available = available, error => {
 						current.available = false;
 						this._logService.warn(`[DevContainerEnvironments] Failed to check container engine availability on ${address}`, error);
 					}).finally(() => {
