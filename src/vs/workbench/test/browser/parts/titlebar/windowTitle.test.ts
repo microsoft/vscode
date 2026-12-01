@@ -306,6 +306,28 @@ suite('Folder Location in Window Title and Command Center', () => {
 				fallbackColor: undefined,
 			});
 		});
+
+		test('a custom workspace icon color must be readable on the command center, not only on the title bar', async () => {
+			const uri = URI.file('/work/Personal.code-workspace');
+			const window = createModeWindowTitle({ id: 'workspace', configPath: uri });
+			window.workspaces.set([{ uri, name: 'Personal', folders: [repository, worktree], owned: false, icon: Codicon.beaker.id, color: '#ffffff' }], undefined);
+			await window.setActive(true);
+			const colors: (string | undefined)[] = [];
+			for (const commandCenter of [
+				{ 'commandCenter.background': '#ffffff', 'commandCenter.activeBackground': '#ffffff' },
+				{ 'commandCenter.background': '#ffffff1a', 'commandCenter.activeBackground': '#ffffffee' },
+				{ 'commandCenter.background': '#ffffff1a', 'commandCenter.activeBackground': '#ffffff1a' },
+			]) {
+				await changes(window.title, () => window.themeService.setTheme(new TestColorTheme({
+					'titleBar.activeBackground': '#000000',
+					'titleBar.inactiveBackground': '#000000',
+					...commandCenter,
+				}, ColorScheme.DARK)));
+				colors.push(window.title.sessionWorkspaceTitle?.color);
+			}
+
+			assert.deepStrictEqual(colors, ['var(--vscode-foreground)', 'var(--vscode-foreground)', '#ffffff']);
+		});
 	});
 
 	suite('in the Agents window', () => {

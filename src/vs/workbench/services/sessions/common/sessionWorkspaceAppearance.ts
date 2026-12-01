@@ -43,10 +43,12 @@ export function isCustomSessionWorkspaceColor(color: string): boolean {
 const MIN_ICON_CONTRAST = 3;
 
 /**
- * The CSS color to draw a workspace icon in: a theme color, or a custom color where it is readable on the backgrounds
+ * The CSS color to draw a workspace icon in: a theme color, or a custom color where it is readable on the surfaces
  * that workspace icons show on, otherwise the foreground. High contrast themes always use the foreground.
+ * Each surface lists the background colors painted there, from top to bottom; translucent layers are composited onto
+ * the layers below them and finally onto the editor background.
  */
-export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, backgrounds: readonly string[] = [SIDE_BAR_BACKGROUND, quickInputBackground, inputBackground, editorBackground]): string | undefined {
+export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, surfaces: readonly (readonly string[])[] = [[SIDE_BAR_BACKGROUND], [quickInputBackground], [inputBackground], [editorBackground]]): string | undefined {
 	if (!color) {
 		return undefined;
 	}
@@ -58,13 +60,16 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 	}
 	const value = Color.fromHex(color);
 	const editor = theme.getColor(editorBackground);
-	const readable = backgrounds.every(id => {
-		const background = theme.getColor(id);
-		if (!background) {
-			return true;
+	const readable = surfaces.every(layers => {
+		let background: Color | undefined;
+		for (let i = layers.length - 1; i >= 0; i--) {
+			const layer = theme.getColor(layers[i]);
+			if (layer) {
+				const below = background ?? editor;
+				background = below && !layer.isOpaque() ? layer.makeOpaque(below) : layer;
+			}
 		}
-		const opaque = editor && !background.isOpaque() ? background.makeOpaque(editor) : background;
-		return value.getContrastRatio(opaque) >= MIN_ICON_CONTRAST;
+		return !background || value.getContrastRatio(background) >= MIN_ICON_CONTRAST;
 	});
 	return readable ? color : asCssVariable(foreground);
 }

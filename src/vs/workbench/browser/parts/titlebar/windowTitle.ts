@@ -41,7 +41,7 @@ import { autorun, derived, IObservable, observableSignalFromEvent } from '../../
 import { ISessionWorkspacesService } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon } from '../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../common/theme.js';
+import { COMMAND_CENTER_ACTIVEBACKGROUND, COMMAND_CENTER_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../common/theme.js';
 
 const enum WindowSettingNames {
 	titleSeparator = 'window.titleSeparator',
@@ -61,6 +61,14 @@ export const defaultWindowTitle = (() => {
 	return base;
 })();
 export const defaultWindowTitleSeparator = isMacintosh ? ' \u2014 ' : ' - ';
+
+/** The backgrounds that the command center paints at rest and on hover, over the active and the inactive title bar. */
+const COMMAND_CENTER_SURFACES = [
+	[COMMAND_CENTER_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND],
+	[COMMAND_CENTER_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND],
+	[COMMAND_CENTER_ACTIVEBACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND],
+	[COMMAND_CENTER_ACTIVEBACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND],
+];
 
 export class WindowTitle extends Disposable {
 
@@ -181,7 +189,7 @@ export class WindowTitle extends Disposable {
 				return {
 					label: workspace ? localize('commandCenterWorkspace', "{0} (Workspace)", workspace.name) : this.labelService.getWorkspaceLabel(windowWorkspace),
 					icon: getSessionWorkspaceIcon(workspace?.icon),
-					color: getSessionWorkspaceCssColor(workspace?.color, themeService.getColorTheme(), [TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND]),
+					color: getSessionWorkspaceCssColor(workspace?.color, themeService.getColorTheme(), COMMAND_CENTER_SURFACES),
 					branch: undefined,
 				};
 			}
