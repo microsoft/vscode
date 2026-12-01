@@ -477,6 +477,37 @@ suite('SessionCustomizationDiscovery', () => {
 		});
 	});
 
+	test('watches COPILOT_HOME MCP configuration for rediscovery', async () => {
+		const copilotHome = inMemoryPathToUri('/custom-copilot');
+		instantiationService.stub(ICopilotHomeService, new TestCopilotHomeService(userHome, copilotHome));
+		await fileService.createFolder(copilotHome);
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		await discovery.discover(hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] })), CancellationToken.None);
+		await timeout(50);
+
+		let changed = false;
+		disposables.add(discovery.onDidChange(() => changed = true));
+		const triggersRefresh = async (action: () => Promise<unknown>) => {
+			changed = false;
+			await action();
+			await timeout(50);
+			return changed;
+		};
+
+		const configPath = '/custom-copilot/mcp-config.json';
+		const unrelated = await triggersRefresh(() => seed('/custom-copilot/state.json', '{}'));
+		const created = await triggersRefresh(() => seed(configPath, '{"mcpServers": {}}'));
+		const updated = await triggersRefresh(() => seed(configPath, '{"mcpServers": {"test": {}}}'));
+		const deleted = await triggersRefresh(() => fileService.del(inMemoryPathToUri(configPath)));
+
+		assert.deepStrictEqual({ unrelated, created, updated, deleted }, {
+			unrelated: false,
+			created: true,
+			updated: true,
+			deleted: true,
+		});
+	});
+
 	for (const nativeRepositoryHook of [false, true]) {
 		test(`workspace hook fallback preserves SDK identities and disabled state (native repository hook: ${nativeRepositoryHook})`, async () => {
 			await seed('/workspace/.github/hooks/test.json', 'must be parsed by the SDK, not the host');

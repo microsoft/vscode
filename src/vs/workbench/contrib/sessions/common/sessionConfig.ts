@@ -55,9 +55,11 @@ export const SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING = 'sessions.sessionActivi
 export const LEGACY_SESSION_TOOLBAR_SETTING = 'sessions.showSessionToolbar';
 
 export const SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING = 'sessions.list.groupExternalSessions';
-export const SESSIONS_LIST_FILTER_CHIPS_SETTING = 'sessions.list.filterChips.enabled';
 
 export const SESSIONS_LIST_INBOX_ENABLED_SETTING = 'sessions.list.inboxEnabled';
+
+/** Whether Inbox Mode shows the workspace and environment filters above the Sessions list, whose pick then narrows Inbox. */
+export const SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING = 'sessions.list.inboxWorkspacesFilter.enabled';
 
 export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAutoAdvance';
 

@@ -1923,12 +1923,15 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 			// Clean up waitOnExit state
 			if (this._isExiting && this._shellLaunchConfig.waitOnExit) {
 				xterm.raw.options.disableStdin = false;
-				this._isExiting = false;
 			}
 			if (reset) {
 				xterm.clearDecorations();
 			}
 		}
+
+		// The previous process may have exited without disposing the terminal (e.g. a task that
+		// failed), so clear the exiting state to ensure the new process's exit is handled.
+		this._isExiting = false;
 
 		// Dispose the environment info widget if it exists
 		this.statusList.remove(TerminalStatus.RelaunchNeeded);

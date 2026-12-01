@@ -161,25 +161,19 @@ suite('CopilotModelRouter', () => {
 		});
 	});
 
-	test('the switch policy stays on near ties and right after a switch', () => {
+	test('the switch policy stays on low scores and near ties', () => {
 		const pick: IModelRouterPick = { model: 'haiku', confidence: 0.9, probabilities: { haiku: 0.9, opus: 0.1 } };
 		assert.deepStrictEqual([
-			decideModelRouterSwitch({ currentModel: 'opus', pick, turnsSinceSwitch: undefined }),
-			decideModelRouterSwitch({ currentModel: 'opus', pick: { ...pick, probabilities: { haiku: 0.6, opus: 0.5 } }, turnsSinceSwitch: undefined }),
-			decideModelRouterSwitch({ currentModel: 'opus', pick, turnsSinceSwitch: 1 }),
-			decideModelRouterSwitch({ currentModel: 'opus', pick, turnsSinceSwitch: 2 }),
-		], ['switch', 'smallLead', 'cooldown', 'switch']);
+			decideModelRouterSwitch({ currentModel: 'opus', pick }),
+			decideModelRouterSwitch({ currentModel: 'opus', pick: { ...pick, probabilities: { haiku: 0.55, opus: 0.1 } } }),
+			decideModelRouterSwitch({ currentModel: 'opus', pick: { ...pick, probabilities: { haiku: 0.6, opus: 0.5 } } }),
+		], ['switch', 'lowScore', 'smallLead']);
 	});
 
-	test('a chat that has moved many times still moves, once it has stayed put for two turns', async () => {
+	test('a chat that moved on its last turn moves again when its message clearly fits another route', async () => {
 		const picker = new FakePicker({ model: 'haiku', confidence: 0.9, probabilities: { haiku: 0.9, opus: 0.1 } });
-		const moved = () => routedTurn({ router: 'daily', chosenModel: 'opus', switchedFrom: 'haiku' });
-		const stayed = () => routedTurn({ router: 'daily', chosenModel: 'opus', kept: true });
-		const route = async (previousTurns: Turn[]) => (await resolve({ file: routerFile('switching: auto\n'), previousTurns, picker, text: 'rename this variable' })).selection?.id;
-		assert.deepStrictEqual({
-			rightAfterAMove: await route([moved(), moved(), moved(), moved(), stayed()]),
-			twoTurnsLater: await route([moved(), moved(), moved(), moved(), stayed(), stayed()]),
-		}, { rightAfterAMove: 'opus', twoTurnsLater: 'haiku' });
+		const resolution = await resolve({ file: routerFile('switching: auto\n'), previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus', switchedFrom: 'haiku' })], picker, text: 'rename this variable' });
+		assert.deepStrictEqual({ selection: resolution.selection?.id, switchedFrom: resolution.routed?.switchedFrom }, { selection: 'haiku', switchedFrom: 'opus' });
 	});
 
 	test('switching to this router, from another router or a hand-picked model, routes afresh', async () => {

@@ -578,7 +578,7 @@ suite('Sessions - Session View', () => {
 			_headerHeight: observableValue('headerHeight', 0),
 			_isActive: true,
 			element,
-			themeService: { getColorTheme: () => ({ getColor: () => undefined }) },
+			themeService: { getColorTheme: () => ({ getColor: () => undefined, defines: () => false }) },
 			_groupsView: { setSessionActive: () => { } },
 			_standaloneView: { get: () => undefined },
 			_preparationView: constObservable(undefined),

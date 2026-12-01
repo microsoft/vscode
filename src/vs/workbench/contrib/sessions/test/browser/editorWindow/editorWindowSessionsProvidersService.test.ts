@@ -21,7 +21,6 @@ import { IConfigurationChangeEvent, IConfigurationService } from '../../../../..
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ChatConfiguration } from '../../../../chat/common/constants.js';
-import { SESSIONS_LIST_WORKSPACES_FILTER_SETTING } from '../../../common/chatConstants.js';
 import { IWorkspaceFolderRepositories, WorkspaceFolderRepositories } from '../../../browser/workspaceFolderRepositories.js';
 
 suite('EditorWindowSessionsProvidersService', () => {
@@ -62,13 +61,11 @@ suite('EditorWindowSessionsProvidersService', () => {
 			configurationService.setUserConfiguration(key, value);
 			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([key]), affectsConfiguration: k => k === key }));
 		};
-		const filterOff = folders();
-		set(SESSIONS_LIST_WORKSPACES_FILTER_SETTING, true);
-		const filterOn = folders();
+		const newList = folders();
 		set(ChatConfiguration.ChatViewSessionsListEnabled, false);
 		const legacyList = folders();
-		assert.deepStrictEqual({ filterOff, filterOn, legacyList }, {
-			filterOff: [], filterOn: [], legacyList: ['vscode-remote://host/work/repo'],
+		assert.deepStrictEqual({ newList, legacyList }, {
+			newList: [], legacyList: ['vscode-remote://host/work/repo'],
 		});
 	});
 

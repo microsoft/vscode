@@ -2536,6 +2536,13 @@ function isMcpToolCall(tc: ToolCallState): boolean {
 	return tc.contributor?.kind === ToolCallContributorKind.MCP || !!toolCallMcpServerName(tc);
 }
 
+function updateMcpToolInvocationSource(invocation: ChatToolInvocation, tc: ToolCallState): void {
+	if (isMcpToolCall(tc)) {
+		invocation.source = ToolDataSource.AgentHostMcp;
+		invocation.updateIcon(Codicon.mcp);
+	}
+}
+
 function toolCallOriginMessage(tc: ToolCallState): string | undefined {
 	const serverName = toolCallMcpServerName(tc);
 	const origin = serverName ? localize('agentHost.mcpServer.origin', "{0} (MCP Server)", serverName) : undefined;
@@ -2600,6 +2607,7 @@ function getImageGenerationTerminalMessage(tc: ToolCallState): string | undefine
  * tool invocation suitable for history replay.
  */
 export function completedToolCallToSerialized(tc: ICompletedToolCall, subAgentInvocationId: string | undefined, sessionResource: URI, connectionAuthority: string, resourceUris: IAgentHostResourceUriMapper = createAgentHostResourceUriMapper(connectionAuthority)): IChatToolInvocationSerialized {
+	const isMcp = isMcpToolCall(tc);
 	const isTerminal = isTerminalToolCall(tc);
 	const isSuccess = tc.status === ToolCallStatus.Completed && tc.success;
 	const imageTerminalMessage = getImageGenerationTerminalMessage(tc);
@@ -2619,8 +2627,8 @@ export function completedToolCallToSerialized(tc: ICompletedToolCall, subAgentIn
 			kind: 'toolInvocationSerialized',
 			toolCallId: tc.toolCallId,
 			toolId: tc.toolName,
-			source: ToolDataSource.Internal,
-			icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
+			source: isMcp ? ToolDataSource.AgentHostMcp : ToolDataSource.Internal,
+			icon: isMcp ? Codicon.mcp : undefined,
 			invocationMessage: invocationMsg,
 			originMessage: toolCallOriginMessage(tc),
 			pastTenseMessage: hookDenialPastTenseMessage(tc, false) ?? pastTenseMsg,
@@ -2684,8 +2692,8 @@ export function completedToolCallToSerialized(tc: ICompletedToolCall, subAgentIn
 		kind: 'toolInvocationSerialized',
 		toolCallId: tc.toolCallId,
 		toolId: tc.toolName,
-		source: ToolDataSource.Internal,
-		icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
+		source: isMcp ? ToolDataSource.AgentHostMcp : ToolDataSource.Internal,
+		icon: isMcp ? Codicon.mcp : undefined,
 		invocationMessage: invocationMsg,
 		originMessage: toolCallOriginMessage(tc),
 		pastTenseMessage: isTerminal ? undefined : hookDenialPastTenseMessage(tc, false) ?? pastTenseMsg,
@@ -3111,10 +3119,11 @@ function addCommentReference(tc: ToolCallState, resourceUris: IAgentHostResource
  *   URI wrapping (e.g. in tests that don't exercise the confirmation UI).
  */
 export function toolCallStateToInvocation(tc: ToolCallState, subAgentInvocationId: string | undefined, sessionResource: URI, connectionAuthority: string, mcpServerAuthority = sessionResource.authority, options?: IAgentHostToolInvocationOptions, resourceUris: IAgentHostResourceUriMapper = createAgentHostResourceUriMapper(connectionAuthority), mcpServerName?: string): ChatToolInvocation {
+	const isMcp = isMcpToolCall(tc);
 	const toolData: IToolData = {
 		id: tc.toolName,
-		source: ToolDataSource.Internal,
-		icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
+		source: isMcp ? ToolDataSource.AgentHostMcp : ToolDataSource.Internal,
+		icon: isMcp ? Codicon.mcp : undefined,
 		displayName: tc.displayName,
 		modelDescription: tc.toolName,
 	};
@@ -3310,13 +3319,14 @@ export function toolCallAuthenticationServer(tc: ToolCallState & { status: ToolC
  * lifecycle instead of a settled placeholder plus a replacement.
  */
 export function toolCallStateToStreamingInvocation(tc: ToolCallState, subAgentInvocationId: string | undefined, sessionResource?: URI, connectionAuthority?: string, mcpServerAuthority?: string): ChatToolInvocation {
+	const isMcp = isMcpToolCall(tc);
 	const invocation = ChatToolInvocation.createStreaming({
 		toolCallId: tc.toolCallId,
 		toolId: tc.toolName,
 		toolData: {
 			id: tc.toolName,
-			source: ToolDataSource.Internal,
-			icon: isMcpToolCall(tc) ? Codicon.mcp : undefined,
+			source: isMcp ? ToolDataSource.AgentHostMcp : ToolDataSource.Internal,
+			icon: isMcp ? Codicon.mcp : undefined,
 			displayName: tc.displayName,
 			modelDescription: tc.toolName,
 		},
@@ -3349,9 +3359,7 @@ export function updateStreamingToolInvocation(existing: ChatToolInvocation, tc: 
 		return undefined;
 	}
 	existing.originMessage = toolCallOriginMessage(tc) ?? existing.originMessage;
-	if (isMcpToolCall(tc)) {
-		existing.updateIcon(Codicon.mcp);
-	}
+	updateMcpToolInvocationSource(existing, tc);
 	// Partial read paths render as misleading file links, so wait for the complete input.
 	if (getToolKind(tc) === 'read') {
 		existing.updatePartialInput(undefined);
@@ -3382,6 +3390,7 @@ export function toolCallStateToPreparedInvocation(tc: ToolCallState, sessionReso
 		invocationMessage: built.invocationMessage,
 		originMessage: built.originMessage,
 		icon: built.icon,
+		source: built.source.type === 'agent-host-mcp' ? built.source : undefined,
 		pastTenseMessage: built.pastTenseMessage,
 		confirmationMessages: built.confirmationMessages,
 		presentation: built.presentation,
@@ -3402,9 +3411,7 @@ export function updateRunningToolSpecificData(existing: ChatToolInvocation, tc: 
 	}
 	existing.invocationMessage = stringOrMarkdownToString(readToolCallPresentation(tc).invocationMessage, connectionAuthority) ?? existing.invocationMessage;
 	existing.originMessage = toolCallOriginMessage(tc) ?? existing.originMessage;
-	if (isMcpToolCall(tc)) {
-		existing.updateIcon(Codicon.mcp);
-	}
+	updateMcpToolInvocationSource(existing, tc);
 	if (isAgentHostAskUserTool(tc.toolName)) {
 		existing.invocationMessage = localize('agentHost.askUser.waiting', "Waiting for answer...");
 		existing.presentation = ToolInvocationPresentation.HiddenAfterComplete;
@@ -3562,9 +3569,7 @@ export function finalizeToolInvocation(invocation: ChatToolInvocation, tc: ToolC
 		invocation.invocationMessage = stringOrMarkdownToString(readToolCallPresentation(tc).invocationMessage, connectionAuthority) ?? invocation.invocationMessage;
 		invocation.originMessage = toolCallOriginMessage(tc) ?? invocation.originMessage;
 	}
-	if (isMcpToolCall(tc)) {
-		invocation.updateIcon(Codicon.mcp);
-	}
+	updateMcpToolInvocationSource(invocation, tc);
 	// Tools that render a bespoke, client-authored message override the
 	// invocation text here. Add new per-tool cases alongside this branch.
 	if (isAddCommentTool(tc.toolName)) {

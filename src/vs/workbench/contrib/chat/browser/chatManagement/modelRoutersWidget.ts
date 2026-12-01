@@ -18,9 +18,10 @@ import { Action, Separator } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, disposeIfDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../base/common/types.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ModelRouterSkillName } from '../../../../../platform/agentHost/common/modelRouterConfig.js';
 import { ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
@@ -32,7 +33,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { defaultButtonStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.js';
@@ -291,10 +291,13 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 /** What the routers get from the editor that shows them. */
 interface IModelRoutersWidgetHost {
 	/**
-	 * Gets the editor out of the way of what the routers open next, such as a file or a chat, which a modal editor
+	 * Gets the editor out of the way of what the routers open next, such as a chat, which a modal editor
 	 * would cover. Resolves to false when the editor stays where it is, and the routers then open nothing.
 	 */
 	beforeNavigate(): Promise<boolean>;
+
+	/** Opens a router's file beside the editor, so that a modal editor that shows the routers lists it as a tab. */
+	openFile(file: URI): Promise<void>;
 }
 
 /**
@@ -321,6 +324,8 @@ export class ModelRoutersWidget extends Disposable {
 	private readonly routerRenderer: ModelRouterRenderer;
 	/** Counts the forms asked for, so that a router read for one that is no longer wanted is dropped. */
 	private formRequest = 0;
+	/** Counts router menus asked for, so that one asked for later is not covered by one that had to read its file first. */
+	private menuRequest = 0;
 
 	constructor(
 		private readonly host: IModelRoutersWidgetHost,
@@ -330,7 +335,6 @@ export class ModelRoutersWidget extends Disposable {
 		@IHoverService hoverService: IHoverService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
-		@IEditorService private readonly editorService: IEditorService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
@@ -359,7 +363,7 @@ export class ModelRoutersWidget extends Disposable {
 		const routerRenderer = this.routerRenderer = new ModelRouterRenderer({
 			canSetSwitching: item => this.viewModel.canSetSwitching(item),
 			setSwitching: (item, switching) => this.setSwitching(item, switching),
-			showMenu: (item, anchor) => this.showRouterMenu(item, anchor),
+			showMenu: (item, anchor) => this.showRouterMenu(item, anchor).catch(onUnexpectedError),
 		}, hoverService);
 		this.tree = this._register(instantiationService.createInstance(
 			WorkbenchObjectTree<ModelRouterTreeEntry>,
@@ -389,7 +393,7 @@ export class ModelRoutersWidget extends Disposable {
 		}));
 		this._register(this.tree.onContextMenu(event => {
 			if (event.element) {
-				this.showRouterMenu(event.element.item, event.anchor);
+				this.showRouterMenu(event.element.item, event.anchor).catch(onUnexpectedError);
 			}
 		}));
 		this._register(this.tree.onDidChangeFocus(event => {
@@ -511,8 +515,16 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	/** A router's menu: changing it here or in its file, then what the model router skill can do with it. A router without a file has none. */
-	private showRouterMenu(item: IModelRouterItem, anchor: ReturnType<IContextMenuDelegate['getAnchor']>): void {
+	private async showRouterMenu(item: IModelRouterItem, anchor: ReturnType<IContextMenuDelegate['getAnchor']>): Promise<void> {
 		if (!item.file) {
+			return;
+		}
+		const menuRequest = ++this.menuRequest;
+		const formRequest = this.formRequest;
+		// A router the agent warns about can have a file with errors, which the form can't show. Open File and Fix with AI put it right.
+		const canEdit = this.viewModel.canEdit(item) && (!item.hasWarning || await this.viewModel.readsAsRouter(item));
+		// Another menu, or the form, was asked for while the file was read.
+		if (menuRequest !== this.menuRequest || formRequest !== this.formRequest || this._store.isDisposed) {
 			return;
 		}
 		const fileName = basename(item.file);
@@ -522,7 +534,7 @@ export class ModelRoutersWidget extends Disposable {
 			withSkill.push(action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName))));
 		}
 		const open = [action('modelRouter.openFile', localize('modelRouters.openFile', "Open File"), () => this.openRouterFile(item))];
-		if (this.viewModel.canEdit(item)) {
+		if (canEdit) {
 			open.unshift(action('modelRouter.edit', localize('modelRouters.edit', "Edit..."), () => this.editRouter(item)));
 		}
 		const actions = Separator.join(open, withSkill);
@@ -548,6 +560,17 @@ export class ModelRoutersWidget extends Disposable {
 		if (await this.host.beforeNavigate()) {
 			// The routers are this window's own Copilot agent's, whichever agent the session that is showing has.
 			await startCopilotChatWithPrompt(`/${ModelRouterSkillName} ${request}`, !!this.environmentService.isSessionsWindow, this.commandService, this.chatWidgetService, COPILOT_CLI_AGENT_PROVIDER_ID);
+		}
+	}
+
+	/**
+	 * Opens the router that `file` defines, as Enter on its row does. A form that is showing stays, as it can hold what
+	 * the user typed, and so do the routers when none of them is that file's.
+	 */
+	async openRouterOfFile(file: URI): Promise<void> {
+		const item = this.form.value ? undefined : this.viewModel.routers.find(router => isEqual(router.file, file));
+		if (item) {
+			await this.openRouter(item);
 		}
 	}
 
@@ -595,8 +618,8 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	private async openRouterFile(item: IModelRouterItem): Promise<void> {
-		if (item.file && await this.host.beforeNavigate()) {
-			await this.editorService.openEditor({ resource: item.file, options: { pinned: true } });
+		if (item.file) {
+			await this.host.openFile(item.file);
 		}
 	}
 }

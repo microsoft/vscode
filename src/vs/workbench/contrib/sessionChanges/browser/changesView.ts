@@ -117,7 +117,8 @@ const $ = dom.$;
 
 const RUN_SESSION_CODE_REVIEW_ACTION_ID = 'sessions.codeReview.run';
 export const VERSIONS_PICKER_ACTION_ID = 'chatEditing.versionsPicker';
-const desktopChangesEditorHeader = ContextKeyExpr.and(
+/** The header of the Changes editor in the desktop layout, as the editor part draws it. */
+export const desktopChangesEditorHeader = ContextKeyExpr.and(
 	DesktopLayoutContext,
 	ContextKeyExpr.or(ActiveEditorContext.isEqualTo(SessionChangesEditorInput.EDITOR_ID), DesktopChangesEditorTransitionContext)
 );

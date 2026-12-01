@@ -2993,7 +2993,7 @@ suite('stateToProgressAdapter', () => {
 			}), Array(4).fill([undefined, undefined]));
 		});
 
-		test('uses MCP icons for metadata without changing tool source in live calls and history', () => {
+		test('identifies MCP tools from server metadata in live calls and history', () => {
 			const running = createToolCallState({ toolName: 'search_tools', _meta: { mcpServerName: 'Azure', toolKind: 'search' } });
 			const pending = { ...running, status: ToolCallStatus.PendingConfirmation as const, confirmationTitle: 'Allow?' };
 			const completed = createCompletedToolCall({ ...running, status: ToolCallStatus.Completed });
@@ -3005,7 +3005,7 @@ suite('stateToProgressAdapter', () => {
 			assert.deepStrictEqual(invocations.map(invocation => ({
 				source: invocation.source,
 				icon: getCompactCodicon(getToolInvocationIcon(invocation.toolId, invocation)).id,
-			})), invocations.map(() => ({ source: ToolDataSource.Internal, icon: Codicon.mcpCompact.id })));
+			})), invocations.map(() => ({ source: ToolDataSource.AgentHostMcp, icon: Codicon.mcpCompact.id })));
 		});
 
 		test('uses the protocol MCP contributor even without optional metadata', () => {
@@ -3015,8 +3015,8 @@ suite('stateToProgressAdapter', () => {
 				toolCallStateToInvocation(running),
 				completedToolCallToSerialized(completed, undefined, URI.file('/'), 'other-host'),
 			].map(invocation => [invocation.icon, invocation.source]), [
-				[Codicon.mcp, ToolDataSource.Internal],
-				[Codicon.mcp, ToolDataSource.Internal],
+				[Codicon.mcp, ToolDataSource.AgentHostMcp],
+				[Codicon.mcp, ToolDataSource.AgentHostMcp],
 			]);
 		});
 
@@ -3998,7 +3998,7 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(streaming.state.get().type, IChatToolInvocation.StateKind.Executing);
 		});
 
-		test('keeps the MCP origin when metadata arrives after streaming starts', () => {
+		test('keeps the MCP origin and source when metadata arrives after streaming starts', () => {
 			const toolName = 'issue_read';
 			const invocation = toolCallStateToStreamingInvocation({
 				toolCallId: 'tc-mcp',
@@ -4016,8 +4016,10 @@ suite('stateToProgressAdapter', () => {
 			invocation.transitionFromStreaming(toolCallStateToPreparedInvocation(running), undefined, undefined);
 			const runningOrigin = invocation.originMessage;
 			const runningIcon = getToolInvocationIcon(invocation.toolId, invocation);
+			const runningSource = invocation.source;
 			invocation.requestConfirmation(toolCallStateToPreparedInvocation({
 				...running,
+				_meta: undefined,
 				status: ToolCallStatus.PendingConfirmation,
 				confirmationTitle: 'Allow tool from GitHub?',
 			}));
@@ -4027,32 +4029,36 @@ suite('stateToProgressAdapter', () => {
 			assert.deepStrictEqual({
 				runningOrigin,
 				runningIcon,
+				runningSource,
 				pendingOrigin,
 				pendingIcon: getToolInvocationIcon(invocation.toolId, invocation),
 				completedOrigin: invocation.toJSON().originMessage,
 				completedIcon: invocation.toJSON().icon,
+				completedSource: invocation.toJSON().source,
 				invocationMessage: invocation.invocationMessage,
 				pastTenseMessage: invocation.pastTenseMessage,
 			}, {
 				runningOrigin: 'GitHub (MCP Server)',
 				runningIcon: Codicon.mcp,
+				runningSource: ToolDataSource.AgentHostMcp,
 				pendingOrigin: 'GitHub (MCP Server)',
 				pendingIcon: Codicon.mcp,
 				completedOrigin: 'GitHub (MCP Server)',
 				completedIcon: Codicon.mcp,
+				completedSource: ToolDataSource.AgentHostMcp,
 				invocationMessage: 'Read issue',
 				pastTenseMessage: 'Read issue',
 			});
 		});
 
-		test('updates the MCP icon when metadata arrives during streaming, running or completion', () => {
+		test('updates MCP source and icon when metadata arrives during the tool lifecycle', () => {
 			const streamingCall = { toolCallId: 'late', toolName: 'search_tools', displayName: 'Search', status: ToolCallStatus.Streaming as const };
 			const metadata = { mcpServerName: 'Azure', toolKind: 'search' };
 			const streaming = toolCallStateToStreamingInvocation(streamingCall, undefined);
-			const icons: string[] = [];
+			const streamingUpdates: [string, string][] = [];
 			store.add(autorun(reader => {
 				streaming.state.read(reader);
-				icons.push(getCompactCodicon(getToolInvocationIcon(streaming.toolId, streaming)).id);
+				streamingUpdates.push([streaming.source.type, getCompactCodicon(getToolInvocationIcon(streaming.toolId, streaming)).id]);
 			}));
 			updateStreamingToolInvocation(streaming, { ...streamingCall, _meta: metadata }, 'local');
 			const running = createToolCallState({ toolCallId: 'late', toolName: 'search_tools' });
@@ -4064,15 +4070,15 @@ suite('stateToProgressAdapter', () => {
 			const completedInvocation = toolCallStateToInvocation(running);
 			finalizeToolInvocation(completedInvocation, createCompletedToolCall({ ...running, _meta: metadata, status: ToolCallStatus.Completed }));
 			assert.deepStrictEqual({
-				streaming: icons,
-				running: getToolInvocationIcon(runningInvocation.toolId, runningInvocation),
-				pending: getToolInvocationIcon(pendingInvocation.toolId, pendingInvocation),
-				completed: completedInvocation.toJSON().icon,
+				streaming: streamingUpdates,
+				running: [runningInvocation.source, getToolInvocationIcon(runningInvocation.toolId, runningInvocation)],
+				pending: [pendingInvocation.source, getToolInvocationIcon(pendingInvocation.toolId, pendingInvocation)],
+				completed: [completedInvocation.toJSON().source, completedInvocation.toJSON().icon],
 			}, {
-				streaming: [Codicon.searchCompact.id, Codicon.mcpCompact.id],
-				running: Codicon.mcp,
-				pending: Codicon.mcp,
-				completed: Codicon.mcp,
+				streaming: [['internal', Codicon.searchCompact.id], ['agent-host-mcp', Codicon.mcpCompact.id]],
+				running: [ToolDataSource.AgentHostMcp, Codicon.mcp],
+				pending: [ToolDataSource.AgentHostMcp, Codicon.mcp],
+				completed: [ToolDataSource.AgentHostMcp, Codicon.mcp],
 			});
 		});
 

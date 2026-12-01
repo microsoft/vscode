@@ -31,7 +31,7 @@ suite('AgentsModeService', () => {
 				onDidChangeAgentsMode.fire(enabled);
 			}
 		};
-		const testObject = new AgentsModeService(workspaceService, undefined);
+		const testObject = new AgentsModeService(workspaceService);
 		const changes: boolean[] = [];
 		disposables.add(testObject.onDidChange(active => changes.push(active)));
 
