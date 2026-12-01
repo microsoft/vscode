@@ -109,6 +109,8 @@ export interface ITabbedModelPickerContext {
 	readonly onManageModels: () => void;
 	/** Starts a new model router with the user. When set, the "Routers" tab offers it, and is shown even with no routers to list. */
 	readonly onCreateModelRouter?: () => void;
+	/** Opens the model router that a file defines, where routers are changed. When set, a router's details link there rather than to its file. */
+	readonly onEditModelRouter?: (file: URI) => void;
 	readonly onDidToggleOtherModels: (collapsed: boolean) => void;
 	/** Reports that the user opened search or typed a search query. */
 	readonly onDidSearch: () => void;
@@ -1515,12 +1517,19 @@ export class TabbedModelPicker extends Disposable {
 			: [];
 		const hydraFusionTiers = this._hydraFusionTiers(context);
 		const ownTiers = hydraFusionTiers.includes(model) ? hydraFusionTiers : [];
-		const routerFile = model.metadata.detailsResource;
+		const routerFile = model.metadata.detailsResource ? URI.revive(model.metadata.detailsResource) : undefined;
+		const editModelRouter = context.onEditModelRouter;
 		const cardOptions: IModelCardOptions = {
 			model,
-			// A model router's details also list its routes, say whether it switches between them, and link to its file.
+			// A model router's details also list its routes, say whether it switches between them, and link to where it is changed.
 			renderAdditionalSections: routerFile
-				? card => this.instantiationService.createInstance(ModelRouterDetails, card, { routes: model.metadata.modelRouterRoutes ?? [], switching: model.metadata.modelRouterSwitching, definitionFile: URI.revive(routerFile), onWillOpenDefinitionFile: () => this.hide() })
+				? card => this.instantiationService.createInstance(ModelRouterDetails, card, {
+					routes: model.metadata.modelRouterRoutes ?? [],
+					switching: model.metadata.modelRouterSwitching,
+					definitionFile: routerFile,
+					editRouter: editModelRouter && (() => editModelRouter(routerFile)),
+					onWillOpenDefinitionFile: () => this.hide(),
+				})
 				: undefined,
 			name: ownTiers.length ? this._getRowLabel(model, context) : undefined,
 			// Both tiers share HydraFusion's description.

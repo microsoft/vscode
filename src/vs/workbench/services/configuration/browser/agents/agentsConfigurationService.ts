@@ -49,9 +49,8 @@ import '../configurationService.js';
 export interface IAgentsConfigurationServiceOptions {
 	/**
 	 * Whether the service backs the Agents mode of an editor window
-	 * rather than the Agents window. In that mode the `agentsMode` overrides of a
-	 * setting (its default and whether it is read-only) apply instead of its
-	 * `agentsWindow` overrides, which are ignored.
+	 * rather than the Agents window. In that mode the `agentsWindow` overrides of a
+	 * setting (its default and whether it is read-only) are ignored.
 	 */
 	readonly agentsMode?: boolean;
 
@@ -73,14 +72,8 @@ class AgentsDefaultConfiguration extends DefaultConfiguration {
 	}
 
 	protected override getDefaultValue(_key: string, propertySchema: IRegisteredConfigurationPropertySchema): unknown {
-		if (propertySchema.defaultValueSource !== 'experiments') {
-			if (this.agentsMode) {
-				if (propertySchema.agentsMode?.default !== undefined) {
-					return deepClone(propertySchema.agentsMode.default);
-				}
-			} else if (propertySchema.agentsWindow) {
-				return deepClone(propertySchema.agentsWindow.default);
-			}
+		if (!this.agentsMode && propertySchema.agentsWindow && propertySchema.defaultValueSource !== 'experiments') {
+			return deepClone(propertySchema.agentsWindow.default);
 		}
 		return super.getDefaultValue(_key, propertySchema);
 	}
@@ -282,7 +275,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		}
 
 		if (this.readOnlyKeys.has(key)) {
-			throw new Error(this.agentsMode ? `Unable to write ${key} because it is read-only in Agents mode.` : `Unable to write ${key} because it is read-only in the Agents window.`);
+			throw new Error(`Unable to write ${key} because it is read-only in the Agents window.`);
 		}
 
 		if (!targets.length) {
@@ -467,11 +460,11 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 	}
 
 	/**
-	 * Whether the user cannot change the setting of `schema`: it is read-only in Agents mode
-	 * (`agentsMode.readOnly`) or in the Agents window (`agentsWindow.readOnly`), whichever this backs.
+	 * Whether the user cannot change the setting of `schema`: it is read-only in the Agents window (`agentsWindow.readOnly`).
+	 * Nothing is read-only in Agents mode.
 	 */
 	private isReadOnly(schema: IRegisteredConfigurationPropertySchema | undefined): boolean {
-		return this.agentsMode ? !!schema?.agentsMode?.readOnly : !!schema?.agentsWindow?.readOnly;
+		return !this.agentsMode && !!schema?.agentsWindow?.readOnly;
 	}
 
 	private initReadOnlyKeys(): void {

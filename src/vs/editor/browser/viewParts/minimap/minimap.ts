@@ -1948,18 +1948,30 @@ class InnerMinimap extends Disposable {
 		top = Math.max(top, Math.min(visibleTop, 1));
 		this._painterPlacement = { top, margin };
 
+		const canvas = this._painterCanvas!;
+		const clip = this._painterClip!;
+		if (options.minimapHeightIsEditorHeight) {
+			// A minimap as tall as the editor (`fill`, or `fit` once its lines
+			// don't fit) paints as many rows as its lines need, and like the 2D
+			// canvases it is as tall as the editor, so the browser scales those
+			// rows to the editor's height. It never scrolls, so it has no margin.
+			canvas.setHeight(options.canvasOuterHeight);
+			canvas.domNode.style.transform = '';
+			clip.setHeight(options.canvasOuterHeight);
+			clip.domNode.style.borderBottom = '';
+			return top;
+		}
+
 		// Rows are whole device pixels, so the compositor moves the picture
 		// without resampling it.
 		const lineHeight = options.minimapLineHeight;
 		const pixelRatio = options.pixelRatio;
-		const canvas = this._painterCanvas!;
 		canvas.setHeight((options.canvasInnerHeight + 2 * margin * lineHeight) / pixelRatio);
 		const offset = (top - visibleTop) * lineHeight / pixelRatio;
 		canvas.domNode.style.transform = offset === 0 ? '' : `translate3d(0px, ${offset}px, 0px)`;
 		// Below its last whole row, the minimap shows no line but its background,
 		// so a margin's row must not show there: the clip ends at that row and
 		// its border paints the rest.
-		const clip = this._painterClip!;
 		const shown = margin > 0 ? rows * lineHeight : options.canvasInnerHeight;
 		const rest = options.canvasInnerHeight - shown;
 		const { r, g, b, a } = options.backgroundColor;

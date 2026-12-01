@@ -155,7 +155,9 @@ await joinSession({
 			const open = (name: string, answer?: AgentCanvasOpenAnswer) => copilot.openSessionCanvas(session, { canvasId: name, extensionId: `project:${name}`, instanceId: name }, canvasChat, context, answer);
 			const steps: string[] = [];
 			const answer = async (name: string, optionId: AgentExtensionConsentOption) => {
-				const asked = await open(name);
+				const launch = await open(name);
+				assert.ok(launch.kind === 'consentRequired' && launch.consent.kind === 'launch', `${name} must ask to start`);
+				const asked = await open(name, { kind: 'consent', consentId: launch.consent.id, optionId: AgentExtensionConsentOption.Allow });
 				assert.strictEqual(asked.kind, 'consentRequired', `${name} must ask for consent`);
 				steps.push(`${name} asks for ${asked.consent.items.join(', ')}`);
 				const result = await open(name, { kind: 'consent', consentId: asked.consent.id, optionId });

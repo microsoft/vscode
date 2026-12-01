@@ -643,7 +643,7 @@ suite('SharedChatInputComposer', () => {
 	suite('with an input snapshot of its host, as its input changes', () => {
 
 		/** A chat widget whose input, attachments, inline references and pills change and say so, as the real one's do. */
-		function createEventfulWidget(text: string, attachments: IChatRequestVariableEntry[], references: IDynamicVariable[]) {
+		function createEventfulWidget(text: string, attachments: IChatRequestVariableEntry[], references: IDynamicVariable[], hasModel = true) {
 			const content = store.add(new Emitter<void>());
 			const attachmentsChanged = store.add(new Emitter<void>());
 			const referencesChanged = store.add(new Emitter<void>());
@@ -653,7 +653,7 @@ suite('SharedChatInputComposer', () => {
 				getInput: () => state.text,
 				setInput: (value: string) => { state.text = value; content.fire(); },
 				inputEditor: { onDidChangeModelContent: content.event, getModel: () => undefined, getValue: () => state.text },
-				viewModel: { sessionResource: URI.parse('draft:/chat') },
+				viewModel: hasModel ? { sessionResource: URI.parse('draft:/chat') } : undefined,
 				supportsFileReferences: true,
 				attachmentModel: {
 					get attachments() { return state.attachments; },
@@ -744,6 +744,54 @@ suite('SharedChatInputComposer', () => {
 			}, {
 				input: { text: 'keep me', attachments: ['context'], references: ['a'] },
 				snapshot: { text: 'keep me', attachments: ['context'], references: ['a'] },
+			});
+		});
+
+		test('keeps restored file references in the snapshot while the chat model loads and binds', async () => {
+			const uri = URI.file('/workspace/a.ts');
+			const fileReference: IDynamicVariable = { id: uri.toString(), range: new Range(1, 5, 1, 10), data: uri, isFile: true };
+			const draft: IChatDraft = { inputText: 'Fix #a.ts', attachments: [], references: [fileReference] };
+			const storage = store.add(new InMemoryStorageService());
+			writeNewChatDraftState(storage, draft);
+			const snapshot = new ComposerInputSnapshot({ input: readNewChatDraftState(storage)! });
+			const { widget, state, pillsChanged } = createEventfulWidget('', [], [], false);
+			const loading = new DeferredPromise<{ object: object; dispose(): void }>();
+			Object.assign(widget, {
+				setModel: () => {
+					widget.viewModel = { sessionResource: URI.parse('draft:/chat') };
+					state.text = '';
+					state.references = [];
+				},
+			});
+			const composer: SharedChatInputComposer = Object.assign(createSnapshotComposer(widget, snapshot), {
+				_store: store.add(new DisposableStore()),
+				_modelRef: store.add(new MutableDisposable()),
+				_modelBinding: 0,
+				chatService: { acquireOrLoadSession: () => loading.p },
+			});
+
+			Reflect.get(SharedChatInputComposer.prototype, '_restoreInput').call(composer, widget);
+			const beforeBinding = snapshot.get().input;
+			const binding = Reflect.get(SharedChatInputComposer.prototype, '_bindModel').call(composer, URI.parse('draft:/chat')) as Promise<void>;
+			state.text = 'Fix \uFFFC';
+			state.references = [];
+			widget.getInput = () => state.text.replace('\uFFFC', '#a.ts');
+			widget.input.inlineAttachments.project = references => ({ references: state.text.includes('\uFFFC') ? [fileReference] : references });
+			pillsChanged.fire();
+			const whileCollapsed = snapshot.get().input;
+			await loading.complete({ object: {}, dispose: () => { } });
+			await binding;
+			writeNewChatDraftState(storage, snapshot.get().input);
+			const reopened = readNewChatDraftState(storage);
+
+			const summarize = (input: IChatDraft | undefined) => ({
+				text: input?.inputText,
+				attachments: input?.attachments.map(entry => entry.id),
+				references: input?.references?.map(entry => ({ id: entry.id, range: { ...entry.range }, data: entry.data, isFile: entry.isFile })),
+			});
+			const expected = summarize(draft);
+			assert.deepStrictEqual({ beforeBinding: summarize(beforeBinding), whileCollapsed: summarize(whileCollapsed), bound: summarize(composer.getDraft()), reopened: summarize(reopened) }, {
+				beforeBinding: expected, whileCollapsed: expected, bound: expected, reopened: expected,
 			});
 		});
 
@@ -1225,10 +1273,12 @@ suite('SharedChatInputComposer', () => {
 		assert.deepStrictEqual(busy.filter(value => value !== ''), []);
 	}));
 
-	test('renders without an overflow widgets element of its own, so suggest shows in the window its chat widget is attached to later, such as the Agents Launcher\'s', () => {
+	function renderComposer(voiceTarget?: boolean) {
 		const renderStore = store.add(new DisposableStore());
 		const windowContainer = dom.$('.monaco-workbench');
 		let widgetOptions: IChatWidgetViewOptions | undefined;
+		let selectedComposer: SharedChatInputComposer | undefined;
+		const transitions: string[] = [];
 		const widget = {
 			render: () => { },
 			setVisible: () => { },
@@ -1244,7 +1294,14 @@ suite('SharedChatInputComposer', () => {
 		};
 		const composer: SharedChatInputComposer = Object.assign(Object.create(SharedChatInputComposer.prototype), {
 			_store: renderStore,
-			options: { session: constObservable(undefined) },
+			options: { session: constObservable(undefined), voiceTarget },
+			newChatVoiceTargetService: {
+				beginVoiceTransition: () => {
+					transitions.push('begin');
+					return toDisposable(() => transitions.push('end'));
+				},
+				setActive: (target: SharedChatInputComposer) => { selectedComposer = target; },
+			},
 			contextKeyService: new MockContextKeyService(),
 			layoutService: { getContainer: () => windowContainer },
 			sessionsProvidersService: { onDidChangeProviders: Event.None },
@@ -1268,10 +1325,14 @@ suite('SharedChatInputComposer', () => {
 			_renderAttachmentOffset: () => { },
 		});
 
+		composer.render(dom.$('div'), dom.$('div'));
+		return { composer, widgetOptions, windowContainer, transitions, get selectedComposer() { return selectedComposer; } };
+	}
+
+	test('renders without an overflow widgets element of its own, so suggest shows in the window its chat widget is attached to later, such as the Agents Launcher\'s', () => {
 		// Rendered detached, as its view renders before a window, such as the Agents Launcher's, attaches it. An element the
 		// composer put into a window's container now would stay in the main window; the chat widget's own one follows it.
-		composer.render(dom.$('div'), dom.$('div'));
-
+		const { widgetOptions, windowContainer } = renderComposer();
 		assert.deepStrictEqual({
 			overflowWidgetsElement: widgetOptions?.editorOverflowWidgetsDomNode,
 			windowContainerChildren: windowContainer.childElementCount,
@@ -1280,4 +1341,20 @@ suite('SharedChatInputComposer', () => {
 			windowContainerChildren: 0,
 		});
 	});
+
+	for (const enabled of [true, false]) {
+		test(`a voice invocation ${enabled ? 'selects its own draft composer' : 'refuses a host excluded from voice'}`, () => {
+			const rendered = renderComposer(enabled);
+			const target = rendered.widgetOptions!.resolveVoiceTarget!();
+			assert.deepStrictEqual({
+				target: target?.toString(),
+				selected: rendered.selectedComposer === rendered.composer,
+				transitions: rendered.transitions,
+			}, {
+				target: enabled ? 'sessions-voice://new-chat/composer' : undefined,
+				selected: enabled,
+				transitions: enabled ? ['begin', 'end'] : [],
+			});
+		});
+	}
 });

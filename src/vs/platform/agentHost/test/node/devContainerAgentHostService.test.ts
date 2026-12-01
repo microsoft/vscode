@@ -82,8 +82,11 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	readonly dockerCommands: string[][] = [];
 	/** The engine of each of {@link dockerCommands}. */
 	readonly dockerEngines: DevContainerEngine[] = [];
-	/** The engines' resolved executables. Without them, Docker resolves as on a host, and the test machine's WSLc is never used. */
-	engineExecutables: Partial<Record<DevContainerEngine, string>> | undefined;
+	/**
+	 * The engines' resolved executables: Docker by default, independent of the test machine, whose WSLc is never used.
+	 * Tests of resolving the Docker executable set this to `undefined` to resolve it as on a host.
+	 */
+	engineExecutables: Partial<Record<DevContainerEngine, string>> | undefined = { docker: 'docker' };
 	dockerEndpoint = 'unix:///var/run/docker.sock';
 	dockerContextExitCode = 0;
 	dockerContextError: Error | undefined;
@@ -568,6 +571,8 @@ suite('Dev Container Agent Host Main Service', () => {
 				}
 			}('', false, undefined, { PATH: dirname(process.execPath) }, false, [], new Set(), '/tmp', new NullLogService(), undefined, configurationService));
 			service.inheritedEnvironment = {};
+			// Resolves the Docker executable of the setting as on a host.
+			service.engineExecutables = undefined;
 
 			const available = await service.isDockerAvailable();
 			await service.runDocker(['inspect', 'container-id']);
@@ -791,7 +796,6 @@ suite('Dev Container Agent Host Main Service', () => {
 
 	test('connects to a folder container that must run only while the container of its configuration runs, without starting it', async () => {
 		const service = store.add(new TestDevContainerAgentHostMainService());
-		service.engineExecutables = { docker: 'docker' };
 		// The Dev Containers CLI labels a folder with its resolved path, on Windows with a lowercase drive letter.
 		const workspaceFolder = '/workspace';
 		const labelFolder = isWindows ? resolve(workspaceFolder).replace(/^[A-Z]:/, drive => drive.toLowerCase()) : workspaceFolder;
@@ -853,7 +857,6 @@ suite('Dev Container Agent Host Main Service', () => {
 			};
 		};
 		const listing = createService(true);
-		listing.engineExecutables = { docker: 'docker' };
 		// Dev Containers labels the containers of folders on Windows drives like those of Windows folders, unless set to run in WSL.
 		listing.folderContainers = [[windowsFolder, '/workspace/.devcontainer/devcontainer.json', 'running'], ['c:\\work', '/mnt/c/work/.devcontainer/devcontainer.json', 'running']];
 		const extensionLabels = wslIdLabels.join(' ');
@@ -2180,7 +2183,6 @@ suite('Dev Container Agent Host Main Service', () => {
 				return Promise.resolve({ stdout: found ? 'found\n' : '', stderr: '', code: 0 });
 			}
 		}());
-		service.engineExecutables = { docker: 'docker' };
 		const before = await service.getEngines('/workspace');
 		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
 		assert.deepStrictEqual({
