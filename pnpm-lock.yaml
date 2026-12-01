@@ -347,8 +347,8 @@ importers:
         specifier: ^3.4.0
         version: 3.4.0
       node-pty:
-        specifier: ^1.2.0-beta.18
-        version: 1.2.0-beta.18
+        specifier: ^1.2.0-beta.19
+        version: 1.2.0-beta.19
       open:
         specifier: ^10.1.2
         version: 10.1.2
@@ -9668,8 +9668,8 @@ packages:
   node-html-parser@6.1.13:
     resolution: {integrity: sha512-qIsTMOY4C/dAa5Q5vsobRpOOvPfC4pB61UVW2uSwZNUp0QU/jCekTal1vMmbO0DgdHeLUJpv/ARmDqErVxA3Sg==}
 
-  node-pty@1.2.0-beta.18:
-    resolution: {integrity: sha512-3Rej3788OnasAwoSmTZhlCeUraJ9CQldtL5b571b9+3Nv47+PaxA5VPIGOOs+16OYQePTrC1Lrs8a9/df5WPRg==}
+  node-pty@1.2.0-beta.19:
+    resolution: {integrity: sha512-0+5A9oLX4GYEaPTNAxhVKe8AF4yCnJWdR7V5l4LO9crYafPtJyU73pLDxNxpYvXVuT+4JxxRXZmq4fPTI6630A==}
 
   node-releases@2.0.55:
     resolution: {integrity: sha512-mIrE/Cw9y+9Au6dS5vDKDhQza9YvG6w+ZrS6X+ZzA7yFW/soAeaups4Qzn1bL6g5FVy8WtP79+0j82oPIbqRjQ==}
@@ -20886,7 +20886,7 @@ snapshots:
       css-select: 5.1.0
       he: 1.2.0
 
-  node-pty@1.2.0-beta.18:
+  node-pty@1.2.0-beta.19:
     dependencies:
       node-addon-api: 7.1.1
 
