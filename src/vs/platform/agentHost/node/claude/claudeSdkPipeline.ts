@@ -441,6 +441,11 @@ export class ClaudeSdkPipeline extends Disposable {
 			this._bindWarmQuery();
 			await this._replayCurrentConfig();
 		}
+		// The replay only logs failures. Never queue a prompt on a query that has not
+		// acknowledged the requested permission mode, such as a policy downgrade.
+		if (this._permissionModeWrite?.query === this._query || this._currentPermissionMode !== this._appliedPermissionMode) {
+			await this._applyCurrentPermissionMode();
+		}
 		this._ensureConsumerLoop();
 		const entry: IPendingSdkMessage = {
 			sdkMessage: prompt,
@@ -568,18 +573,22 @@ export class ClaudeSdkPipeline extends Disposable {
 		const write = { query, done: Promise.resolve() };
 		this._permissionModeWrite = write;
 		write.done = (async () => {
-			while (this._query === query && !this._needsRebind && this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode) {
-				const mode = this._currentPermissionMode;
-				await query.setPermissionMode(mode);
-				if (this._query === query) {
-					this._appliedPermissionMode = mode;
+			try {
+				while (this._query === query && !this._needsRebind && this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode) {
+					const mode = this._currentPermissionMode;
+					await query.setPermissionMode(mode);
+					if (this._query === query) {
+						this._appliedPermissionMode = mode;
+					}
+				}
+			} finally {
+				// Release the write in the continuation that ends the loop, so a request made
+				// after the last check starts a new write instead of joining a finished one.
+				if (this._permissionModeWrite === write) {
+					this._permissionModeWrite = undefined;
 				}
 			}
-		})().finally(() => {
-			if (this._permissionModeWrite === write) {
-				this._permissionModeWrite = undefined;
-			}
-		});
+		})();
 		return write.done;
 	}
 
@@ -626,7 +635,8 @@ export class ClaudeSdkPipeline extends Disposable {
 	/**
 	 * Push the current model / effort / permissionMode to the SDK if they
 	 * diverge from what was last applied. Called after binding a fresh
-	 * Query (initial first-send and after rebind). Failures are logged.
+	 * Query (initial first-send and after rebind). Failures are logged;
+	 * {@link send} re-applies the permission mode before queueing a prompt.
 	 */
 	private async _replayCurrentConfig(): Promise<void> {
 		try {

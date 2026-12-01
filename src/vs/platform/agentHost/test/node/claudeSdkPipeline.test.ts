@@ -3,11 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Query, SDKControlInterruptResponse, SDKMessage, SDKUserMessage, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
+import type { PermissionMode, Query, SDKControlInterruptResponse, SDKMessage, SDKUserMessage, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { AsyncIterableSource, DeferredPromise, Promises } from '../../../../base/common/async.js';
+import { AsyncIterableSource, DeferredPromise, Promises, timeout } from '../../../../base/common/async.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -62,7 +62,7 @@ class ImmediatelyDoneQuery implements Query {
 	async throw(err: unknown): Promise<IteratorResult<never, void>> { throw err; }
 	async setModel(): Promise<void> { /* not exercised here */ }
 	async applyFlagSettings(_settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { /* not exercised here */ }
-	async setPermissionMode(): Promise<void> { /* not exercised here */ }
+	async setPermissionMode(_mode: PermissionMode): Promise<void> { /* not exercised here */ }
 	async setMcpPermissionModeOverride(): Promise<{ warning?: string }> { return {}; }
 	async interrupt(): Promise<SDKControlInterruptResponse | undefined> { return undefined; }
 	streamInput(): never { throw new Error('not modeled'); }
@@ -114,7 +114,7 @@ class ImmediatelyDoneQuery implements Query {
  */
 class RecordingQuery extends ImmediatelyDoneQuery {
 	constructor(
-		private readonly _flagSettings: Array<Parameters<Query['applyFlagSettings']>[0]>,
+		private readonly _warm: RecordingWarmQuery,
 		private readonly _signal: AbortSignal,
 	) { super(); }
 	override next(): Promise<IteratorResult<never, void>> {
@@ -125,17 +125,24 @@ class RecordingQuery extends ImmediatelyDoneQuery {
 			this._signal.addEventListener('abort', () => resolve({ done: true, value: undefined }), { once: true });
 		});
 	}
-	override async applyFlagSettings(settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { this._flagSettings.push(settings); }
+	override async applyFlagSettings(settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { this._warm.flagSettings.push(settings); }
+	// Not `async`: the acknowledgement promise is returned as is, so tests control its exact microtask timing.
+	override setPermissionMode(mode: PermissionMode): Promise<void> {
+		this._warm.permissionModes.push(mode);
+		return this._warm.acknowledgePermissionMode(mode);
+	}
 }
 
 class RecordingWarmQuery extends FakeWarmQuery {
 	readonly flagSettings: Array<Parameters<Query['applyFlagSettings']>[0]> = [];
+	readonly permissionModes: PermissionMode[] = [];
+	acknowledgePermissionMode: (mode: PermissionMode) => Promise<void> = () => Promise.resolve();
 
 	constructor(private readonly _signal: AbortSignal) { super(); }
 
 	override query(_prompt: string | AsyncIterable<SDKUserMessage>): Query {
 		this.queryCallCount++;
-		return new RecordingQuery(this.flagSettings, this._signal);
+		return new RecordingQuery(this, this._signal);
 	}
 }
 
@@ -930,6 +937,43 @@ suite('ClaudeSdkPipeline', () => {
 			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* expected: stream ends without result */ });
 			await Promise.resolve();
 			assert.strictEqual(warm.queryCallCount, 1);
+		});
+	});
+
+	suite('setPermissionMode', () => {
+
+		test('a downgrade requested right as an elevated write is acknowledged is still applied', async () => {
+			let warm!: RecordingWarmQuery;
+			const { pipeline } = createPipeline(disposables, signal => (warm = new RecordingWarmQuery(signal)));
+			pipeline.seedCurrentConfig('claude-sonnet-4-5', undefined, 'default');
+			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* stream ends on dispose */ });
+			await flushMicrotasks();
+			const acknowledgeBypass = new DeferredPromise<void>();
+			warm.acknowledgePermissionMode = mode => mode === 'bypassPermissions' ? acknowledgeBypass.p : Promise.resolve();
+
+			const elevated = pipeline.setPermissionMode('bypassPermissions');
+			// Runs right after the write sees the acknowledgement and finds nothing left to apply.
+			const downgraded = acknowledgeBypass.p.then(() => pipeline.setPermissionMode('default'));
+			acknowledgeBypass.complete();
+			await Promise.all([elevated, downgraded]);
+
+			assert.deepStrictEqual(warm.permissionModes, ['bypassPermissions', 'default']);
+		});
+
+		test('send does not queue a prompt when the newly bound query rejects a buffered downgrade', async () => {
+			let warm!: RecordingWarmQuery;
+			const { pipeline } = createPipeline(disposables, signal => (warm = new RecordingWarmQuery(signal)));
+			pipeline.seedCurrentConfig('claude-sonnet-4-5', undefined, 'bypassPermissions');
+			// No query is bound yet, so the downgrade is buffered for the first bind.
+			await pipeline.setPermissionMode('default');
+			warm.acknowledgePermissionMode = () => Promise.reject(new Error('rejected'));
+
+			const outcome = await Promise.race([
+				pipeline.send(makePrompt('p1'), 'turn-A').then(() => 'completed', (err: Error) => err.message),
+				timeout(0).then(() => 'queued'),
+			]);
+
+			assert.deepStrictEqual({ outcome, permissionModes: warm.permissionModes }, { outcome: 'rejected', permissionModes: ['default', 'default'] });
 		});
 	});
 
