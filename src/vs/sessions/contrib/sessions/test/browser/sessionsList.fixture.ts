@@ -374,9 +374,9 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_Off_EmptyWorkspace_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, header: { navigationShortcuts: false } }),
 	// The same with the option on, under Workspaces
 	SessionsList_SeparateGroupsAndWorkspaces_EmptyWorkspace: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, view: { ...NEW_EMPTY_WORKSPACE_STATE.view, separateGroupsAndWorkspaces: true }, header: { navigationShortcuts: true } }),
-	// The context menu of the list's empty space: New Workspace... and New Group..., which open the Workspace editor, in both sidebar layouts
-	SessionsList_EmptySpaceContextMenu: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { ...CONTEXT_MENU_FRAME, height: 440 }, header: { navigationShortcuts: true }, interaction: { emptySpaceContextMenu: true } }),
-	SessionsList_EmptySpaceContextMenu_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: CONTEXT_MENU_FRAME, header: { navigationShortcuts: false }, interaction: { emptySpaceContextMenu: true } }),
+	// The context menu of the list's empty space, the sessions header's New menu with New Workspace... and New Group..., in both sidebar layouts
+	SessionsList_EmptySpaceContextMenu: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { ...CONTEXT_MENU_FRAME, height: 560 }, header: { navigationShortcuts: true }, interaction: { emptySpaceContextMenu: true } }),
+	SessionsList_EmptySpaceContextMenu_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { ...CONTEXT_MENU_FRAME, height: 480 }, header: { navigationShortcuts: false }, interaction: { emptySpaceContextMenu: true } }),
 	// A workspace row's context menu: Open in Editor Window, Edit Workspace... and Remove Workspace...
 	SessionsList_SeparateGroupsAndWorkspaces_WorkspaceContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,

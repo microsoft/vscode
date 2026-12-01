@@ -81,7 +81,7 @@ import { ISessionListModelChangeEvent, ISessionsListModelService, SessionListMod
 import { getSessionGroupIdOfSection, getSessionGroupSectionId, ISessionGroup, ISessionGroupAppearance, ISessionGroupsService } from '../sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { WORKSPACE_SUFFIX } from '../../../../../platform/workspace/common/workspace.js';
-import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { ISessionSectionOrderService } from '../../../../services/sessions/browser/sessionSectionOrderService.js';
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
 import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../common/sessionComparisonConstants.js';
@@ -4531,7 +4531,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return;
 		}
 		if (!element || isSessionShowMore(element) || isSessionPlaceholder(element)) {
-			this.showCreateGroupContextMenu(e.anchor);
+			this.showEmptySpaceContextMenu(e.anchor);
 			return;
 		}
 
@@ -4764,18 +4764,33 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 	}
 
-	private showCreateGroupContextMenu(anchor: ITreeContextMenuEvent<SessionListItem | null>['anchor']): void {
-		// Creating a workspace or a group, as the headers of the separate Workspaces and Groups offer. Inbox lists no groups.
-		const actions = [
-			...this.canOpenWorkspaceEditor() ? [toAction({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, label: localize('newWorkspaceAction', "New Workspace..."), run: () => this.commandService.executeCommand(NEW_SESSION_WORKSPACE_COMMAND_ID) })] : [],
-			...this.isInboxLayout() ? [] : [this.getCreateGroupAction()],
-		];
+	/** The sessions header's New menu, whose New Group... the list runs itself so it shows the group once created. Inbox lists no groups. */
+	private showEmptySpaceContextMenu(anchor: ITreeContextMenuEvent<SessionListItem | null>['anchor']): void {
+		const disposables = new DisposableStore();
+		this._sessionContextMenuDisposables.value = disposables;
+		const menu = disposables.add(this.menuService.createMenu(Menus.SidebarSessionsNew, this.contextKeyService));
+		const groups: IAction[][] = menu.getActions().map(([, actions]) => actions.flatMap(action =>
+			action.id !== NEW_SESSION_GROUP_COMMAND_ID ? [action] : this.isInboxLayout() ? [] : [this.getCreateGroupAction()]));
+		// Without the Group editor, the New menu has no New Group...: the group's row is named inline
+		if (!this.canOpenWorkspaceEditor() && !this.isInboxLayout()) {
+			groups.push([this.getCreateGroupAction()]);
+		}
+		const actions = Separator.join(...groups);
 		if (actions.length === 0) {
+			this._sessionContextMenuDisposables.clear();
 			return;
 		}
 		this.contextMenuService.showContextMenu({
 			getActions: () => actions,
 			getAnchor: () => anchor,
+			getKeyBinding: action => this.keybindingService.lookupKeybinding(action.id) ?? undefined,
+			onHide: () => {
+				if (this._sessionContextMenuDisposables.value === disposables) {
+					this._sessionContextMenuDisposables.clear();
+				} else {
+					disposables.dispose();
+				}
+			},
 		});
 	}
 

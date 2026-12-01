@@ -19,6 +19,14 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IMenuService, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { NewChatInSessionsWindowAction } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionAction.js';
+import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { getFlatContextMenuActions } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { IAction, Separator } from '../../../../../base/common/actions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -52,6 +60,8 @@ import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, WORKSPACES_SECTION_ID } from
 import { createListHarness, createTestSession, TestCommandService, TestSessionsManagementService } from './sessionsListTestUtils.js';
 import '../../browser/sessionsActions.js';
 import '../../browser/views/sessionsViewActions.js';
+import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
+import '../../../chat/browser/newSessionFolderQuickPickAction.js';
 import { ITestSessionWithChat, stubMissingSessionHostsFromSessionsService, stubPaneHost, testGridPane, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 class TestQuickInputService extends mock<IQuickInputService>() {
@@ -736,15 +746,20 @@ suite('Sessions rename', () => {
 			});
 		}
 
-		test('creates groups, subgroups and groups of sessions in the Group editor where the window has it, and offers New Workspace... beside New Group... on empty space', async () => {
+		test('creates groups, subgroups and groups of sessions in the Group editor where the window has it, also from the New menu that empty space offers', async () => {
 			const session = createTestSession('Session').session;
 			const group = { id: 'group', name: 'Group', createdAt: 1 };
+			// Registered here unless another suite of the run has
+			if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
+				disposables.add(registerAction2(NewChatInSessionsWindowAction));
+			}
 			const harness = createListHarness(disposables, [session], { groups: [group], pinnedSessionIds: new Set([session.sessionId]) });
 			const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
 			for (const key of [SessionWorkspaceEditorAvailableContext, ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
 				key.bindTo(contextKeyService).set(true);
 			}
 			harness.instantiationService.stub(IContextKeyService, contextKeyService);
+			harness.instantiationService.stub(IMenuService, disposables.add(harness.instantiationService.createInstance(MenuService)));
 			const inlineEdits: SessionNameKind[] = [];
 			harness.instantiationService.stub(ISessionsListPresentation, 'editName', ((kind: SessionNameKind) => { inlineEdits.push(kind); return true; }) as ISessionsListPresentation['editName']);
 			const menus: IContextMenuDelegate[] = [];
@@ -769,14 +784,15 @@ suite('Sessions rename', () => {
 			list.layout(300, 400);
 			const showEmptySpaceMenu = () => {
 				const shown = menus.length;
-				(list as unknown as { showCreateGroupContextMenu(anchor: HTMLElement): void }).showCreateGroupContextMenu(mainWindow.document.body);
+				(list as unknown as { showEmptySpaceContextMenu(anchor: HTMLElement): void }).showEmptySpaceContextMenu(mainWindow.document.body);
 				return menus.length > shown ? menus[menus.length - 1].getActions() : [];
 			};
 
 			list.createGroupFromSessions([session]);
 			list.createSubgroup(group.id);
 			const emptySpaceActions = showEmptySpaceMenu();
-			await emptySpaceActions[0]?.run();
+			await emptySpaceActions.find(action => action.id === NEW_SESSION_WORKSPACE_COMMAND_ID)?.run();
+			await emptySpaceActions.find(action => action.id === 'sessions.createGroup')?.run();
 			await timeout(0);
 			failure = new Error('Could not open the Group editor');
 			list.createSubgroup(group.id);
@@ -784,11 +800,11 @@ suite('Sessions rename', () => {
 			failure = undefined;
 			// Inbox lists no groups, but still offers New Workspace...
 			grouping = SessionsGrouping.Inbox;
-			const inboxEmptySpace = showEmptySpaceMenu().map(action => action.label);
+			const inboxEmptySpace = showEmptySpaceMenu().map(action => action.id === Separator.ID ? '---' : action.label);
 
 			assert.deepStrictEqual({
 				commands: harness.commandService.calls.map(({ commandId, args }) => ({ commandId, args })),
-				emptySpace: emptySpaceActions.map(action => action.label),
+				emptySpace: emptySpaceActions.map(action => action.id === Separator.ID ? '---' : action.label),
 				inboxEmptySpace,
 				errors: errors.map(error => error instanceof Error ? error.message : String(error)),
 				inlineEdits,
@@ -799,10 +815,11 @@ suite('Sessions rename', () => {
 					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined }] },
 					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
 					{ commandId: NEW_SESSION_WORKSPACE_COMMAND_ID, args: [] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: undefined }] },
 					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
 				],
-				emptySpace: ['New Workspace...', 'New Group...'],
-				inboxEmptySpace: ['New Workspace...'],
+				emptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
+				inboxEmptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...'],
 				// A failure to open the editor is reported, not left unhandled
 				errors: ['Could not open the Group editor'],
 				inlineEdits: [],
@@ -812,15 +829,60 @@ suite('Sessions rename', () => {
 			});
 		});
 
-		test('the separate Groups and Workspaces headers offer no group or workspace creation in their context menus where the window has the Group editor, whose toolbars do, and the Chats header never offers a group', () => {
+		test('empty space offers the sessions header\'s New menu, with its items, order and separators, in both sidebar layouts', () => {
+			// Registered here unless another suite of the run has
+			if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
+				disposables.add(registerAction2(NewChatInSessionsWindowAction));
+			}
+			const menus = (separateNavigation: boolean) => {
+				const harness = createListHarness(disposables, [createTestSession('Session').session]);
+				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, SessionWorkspaceEditorAvailableContext, AGENT_HOST_ENABLED_CONTEXT_KEY]) {
+					key.bindTo(contextKeyService).set(true);
+				}
+				harness.instantiationService.stub(IContextKeyService, contextKeyService);
+				const menuService = disposables.add(harness.instantiationService.createInstance(MenuService));
+				harness.instantiationService.stub(IMenuService, menuService);
+				const shown: IContextMenuDelegate[] = [];
+				harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { shown.push(delegate); });
+				const container = harness.createContainer();
+				const navigationContainer = mainWindow.document.createElement('div');
+				const listContainer = mainWindow.document.createElement('div');
+				container.append(navigationContainer, listContainer);
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => separateNavigation,
+					navigationContainer: separateNavigation ? navigationContainer : undefined,
+					onSessionOpen: () => { },
+				}));
+				(list as unknown as { showEmptySpaceContextMenu(anchor: HTMLElement): void }).showEmptySpaceContextMenu(mainWindow.document.body);
+				const labels = (actions: readonly IAction[]) => actions.map(action => action.id === Separator.ID ? '---' : action.label);
+				return {
+					emptySpace: labels(shown[0]?.getActions() ?? []),
+					newMenu: labels(Separator.join(...menuService.getMenuActions(Menus.SidebarSessionsNew, contextKeyService).map(([, actions]) => getFlatContextMenuActions([['', actions]])))),
+				};
+			};
+			const separate = menus(true);
+			const tree = menus(false);
+
+			assert.deepStrictEqual({ separate: separate.emptySpace, tree: tree.emptySpace, sameAsNewMenu: [separate, tree].every(({ emptySpace, newMenu }) => emptySpace.join('|') === newMenu.join('|')) }, {
+				separate: ['New Session', 'New Quick Chat', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
+				tree: ['New Session', 'New Quick Chat', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
+				sameAsNewMenu: true,
+			});
+		});
+
+		test('the separate Groups and Workspaces headers offer no group or workspace creation in their context menus where the window has the Group editor, whose toolbars do, and the Chats header offers neither a group nor a quick chat', () => {
 			const headerMenu = (editorAvailable: boolean, sectionId: string) => {
 				const harness = createListHarness(disposables, [createTestSession('Session').session]);
 				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
-				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY]) {
 					key.bindTo(contextKeyService).set(true);
 				}
 				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);
 				harness.instantiationService.stub(IContextKeyService, contextKeyService);
+				harness.instantiationService.stub(IMenuService, disposables.add(harness.instantiationService.createInstance(MenuService)));
 				const menus: IContextMenuDelegate[] = [];
 				harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
 				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(), {
@@ -829,7 +891,7 @@ suite('Sessions rename', () => {
 					onSessionOpen: () => { },
 				}));
 				(list as unknown as { showSectionContextMenu(section: { id: string; label: string; sessions: ISession[] }, anchor: HTMLElement): void }).showSectionContextMenu({ id: sectionId, label: sectionId, sessions: [] }, mainWindow.document.body);
-				return (menus[0]?.getActions() ?? []).map(action => action.label).filter(label => /Group|Workspace/.test(label));
+				return (menus[0]?.getActions() ?? []).map(action => action.label).filter(label => /Group|Workspace|Quick Chat/.test(label));
 			};
 
 			assert.deepStrictEqual({

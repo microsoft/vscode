@@ -31,7 +31,8 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
-import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../views/sessionsListCommon.js';
+import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext, SessionsGrouping } from '../views/sessionsListCommon.js';
+import { SessionsViewGroupingContext } from '../views/sessionsView.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -364,8 +365,12 @@ registerAction2(class NewSessionGroupAction extends Action2 {
 			icon: Codicon.add,
 			f1: true,
 			precondition: SESSION_WORKSPACE_EDITOR_WHEN,
-			// The separate Groups header of Group by Workspace, inline only
-			menu: { id: SessionSectionToolbarMenuId, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(GROUPS_SECTION_ID)) },
+			menu: [
+				// The separate Groups header of Group by Workspace, inline only
+				{ id: SessionSectionToolbarMenuId, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(GROUPS_SECTION_ID)) },
+				// The sessions header's New menu, after New Workspace..., where the list holds groups
+				{ id: Menus.SidebarSessionsNew, group: '3_group', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionsViewGroupingContext.notEqualsTo(SessionsGrouping.Inbox)) },
+			],
 		});
 	}
 
