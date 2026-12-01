@@ -17,7 +17,7 @@ import { hasKey } from '../../../../../../base/common/types.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
-import { DevContainerAgentHostSource, DevContainerEngine, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostUserStateReport, IDevContainerEngines } from '../../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DevContainerAgentHostSource, DevContainerEngine, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer } from '../../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { createDevContainerAgentHostChannel } from '../../../../../../platform/agentHost/common/devContainerAgentHostIpc.js';
 import { devContainerEnvironmentImage, devContainerEnvironmentUri, localDevContainerEnvironmentUri } from '../../../../../../platform/agentHost/common/devContainerEnvironments.js';
 import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
@@ -232,6 +232,9 @@ suite('Dev Container Agent Host Connector', () => {
 			override readonly onDidRelayClose = Event.None;
 			override readonly onDidCloseConnection = Event.None;
 			override async getEngines(): Promise<IDevContainerEngines> { return { available: ['wslc'] }; }
+			override async listFolderContainers(): Promise<readonly IDevContainerHostFolderContainer[]> {
+				return [{ folder: URI.file('/existing').toString(), running: false, engine: 'wslc' }];
+			}
 			override async connect(config: IDevContainerAgentHostConfig) {
 				engines.push(config.engine);
 				return { connectionId: config.connectionId, address: 'devcontainer:project', name: config.name, remoteWorkspaceFolder: '/workspaces/project' };
@@ -280,15 +283,17 @@ suite('Dev Container Agent Host Connector', () => {
 			existingEnvironment: await connector.isAvailable(localDevContainerEnvironmentUri('environment')),
 		});
 		const off = await availability();
-		// The setting's WSLc is not used, and the remembered WSLc of an existing container is.
+		// The setting's WSLc is not used, while the remembered WSLc of an existing container is, and so is the WSLc of a
+		// folder's listed container, which the host does not look for with one engine.
 		store.add((await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None)).transportDisposable!);
 		store.add((await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None, { resume: true, engine: 'wslc' })).transportDisposable!);
+		store.add((await connector.createConnection(URI.file('/existing'), 'devcontainer:existing', CancellationToken.None)).transportDisposable!);
 		await configuration.setUserConfiguration(DevContainerWslcEnabledSettingId, true);
 		assert.deepStrictEqual({ off, on: await availability(), engines }, {
 			off: { workspace: false, sample: false, newEnvironments: false, existingEnvironment: true },
 			on: { workspace: true, sample: true, newEnvironments: true, existingEnvironment: true },
 			// Docker is omitted.
-			engines: [undefined, 'wslc'],
+			engines: [undefined, 'wslc', 'wslc'],
 		});
 	});
 

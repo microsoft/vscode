@@ -606,10 +606,11 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 	}
 
 	/**
-	 * The engine of the folder's running container on its host, undefined when none runs or the host can't tell. Hosts
-	 * list a folder once, with Docker when both engines run one of its containers, and older hosts list only Docker's.
+	 * The folder's listed container on its host, running or not, undefined when it has none or the host can't tell. Hosts
+	 * list a folder once, with the engine of its running container, or else of its stopped one, and Docker when both
+	 * engines have one; older hosts list only Docker's.
 	 */
-	private async _findRunningFolderContainerEngine(workspaceUri: URI, token: CancellationToken): Promise<DevContainerEngine | undefined> {
+	private async _findFolderContainer(workspaceUri: URI, token: CancellationToken): Promise<IDevContainerHostFolderContainer | undefined> {
 		let folder = workspaceUri;
 		let containers: readonly IDevContainerHostFolderContainer[];
 		if (workspaceUri.scheme === Schemas.file) {
@@ -624,8 +625,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 			// eslint-disable-next-line local/code-agent-host-uri-mapping -- compares with the host's file URIs of its folders
 			folder = fromAgentHostUri(workspaceUri);
 		}
-		const running = containers.find(container => container.running && isEqual(URI.parse(container.folder), folder));
-		return running ? running.engine ?? 'docker' : undefined;
+		return containers.find(container => isEqual(URI.parse(container.folder), folder));
 	}
 
 	/** Whether this computer's Docker engine has the environment's volume; a lookup that fails or stalls counts as no. */
@@ -709,8 +709,18 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		}
 	}
 
-	private async _resolveEngine(service: IDevContainerAgentHostMainService, source: DevContainerAgentHostSource, name: string, token: CancellationToken, options: IDevContainerEngineOptions | undefined): Promise<DevContainerEngine> {
-		const engines = await raceCancellationError(getDevContainerEngines(service, source), token);
+	private async _resolveEngine(service: IDevContainerAgentHostMainService, workspaceUri: URI, name: string, token: CancellationToken, options: IDevContainerEngineOptions | undefined): Promise<DevContainerEngine> {
+		const source = this._getSource(workspaceUri);
+		let engines = await raceCancellationError(getDevContainerEngines(service, source), token);
+		const wslcEnabled = isDevContainerWslcEnabled(this._configurationService);
+		// A host with one engine does not look for an existing container. A folder's WSLc container keeps WSLc while new
+		// containers cannot use it, so the folder's listed container tells whether it exists.
+		if (!wslcEnabled && !engines.existing && !options?.engine && typeof source === 'string' && engines.available.length === 1 && engines.available[0] === 'wslc') {
+			const container = await this._findFolderContainer(workspaceUri, token);
+			if (container) {
+				engines = { ...engines, existing: container.engine ?? 'docker' };
+			}
+		}
 		const pick = options?.promptForEngine === false ? undefined : async (available: readonly DevContainerEngine[]) => {
 			const items = available.map((engine): IQuickPickItem & { readonly engine: DevContainerEngine } => engine === 'wslc'
 				? { engine, label: 'WSLc', description: localize('devContainerEngine.wslcDescription', "WSL containers") }
@@ -721,7 +731,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 			}, token);
 			return picked?.engine;
 		};
-		return resolveDevContainerEngine(engines, this._configurationService.getValue(DevContainerEngineSettingId), pick, options?.engine, isDevContainerWslcEnabled(this._configurationService));
+		return resolveDevContainerEngine(engines, this._configurationService.getValue(DevContainerEngineSettingId), pick, options?.engine, wslcEnabled);
 	}
 
 	async createConnection(workspaceUri: URI, address: string, token: CancellationToken, options?: IDevContainerAgentHostConnectionOptions): Promise<IDevContainerAgentHostConnection> {
@@ -735,7 +745,8 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		}
 		const requireRunning = !!options?.requireRunning && !sample && !environment;
 		// Checked here too, so that a container that isn't running is neither revealed nor reported as a failed connection.
-		const runningEngine = requireRunning ? await this._findRunningFolderContainerEngine(workspaceUri, token) : undefined;
+		const runningContainer = requireRunning ? await this._findFolderContainer(workspaceUri, token) : undefined;
+		const runningEngine = runningContainer?.running ? runningContainer.engine ?? 'docker' : undefined;
 		if (requireRunning && !runningEngine) {
 			throw new Error(localize('devContainerAgentHost.notRunning', "The Dev Container of '{0}' is not running.", basename(workspaceUri)));
 		}
@@ -848,7 +859,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				await remoteService?.resolveHost(connectionId, token);
 				try {
 					// Connections without user action use the engine of the running container that discovery found, and never ask.
-					engine = runningEngine ?? await this._resolveEngine(mainService, this._getSource(workspaceUri), hostName(), token, options);
+					engine = runningEngine ?? await this._resolveEngine(mainService, workspaceUri, hostName(), token, options);
 				} catch (error) {
 					if (error instanceof UnavailableDevContainerEngineError) {
 						engine = error.engine;
