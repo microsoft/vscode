@@ -73,7 +73,7 @@ suite('GitHub session provenance', () => {
 				logout: async (removed: vscode.AuthenticationSession) => { revocations.push(removed.id); },
 				sendAdditionalTelemetryInfo: async () => { }
 			},
-			_accountLinks: new AccountLinks(new SecretStorageMemento(linkSecrets, logger), 'test.microsoftAccountLinks', logger),
+			_accountLinks: new AccountLinks(new SecretStorageMemento(linkSecrets, 'test.microsoftAccountLinks/', logger), logger),
 			_accountsSeen: new Set<string>(),
 			_transientSessions: new Map<string, { session: vscode.AuthenticationSession; expiresAt: number }>(),
 			_renewals: new Map<string, Promise<vscode.AuthenticationSession | undefined>>(),

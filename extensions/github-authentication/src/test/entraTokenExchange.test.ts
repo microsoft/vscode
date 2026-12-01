@@ -121,7 +121,7 @@ suite('EntraTokenExchange', () => {
 
 		const secrets = new TestSecretStorage();
 		secrets.writeError = overrides.storageError;
-		const accountLinks = new AccountLinks(new SecretStorageMemento(secrets, logger), STORAGE_KEY, logger);
+		const accountLinks = new AccountLinks(new SecretStorageMemento(secrets, `${STORAGE_KEY}/`, logger), logger);
 
 		const microsoft: IMicrosoftAuthentication = {
 			getToken: async request => {

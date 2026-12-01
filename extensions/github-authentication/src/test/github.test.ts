@@ -196,7 +196,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		const renewals: IEntraRenewal[] = [];
 		const announced: string[] = [];
 		const secrets = new TestSecretStorage();
-		const accountLinks = new AccountLinks(new SecretStorageMemento(secrets, logger), STORAGE_KEY, logger);
+		const accountLinks = new AccountLinks(new SecretStorageMemento(secrets, `${STORAGE_KEY}/`, logger), logger);
 		const transientSessions = new Map<string, ITransientSession>(
 			(overrides.transient ?? []).map(([session, remaining]) => [session.id, { session, expiresAt: Date.now() + remaining }]));
 		let microsoftReads = 0;
@@ -641,7 +641,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 	/** The account links as another window has them: its own memento over the same storage. */
 	function anotherWindowsLinks(harness: IHarness): AccountLinks {
-		return new AccountLinks(new SecretStorageMemento(harness.secrets, logger), STORAGE_KEY, logger);
+		return new AccountLinks(new SecretStorageMemento(harness.secrets, `${STORAGE_KEY}/`, logger), logger);
 	}
 
 	const HUBOT_MICROSOFT_ACCOUNT = { id: 'hubot-oid', label: 'hubot@contoso.com' };
@@ -1270,7 +1270,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				renewals: agents.renewals.map(renewal => renewal.gitHubAccountId),
 				announced: agents.announced
 			}, {
-				failedRead: `${LINKS_KEY}/${HUBOT.accountName}`,
+				// A change to one link reads them all again, the first listed first.
+				failedRead: `${LINKS_KEY}/${GITHUB_ACCOUNT.accountName}`,
 				// Rows that cannot be read are not rows that are gone, nor rows to restore.
 				answered: [GITHUB_ACCOUNT_LABEL],
 				renewalsAtFailedRead: [GITHUB_ACCOUNT.id],
@@ -1360,9 +1361,9 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			await agents.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
 			await agents.engine.getSessions([...SCOPES]);
 			// The account links as another window has them, without that window's own sessions read.
-			const memento = new SecretStorageMemento(secrets, logger);
+			const memento = new SecretStorageMemento(secrets, `${LINKS_KEY}/`, logger);
 			disposables.push(memento);
-			const elsewhere = new AccountLinks(memento, LINKS_KEY, logger);
+			const elsewhere = new AccountLinks(memento, logger);
 			const reads = sinon.spy(secrets, 'get');
 			const sessionReads = () => reads.getCalls().filter(call => call.args[0] === SERVICE_ID).length;
 
@@ -1455,7 +1456,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 					? new EntraTokenExchangeError(EntraTokenExchangeFailure.AccountMismatch, 'the mapping changed')
 					: new Error('the exchange failed'));
 				const first = await restoring;
-				const current = await new AccountLinks(new SecretStorageMemento(secrets, logger), `${SERVICE_ID}.microsoftAccountLinks`, logger)
+				const current = await new AccountLinks(new SecretStorageMemento(secrets, `${SERVICE_ID}.microsoftAccountLinks/`, logger), logger)
 					.microsoftAccountFor(GITHUB_ACCOUNT.accountName);
 				const next = await agents.engine.getSessions([...SCOPES]);
 

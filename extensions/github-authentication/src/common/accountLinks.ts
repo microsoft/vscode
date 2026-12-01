@@ -39,15 +39,6 @@ function isLinkFor(gitHubAccountLabel: string, row: unknown): row is IAccountLin
 		&& typeof link.gitHubAccountId === 'string';
 }
 
-/** The GitHub account label of each key of the table, with the value stored under it. */
-type StoredRows = readonly (readonly [string, unknown])[];
-
-/** Whether two readings list the same keys in the same order, each with the very same value. */
-function sameRows(one: StoredRows, other: StoredRows): boolean {
-	return one.length === other.length
-		&& one.every(([label, row], index) => label === other[index][0] && row === other[index][1]);
-}
-
 /**
  * Which Microsoft account each GitHub account was reached through, for every mapping the user has
  * agreed to sign in as.
@@ -101,76 +92,32 @@ export class AccountLinks {
 
 	constructor(
 		private readonly memento: SecretStorageMemento,
-		private readonly storageKey: string,
 		private readonly logger: Log
 	) { }
 
-	private keyFor(gitHubAccountLabel: string): string {
-		return `${this.storageKey}/${gitHubAccountLabel}`;
-	}
-
 	/**
-	 * The stored rows that this window has not signed out of, or `undefined` when they could not be
-	 * listed or read. A key listed and then read as no value was deleted in between, and is left out.
+	 * Every link, or `undefined` when the links cannot be read, which is never taken for no links.
 	 */
-	private async read(): Promise<readonly IAccountLink[] | undefined> {
-		const rows = await this.readUntilSettled();
-		if (!rows) {
-			return undefined;
-		}
-		const links: IAccountLink[] = [];
-		for (const [label, row] of rows) {
-			if (row === undefined || this._unlinkedButStillStored.has(label)) {
-				continue;
-			}
-			if (isLinkFor(label, row)) {
-				links.push(row);
-			} else {
-				this.logger.error(`Left out the Microsoft account link stored for ${label}: it is not a link for that account`);
-			}
-		}
-		return links;
-	}
-
-	/**
-	 * What storage holds under each key of the table, read until two readings in a row give the
-	 * same. The keys and each row are read one after another, so a change storage tells of while
-	 * one row is being read would otherwise leave rows read before it as they were. The memento
-	 * gives the same object for as long as it holds a value, so the second of two equal readings
-	 * read nothing from storage, and no change was told during it. A value that is not an object
-	 * compares equal also when it was read again, so a change told while such a value is being read
-	 * again is not seen until the rows are next read. `undefined` as soon as a reading fails.
-	 */
-	private async readUntilSettled(): Promise<StoredRows | undefined> {
-		let rows = await this.readOnce();
-		while (rows) {
-			const again = await this.readOnce();
-			if (again && sameRows(rows, again)) {
-				break;
-			}
-			rows = again;
-		}
-		return rows;
-	}
-
-	/** The label after the prefix of each key of the table, with what the memento gives for it. */
-	private async readOnce(): Promise<StoredRows | undefined> {
-		const prefix = this.keyFor('');
+	async linkedAccounts(): Promise<readonly IAccountLink[] | undefined> {
+		let stored: ReadonlyMap<string, unknown>;
 		try {
-			const labels = (await this.memento.keys()).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
-			return await Promise.all(labels.map(async label => [label, await this.memento.get(this.keyFor(label))] as const));
+			stored = await this.memento.entries();
 		} catch (e) {
 			this.logger.error(`Could not read the Microsoft account links: ${e}`);
 			return undefined;
 		}
-	}
-
-	/**
-	 * Every mapping the user has agreed to, or `undefined` when they could not be read, which is not
-	 * the same as there being none.
-	 */
-	linkedAccounts(): Promise<readonly IAccountLink[] | undefined> {
-		return this.read();
+		const links: IAccountLink[] = [];
+		for (const [gitHubAccountLabel, value] of stored) {
+			if (this._unlinkedButStillStored.has(gitHubAccountLabel)) {
+				continue;
+			}
+			if (isLinkFor(gitHubAccountLabel, value)) {
+				links.push(value);
+			} else {
+				this.logger.error(`Left out the Microsoft account link stored for ${gitHubAccountLabel}: it is not a link for that account`);
+			}
+		}
+		return links;
 	}
 
 	/**
@@ -199,7 +146,7 @@ export class AccountLinks {
 				gitHubAccountLabel: gitHubAccount.label,
 				gitHubAccountId: gitHubAccount.id
 			});
-			const links = await this.read();
+			const links = await this.linkedAccounts();
 			if (!links) {
 				// Another row that still names this Microsoft account stays until the next agreement
 				// through it, and cannot sign anyone in as the wrong account meanwhile, because every
@@ -233,7 +180,7 @@ export class AccountLinks {
 			// is not known; unlike a sign out, nobody asked for the account to go, and a row that still
 			// points at the wrong account cannot sign anyone in as it, because every restore checks the
 			// GitHub account it gets.
-			const links = await this.read();
+			const links = await this.linkedAccounts();
 			if (links?.some(link => link.gitHubAccountLabel === gitHubAccountLabel && link.microsoftAccountLabel === microsoftAccountLabel)) {
 				await this.remove(gitHubAccountLabel);
 			}
@@ -252,7 +199,7 @@ export class AccountLinks {
 	private async deleteOwedRows(): Promise<void> {
 		for (const gitHubAccountLabel of [...this._unlinkedButStillStored]) {
 			try {
-				await this.memento.update(this.keyFor(gitHubAccountLabel), undefined);
+				await this.memento.update(gitHubAccountLabel, undefined);
 				this._unlinkedButStillStored.delete(gitHubAccountLabel);
 			} catch (e) {
 				this.logger.error(`Could not remove the Microsoft account link for ${gitHubAccountLabel}: ${e}`);
@@ -262,7 +209,7 @@ export class AccountLinks {
 
 	private async write(link: IAccountLink): Promise<void> {
 		try {
-			await this.memento.update(this.keyFor(link.gitHubAccountLabel), link);
+			await this.memento.update(link.gitHubAccountLabel, link);
 		} catch (e) {
 			// A lost hint costs the user an account picker, so it is never worth failing a sign in
 			// over.

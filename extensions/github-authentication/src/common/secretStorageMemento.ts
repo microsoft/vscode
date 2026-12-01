@@ -7,136 +7,97 @@ import * as vscode from 'vscode';
 import { Log } from './logger';
 
 /**
- * A memento over the extension's secret storage, which is the one storage an extension has that
- * every window of the application shares: global state is kept per profile, and the Agents window
- * runs in a profile of its own. It stands in for a memento scoped to the application, and keeps the
- * shape of `vscode.Memento` so that one can take its place.
+ * The extension's secrets whose key starts with a prefix, each holding its value as JSON, read as
+ * one whole: every key and its value come from the same reading of storage. A key here is the part
+ * after the prefix. Secret storage is the one storage of an extension that every window of the
+ * application shares, so this stands in for a memento scoped to the application; where the
+ * operating system offers no encryption each window holds its secrets in memory, and nothing is
+ * shared or kept across a restart.
  *
- * It differs from `vscode.Memento` in two ways. It is asynchronous, because secret storage is. And a
- * read can fail: VS Code reports a secret it cannot decrypt as no value and deletes it, but when the
- * request to storage itself fails `get` rejects rather than giving the default, so that a caller
- * never takes a value it could not read for no value.
- *
- * Each key is one secret holding its value as JSON. A value is read once and held until storage
- * tells of a change to its key, from this window or another, so that the many reads a window makes
- * as it starts share one. Where the operating system offers no encryption, secret storage is held in
- * memory by each window, so there the values are neither shared nor kept across a restart.
- *
- * `keys` lists the keys that hold a value, as `vscode.Memento.keys` does, but asynchronously, and it
- * rejects when storage cannot be listed. The listing is held until storage tells of a change to any
- * key. `vscode.Memento` keeps all of an extension's values as one object and writes that object
- * whole, so a memento scoped to the application taking this class's place would write every key at
- * once unless it merged per key.
+ * A memento scoped to the application has no prefix, so one taking this class's place gives
+ * `entries` as a filter over its keys.
  */
 export class SecretStorageMemento implements vscode.Disposable {
 
-	/** The read of each key, or the value last written to it, until storage tells of a change. */
-	private readonly _held = new Map<string, Promise<unknown>>();
+	/** The reading under way or done, until storage tells of a change under the prefix. */
+	private _reading: Promise<ReadonlyMap<string, unknown>> | undefined;
 
-	/** The keys storage last listed, until it tells of a change to any key. */
-	private _listing: Promise<readonly string[]> | undefined;
+	/** What this window wrote under each key, until storage tells of a change to that key. */
+	private readonly _written = new Map<string, unknown>();
 
 	private readonly _listener: vscode.Disposable;
 
 	constructor(
 		private readonly secrets: vscode.SecretStorage,
+		private readonly prefix: string,
 		private readonly logger: Log
 	) {
 		this._listener = secrets.onDidChange(e => {
-			this._held.delete(e.key);
-			this._listing = undefined;
+			if (e.key.startsWith(prefix)) {
+				this._reading = undefined;
+				this._written.delete(e.key.slice(prefix.length));
+			}
 		});
 	}
 
 	/**
-	 * The value stored under a key, or `undefined` when there is none or it cannot be parsed. Rejects
-	 * when storage cannot be read; a failed read is not held, so the next call reads again.
+	 * Every key that has a value, with its value, from one reading of storage no older than the last
+	 * change storage told this window of. Rejects when storage cannot be read.
 	 */
-	async get<T>(key: string): Promise<T | undefined> {
+	async entries(): Promise<ReadonlyMap<string, unknown>> {
 		while (true) {
-			let held = this._held.get(key);
-			if (!held) {
-				held = this.read(key);
-				this._held.set(key, held);
-			}
+			const reading = this._reading ??= this.read();
+			let stored: ReadonlyMap<string, unknown>;
 			try {
-				const value = await held;
-				if (this._held.get(key) === held) {
-					return value as T | undefined;
-				}
-				// Storage told of a change, or this window wrote, while the read was under way, so what
-				// it read may be older than that.
+				stored = await reading;
 			} catch (e) {
-				if (this._held.get(key) === held) {
-					this._held.delete(key);
+				if (this._reading === reading) {
+					this._reading = undefined;
 				}
 				throw e;
 			}
+			if (this._reading === reading) {
+				return this.withWritten(stored);
+			}
+			// Storage told of a change while this reading was under way, so it may be older than that.
 		}
 	}
 
 	/**
-	 * The keys that hold a value: what storage lists, corrected by the values this window holds. A
-	 * value that is held and not stored, because its write is under way or failed, is listed, and a
-	 * key deleted here is not; a change that arrives while it waits for a read under way is seen by the
-	 * next call. Rejects when storage cannot be listed; a failed listing is not held, so the next call
-	 * lists again.
-	 */
-	async keys(): Promise<readonly string[]> {
-		const keys = new Set(await this.list());
-		const held = await Promise.all([...this._held].map(async ([key, value]) =>
-			// A held read that fails says nothing about the key, which stays as storage listed it.
-			[key, await value.then(v => v !== undefined, () => undefined)] as const));
-		for (const [key, hasValue] of held) {
-			if (hasValue === true) {
-				keys.add(key);
-			} else if (hasValue === false) {
-				keys.delete(key);
-			}
-		}
-		return [...keys];
-	}
-
-	private async list(): Promise<readonly string[]> {
-		while (true) {
-			let listing = this._listing;
-			if (!listing) {
-				listing = Promise.resolve(this.secrets.keys());
-				this._listing = listing;
-			}
-			try {
-				const keys = await listing;
-				if (this._listing === listing) {
-					return keys;
-				}
-				// Storage told of a change while the listing was under way, so it may be older than that.
-			} catch (e) {
-				if (this._listing === listing) {
-					this._listing = undefined;
-				}
-				throw e;
-			}
-		}
-	}
-
-	/**
-	 * Stores a value under a key, or deletes the key for `undefined`. The value is held before it is
-	 * written and stays held if the write fails, the way `vscode.Memento` keeps it; the call then
-	 * rejects.
+	 * Stores a value under a key, or deletes the key for `undefined`. This window reads the new value
+	 * at once, also when the call rejects because storage could not be written.
 	 */
 	async update(key: string, value: unknown): Promise<void> {
 		const json: string | undefined = JSON.stringify(value);
 		if (json === undefined) {
-			this._held.set(key, Promise.resolve(undefined));
-			await this.secrets.delete(key);
-			return;
+			this._written.set(key, undefined);
+			await this.secrets.delete(this.prefix + key);
+		} else {
+			this._written.set(key, JSON.parse(json));
+			await this.secrets.store(this.prefix + key, json);
 		}
-		this._held.set(key, Promise.resolve(JSON.parse(json)));
-		await this.secrets.store(key, json);
 	}
 
-	private async read(key: string): Promise<unknown> {
-		const stored = await this.secrets.get(key);
+	dispose(): void {
+		this._listener.dispose();
+	}
+
+	/** One listing of the keys under the prefix and one read of each. */
+	private async read(): Promise<ReadonlyMap<string, unknown>> {
+		const keys = (await this.secrets.keys()).filter(key => key.startsWith(this.prefix));
+		const stored = await Promise.all(keys.map(key => this.secrets.get(key)));
+		const entries = new Map<string, unknown>();
+		keys.forEach((key, index) => {
+			const value = this.parse(key, stored[index]);
+			if (value !== undefined) {
+				entries.set(key.slice(this.prefix.length), value);
+			}
+		});
+		return entries;
+	}
+
+	/** The value a secret holds; one that cannot be parsed is no value. */
+	private parse(key: string, stored: string | undefined): unknown {
 		if (stored === undefined) {
 			return undefined;
 		}
@@ -148,7 +109,16 @@ export class SecretStorageMemento implements vscode.Disposable {
 		}
 	}
 
-	dispose(): void {
-		this._listener.dispose();
+	/** A reading with what this window wrote laid over it. */
+	private withWritten(stored: ReadonlyMap<string, unknown>): ReadonlyMap<string, unknown> {
+		const entries = new Map(stored);
+		for (const [key, value] of this._written) {
+			if (value === undefined) {
+				entries.delete(key);
+			} else {
+				entries.set(key, value);
+			}
+		}
+		return entries;
 	}
 }

@@ -235,8 +235,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 
 		this._keychain = new Keychain(this.context, serviceId, this._logger);
 
-		const memento = new SecretStorageMemento(this.context.secrets, this._logger);
-		this._accountLinks = new AccountLinks(memento, `${serviceId}.microsoftAccountLinks`, this._logger);
+		const memento = new SecretStorageMemento(this.context.secrets, `${serviceId}.microsoftAccountLinks/`, this._logger);
+		this._accountLinks = new AccountLinks(memento, this._logger);
 
 		this._microsoft = new MicrosoftAuthentication();
 

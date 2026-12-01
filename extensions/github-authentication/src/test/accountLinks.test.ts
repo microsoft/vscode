@@ -32,7 +32,7 @@ suite('AccountLinks', () => {
 
 	/** A table over the same storage, as another window has it. */
 	function openTable(storage: TestSecretStorage = secrets): AccountLinks {
-		return new AccountLinks(new SecretStorageMemento(storage, logger), STORAGE_KEY, logger);
+		return new AccountLinks(new SecretStorageMemento(storage, PREFIX, logger), logger);
 	}
 
 	setup(() => {
@@ -314,19 +314,6 @@ suite('AccountLinks', () => {
 			whileFailing: undefined,
 			next: ['mona_contoso']
 		});
-	});
-
-	test('a row deleted between listing the keys and reading it is left out quietly', async () => {
-		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
-		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
-		const other = openTable();
-		// Another window deletes the row after this one has listed its key.
-		const read = sinon.stub(secrets, 'get').callsFake(async key => key === rowKey('hubot_contoso') ? undefined : read.wrappedMethod.call(secrets, key));
-		const errors = sinon.spy(logger, 'error');
-
-		const linked = await linkedAccounts(other);
-
-		assert.deepStrictEqual({ linked, errors: errors.callCount }, { linked: ['mona_contoso'], errors: 0 });
 	});
 
 	test('a row that cannot be parsed is left out, and the next agreement replaces it', async () => {
