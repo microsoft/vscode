@@ -132,6 +132,11 @@ export interface ISessionSection {
 	readonly workspaceFile?: URI;
 	/** The workspace that a section of Group by Workspace lists: a row under the separate Workspaces header, or a section whose sessions are all in it. */
 	readonly workspace?: ISessionSectionWorkspace;
+	/**
+	 * The user's workspaces that a workspace row without sessions lists under its label while Group by Workspace keeps
+	 * groups and workspaces together: several when their names are the same. New sessions of the row start in one of them.
+	 */
+	readonly listedWorkspaces?: readonly URI[];
 }
 
 /** A workspace that a section lists: its `.code-workspace` file, or the folder a standalone workspace is. */

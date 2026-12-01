@@ -35,6 +35,9 @@ import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/commo
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
@@ -2695,14 +2698,25 @@ suite('Sessions - Actions', () => {
 			const workspace: IRecentSessionWorkspace = { uri: workspaceFile, name: 'Product', folders: [folder, URI.file('/work/web')], owned: true };
 			const standalone: IRecentSessionWorkspace = { uri: URI.file('/work/tools'), name: 'tools', folders: [URI.file('/work/tools')], owned: false };
 			const missing: IRecentSessionWorkspace = { uri: URI.file('/workspaces/gone.code-workspace'), name: 'gone', folders: [URI.file('/work/gone')], owned: true, missing: true };
-			const workspaces = [workspace, standalone, missing];
+			// Another workspace of the same name, which lists under the same label
+			const namesake: IRecentSessionWorkspace = { uri: URI.file('/other/product.code-workspace'), name: 'Product', folders: [URI.file('/other/app')], owned: true };
+			const workspaces = [workspace, standalone, missing, namesake];
 			// The session recorded the workspace's folders as they were when it was created
 			const { session } = createTestSession('in-workspace', { providerId: 'local-provider', folders: [folder], workspaceFile, workspaceLabel: 'product' });
 			const instantiationService = disposables.add(new TestInstantiationService());
 			let opened = 0;
 			const selections: string[] = [];
+			const picks: string[][] = [];
+			const warnings: string[] = [];
 			instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
-			instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+			instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }));
+			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ warn: message => { warnings.push(String(message)); return undefined!; } }));
+			instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({
+				pick: (async (items: readonly (IQuickPickItem & { readonly workspace: unknown })[]) => {
+					picks.push(items.map(item => `${item.label} ${item.description}`));
+					return items[1];
+				}) as IQuickInputService['pick'],
+			}));
 			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
 				getNewSessionTarget: () => undefined,
 				isNewSessionTargetAvailable: () => true,
@@ -2710,7 +2724,6 @@ suite('Sessions - Actions', () => {
 			}));
 			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
 				enabled: constObservable(enabled),
-				managedWorkspaces: constObservable(workspaces),
 				getWorkspace: uri => workspaces.find(candidate => isEqual(candidate.uri, uri)),
 			}));
 			instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
@@ -2738,24 +2751,30 @@ suite('Sessions - Actions', () => {
 
 			// With sessions, by its sessions' workspace
 			await run({ label: 'product', sessions: [session] });
-			// Without sessions, by the workspace the separate Workspaces header lists, or by the label that lists it otherwise
+			// Without sessions, by the workspace the separate Workspaces header lists, or by the one listed under the label otherwise
 			await run({ label: 'Product', sessions: [], workspace: { uri: workspaceFile, known: true } });
-			await run({ label: 'product', sessions: [] });
-			await run({ label: 'tools', sessions: [] });
-			// A missing workspace has nothing to start in
+			await run({ label: 'tools', sessions: [], listedWorkspaces: [standalone.uri] });
+			// Of workspaces of the same name, the one the user picks
+			await run({ label: 'Product', sessions: [], listedWorkspaces: [workspaceFile, namesake.uri] });
+			// A missing workspace, or one the workspaces service no longer has, has nothing to start in, which the user is told
 			await run({ label: 'gone', sessions: [], workspace: { uri: missing.uri, known: true } });
+			await run({ label: 'removed', sessions: [], listedWorkspaces: [URI.file('/workspaces/removed.code-workspace')] });
 
-			assert.deepStrictEqual({ opened, selections }, enabled ? {
+			assert.deepStrictEqual({ opened, selections, picks, warnings: warnings.length }, enabled ? {
 				opened: 4,
 				selections: [
 					'local-provider /work/api /workspaces/product.code-workspace',
 					'resolved-provider /work/api /workspaces/product.code-workspace',
-					'resolved-provider /work/api /workspaces/product.code-workspace',
 					'resolved-provider /work/tools /work/tools',
+					'resolved-provider /other/app /other/product.code-workspace',
 				],
+				picks: [['Product /workspaces/product.code-workspace', 'Product /other/product.code-workspace']],
+				warnings: 2,
 			} : {
 				opened: 1,
 				selections: ['local-provider /work/api undefined'],
+				picks: [],
+				warnings: 0,
 			});
 		});
 	}
