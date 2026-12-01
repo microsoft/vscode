@@ -114,9 +114,3 @@ Respect semantic customizations, including zero, only within their contract. A f
 - Preserve focus, high contrast, hit targets, and semantic customizations.
 
 See [stroke](stroke.design.md) and [elevation](elevation.design.md) for boundary and surface ownership.
-
-## Reference
-
-- [Fluent 2 shapes](https://fluent2.microsoft.design/shapes) describes forms, size-dependent corner radii, and where to avoid rounding, such as between the parts of a split button.
-- [Material 3 shape](https://m3.material.io/styles/shape/corner-radius-scale) describes a role-based corner scale, including fully rounded shapes.
-- [Diego Haz's connected-shape study](https://x.com/diegohaz/status/2122014119511703753) illustrates convex and concave corners, frames, and insets in attached shapes.
