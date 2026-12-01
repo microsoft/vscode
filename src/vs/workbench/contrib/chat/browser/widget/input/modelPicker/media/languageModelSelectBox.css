@@ -1,0 +1,66 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* One control showing the chosen model and its settings, as a row of the model picker's list shows them. */
+.language-model-select-box {
+	display: flex;
+	min-width: 0;
+}
+
+.language-model-select-box > .language-model-select-box-button {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	height: 26px;
+	padding: 0 var(--vscode-spacing-size60) 0 var(--vscode-spacing-size80);
+	border: var(--vscode-strokeThickness) solid var(--vscode-dropdown-border);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-dropdown-background);
+	color: var(--vscode-dropdown-foreground);
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.language-model-select-box:not(.disabled) > .language-model-select-box-button:is(:hover, [aria-expanded='true']) {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.language-model-select-box > .language-model-select-box-button:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.language-model-select-box.disabled > .language-model-select-box-button {
+	color: var(--vscode-disabledForeground);
+	cursor: default;
+}
+
+/* The model takes the room its settings leave, which ellipsizes a long name. */
+.language-model-select-box-model {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.language-model-select-box-settings {
+	flex: 0 0 auto;
+	color: var(--vscode-descriptionForeground);
+	white-space: nowrap;
+}
+
+.language-model-select-box-settings[hidden] {
+	display: none;
+}
+
+.language-model-select-box-chevron {
+	flex: 0 0 auto;
+	font-size: var(--vscode-codiconFontSize-compact);
+}
