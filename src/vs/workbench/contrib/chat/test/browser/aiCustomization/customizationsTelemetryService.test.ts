@@ -137,9 +137,10 @@ suite('CustomizationsTelemetryService', () => {
 
 		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/disposed'), isNewSession: true });
 		disposed.fire();
+		const listening = { changes: changes.hasListeners(), disposed: disposed.hasListeners() };
 		changes.fire({ kind: 'completedRequest', request });
 
-		assert.deepStrictEqual({ listening: changes.hasListeners(), reported }, { listening: false, reported: [] });
+		assert.deepStrictEqual({ listening, reported }, { listening: { changes: false, disposed: false }, reported: [] });
 	});
 
 	test('reports after the first accepted request for a new session completes', () => {
@@ -149,15 +150,17 @@ suite('CustomizationsTelemetryService', () => {
 		const secondRequest = new class extends mock<IChatRequestModel>() { override readonly id = 'second'; }();
 		const firstModelChanges = new Emitter<IChatChangeEvent>();
 		const secondModelChanges = new Emitter<IChatChangeEvent>();
+		const firstModelDisposed = disposables.add(new Emitter<void>());
+		const secondModelDisposed = disposables.add(new Emitter<void>());
 		const models = new Map<string, IChatModel>([
 			['agent-host-copilotcli:/one', new class extends mock<IChatModel>() {
 				override readonly onDidChange = firstModelChanges.event;
-				override readonly onDidDispose = Event.None;
+				override readonly onDidDispose = firstModelDisposed.event;
 				override readonly lastRequest = firstRequest;
 			}()],
 			['agent-host-claude:/two', new class extends mock<IChatModel>() {
 				override readonly onDidChange = secondModelChanges.event;
-				override readonly onDidDispose = Event.None;
+				override readonly onDidDispose = secondModelDisposed.event;
 				override readonly lastRequest = secondRequest;
 			}()],
 		]);
@@ -179,15 +182,16 @@ suite('CustomizationsTelemetryService', () => {
 
 		firstModelChanges.fire({ kind: 'completedRequest', request: firstRequest });
 		secondModelChanges.fire({ kind: 'completedRequest', request: secondRequest });
+		const listening = [firstModelChanges, secondModelChanges, firstModelDisposed, secondModelDisposed].map(emitter => emitter.hasListeners());
 		contribution.dispose();
 		requests.dispose();
 		firstModelChanges.dispose();
 		secondModelChanges.dispose();
 
-		assert.deepStrictEqual(reported, [
-			'agent-host-copilotcli:/one',
-			'agent-host-claude:/two',
-		]);
+		assert.deepStrictEqual({ reported, listening }, {
+			reported: ['agent-host-copilotcli:/one', 'agent-host-claude:/two'],
+			listening: [false, false, false, false],
+		});
 	});
 });
 
