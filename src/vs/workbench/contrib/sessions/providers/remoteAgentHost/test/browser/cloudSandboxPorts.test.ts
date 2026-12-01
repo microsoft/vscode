@@ -17,6 +17,7 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { MutationUncertainError } from '../../../../../../../platform/github/common/missionControl/missionControlClient.js';
 import { RequestError } from '../../../../../../../platform/github/common/types.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { ISession } from '../../../../../../services/sessions/common/session.js';
 import { SessionPortsService } from '../../../../browser/sessionPorts/sessionPortsService.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
@@ -90,12 +91,12 @@ class TestCloudSandboxApiService extends mock<ICloudSandboxApiService>() {
 suite('CloudSandboxPortsProvider', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createPorts(options?: { readonly enabled?: boolean }) {
+	function createPorts(options?: { readonly enabled?: boolean; readonly userChoice?: boolean; readonly sandboxAttached?: boolean }) {
 		const api = new TestCloudSandboxApiService();
 		const task1 = taskSession('task-1');
 		const task2 = taskSession('task-2');
 		const sessions = new Map([task1, task2, taskSession('devbox', 'agenthost-devbox')].map(session => [session.resource.toString(), session]));
-		let provider: ISessionsProvider | undefined = sandboxProvider('env_1');
+		let provider: ISessionsProvider | undefined = options?.sandboxAttached === false ? undefined : sandboxProvider('env_1');
 		const providersChanged = store.add(new Emitter<ISessionsProvidersChangeEvent>());
 		const providersService = upcastPartial<ISessionsProvidersService>({
 			onDidChangeProviders: providersChanged.event,
@@ -106,9 +107,16 @@ suite('CloudSandboxPortsProvider', () => {
 			onDidChangeSessions: sessionsChanged.event,
 			getSession: resource => sessions.get(resource.toString()),
 		});
-		const configurationService = new TestConfigurationService({ [CloudSandboxPortForwardingEnabledSettingId]: options?.enabled ?? true });
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const inspected = super.inspect<T>(key);
+				// Without a user choice, the value is the setting's default, which an experiment assigns.
+				return key === CloudSandboxPortForwardingEnabledSettingId && !options?.userChoice ? { ...inspected, userValue: undefined, userLocalValue: undefined } : inspected;
+			}
+		}({ [CloudSandboxPortForwardingEnabledSettingId]: options?.enabled ?? true });
+		const telemetryService = new TestExperimentTriggerTelemetryService();
 		const resolveEnvironment = createCloudSandboxEnvironmentResolver(sessionsManagementService, providersService, {});
-		const portsProvider = store.add(new CloudSandboxPortsProvider(resolveEnvironment, api, configurationService, new NullLogService()));
+		const portsProvider = store.add(new CloudSandboxPortsProvider(resolveEnvironment, api, configurationService, new NullLogService(), telemetryService));
 		const current = observableValue<URI | undefined>('current', task1.resource);
 		const service = store.add(new SessionPortsService(current));
 		store.add(service.registerProvider(portsProvider));
@@ -116,6 +124,7 @@ suite('CloudSandboxPortsProvider', () => {
 			api,
 			service,
 			portsProvider,
+			telemetryService,
 			task1,
 			task2,
 			open(resource: URI | undefined): void {
@@ -155,6 +164,27 @@ suite('CloudSandboxPortsProvider', () => {
 			notCloudTask: undefined,
 			unknownSession: undefined,
 		});
+	});
+
+	test('logs the experiment trigger in every arm once a sandbox session opens, unless the user chose a value', () => {
+		const triggersOf = (enabled: boolean, userChoice: boolean) => {
+			const { telemetryService, task1, open, setProvider } = createPorts({ enabled, userChoice, sandboxAttached: false });
+			const noSandbox = telemetryService.triggers.splice(0);
+			open(taskSession('devbox', 'agenthost-devbox').resource);
+			setProvider(sandboxProvider('env_1'));
+			const notCloudTask = telemetryService.triggers.splice(0);
+			open(task1.resource);
+			const sandbox = telemetryService.triggers.splice(0);
+			return { noSandbox, notCloudTask, sandbox };
+		};
+		const triggered = { noSandbox: [], notCloudTask: [], sandbox: [`config.${CloudSandboxPortForwardingEnabledSettingId}`] };
+		const notTriggered = { noSandbox: [], notCloudTask: [], sandbox: [] };
+		assert.deepStrictEqual({
+			off: triggersOf(false, false),
+			on: triggersOf(true, false),
+			chosenOff: triggersOf(false, true),
+			chosenOn: triggersOf(true, true),
+		}, { off: triggered, on: triggered, chosenOff: notTriggered, chosenOn: notTriggered });
 	});
 
 	test('reads the ports once each time a sandbox session opens, not when its sessions change', () => {

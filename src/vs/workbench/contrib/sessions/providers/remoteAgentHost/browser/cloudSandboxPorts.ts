@@ -9,11 +9,13 @@ import { Disposable, DisposableMap, toDisposable } from '../../../../../../base/
 import { autorun, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, cloudSandboxEnvironmentId, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService, isConfigured } from '../../../../../../platform/configuration/common/configuration.js';
 import { MutationUncertainError } from '../../../../../../platform/github/common/missionControl/missionControlClient.js';
 import { RequestError } from '../../../../../../platform/github/common/types.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
+import { logSettingExperimentTrigger } from '../../../../../../platform/telemetry/common/experimentTrigger.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
 import { ISessionPortItem, ISessionPorts, ISessionPortsProvider, SessionPortOperationResult, SessionPortsState } from '../../../common/sessionPorts.js';
@@ -190,11 +192,12 @@ export class CloudSandboxPortsProvider extends Disposable implements ISessionPor
 	constructor(
 		private readonly _resolveEnvironment: CloudSandboxEnvironmentResolver,
 		@ICloudSandboxApiService private readonly _apiService: ICloudSandboxApiService,
-		@IConfigurationService configurationService: IConfigurationService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILogService private readonly _logService: ILogService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 	) {
 		super();
-		this._enabled = observableConfigValue(CloudSandboxPortForwardingEnabledSettingId, false, configurationService);
+		this._enabled = observableConfigValue(CloudSandboxPortForwardingEnabledSettingId, false, _configurationService);
 		this._register(autorun(reader => {
 			if (!this._enabled.read(reader)) {
 				this._environments.clearAndDisposeAll();
@@ -203,11 +206,16 @@ export class CloudSandboxPortsProvider extends Disposable implements ISessionPor
 	}
 
 	getPorts(sessionResource: URI, reader: IReader): ISessionPorts | undefined {
-		if (!this._enabled.read(reader)) {
-			return undefined;
-		}
 		const environmentId = this._resolveEnvironment(sessionResource, reader);
 		if (!environmentId) {
+			return undefined;
+		}
+		// The session would have a Ports panel if port forwarding were on, so the experiment
+		// that assigns its default applies here, unless the user chose a value.
+		if (!isConfigured(this._configurationService.inspect<boolean>(CloudSandboxPortForwardingEnabledSettingId))) {
+			logSettingExperimentTrigger(this._telemetryService, CloudSandboxPortForwardingEnabledSettingId);
+		}
+		if (!this._enabled.read(reader)) {
 			return undefined;
 		}
 		let ports = this._environments.get(environmentId);
