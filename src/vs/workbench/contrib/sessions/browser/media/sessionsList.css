@@ -1719,7 +1719,8 @@
 	/* The entry is the row itself in the navigation list */
 	&.session-section-split-button:is(:hover, .hovered) .session-section-new-session-button {
 		.action-item.new-split-button:not(.disabled) > .action-label.filled-label {
-			background-color: var(--vscode-button-hoverBackground);
+			/* As the New split button's own hover, which the row's pointer stands in for */
+			background-color: var(--vscode-agentsNewSessionButton-hoverBackground, var(--vscode-toolbar-hoverBackground));
 		}
 	}
 
