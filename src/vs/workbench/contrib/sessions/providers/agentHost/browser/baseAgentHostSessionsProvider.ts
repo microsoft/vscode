@@ -5117,8 +5117,17 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 	}
 
+	/**
+	 * Releases the draft's Agent Merge state. A draft shares its `sessionId` with the host session created for it, so
+	 * a listed session that outlives the draft (a used draft, a handoff that failed after the host committed, or a
+	 * dropped connection keeping the offline cache) owns that state; `_removeCachedSession` releases it with that session.
+	 */
 	private _abandonNewSession(sessionId: string, reason: 'discarded' | 'sendFailed' | 'providerDisposed'): void {
-		this._clearAgentMergeSessionState(sessionId);
+		const rawId = this._sessionKeyFromChatId(sessionId);
+		const cached = rawId ? this._sessionCache.get(rawId) : undefined;
+		if (!cached || this._unpublishedDraftSessions.has(cached.resource)) {
+			this._clearAgentMergeSessionState(sessionId);
+		}
 		this._onNewSessionAbandoned(sessionId, reason);
 	}
 
