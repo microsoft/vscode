@@ -1430,6 +1430,41 @@ suite('ChangesViewService', () => {
 			});
 		});
 
+		test('scopes the Session Changes of a chat to its own folders, not those of the other chats of the session', () => {
+			const workspaceOf = (folders: ISessionFolder[]): ISessionWorkspace => ({ uri: folders[0].workingDirectory, label: folders[0].name, icon: Codicon.folder, folders, requiresWorkspaceTrust: true, isVirtualWorkspace: false });
+			const sessionChanges = [change('/work/api/a.ts'), change('/work/web/w.ts'), change('/work/docs/d.md'), change('/elsewhere/x.ts')];
+			const sessionChangeset = upcastPartial<ISessionChangeset>({ ...createChangeset([], { changes: constObservable(sessionChanges) }), id: SESSION_CHANGES_CHANGESET_ID, label: 'Session Changes' });
+			const chatIn = (id: string, workspace: ISessionWorkspace) => upcastPartial<IChat>({
+				resource: URI.from({ scheme: 'test-chat', path: `/${id}` }),
+				changes: constObservable([]),
+				changesets: constObservable([sessionChangeset]),
+				workspace: constObservable(workspace),
+			});
+			// Each chat of the session works in its own folder; the session's folders are those of all its chats, docs in no repository
+			const apiChat = chatIn('api', workspaceOf([folder(api, gitRepository(api, 'a'))]));
+			const multiFolderChat = chatIn('multi', workspaceOf([folder(web, gitRepository(web, 'w')), folder(docs)]));
+			const sessionWorkspace = workspaceOf([folder(api, gitRepository(api, 'a')), folder(web, gitRepository(web, 'w')), folder(docs)]);
+			const activeChat = observableValue<IChat>('test.activeChat', apiChat);
+			const session = createSession('chats', { workspace: sessionWorkspace, activeChat, mainChat: constObservable(apiChat), chats: constObservable([apiChat, multiFolderChat]) });
+			const { service } = createHarness(session);
+			const summarizeActive = () => ({
+				repositories: service.activeSessionRepositoriesObs.get().map(repository => repository.name),
+				changes: service.activeSessionChangesObs.get().map(change => resourceOf(change).path),
+				selected: service.activeSessionRepositoryObs.get()?.name,
+			});
+
+			const ofSingleFolderChat = summarizeActive();
+			activeChat.set(multiFolderChat, undefined);
+			// A folder in no repository is never picked, not even when chosen before
+			service.setRepository(docs, session, multiFolderChat);
+			const ofMultiFolderChat = summarizeActive();
+
+			assert.deepStrictEqual({ ofSingleFolderChat, ofMultiFolderChat }, {
+				ofSingleFolderChat: { repositories: [], changes: ['/work/api/a.ts', '/elsewhere/x.ts'], selected: undefined },
+				ofMultiFolderChat: { repositories: ['web', 'docs'], changes: ['/work/web/w.ts', '/work/docs/d.md', '/elsewhere/x.ts'], selected: undefined },
+			});
+		});
+
 		test('notices a folder stop being a repository without the workspace changing', () => {
 			const isRepository = observableValue('test.isRepository', true);
 			const { service } = repositoriesOf([folder(api, { ...gitRepository(api, 'a'), isRepository }), folder(web, gitRepository(web, 'w'))]);

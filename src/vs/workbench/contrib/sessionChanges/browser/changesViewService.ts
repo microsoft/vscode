@@ -408,7 +408,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			if (selectedChangeset) {
 				return {
 					sessionResource: activeSession?.resource,
-					workspace: selectedChangeset.id === SESSION_CHANGES_CHANGESET_ID ? activeSession?.workspace.read(reader) : chatWorkspace,
+					workspace: chatWorkspace,
 					changeset: selectedChangeset,
 				};
 			}
@@ -416,7 +416,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			const changeset = findDefaultChangeset(activeSessionChangesets, reader);
 			return {
 				sessionResource: activeSession?.resource,
-				workspace: changeset?.id === SESSION_CHANGES_CHANGESET_ID ? activeSession?.workspace.read(reader) : chatWorkspace,
+				workspace: chatWorkspace,
 				changeset,
 			};
 		});
@@ -449,11 +449,15 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 				};
 			}
 
+			// The Session Changes are those of all the chats of the session; a chat shows those in its own folders
+			const changes = isLoading
+				? []
+				: changeset.id === SESSION_CHANGES_CHANGESET_ID
+					? this._filterChangesToChatFolders(changeset.changes.read(reader), activeSessionChangesetProjectionObs.read(reader).workspace, sessionObs.read(reader)?.workspace.read(reader))
+					: changeset.changes.read(reader);
 			return {
 				changeset,
-				changes: isLoading
-					? []
-					: changeset.changes.read(reader),
+				changes,
 				isLoading,
 				preservingEquivalentChangeset: false,
 			};
@@ -961,9 +965,30 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 		return deepest;
 	}
 
-	/** The repository `repositories` has with root `root`. */
+	/** The repository `repositories` has with root `root`; a folder in no repository is never one. */
 	private _findChangesRepository(repositories: readonly IChangesRepository[], root: URI | undefined): IChangesRepository | undefined {
-		return root ? repositories.find(repository => this.uriIdentityService.extUri.isEqual(repository.root, root)) : undefined;
+		return root ? repositories.find(repository => repository.kind !== undefined && this.uriIdentityService.extUri.isEqual(repository.root, root)) : undefined;
+	}
+
+	/**
+	 * The changes of `changes` that are not in a folder or repository of `sessionWorkspace` other than those of
+	 * `chatWorkspace`, deciding by the deepest that contains each. A change in none of them is kept.
+	 */
+	private _filterChangesToChatFolders<T extends ISessionFileChange>(changes: readonly T[], chatWorkspace: ISessionWorkspace | undefined, sessionWorkspace: ISessionWorkspace | undefined): readonly T[] {
+		if (!chatWorkspace || !sessionWorkspace) {
+			return changes;
+		}
+		const extUri = this.uriIdentityService.extUri;
+		const rootsOf = (workspace: ISessionWorkspace) => [...workspace.folders.map(folder => folder.workingDirectory), ...(workspace.repositories ?? []).map(repository => repository.root)];
+		const chatRoots = rootsOf(chatWorkspace).map(root => ({ root, isChat: true }));
+		const otherRoots = rootsOf(sessionWorkspace)
+			.filter(root => !chatRoots.some(chatRoot => extUri.isEqual(chatRoot.root, root)))
+			.map(root => ({ root, isChat: false }));
+		if (!otherRoots.length) {
+			return changes;
+		}
+		const roots = [...chatRoots, ...otherRoots];
+		return changes.filter(change => this._findDeepestContainingRepository(roots, getChangesEditorFileResource(change))?.isChat !== false);
 	}
 
 	/**
