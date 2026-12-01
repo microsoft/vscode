@@ -1088,11 +1088,14 @@ suite('ChatQuestionCarouselPart', () => {
 
 				wide.focus();
 				const focusStyle = getWindow(wide).getComputedStyle(wide);
+				const canAssertFocusStyles = mainWindow.document.hasFocus();
 				const focus = {
 					active: mainWindow.document.activeElement === wide,
-					outlineStyle: focusStyle.outlineStyle,
-					outlineWidth: focusStyle.outlineWidth,
-					outlineColor: focusStyle.outlineColor,
+					...(canAssertFocusStyles ? {
+						outlineStyle: focusStyle.outlineStyle,
+						outlineWidth: focusStyle.outlineWidth,
+						outlineColor: focusStyle.outlineColor,
+					} : {}),
 				};
 				const press = (target: HTMLElement, key: string, keyCode: number, options: KeyboardEventInit = {}) => {
 					const event = new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true, ...options });
@@ -1143,7 +1146,10 @@ suite('ChatQuestionCarouselPart', () => {
 					expanded, restored,
 				}, {
 					initial: { wide: accessible, narrow: notScrollable, linkedWide: accessible, wideHasLinks: false },
-					focus: { active: true, outlineStyle: 'solid', outlineWidth: '1px', outlineColor: 'rgb(80, 90, 100)' },
+					focus: {
+						active: true,
+						...(canAssertFocusStyles ? { outlineStyle: 'solid', outlineWidth: '1px', outlineColor: 'rgb(80, 90, 100)' } : {}),
+					},
 					rightPrevented: true, movedRight: true, modifiedPrevented: [false, false, false, false], modifiedMoved: false,
 					endPrevented: true, reachedEnd: true,
 					leftPrevented: true, movedLeft: true, homePrevented: true, afterHome: 0,
