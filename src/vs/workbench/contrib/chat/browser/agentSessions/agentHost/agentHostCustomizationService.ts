@@ -9,10 +9,10 @@ import { UriTemplate } from '../../../../../../base/common/uriTemplate.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
-import { disposableTimeout, raceCancellation } from '../../../../../../base/common/async.js';
+import { disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
+import { CancellationError, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableResourceMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
@@ -276,6 +276,8 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	private readonly _mcpAutoAuthentication = new Map<string, IMcpAutoAuthenticationAttempt>();
 	private _copilotConnectorAuthorizationInstance: AgentHostCopilotConnectorAuthorization | undefined;
 	private readonly _mcpAuthenticationVerifications = this._register(new DisposableStore());
+	/** Connector sign-ins that can wait on browser consent, ended when their session or this service goes away. */
+	private readonly _connectorSignIns = this._register(new DisposableResourceMap<DisposableStore>());
 	/** Bounds how long Sign In waits for a server to leave the authentication-required state. */
 	protected _mcpAuthenticationVerificationTimeoutMs = MCP_AUTHENTICATION_VERIFICATION_TIMEOUT_MS;
 
@@ -517,6 +519,7 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	protected _disposeMcpDiagnostics(sessionResource: URI): void {
 		this._mcpDiagnosticSessions.delete(sessionResource);
 		this._mcpLogRegistry.disposeForSession(sessionResource);
+		this._connectorSignIns.deleteAndDispose(sessionResource);
 		// Also drop the session's auth attempts.
 		const prefix = `${sessionResource.toString()}\n`;
 		for (const key of this._mcpAutoAuthentication.keys()) {
@@ -620,19 +623,18 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	 */
 	private async _authorizeCopilotConnectorMcpServer(sessionResource: URI, target: IAgentHostCustomizationTarget, server: McpServerCustomization, label: string, challenge: string): Promise<boolean> {
 		const connectorName = readMcpServerConnectorName(server);
-		// Connecting can wait on browser consent, so the sign-in ends it when the service or the session goes away.
-		const signIn = this._mcpAuthenticationVerifications.add(new DisposableStore());
-		signIn.add(this.onDidChangeCustomizations(() => {
-			if (!this._resolveTarget(sessionResource)) {
-				signIn.dispose();
-			}
-		}));
+		let sessionSignIns = this._connectorSignIns.get(sessionResource);
+		if (!sessionSignIns) {
+			sessionSignIns = new DisposableStore();
+			this._connectorSignIns.set(sessionResource, sessionSignIns);
+		}
+		const signIn = sessionSignIns.add(new DisposableStore());
 		try {
 			if (!await this._copilotConnectorAuthorization.authorize(label, connectorName, request => target.authenticate(request), cancelOnDispose(signIn))) {
 				return false;
 			}
 		} finally {
-			this._mcpAuthenticationVerifications.delete(signIn);
+			sessionSignIns.delete(signIn);
 		}
 		const verification = this._verifyMcpAuthentication(sessionResource, server.id, challenge, true);
 		// Refresh queues behind work in every live session; the verification deadline and disposal still release Sign In.
@@ -916,10 +918,14 @@ class AgentHostCopilotConnectorAuthorization {
 	async authorize(label: string, connectorName: string | undefined, authenticate: Parameters<typeof authenticateCopilotConnectorCredential>[2], token: CancellationToken): Promise<boolean> {
 		let authorized: AuthenticationSession;
 		try {
-			authorized = await this._copilotConnectorsService.authorize(CancellationToken.None);
-			const connector = connectorName === undefined ? undefined : (await this._copilotConnectorsService.refresh(token)).find(connector => connector.name === connectorName);
+			// Each step can wait on work that does not observe the token, such as session reconciliation.
+			authorized = await raceCancellationError(this._copilotConnectorsService.authorize(CancellationToken.None), token);
+			const connector = connectorName === undefined ? undefined : (await raceCancellationError(this._copilotConnectorsService.refresh(token), token)).find(connector => connector.name === connectorName);
 			if (connector && isConnectorConnectAction(getConnectorRowPresentation(connector).action)) {
-				await this._copilotConnectorsService.connect(connector.name, token);
+				await raceCancellationError(this._copilotConnectorsService.connect(connector.name, token), token);
+			}
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
 			}
 		} catch (error) {
 			if (isCancellationError(error)) {
