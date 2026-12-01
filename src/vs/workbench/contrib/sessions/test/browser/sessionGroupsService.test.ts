@@ -920,6 +920,16 @@ suite('SessionGroupsService', () => {
 		assert.deepStrictEqual(['creator', 'created'].map(sessionId => groups.getGroupOfSession(sessionId)), ['synced', undefined]);
 	});
 
+	test('a window keeps the sessions that another open window left ungrouped before the device has groups', () => {
+		// Another window records that its archived session left its group.
+		storageService.store('sessionsListControl.sharedGroups.bookkeeping', JSON.stringify({ groups: [], membership: {}, explicitlyUngroupedSessionIds: ['other'] }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+		const archived = createSession('archived', true);
+		sessions = [archived];
+		sessionsChangedEmitter.fire({ added: [archived], removed: [], changed: [] });
+
+		assert.deepStrictEqual(JSON.parse(storageService.get('sessionsListControl.sharedGroups.bookkeeping', StorageScope.APPLICATION) ?? '{}').explicitlyUngroupedSessionIds.sort(), ['archived', 'other']);
+	});
+
 	test('a window takes the groups and top-level order that another window stores', () => {
 		const kept = service.createGroup('Kept', ['s1']);
 		const deleted = service.createGroup('Deleted', ['s2']);

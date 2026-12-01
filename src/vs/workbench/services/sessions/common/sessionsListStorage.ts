@@ -69,10 +69,13 @@ export function storeMachineSessionsListState(storageService: IStorageService, k
 
 /**
  * Fires when another window changes the state that {@link readMachineSessionsListState}
- * reads under `key`, but not when this window stores it.
+ * reads under `key`, or its bookkeeping, but not when this window stores them.
  */
 export function onDidChangeMachineSessionsListStateExternally(storageService: IStorageService, key: string, disposables: DisposableStore): Event<IApplicationStorageValueChangeEvent> {
-	return Event.filter(storageService.onDidChangeValue(StorageScope.APPLICATION, key, disposables), e => !!e.external, disposables);
+	return Event.filter(Event.any(
+		storageService.onDidChangeValue(StorageScope.APPLICATION, key, disposables),
+		storageService.onDidChangeValue(StorageScope.APPLICATION, getBookkeepingKey(key), disposables),
+	), e => !!e.external, disposables);
 }
 
 /** The state that older builds kept per profile, combined with the profile's legacy synced value as they did. */
