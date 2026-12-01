@@ -16,7 +16,7 @@ export interface IAccountLink {
 	readonly microsoftAccountLabel: string;
 	readonly gitHubAccountLabel: string;
 	/**
-	 * The GitHub user id, which is only ever compared with one GitHub has just reported.
+	 * The GitHub user id that GitHub reported when the link was confirmed.
 	 *
 	 * Never use it to work out whether two sessions are the same account. That question is the
 	 * product's, and the product answers it with the label: `getAccounts` collapses sessions by
