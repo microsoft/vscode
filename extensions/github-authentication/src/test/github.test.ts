@@ -1157,6 +1157,57 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			});
 		});
 
+		/** Has a window's exchanges answered with sessions that outlast the renewal window, so that a request renews nothing. */
+		function answerWithLongSessions(window: IWindow, other?: typeof GITHUB_ACCOUNT): void {
+			sinon.stub(window.server, 'renewWithMicrosoft').callsFake(async renewal => {
+				window.renewals.push(renewal);
+				const account = renewal.gitHubAccountId === other?.id ? other : GITHUB_ACCOUNT;
+				return { token: `gho_of_${account.id}`, expiresAfter: 7_200_000, account, scopes: renewal.scopes ?? SCOPES, authorizationServer: vscode.Uri.parse(authorizationServer) };
+			});
+		}
+
+		/** What a window answers a request with after another window has confirmed an account, as `account token`. */
+		async function answerAfterConfirming(window: IWindow, elsewhere: IWindow, account: { id: string; accountName: string }): Promise<string[]> {
+			await elsewhere.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: account.id, label: account.accountName });
+			await settle();
+			return (await window.engine.getSessions([...SCOPES])).map(session => `${session.account.label} ${session.accessToken}`);
+		}
+
+		test('a session whose login another window confirms for another GitHub id is dropped at the next request, and the confirmed account restored', async () => {
+			const editor = openWindow();
+			const agents = openWindow();
+			const remade = { ...GITHUB_ACCOUNT, id: '99' };
+			answerWithLongSessions(agents, remade);
+			const before = await answerAfterConfirming(agents, editor, GITHUB_ACCOUNT);
+
+			// The account was removed and made again under the same login, and is confirmed elsewhere.
+			const after = await answerAfterConfirming(agents, editor, remade);
+
+			assert.deepStrictEqual({ before, after, announced: agents.announced }, {
+				before: [`${GITHUB_ACCOUNT_LABEL} gho_of_${GITHUB_ACCOUNT.id}`],
+				// A link of the same login under another id is another account's.
+				after: [`${GITHUB_ACCOUNT_LABEL} gho_of_${remade.id}`],
+				announced: [`added ${GITHUB_ACCOUNT_LABEL}`, `removed ${GITHUB_ACCOUNT_LABEL}`, `added ${GITHUB_ACCOUNT_LABEL}`]
+			});
+		});
+
+		test('a session whose account another window confirms under a new login is dropped at the next request, and restored under that login', async () => {
+			const editor = openWindow();
+			const agents = openWindow();
+			const renamedLabel = `mona_renamed${ACCOUNT_LABEL_SUFFIX}`;
+			answerWithLongSessions(agents);
+			const before = await answerAfterConfirming(agents, editor, GITHUB_ACCOUNT);
+
+			// The account was renamed on GitHub, and is confirmed elsewhere under its new login.
+			const after = await answerAfterConfirming(agents, editor, { id: GITHUB_ACCOUNT.id, accountName: 'mona_renamed' });
+
+			assert.deepStrictEqual({ before, after, announced: agents.announced }, {
+				before: [`${GITHUB_ACCOUNT_LABEL} gho_of_${GITHUB_ACCOUNT.id}`],
+				after: [`${renamedLabel} gho_of_${GITHUB_ACCOUNT.id}`],
+				announced: [`added ${GITHUB_ACCOUNT_LABEL}`, `removed ${GITHUB_ACCOUNT_LABEL}`, `added ${renamedLabel}`]
+			});
+		});
+
 		test('requests read the account links once until they change', async () => {
 			const agents = openWindow();
 			const lists = sinon.spy(secrets, 'keys');

@@ -485,8 +485,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			return undefined;
 		}
 
-		// Named by the link's login even when GitHub now names that id otherwise: every comparison here
-		// is by label, and the person's next confirmation records the new login.
+		// Named by the link's login even when GitHub now names that id otherwise: a link is looked up
+		// by its login, and the person's next confirmation records the new login.
 		const session = this.storeTransientSession(this.sessionFor({ ...renewed.account, accountName: link.gitHubAccountLabel }, renewed, [...renewed.scopes]), renewed.expiresAfter);
 		this.afterSessionLoad(session);
 		return session;
@@ -567,15 +567,16 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	}
 
 	/**
-	 * Drops every session held only in memory whose account has no link, whether or not a request
-	 * asks for it. Nothing is dropped when the links cannot be read.
+	 * Drops every session held only in memory that no link names by login and id, whether or not a
+	 * request asks for it. Nothing is dropped when the links cannot be read.
 	 */
 	private evictUnlinked(links: readonly IAccountLink[] | undefined): void {
 		if (!links) {
 			return;
 		}
 		this.evict(
-			this.transientSessions.filter(session => !links.some(link => link.gitHubAccountLabel === this.accountName(session.account.label))),
+			this.transientSessions.filter(session => !links.some(link =>
+				link.gitHubAccountLabel === this.accountName(session.account.label) && link.gitHubAccountId === session.account.id)),
 			'their account link is gone');
 	}
 
