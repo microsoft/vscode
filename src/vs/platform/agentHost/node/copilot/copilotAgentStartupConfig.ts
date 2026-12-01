@@ -34,6 +34,8 @@ export class CopilotAgentStartupConfig {
 		readonly browserUse = false,
 		/** `chat.copilot.modelRouter.enabled`: routers ask a decision model, which needs the runtime's DECISIONS_API flag. */
 		readonly decisionsApi = false,
+		/** `chat.copilot.indexedSearch.enabled`: the runtime reads `USE_TGREP` only when it starts. */
+		readonly indexedSearch = true,
 	) { }
 
 	equals(other: CopilotAgentStartupConfig): boolean {
