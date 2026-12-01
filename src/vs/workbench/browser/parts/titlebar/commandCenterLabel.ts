@@ -47,14 +47,14 @@ export class CommandCenterLabel extends Disposable {
 		}
 
 		const children: HTMLElement[] = [];
-		let windowKind: string | undefined;
+		let windowLabel: string | undefined;
 		if (agentsWindowIcon) {
-			windowKind = localize('label.emptyWindowInAgentsMode', "Empty Window");
+			windowLabel = localize('label.emptyWindowInAgentsMode', "Empty Window, {0}", text);
 			const icon = agentsWindowIcon === 'logo' ? document.createElement('span') : renderIcon(agentsWindowIcon);
 			icon.classList.add('agents-window-icon');
 			icon.classList.toggle('agents-window-logo', agentsWindowIcon === 'logo');
 			icon.ariaHidden = 'true';
-			this.hovers.add(this.hoverService.setupManagedHover(this.hoverDelegate, icon, windowKind));
+			this.hovers.add(this.hoverService.setupManagedHover(this.hoverDelegate, icon, windowLabel));
 			children.push(icon);
 		}
 
@@ -63,7 +63,7 @@ export class CommandCenterLabel extends Disposable {
 		name.textContent = text;
 		children.push(name);
 
-		let ariaLabel = text;
+		let ariaLabel = windowLabel ?? text;
 		if (location) {
 			name.classList.add('folder-location-name');
 			const separator = document.createElement('span');
@@ -84,10 +84,10 @@ export class CommandCenterLabel extends Disposable {
 			locationLabel.textContent = location.label;
 			locationGroup.append(icon, locationLabel);
 			children.push(separator, locationGroup);
-			ariaLabel = localize('label.withFolderLocation', "{0}, Folder Location, {1}", text, location.label);
+			ariaLabel = localize('label.withFolderLocation', "{0}, Folder Location, {1}", ariaLabel, location.label);
 		}
 
-		labelElement.setAttribute('aria-label', windowKind ? localize('label.withWindowKind', "{0}, {1}", windowKind, ariaLabel) : ariaLabel);
+		labelElement.setAttribute('aria-label', ariaLabel);
 		labelElement.replaceChildren(...children);
 	}
 }

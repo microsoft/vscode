@@ -77,7 +77,7 @@ suite('CommandCenterLabel', () => {
 		}, { hasLocation: false, aria: null, html: 'repo' });
 	});
 
-	test('in an empty window in Agents mode, renders the Agents window icon first, read as the empty window and described by its hover', () => {
+	test('in an empty window in Agents mode, renders the Agents window icon first, read and described by its hover as the empty window', () => {
 		const hovers: string[] = [];
 		const { element, label } = createLabel(hovers);
 		const render = () => ({
@@ -100,7 +100,7 @@ suite('CommandCenterLabel', () => {
 			logo: { aria: 'Empty Window, repo', text: 'repo', icons: [{ first: true, hidden: 'true', codicon: false, logo: true }] },
 			withLocation: { aria: 'Empty Window, repo, Folder Location, feature', text: 'repo·feature', icons: [{ first: true, hidden: 'true', codicon: false, logo: true }] },
 			reset: { aria: null, html: 'repo', hasIcon: false },
-			hovers: ['Empty Window', 'disposed', 'Empty Window', 'disposed', 'Empty Window', `feature (alternate location of 'repo')`, 'disposed', 'disposed'],
+			hovers: ['Empty Window, repo', 'disposed', 'Empty Window, repo', 'disposed', 'Empty Window, repo', `feature (alternate location of 'repo')`, 'disposed', 'disposed'],
 		});
 	});
 });
