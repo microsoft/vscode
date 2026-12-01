@@ -596,6 +596,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		getComparisonSortEntry(comparisonsByGroupId.get(groupId)!, getSessionByResource);
 
 	const comparisonGroupsBySectionId = new Map<string, ISessionGroup[]>();
+	const comparisonWorkspaceUrisBySectionId = new Map<string, URI[]>();
 	const dateSectionByEntryId = new Map<string, string>();
 	if (grouping === SessionsGrouping.Date) {
 		const entries: SessionSortEntry[] = [
@@ -667,6 +668,11 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				continue;
 			}
 			comparisonSectionIds.set(group.id, sectionId);
+			if (comparison.workspace) {
+				const uris = comparisonWorkspaceUrisBySectionId.get(sectionId) ?? [];
+				uris.push(comparisonSessions.map(getSessionWorkspaceUri).find(isDefined) ?? comparison.workspace);
+				comparisonWorkspaceUrisBySectionId.set(sectionId, uris);
+			}
 			if (!inbox && group.parentId !== undefined) {
 				continue;
 			}
@@ -710,12 +716,13 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		}
 	}
 
-	// A section that lists by label is the workspace of its sessions, as a row under the separate Workspaces header is
+	// A section that lists by label is the workspace of its label's sessions, comparisons and workspaces, as a row under the
+	// separate Workspaces header is
 	if (grouping === SessionsGrouping.Workspace && labelWorkspaces) {
 		for (let index = 0; index < sections.length; index++) {
 			const section = sections[index];
 			if (!section.workspace && getSessionSectionType(section.id) === 'workspace') {
-				const workspace = getLabelSectionWorkspace(section, labelWorkspaces);
+				const workspace = getLabelSectionWorkspace(section.id, comparisonWorkspaceUrisBySectionId.get(section.id) ?? [], labelWorkspaces);
 				if (workspace) {
 					sections[index] = { ...section, workspace };
 				}

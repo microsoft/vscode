@@ -659,23 +659,23 @@ export interface ISessionListWorkspaces {
 
 /** The workspaces that Group by Workspace lists sessions under by label, while it does not separate groups and workspaces. */
 export interface ISessionLabelWorkspaces extends Pick<ISessionListWorkspaces, 'getWorkspace' | 'getKey'> {
-	/** The user's own workspaces that list under the label even without sessions. */
-	getListedWorkspaces(label: string): readonly IRecentSessionWorkspace[];
+	/**
+	 * The one workspace that every session listing under the section's label is in, whether the list shows it or not, and
+	 * that every workspace listing under it is; `undefined` when they are in several workspaces or in a folder only.
+	 */
+	getSectionWorkspace(sectionId: string): IRecentSessionWorkspace | undefined;
 }
 
 /**
- * The workspace of a section that lists by label: the one workspace that the workspaces service knows all its sessions to be
- * in, else, without sessions, the one of the user's own workspaces that lists under its label.
+ * The workspace of a section that lists by label: the one its label's sessions and workspaces are, as long as the workspaces
+ * of the comparisons it holds are that one too, also those whose sessions are not available.
  */
-export function getLabelSectionWorkspace(section: ISessionSection, workspaces: ISessionLabelWorkspaces): ISessionSectionWorkspace | undefined {
-	const candidates = section.sessions.length > 0
-		? section.sessions.map(session => {
-			const uri = getSessionWorkspaceUri(session);
-			return uri && workspaces.getWorkspace(uri);
-		})
-		: workspaces.getListedWorkspaces(section.label);
-	const workspace = candidates[0];
-	if (!workspace || candidates.some(candidate => !candidate || workspaces.getKey(candidate.uri) !== workspaces.getKey(workspace.uri))) {
+export function getLabelSectionWorkspace(sectionId: string, comparisonWorkspaceUris: readonly URI[], workspaces: ISessionLabelWorkspaces): ISessionSectionWorkspace | undefined {
+	const workspace = workspaces.getSectionWorkspace(sectionId);
+	if (!workspace || comparisonWorkspaceUris.some(uri => {
+		const comparisonWorkspace = workspaces.getWorkspace(uri);
+		return !comparisonWorkspace || workspaces.getKey(comparisonWorkspace.uri) !== workspaces.getKey(workspace.uri);
+	})) {
 		return undefined;
 	}
 	return { uri: workspace.uri, icon: workspace.icon, color: workspace.color, known: true };

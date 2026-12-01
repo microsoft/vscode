@@ -527,8 +527,10 @@ interface IWorkspaceKeyInventory {
 	readonly rowsByLabel: ReadonlyMap<string, ReadonlySet<string>>;
 	/** The labels of each workspace row's sessions. */
 	readonly labelsByRow: ReadonlyMap<string, ReadonlySet<string>>;
-	/** Each workspace row's keys from before its file was renamed, which no workspace has now. */
+	/** Each workspace row's former keys, from before its file was renamed, that no workspace has now. */
 	readonly formerKeysByRow: ReadonlyMap<string, readonly string[]>;
+	/** The workspace of each workspace row that the workspaces service knows. */
+	readonly workspacesByRow: ReadonlyMap<string, IRecentSessionWorkspace>;
 }
 
 export class SessionsList extends Disposable implements ISessionsList {
@@ -3993,13 +3995,21 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return isWorkspaceFile && name.endsWith(WORKSPACE_SUFFIX) ? name.slice(0, -WORKSPACE_SUFFIX.length) : name;
 	}
 
-	/** The workspaces of the sections that Group by Workspace lists by label, for one rebuild: each workspace is looked up once. */
+	/**
+	 * The workspaces of the sections that Group by Workspace lists by label, for one rebuild: a label's workspace is the one
+	 * that all sessions listing under it are in, whether the list shows them or not, and all workspaces listing under it are.
+	 */
 	private createLabelWorkspaces(): ISessionLabelWorkspaces {
 		const { getWorkspace, getKey } = this.createListWorkspaces(true);
+		const inventory = this.getWorkspaceKeyInventory();
 		return {
 			getWorkspace,
 			getKey,
-			getListedWorkspaces: label => this.workspacesService.managedWorkspaces.get().filter(workspace => this.getListedWorkspaceLabel(workspace) === label),
+			getSectionWorkspace: sectionId => {
+				const rows = inventory.rowsByLabel.get(sectionId);
+				const [row] = rows ?? [];
+				return rows?.size === 1 ? inventory.workspacesByRow.get(row) : undefined;
+			},
 		};
 	}
 
@@ -5440,7 +5450,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				formerKeysByRow.set(row, former);
 			}
 		}
-		const inventory = { rowsByLabel, labelsByRow, formerKeysByRow };
+		const inventory = { rowsByLabel, labelsByRow, formerKeysByRow, workspacesByRow };
 		this._workspaceKeyInventory = { sessions: this.sessions, workspaces: workspacesValue, inventory };
 		return inventory;
 	}
