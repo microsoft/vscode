@@ -5,6 +5,7 @@
 
 import * as cp from 'child_process';
 import * as fsPromises from 'fs/promises';
+import type { Dirent } from 'fs';
 import { cp as copyFile } from '@vscode/fs-copyfile';
 import { distinct } from '../../../base/common/arrays.js';
 import { Schemas } from '../../../base/common/network.js';
@@ -18,22 +19,15 @@ import { killTree } from '../../../base/node/processes.js';
 import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { IFileService } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
-import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { FileEditKind, type ISessionFileDiff, type ISessionGitState } from '../common/state/sessionState.js';
 import { buildGitBlobUri } from './gitDiffContent.js';
-import { CheckoutBlockedByLocalChangesError, EMPTY_TREE_OBJECT, IAddWorktreeOptions, IAgentHostGitService, IAgentHostGitWorktree, IBranch, IBranchDiffSafetyInfo, ICommitOptions, IRefQuery, IComputeSessionFileDiffsOptions, IDefaultBranch, IGitRemote, IPullOptions, IPushOptions, GitRefType, IRemoteBranch, GitRef, ITag, Branch, IWorktreeFileProgress, IDetachedHead, BaseBranch, parseBaseBranchRef, WorktreeAddError } from '../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError, EMPTY_TREE_OBJECT, IAddWorktreeOptions, IAgentHostGitService, IAgentHostGitWorktree, IBranch, IBranchDiffSafetyInfo, ICommitOptions, IRefQuery, IComputeSessionFileDiffsOptions, IDefaultBranch, IGitRemote, IPullOptions, IPushOptions, GitRefType, IRemoteBranch, GitRef, ITag, Branch, IWorktreeFileProgress, IDetachedHead, BaseBranch, parseBaseBranchRef, WorktreeAddError, IAddWorktreeResult } from '../common/agentHostGitService.js';
 import { LRUCache } from '../../../base/common/map.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { localize } from '../../../nls.js';
 import { firstParallel, Limiter, timeout } from '../../../base/common/async.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
 import { derived, observableValueOpts, type IObservable } from '../../../base/common/observable.js';
 import { createWorktreeSymlink } from './worktreeSymlink.js';
-import { AgentHostGitCoalesceReadsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
-import { AgentHostGitCoalesceReadsSettingId } from '../common/agentService.js';
-import { IAgentConfigurationService } from './agentConfigurationService.js';
-import { AgentHostSettingExperimentTrigger } from './agentHostSettingExperimentTrigger.js';
-import { AgentHostGitReadTelemetry, type GitReadArm } from './agentHostGitReadTelemetry.js';
 
 /**
  * `git worktree remove`/`prune` can transiently fail — or, worse, exit 0 while
@@ -58,19 +52,20 @@ const GET_REFS_TIMEOUT_MS = 30_000;
 /** Budget for a git command that doesn't set its own, so that an unresponsive remote can't hang a caller. */
 const GIT_COMMAND_TIMEOUT_MS = 30_000;
 
-/** How many read-only git commands the host runs at once. Slow reads that pile up make each other slower, so the rest wait for a free slot. */
-const MAX_CONCURRENT_GIT_READS = 8;
-
-/** How long the same read-only command fails fast after it timed out, instead of waiting out the timeout again. */
-const GIT_READ_TIMEOUT_COOLDOWN_MS = 10_000;
-
-/** Git subcommands that only read, so identical concurrent calls can share one process. */
-const READ_ONLY_GIT_SUBCOMMANDS = new Set(['status', 'rev-parse', 'show-ref', 'for-each-ref', 'merge-base', 'rev-list', 'ls-files', 'diff', 'show', 'cat-file', 'ls-tree', 'log']);
-
 /** Beyond this many changed paths, stat-ing them costs about as much as the diff the fingerprint would save. */
 const MAX_FINGERPRINTED_CHANGED_PATHS = 2000;
 
-export class AgentHostGitService extends Disposable implements IAgentHostGitService {
+/**
+ * An empty `process` driver turns off the `smudge` and `clean` commands too,
+ * and an optional filter lets git skip it rather than fail.
+ */
+const GIT_LFS_DISABLED_CONFIG = ['-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.required=false'];
+
+/** Another git process holds `index.lock` only briefly, so an index refresh retries a few times. */
+const INDEX_REFRESH_MAX_ATTEMPTS = 5;
+const INDEX_REFRESH_RETRY_DELAY_MS = 200;
+
+export class AgentHostGitService implements IAgentHostGitService {
 	declare readonly _serviceBrand: undefined;
 
 	/** The timeout of the git commands that don't set their own; tests shorten it to observe it quickly. */
@@ -83,23 +78,12 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 	private readonly _pendingRepositoryRoots = new Map<string, Promise<URI | undefined>>();
 	private readonly _indexPaths = new LRUCache<string, string>(100);
 	private readonly _pendingBranches = new Map<string, Promise<Branch | undefined>>();
-	private readonly _gitReadLimiter = this._register(new Limiter<string | undefined>(MAX_CONCURRENT_GIT_READS));
-	private readonly _pendingGitReads = new Map<string, Map<string, Promise<string | undefined>>>();
-	private readonly _timedOutGitReads = new Map<string, number>();
-	private readonly _coalesceReadsTrigger: AgentHostSettingExperimentTrigger;
-	private readonly _readTelemetry: AgentHostGitReadTelemetry;
 
 	constructor(
 		@IFileService private readonly _fileService: IFileService,
 		@INativeEnvironmentService private readonly _environmentService: INativeEnvironmentService,
 		@ILogService private readonly _logService: ILogService,
-		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
-		@ITelemetryService telemetryService: ITelemetryService,
-	) {
-		super();
-		this._coalesceReadsTrigger = this._register(new AgentHostSettingExperimentTrigger(AgentHostGitCoalesceReadsSettingId, _configurationService, telemetryService));
-		this._readTelemetry = this._register(new AgentHostGitReadTelemetry(telemetryService));
-	}
+	) { }
 
 	async getCurrentBranch(workingDirectory: URI): Promise<string | undefined> {
 		return (await this._runGit(workingDirectory, ['branch', '--show-current']))?.trim()
@@ -292,7 +276,7 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		this._repositoryRoots.set(roots, undefined);
 	}
 
-	async getRepositoryRoot(workingDirectory: URI, options?: { readonly refreshIfNone?: boolean }): Promise<URI | undefined> {
+	async getRepositoryRoot(workingDirectory: URI, options?: { readonly refreshIfNone?: boolean; readonly fresh?: boolean }): Promise<URI | undefined> {
 		if (workingDirectory.scheme !== Schemas.file) {
 			return undefined;
 		}
@@ -305,23 +289,28 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		}
 
 		const roots = this._repositoryRoots.get();
-		if (roots.has(workingDirectoryKey)) {
+		if (roots.has(workingDirectoryKey) && !options?.fresh) {
 			const repositoryRoot = roots.get(workingDirectoryKey);
 			if (repositoryRoot || !options?.refreshIfNone) {
 				return repositoryRoot;
 			}
 		}
 
-		const request = this._readRepositoryRoot(workingDirectory, workingDirectoryKey)
+		const request = this._readRepositoryRoot(workingDirectory, workingDirectoryKey, !!options?.fresh)
 			.finally(() => this._pendingRepositoryRoots.delete(workingDirectoryKey));
 		this._pendingRepositoryRoots.set(workingDirectoryKey, request);
 		return request;
 	}
 
-	private async _readRepositoryRoot(workingDirectory: URI, workingDirectoryKey: string): Promise<URI | undefined> {
+	/** @param fresh whether a folder found missing or not in a repository replaces a cached root. */
+	private async _readRepositoryRoot(workingDirectory: URI, workingDirectoryKey: string, fresh = false): Promise<URI | undefined> {
 		const roots = this._repositoryRoots.get();
 		if (await this._isMissingDirectory(workingDirectory.fsPath)) {
 			this._logService.trace(`[agentHostGitService] Skipping repository root lookup for missing directory ${workingDirectory.fsPath}`);
+			if (fresh && roots.peek(workingDirectoryKey)) {
+				roots.delete(workingDirectoryKey);
+				this._repositoryRoots.set(roots, undefined);
+			}
 			return undefined;
 		}
 
@@ -335,7 +324,7 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 			throw new Error('Git repository root lookup returned no path');
 		} catch (error) {
 			if (error instanceof GitCommandError && /^fatal: (?:not a git repository\b|this operation must be run in a work tree\b)/m.test(error.stderr)) {
-				if (!roots.peek(workingDirectoryKey)) {
+				if (fresh || !roots.peek(workingDirectoryKey)) {
 					this._cacheRepositoryRoot(workingDirectoryKey, undefined);
 				}
 			} else {
@@ -358,27 +347,75 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		return parseGitWorktrees(await this._runGit(workingDirectory, ['worktree', 'list', '--porcelain', '-z']) ?? '').map(worktree => worktree.path);
 	}
 
+	async findRepositories(folder: URI, limit: number): Promise<readonly URI[]> {
+		if (folder.scheme !== Schemas.file || limit <= 0) {
+			return [];
+		}
+		let entries: Dirent[];
+		try {
+			entries = await fsPromises.readdir(folder.fsPath, { withFileTypes: true });
+		} catch {
+			return [];
+		}
+		const found: URI[] = [];
+		for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+			if (found.length >= limit) {
+				break;
+			}
+			// A symbolic link is not a directory entry here, so links are not followed
+			if (!entry.isDirectory() || entry.name.toLowerCase() === '.git') {
+				continue;
+			}
+			const child = path.join(folder.fsPath, entry.name);
+			if (await this._isCheckoutRoot(child)) {
+				found.push(URI.file(child));
+			}
+		}
+		return found;
+	}
+
+	/**
+	 * Whether `directory` has a `.git` entry and Git opens a checkout rooted there: not an empty or broken marker, nor one
+	 * Git skips for an enclosing checkout or refuses as unsafe (`safe.directory`).
+	 */
+	private async _isCheckoutRoot(directory: string): Promise<boolean> {
+		try {
+			await fsPromises.lstat(path.join(directory, '.git'));
+		} catch {
+			return false;
+		}
+		const cdup = await this._runGit(URI.file(directory), ['rev-parse', '--show-cdup'], { throwOnError: true, env: { LC_ALL: 'C' } }).catch(() => undefined);
+		if (cdup?.trim() === '') {
+			return true;
+		}
+		this._logService.trace(`[AgentHostGitService] Skipping ${directory}: it has a .git entry, but Git ${cdup === undefined ? 'did not open it' : 'opens an enclosing checkout'}`);
+		return false;
+	}
+
 	async getWorktrees(workingDirectory: URI): Promise<IAgentHostGitWorktree[]> {
 		return parseGitWorktrees(await this._runGit(workingDirectory, ['worktree', 'list', '--porcelain', '-z'], { throwOnError: true }) ?? '');
 	}
 
-	async addWorktree(repositoryRoot: URI, options: IAddWorktreeOptions): Promise<void> {
-		const args = ['-c', 'checkout.workers=0', 'worktree', 'add'];
+	async addWorktree(repositoryRoot: URI, options: IAddWorktreeOptions): Promise<IAddWorktreeResult> {
+		const getArgs = (newBranchOption: '-b' | '-B') => {
+			const args = ['-c', 'checkout.workers=0', 'worktree', 'add'];
 
-		if (options.newBranchName) {
-			if (!options.track) {
-				// Pass --no-track so the new agent branch never picks up upstream
-				// tracking from the start point (e.g. when starting from
-				// 'origin/main', without --no-track git would set the new branch's
-				// upstream to origin/main, which would mis-attribute pushes/pulls).
-				args.push('--no-track');
+			if (options.newBranchName) {
+				if (!options.track) {
+					// Pass --no-track so the new agent branch never picks up upstream
+					// tracking from the start point (e.g. when starting from
+					// 'origin/main', without --no-track git would set the new branch's
+					// upstream to origin/main, which would mis-attribute pushes/pulls).
+					args.push('--no-track');
+				}
+
+				args.push(newBranchOption, options.newBranchName);
 			}
 
-			args.push('-b', options.newBranchName);
-		}
-
-		// `--` ends the options: neither the path nor the commit-ish can be read as one.
-		args.push('--', options.path.fsPath, options.commitish);
+			// `--` ends the options: neither the path nor the commit-ish can be read as one.
+			args.push('--', options.path.fsPath, options.commitish);
+			return args;
+		};
 
 		// `git worktree add` forces progress reporting on its internal checkout
 		// even when stderr is a pipe, so `Updating files: N% (x/y)` can be
@@ -386,22 +423,82 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		// two-second suppression so the first sample arrives immediately.
 		const progressParser = options.onProgress ? new GitCheckoutProgressParser(options.onProgress) : undefined;
 
-		await this._runWorktreeAdd(repositoryRoot, args, {
+		// Git creates the new branch before the checkout and keeps it when the
+		// checkout fails, so a retry resets that branch rather than creating it.
+		return this._runWorktreeAdd(repositoryRoot, options.path, getArgs('-b'), getArgs('-B'), {
 			timeout: 180_000,
 			throwOnError: true,
 			...(progressParser ? { env: { GIT_PROGRESS_DELAY: '0' }, onStderr: chunk => progressParser.push(chunk) } : {}),
 		});
 	}
 
-	/** Runs `git worktree add`, replacing a failure with a well-known cause by a {@link WorktreeAddError}. */
-	private async _runWorktreeAdd(repositoryRoot: URI, args: readonly string[], options: IRunGitOptions): Promise<void> {
+	/**
+	 * Runs `git worktree add`, replacing a failure with a well-known cause by a
+	 * {@link WorktreeAddError}. When `git-lfs` is missing, it checks Git LFS
+	 * files out as their pointer files instead of failing.
+	 */
+	private async _runWorktreeAdd(repositoryRoot: URI, worktree: URI, args: readonly string[], retryArgs: readonly string[], options: IRunGitOptions): Promise<IAddWorktreeResult> {
+		// The C locale keeps git's messages in English, which the failure and progress patterns match.
+		options = { ...options, env: { ...options.env, LANG: 'C', LC_ALL: 'C' } };
 		try {
-			// The C locale keeps git's messages in English, which the failure and progress patterns match.
-			await this._runGit(repositoryRoot, args, { ...options, env: { ...options.env, LANG: 'C', LC_ALL: 'C' } });
+			await this._runGit(repositoryRoot, args, options);
+			return { gitLfsPointerFiles: false };
 		} catch (error) {
-			const message = error instanceof GitCommandError ? getWorktreeAddFailureMessage(error.stderr) : undefined;
-			throw message ? new WorktreeAddError(message, { cause: error }) : error;
+			if (!isGitLfsMissingError(error)) {
+				throw toWorktreeAddError(error);
+			}
+			this._logService.warn(`[agentHostGitService] git-lfs is not available, so the worktree '${worktree.fsPath}' keeps Git LFS pointer files`);
+			// Git deletes the worktree when its checkout fails, but keeps it when
+			// only the post-checkout hook fails, as the one Git LFS installs does.
+			if (!await this._isCreatedWorktree(worktree)) {
+				try {
+					await this._runGit(repositoryRoot, [...GIT_LFS_DISABLED_CONFIG, ...retryArgs], options);
+				} catch (retryError) {
+					if (!isGitLfsMissingError(retryError) || !await this._isCreatedWorktree(worktree)) {
+						throw toWorktreeAddError(retryError);
+					}
+				}
+			}
 		}
+
+		await this._refreshPointerFileIndex(worktree);
+		return { gitLfsPointerFiles: true };
+	}
+
+	/**
+	 * Rewrites the index of a worktree with Git LFS pointer files without the
+	 * filter, then checks that an ordinary `git status` can read it. Git
+	 * rehashes files changed in the same second the index was written ("racily
+	 * clean") through the filter, so every later read fails until the index is
+	 * rewritten in a later second. `-q` is not passed: it also hides the error
+	 * when another git process holds `index.lock`.
+	 */
+	private async _refreshPointerFileIndex(worktree: URI): Promise<void> {
+		const options: IRunGitOptions = { throwOnError: true, env: { LANG: 'C', LC_ALL: 'C' } };
+		await timeout(1000 - Date.now() % 1000);
+		for (let attempt = 1; ; attempt++) {
+			try {
+				await this._runGit(worktree, [...GIT_LFS_DISABLED_CONFIG, 'update-index', '--refresh'], options);
+				break;
+			} catch (error) {
+				if (isIndexNeedsUpdateError(error)) {
+					break;
+				}
+				if (attempt === INDEX_REFRESH_MAX_ATTEMPTS || !isGitLockError(error)) {
+					throw toWorktreeAddError(error);
+				}
+				await timeout(INDEX_REFRESH_RETRY_DELAY_MS);
+			}
+		}
+		try {
+			await this._runGit(worktree, ['status', '--porcelain', '--untracked-files=no'], options);
+		} catch (error) {
+			throw toWorktreeAddError(error);
+		}
+	}
+
+	private _isCreatedWorktree(worktree: URI): Promise<boolean> {
+		return this._pathExists(path.join(worktree.fsPath, '.git'));
 	}
 
 	async copyWorktreeIncludeFiles(repositoryRoot: URI, worktree: URI, patterns: readonly string[], sessionId: string, onProgress?: (progress: IWorktreeFileProgress) => void, excludedFolders: readonly string[] = []): Promise<void> {
@@ -482,12 +579,13 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		}
 	}
 
-	async addExistingWorktree(repositoryRoot: URI, worktree: URI, branchName: string): Promise<void> {
+	async addExistingWorktree(repositoryRoot: URI, worktree: URI, branchName: string): Promise<IAddWorktreeResult> {
 		// `-f` (force) so recreation succeeds even when the worktree directory was
 		// deleted out-of-band but git still has it registered ("missing but
 		// already registered worktree"). This is our own managed per-session
 		// worktree/branch, so overriding git's safeguards here is safe.
-		await this._runWorktreeAdd(repositoryRoot, ['-c', 'checkout.workers=0', 'worktree', 'add', '-f', '--', worktree.fsPath, branchName], { timeout: 180_000, throwOnError: true });
+		const args = ['-c', 'checkout.workers=0', 'worktree', 'add', '-f', '--', worktree.fsPath, branchName];
+		return this._runWorktreeAdd(repositoryRoot, worktree, args, args, { timeout: 180_000, throwOnError: true });
 	}
 
 	/**
@@ -714,7 +812,7 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 	}
 
 	async hasUncommittedChanges(workingDirectory: URI): Promise<boolean> {
-		const output = await this._runGitStatus(workingDirectory, ['--porcelain'], false);
+		const output = await this._runGitStatus(workingDirectory, ['--porcelain']);
 		return !!output && output.trim().length > 0;
 	}
 
@@ -1465,10 +1563,6 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		await this._runGit(repositoryRoot, ['update-ref', ref, newOid], { throwOnError: true });
 	}
 
-	flushTelemetry(): void {
-		this._readTelemetry.flush();
-	}
-
 	async deleteRefs(repositoryRoot: URI, refs: readonly string[]): Promise<void> {
 		if (refs.length === 0) {
 			return;
@@ -1477,21 +1571,16 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		// invocation. Each command is `delete SP <ref> NUL [<expected_oid>] NUL`;
 		// we omit the expected oid so already-missing refs don't fail the batch.
 		const stdin = refs.map(ref => `delete ${ref}\x00\x00`).join('');
-		this._invalidatePendingReads();
-		try {
-			await new Promise<void>((resolve) => {
-				const proc = cp.execFile('git', ['update-ref', '--stdin', '-z'], { cwd: repositoryRoot.fsPath, timeout: 10_000 }, () => {
-					// Tolerate non-zero exits — missing refs are not fatal for cleanup.
-					resolve();
-				});
-				// git can exit before it reads stdin (e.g. not a repository); without a
-				// handler the resulting EPIPE is an uncaught error.
-				proc.stdin?.on('error', () => { });
-				proc.stdin?.end(stdin);
+		await new Promise<void>((resolve) => {
+			const proc = cp.execFile('git', ['update-ref', '--stdin', '-z'], { cwd: repositoryRoot.fsPath, timeout: 10_000 }, () => {
+				// Tolerate non-zero exits — missing refs are not fatal for cleanup.
+				resolve();
 			});
-		} finally {
-			this._invalidatePendingReads();
-		}
+			// git can exit before it reads stdin (e.g. not a repository); without a
+			// handler the resulting EPIPE is an uncaught error.
+			proc.stdin?.on('error', () => { });
+			proc.stdin?.end(stdin);
+		});
 	}
 
 	async revParse(repositoryRoot: URI, expression: string): Promise<string | undefined> {
@@ -1761,106 +1850,16 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 		return { hasChanges: unmerged.trim().length > 0, ...(Number.isFinite(count) ? { count } : {}) };
 	}
 
-	private _runGitStatus(workingDirectory: URI, args: readonly string[], failFastAfterTimeout = true): Promise<string | undefined> {
+	private _runGitStatus(workingDirectory: URI, args: readonly string[]): Promise<string | undefined> {
 		// Background status probes must not contend with mutating git commands for index.lock.
-		return this._runGit(workingDirectory, ['status', ...args], { env: { GIT_OPTIONAL_LOCKS: '0' }, failFastAfterTimeout });
+		return this._runGit(workingDirectory, ['status', ...args], { env: { GIT_OPTIONAL_LOCKS: '0' } });
 	}
 
 	protected _runGit(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions): Promise<string | undefined> {
-		if (!isShareableGitRead(args, options)) {
-			return this._runGitMutation(workingDirectory, args, options);
-		}
-
-		// Reported before the arms diverge, so that control and treatment reach it alike.
-		this._coalesceReadsTrigger.report();
-		if (!this._configurationService.getRootValue(platformRootSchema, AgentHostGitCoalesceReadsConfigKey)) {
-			return this._runMeasuredGitRead('passthrough', () => this._spawnGit(workingDirectory, args, options));
-		}
-
-		const directoryKey = extUriBiasedIgnorePathCase.getComparisonKey(workingDirectory);
-		const readKey = JSON.stringify([args, options?.env, options?.timeout, options?.throwOnError, options?.maxBuffer]);
-		let pendingReads = this._pendingGitReads.get(directoryKey);
-		const pending = pendingReads?.get(readKey);
-		if (pending) {
-			return this._runMeasuredGitRead('coalesced', () => {
-				this._readTelemetry.readShared();
-				return pending;
-			});
-		}
-
-		const timedOutAt = this._timedOutGitReads.get(`${directoryKey}\0${readKey}`);
-		if (timedOutAt !== undefined && options?.failFastAfterTimeout && !options.throwOnError) {
-			if (Date.now() - timedOutAt < GIT_READ_TIMEOUT_COOLDOWN_MS) {
-				this._logService.trace(`[agentHostGitService] > git ${args.join(' ')} skipped: it timed out moments ago`);
-				this._readTelemetry.readRequested('coalesced');
-				this._readTelemetry.readSkipped();
-				return Promise.resolve(undefined);
-			}
-			this._timedOutGitReads.delete(`${directoryKey}\0${readKey}`);
-		}
-
-		if (!pendingReads) {
-			pendingReads = new Map();
-			this._pendingGitReads.set(directoryKey, pendingReads);
-		}
-		const reads = pendingReads;
-		const queuedAt = Date.now();
-		const read = this._runMeasuredGitRead('coalesced', () => this._gitReadLimiter.queue(() => {
-			const waitMs = Date.now() - queuedAt;
-			if (waitMs > 0) {
-				this._readTelemetry.readQueued(waitMs);
-			}
-			return this._spawnGit(workingDirectory, args, options, () => {
-				this._timedOutGitReads.set(`${directoryKey}\0${readKey}`, Date.now());
-				if (this._timedOutGitReads.size > 100) {
-					this._timedOutGitReads.delete(this._timedOutGitReads.keys().next().value!);
-				}
-			});
-		}));
-		reads.set(readKey, read);
-		const forget = () => {
-			if (reads.get(readKey) === read) {
-				reads.delete(readKey);
-			}
-			if (reads.size === 0 && this._pendingGitReads.get(directoryKey) === reads) {
-				this._pendingGitReads.delete(directoryKey);
-			}
-		};
-		read.then(forget, forget);
-		return read;
+		return this._spawnGit(workingDirectory, args, options);
 	}
 
-	private async _runMeasuredGitRead(arm: GitReadArm, run: () => Promise<string | undefined>): Promise<string | undefined> {
-		this._readTelemetry.readRequested(arm);
-		const startedAt = Date.now();
-		try {
-			return await run();
-		} finally {
-			this._readTelemetry.readCompleted(Date.now() - startedAt);
-		}
-	}
-
-	/** Runs a git command that may change what a read sees; reads that began before it must not be shared with reads after it. */
-	private async _runGitMutation(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions): Promise<string | undefined> {
-		const invalidates = !isGitObjectOnlyWrite(args, options);
-		if (invalidates) {
-			this._invalidatePendingReads();
-		}
-		try {
-			return await this._spawnGit(workingDirectory, args, options);
-		} finally {
-			if (invalidates) {
-				this._invalidatePendingReads();
-			}
-		}
-	}
-
-	/** Linked worktrees share refs, so a command in one directory can change what a read in another sees: no pending read of any directory may be joined afterwards. */
-	private _invalidatePendingReads(): void {
-		this._pendingGitReads.clear();
-	}
-
-	protected _spawnGit(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions, onTimedOut?: () => void): Promise<string | undefined> {
+	protected _spawnGit(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions): Promise<string | undefined> {
 		this._logService.trace(`[agentHostGitService] > git ${args.join(' ')}`);
 
 		return new Promise((resolve, reject) => {
@@ -1874,17 +1873,8 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 			// Default maxBuffer is 32MB — Node's default is ~1MB, which is
 			// easy to exceed for diff output in large repos. Exceeding it
 			// causes execFile to error and we'd silently drop the diff.
-			// Counted as ended exactly once, however the process or its failure to start is reported.
-			let didEnd = false;
-			const markEnded = () => {
-				if (!didEnd) {
-					didEnd = true;
-					this._readTelemetry.spawnEnded();
-				}
-			};
 			const child = cp.execFile('git', [...args], { cwd: workingDirectory.fsPath, env, maxBuffer: options?.maxBuffer ?? 32 * 1024 * 1024 }, (error, stdout, stderr) => {
 				clearTimeout(timer);
-				markEnded();
 				if (error) {
 					// stderr is summarized in the thrown error message to keep
 					// it readable; log the full unmodified output here so the
@@ -1911,8 +1901,6 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 				}
 				resolve(stdout);
 			});
-			// Counted once `execFile` returned, since it throws synchronously for invalid arguments, and its callback only runs later.
-			this._readTelemetry.spawnStarted();
 			// `execFile` keeps its own listener for the buffered result; an
 			// extra one just tees the same chunks for live progress.
 			const onStderr = options?.onStderr;
@@ -1924,8 +1912,6 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 			}
 			const timer = setTimeout(() => {
 				didTimeOut = true;
-				this._readTelemetry.spawnTimedOut();
-				onTimedOut?.();
 				if (child.pid === undefined) {
 					child.kill();
 					return;
@@ -1937,16 +1923,6 @@ export class AgentHostGitService extends Disposable implements IAgentHostGitServ
 	}
 }
 
-/** Whether a git command only reads and has no per-call side channels, so concurrent identical calls can share one process. */
-function isShareableGitRead(args: readonly string[], options?: IRunGitOptions): boolean {
-	return READ_ONLY_GIT_SUBCOMMANDS.has(args[0]) && options?.input === undefined && !options?.onStderr;
-}
-
-/** Whether a git command writes only objects or a throwaway index, which no read of the checkout or its refs observes. */
-function isGitObjectOnlyWrite(args: readonly string[], options?: IRunGitOptions): boolean {
-	return options?.env?.GIT_INDEX_FILE !== undefined || args[0] === 'commit-tree' || args[0] === 'write-tree' || args[0] === 'hash-object' || args[0] === 'mktree';
-}
-
 interface IRunGitOptions {
 	readonly timeout?: number;
 	readonly throwOnError?: boolean;
@@ -1954,8 +1930,6 @@ interface IRunGitOptions {
 	readonly maxBuffer?: number;
 	readonly onStderr?: (chunk: string) => void;
 	readonly input?: string;
-	/** Skip the command for a short while after the same command timed out, for callers that treat a missing result as unknown. */
-	readonly failFastAfterTimeout?: boolean;
 }
 
 class GitCommandError extends Error {
@@ -2253,8 +2227,13 @@ function hasWorktreePathCollision(file: string, worktreeFiles: ReadonlySet<strin
  */
 export function isRetryableWorktreeRemovalError(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
-	return /directory not empty/i.test(message)
-		|| /\bindex\.lock\b/i.test(message)
+	return /directory not empty/i.test(message) || isGitLockError(error);
+}
+
+/** Whether a git command failed because another git process holds a lock file. */
+function isGitLockError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return /\bindex\.lock\b/i.test(message)
 		|| /unable to (?:create|write|append)[^\n]*\.lock/i.test(message)
 		|| /could not lock/i.test(message);
 }
@@ -2307,9 +2286,27 @@ export function summarizeStderrForError(stderr: string): string {
 	return summary.length > MAX ? `${summary.slice(0, MAX - 1)}…` : summary;
 }
 
-/** Whether a stderr line reports that `git-lfs` is required but can't be run, as in a filter or the hooks Git LFS installs. */
+/**
+ * Whether a stderr line reports that `git-lfs` is required but can't be run, as
+ * bash, dash (`: not found`) or Windows report a missing filter command, or as
+ * the hooks Git LFS installs report themselves.
+ */
 function isGitLfsMissing(line: string): boolean {
-	return /\bgit-lfs\b/i.test(line) && /(command not found|not recognized|no such file|was not found)/i.test(line);
+	return /\bgit-lfs\b/i.test(line) && /(command not found|: not found|not recognized|no such file|was not found)/i.test(line);
+}
+
+function isGitLfsMissingError(error: unknown): boolean {
+	return error instanceof GitCommandError && error.stderr.split(/[\r\n]+/).some(isGitLfsMissing);
+}
+
+/** Whether `git update-index --refresh` exited only because files differ from the index, which it still rewrites. */
+function isIndexNeedsUpdateError(error: unknown): boolean {
+	return error instanceof GitCommandError && (error.cause as cp.ExecFileException | undefined)?.code === 1;
+}
+
+function toWorktreeAddError(error: unknown): unknown {
+	const message = error instanceof GitCommandError ? getWorktreeAddFailureMessage(error.stderr) : undefined;
+	return message ? new WorktreeAddError(message, { cause: error }) : error;
 }
 
 /**

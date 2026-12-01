@@ -337,6 +337,8 @@ export interface IChatInputPartOptions {
 	enableImplicitContext?: boolean;
 	supportsChangingModes?: boolean;
 	dndContainer?: HTMLElement;
+	/** See {@link IChatWidgetViewOptions.dndChat}. */
+	dndChat?: HTMLElement;
 	inputEditorMinLines?: number;
 	inputEditorOptions?: Pick<IEditorOptions, 'fontSize' | 'lineHeight'>;
 	/** Vertical padding of the input editor. Defaults to the render style's padding. */
@@ -518,6 +520,8 @@ interface ISessionFileChanges {
 	readonly undo: IObservable<IChatSessionWorkingSetUndo | undefined>;
 	/** Keeps changes in the session, or `undefined` to remember kept changes in the workbench. */
 	readonly keep: IObservable<IChatSessionWorkingSetKeep | undefined>;
+	/** Opens all the changes in the session's own Changes editor, resolving to whether it did. */
+	readonly openAll?: () => Promise<boolean>;
 }
 
 export class ChatInputPart extends Disposable implements IHistoryNavigationWidget {
@@ -646,7 +650,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	readonly onDidChangeChatPetHorizontalPlatforms = this._onDidChangeChatPetHorizontalPlatforms.event;
 	private inputContainer!: HTMLElement;
 	private inputEnabled = true;
-	private inputAndSideToolbar!: HTMLElement;
 	private readonly _notificationWidget = this._register(new MutableDisposable<ChatInputNotificationWidget>());
 	private readonly _goalBannerWidget = this._register(new MutableDisposable<ChatGoalBannerWidget>());
 	private readonly _onDidDismissGoalBanner = this._register(new Emitter<void>());
@@ -728,10 +731,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 	setInputToolbarAriaLabel(label: string): void {
 		this.inputActionsToolbar.setAriaLabel(label);
-	}
-
-	get inputRowHeight(): number {
-		return this.inputAndSideToolbar.offsetHeight;
 	}
 
 	get persistentContentContainerElement(): HTMLElement {
@@ -1067,10 +1066,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		return this._currentChatModesObservable;
 	}
 
-	public get currentPermissionLevelObs(): IObservable<ChatPermissionLevel> {
-		return this._currentPermissionLevel;
-	}
-
 	public get currentModeInfo(): IChatRequestModeInfo {
 		const mode = this._currentModeObservable.get();
 		const modeId: 'ask' | 'agent' | 'edit' | 'custom' | undefined = mode.isBuiltin ? this.currentModeKind : 'custom';
@@ -1127,15 +1122,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			}
 		}
 		return edits;
-	}
-
-	private _attemptedWorkingSetEntriesCount: number = 0;
-	/**
-	 * The number of working set entries that the user actually wanted to attach.
-	 * This is less than or equal to {@link ChatInputPart.chatEditWorkingSetFiles}.
-	 */
-	public get attemptedWorkingSetEntriesCount() {
-		return this._attemptedWorkingSetEntriesCount;
 	}
 
 	/**
@@ -1842,7 +1828,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			},
 			getProvider: () => getAgentHostProviderForTelemetry(this.getCurrentSessionType(), this.chatSessionsService),
 			getSessionType: () => this.modelTargetSessionType,
-			startPromptWith: text => this.startPromptWith(text),
 			isCacheWarm: () => (this._widget?.viewModel?.model.getRequests().length ?? 0) > 0,
 			getPresentationOptions: () => this._getModelPickerPresentationOptions(),
 			// Inline chat, editor or terminal, offers no Copilot Fusion effort level: the host runs Fusion at its fast tier there.
@@ -2696,11 +2681,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this._modelSelectionController.ensureCurrentModelSupported();
 	}
 
-	/** Resets the language model to the location default, forgetting what was preferred before. */
-	public resetLanguageModelToDefault(): void {
-		this._modelSelectionController.resetToDefault(this.getCurrentSessionType());
-	}
-
 	private _createDraftChangeListeners(): DisposableStore {
 		const store = new DisposableStore();
 		store.add(this._inputEditor.onDidType(() => this._onDidChangeDraft.fire()));
@@ -3029,22 +3009,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		if (model) {
 			this.inputEditor.setPosition(getLastPosition(model));
 		}
-	}
-
-	/** Starts the prompt with the given text, such as a slash command, keeping what is already written after it, and moves focus to it. */
-	startPromptWith(text: string): void {
-		const model = this._inputEditor.getModel();
-		const written = model?.getValue() ?? '';
-		// Already there only as a whole word: `/model-router-review` does not start with `/model-router`.
-		if (model && !(written.startsWith(text) && /^(\s|$)/.test(written.slice(text.length)))) {
-			// An edit, not a new value: the references and attachments of what is already written stay attached, and it can be undone.
-			this._inputEditor.pushUndoStop();
-			this._inputEditor.executeEdits('chat.startPromptWith', [{ range: new Range(1, 1, 1, 1), text: `${text} `, forceMoveMarkers: true }]);
-			this._inputEditor.pushUndoStop();
-			this._inputEditor.setPosition(getLastPosition(model));
-			this._widget?.refreshParsedInput();
-		}
-		this.focus();
 	}
 
 	focus() {
@@ -3620,11 +3584,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	 * agent and model pickers. Re-selecting the active session clears the pending target and
 	 * restores the pickers.
 	 */
-	public continueInSession(provider: AgentSessionTarget): void {
-		this.setPendingDelegationTarget(provider);
-		this.focus();
-	}
-
 	private setPendingDelegationTarget(provider: AgentSessionTarget): void {
 		const isActive = this.getActiveSessionTypeForDelegation() === provider;
 		this._pendingDelegationTarget = isActive ? undefined : provider;
@@ -4060,7 +4019,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 		this.followupsContainer = elements.followupsContainer;
 		const inputAndSideToolbar = elements.inputAndSideToolbar; // The chat input and toolbar to the right
-		this.inputAndSideToolbar = inputAndSideToolbar;
 		const inputContainer = elements.inputContainer; // The chat editor, attachments, and toolbars
 		this.inputContainer = inputContainer;
 		dom.append(inputContainer, dom.$('.chat-input-working-border', { 'aria-hidden': 'true' }));
@@ -4144,7 +4102,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.renderChatEditingSessionState(null);
 
 		// Only the input itself takes drags ahead of the pane around it, not the widgets stacked on it, such as notices.
-		this.dnd.addOverlay(this.options.dndContainer ?? container, this.options.dndContainer ?? container, this.inputContainer);
+		const dndTarget = this.options.dndContainer ?? container;
+		this.dnd.addOverlay(dndTarget, dndTarget, this.inputContainer, this.options.dndChat ?? dndTarget);
 
 		const inputScopedContextKeyService = this._register(this.contextKeyService.createScoped(inputContainer));
 		ChatContextKeys.inChatInput.bindTo(inputScopedContextKeyService).set(true);
@@ -5671,10 +5630,10 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	/**
 	 * Provides the session's file changes to the session working set, `undo`
 	 * when the session can undo its changes to single files, and `keep` when
-	 * the session keeps changes itself.
+	 * the session keeps changes itself, and `openAll` when the session opens all its changes in an editor of its own.
 	 */
-	registerSessionFileChanges(changes: IObservable<readonly IEditSessionEntryDiff[] | undefined>, undo: IObservable<IChatSessionWorkingSetUndo | undefined> = constObservable(undefined), keep: IObservable<IChatSessionWorkingSetKeep | undefined> = constObservable(undefined)): IDisposable {
-		const source: ISessionFileChanges = { changes, undo, keep };
+	registerSessionFileChanges(changes: IObservable<readonly IEditSessionEntryDiff[] | undefined>, undo: IObservable<IChatSessionWorkingSetUndo | undefined> = constObservable(undefined), keep: IObservable<IChatSessionWorkingSetKeep | undefined> = constObservable(undefined), openAll?: () => Promise<boolean>): IDisposable {
+		const source: ISessionFileChanges = { changes, undo, keep, openAll };
 		this._sessionFileChanges.set(source, undefined);
 		return toDisposable(() => {
 			if (this._sessionFileChanges.get() === source) {
@@ -5848,6 +5807,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 						},
 						keepEnabled: derived(r => sessionKeep.read(r)?.enabled.read(r) ?? true),
 						undo: derived(r => this._sessionFileChanges.read(r)?.undo.read(r)),
+						openAll: async () => !!await this._sessionFileChanges.read(undefined)?.openAll?.(),
 					}, () => this.focus()));
 					this.chatEditingSessionWidgetContainer.appendChild(workingSet.domNode);
 					this._sessionWorkingSet = workingSet;

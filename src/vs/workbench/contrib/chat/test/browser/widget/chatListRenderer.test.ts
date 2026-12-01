@@ -872,6 +872,13 @@ suite('ChatListRenderer', () => {
 			]);
 		});
 
+		test('formats elapsed time of an hour or more with hours', () => {
+			assert.deepStrictEqual(
+				[59_999, 3_599_999, 3_600_000, 3_605_000, (12_349 * 60 + 8) * 1000].map(formatElapsedTime),
+				['59s', '59m 59s', '1h 0m 0s', '1h 0m 5s', '205h 49m 8s'],
+			);
+		});
+
 		test('renders completion time with elapsed-time alternate only in verbose mode', () => {
 			const container = document.createElement('div');
 			container.className = 'chat-footer-details';
@@ -7849,7 +7856,7 @@ suite('ChatListRenderer', () => {
 				model.acceptResponseProgress(request, restored ? tool.toJSON() : tool);
 				renderer.renderElement(node, 0, template);
 				assert.deepStrictEqual({
-					mcpIcons: template.value.querySelectorAll('.chat-tool-call-icon.codicon-mcp').length,
+					mcpIcons: template.value.querySelectorAll('.chat-tool-call-icon.codicon-mcp-compact').length,
 					searchIcons: template.value.querySelectorAll('.chat-tool-call-icon.codicon-search-compact').length,
 				}, { mcpIcons: 1, searchIcons: 0 });
 				request.response?.complete();
@@ -8451,13 +8458,17 @@ suite('ChatListRenderer', () => {
 	for (const kind of ['subagents', 'backgroundShells', 'combined'] as const) {
 		for (const fontSize of [13, 18]) {
 			test(`persistent ${kind} label matches ordinary working progress typography and alignment (fontSize=${fontSize})`, () => {
-				const { disposables, instantiationService, response, container } = createPersistentProgressRenderer();
+				const { disposables, instantiationService, configurationService, model, request, response, container } = createPersistentProgressRenderer();
+				configurationService.setUserConfiguration(ChatConfiguration.ResponseStats, ChatResponseStats.ProgressWithMessage);
+				// A timed model call adds its speed to the stats, and so a separator between them.
+				model.acceptResponseProgress(request, { kind: 'usage', promptTokens: 900, completionTokens: 40, latestModelCall: { duration: 5000, outputTokens: 300 } });
 				container.classList.add('monaco-workbench');
 				container.style.fontSize = `${fontSize}px`;
 				container.style.width = '760px';
 				container.style.setProperty('--vscode-codiconFontSize-compact', '12px');
 				container.style.setProperty('--vscode-spacing-size20', '2px');
 				container.style.setProperty('--vscode-spacing-size40', '4px');
+				container.style.setProperty('--vscode-spacing-size120', '12px');
 				container.style.setProperty('--vscode-spacing-size160', '16px');
 				container.style.setProperty('--vscode-spacing-size240', '24px');
 				const sections = observableValue<readonly IChatPillSection[]>(kind, [{
@@ -8491,6 +8502,30 @@ suite('ChatListRenderer', () => {
 					range.selectNodeContents(text);
 					const textBounds = range.getBoundingClientRect();
 					const iconBounds = icon.getBoundingClientRect();
+					const stats = part.domNode.querySelector('.chat-working-progress-trailing-stats');
+					const statsSeparator = stats?.querySelector('.chat-live-response-stats-separator');
+					assert.ok(stats && statsSeparator);
+					range.selectNodeContents(stats);
+					const statsBounds = range.getBoundingClientRect();
+					const separatorWidth = statsSeparator.getBoundingClientRect().width;
+					const disclosureAlignment = [];
+					if (interactive) {
+						const button = part.domNode.querySelector('.chat-pill-button');
+						const chevron = part.domNode.querySelector('.chat-pill-chevron');
+						assert.ok(button && chevron);
+						for (const state of ['resting', 'hovered', 'expanded']) {
+							button.classList.toggle('hovered', state === 'hovered');
+							button.setAttribute('aria-expanded', String(state === 'expanded'));
+							range.selectNodeContents(stats);
+							const currentStatsBounds = range.getBoundingClientRect();
+							const chevronBounds = chevron.getBoundingClientRect();
+							disclosureAlignment.push({
+								state,
+								stable: Math.abs(currentStatsBounds.left - statsBounds.left) < 1 / 64,
+								centered: Math.abs((chevronBounds.left + chevronBounds.right) / 2 - (statsBounds.left - separatorWidth / 2)) < 1 / 64,
+							});
+						}
+					}
 					return {
 						typography: {
 							fontSize: style.fontSize,
@@ -8507,19 +8542,28 @@ suite('ChatListRenderer', () => {
 							textHeight: textBounds.height,
 							textWidth: textBounds.width,
 							lineBoxHeight: text.getBoundingClientRect().height,
+							statsOffset: statsBounds.left - textBounds.right,
 						},
+						// The separator before the stats and the one between them. The first is measured from the box of the label,
+						// which is laid out in whole layout units, because WebKit ends the text a fraction of one before it.
+						separatorWidths: [statsBounds.left - text.getBoundingClientRect().right, separatorWidth],
+						disclosureAlignment,
 					};
 				};
 				const ordinary = createProgress(false);
 				const interactive = createProgress(true);
-				const geometryKeys = ['textOffset', 'textTop', 'textHeight', 'textWidth', 'lineBoxHeight'] as const;
+				const geometryKeys = ['textOffset', 'textTop', 'textHeight', 'textWidth', 'lineBoxHeight', 'statsOffset'] as const;
 				// Browser engines can differ by a fractional layout unit when measuring text ranges.
 				assert.deepStrictEqual({
 					typography: interactive.typography,
 					geometry: geometryKeys.map(key => ({ key, aligned: Math.abs(interactive.geometry[key] - ordinary.geometry[key]) < 1 / 64 })),
+					separatorWidths: ordinary.separatorWidths.map(width => Math.round(width * 64) / 64),
+					disclosureAlignment: interactive.disclosureAlignment,
 				}, {
 					typography: ordinary.typography,
 					geometry: geometryKeys.map(key => ({ key, aligned: true })),
+					separatorWidths: [12, 12],
+					disclosureAlignment: ['resting', 'hovered', 'expanded'].map(state => ({ state, stable: true, centered: true })),
 				});
 			});
 		}
@@ -10098,7 +10142,7 @@ suite('ChatListRenderer', () => {
 			}
 			assert.deepStrictEqual(snapshots, [false, true, false].map(enabled => ({
 				pixelSpinners: type === 'terminal' || !enabled ? 1 : 0,
-				terminalAnimations: type === 'terminal' && !mainWindow.matchMedia('(prefers-reduced-motion: reduce)').matches ? 6 : 0,
+				terminalAnimations: type === 'terminal' ? 6 : 0,
 				workingLogos: enabled ? 1 : 0,
 				contentParts: 1,
 				details: type === 'terminal' ? 'echo hello' : 'Starting MCP servers alpha...',
@@ -10472,7 +10516,7 @@ suite('ChatListRenderer', () => {
 				const reasoning = template.value.querySelector('.chat-persistent-reasoning');
 				const header = reasoning?.querySelector<HTMLElement>('.chat-used-context-label');
 				const button = header?.querySelector<HTMLElement>('.monaco-button');
-				const headerIcon = header?.querySelector('.codicon-thinking');
+				const headerIcon = header?.querySelector('.codicon-thinking-compact');
 				const thoughtRows = [...reasoning?.querySelectorAll('.chat-thinking-item.markdown-content') ?? []];
 				const toolRows = [...template.value.querySelectorAll('.chat-tool-chain .chat-thinking-tool-wrapper')];
 				const firstThoughtIcon = thoughtRows[0]?.querySelector('.chat-thinking-icon');
@@ -11163,7 +11207,7 @@ suite('ChatListRenderer', () => {
 						const labelBounds = label.getBoundingClientRect();
 						return {
 							standalone: !pill.closest('.chat-thinking-tool-wrapper'),
-							editIcon: icon?.classList.contains('codicon-pencil') && icon.getClientRects().length > 0,
+							editIcon: icon?.classList.contains('codicon-edit-compact') && icon.getClientRects().length > 0,
 							decorativeIcon: icon?.getAttribute('aria-hidden'),
 							iconCentered: !!iconBounds && Math.abs(iconBounds.top + iconBounds.height / 2 - labelBounds.top - labelBounds.height / 2) < 0.1,
 							textOffset: Math.round(labelBounds.left - pill.getBoundingClientRect().left),
@@ -13204,8 +13248,8 @@ suite('ChatListRenderer', () => {
 	}[] = [
 			{ toolId: 'read_file', expectedIcon: Codicon.book },
 			{ toolId: 'grep', expectedIcon: Codicon.search },
-			{ toolId: 'apply_patch', expectedIcon: Codicon.pencil },
-			{ toolId: 'create_file', expectedIcon: Codicon.pencil },
+			{ toolId: 'apply_patch', expectedIcon: Codicon.edit },
+			{ toolId: 'create_file', expectedIcon: Codicon.edit },
 			{ toolId: 'listComments', expectedIcon: Codicon.comment },
 			{ toolId: 'run_in_terminal', expectedIcon: Codicon.terminal },
 			{ toolId: 'custom_action', registeredIcon: Codicon.beaker, expectedIcon: Codicon.beaker },
@@ -14126,7 +14170,7 @@ suite('ChatListRenderer', () => {
 				const reasoning = template.value.querySelector<HTMLElement>('.chat-persistent-reasoning');
 				const button = reasoning?.querySelector<HTMLElement>(':scope > .chat-used-context-label .monaco-button');
 				const label = button?.querySelector('.monaco-button-mdlabel');
-				const icon = button?.querySelector('.codicon-thinking');
+				const icon = button?.querySelector('.codicon-thinking-compact');
 				const toolText = template.value.querySelector('.chat-tool-chain .progress-container p');
 				const prose = template.value.querySelector(':scope > .chat-markdown-part > p');
 				const secondParagraph = prose?.nextElementSibling;
@@ -14265,7 +14309,7 @@ suite('ChatListRenderer', () => {
 			const logo = template.value.querySelector('.chat-working-logo');
 			assert.ok(button && logo);
 			const snapshot = () => {
-				const icon = button.querySelector<HTMLElement>(':scope > .codicon-thinking');
+				const icon = button.querySelector<HTMLElement>(':scope > .codicon-thinking-compact');
 				return {
 					icon: !!icon,
 					decorative: icon?.getAttribute('aria-hidden'),
@@ -17666,8 +17710,6 @@ suite('ChatListRenderer', () => {
 
 		test('keeps agent host MCP confirmations inline while the carousel is enabled', async () => {
 			const context = createConfirmationRenderer();
-			// Agent host protocol tools all carry an internal source; MCP calls are recognizable only by
-			// their `mcp__<server>__<tool>` id, like extension-hosted MCP tools are by their source.
 			const mcpTool = new ChatToolInvocation(
 				{ invocationMessage: 'Query the database', confirmationMessages: { title: 'Run the query?', message: new MarkdownString('Runs a read-only query.') } },
 				{ id: 'mcp__database__query', displayName: 'Query', modelDescription: 'Query', source: ToolDataSource.Internal },
@@ -17683,6 +17725,41 @@ suite('ChatListRenderer', () => {
 				pending: context.carousel?.pendingCount ?? 0,
 				carouselHostsMcp: context.carousel?.hasToolInvocation(mcpTool.toolCallId) ?? false,
 			}, { toolParts: 1, confirmations: 1, pending: 1, carouselHostsMcp: false });
+		});
+
+		test('keeps the second approval for a native MCP tool inline after authentication', async () => {
+			const context = createConfirmationRenderer();
+			context.instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+				override getMcpServers() { return []; }
+			}());
+			const prepared = { invocationMessage: 'Query documentation', confirmationMessages: { title: 'Run the query?', message: 'Allow the MCP tool.' } };
+			const tool = new ChatToolInvocation(
+				prepared,
+				{ id: 'docs-query', displayName: 'Query', modelDescription: 'Query documentation', source: ToolDataSource.AgentHostMcp },
+				'query', undefined, {},
+			);
+			context.model.acceptResponseProgress(context.request, tool);
+			context.render();
+			const snapshot = () => ({
+				inline: [...context.template.value.querySelectorAll('.chat-confirmation-widget2 .monaco-button')].some(button => button.textContent?.trim() === 'Allow Once'),
+				carousel: context.carousel?.hasToolInvocation(tool.toolCallId) ?? false,
+			});
+			const first = snapshot();
+
+			IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction });
+			tool.setAuthenticationRequired({ id: 'docs', name: 'Documentation', resource: 'https://docs.example.com' });
+			context.render();
+			const authentication = context.template.value.textContent?.includes('MCP authentication required');
+			tool.setAuthenticationResolved();
+			tool.requestConfirmation(prepared);
+			await timeout(0);
+			context.render();
+
+			assert.deepStrictEqual({ first, authentication, second: snapshot() }, {
+				first: { inline: true, carousel: false },
+				authentication: true,
+				second: { inline: true, carousel: false },
+			});
 		});
 
 		test('respects read-only rendering and the carousel setting without approving hidden tools', () => {

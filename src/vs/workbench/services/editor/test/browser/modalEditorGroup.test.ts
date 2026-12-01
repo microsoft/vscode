@@ -9,18 +9,18 @@ import { timeout } from '../../../../../base/common/async.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { workbenchInstantiationService, registerTestEditor, TestFileEditorInput, createEditorParts, TestLayoutService } from '../../../../test/browser/workbenchTestServices.js';
-import { GroupsOrder, IEditorGroupsService, IModalEditorPart } from '../../common/editorGroupsService.js';
-import { EditorExtensions, EditorInputCapabilities, IEditorFactoryRegistry } from '../../../../common/editor.js';
+import { GroupsOrder, IEditorGroup, IEditorGroupsService, IModalEditorPart } from '../../common/editorGroupsService.js';
+import { EditorExtensions, EditorInputCapabilities, IEditorFactoryRegistry, IEditorOpenContext } from '../../../../common/editor.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IKeybindingService, IKeyboardEvent } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ResultKind, ResolutionResult } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { MockKeybindingService, MockScopableContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { SideBySideEditorInput } from '../../../../common/editor/sideBySideEditorInput.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { IEditorService, MODAL_GROUP, MODAL_GROUP_TYPE } from '../../common/editorService.js';
+import { IEditorService, MODAL_GROUP, MODAL_GROUP_TYPE, UseModalEditorMode } from '../../common/editorService.js';
 import { findGroup } from '../../common/editorGroupFinder.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -33,8 +33,15 @@ import { EditorPartModalCanMaximizeContext, EditorPartModalVisibleContext } from
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { CLOSE_MODAL_EDITOR_COMMAND_ID } from '../../../../browser/parts/editor/editorCommands.js';
 import { IWorkbenchLayoutService, Parts } from '../../../layout/browser/layoutService.js';
-import { Emitter } from '../../../../../base/common/event.js';
-import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { IEditorOptions, IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
+import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
+import { IEditorGroupView } from '../../../../browser/parts/editor/editor.js';
+import { EditorInput } from '../../../../common/editor/editorInput.js';
 
 class TestModalOptionsEditorInput extends TestFileEditorInput implements IModalEditorOptionsProvider {
 
@@ -51,6 +58,52 @@ class TestModalOptionsEditorInput extends TestFileEditorInput implements IModalE
 		this.modalEditorOptions = options;
 		this._onDidChangeModalEditorOptions.fire();
 	}
+}
+
+/** An editor whose content prefers a size, which its {@link TestFitToContentEditorPane} reports. */
+class TestFitToContentEditorInput extends TestModalOptionsEditorInput {
+
+	private readonly _onDidChangeContentSize = this._register(new Emitter<void>());
+	readonly onDidChangeContentSize = this._onDidChangeContentSize.event;
+
+	private _contentSize: { width: number; height: number } | undefined;
+	get contentSize() { return this._contentSize; }
+
+	setContentSize(size: { width: number; height: number }): void {
+		this._contentSize = size;
+		this._onDidChangeContentSize.fire();
+	}
+}
+
+class TestFitToContentEditorPane extends EditorPane {
+
+	private readonly _onDidChangePreferredContentSize = this._register(new Emitter<void>());
+	readonly onDidChangePreferredContentSize = this._onDidChangePreferredContentSize.event;
+
+	private readonly inputListener = this._register(new DisposableStore());
+
+	constructor(group: IEditorGroup, @IThemeService themeService: IThemeService, @IStorageService storageService: IStorageService) {
+		super('testFitToContentEditorPane', group, NullTelemetryService, themeService, storageService);
+	}
+
+	get preferredContentSize() {
+		return this.input instanceof TestFitToContentEditorInput ? this.input.contentSize : undefined;
+	}
+
+	override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+		await super.setInput(input, options, context, token);
+		this.inputListener.clear();
+		if (input instanceof TestFitToContentEditorInput) {
+			this.inputListener.add(input.onDidChangeContentSize(() => this._onDidChangePreferredContentSize.fire()));
+		}
+		this._onDidChangePreferredContentSize.fire();
+	}
+
+	/** The size the editor pane was last laid out with. */
+	lastLayoutSize: { width: number; height: number } | undefined;
+
+	protected createEditor(): void { }
+	layout(dimension: { width: number; height: number }): void { this.lastLayoutSize = { width: dimension.width, height: dimension.height }; }
 }
 
 class TestFloatingEditorLayoutService extends TestLayoutService {
@@ -1062,6 +1115,169 @@ suite('Modal Editor Group', () => {
 		});
 	});
 
+	suite('editors in header', () => {
+
+		class TestHeaderTabEditorInput extends TestFileEditorInput implements IModalEditorOptionsProvider {
+			constructor(private readonly name: string, private readonly showEditorsInHeader: boolean) {
+				super(URI.file(`foo/${name}`), TEST_EDITOR_INPUT_ID);
+			}
+			override getName(): string { return this.name; }
+			getModalEditorOptions(): IModalEditorOptions { return { showEditorsInHeader: this.showEditorsInHeader }; }
+		}
+
+		async function createModalEditorService(useModal: UseModalEditorMode) {
+			const instantiationService = workbenchInstantiationService({ contextKeyService: instantiationService => instantiationService.createInstance(MockScopableContextKeyService) }, disposables);
+			instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
+			const configurationService = new TestConfigurationService();
+			await configurationService.setUserConfiguration('workbench.editor.useModal', useModal);
+			instantiationService.stub(IConfigurationService, configurationService);
+			const parts = await createEditorParts(instantiationService, disposables);
+			instantiationService.stub(IEditorGroupsService, parts);
+			const editorService = disposables.add(instantiationService.createInstance(EditorService, undefined));
+			instantiationService.stub(IEditorService, editorService);
+			return { parts, editorService };
+		}
+
+		/** The tabs the header shows, with the selected one marked. */
+		function headerTabs(parts: IEditorGroupsService): string[] {
+			const header = (parts.activeModalEditorPart!.modalElement as HTMLElement).querySelector<HTMLElement>('.modal-editor-header')!;
+			if (!header.classList.contains('has-editor-tabs')) {
+				return [];
+			}
+			return Array.from(header.querySelectorAll<HTMLElement>('.modal-editor-tabs [role="tab"]'), tab => `${tab.textContent}${tab.getAttribute('aria-selected') === 'true' ? ' (selected)' : ''}`);
+		}
+
+		test('lists every editor of the group as a tab once one asks for it', async () => {
+			const { parts, editorService } = await createModalEditorService('some');
+			const models = disposables.add(new TestHeaderTabEditorInput('Models', true));
+			const routers = disposables.add(new TestHeaderTabEditorInput('Routers', true));
+			const other = disposables.add(new TestHeaderTabEditorInput('Other', false));
+			const snapshots: string[][] = [];
+
+			await editorService.openEditor(other, { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(models, { pinned: true, inactive: true }, MODAL_GROUP);
+			snapshots.push(headerTabs(parts));
+			const modalPart = parts.activeModalEditorPart!;
+			await modalPart.activeGroup.closeEditor(other);
+			snapshots.push(headerTabs(parts));
+			await editorService.openEditor(routers, { pinned: true, inactive: true }, MODAL_GROUP);
+			snapshots.push(headerTabs(parts));
+
+			// Selecting a tab shows its editor
+			const editorChanged = Event.toPromise(modalPart.activeGroup.onDidActiveEditorChange);
+			(modalPart.modalElement as HTMLElement).querySelectorAll<HTMLElement>('.modal-editor-tabs [role="tab"]')[1].click();
+			await editorChanged;
+			snapshots.push(headerTabs(parts), [modalPart.activeGroup.activeEditor!.getName()]);
+
+			assert.deepStrictEqual(snapshots, [
+				['Other (selected)', 'Models'],
+				[],
+				['Models (selected)', 'Routers'],
+				['Models', 'Routers (selected)'],
+				['Routers'],
+			]);
+
+			await modalPart.close();
+		});
+
+		test('a tab closes its editor, except the tab of an editor that asks for the tabs', async () => {
+			const { parts, editorService } = await createModalEditorService('some');
+
+			await editorService.openEditor(disposables.add(new TestHeaderTabEditorInput('Models', true)), { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(disposables.add(new TestHeaderTabEditorInput('models.json', false)), { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(disposables.add(new TestHeaderTabEditorInput('router.yaml', false)), { pinned: true }, MODAL_GROUP);
+			const modalPart = parts.activeModalEditorPart!;
+			const tabs = () => Array.from((modalPart.modalElement as HTMLElement).querySelectorAll<HTMLElement>('.modal-editor-tabs [role="tab"]'));
+			const closableTabs = () => tabs().map(tab => `${tab.textContent}${tab.querySelector('.modal-editor-tab-actions') ? ' (closable)' : ''}`);
+			const snapshots: string[][] = [closableTabs()];
+
+			// The close action closes its editor
+			let editorClosed = Event.toPromise(modalPart.activeGroup.onDidCloseEditor);
+			tabs()[1].querySelector<HTMLElement>('.modal-editor-tab-actions .action-label')!.click();
+			await editorClosed;
+			snapshots.push(closableTabs());
+
+			// So does a middle click
+			editorClosed = Event.toPromise(modalPart.activeGroup.onDidCloseEditor);
+			tabs()[1].dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+			await editorClosed;
+			snapshots.push(modalPart.activeGroup.editors.map(editor => editor.getName()));
+
+			assert.deepStrictEqual(snapshots, [
+				['Models', 'models.json (closable)', 'router.yaml (closable)'],
+				['Models', 'router.yaml (closable)'],
+				['Models'],
+			]);
+
+			await modalPart.close();
+		});
+
+		test('closing from a tab leaves pinned editors to middle clicks, other selected editors and the focus alone', async () => {
+			const { parts, editorService } = await createModalEditorService('some');
+			const models = disposables.add(new TestHeaderTabEditorInput('Models', true));
+			const json = disposables.add(new TestHeaderTabEditorInput('models.json', false));
+			const yaml = disposables.add(new TestHeaderTabEditorInput('router.yaml', false));
+			const notes = disposables.add(new TestHeaderTabEditorInput('notes.md', false));
+			await editorService.openEditor(models, { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(json, { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(notes, { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(yaml, { pinned: true }, MODAL_GROUP);
+			const modalPart = parts.activeModalEditorPart!;
+			const group = modalPart.activeGroup;
+			const tab = (name: string) => Array.from((modalPart.modalElement as HTMLElement).querySelectorAll<HTMLElement>('.modal-editor-tabs [role="tab"]')).find(tab => tab.textContent === name)!;
+			const names = () => group.editors.map(editor => editor.getName());
+			const snapshots: unknown[] = [];
+
+			// A pinned editor is kept from closing on a middle click, as in the tabs of an editor group
+			group.stickEditor(json);
+			tab('models.json').dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+			await timeout(0);
+			snapshots.push(names());
+			group.unstickEditor(json);
+
+			// A selection of several editors is not closed along with the editor of the tab
+			await group.setSelection(yaml, [models]);
+			const editorClosed = Event.toPromise(group.onDidCloseEditor);
+			tab('router.yaml').querySelector<HTMLElement>('.modal-editor-tab-actions .action-label')!.click();
+			await editorClosed;
+			snapshots.push(names());
+
+			// Closing an inactive editor keeps the focus on the active tab
+			await group.openEditor(models);
+			tab('Models').focus();
+			await group.closeEditor(json);
+			snapshots.push({ tabs: names(), focused: (modalPart.modalElement as HTMLElement).ownerDocument.activeElement?.textContent });
+
+			// Closing the last editor beside it hides the tabs, and the focus goes to the editor, still in the modal
+			tab('Models').focus();
+			let groupFocused = false;
+			const focusListener = (group as IEditorGroupView).onDidFocus(() => groupFocused = true);
+			await group.closeEditor(notes);
+			focusListener.dispose();
+			snapshots.push({ tabs: names(), groupFocused });
+
+			assert.deepStrictEqual(snapshots, [
+				['models.json', 'Models', 'notes.md', 'router.yaml'],
+				['models.json', 'Models', 'notes.md'],
+				{ tabs: ['Models', 'notes.md'], focused: 'Models' },
+				{ tabs: ['Models'], groupFocused: true },
+			]);
+
+			await modalPart.close();
+		});
+
+		test('leaves the tabs to the editor group when it shows them', async () => {
+			const { parts, editorService } = await createModalEditorService('all');
+
+			await editorService.openEditor(disposables.add(new TestHeaderTabEditorInput('Models', true)), { pinned: true }, MODAL_GROUP);
+			await editorService.openEditor(disposables.add(new TestHeaderTabEditorInput('Routers', true)), { pinned: true }, MODAL_GROUP);
+
+			assert.deepStrictEqual({ groupTabs: parts.activeModalEditorPart!.partOptions.showTabs, headerTabs: headerTabs(parts) }, { groupTabs: 'multiple', headerTabs: [] });
+
+			await parts.activeModalEditorPart!.close();
+		});
+	});
+
 	test('modal editor part editors can be moved to another group', async () => {
 		const instantiationService = workbenchInstantiationService({ contextKeyService: instantiationService => instantiationService.createInstance(MockScopableContextKeyService) }, disposables);
 		instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
@@ -1155,11 +1371,14 @@ suite('Modal Editor Group', () => {
 
 	suite('modal editor options', () => {
 
-		async function createParts(useModal: string, useScopedContextKeys = false) {
+		async function createParts(useModal: string, useScopedContextKeys = false, configuration?: { [key: string]: unknown }) {
 			const instantiationService = workbenchInstantiationService({ contextKeyService: instantiationService => useScopedContextKeys ? disposables.add(new ContextKeyService(new TestConfigurationService())) : instantiationService.createInstance(MockScopableContextKeyService) }, disposables);
 			instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
 			const configurationService = new TestConfigurationService();
 			await configurationService.setUserConfiguration('workbench.editor.useModal', useModal);
+			for (const key in configuration) {
+				await configurationService.setUserConfiguration(key, configuration[key]);
+			}
 			instantiationService.stub(IConfigurationService, configurationService);
 			Memento.clear(StorageScope.PROFILE); // start from the default modal size, position and maximized state
 			const parts = await createEditorParts(instantiationService, disposables);
@@ -1172,6 +1391,17 @@ suite('Modal Editor Group', () => {
 		function createInput(options: IModalEditorOptions): TestModalOptionsEditorInput {
 			const input = disposables.add(new TestModalOptionsEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID));
 			input.setModalEditorOptions(options);
+
+			return input;
+		}
+
+		function createFitToContentInput(contentSize: { width: number; height: number } | undefined): TestFitToContentEditorInput {
+			disposables.add(Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(TestFitToContentEditorPane, 'testFitToContentEditorPane', 'Test Fit To Content Editor'), [new SyncDescriptor(TestFitToContentEditorInput)]));
+			const input = disposables.add(new TestFitToContentEditorInput(URI.file('foo/fit'), TEST_EDITOR_INPUT_ID));
+			input.setModalEditorOptions({ fitToContent: true });
+			if (contentSize) {
+				input.setContentSize(contentSize);
+			}
 
 			return input;
 		}
@@ -1236,14 +1466,14 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
-		test('an editor with a content size fits and centers the modal, and fits it again when the size changes', async () => {
+		test('an editor that fits its content fits and centers the modal, and fits it again when its editor pane reports a new size', async () => {
 			const { parts } = await createParts('some');
 			const modalPart = await parts.createModalEditorPart({ position: { left: 10, top: 20 } });
-			const input = createInput({ contentSize: { width: 500, height: 300 } });
+			const input = createFitToContentInput({ width: 500, height: 300 });
 
 			await modalPart.activeGroup.openEditor(input, { pinned: true });
 			const initialBounds = getModalBounds(modalPart);
-			input.setModalEditorOptions({ contentSize: { width: 600, height: 340 } });
+			input.setContentSize({ width: 600, height: 340 });
 
 			assert.deepStrictEqual({ initialBounds, changedBounds: getModalBounds(modalPart) }, {
 				initialBounds: { left: '149px', top: '132.5px', width: '502px', height: '335px' },
@@ -1264,23 +1494,121 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
-		test('an editor with a content size below the minimum size centers the modal at its minimum size', async () => {
+		test('an editor that fits content below the minimum size centers the modal at its minimum size', async () => {
 			const { parts } = await createParts('some');
 			const modalPart = await parts.createModalEditorPart();
 
-			await modalPart.activeGroup.openEditor(createInput({ contentSize: { width: 300, height: 200 } }), { pinned: true });
+			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 300, height: 200 }), { pinned: true });
 
 			assert.deepStrictEqual(getModalBounds(modalPart), { left: '200px', top: '150px', width: '400px', height: '300px' });
 
 			await modalPart.close();
 		});
 
-		test('an editor with a content size shows the modal at its minimum size at the top left of a window smaller than that', async () => {
+		test('an editor that fits its content gets its size for the editor pane, next to the modal sidebar and below the editor tabs', async () => {
+			const { parts } = await createParts('all');
+			const modalPart = await parts.createModalEditorPart({ sidebar: { sidebarWidth: 200, render: () => toDisposable(() => { }) } });
+
+			const otherInput = createTestFileEditorInput(URI.file('foo/default'), TEST_EDITOR_INPUT_ID);
+			await modalPart.activeGroup.openEditor(otherInput, { pinned: true });
+			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 500, height: 300 }), { pinned: true });
+			const pane = modalPart.activeGroup.activeEditorPane as TestFitToContentEditorPane;
+			const withTabs = pane.lastLayoutSize;
+			await modalPart.activeGroup.closeEditor(otherInput);
+
+			assert.deepStrictEqual({ withTabs, withoutTabs: pane.lastLayoutSize }, { withTabs: { width: 500, height: 300 }, withoutTabs: { width: 500, height: 300 } });
+
+			await modalPart.close();
+		});
+
+		test('an editor that fits its content keeps its size when its editor group adds a row of tabs', async () => {
+			const { parts } = await createParts('all', false, { 'workbench': { editor: { useModal: 'all', pinnedTabsOnSeparateRow: true } } });
+			const modalPart = await parts.createModalEditorPart();
+
+			const otherInput = createTestFileEditorInput(URI.file('foo/default'), TEST_EDITOR_INPUT_ID);
+			await modalPart.activeGroup.openEditor(otherInput, { pinned: true });
+			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 500, height: 300 }), { pinned: true });
+			const pane = modalPart.activeGroup.activeEditorPane as TestFitToContentEditorPane;
+			const groupView = modalPart.activeGroup as IEditorGroupView;
+			const titleHeight = groupView.titleHeight.total;
+			modalPart.activeGroup.stickEditor(otherInput);
+			await new Promise(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(resolve))); // the tabs lay out in an animation frame
+
+			assert.deepStrictEqual({ addedRow: groupView.titleHeight.total > titleHeight, size: pane.lastLayoutSize }, { addedRow: true, size: { width: 500, height: 300 } });
+
+			await modalPart.close();
+		});
+
+		test('an editor that fits its content keeps the width of the modal sidebar when the content is narrower than the modal minimum', async () => {
+			const { parts } = await createParts('some');
+			const modalPart = await parts.createModalEditorPart({ sidebar: { render: () => toDisposable(() => { }) } });
+
+			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 300, height: 300 }), { pinned: true });
+			const sidebar = (modalPart.modalElement as HTMLElement).querySelector<HTMLElement>('.modal-editor-sidebar')!;
+
+			assert.deepStrictEqual({ sidebarWidth: sidebar.style.width, modalWidth: getModalBounds(modalPart).width }, { sidebarWidth: '260px', modalWidth: '562px' });
+
+			await modalPart.close();
+		});
+
+		test('a modal editor that does not fit its content narrows the sidebar that an editor fitting its content made wider than it', async () => {
+			const { instantiationService, parts } = await createParts('all');
+			(instantiationService.get(IWorkbenchLayoutService) as TestLayoutService).mainContainerDimension = { width: 1800, height: 900 };
+			const modalPart = await parts.createModalEditorPart({ sidebar: { render: () => toDisposable(() => { }) } });
+			const sidebar = (modalPart.modalElement as HTMLElement).querySelector<HTMLElement>('.modal-editor-sidebar')!;
+
+			const otherInput = createTestFileEditorInput(URI.file('foo/default'), TEST_EDITOR_INPUT_ID);
+			await modalPart.activeGroup.openEditor(otherInput, { pinned: true });
+			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 300, height: 300 }), { pinned: true });
+
+			// Drag the sidebar sash as far right as the fitted modal lets it go
+			const sash = sidebar.parentElement!.querySelector<HTMLElement>(':scope > .monaco-sash.vertical')!;
+			sash.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 0, clientY: 0 }));
+			mainWindow.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, button: 0, clientX: 2000, clientY: 0 }));
+			mainWindow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, clientX: 2000, clientY: 0 }));
+			const fittedSidebarWidth = sidebar.style.width;
+			await modalPart.activeGroup.openEditor(otherInput);
+
+			assert.deepStrictEqual({ fittedSidebarWidth, sidebarWidth: sidebar.style.width }, { fittedSidebarWidth: '1498px', sidebarWidth: '260px' });
+
+			await modalPart.close();
+		});
+
+		test('an editor that fits its content centers the modal at the default size until its editor pane reports a size, then fits it', async () => {
+			const { parts } = await createParts('some');
+			const modalPart = await parts.createModalEditorPart({ position: { left: 10, top: 20 } });
+			const input = createFitToContentInput(undefined);
+
+			await modalPart.activeGroup.openEditor(input, { pinned: true });
+			const initialBounds = getModalBounds(modalPart);
+			input.setContentSize({ width: 500, height: 300 });
+
+			assert.deepStrictEqual({ initialBounds, fittedBounds: getModalBounds(modalPart) }, {
+				initialBounds: { left: '80px', top: '60px', width: '640px', height: '480px' },
+				fittedBounds: { left: '149px', top: '132.5px', width: '502px', height: '335px' }
+			});
+
+			await modalPart.close();
+		});
+
+		test('an editor that fits its content without a reported size shows the modal at its minimum size at the top left of a window smaller than that', async () => {
 			const { instantiationService, parts } = await createParts('some');
 			(instantiationService.get(IWorkbenchLayoutService) as TestLayoutService).mainContainerDimension = { width: 350, height: 250 };
 			const modalPart = await parts.createModalEditorPart();
 
-			await modalPart.activeGroup.openEditor(createInput({ contentSize: { width: 300, height: 200 } }), { pinned: true });
+			await modalPart.activeGroup.openEditor(createFitToContentInput(undefined), { pinned: true });
+
+			assert.deepStrictEqual(getModalBounds(modalPart), { left: '0px', top: '0px', width: '400px', height: '300px' });
+
+			await modalPart.close();
+		});
+
+		test('an editor that fits its content shows the modal at its minimum size at the top left of a window smaller than that', async () => {
+			const { instantiationService, parts } = await createParts('some');
+			(instantiationService.get(IWorkbenchLayoutService) as TestLayoutService).mainContainerDimension = { width: 350, height: 250 };
+			const modalPart = await parts.createModalEditorPart();
+
+			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 300, height: 200 }), { pinned: true });
 
 			assert.deepStrictEqual(getModalBounds(modalPart), { left: '0px', top: '0px', width: '400px', height: '300px' });
 

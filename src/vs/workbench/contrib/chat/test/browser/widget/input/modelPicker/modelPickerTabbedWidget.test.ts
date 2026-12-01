@@ -189,6 +189,7 @@ suite('TabbedModelPicker', () => {
 		comparisonModels?: ILanguageModelChatMetadataAndIdentifier[];
 		localModels?: IModelPickerLocalModels;
 		onCreateModelRouter?: () => void;
+		onEditModelRouter?: (file: URI) => void;
 	} = {}) {
 		const container = dom.append(document.body, dom.$('.monaco-workbench.monaco-reduce-motion'));
 		container.style.cssText = '--vscode-spacing-size60: 6px; --vscode-spacing-size160: 16px; --vscode-spacing-size200: 20px; --vscode-spacing-size280: 28px;';
@@ -315,6 +316,7 @@ suite('TabbedModelPicker', () => {
 			onTogglePin: (id, pinned) => { if (pinned) { pins.push(id); } },
 			onManageModels: () => { },
 			onCreateModelRouter: options.onCreateModelRouter,
+			onEditModelRouter: options.onEditModelRouter,
 			onDidToggleOtherModels: () => { },
 			onDidSearch: () => { },
 			onConfigurationChanged: (...change) => configurationChanges.push(change),
@@ -1608,6 +1610,19 @@ suite('TabbedModelPicker', () => {
 			opened: [{ resource }],
 			visible: false,
 		});
+	});
+
+	test('a model router\'s Details open the router where routers are changed, when the chat offers that', () => {
+		const resource = URI.file('/routers/daily.model-router.yaml');
+		const router: ILanguageModelChatMetadataAndIdentifier = {
+			identifier: 'copilot/model-router:daily',
+			metadata: { ...model('Daily Driver', false).metadata, id: 'model-router:daily', detailsResource: resource, modelRouterRoutes: [{ model: 'First' }] },
+		};
+		const edited: string[] = [];
+		const { popup, picker, openedEditors } = createPicker({ models: [...models, router], selectedModelId: router.identifier, onEditModelRouter: file => edited.push(file.toString()) });
+		openDetails(popup, 'Daily Driver');
+		element(popup, '.chat-model-card-definition-file a').click();
+		assert.deepStrictEqual({ edited, opened: openedEditors, visible: picker.isVisible }, { edited: [resource.toString()], opened: [], visible: false });
 	});
 
 	test('required models without a source still explain the restriction', () => {

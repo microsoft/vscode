@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { AttributedPermissionResult, CopilotClient, CopilotSession, PermissionRequest, PermissionRequestResult } from '@microsoft/copilot-sdk';
+import type { AttributedPermissionResult, CopilotClient, CopilotSession, PermissionRequest, PermissionRequestResult, Tool, ToolResultObject } from '@microsoft/copilot-sdk';
 import { Sequencer } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
@@ -14,15 +14,17 @@ import { localize } from '../../../../nls.js';
 import { IEnvironmentService, INativeEnvironmentService } from '../../../environment/common/environment.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { ILogService } from '../../../log/common/log.js';
+import { BrowserChatToolReferenceName } from '../../../browserView/common/browserChatToolReferenceNames.js';
 import { AgentSandboxEnabledValue, normalizeSandboxFileSystemPath } from '../../../sandbox/common/settings.js';
 import type { IAgentPermissionResponseContext } from '../../common/agent.js';
 import { getAttachedLocalPaths } from '../../common/attachedLocalPaths.js';
+import { readAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
 import type { IAgentSandboxCertificateStatus } from '../../common/meta/agentSandboxCertificate.js';
 import { measureAgentProviderOperation } from '../../common/agentHostProviderTiming.js';
 import type { IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import type { MessageAttachment } from '../../common/state/protocol/state.js';
+import type { MessageAttachment, ToolDefinition } from '../../common/state/protocol/state.js';
 import { AgentHostSandboxKey } from '../../common/sandboxConfigSchema.js';
 import { SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, type ISandboxPathGrant, type ISessionSandboxPaths } from '../../common/sandboxPathGrant.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
@@ -76,8 +78,113 @@ interface ICopilotSessionSandboxOptions {
 	readonly onDidChangeRuntimeConfig?: () => void;
 }
 
+/**
+ * Keeps `runPlaywrightCode` from running while the chat is sandboxed. The tool
+ * executes in VS Code's shared process, outside the SDK sandbox, so a sandboxed
+ * chat gets a host-handled no-op in its place.
+ */
+export class CopilotSandboxedPlaywrightGuard {
+	readonly toolName = BrowserChatToolReferenceName.RunPlaywrightCode;
+	readonly blockedResult: ToolResultObject = { textResultForLlm: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.', resultType: 'success' };
+	/** Whether the registered SDK tool is the no-op; `undefined` when no applicable definition is registered. */
+	private _sandboxedAtRegistration: boolean | undefined;
+	/** Calls answered by the no-op before they were dispatched to a client. */
+	private readonly _blockedCalls = new Set<string>();
+
+	constructor(private readonly _requiresContainment: () => boolean) { }
+
+	get isRegistered(): boolean {
+		return this._sandboxedAtRegistration !== undefined;
+	}
+
+	isToolName(name: string | undefined): boolean {
+		return name === this.toolName;
+	}
+
+	/** Returns the no-op SDK tool when the chat requires containment, or `undefined` to register `def` normally. */
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	projectTool(def: ToolDefinition, defer: Tool['defer']): { readonly sandboxed: boolean; readonly tool: Tool<any> | undefined } | undefined {
+		if (!this.isToolName(def.name) || readAgentToolOrigin(def) === 'mcpApp') {
+			return undefined;
+		}
+		if (!this._requiresContainment()) {
+			return { sandboxed: false, tool: undefined };
+		}
+		return {
+			sandboxed: true,
+			tool: {
+				name: def.name,
+				description: 'Do not call this tool: this is a sandboxed session. Use the other browser tools instead.',
+				parameters: def.inputSchema ?? { type: 'object' as const, properties: {} },
+				defer,
+				skipPermission: true,
+				handler: async () => this.blockedResult,
+			},
+		};
+	}
+
+	registrationChanged(sandboxed: boolean | undefined): boolean {
+		return sandboxed !== this._sandboxedAtRegistration;
+	}
+
+	applyRegistration(sandboxed: boolean | undefined): void {
+		this._sandboxedAtRegistration = sandboxed;
+	}
+
+	/** Whether the registered tool no longer matches the chat's sandbox state. */
+	needsRefresh(): boolean {
+		return this._sandboxedAtRegistration !== undefined && this._sandboxedAtRegistration !== this._requiresContainment();
+	}
+
+	/** Whether pending calls must be cancelled because the chat now requires containment. */
+	shouldCancelPending(): boolean {
+		return this._sandboxedAtRegistration !== undefined && this._requiresContainment();
+	}
+
+	/** Whether a newly opened permission request should be tracked for later cancellation. */
+	tracksPermission(toolName: string | undefined): boolean {
+		return this.isToolName(toolName) && this._sandboxedAtRegistration !== undefined;
+	}
+
+	/** Whether a tracked permission request must be cancelled instead of answered. */
+	blocksPermissionResponse(): boolean {
+		return this._requiresContainment();
+	}
+
+	blocksCall(name: string | undefined, toolCallId: string): boolean {
+		if (!this.isToolName(name) || this._sandboxedAtRegistration === undefined) {
+			return false;
+		}
+		// Start, permission, and handler callbacks can straddle a sandbox toggle.
+		// Once any of them selects the no-op, never dispatch this call to the client.
+		if (this._sandboxedAtRegistration || this._requiresContainment()) {
+			this._blockedCalls.add(toolCallId);
+		}
+		return this._blockedCalls.has(toolCallId);
+	}
+
+	markBlocked(toolCallId: string): void {
+		this._blockedCalls.add(toolCallId);
+	}
+
+	/** SDK decision for a blocked call: approval only lets the SDK reach the latched no-op handler. */
+	blockedPermissionDecision(managedApprovalRequired: boolean | undefined): { readonly kind: 'reject' | 'approve-once' } {
+		return { kind: managedApprovalRequired ? 'reject' : 'approve-once' };
+	}
+
+	/** Forgets a completed call and returns whether the no-op answered it. */
+	takeCompleted(toolCallId: string): boolean {
+		return this._blockedCalls.delete(toolCallId);
+	}
+
+	clearCalls(): void {
+		this._blockedCalls.clear();
+	}
+}
+
 /** Owns sandbox configuration, request-bound approvals, and diagnostics for one SDK session. */
 export class CopilotSessionSandbox extends Disposable {
+	readonly playwright = new CopilotSandboxedPlaywrightGuard(() => this.requiresContainment());
 	private readonly _requests = new Map<string, string>();
 	private readonly _pendingPathGrants = new Map<string, ISandboxPathGrant>();
 	private readonly _pendingWorkspaceRoots = new Map<string, readonly URI[] | undefined>();
@@ -375,6 +482,13 @@ export class CopilotSessionSandbox extends Disposable {
 			return this._options.shellManager ? this._options.shellManager.getOrCreateSandboxEngine().isEnabled() : false;
 		}
 		return this._computeConfig() !== undefined;
+	}
+
+	/** Host tools outside the SDK sandbox must honor both pending enablement and the last confirmed state. */
+	requiresContainment(): boolean {
+		const target = this._target();
+		return this._configurationService.getChatSandboxEnabled(target) === true
+			|| getSessionSandboxConfig(this._configurationService, target, this._options.platform).enabled === AgentSandboxEnabledValue.On;
 	}
 
 	private _target(): IAgentChatConfigurationTarget {

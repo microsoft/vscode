@@ -43,6 +43,7 @@ import { ChatOriginKind, getChatCapabilities, IChat, isActiveSessionStatus, isSe
 import { ISessionChangesStatsCache, readChatChangesStats, readSessionChangesStats } from '../../../services/sessions/common/sessionChangesStatsCache.js';
 import { getCanvasReferenceKey } from '../../../common/canvasReference.js';
 import { IPaneViewState } from '../../../services/sessions/common/sessionPane.js';
+import { getSessionPullRequests } from './github/sessionGitHubReferences.js';
 
 /**
  * The set of session context keys bound to a single {@link IContextKeyService}.
@@ -184,8 +185,7 @@ function setSessionContextKeysUnbuffered(session: ISession | undefined, contextK
 	const cachedFiles = !changesReported && session ? changesStatsCache?.get(session.sessionId, reader)?.files ?? 0 : 0;
 	keys.hasCachedChanges.set(!worktreePending && cachedFiles > 0);
 
-	const pullRequest = session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)?.pullRequest;
-	keys.hasPullRequest.set(!!pullRequest);
+	keys.hasPullRequest.set(getSessionPullRequests(session, reader).length > 0);
 
 	const issues = session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)?.issues;
 	keys.hasIssues.set(!!issues?.length);

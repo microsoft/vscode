@@ -7,6 +7,8 @@ export const enum AgentSystemNotificationKind {
 	/** A content-free milestone in a HydraFusion workflow. */
 	FusionProgress = 'fusionProgress',
 	WorktreeCreationFailure = 'worktreeCreationFailure',
+	/** The session's worktree was checked out with Git LFS pointer files, because `git-lfs` could not be run. */
+	WorktreeGitLfsUnavailable = 'worktreeGitLfsUnavailable',
 	/** The session successfully changed to a requested workspace. */
 	WorkspaceTransition = 'workspaceTransition',
 	/** An automatic approval review did not finish before its deadline. */
@@ -33,6 +35,8 @@ export const enum AgentSystemNotificationKind {
 	ManagedPluginPreparationFailure = 'managedPluginPreparationFailure',
 	/** A note from the model router about what it did for this turn. */
 	ModelRouterSuggestion = 'modelRouterSuggestion',
+	/** Part of what a model router sent its decision model: a summary line, and details that open under it. */
+	ModelRouterDecisionDetail = 'modelRouterDecisionDetail',
 	/** Something a user-configured hook did, or that happened to it; see {@link IAgentSystemNotificationHookMeta}. */
 	Hook = 'hook',
 }
@@ -78,10 +82,12 @@ export const enum AgentSystemNotificationSeverity {
 export type AgentFusionProgressStatus = 'selected' | 'completed' | 'failed' | 'cancelled' | 'degraded';
 const fusionStatuses: ReadonlySet<string> = new Set(['selected', 'completed', 'failed', 'cancelled', 'degraded']);
 const VSCODE_FUSION_MODEL_META_KEY = 'vscode.chat.fusionModel';
+const VSCODE_FUSION_FALLBACK_MODEL_META_KEY = 'vscode.chat.fusionFallbackModel';
 
 const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.FusionProgress,
 	AgentSystemNotificationKind.WorktreeCreationFailure,
+	AgentSystemNotificationKind.WorktreeGitLfsUnavailable,
 	AgentSystemNotificationKind.WorkspaceTransition,
 	AgentSystemNotificationKind.AutomaticApprovalReviewTimedOut,
 	AgentSystemNotificationKind.AutomaticApprovalReviewAborted,
@@ -95,6 +101,7 @@ const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.ByokToolLimitExceeded,
 	AgentSystemNotificationKind.ManagedPluginPreparationFailure,
 	AgentSystemNotificationKind.ModelRouterSuggestion,
+	AgentSystemNotificationKind.ModelRouterDecisionDetail,
 	AgentSystemNotificationKind.Hook,
 ]);
 
@@ -110,6 +117,8 @@ export interface IAgentSystemNotificationMeta {
 	readonly fusionStatus?: AgentFusionProgressStatus;
 	/** The HydraFusion model that ran the workflow, e.g. HydraFusion Max, for turns that don't name it themselves. */
 	readonly fusionModel?: string;
+	/** The model that a Copilot Fusion routing fell back to when it failed. The notice names it by this id. */
+	readonly fusionFallbackModel?: string;
 	/** The hook a {@link AgentSystemNotificationKind.Hook} notification reports. */
 	readonly hook?: IAgentSystemNotificationHookMeta;
 }
@@ -130,6 +139,7 @@ export function readAgentSystemNotificationMeta(source: IHasSystemNotificationMe
 	const workspaceKind = meta.workspaceKind;
 	const fusionStatus = meta.fusionStatus;
 	const fusionModel = meta[VSCODE_FUSION_MODEL_META_KEY];
+	const fusionFallbackModel = meta[VSCODE_FUSION_FALLBACK_MODEL_META_KEY];
 	const hook = readHookMeta(meta.hook);
 	return {
 		kind: typeof kind === 'string' && knownKinds.has(kind) ? kind as AgentSystemNotificationKind : undefined,
@@ -138,6 +148,7 @@ export function readAgentSystemNotificationMeta(source: IHasSystemNotificationMe
 		workspaceName: typeof meta.workspaceName === 'string' ? meta.workspaceName : undefined,
 		fusionStatus: typeof fusionStatus === 'string' && fusionStatuses.has(fusionStatus) ? fusionStatus as AgentFusionProgressStatus : undefined,
 		...(typeof fusionModel === 'string' && fusionModel ? { fusionModel } : {}),
+		...(typeof fusionFallbackModel === 'string' && fusionFallbackModel ? { fusionFallbackModel } : {}),
 		...(hook ? { hook } : {}),
 	};
 }
@@ -160,10 +171,11 @@ function readHookMeta(value: unknown): IAgentSystemNotificationHookMeta | undefi
 
 /** Serializes Agent Host system-notification metadata for the open protocol bag. */
 export function toAgentSystemNotificationMeta(meta: IAgentSystemNotificationMeta): Record<string, unknown> {
-	const { fusionModel, ...rest } = meta;
+	const { fusionModel, fusionFallbackModel, ...rest } = meta;
 	return {
 		...rest,
 		...(fusionModel !== undefined ? { [VSCODE_FUSION_MODEL_META_KEY]: fusionModel } : {}),
+		...(fusionFallbackModel !== undefined ? { [VSCODE_FUSION_FALLBACK_MODEL_META_KEY]: fusionFallbackModel } : {}),
 	};
 }
 

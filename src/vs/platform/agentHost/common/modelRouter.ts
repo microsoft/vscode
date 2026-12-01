@@ -4,17 +4,21 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../base/common/buffer.js';
+import { equals } from '../../../base/common/objects.js';
 import { joinPath } from '../../../base/common/resources.js';
+import { isDefined } from '../../../base/common/types.js';
 import type { URI } from '../../../base/common/uri.js';
-import { parse, type YamlNode, type YamlParseError, type YamlScalarNode } from '../../../base/common/yaml.js';
+import { parse, type YamlMapNode, type YamlNode, type YamlParseError, type YamlScalarNode } from '../../../base/common/yaml.js';
 import type { IAgentModelInfo } from './agent.js';
 import { readAgentModelByokIdentifier } from './agentModelByokMeta.js';
 import { ContextSizeConfigKey } from './agentModelConfiguration.js';
 import { readAgentModelNoticesMeta } from './agentModelNotices.js';
 import { isAgentModelExperimental, type IAgentModelRouterRoute } from './meta/agentModelMeta.js';
+import { readUsageInfoMeta } from './meta/agentUsageMeta.js';
 import { isCopilotHydraFusionModelId } from './copilotCliConfig.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from './reasoningEffort.js';
 import { PolicyState } from './state/protocol/channels-root/state.js';
+import type { ChatState, ModelSelection } from './state/protocol/state.js';
 
 /*
  * A model router picks the model for each turn of a chat from models the user chose, by asking a
@@ -62,8 +66,6 @@ import { PolicyState } from './state/protocol/channels-root/state.js';
  * shared YAML parser is lenient about malformed input.
  */
 
-/** The decision model that routes turns. */
-export const MODEL_ROUTER_DECISION_MODEL = 'gpt-6-luna-decisions';
 /** The runtime flag that turns on `decisions.ask`. */
 export const DecisionsApiFeatureFlag = 'DECISIONS_API';
 
@@ -95,7 +97,10 @@ const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export type ModelRouterEffortLevel = typeof reasoningEffortLevels[number];
 /** `auto` lets the router pick reasoning effort, `off` leaves it alone, and a level always uses that level. */
 export type ModelRouterEffort = 'auto' | 'off' | ModelRouterEffortLevel;
-/** `first-turn` (the default) routes once and keeps that model; `auto` re-routes every turn but keeps the current model in long chats. */
+/**
+ * `first-turn` (the default) routes once and keeps that model; `auto` routes every turn, and moves the chat when a message starts work that fits another route.
+ * A router file writes these as `switching: false` and `switching: true`.
+ */
 export type ModelRouterSwitching = 'auto' | 'first-turn';
 /** `long` is a model's larger context window, where it offers one; `default` is its standard one. */
 export type ModelRouterContextSize = 'default' | 'long';
@@ -158,10 +163,55 @@ interface IRange {
 	readonly endOffset: number;
 }
 
-const topLevelKeys = new Set(['version', 'name', 'display-name', 'description', 'effort', 'context-size', 'switching', 'guidance', 'routes']);
+/** A key of a router file or of one of its routes, as an editor offers it. */
+export interface IModelRouterKey {
+	readonly name: string;
+	/** The values the key takes, when it takes one of a fixed set. */
+	readonly values?: readonly string[];
+	/** Whether the value is a list, written on the lines below the key. */
+	readonly isList?: boolean;
+}
+
+const routerEfforts: readonly ModelRouterEffort[] = ['auto', 'off', ...reasoningEffortLevels];
+const contextSizes: readonly ModelRouterContextSize[] = ['default', 'long'];
+const switchingValues: readonly string[] = ['false', 'true'];
+/** How a router file writes `switching`. */
+function switchingText(switching: ModelRouterSwitching): string {
+	return String(switching === 'auto');
+}
+/** What a router file's `switching` value says. `auto` and `first-turn` are how earlier versions wrote `true` and `false`. */
+function readSwitching(value: string | undefined): ModelRouterSwitching | undefined {
+	const enabled = value?.toLowerCase();
+	return enabled === 'true' || value === 'auto' ? 'auto' : enabled === 'false' || value === 'first-turn' ? 'first-turn' : undefined;
+}
+
+/** The keys at the top of a router file. */
+export const modelRouterKeys: readonly IModelRouterKey[] = [
+	{ name: 'version', values: [String(MODEL_ROUTER_VERSION)] },
+	{ name: 'name' },
+	{ name: 'display-name' },
+	{ name: 'description' },
+	{ name: 'effort', values: routerEfforts },
+	{ name: 'context-size', values: contextSizes },
+	{ name: 'switching', values: switchingValues },
+	{ name: 'guidance' },
+	{ name: 'routes', isList: true },
+];
+/** The keys of a route. */
+export const modelRouterRouteKeys: readonly IModelRouterKey[] = [
+	{ name: 'name' },
+	{ name: 'model' },
+	{ name: 'when' },
+	{ name: 'examples', isList: true },
+	{ name: 'effort', values: reasoningEffortLevels },
+	{ name: 'context-size', values: contextSizes },
+	{ name: 'guidance' },
+];
+
+const topLevelKeys = new Set(modelRouterKeys.map(key => key.name));
 /** Keys the format reserves for later versions; a router using them still loads. */
 const reservedTopLevelKeys = new Set(['subagents', 'phases', 'mid-turn']);
-const routeKeys = new Set(['name', 'model', 'when', 'examples', 'effort', 'context-size', 'guidance']);
+const routeKeys = new Set(modelRouterRouteKeys.map(key => key.name));
 /** Keys of the preview format, which wrote named routes as `playbooks` with `roles`. */
 const removedTopLevelKeys = new Map([
 	['playbooks', 'Write `playbooks` as `routes`: a list where each route has `model` and `when`, and can have a `name` and `guidance`.'],
@@ -169,7 +219,6 @@ const removedTopLevelKeys = new Map([
 ]);
 /** The most guidance a route gives its main agent: it is part of every request of the chat. */
 const MAX_ROUTE_GUIDANCE_CHARS = 4000;
-const effortLevels: ReadonlySet<string> = new Set(reasoningEffortLevels);
 
 /** The router name a file name implies: `daily-driver.model-router.yaml` → `daily-driver`. */
 export function modelRouterNameFromFileName(fileName: string): string | undefined {
@@ -178,12 +227,365 @@ export function modelRouterNameFromFileName(fileName: string): string | undefine
 	return suffix ? fileName.slice(0, -suffix.length) : undefined;
 }
 
+/** The router name a display name implies: `Daily Driver` → `daily-driver`. Empty when it has no letters or digits. */
+export function modelRouterNameFromDisplayName(displayName: string): string {
+	return displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+/** The file of a new router named `name` in `folder`. */
+export function modelRouterFile(folder: URI, name: string): URI {
+	return joinPath(folder, `${name}${MODEL_ROUTER_FILE_SUFFIXES[0]}`);
+}
+
+/**
+ * What a router file is written from: a router as {@link parseModelRouter} reads one, where what has a default can be
+ * left out. The `name` is for a router whose name is not its file's.
+ */
+type IModelRouterDraft = Pick<IModelRouter, 'description' | 'routes'> & Partial<Pick<IModelRouter, 'name' | 'displayName' | 'effort' | 'contextSize' | 'switching' | 'guidance'>>;
+
+/**
+ * The text of a router file for `draft`. {@link parseModelRouter} reads the same router back from it, so a router
+ * can be read, changed and written again. Comments and keys the format does not know are not part of a router.
+ */
+export function writeModelRouter(draft: IModelRouterDraft): string {
+	const lines = [
+		`version: ${MODEL_ROUTER_VERSION}`,
+		...routerProperties(draft, '').map(yamlProperty),
+		'routes:',
+		...draft.routes.map(route => routeText(route, '  - ', '    ')),
+	];
+	return `${lines.join('\n')}\n`;
+}
+
+/** A key and the text of its value. A value that starts with a line break, a list, is written on the lines below the key. */
+type YamlProperty = readonly [key: string, value: string];
+
+function yamlProperty([key, value]: YamlProperty): string {
+	return `${key}:${value.startsWith('\n') ? '' : ' '}${value}`;
+}
+
+/** The keys of a router file other than `version` and `routes`, for keys `indent` into their lines. */
+function routerProperties(draft: Omit<IModelRouterDraft, 'routes'>, indent: string): YamlProperty[] {
+	const properties: YamlProperty[] = [];
+	if (draft.name) {
+		properties.push(['name', draft.name]);
+	}
+	if (draft.displayName) {
+		properties.push(['display-name', yamlText(draft.displayName)]);
+	}
+	properties.push(['description', yamlText(draft.description, `${indent}  `)]);
+	// What the parser assumes for a missing key is left out.
+	if (draft.effort && draft.effort !== 'auto') {
+		properties.push(['effort', draft.effort]);
+	}
+	if (draft.contextSize) {
+		properties.push(['context-size', draft.contextSize]);
+	}
+	if (draft.switching && draft.switching !== 'first-turn') {
+		properties.push(['switching', switchingText(draft.switching)]);
+	}
+	if (draft.guidance) {
+		properties.push(['guidance', yamlText(draft.guidance, `${indent}  `)]);
+	}
+	return properties;
+}
+
+/** The keys of a route, for keys `indent` into their lines. */
+function routeProperties(route: IModelRouterRoute, indent: string): YamlProperty[] {
+	const valueIndent = `${indent}  `;
+	const properties: YamlProperty[] = [];
+	if (route.name) {
+		properties.push(['name', route.name]);
+	}
+	// Several models are a list in preference order, on one line.
+	properties.push(['model', route.models.length === 1 ? yamlText(route.models[0]) : `[${route.models.map(model => /^[\w.:/@-]+$/.test(model) ? model : JSON.stringify(model)).join(', ')}]`]);
+	if (route.effort) {
+		properties.push(['effort', route.effort]);
+	}
+	if (route.contextSize) {
+		properties.push(['context-size', route.contextSize]);
+	}
+	// A router's only route can leave `when` out, and an empty one does not read back.
+	if (route.when) {
+		properties.push(['when', yamlText(route.when, valueIndent)]);
+	}
+	if (route.examples.length) {
+		properties.push(['examples', route.examples.map(example => `\n${valueIndent}- ${yamlText(example)}`).join('')]);
+	}
+	if (route.mainAgentGuidance) {
+		properties.push(['guidance', yamlText(route.mainAgentGuidance, valueIndent)]);
+	}
+	return properties;
+}
+
+/** The lines of a route in a list of routes: its first key after `dash`, such as `  - `, and the others `indent` into their lines. */
+function routeText(route: IModelRouterRoute, dash: string, indent: string): string {
+	return routeProperties(route, indent).map((property, index) => `${index === 0 ? dash : indent}${yamlProperty(property)}`).join('\n');
+}
+
+/** What the form compares, by key, to tell which values of a router or a route have changed. */
+const routerValues: readonly (readonly [string, (router: IModelRouter) => unknown])[] = [
+	['name', router => router.name],
+	['display-name', router => router.displayName],
+	['description', router => router.description],
+	['effort', router => router.effort],
+	['context-size', router => router.contextSize],
+	['switching', router => router.switching],
+	['guidance', router => router.guidance],
+];
+const routeValues: readonly (readonly [string, (route: IModelRouterRoute) => unknown])[] = [
+	['name', route => route.name],
+	['model', route => route.models],
+	['effort', route => route.effort],
+	['context-size', route => route.contextSize],
+	['when', route => route.when],
+	['examples', route => route.examples],
+	['guidance', route => route.mainAgentGuidance],
+];
+
+/** A route of a router written over its file, with the index of the file's route it was read from. A route without one is new. */
+export type IModelRouterEditRoute = IModelRouterRoute & { readonly from?: number };
+
+/**
+ * The text of a router file changed to `draft`, with only the values that changed written again: comments, keys the
+ * format does not know and how the other values are written stay as they are. Routes of the file that no route of
+ * `draft` is `from` are removed, and new routes are added after the others. A file that can't be changed that way,
+ * such as one whose routes `draft` reorders, is written anew by {@link writeModelRouter}.
+ */
+export function editModelRouter(content: string, fileName: string, draft: Omit<IModelRouterDraft, 'routes'> & { readonly routes: readonly IModelRouterEditRoute[] }): string {
+	const written = writeModelRouter(draft);
+	const target = parseModelRouter(written, fileName).router;
+	const current = parseModelRouter(content, fileName).router;
+	if (!target || !current) {
+		return written;
+	}
+	// Offsets are into the text the parser reads, which is without a byte order mark.
+	const start = content.charCodeAt(0) === 0xFEFF ? 1 : 0;
+	const edited = editModelRouterText(content.slice(start), current, target, draft.routes.map(route => route.from));
+	// Only text that reads back as the router `draft` is is kept: anything else is written anew.
+	return edited !== undefined && equals(parseModelRouter(edited, fileName).router, target) ? `${content.slice(0, start)}${edited}` : written;
+}
+
+interface ITextEdit {
+	readonly start: number;
+	readonly end: number;
+	readonly text: string;
+	/** Whole lines inserted at the start of a line. */
+	readonly isLines?: boolean;
+}
+
+/** The file `text` of the router `current`, changed to `target`. `from` is, for each route of `target`, the index of the route of `current` it was read from. Undefined when the change does not fit how the file is written. */
+function editModelRouterText(text: string, current: IModelRouter, target: IModelRouter, from: readonly (number | undefined)[]): string | undefined {
+	const root = parse(text, []);
+	const routes = root?.type === 'map' ? root.properties.find(property => property.key.value === 'routes') : undefined;
+	const items = routes?.value.type === 'sequence' && routes.value.style === 'block' ? routes.value.items : undefined;
+	if (root?.type !== 'map' || !routes || !items?.length || items.length !== current.routes.length || !items.every(item => item.type === 'map' && item.style === 'block' && item.properties.length)) {
+		return undefined;
+	}
+	// The routes keep their order, and new ones come after them.
+	const kept = from.filter(isDefined);
+	const firstNew = from.indexOf(undefined);
+	if (kept.some((index, i) => index < 0 || index >= items.length || (i > 0 && index <= kept[i - 1])) || (firstNew !== -1 && from.slice(firstNew).some(isDefined))) {
+		return undefined;
+	}
+	const eol = text.includes('\r\n') ? '\r\n' : '\n';
+	const edits: ITextEdit[] = [];
+	const lineStart = (offset: number) => text.lastIndexOf('\n', offset - 1) + 1;
+	const nextLine = (offset: number) => {
+		const end = text.indexOf('\n', offset);
+		return end === -1 ? text.length : end + 1;
+	};
+	// Where a value ends: before the line breaks a block value takes in, and at the end of a block value's last line.
+	const valueEnd = (node: YamlNode) => {
+		let end = node.endOffset;
+		while (end > node.startOffset && /\s/.test(text[end - 1])) {
+			end--;
+		}
+		if (node.type === 'scalar' && (node.format === 'literal' || node.format === 'folded')) {
+			const lineEnd = text.slice(end).search(/\r?\n/);
+			end = lineEnd === -1 ? text.length : end + lineEnd;
+		}
+		return end;
+	};
+	const indentOf = (offset: number) => text.slice(lineStart(offset), offset);
+	const isIndent = (prefix: string) => /^ *$/.test(prefix);
+
+	/** Sets `key` of `map` to `value`, removes it when `value` is undefined, and adds it at `insertAt` with `indent` when the map has none. */
+	const setProperty = (map: YamlMapNode, key: string, value: string | undefined, insertAt: number, indent: string): boolean => {
+		const index = map.properties.findIndex(property => property.key.value === key);
+		const property = map.properties[index];
+		if (property && value !== undefined) {
+			let end = valueEnd(property.value);
+			if (end < property.key.endOffset) {
+				return false;
+			}
+			// A comment on the key's line stays on it, after a value on one line or after the header of a block or list.
+			let comment = '';
+			if (text.slice(property.key.endOffset, end).includes('\n')) {
+				comment = /^\s*:(?:\s*[|>][-+0-9]*)?(?<comment>\s+#[^\r\n]*)\r?\n/.exec(text.slice(property.key.endOffset))?.groups?.comment ?? '';
+			} else {
+				comment = /^(?<comment>[ \t]+#[^\r\n]*)/.exec(text.slice(end))?.groups?.comment ?? '';
+				end += comment.length;
+			}
+			const written = yamlProperty(['', value]);
+			const firstLineEnd = written.indexOf('\n');
+			edits.push({ start: property.key.endOffset, end, text: firstLineEnd === -1 ? `${written}${comment}` : `${written.slice(0, firstLineEnd)}${comment}${written.slice(firstLineEnd)}` });
+		} else if (property) {
+			if (isIndent(indentOf(property.key.startOffset))) {
+				edits.push({ start: lineStart(property.key.startOffset), end: nextLine(valueEnd(property.value)), text: '' });
+			} else {
+				// The first key of a list item, after its `- `: the next key takes its place.
+				const next = map.properties[index + 1];
+				if (!next) {
+					return false;
+				}
+				edits.push({ start: property.key.startOffset, end: next.key.startOffset, text: '' });
+			}
+		} else if (value !== undefined) {
+			edits.push({ start: insertAt, end: insertAt, text: `${indent}${yamlProperty([key, value])}`, isLines: true });
+		}
+		return true;
+	};
+
+	const rootIndent = indentOf(routes.key.startOffset);
+	if (!isIndent(rootIndent)) {
+		return undefined;
+	}
+	// Keys the file does not have yet go before its routes.
+	const routerTexts = new Map(routerProperties(target, rootIndent));
+	for (const [key, read] of routerValues) {
+		if (!equals(read(current), read(target)) && !setProperty(root, key, routerTexts.get(key), lineStart(routes.key.startOffset), rootIndent)) {
+			return undefined;
+		}
+	}
+
+	const itemMaps = items as YamlMapNode[];
+	const itemEnd = (item: YamlMapNode) => nextLine(valueEnd(item.properties[item.properties.length - 1].value));
+	const routesLine = nextLine(routes.key.endOffset);
+	itemMaps.forEach((item, index) => {
+		if (kept.includes(index)) {
+			return;
+		}
+		// Comments just above a route, as far in as its `-`, are about it and go with it.
+		let start = lineStart(item.startOffset);
+		const dashIndent = text.slice(start).match(/^ */)![0];
+		while (start > routesLine) {
+			const previous = lineStart(start - 1);
+			if (!text.slice(previous, start).startsWith(`${dashIndent}#`)) {
+				break;
+			}
+			start = previous;
+		}
+		edits.push({ start, end: itemEnd(item), text: '' });
+	});
+	for (let i = 0; i < target.routes.length; i++) {
+		const index = from[i];
+		if (index === undefined) {
+			continue;
+		}
+		const item = itemMaps[index];
+		const indent = ' '.repeat(indentOf(item.startOffset).length);
+		const routeTexts = new Map(routeProperties(target.routes[i], indent));
+		for (const [key, read] of routeValues) {
+			if (!equals(read(current.routes[index]), read(target.routes[i])) && !setProperty(item, key, routeTexts.get(key), itemEnd(item), indent)) {
+				return undefined;
+			}
+		}
+	}
+	// New routes are written as the file's first route is.
+	const dash = indentOf(itemMaps[0].startOffset);
+	if (!/^ *- +$/.test(dash)) {
+		return undefined;
+	}
+	const appendAt = itemEnd(itemMaps[itemMaps.length - 1]);
+	for (let i = 0; i < target.routes.length; i++) {
+		if (from[i] === undefined) {
+			edits.push({ start: appendAt, end: appendAt, text: routeText(target.routes[i], dash, ' '.repeat(dash.length)), isLines: true });
+		}
+	}
+
+	// Edits at the same offset keep their order: a route's new keys come before the routes after it.
+	edits.sort((a, b) => a.start - b.start || a.end - b.end);
+	let result = '';
+	let position = 0;
+	for (const edit of edits) {
+		if (edit.start < position) {
+			return undefined;
+		}
+		result += text.slice(position, edit.start);
+		if (edit.isLines) {
+			// The last line of a file can end without a line break.
+			result += `${result && !result.endsWith('\n') ? eol : ''}${edit.text.replace(/\n/g, eol)}${eol}`;
+		} else {
+			result += edit.text.replace(/\n/g, eol);
+		}
+		position = edit.end;
+	}
+	return result + text.slice(position);
+}
+
+/** The text of a router file with `switching` set to `true` or `false`, added before its routes when the file has none. The rest of the file, comments included, is kept. */
+export function withModelRouterSwitching(content: string, switching: ModelRouterSwitching): string {
+	// Offsets are into the text the parser reads, which is without a byte order mark.
+	const start = content.charCodeAt(0) === 0xFEFF ? 1 : 0;
+	const root = parse(content.slice(start), []);
+	const properties = root?.type === 'map' ? root.properties : [];
+	const replace = (from: number, to: number, text: string) => `${content.slice(0, start + from)}${text}${content.slice(start + to)}`;
+	const existing = properties.find(property => property.key.value === 'switching');
+	if (existing) {
+		// A value that already says so is kept as it is written, earlier wording included.
+		return readSwitching(scalar(existing.value)) === switching ? content : replace(existing.value.startOffset, existing.value.endOffset, switchingText(switching));
+	}
+	const routes = properties.find(property => property.key.value === 'routes');
+	return routes ? replace(routes.key.startOffset, routes.key.startOffset, `switching: ${switchingText(switching)}${content.includes('\r\n') ? '\r\n' : '\n'}`) : content;
+}
+
+/**
+ * Text as a YAML value, quoted unless plain YAML reads it back unchanged. With `blockIndent`, several lines are
+ * written as a `|` block, when a block keeps them as they are: one that starts or ends a line with white space does not.
+ */
+function yamlText(text: string, blockIndent?: string): string {
+	const lines = text.split('\n');
+	if (blockIndent !== undefined && lines.length > 1 && !/^\s/.test(lines[0]) && !lines.some(line => /\s$/.test(line))) {
+		return ['|', ...lines.map(line => line ? `${blockIndent}${line}` : '')].join('\n');
+	}
+	return /^[A-Za-z][\w ,.()/'-]*$/.test(text) && !text.endsWith(' ') && !/^(true|false|null|yes|no|on|off)$/i.test(text) ? text : JSON.stringify(text);
+}
+
 export function modelRouterModelId(name: string): string {
 	return `${MODEL_ROUTER_MODEL_ID_PREFIX}${name}`;
 }
 
 export function isModelRouterModelId(modelId: string | undefined): boolean {
 	return !!modelId?.startsWith(MODEL_ROUTER_MODEL_ID_PREFIX);
+}
+
+/**
+ * For a chat whose provider can't report its model: the model it runs on when `model` is a model
+ * router, from its newest turn that ran on a model: the router's pick or one chosen directly.
+ * Other selections are returned unchanged.
+ */
+export function withRoutedModel(chat: Pick<ChatState, 'turns' | 'activeTurn'>, model: ModelSelection | undefined): ModelSelection | undefined {
+	if (!isModelRouterModelId(model?.id)) {
+		return model;
+	}
+	const turns = chat.activeTurn ? [...chat.turns, chat.activeTurn] : chat.turns;
+	for (let i = turns.length - 1; i >= 0; i--) {
+		const routed = readUsageInfoMeta(turns[i].usage).modelRouted;
+		if (routed) {
+			const config = {
+				...(routed.effort ? { [ReasoningEffortConfigKey]: routed.effort } : {}),
+				...(routed.contextTokens !== undefined ? { [ContextSizeConfigKey]: routed.contextTokens } : {}),
+			};
+			return { id: routed.chosenModel, ...(Object.keys(config).length ? { config } : {}) };
+		}
+		// A turn with usage reached its model; one whose model change failed never did.
+		const chosen = turns[i].message.model;
+		if (chosen && !isModelRouterModelId(chosen.id) && turns[i].usage) {
+			return chosen;
+		}
+	}
+	return undefined;
 }
 
 const MODEL_ROUTER_DESCRIPTION_META_KEY = 'modelRouterDescription';
@@ -314,19 +716,20 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 		report.error(`The display name is longer than ${MAX_DISPLAY_NAME_CHARS} characters.`, displayNameProperty?.value);
 	}
 
-	const effort = parseEffort(values.get('effort')?.value, ['auto', 'off'], 'auto', '`effort`', report) as ModelRouterEffort;
+	const effort = parseEffort(values.get('effort')?.value, routerEfforts, 'auto', '`effort`', report) as ModelRouterEffort;
 	const contextSize = parseContextSize(values.get('context-size')?.value, '`context-size`', report);
 
 	const switchingProperty = values.get('switching');
 	let switching: ModelRouterSwitching = 'first-turn';
 	if (switchingProperty) {
 		const value = scalar(switchingProperty.value);
-		if (value === 'auto' || value === 'first-turn') {
-			switching = value;
+		const read = readSwitching(value);
+		if (read) {
+			switching = read;
 		} else if (value === 'mid-turn') {
 			report.warning('`switching: mid-turn` is reserved for a later version; this router routes on the first turn only.', switchingProperty.value);
 		} else {
-			report.error('`switching` is `auto` or `first-turn`.', switchingProperty.value);
+			report.error('`switching` is `true` or `false`.', switchingProperty.value);
 		}
 	}
 
@@ -472,7 +875,7 @@ function parseRoute(item: YamlNode, index: number, isOnlyRoute: boolean, report:
 		examples = list.slice(0, MAX_EXAMPLES).filter(Boolean);
 	}
 
-	const effort = parseEffort(values.get('effort')?.value, [], undefined, `${label}'s \`effort\``, report) as ModelRouterEffortLevel | undefined;
+	const effort = parseEffort(values.get('effort')?.value, reasoningEffortLevels, undefined, `${label}'s \`effort\``, report) as ModelRouterEffortLevel | undefined;
 	const contextSize = parseContextSize(values.get('context-size')?.value, `${label}'s \`context-size\``, report);
 
 	const guidanceProperty = values.get('guidance');
@@ -487,15 +890,15 @@ function parseRoute(item: YamlNode, index: number, isOnlyRoute: boolean, report:
 	return { models, when, examples, ...(effort ? { effort } : {}), ...(contextSize ? { contextSize } : {}), ...(name ? { name } : {}), ...(mainAgentGuidance ? { mainAgentGuidance } : {}) };
 }
 
-function parseEffort(node: YamlNode | undefined, keywords: readonly string[], fallback: string | undefined, label: string, report: IReporter): string | undefined {
+function parseEffort(node: YamlNode | undefined, allowed: readonly string[], fallback: string | undefined, label: string, report: IReporter): string | undefined {
 	if (!node) {
 		return fallback;
 	}
 	const value = scalar(node);
-	if (value !== undefined && (keywords.includes(value) || effortLevels.has(value))) {
+	if (value !== undefined && allowed.includes(value)) {
 		return value;
 	}
-	report.error(`${label} is ${[...keywords, ...effortLevels].map(level => `\`${level}\``).join(', ')}.`, node);
+	report.error(`${label} is ${allowed.map(level => `\`${level}\``).join(', ')}.`, node);
 	return fallback;
 }
 
@@ -504,8 +907,9 @@ function parseContextSize(node: YamlNode | undefined, label: string, report: IRe
 		return undefined;
 	}
 	const value = scalar(node);
-	if (value === 'default' || value === 'long') {
-		return value;
+	const size = contextSizes.find(candidate => candidate === value);
+	if (size) {
+		return size;
 	}
 	report.error(`${label} is \`default\` or \`long\`.`, node);
 	return undefined;
@@ -628,16 +1032,24 @@ function checkQuotedScalar(content: string, node: YamlScalarNode, report: IRepor
 
 /** The shared parser stops at the first thing it doesn't understand; anything left over is an error. */
 function checkNoTrailingContent(content: string, root: YamlNode, report: IReporter): void {
+	const unread = findUnreadModelRouterLine(content, root);
+	if (unread) {
+		report.error('This line is not part of the router; check its indentation.', unread);
+	}
+}
+
+/** The first line after `root` that is not empty or a comment: where the shared parser stopped reading `content`, when that is before its end. */
+export function findUnreadModelRouterLine(content: string, root: YamlNode): { readonly startOffset: number; readonly endOffset: number } | undefined {
 	const rest = content.slice(root.endOffset);
 	let offset = root.endOffset;
 	for (const line of rest.split('\n')) {
 		if (!/^\s*(#.*)?$/.test(line)) {
 			const start = offset + line.length - line.trimStart().length;
-			report.error('This line is not part of the router; check its indentation.', { startOffset: start, endOffset: offset + line.length });
-			return;
+			return { startOffset: start, endOffset: offset + line.length };
 		}
 		offset += line.length + 1;
 	}
+	return undefined;
 }
 
 // ---- Model references ------------------------------------------------------
@@ -655,6 +1067,11 @@ function isModelReference(reference: string): boolean {
 /** Versions are written with dots or dashes depending on the provider, so `claude-opus-4.8` matches `claude-opus-4-8`. */
 function normalizeModelId(id: string): string {
 	return id.toLowerCase().replace(/\./g, '-');
+}
+
+/** Whether two references name the same model, as the check that each model belongs to one route compares them. */
+export function isSameModelReference(a: string, b: string): boolean {
+	return normalizeModelReference(a) === normalizeModelReference(b);
 }
 
 function normalizeModelReference(reference: string): string {
@@ -921,7 +1338,7 @@ export interface IModelRouterResolution {
 }
 
 /** Whether a router may pick `model`: models that route themselves never are. */
-export function isRoutableModel(model: IAgentModelInfo): boolean {
+export function isRoutableModel(model: Pick<IAgentModelInfo, 'id'>): boolean {
 	return model.id !== 'auto' && !isModelRouterModelId(model.id) && !isCopilotHydraFusionModelId(model.id);
 }
 
@@ -1041,6 +1458,7 @@ export function summarizeModelRouterRoutes(router: IModelRouter, routes: readonl
 		return {
 			...(route.name ? { name: route.name } : {}),
 			model: model.name,
+			...(route.when ? { when: route.when } : {}),
 			...(effort ? { effort } : choosesEffort && supportedEfforts.length ? { effort: 'auto' } : {}),
 			...(contextTokens ? { contextTokens } : {}),
 		};

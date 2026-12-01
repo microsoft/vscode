@@ -18,7 +18,8 @@ import type { IAgentConfigurationService } from '../../node/agentConfigurationSe
 import type { IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import type { IAgentHostSessionOpenTelemetry } from '../../node/agentHostSessionOpenTelemetry.js';
 import type { IAgentHostTerminalManager } from '../../node/agentHostTerminalManager.js';
-import { ByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
+import { ByokLmBridgeRegistry, type IByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
+import type { IByokLmProxyService } from '../../node/copilot/byokLmProxyService.js';
 import { CopilotSessionLauncher, type ICopilotSessionRuntime } from '../../node/copilot/copilotSessionLauncher.js';
 import type { ICopilotAccountService } from '../../node/copilot/copilotAccountService.js';
 
@@ -57,7 +58,7 @@ export const noopSessionOpenTelemetry: IAgentHostSessionOpenTelemetry = {
 	sdkResumeFallbackCreated: () => { },
 };
 
-export function createTestLauncher(managedSettingsPermissions?: IAgentHostManagedSettingsPermissions, rootValues: Record<string, unknown> = {}, logService: ILogService = new NullLogService(), sessionOpenTelemetry: IAgentHostSessionOpenTelemetry = noopSessionOpenTelemetry, configuration?: IAgentConfigurationService, telemetryService?: ITelemetryService, fileService: IFileService = upcastPartial<IFileService>({ resolve: async resource => upcastPartial<IFileStatWithMetadata>({ resource, isDirectory: true }) }), accountService?: ICopilotAccountService, copilotHome = URI.file('/copilot-home')): CopilotSessionLauncher {
+export function createTestLauncher(managedSettingsPermissions?: IAgentHostManagedSettingsPermissions, rootValues: Record<string, unknown> = {}, logService: ILogService = new NullLogService(), sessionOpenTelemetry: IAgentHostSessionOpenTelemetry = noopSessionOpenTelemetry, configuration?: IAgentConfigurationService, telemetryService?: ITelemetryService, fileService: IFileService = upcastPartial<IFileService>({ resolve: async resource => upcastPartial<IFileStatWithMetadata>({ resource, isDirectory: true }) }), accountService?: ICopilotAccountService, copilotHome = URI.file('/copilot-home'), byok: { readonly registry?: IByokLmBridgeRegistry; readonly proxyService?: IByokLmProxyService } = {}): CopilotSessionLauncher {
 	const configurationService = configuration ?? upcastPartial<IAgentConfigurationService>({
 		getRootValue: stub().callsFake((_schema: unknown, key: string) => rootValues[key]),
 		getRootConfigValues: () => rootValues,
@@ -79,8 +80,8 @@ export function createTestLauncher(managedSettingsPermissions?: IAgentHostManage
 		upcastPartial<IAgentHostTerminalManager>({}),
 		logService,
 		fileService,
-		{ _serviceBrand: undefined, onDidCapTools: Event.None, start: async () => { throw new Error('Unexpected proxy start'); }, dispose: () => { } },
-		new ByokLmBridgeRegistry(),
+		byok.proxyService ?? { _serviceBrand: undefined, onDidCapTools: Event.None, start: async () => { throw new Error('Unexpected proxy start'); }, dispose: () => { } },
+		byok.registry ?? new ByokLmBridgeRegistry(),
 		upcastPartial<IAgentHostOTelService>({
 			_serviceBrand: undefined,
 			getSessionTraceContext: () => undefined,
