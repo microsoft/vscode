@@ -4,6 +4,8 @@ This folder integrates the standalone Copilot CLI (the `copilot` command run in 
 
 Copilot CLI chat sessions inside VS Code are provided by the Agent Host (`src/vs/platform/agentHost/node/copilot/` in the core repository), not by this extension. The former extension-host session provider and its `@github/copilot` SDK dependency were removed; legacy `copilotcli:` sessions are adopted by the Agent Host when opened.
 
+On macOS and Linux, the workbench checks for an explicit legacy sandbox opt-in (`on` or `allowNetwork`) before submitting the first Copilot Agent Host message. When no newer sandbox setting or effective policy decides it, the user chooses the sandbox default shared with regular Chat. Canceling leaves the message unsent and the choice undecided. This migration does not change network settings or the standalone terminal CLI.
+
 ## Architecture
 
 ```
