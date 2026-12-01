@@ -394,16 +394,22 @@ export class ChannelServer<TContext = string> implements IChannelServer<TContext
 	private onRawMessage(message: VSBuffer): void {
 		const reader = new BufferReader(message);
 		const header = deserialize(reader);
-		const body = deserialize(reader);
 		const type = header[0] as RequestType;
 
+		// An `IPCClient` attaches a `ChannelServer` and a `ChannelClient` to the
+		// same protocol, so this also receives every response meant for the
+		// client. Only decode the body of messages handled here.
 		switch (type) {
-			case RequestType.Promise:
+			case RequestType.Promise: {
+				const body = deserialize(reader);
 				this.logger?.logIncoming(message.byteLength, header[1], RequestInitiator.OtherSide, `${requestTypeToStr(type)}: ${header[2]}.${header[3]}`, body);
 				return this.onPromise({ type, id: header[1], channelName: header[2], name: header[3], arg: body });
-			case RequestType.EventListen:
+			}
+			case RequestType.EventListen: {
+				const body = deserialize(reader);
 				this.logger?.logIncoming(message.byteLength, header[1], RequestInitiator.OtherSide, `${requestTypeToStr(type)}: ${header[2]}.${header[3]}`, body);
 				return this.onEventListen({ type, id: header[1], channelName: header[2], name: header[3], arg: body });
+			}
 			case RequestType.PromiseCancel:
 				this.logger?.logIncoming(message.byteLength, header[1], RequestInitiator.OtherSide, `${requestTypeToStr(type)}`);
 				return this.disposeActiveRequest({ type, id: header[1] });
@@ -753,9 +759,11 @@ export class ChannelClient implements IChannelClient, IDisposable {
 	private onBuffer(message: VSBuffer): void {
 		const reader = new BufferReader(message);
 		const header = deserialize(reader);
-		const body = deserialize(reader);
 		const type: ResponseType = header[0];
 
+		// An `IPCClient` attaches a `ChannelClient` and a `ChannelServer` to the
+		// same protocol, so this also receives every request meant for the
+		// server. Only decode the body of messages handled here.
 		switch (type) {
 			case ResponseType.Initialize:
 				this.logger?.logIncoming(message.byteLength, 0, RequestInitiator.LocalSide, responseTypeToStr(type));
@@ -764,9 +772,11 @@ export class ChannelClient implements IChannelClient, IDisposable {
 			case ResponseType.PromiseSuccess:
 			case ResponseType.PromiseError:
 			case ResponseType.EventFire:
-			case ResponseType.PromiseErrorObj:
+			case ResponseType.PromiseErrorObj: {
+				const body = deserialize(reader);
 				this.logger?.logIncoming(message.byteLength, header[1], RequestInitiator.LocalSide, responseTypeToStr(type), body);
 				return this.onResponse({ type: header[0], id: header[1], data: body });
+			}
 		}
 	}
 
