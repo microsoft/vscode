@@ -9,13 +9,6 @@ import { URI, UriComponents } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
-/**
- * Spaces group several fully independent workbench windows behind one
- * visible frame. Every Space is backed by its own window (own renderer,
- * extension host, terminals, storage and lifecycle); only the active Space
- * is visible. See `docs/spaces-architecture-notes.md`.
- */
-
 export const SPACES_ENABLED_SETTING = 'workbench.experimental.spaces.enabled';
 
 export const SPACES_CHANNEL_NAME = 'spaces';
