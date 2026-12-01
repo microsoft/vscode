@@ -98,8 +98,8 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 			f1: true,
 			precondition: SESSION_WORKSPACE_EDITOR_WHEN,
 			menu: [
-				// The separate Workspaces header of Group by Workspace, inline and in its context menu
-				...[SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({ id, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(WORKSPACES_SECTION_ID)) })),
+				// The separate Workspaces header of Group by Workspace, inline only
+				{ id: SessionSectionToolbarMenuId, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(WORKSPACES_SECTION_ID)) },
 				// The sessions header's New menu, apart from the ways to start a session
 				{ id: Menus.SidebarSessionsNew, group: '2_workspace', order: 0, when: SESSION_WORKSPACE_EDITOR_WHEN },
 			],
@@ -364,8 +364,8 @@ registerAction2(class NewSessionGroupAction extends Action2 {
 			icon: Codicon.add,
 			f1: true,
 			precondition: SESSION_WORKSPACE_EDITOR_WHEN,
-			// The separate Groups header of Group by Workspace, inline and in its context menu
-			menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({ id, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(GROUPS_SECTION_ID)) })),
+			// The separate Groups header of Group by Workspace, inline only
+			menu: { id: SessionSectionToolbarMenuId, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(GROUPS_SECTION_ID)) },
 		});
 	}
 

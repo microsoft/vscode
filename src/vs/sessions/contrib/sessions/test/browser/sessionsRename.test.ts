@@ -48,6 +48,7 @@ import { SessionsChatAccessibilityHelp } from '../../../chat/browser/sessionsCha
 import { SessionsList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { SessionsFlatList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
 import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
 import { createListHarness, createTestSession, TestCommandService, TestSessionsManagementService } from './sessionsListTestUtils.js';
 import '../../browser/sessionsActions.js';
 import '../../browser/views/sessionsViewActions.js';
@@ -808,6 +809,36 @@ suite('Sessions rename', () => {
 				createdInline: [],
 				// Its sessions leave Pinned for the group created
 				pinChanges: [{ sessionId: session.sessionId, pinned: false }],
+			});
+		});
+
+		test('the separate Groups and Workspaces headers offer no group or workspace creation in their context menus where the window has the Group editor, whose toolbars do', () => {
+			const headerMenu = (editorAvailable: boolean, sectionId: string) => {
+				const harness = createListHarness(disposables, [createTestSession('Session').session]);
+				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
+					key.bindTo(contextKeyService).set(true);
+				}
+				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);
+				harness.instantiationService.stub(IContextKeyService, contextKeyService);
+				const menus: IContextMenuDelegate[] = [];
+				harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(), {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					onSessionOpen: () => { },
+				}));
+				(list as unknown as { showSectionContextMenu(section: { id: string; label: string; sessions: ISession[] }, anchor: HTMLElement): void }).showSectionContextMenu({ id: sectionId, label: sectionId, sessions: [] }, mainWindow.document.body);
+				return (menus[0]?.getActions() ?? []).map(action => action.label).filter(label => /Group|Workspace/.test(label));
+			};
+
+			assert.deepStrictEqual({
+				editor: { groups: headerMenu(true, GROUPS_SECTION_ID), workspaces: headerMenu(true, WORKSPACES_SECTION_ID) },
+				// Without the editor, the Groups header's context menu still creates a group inline
+				noEditor: { groups: headerMenu(false, GROUPS_SECTION_ID), workspaces: headerMenu(false, WORKSPACES_SECTION_ID) },
+			}, {
+				editor: { groups: [], workspaces: [] },
+				noEditor: { groups: ['Create Group'], workspaces: ['Create Group'] },
 			});
 		});
 

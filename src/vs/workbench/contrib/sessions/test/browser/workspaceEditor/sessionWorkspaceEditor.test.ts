@@ -556,7 +556,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('the Groups header offers New Group... inline and in its context menu, as the Workspaces header offers New Workspace...', () => {
+	test('the Groups header offers New Group... inline only, as the Workspaces header offers New Workspace...', () => {
 		const items = (section: string) => {
 			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
 			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
@@ -570,8 +570,8 @@ suite('SessionWorkspaceEditor', () => {
 		};
 
 		assert.deepStrictEqual({ groups: items(GROUPS_SECTION_ID), workspaces: items(WORKSPACES_SECTION_ID) }, {
-			groups: [`toolbar ${NEW_SESSION_GROUP_COMMAND_ID}`, `context ${NEW_SESSION_GROUP_COMMAND_ID}`],
-			workspaces: [`toolbar ${NEW_SESSION_WORKSPACE_COMMAND_ID}`, `context ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
+			groups: [`toolbar ${NEW_SESSION_GROUP_COMMAND_ID}`],
+			workspaces: [`toolbar ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
 		});
 	});
 
