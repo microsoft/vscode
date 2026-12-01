@@ -351,7 +351,8 @@ suite('ModelRoutersWidget', () => {
 
 	test('a route removed while the form is scrolled down leaves the route that takes the focus in view', async () => {
 		const { container, widget, button } = createWidget();
-		widget.layout(100, 900);
+		// A short viewport exposes the delayed layout of newly created multiline fields.
+		widget.layout(40, 900);
 		button('Add Router').click();
 		button('Add Route').click();
 		const viewport = container.querySelector<HTMLElement>('.model-routers-form-viewport')!;
@@ -366,7 +367,7 @@ suite('ModelRoutersWidget', () => {
 		assert.deepStrictEqual({ focused: focused.getAttribute('aria-label'), inView: field.top >= view.top && field.bottom <= view.bottom }, {
 			focused: 'Route 2 name',
 			inView: true,
-		});
+		}, JSON.stringify({ field: field.toJSON(), view: view.toJSON(), scrollTop: viewport.scrollTop, scrollHeight: viewport.scrollHeight }));
 	});
 
 	test('a route added to the form starts on a model no route is on yet, as routes without a name need', async () => {
