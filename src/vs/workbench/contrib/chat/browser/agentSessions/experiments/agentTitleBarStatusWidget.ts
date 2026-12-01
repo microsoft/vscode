@@ -566,7 +566,13 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 		// While the folder is at an alternate location, the label shows the location layout
 		const folderLocation = !isCompactMode && progressText ? undefined : this._windowTitle.folderLocationInfo;
-		const commandCenterLabel = disposables.add(this.instantiationService.createInstance(CommandCenterLabel, label, getDefaultHoverDelegate('mouse')));
+		const quickAccessTooltip = () => {
+			const kbForTooltip = this.keybindingService.lookupKeybinding(UNIFIED_QUICK_ACCESS_ACTION_ID)?.getLabel();
+			return kbForTooltip
+				? localize('askTooltip', "Open Quick Access ({0})", kbForTooltip)
+				: localize('askTooltip2', "Open Quick Access");
+		};
+		const commandCenterLabel = disposables.add(this.instantiationService.createInstance(CommandCenterLabel, label, getDefaultHoverDelegate('mouse'), quickAccessTooltip));
 		const sessionWorkspaceTitle = this._windowTitle.sessionWorkspaceTitle;
 		const showLabel = (text: string, location: IFolderLocation | undefined, sessionTitle: ISessionWorkspaceTitle | undefined) => {
 			commandCenterLabel.update(text, location, sessionTitle);
@@ -617,12 +623,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 		// Setup hover tooltip on input area
 		const hoverDelegate = getDefaultHoverDelegate('mouse');
-		disposables.add(this.hoverService.setupManagedHover(hoverDelegate, inputArea, () => {
-			const kbForTooltip = this.keybindingService.lookupKeybinding(UNIFIED_QUICK_ACCESS_ACTION_ID)?.getLabel();
-			return kbForTooltip
-				? localize('askTooltip', "Open Quick Access ({0})", kbForTooltip)
-				: localize('askTooltip2', "Open Quick Access");
-		}));
+		disposables.add(this.hoverService.setupManagedHover(hoverDelegate, inputArea, quickAccessTooltip));
 
 		// Click handler - always open quick access in compact mode (attention sessions are handled by the badge)
 		disposables.add(addDisposableListener(inputArea, EventType.CLICK, (e) => {

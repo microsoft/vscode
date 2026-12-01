@@ -28,10 +28,11 @@ export function getSessionWorkspaceTitleAriaLabel(title: ISessionWorkspaceTitle)
 
 /**
  * Renders a session's workspace title into `container`: the workspace icon and name, then the branch with its icon. Each
- * name has a hover with its full text while it is truncated. The icons and separator are hidden from screen readers; use
- * {@link getSessionWorkspaceTitleAriaLabel} for the accessible name.
+ * name has a hover with its full text while it is truncated, else `fallbackHover`: a name's hover takes over the hover of
+ * the element it is in, so pass that element's hover to keep it. The icons and separator are hidden from screen readers;
+ * use {@link getSessionWorkspaceTitleAriaLabel} for the accessible name.
  */
-export function renderSessionWorkspaceTitle(container: HTMLElement, title: ISessionWorkspaceTitle, hoverService: IHoverService, hoverDelegate: IHoverDelegate): IDisposable {
+export function renderSessionWorkspaceTitle(container: HTMLElement, title: ISessionWorkspaceTitle, hoverService: IHoverService, hoverDelegate: IHoverDelegate, fallbackHover?: () => string | undefined): IDisposable {
 	const disposables = new DisposableStore();
 	container.classList.add('session-workspace-title');
 
@@ -43,7 +44,7 @@ export function renderSessionWorkspaceTitle(container: HTMLElement, title: ISess
 	workspaceEl.textContent = title.label;
 	workspaceGroup.appendChild(workspaceEl);
 	container.appendChild(workspaceGroup);
-	disposables.add(hoverService.setupManagedHover(hoverDelegate, workspaceEl, () => workspaceEl.scrollWidth > workspaceEl.clientWidth ? title.label : undefined));
+	disposables.add(hoverService.setupManagedHover(hoverDelegate, workspaceEl, () => workspaceEl.scrollWidth > workspaceEl.clientWidth ? title.label : fallbackHover?.()));
 
 	const branch = title.branch;
 	if (branch) {
@@ -57,7 +58,7 @@ export function renderSessionWorkspaceTitle(container: HTMLElement, title: ISess
 		branchEl.textContent = branch;
 		branchGroup.appendChild(branchEl);
 		container.appendChild(branchGroup);
-		disposables.add(hoverService.setupManagedHover(hoverDelegate, branchEl, () => branchEl.scrollWidth > branchEl.clientWidth ? branch : undefined));
+		disposables.add(hoverService.setupManagedHover(hoverDelegate, branchEl, () => branchEl.scrollWidth > branchEl.clientWidth ? branch : fallbackHover?.()));
 	}
 
 	return disposables;
