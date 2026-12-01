@@ -10,10 +10,15 @@ import { extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ChatInteractivity, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISessionGroup, SessionGroupTree } from '../../../browser/sessionGroupsService.js';
 import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, OTHER_WORKSPACES_SHOW_MORE_ID, WINDOW_CHATS_SHOW_MORE_ID, getScopeToggleLabel, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
+import { SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
 import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
 import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../../../common/sessionAttentionService.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../common/sessionComparison.js';
@@ -23,7 +28,7 @@ import { IRecentSessionWorkspace } from '../../../common/sessionWorkspaces.js';
 
 suite('Sessions - SessionsListModel', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const NOW = new Date(2026, 5, 15, 12, 0, 0).getTime();
 
@@ -777,6 +782,29 @@ suite('Sessions - SessionsListModel', () => {
 				{ section: 'workspace:Repo', children: [{ session: 'r1' }] },
 			],
 		});
+	});
+
+	test('a folder window in Agents mode under Show Only lists its own chat without a workspace in Chats', () => {
+		const filters = store.add(new SessionsListFilters(store.add(new InMemoryStorageService()), store.add(new NullLogService()), new TestConfigurationService(), upcastPartial<IUriIdentityService>({ extUri })));
+		filters.setInboxWorkspace(SessionsListFilters.toLocalInboxWorkspace(URI.parse('file:///workspaces/App')));
+		filters.setInboxScopeFixed(true);
+		const own = createSession('o1', { quickChat: true, updatedAt: NOW - 1_000 });
+		const other = createSession('x1', { quickChat: true, updatedAt: NOW - 500 });
+		const app = createSession('a1', { workspaceLabel: 'App', updatedAt: NOW - 2_000 });
+		const elsewhere = createSession('e1', { workspaceLabel: 'Elsewhere', updatedAt: NOW - 100 });
+
+		const result = buildSessionsListModel(createInput({
+			sessions: [own, other, app, elsewhere],
+			someProviderSupportsQuickChats: true,
+			appliesScopeBarPick: true,
+			matchesInboxScope: session => filters.matchesInboxScope(session),
+			windowChats: { showingAll: false, isOwn: session => session.sessionId === 'o1' },
+		}));
+
+		assert.deepStrictEqual(describeNodes(result.children), [
+			{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'o1' }, { showMore: 'folders', mode: 'more', remaining: 1 }] },
+			{ section: 'workspace:App', children: [{ session: 'a1' }] },
+		]);
 	});
 });
 
