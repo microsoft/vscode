@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Codicon } from '../../base/common/codicons.js';
-import { IReader } from '../../base/common/observable.js';
-import { ThemeIcon } from '../../base/common/themables.js';
-import { getSessionWorkspaceKind, IChat, ISession, SessionWorkspaceKind } from '../../workbench/services/sessions/common/session.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { IReader } from '../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
+import { getSessionWorkspaceKind, IChat, ISession, SessionWorkspaceKind } from './session.js';
 
 export interface ISessionWorkspaceDisplayInfo {
 	readonly label: string;

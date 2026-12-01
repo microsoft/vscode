@@ -34,6 +34,10 @@ import { IDecorationsService } from '../../../services/decorations/common/decora
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { IWorkspaceFolderLocationService } from '../../../../platform/workspace/common/folderLocations.js';
 import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
+import { getFocusedSessionChatSource, IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
+import { ISessionWorkspaceTitle } from '../../../services/sessions/browser/sessionWorkspaceTitle.js';
+import { getSessionWorkspaceDisplayInfo } from '../../../services/sessions/common/sessionWorkspaceDisplay.js';
+import { autorun, derived, IObservable, observableSignalFromEvent } from '../../../../base/common/observable.js';
 
 const enum WindowSettingNames {
 	titleSeparator = 'window.titleSeparator',
@@ -85,12 +89,16 @@ export class WindowTitle extends Disposable {
 	}
 
 	/**
-	 * Whether the window is an empty window in Agents mode. It then shows the folders of a session like a folder or
-	 * workspace window does, so the command center tells it apart. The window title is unchanged.
+	 * The workspace title of the session an empty window in Agents mode shows, as the Agents window's command center shows
+	 * it. The window shows the folders of that session like a folder or workspace window does, so its command center shows
+	 * the session instead. `undefined` in other windows and while no session's workspace is shown. The window title is
+	 * unchanged.
 	 */
-	get isEmptyWindowInAgentsMode(): boolean {
-		return this.agentsModeService.isActive && isEmptyWorkspaceIdentifier(this.agentsModeService.getWindowWorkspace());
+	get sessionWorkspaceTitle(): ISessionWorkspaceTitle | undefined {
+		return this._sessionWorkspaceTitle.get();
 	}
+
+	private readonly _sessionWorkspaceTitle: IObservable<ISessionWorkspaceTitle | undefined>;
 	get fileName() {
 		const activeEditor = this.editorService.activeEditor;
 		if (!activeEditor) {
@@ -151,9 +159,26 @@ export class WindowTitle extends Disposable {
 		@IDecorationsService private readonly decorationsService: IDecorationsService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IWorkspaceFolderLocationService private readonly folderLocationService: IWorkspaceFolderLocationService,
-		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
+		@IAgentsModeService agentsModeService: IAgentsModeService,
+		@IFocusedSessionHostService focusedSessionHostService: IFocusedSessionHostService,
 	) {
 		super();
+
+		// The session whose folders the window shows (see WorkspaceFolderManagementContribution)
+		const agentsModeChanged = observableSignalFromEvent(this, agentsModeService.onDidChange);
+		this._sessionWorkspaceTitle = derived(this, reader => {
+			agentsModeChanged.read(reader);
+			if (!agentsModeService.isActive || !isEmptyWorkspaceIdentifier(agentsModeService.getWindowWorkspace())) {
+				return undefined;
+			}
+			const source = getFocusedSessionChatSource(focusedSessionHostService);
+			const info = getSessionWorkspaceDisplayInfo(source.session.read(reader), source.chat.read(reader), reader);
+			return info && { label: info.label, icon: info.icon, branch: info.branch };
+		});
+		this._register(autorun(reader => {
+			this._sessionWorkspaceTitle.read(reader);
+			this.titleUpdater.schedule();
+		}));
 
 		this.windowId = targetWindow.vscodeWindowId;
 
@@ -168,7 +193,6 @@ export class WindowTitle extends Disposable {
 		this._register(this.contextService.onDidChangeWorkspaceFolders(() => this.titleUpdater.schedule()));
 		this._register(this.contextService.onDidChangeWorkbenchState(() => this.titleUpdater.schedule()));
 		this._register(this.folderLocationService.onDidChangeLocation(() => this.titleUpdater.schedule()));
-		this._register(this.agentsModeService.onDidChange(() => this.titleUpdater.schedule()));
 		this._register(this.contextService.onDidChangeWorkspaceName(() => this.titleUpdater.schedule()));
 		this._register(this.labelService.onDidChangeFormatters(() => this.titleUpdater.schedule()));
 		this._register(this.userDataProfileService.onDidChangeCurrentProfile(() => this.titleUpdater.schedule()));
@@ -244,11 +268,12 @@ export class WindowTitle extends Disposable {
 	private doUpdateTitle(): void {
 		const title = this.getFullWindowTitle();
 
-		// The command center renders the folder location and the empty window in Agents mode itself, so it needs to refresh
-		// even if the title text is unchanged
+		// The command center renders the folder location and the session of an empty window in Agents mode itself, so it
+		// needs to refresh even if the title text is unchanged
 		const folderLocation = this.folderLocationInfo;
 		const folderLocationKey = folderLocation ? `${folderLocation.uri.toString()}|${folderLocation.label}|${folderLocation.description ?? ''}|${folderLocation.icon?.id ?? ''}` : '';
-		const commandCenterKey = `${folderLocationKey}|${this.isEmptyWindowInAgentsMode}`;
+		const sessionWorkspaceTitle = this.sessionWorkspaceTitle;
+		const commandCenterKey = `${folderLocationKey}|${sessionWorkspaceTitle ? `${sessionWorkspaceTitle.label}|${sessionWorkspaceTitle.icon?.id ?? ''}|${sessionWorkspaceTitle.branch ?? ''}` : ''}`;
 		const commandCenterChanged = commandCenterKey !== this.commandCenterKey;
 		this.commandCenterKey = commandCenterKey;
 
