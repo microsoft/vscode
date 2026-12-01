@@ -305,7 +305,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 			await changes(window.title, () => window.workspaces.set([], undefined));
 
 			assert.deepStrictEqual({ colors, fallbackIcon: window.title.sessionWorkspaceTitle?.icon?.id, fallbackColor: window.title.sessionWorkspaceTitle?.color }, {
-				colors: ['#0000ff', 'inherit', 'inherit', 'inherit'],
+				colors: ['#0000ff', undefined, undefined, undefined],
 				fallbackIcon: Codicon.folder.id,
 				fallbackColor: undefined,
 			});
@@ -330,7 +330,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 				colors.push(window.title.sessionWorkspaceTitle?.color);
 			}
 
-			assert.deepStrictEqual(colors, ['inherit', 'inherit', '#ffffff']);
+			assert.deepStrictEqual(colors, [undefined, undefined, '#ffffff']);
 		});
 
 		test('a workspace icon whose custom color is not readable is painted in the command center foreground', async () => {
@@ -346,7 +346,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 			}, ColorScheme.DARK)));
 
 			const commandCenter = mainWindow.document.createElement('div');
-			commandCenter.style.cssText = 'color: rgb(0, 0, 0); --vscode-foreground: rgb(255, 255, 255);';
+			commandCenter.style.cssText = '--vscode-foreground: rgb(255, 255, 255); --vscode-commandCenter-foreground: rgb(0, 0, 0); color: var(--vscode-commandCenter-foreground);';
 			const element = commandCenter.appendChild(mainWindow.document.createElement('div'));
 			mainWindow.document.body.appendChild(commandCenter);
 			disposables.add(toDisposable(() => commandCenter.remove()));

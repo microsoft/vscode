@@ -44,17 +44,19 @@ const MIN_ICON_CONTRAST = 3;
 
 /**
  * The CSS color to draw a workspace icon in: a theme color, or a custom color where it is readable on the surfaces
- * that workspace icons show on, otherwise the fallback (the foreground by default). High contrast themes always use
- * the fallback. Each surface lists the background colors painted there, from top to bottom; translucent layers are composited onto
+ * that workspace icons show on. Otherwise, and always in high contrast themes, `whenUnreadable` decides: `'foreground'`
+ * draws the icon in the foreground color, `'none'` returns no color so the icon keeps the color of where it shows.
+ * Each surface lists the background colors painted there, from top to bottom; translucent layers are composited onto
  * the layers below them and finally onto the editor background.
  */
-export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, surfaces: readonly (readonly string[])[] = [[SIDE_BAR_BACKGROUND], [quickInputBackground], [inputBackground], [editorBackground]], fallback = asCssVariable(foreground)): string | undefined {
+export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, surfaces: readonly (readonly string[])[] = [[SIDE_BAR_BACKGROUND], [quickInputBackground], [inputBackground], [editorBackground]], whenUnreadable: 'foreground' | 'none' = 'foreground'): string | undefined {
 	if (!color) {
 		return undefined;
 	}
 	if (!isCustomSessionWorkspaceColor(color)) {
 		return asCssVariable(color);
 	}
+	const fallback = whenUnreadable === 'foreground' ? asCssVariable(foreground) : undefined;
 	if (isHighContrast(theme.type)) {
 		return fallback;
 	}
