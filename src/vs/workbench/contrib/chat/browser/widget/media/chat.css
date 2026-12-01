@@ -747,12 +747,13 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.interactive-item-container .value .rendered-markdown .rendered-markdown-table-scroll-wrapper {
+/* Markdown tables look the same in the transcript and in question cards. */
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown .rendered-markdown-table-scroll-wrapper {
 	width: 100%;
 	margin-bottom: 16px;
 }
 
-.interactive-item-container .value .rendered-markdown table {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table {
 	text-align: left;
 	border-radius: var(--vscode-cornerRadius-medium);
 	overflow: hidden;
@@ -761,25 +762,25 @@
 	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 }
 
-.interactive-item-container .value .rendered-markdown table td,
-.interactive-item-container .value .rendered-markdown table th {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table td,
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th {
 	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 	border-top: none;
 	border-left: none;
 	padding: 4px 6px;
 }
 
-.interactive-item-container .value .rendered-markdown table th {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th {
 	white-space: normal;
 	overflow-wrap: break-word;
 }
 
-.interactive-item-container .value .rendered-markdown table td:last-child,
-.interactive-item-container .value .rendered-markdown table th:last-child {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table td:last-child,
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th:last-child {
 	border-right: none;
 }
 
-.interactive-item-container .value .rendered-markdown table tbody tr:last-child td {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table tbody tr:last-child td {
 	border-bottom: none;
 }
 
