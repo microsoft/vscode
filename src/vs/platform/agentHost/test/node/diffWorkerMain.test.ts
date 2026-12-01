@@ -53,6 +53,18 @@ suite('Agent Host Diff Worker', () => {
 		);
 	});
 
+	test('line counts of a created or deleted file are exact without searching for a diff', () => {
+		const text = Array.from({ length: 20000 }, (_, index) => `line ${index}\n`).join('');
+
+		assert.deepStrictEqual(
+			[['', text], [text, '']].map(([original, modified]) => {
+				const result = computeDiffCounts(original, modified, 1);
+				return [result.added, result.removed, result.hitTimeout];
+			}),
+			[[20000, 0, false], [0, 20000, false]],
+		);
+	});
+
 	test('line counts are those of a minimal line diff', () => {
 		let seed = 7;
 		const random = (max: number) => (seed = seed * 16807 % 2147483647) % max;

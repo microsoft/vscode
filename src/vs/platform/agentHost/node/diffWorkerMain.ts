@@ -68,6 +68,9 @@ function countLineChanges(originalText: string, modifiedText: string, timeout: I
 	}
 	const n = originalEnd - start;
 	const m = modifiedEnd - start;
+	if (n === 0 || m === 0) {
+		return { added: m, removed: n, hitTimeout: false };
+	}
 
 	// Myers' greedy search for the fewest removed and added lines, see "An O(ND) Difference Algorithm and Its
 	// Variations": after d of them, `furthest[max + k]` is the furthest original line x reached on the diagonal
