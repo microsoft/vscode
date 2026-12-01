@@ -9,7 +9,7 @@ Use this skill for implementation, review, or design work under `src/vs/sessions
 
 ## 1. Apply the core principles
 
-- Preserve the layer direction: `vs/sessions` may import `vs/workbench` and lower layers; `vs/workbench` must never import `vs/sessions`, except the test-only component fixtures under `vs/workbench/test/browser/componentFixtures/`.
+- Preserve the layer direction: `vs/sessions` may import `vs/workbench` and lower layers; ordinary `vs/workbench` code must never import `vs/sessions`. The test-only component fixtures under `vs/workbench/test/browser/componentFixtures/` may, to render Agents window UI.
 - Keep shared Sessions code provider-neutral. Non-provider contributions must not import provider implementations.
 - Model mutable session and chat state with observables. Use events for notifications, not as a parallel state model or for control flow.
 - Find Agents window shell menu IDs in `src/vs/sessions/browser/agentsWindowMenus.ts` (`AgentsWindowMenus.*`) and shared session surface menu IDs in `src/vs/workbench/contrib/sessions/browser/menus.ts` (`Menus.*`). Reuse the existing menu ID of a surface, including platform or feature-local IDs.
