@@ -45,6 +45,10 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 			updatePresence: async r => { this.presence.push(r); },
 			reportActivity: async r => { this.activity.push(r); },
 			reportSessions: async r => { this.sessions.push(r); return { wanted: [] }; },
+			getLog: async () => ({ path: '/home/u/.copilot/next-action-prediction/logs/1.log', text: 'line' }),
+			exportLogs: async r => ({ path: `/home/u/nap-focus-exports/${r?.days ?? 7}.tar.gz`, files: 1, bytes: 2, sessions: 3, decisions: 4, counts: { decisions: 4 } }),
+			getTelemetryReport: async () => ({ reports: [{ arm: 'all' }] }),
+			connectGitHub: async () => ({ connected: true, account: 'octocat' }),
 		},
 		options: { update: async params => { this.optionUpdates.push(params); return { success: true }; } },
 	};
@@ -520,5 +524,17 @@ suite('CopilotNextActionPrediction', () => {
 		store.add(hub.register(b4));
 		assert.deepStrictEqual(s4.presence, [{ clientFocused: true, sessionVisible: true, inputFocused: false, windowId: 'w' }]);
 		await timeout(0);
+	});
+
+	test('runs 0.6.7\'s commands in the runtime for the chat\'s session, and none for a chat it doesn\'t serve', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const { bridge } = createBridge(new FakeSession());
+		store.add(hub.register(bridge));
+		assert.deepStrictEqual(await hub.command(CHAT, { command: 'getLog' }), { path: '/home/u/.copilot/next-action-prediction/logs/1.log', text: 'line' });
+		assert.strictEqual((await hub.command(CHAT, { command: 'exportLogs', days: 3, parts: ['decisions'] }))?.path, '/home/u/nap-focus-exports/3.tar.gz');
+		assert.deepStrictEqual(await hub.command(CHAT, { command: 'getTelemetryReport' }), { reports: [{ arm: 'all' }] });
+		assert.deepStrictEqual(await hub.command(CHAT, { command: 'connectGitHub' }), { connected: true, account: 'octocat' });
+		assert.strictEqual(await hub.command(URI.parse('agent-host-chat:/other'), { command: 'getLog' }), undefined);
 	});
 });

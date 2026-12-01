@@ -189,3 +189,33 @@ export interface IAgentHostNextActionPredictionSessionsResult {
 export type AgentHostNextActionPredictionInput =
 	| { readonly kind: 'composer'; readonly text: string }
 	| { readonly kind: 'answer'; readonly requestId: string; readonly questionId: string; readonly text: string };
+
+/** The parts of a Next Action Prediction export, as 0.6.7's Export Logs to Share offered them. */
+export const agentHostNextActionPredictionExportParts = ['decisions', 'calls', 'transcripts', 'outcomes', 'samples', 'telemetry', 'activity', 'state', 'memory', 'logs', 'cliLogs'] as const;
+
+export type AgentHostNextActionPredictionExportPart = typeof agentHostNextActionPredictionExportParts[number];
+
+/**
+ * One of 0.6.7's commands, which the runtime now runs for a session (`session.nextActionPrediction.*`): its log, an
+ * export to share, the local telemetry report, and whether it can read GitHub.
+ */
+export const agentHostNextActionPredictionCommandParamsValidator = vObj({
+	chat: vString(),
+	command: vEnum('getLog', 'exportLogs', 'getTelemetryReport', 'connectGitHub'),
+	/** For `exportLogs`: how many days back; 0 exports everything. */
+	days: vOptionalProp(vNumber()),
+	/** For `exportLogs`: what it holds. */
+	parts: vOptionalProp(vArray(vEnum(...agentHostNextActionPredictionExportParts))),
+});
+
+export type AgentHostNextActionPredictionCommandRequest = Omit<ValidatorType<typeof agentHostNextActionPredictionCommandParamsValidator>, 'chat'>;
+
+/** What each of the runtime's commands returns, as the SDK's `getLog`, `exportLogs`, `getTelemetryReport` and `connectGitHub` do. */
+export interface IAgentHostNextActionPredictionCommandResults {
+	readonly getLog: { readonly path?: string; readonly text: string };
+	readonly exportLogs: { readonly path: string; readonly files: number; readonly bytes: number; readonly sessions: number; readonly decisions: number; readonly counts: Readonly<Record<string, number | undefined>> };
+	readonly getTelemetryReport: { readonly reports: readonly unknown[] };
+	readonly connectGitHub: { readonly connected: boolean; readonly account?: string };
+}
+
+export type AgentHostNextActionPredictionCommandResult<R extends AgentHostNextActionPredictionCommandRequest = AgentHostNextActionPredictionCommandRequest> = IAgentHostNextActionPredictionCommandResults[R['command']];

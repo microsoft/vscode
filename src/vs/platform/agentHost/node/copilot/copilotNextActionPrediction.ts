@@ -18,7 +18,7 @@ import { MessageKind, type Message } from '../../common/state/sessionState.js';
 import { equals } from '../../../../base/common/objects.js';
 import { agentHostNextActionPredictionSettingConfigKey, agentHostNextActionPredictionSettings, type AgentHostNextActionPredictionSettingConfigKey, type AgentHostNextActionPredictionSettingName, AgentHostNextActionPredictionCheckEveryMinutesConfigKey, AgentHostNextActionPredictionCheckEveryRequestsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIntentionConfigKey, AgentHostNextActionPredictionModelConfigKey, AgentHostNextActionPredictionReasoningEffortConfigKey, AgentHostNextActionPredictionReplyConfigKey, AgentHostNextActionPredictionSteerConfigKey, AgentHostNextActionPredictionSummarizerModelConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
 import { isFileEditPath } from '../fileEditPath.js';
-import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
+import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionCommandRequest, type AgentHostNextActionPredictionCommandResult, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
 // Next Action Prediction from the Copilot runtime (CLIENTS.md 6.4): the only place in the agent host that calls
 // `session.rpc.nextActionPrediction.*`. One bridge per SDK session keeps the session's snapshot, maps the runtime's
@@ -32,7 +32,7 @@ type ReportActivityRequest = Parameters<NextActionPredictionRpc['reportActivity'
 /** The parts of an SDK session the bridge uses. */
 export interface ICopilotNextActionPredictionSession {
 	readonly rpc: {
-		readonly nextActionPrediction: Pick<NextActionPredictionRpc, 'get' | 'suggest' | 'reportInteraction' | 'updateInput' | 'updatePresence' | 'reportActivity' | 'reportSessions'>;
+		readonly nextActionPrediction: Pick<NextActionPredictionRpc, 'get' | 'suggest' | 'reportInteraction' | 'updateInput' | 'updatePresence' | 'reportActivity' | 'reportSessions' | 'getLog' | 'exportLogs' | 'getTelemetryReport' | 'connectGitHub'>;
 		readonly options: Pick<CopilotSession['rpc']['options'], 'update'>;
 	};
 }
@@ -761,6 +761,29 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		return { wanted: result.wanted.map(w => ({ resource: w.resource, from: w.from })) };
 	}
 
+	/** One of 0.6.7's commands, which the runtime runs for the session whether or not it suggests for it. */
+	async command<R extends AgentHostNextActionPredictionCommandRequest>(request: R): Promise<AgentHostNextActionPredictionCommandResult<R> | undefined> {
+		if (this._unsupported) {
+			return undefined;
+		}
+		const nap = this._session.rpc.nextActionPrediction;
+		let result: AgentHostNextActionPredictionCommandResult;
+		switch (request.command) {
+			case 'getLog':
+				result = await nap.getLog();
+				break;
+			case 'exportLogs':
+				result = await nap.exportLogs({ ...(request.days !== undefined ? { days: request.days } : {}), ...(request.parts ? { parts: [...request.parts] } : {}) });
+				break;
+			case 'getTelemetryReport':
+				result = await nap.getTelemetryReport();
+				break;
+			case 'connectGitHub':
+				result = await nap.connectGitHub();
+				break;
+		}
+		return result as AgentHostNextActionPredictionCommandResult<R>;
+	}
 }
 
 /**
@@ -894,6 +917,10 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 
 	async reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
 		return this._bridges.get(chat)?.reportSessions(request) ?? { wanted: [] };
+	}
+
+	async command<R extends AgentHostNextActionPredictionCommandRequest>(chat: URI, request: R): Promise<AgentHostNextActionPredictionCommandResult<R> | undefined> {
+		return this._bridges.get(chat)?.command(request);
 	}
 
 	clientDisconnected(clientId: string): void {

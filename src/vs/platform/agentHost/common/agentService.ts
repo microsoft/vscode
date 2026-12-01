@@ -34,7 +34,7 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
-import type { AgentHostNextActionPredictionEditDecision, AgentHostNextActionPredictionInput, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionCommandRequest, AgentHostNextActionPredictionCommandResult, AgentHostNextActionPredictionEditDecision, AgentHostNextActionPredictionInput, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
@@ -1051,6 +1051,7 @@ export interface IAgentServiceNextActionPrediction {
 	reportEditDecision(chat: URI, uris: readonly string[], decision: AgentHostNextActionPredictionEditDecision): void;
 	reportActivity(events: readonly IAgentHostNextActionActivityEvent[]): void;
 	reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
+	command<R extends AgentHostNextActionPredictionCommandRequest>(chat: URI, request: R): Promise<AgentHostNextActionPredictionCommandResult<R> | undefined>;
 	clientDisconnected(clientId: string): void;
 }
 
@@ -1068,6 +1069,8 @@ export interface IAgentConnectionNextActionPrediction {
 	/** Every chat the host serves that this client may see, with its snapshot: read on connect, not waited for. */
 	list(): Promise<readonly IAgentHostNextActionPredictionSnapshot[]>;
 	reportEditDecision(chat: URI, uris: readonly URI[], decision: AgentHostNextActionPredictionEditDecision): Promise<void>;
+	/** Runs one of 0.6.7's commands for the chat's session; undefined when the runtime doesn't serve the chat. */
+	command<R extends AgentHostNextActionPredictionCommandRequest>(chat: URI, request: R): Promise<AgentHostNextActionPredictionCommandResult<R> | undefined>;
 }
 
 export interface IAgentService {

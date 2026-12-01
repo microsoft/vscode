@@ -42,7 +42,7 @@ import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCop
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from './meta/agentNextActionPredictionMeta.js';
-import type { agentHostNextActionPredictionEditDecisionParamsValidator, agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionActivityParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, agentHostNextActionPredictionSuggestParamsValidator, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionCommandResult, agentHostNextActionPredictionCommandParamsValidator, agentHostNextActionPredictionEditDecisionParamsValidator, agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionActivityParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, agentHostNextActionPredictionSuggestParamsValidator, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
 export { StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, supportsAgentHostCreateSessionImport };
@@ -181,6 +181,8 @@ export const NextActionPredictionSessionsExtensionMethod = 'vscode/nextActionPre
 export const NextActionPredictionListExtensionMethod = 'vscode/nextActionPrediction/list';
 /** The user kept or undid the agent's edits of some files of a chat. */
 export const NextActionPredictionEditDecisionExtensionMethod = 'vscode/nextActionPrediction/editDecision';
+/** One of 0.6.7's commands the runtime runs for a chat's session (its log, an export, the telemetry report, GitHub); null when it doesn't serve the chat. */
+export const NextActionPredictionCommandExtensionMethod = 'vscode/nextActionPrediction/command';
 export const registerGitHubEnvironmentParamsValidator = vObj({ accountId: vString(), credential: vString(), name: vOptionalProp(vString()) });
 export const unregisterGitHubEnvironmentParamsValidator = vObj({ accountId: vString() });
 /**
@@ -509,6 +511,7 @@ export interface IAgentHostExtensionCommandMap {
 	[NextActionPredictionSessionsExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>; result: IAgentHostNextActionPredictionSessionsResult };
 	[NextActionPredictionListExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionListParamsValidator>; result: { readonly snapshots: readonly IAgentHostNextActionPredictionSnapshot[] } };
 	[NextActionPredictionEditDecisionExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionEditDecisionParamsValidator>; result: void };
+	[NextActionPredictionCommandExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionCommandParamsValidator>; result: AgentHostNextActionPredictionCommandResult | null };
 	[AnswerShellAuthenticationExtensionMethod]: {
 		params: ValidatorType<typeof answerShellAuthenticationParamsValidator>;
 		/** `delivered` is false when the prompt had already ended, for example because its command finished. */
