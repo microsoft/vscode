@@ -5,8 +5,8 @@
 
 import assert from 'assert';
 import { addDisposableListener } from '../../../../../base/browser/dom.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../../../base/common/network.js';
-import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { FromWebviewMessage, WebviewWindowDragEvent } from '../../browser/webviewMessages.js';
 
@@ -21,21 +21,35 @@ suite('Webview window drag relay', () => {
 		assert.ok(start !== -1 && end > start);
 		let receive: ((_event: undefined, data: WebviewWindowDragEvent) => void) | undefined;
 		const feedback: FromWebviewMessage['did-window-drag'][] = [];
-		const first = document.createElement('div');
-		const second = document.createElement('div');
-		let target: Element | null = first;
-		const contentDocument = upcastPartial<Document>({ elementFromPoint: () => target });
-		new Function('hostMessaging', 'getActiveFrame', html.slice(start, end))({
+		const frame = document.createElement('iframe');
+		document.body.appendChild(frame);
+		store.add(toDisposable(() => frame.remove()));
+		const contentWindow = frame.contentWindow as Window & typeof globalThis;
+		const contentDocument = contentWindow.document;
+		const first = contentDocument.createElement('div');
+		const second = contentDocument.createElement('div');
+		contentDocument.body.append(first, second);
+		let target: Element | null | undefined = first;
+		const elementFromPoint = contentDocument.elementFromPoint.bind(contentDocument);
+		contentDocument.elementFromPoint = (x, y) => target === undefined ? elementFromPoint(x, y) : target;
+		const hostMessaging = {
 			onMessage: (_channel: string, handler: typeof receive) => { receive = handler; },
 			postMessage: (_channel: string, data: FromWebviewMessage['did-window-drag']) => feedback.push(data),
-		}, () => ({ contentDocument }));
+		};
+		const handlersStart = html.indexOf('function handleInnerDragStartEvent(');
+		const handlersEnd = html.lastIndexOf('/**', html.indexOf('function onDomReady('));
+		assert.ok(handlersStart !== -1 && handlersEnd > handlersStart);
+		const dragListeners = html.match(/contentWindow\.addEventListener\('dragenter',[\s\S]*?contentWindow\.addEventListener\('drop', handleInnerDropEvent\);/)?.[0];
+		assert.ok(dragListeners);
+		new Function('hostMessaging', 'contentWindow', html.slice(handlersStart, handlersEnd) + dragListeners)(hostMessaging, contentWindow);
+		new Function('hostMessaging', 'getActiveFrame', html.slice(start, end))(hostMessaging, () => frame);
 		assert.ok(receive);
 		const send = (type: WebviewWindowDragEvent['type'], data: WebviewWindowDragEvent['data'] = [['resourceurls', '']], id = 1) => receive!(undefined, {
 			id, type, clientX: 10, clientY: 20,
 			shiftKey: true, altKey: false, ctrlKey: false, metaKey: false,
 			data, effectAllowed: 'copyMove', dropEffect: 'copy',
 		});
-		return { first, second, feedback, send, setTarget: (element: Element | null) => { target = element; } };
+		return { first, second, contentWindow, feedback, send, setTarget: (element: Element | null | undefined) => { target = element; } };
 	}
 
 	test('preserves transfer metadata and reports the target drop effect', async () => {
@@ -58,6 +72,70 @@ suite('Webview window drag relay', () => {
 			],
 			feedback: [{ id: 1, dropEffect: 'copy' }, { id: 1, dropEffect: 'copy' }],
 		});
+	});
+
+	test('requires the webview to accept hover even with the native drag handlers attached', async () => {
+		const { first, feedback, send } = await createRelay();
+		const drops: string[] = [];
+		store.add(addDisposableListener(first, 'drop', () => drops.push('drop')));
+		send('dragover');
+		send('drop', [['resourceurls', 'payload']]);
+		assert.deepStrictEqual({ drops, feedback }, {
+			drops: [], feedback: [{ id: 1, dropEffect: 'none' }, { id: 1, dropEffect: 'none' }],
+		});
+	});
+
+	for (const acceptsDrop of [true, false]) {
+		test(`rechecks a changed target that ${acceptsDrop ? 'accepts' : 'rejects'} the drag`, async () => {
+			const { first, second, send, setTarget, feedback } = await createRelay();
+			const child = second.ownerDocument.createElement('textarea');
+			second.appendChild(child);
+			const observations: [string, string][] = [];
+			const hoverTransfers: DataTransfer[] = [];
+			store.add(addDisposableListener(first, 'dragover', event => event.preventDefault()));
+			for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+				store.add(addDisposableListener(child, type, (event: DragEvent) => {
+					observations.push([type, event.dataTransfer!.getData('resourceurls')]);
+					if (type === 'dragover') {
+						hoverTransfers.push(event.dataTransfer!);
+						if (acceptsDrop) {
+							event.preventDefault();
+						}
+					}
+				}));
+			}
+			send('dragover');
+			setTarget(child);
+			send('drop', [['resourceurls', 'payload']]);
+			assert.deepStrictEqual({ observations, hoverValues: hoverTransfers.map(transfer => transfer.getData('resourceurls')), feedback }, {
+				observations: [['dragenter', ''], ['dragover', ''], acceptsDrop ? ['drop', 'payload'] : ['dragleave', '']],
+				hoverValues: [''],
+				feedback: [{ id: 1, dropEffect: 'copy' }, { id: 1, dropEffect: acceptsDrop ? 'copy' : 'none' }],
+			});
+		});
+	}
+
+	test('hit-tests open shadow roots and uses the content window constructors', async () => {
+		const { first, contentWindow, send, setTarget } = await createRelay();
+		first.style.cssText = 'position: absolute; inset: 0';
+		const innerHost = first.ownerDocument.createElement('div');
+		innerHost.style.cssText = 'position: absolute; inset: 0';
+		first.attachShadow({ mode: 'open' }).appendChild(innerHost);
+		const innerTarget = first.ownerDocument.createElement('div');
+		innerTarget.style.cssText = 'position: absolute; inset: 0';
+		innerHost.attachShadow({ mode: 'open' }).appendChild(innerTarget);
+		setTarget(undefined);
+
+		const drops: { eventRealm: boolean; transferRealm: boolean; value: string }[] = [];
+		store.add(addDisposableListener(innerTarget, 'dragover', event => event.preventDefault()));
+		store.add(addDisposableListener(innerTarget, 'drop', (event: DragEvent) => drops.push({
+			eventRealm: event instanceof contentWindow.DragEvent,
+			transferRealm: event.dataTransfer instanceof contentWindow.DataTransfer,
+			value: event.dataTransfer!.getData('resourceurls'),
+		})));
+		send('dragover');
+		send('drop', [['resourceurls', 'payload']]);
+		assert.deepStrictEqual(drops, [{ eventRealm: true, transferRealm: true, value: 'payload' }]);
 	});
 
 	test('re-evaluates the target drop effect after rejection', async () => {
@@ -93,20 +171,16 @@ suite('Webview window drag relay', () => {
 		});
 	});
 
-	for (const change of ['target', 'drag', 'leave', 'drop'] as const) {
+	for (const change of ['drag', 'leave', 'drop'] as const) {
 		test(`does not reuse acceptance after a ${change} change`, async () => {
-			const { first, second, send, setTarget } = await createRelay();
+			const { first, send } = await createRelay();
 			const drops: string[] = [];
 			const exposedOnLeave: string[] = [];
-			for (const element of [first, second]) {
-				store.add(addDisposableListener(element, 'dragover', event => event.preventDefault()));
-				store.add(addDisposableListener(element, 'drop', () => drops.push('drop')));
-				store.add(addDisposableListener(element, 'dragleave', (event: DragEvent) => exposedOnLeave.push(event.dataTransfer!.getData('resourceurls'))));
-			}
+			store.add(addDisposableListener(first, 'dragover', event => event.preventDefault()));
+			store.add(addDisposableListener(first, 'drop', () => drops.push('drop')));
+			store.add(addDisposableListener(first, 'dragleave', (event: DragEvent) => exposedOnLeave.push(event.dataTransfer!.getData('resourceurls'))));
 			send('dragover');
-			if (change === 'target') {
-				setTarget(second);
-			} else if (change === 'leave') {
+			if (change === 'leave') {
 				send('dragleave');
 			} else if (change === 'drop') {
 				send('drop');

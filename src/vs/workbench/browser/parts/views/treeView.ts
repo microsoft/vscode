@@ -1926,7 +1926,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@ITreeViewsDnDService private readonly treeViewsDragAndDropService: ITreeViewsDnDService,
 		@ILogService private readonly logService: ILogService) {
-		this.treeMimeType = `application/vnd.code.tree.${treeId.toLowerCase()}`;
+		this.treeMimeType = CodeDataTransfers.TREE_PREFIX + treeId.toLowerCase();
 	}
 
 	private dndController: ITreeViewDragAndDropController | undefined;

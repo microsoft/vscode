@@ -20,24 +20,29 @@ import { IWebview } from './webview.js';
 export class WebviewWindowDragMonitor extends Disposable {
 	constructor(targetWindow: CodeWindow, getWebview: () => IWebview | undefined) {
 		super();
-		let isDraggingResource = false;
+		let isDraggingFromWorkbench = false;
 
 		const onDragStart = () => {
 			getWebview()?.windowDidDragStart();
 		};
 
 		const onDragEnd = () => {
-			isDraggingResource = false;
+			isDraggingFromWorkbench = false;
 			getWebview()?.windowDidDragEnd();
 		};
 
 		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_START, event => {
 			// Electron rejects native drags from the workbench into a cross-site iframe.
 			// Keep these drags in the workbench and forward explicitly requested drops.
-			isDraggingResource = !isWeb && !!event.dataTransfer?.types.some(type =>
-				type.toLowerCase() === DataTransfers.RESOURCES.toLowerCase()
-				|| type.toLowerCase() === CodeDataTransfers.FILES.toLowerCase()
-				|| type.toLowerCase() === DataTransfers.INTERNAL_URI_LIST.toLowerCase());
+			isDraggingFromWorkbench = !isWeb && !!event.dataTransfer?.types.some(type => {
+				const mime = type.toLowerCase();
+				return mime === DataTransfers.RESOURCES.toLowerCase()
+					|| mime === CodeDataTransfers.FILES.toLowerCase()
+					|| mime === CodeDataTransfers.EDITORS.toLowerCase()
+					|| mime === DataTransfers.INTERNAL_URI_LIST
+					|| mime === DataTransfers.TEXT
+					|| mime.startsWith(CodeDataTransfers.TREE_PREFIX);
+			});
 			onDragStart();
 		}));
 
@@ -50,7 +55,7 @@ export class WebviewWindowDragMonitor extends Disposable {
 		}));
 
 		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG, (event) => {
-			if (event.shiftKey && !isDraggingResource) {
+			if (event.shiftKey && !isDraggingFromWorkbench) {
 				getWebview()?.windowDidDragEnd();
 			} else {
 				onDragStart();
@@ -58,7 +63,7 @@ export class WebviewWindowDragMonitor extends Disposable {
 		}));
 
 		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_OVER, event => {
-			if (isDraggingResource) {
+			if (isDraggingFromWorkbench) {
 				onDragStart();
 				getWebview()?.windowDidDrag(event);
 				return;
@@ -72,7 +77,7 @@ export class WebviewWindowDragMonitor extends Disposable {
 
 		for (const type of [DOM.EventType.DRAG_LEAVE, DOM.EventType.DROP]) {
 			this._register(DOM.addDisposableListener(targetWindow, type, event => {
-				if (isDraggingResource) {
+				if (isDraggingFromWorkbench) {
 					getWebview()?.windowDidDrag(event);
 				}
 			}, true));

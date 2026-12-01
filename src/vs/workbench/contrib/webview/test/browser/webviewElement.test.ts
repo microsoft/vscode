@@ -218,6 +218,22 @@ suite('WebviewElement', () => {
 			});
 		});
 
+		test('clears a rejected drop without reading or sending the payload', async () => {
+			const { webview, port, transfer, dispatch, nextMessage } = await setupDrag();
+			const hover = nextMessage();
+			dispatch('dragover');
+			const { id } = await hover;
+			await sendWebviewMessage(webview, port, 'did-window-drag', { id, dropEffect: 'none' });
+
+			const getData = sinon.spy(transfer, 'getData');
+			const leave = nextMessage();
+			dispatch('drop');
+			const message = await leave;
+			assert.deepStrictEqual({ type: message.type, id: message.id, data: message.data, reads: getData.callCount }, {
+				type: 'dragleave', id, data: [['resourceurls', ''], ['text/uri-list', '']], reads: 0,
+			});
+		});
+
 		test('leaves unmodified drags, covered views and out-of-bounds drops to the workbench', async () => {
 			const { dispatch, container } = await setupDrag();
 			const covered = document.createElement('div');

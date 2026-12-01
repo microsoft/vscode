@@ -27,7 +27,7 @@ suite('WebviewWindowDragMonitor', () => {
 		return { calls, dispatch };
 	}
 
-	for (const mime of ['ResourceURLs', 'CodeFiles', 'application/vnd.code.uri-list']) {
+	for (const mime of ['ResourceURLs', 'CodeFiles', 'application/vnd.code.uri-list', 'application/vnd.code.tree.example', 'CodeEditors', 'text/plain']) {
 		test(`keeps ${mime} drags in the host until they can be forwarded`, () => {
 			const { calls, dispatch } = setupDrag(mime);
 			for (const type of ['dragstart', 'drag', 'dragover', 'dragleave', 'drop', 'dragend', 'dragover']) {
@@ -37,14 +37,20 @@ suite('WebviewWindowDragMonitor', () => {
 		});
 	}
 
-	test('preserves native forwarding for external drags and other transfer types', () => {
+	test('leaves external text drags on the native path', () => {
 		const { calls, dispatch } = setupDrag('text/plain');
 		dispatch('dragover');
+		dispatch('drop');
+		assert.deepStrictEqual(calls, ['unblock']);
+	});
+
+	test('leaves other transfer types on the native path', () => {
+		const { calls, dispatch } = setupDrag('application/octet-stream');
 		dispatch('dragstart', false);
 		dispatch('dragover', false);
 		dispatch('dragover');
 		dispatch('drop');
 		dispatch('dragend');
-		assert.deepStrictEqual(calls, ['unblock', 'block', 'block', 'unblock', 'unblock']);
+		assert.deepStrictEqual(calls, ['block', 'block', 'unblock', 'unblock']);
 	});
 });

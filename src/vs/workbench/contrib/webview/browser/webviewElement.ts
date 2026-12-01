@@ -856,14 +856,19 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			return;
 		}
 
+		const type = event.type === EventType.DROP ? 'drop' : 'dragover';
+		event.preventDefault();
+		event.stopPropagation();
+		if (type === 'drop' && (!this._windowDrag || this._windowDragDropEffect === 'none')) {
+			transfer.dropEffect = 'none';
+			this.clearWindowDrag();
+			return;
+		}
 		if (!this._windowDrag) {
 			++this._windowDragId;
 			this._windowDragDropEffect = 'copy';
 		}
-		event.preventDefault();
-		event.stopPropagation();
 		transfer.dropEffect = this._windowDragDropEffect;
-		const type = event.type === EventType.DROP ? 'drop' : 'dragover';
 		const data: WebviewWindowDragEvent = {
 			id: this._windowDragId, type,
 			clientX: event.clientX - bounds.left, clientY: event.clientY - bounds.top,
