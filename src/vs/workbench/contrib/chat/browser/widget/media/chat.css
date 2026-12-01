@@ -99,6 +99,25 @@
 	background-color: var(--vscode-chat-list-background);
 }
 
+/* How far the list moves its rows to put them on whole device pixels. It is not inherited, so that
+	changing it restyles the rows container and not every row in it. */
+@property --chat-list-scroll-alignment {
+	syntax: '<length>';
+	initial-value: 0px;
+	inherits: false;
+}
+
+.interactive-list > .monaco-list > .monaco-scrollable-element {
+	--chat-list-scroll-alignment: inherit;
+}
+
+.interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows {
+	--chat-list-scroll-alignment: inherit;
+	/* Layout truncates a length to 1/64 of a device pixel. Computed to be a whole number of those, the
+		alignment can come out just short and lose the last one, so it is scaled up a little. */
+	margin-top: calc(var(--chat-list-scroll-alignment) * 1.001);
+}
+
 .interactive-list > .chat-scroll-down {
 	padding: 4px;
 }

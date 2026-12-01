@@ -1003,6 +1003,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private stickyProgressResponse: IChatResponseViewModel | undefined;
 	private stickyProgressAnchor: ChatWorkingProgressAnchor | undefined;
 	private isWorkingProgressOutsideViewport: ((response: IChatResponseViewModel, anchor: HTMLElement | undefined) => boolean) | undefined;
+	private workingProgressScrollAlignment = 0;
 
 	/** Track pending question carousels by session resource for auto-skip on chat submission */
 	private readonly pendingQuestionCarousels = new ResourceMap<Set<ChatQuestionCarouselPart>>();
@@ -1270,6 +1271,31 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const rounding = `${roundChatItemHeight(template.currentElement, measuredHeight) - measuredHeight}px`;
 		if (progress.domNode.style.getPropertyValue('--chat-response-height-rounding') !== rounding) {
 			progress.domNode.style.setProperty('--chat-response-height-rounding', rounding);
+		}
+		this.updateWorkingProgressScrollAlignment(progress);
+	}
+
+	/**
+	 * Tells working progress how far the list moved its rows to put them on whole device pixels. Progress
+	 * that holds its place at the bottom of the list moves back by as much, so that it stays where it is.
+	 */
+	setWorkingProgressScrollAlignment(alignment: number): void {
+		if (alignment === this.workingProgressScrollAlignment) {
+			return;
+		}
+		this.workingProgressScrollAlignment = alignment;
+		for (const template of this.templateDataByRequestId.values()) {
+			const progress = this.getWorkingProgressContentPart(template);
+			if (progress) {
+				this.updateWorkingProgressScrollAlignment(progress);
+			}
+		}
+	}
+
+	private updateWorkingProgressScrollAlignment(progress: ChatWorkingProgressContentPart): void {
+		const alignment = this.workingProgressScrollAlignment ? `${this.workingProgressScrollAlignment}px` : '';
+		if (progress.domNode.style.getPropertyValue('--chat-list-scroll-alignment') !== alignment) {
+			progress.domNode.style.setProperty('--chat-list-scroll-alignment', alignment);
 		}
 	}
 
