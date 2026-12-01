@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SessionItemStatusContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionsGrouping, SessionListItem, isSessionItem } from './sessionsListCommon.js';
+import { SessionItemStatusContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionsGrouping, SessionListItem, isSessionItem, SESSIONS_LIST_SHOW_PULL_REQUESTS_SETTING } from './sessionsListCommon.js';
 import { isAutomationSession } from './sessionsListHelpers.js';
 import { SessionContextKeyProvider, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, SessionItemActionRunner, IApprovedSession, ISessionCIFixModel, SessionItemRenderer, logDefaultSettingExperimentTrigger, SessionsAccessibilityProvider } from './sessionsListRenderers.js';
 import * as DOM from '../../../../../base/browser/dom.js';
@@ -161,6 +161,7 @@ export class SessionsFlatList extends Disposable {
 			ciFixModel: this.options.ciFixModel,
 			externalApplicationBadgeMode: observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Off, configurationService),
 			externalApplicationBadgeShowFrom: observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, false, configurationService),
+			showPullRequests: observableConfigValue(SESSIONS_LIST_SHOW_PULL_REQUESTS_SETTING, false, configurationService),
 			reportExternalApplicationBadgeModeExperimentTrigger: () => logDefaultSettingExperimentTrigger(configurationService, telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING),
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(configurationService, telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			showMetadataWhileActive: this.options.showMetadataWhileActive,

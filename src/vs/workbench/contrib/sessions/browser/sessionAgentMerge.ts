@@ -19,8 +19,17 @@ import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, IChat, IGitHubPullRequestRef, ISession } from '../../../services/sessions/common/session.js';
 import { linkKey } from '../common/sessionLinks.js';
+import { getSessionRecordedNonGitHubPullRequests, recordedPullRequestIcon } from '../common/sessionPullRequests.js';
 
 const openPullRequestIcon = { ...Codicon.gitPullRequest, color: themeColorFromId('charts.green') };
+
+/**
+ * The status icon of pull requests `session` (or `chat`) recorded outside GitHub, such as on Azure DevOps. Their state
+ * is unknown, so a provider's live pull request icon, when there is one, takes precedence.
+ */
+function getRecordedPullRequestIcon(session: ISession, reader: IReader, chat?: IChat): ThemeIcon | undefined {
+	return getSessionRecordedNonGitHubPullRequests(session, reader, chat).length > 0 ? recordedPullRequestIcon : undefined;
+}
 
 /** Effective Agent Merge state used by client presentation. */
 export interface ISessionAgentMergeConfiguration {
@@ -187,9 +196,10 @@ export function isAgentMergePullRequestIcon(icon: ThemeIcon): boolean {
  */
 export function getSessionCompletedStateIcon(session: ISession, reader: IReader, agentMergeConfiguration: () => IObservable<ISessionAgentMergeConfiguration | undefined>): ThemeIcon | undefined {
 	// A provider icon is authoritative: the workspace's pull requests may belong to other chats.
-	const pullRequestIcon = session.completedStateIcon
+	const pullRequestIcon = (session.completedStateIcon
 		? session.completedStateIcon.read(reader)
-		: getHighestPriorityPullRequestIcon(getGitHubPullRequestRefs(session.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)).map(pullRequest => pullRequest.icon));
+		: getHighestPriorityPullRequestIcon(getGitHubPullRequestRefs(session.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)).map(pullRequest => pullRequest.icon)))
+		?? getRecordedPullRequestIcon(session, reader);
 	return pullRequestIcon && isAgentMergePullRequestIcon(pullRequestIcon)
 		? getAgentMergeAwarePullRequestIcon(pullRequestIcon, agentMergeConfiguration().read(reader))
 		: pullRequestIcon;
@@ -200,7 +210,7 @@ export function getSessionCompletedStateIcon(session: ISession, reader: IReader,
  * its status icon shows once the chat is done, beside it in the sessions list and wherever else its status shows.
  */
 export function getChatCompletedStateIcon(session: ISession, chat: IChat, reader: IReader, agentMergeConfiguration: () => IObservable<ISessionAgentMergeConfiguration | undefined>): ThemeIcon | undefined {
-	const pullRequestIcon = chat.completedStateIcon
+	const pullRequestIcon = (chat.completedStateIcon
 		? chat.completedStateIcon.read(reader)
 		// Without provider attribution, only a multi-folder session's chats have pull requests of their own.
 		: (session.workspace.read(reader)?.folders.length ?? 0) > 1
@@ -209,7 +219,8 @@ export function getChatCompletedStateIcon(session: ISession, chat: IChat, reader
 					getGitHubPullRequestRefs(folder.gitRepository?.gitHubInfo.read(reader)).map(pullRequest => pullRequest.icon)
 				) ?? []
 			)
-			: undefined;
+			: undefined)
+		?? getRecordedPullRequestIcon(session, reader, chat);
 	return pullRequestIcon && isAgentMergePullRequestIcon(pullRequestIcon)
 		? getAgentMergeAwarePullRequestIcon(pullRequestIcon, agentMergeConfiguration().read(reader))
 		: pullRequestIcon;
