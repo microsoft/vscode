@@ -88,6 +88,10 @@ suite('LinkedText', () => {
 		assert.deepStrictEqual(parseLinkedText('[unbalanced](https://link.href/a(b)').nodes, [
 			{ label: 'unbalanced', href: 'https://link.href/a(b' }
 		]);
+		assert.deepStrictEqual(parseLinkedText('[one](https://a(b)[two](https://b)').nodes, [
+			{ label: 'one', href: 'https://a(b' },
+			{ label: 'two', href: 'https://b' }
+		]);
 	});
 
 	test('Should match non-greedily', () => {
