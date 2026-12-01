@@ -239,4 +239,13 @@ suite('JSON - edits', () => {
 		assertEdit(content, edits, '[\n  1\n]');
 	});
 
+	test('insert property after trailing comment when eol is omitted', () => {
+		const optionsWithoutEol = { tabSize: 2, insertSpaces: true };
+		const lfContent = '{\n  "a": 1 // comment\n}';
+		assertEdit(lfContent, setProperty(lfContent, ['b'], 2, optionsWithoutEol), '{\n  "a": 1, // comment\n  "b": 2\n}');
+
+		const crlfContent = '{\r\n  "a": 1 /* comment */\r\n}';
+		assertEdit(crlfContent, setProperty(crlfContent, ['b'], 2, optionsWithoutEol), '{\r\n  "a": 1, /* comment */\r\n  "b": 2\r\n}');
+	});
+
 });

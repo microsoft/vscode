@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createScanner, findNodeAtLocation, JSONPath, Node, ParseError, parseTree, Segment, SyntaxKind } from './json.js';
-import { Edit, format, FormattingOptions, isEOL } from './jsonFormatter.js';
+import { Edit, format, FormattingOptions, getEOL, isEOL } from './jsonFormatter.js';
 
 
 export function removeProperty(text: string, path: JSONPath, formattingOptions: FormattingOptions): Edit[] {
@@ -158,7 +158,7 @@ function insertAfter(text: string, previous: Node, content: string, formattingOp
 		return { offset, length: 0, content: ',' + content };
 	}
 
-	return { offset, length: end - offset, content: ',' + comments + formattingOptions.eol + content + comma };
+	return { offset, length: end - offset, content: ',' + comments + getEOL(formattingOptions, text) + content + comma };
 }
 
 export function withFormatting(text: string, edit: Edit, formattingOptions: FormattingOptions): Edit[] {
