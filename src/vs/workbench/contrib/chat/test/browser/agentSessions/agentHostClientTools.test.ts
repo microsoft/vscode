@@ -924,6 +924,7 @@ suite('AgentHostClientTools', () => {
 						toolId: options.toolId,
 						toolData,
 						subagentInvocationId: options.subagentInvocationId,
+						chatRequestId: options.chatRequestId,
 					});
 					pendingToolCalls.set(options.toolCallId, invocation);
 					begunToolCalls.push(invocation);
@@ -3230,6 +3231,8 @@ suite('AgentHostClientTools', () => {
 				renderedIsTheBegunInvocation: rendered === toolsService.begunToolCalls.find(inv => inv.toolCallId === 'runTask-call-1'),
 				begun: toolsService.begunToolCalls.filter(inv => inv.toolCallId === 'runTask-call-1').length,
 				invoked: toolsService.invokedToolCalls.filter(inv => inv.chatStreamToolCallId === 'runTask-call-1').length,
+				requests: toolsService.invokedToolCalls.filter(inv => inv.chatStreamToolCallId === 'runTask-call-1').map(inv => ({ chatRequestId: inv.chatRequestId, invocationRequestId: inv.context?.requestId })),
+				streamRequestId: rendered?.chatRequestId,
 				scopes: toolsService.invokedToolCalls.filter(inv => inv.chatStreamToolCallId === 'runTask-call-1').map(inv => inv.toolSessionResource?.toString()),
 				streamScopes: toolsService.begunToolCallOptions.filter(options => options.toolCallId === 'runTask-call-1').map(options => options.toolSessionResource?.toString()),
 				toolId: rendered?.toolId,
@@ -3238,6 +3241,8 @@ suite('AgentHostClientTools', () => {
 				renderedIsTheBegunInvocation: true,
 				begun: 1,
 				invoked: 1,
+				requests: [{ chatRequestId: 'turn-1', invocationRequestId: 'sub-turn-1' }],
+				streamRequestId: 'turn-1',
 				scopes: [sessionResource.toString()],
 				streamScopes: [sessionResource.toString()],
 				toolId: taskTool.id,
@@ -3286,6 +3291,7 @@ suite('AgentHostClientTools', () => {
 					callId: call.callId,
 					parameters: call.parameters,
 					hasContext: call.context !== undefined,
+					chatRequestId: call.chatRequestId,
 					origin: call.originatingChatResource?.toString(),
 					preApprovedKind: call.preApproved?.type,
 				})),
@@ -3297,6 +3303,7 @@ suite('AgentHostClientTools', () => {
 					callId: 'client-tool-1',
 					parameters: { task: 'build' },
 					hasContext: false,
+					chatRequestId: undefined,
 					origin: sessionResource.with({ fragment: 'subagent/task-call-1' }).toString(),
 					preApprovedKind: ToolConfirmKind.ConfirmationNotNeeded,
 				}],
@@ -3587,8 +3594,8 @@ suite('AgentHostClientTools', () => {
 			assert.deepStrictEqual(
 				toolsService.invokedToolCalls
 					.filter(invocation => invocation.chatStreamToolCallId === 'client-tool-1')
-					.map(invocation => invocation.context?.sessionResource.toString()),
-				[sessionResource.toString()],
+					.map(invocation => ({ session: invocation.context?.sessionResource.toString(), chatRequestId: invocation.chatRequestId, invocationRequestId: invocation.context?.requestId })),
+				[{ session: sessionResource.toString(), chatRequestId: 'turn-1', invocationRequestId: 'turn-1' }],
 			);
 		}));
 

@@ -313,6 +313,8 @@ interface IObserveTurnOptions {
 	 * session view renders those); nested subagents are observed recursively.
 	 */
 	readonly subAgentInvocationId?: string;
+	/** For subagent turns, the root chat turn that spawned the subagent: the chat request its tools run for. */
+	readonly rootTurnId?: string;
 	/** Keeps descendant observations alive with their root subagent, rather than an individual child turn. */
 	readonly subagentStore?: DisposableStore;
 	readonly subagentSnapshots?: ISubagentContext['snapshots'];
@@ -3514,7 +3516,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * observer that renders the call and the watcher that executes it therefore
 	 * act on one invocation.
 	 */
-	private _ensureClientToolInvocation(chatURI: string, turnId: string, toolCallId: string, toolId: string, toolSessionResource: URI, subagentInvocationId: string | undefined): ChatToolInvocation | undefined {
+	private _ensureClientToolInvocation(chatURI: string, turnId: string, toolCallId: string, toolId: string, toolSessionResource: URI, subagentInvocationId: string | undefined, chatRequestId: string | undefined): ChatToolInvocation | undefined {
 		const key = this._toolCallKey(chatURI, turnId, toolCallId);
 		const existing = this._clientToolInvocations.get(key);
 		if (existing) {
@@ -3523,6 +3525,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const invocation = this._toolsService.beginToolCall({
 			toolCallId,
 			toolId,
+			chatRequestId,
 			toolSessionResource,
 			subagentInvocationId,
 			sessionResource: undefined,
@@ -3594,7 +3597,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const completionMeta = isToolSearch ? { _meta: metaWithoutToolSearchCandidates(toolCall) } : {};
 
 		const invocation = toolData
-			? this._ensureClientToolInvocation(chatURI, request.turnId, toolCall.toolCallId, toolData.id, toolSessionResource, undefined)
+			? this._ensureClientToolInvocation(chatURI, request.turnId, toolCall.toolCallId, toolData.id, toolSessionResource, undefined, undefined)
 			: undefined;
 		const fail = (message: string, code: string) => {
 			const pastTenseMessage = localize('agentHost.clientTool.pastTense', "Couldn't run {0}", toolCall.displayName);
@@ -3670,6 +3673,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			result = await this._toolsService.invokeTool({
 				callId: toolCall.toolCallId,
 				toolId: toolData.id,
+				// Set by the claiming observer; headless calls have no chat request.
+				chatRequestId: contextSessionResource ? invocation.chatRequestId : undefined,
 				toolSessionResource,
 				originatingChatResource: getAgentHostSessionResource(sessionResource).with({
 					fragment: chatURI === this._getRawSessionState(backendSession.toString())?.defaultChat ? '' : getAgentHostChatId(chatURI),
@@ -3677,6 +3682,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				parameters,
 				context: contextSessionResource ? {
 					sessionResource: contextSessionResource,
+					requestId: request.turnId,
 					sandboxNetworkRestrictions: readToolCallMeta(toolCall)['vscode.copilotSandboxNetworkRestrictions'],
 				} : undefined,
 				chatStreamToolCallId: toolCall.toolCallId,
@@ -5564,7 +5570,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 
 		const rootInvocationId = opts.subAgentInvocationId ?? toolCallId;
-		void this._observeSubagentSession(opts.sessionResource, opts.backendSession, toolCallId, childChatUri, rootInvocationId, invocation, opts.sink, observationStore, subagentContext, perInvocationCredits, perInvocationModel, opts.subagentSnapshot?.toolCalls);
+		void this._observeSubagentSession(opts.sessionResource, opts.backendSession, toolCallId, childChatUri, rootInvocationId, opts.rootTurnId ?? opts.turnId, invocation, opts.sink, observationStore, subagentContext, perInvocationCredits, perInvocationModel, opts.subagentSnapshot?.toolCalls);
 		if (!observationStore.isDisposed) {
 			observationStore.hasActiveTurn.read(reader);
 		}
@@ -5619,7 +5625,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		const { toolSessionResource } = this._getClientToolOwner(opts.backendSession, opts.sessionResource);
-		const invocation = this._ensureClientToolInvocation(opts.chatURI, opts.turnId, toolCallId, toolData.id, toolSessionResource, opts.subAgentInvocationId);
+		const invocation = this._ensureClientToolInvocation(opts.chatURI, opts.turnId, toolCallId, toolData.id, toolSessionResource, opts.subAgentInvocationId, opts.rootTurnId ?? opts.turnId);
 		if (!invocation) {
 			this._logService.warn(`[AgentHost] Failed to begin client tool invocation: ${toolName}`);
 			this._dispatchAction(opts.backendSession, {
@@ -6671,6 +6677,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		parentToolCallId: string,
 		childChatUri: string,
 		rootInvocationId: string,
+		rootTurnId: string,
 		parentInvocation: ChatToolInvocation,
 		emitProgress: (parts: IChatProgress[]) => void,
 		disposables: SubagentChatObservation,
@@ -6836,6 +6843,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						sink: emitProgress,
 						cancellationToken: cts.token,
 						subAgentInvocationId: rootInvocationId,
+						rootTurnId,
 						subagentStore: disposables,
 						subagentSnapshots: subagentContext.snapshots,
 						subAgentCreditsAccumulator: perInvocationCreditsAccumulator,
