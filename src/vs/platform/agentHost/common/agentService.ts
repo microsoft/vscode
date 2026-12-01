@@ -3,9 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { MCP } from '../../mcp/common/modelContextProtocol.js';
-import type { IAgentHostMcpPrompt } from './agentHostMcpPrompts.js';
-
 import type { OtlpExportLogsParams } from './state/protocol/channels-otlp/notifications.js';
 import type { IOtlpLogRecord, OtlpLogLevelName } from './otlp/otlpLogEmitter.js';
 import type { RemoteAgentHostLocationPreference } from './remoteAgentHostLocationPreference.js';
@@ -1236,8 +1233,6 @@ export interface IAgentService {
 	 * into a JSON-RPC `-32601`.
 	 */
 	handleMcpRequest(channel: string, method: string, params: Record<string, unknown> | undefined): Promise<unknown>;
-	listMcpPrompts?(chat: URI, token?: CancellationToken): Promise<readonly IAgentHostMcpPrompt[]>;
-	getMcpPrompt?(chat: URI, serverName: string, promptName: string, args: Record<string, string>, token?: CancellationToken): Promise<MCP.GetPromptResult>;
 	subscribeMcpServerLogs(session: URI, serverName: string, level: OtlpLogLevelName, onRecords: (records: readonly IOtlpLogRecord[]) => void): IDisposable;
 
 	/**
@@ -1520,8 +1515,6 @@ export interface IAgentConnection {
 	 * when the channel is unknown or the host doesn't recognise the method.
 	 */
 	handleMcpRequest(channel: string, method: string, params: Record<string, unknown> | undefined): Promise<unknown>;
-	listMcpPrompts?(chat: URI, token?: CancellationToken): Promise<readonly IAgentHostMcpPrompt[]>;
-	getMcpPrompt?(chat: URI, serverName: string, promptName: string, args: Record<string, string>, token?: CancellationToken): Promise<MCP.GetPromptResult>;
 
 	// ---- Session lifecycle --------------------------------------------------
 	/** Requires the saved-chat capability advertised by the local native host. */

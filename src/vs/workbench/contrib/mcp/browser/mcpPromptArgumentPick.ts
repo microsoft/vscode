@@ -48,7 +48,7 @@ export class McpPromptArgumentPick extends Disposable {
 	private _terminal?: ITerminalInstance;
 
 	constructor(
-		private readonly prompt: Pick<IMcpPrompt, 'arguments' | 'complete'>,
+		private readonly prompt: IMcpPrompt,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
 		@ITerminalService private readonly _terminalService: ITerminalService,
 		@ISearchService private readonly _searchService: ISearchService,
@@ -74,7 +74,7 @@ export class McpPromptArgumentPick extends Disposable {
 		quickPick.ignoreFocusOut = true;
 		quickPick.sortByLabel = false;
 
-		const args: Record<string, string | undefined> = Object.create(null);
+		const args: Record<string, string | undefined> = {};
 		const backSnapshots: { value: string; items: readonly (PickItem | IQuickPickSeparator)[]; activeItems: readonly PickItem[] }[] = [];
 		for (let i = 0; i < prompt.arguments.length; i++) {
 			const arg = prompt.arguments[i];
@@ -82,7 +82,7 @@ export class McpPromptArgumentPick extends Disposable {
 			quickPick.step = i + 1;
 			quickPick.placeholder = arg.required ? arg.description : `${arg.description || ''} (${localize('optional', 'Optional')})`;
 			quickPick.title = localize('mcp.prompt.pick.title', 'Value for: {0}', arg.title || arg.name);
-			quickPick.value = restore?.value ?? args[arg.name] ?? '';
+			quickPick.value = restore?.value ?? ((args.hasOwnProperty(arg.name) && args[arg.name]) || '');
 			quickPick.items = restore?.items ?? [];
 			quickPick.activeItems = restore?.activeItems ?? [];
 			quickPick.buttons = i > 0 ? [this._quickInputService.backButton] : [];
@@ -234,7 +234,7 @@ export class McpPromptArgumentPick extends Disposable {
 	}
 
 	private _promptCompletions(arg: MCP.PromptArgument, input: IObservable<string>, argsSoFar: Record<string, string | undefined>) {
-		const alreadyResolved: Record<string, string> = Object.create(null);
+		const alreadyResolved: Record<string, string> = {};
 		for (const [key, value] of Object.entries(argsSoFar)) {
 			if (value) {
 				alreadyResolved[key] = value;

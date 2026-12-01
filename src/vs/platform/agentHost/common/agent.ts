@@ -3,9 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { MCP } from '../../mcp/common/modelContextProtocol.js';
-import type { IAgentHostMcpPrompt } from './agentHostMcpPrompts.js';
-
 import type { IOtlpLogRecord, OtlpLogLevelName } from './otlp/otlpLogEmitter.js';
 import { Event } from '../../../base/common/event.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
@@ -2724,8 +2721,6 @@ export interface IAgent {
 
 	/** Optional `mcp://` router for providers that advertise chat-scoped MCP side-channel resources. */
 	handleMcpRequest?(chat: URI, serverName: string, method: string, params: Record<string, unknown> | undefined): Promise<unknown>;
-	listMcpPrompts?(chat: URI, token: CancellationToken): Promise<readonly IAgentHostMcpPrompt[]>;
-	getMcpPrompt?(chat: URI, serverName: string, promptName: string, args: Record<string, string>, token: CancellationToken): Promise<MCP.GetPromptResult>;
 
 	/** Streams per-server diagnostics without exporting them through host logging or telemetry. */
 	subscribeMcpServerLogs?(session: URI, serverName: string, level: OtlpLogLevelName, onRecords: (records: readonly IOtlpLogRecord[]) => void): IDisposable;

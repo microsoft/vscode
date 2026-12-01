@@ -3,10 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { MCP } from '../../../mcp/common/modelContextProtocol.js';
-import type { IAgentHostMcpPrompt } from '../../common/agentHostMcpPrompts.js';
 import { errorCodeForLog } from '../../common/logRedaction.js';
-
 import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
@@ -173,7 +170,7 @@ import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostState
 import { type CopilotPluginReloadReason, getCopilotCustomizationCommandHandler, installCopilotPlugin, type ICopilotMcpCommandServer, type ICopilotPluginCommandApi, removeCopilotPluginMarketplace } from './copilotCustomizationCommandDisplay.js';
 import { toCopilotMcpServerConfiguration } from '../../../mcp/common/mcpCopilotConfiguration.js';
 import { resolveMcpServerWorkingDirectory } from '../shared/mcpServerWorkingDirectory.js';
-import { renderCopilotSlashCommandOutput, type RuntimeSlashCommandInfo } from './copilotSlashCommand.js';
+import { getMcpPromptCommandName, renderCopilotSlashCommandOutput, type ICopilotMcpPrompt, type RuntimeSlashCommandInfo } from './copilotSlashCommand.js';
 import { CopilotSandboxPolicyDisplay } from './copilotSandboxPolicyDisplay.js';
 import { toSlashCommandResourceMeta } from '../../common/meta/agentSlashCommandOutputMeta.js';
 import { createCopilotFailureCorrelation, reportCopilotModelCallFailure, reportCopilotSdkSessionError } from './copilotFailureTelemetry.js';
@@ -7953,7 +7950,21 @@ export class CopilotAgentSession extends Disposable {
 			return;
 		}
 		const configAction = slashCommand ? resolveCopilotConfigSlashCommandOnSend(slashCommand.command, slashCommand.rawRest) : undefined;
-		if (configAction) {
+		if (slashCommand?.command.toLowerCase().startsWith('mcp.')) {
+			if (sendingTurn) {
+				this._markPermissionPromptsReady(sendingTurn);
+			}
+			const expanded = await this._expandMcpPromptCommand(slashCommand.command, abortToken);
+			if (!this._canSendTurn(sendingTurn, abortToken)) {
+				return;
+			}
+			if (expanded === undefined) {
+				this._completeActiveTurn(true);
+				return;
+			}
+			displayPrompt ??= prompt;
+			prompt = [expanded, slashCommand.rawRest].filter(Boolean).join('\n\n');
+		} else if (configAction) {
 			// Workbench config-action command (permission/mode toggle, e.g.
 			// `/autopilot <prompt>`, `/plan`, `/yolo`). The config is applied
 			// client-side on accept via the session provider; here we re-apply the
@@ -9125,21 +9136,70 @@ export class CopilotAgentSession extends Disposable {
 		return this._mcpServerLogs.subscribe(serverName, level, onRecords);
 	}
 
-	async listMcpPrompts(token: CancellationToken): Promise<readonly IAgentHostMcpPrompt[]> {
+	async listMcpPrompts(token: CancellationToken): Promise<readonly ICopilotMcpPrompt[]> {
 		const servers = await this._getMcpPromptServers(token);
 		const lists = await Promise.all(servers.map(server => this._listMcpServerPrompts(server, token)));
 		return lists.flat();
 	}
 
-	async getMcpPrompt(serverName: string, promptName: string, args: Record<string, string>, token: CancellationToken): Promise<MCP.GetPromptResult> {
-		const servers = await this._getMcpPromptServers(token);
-		const prompts = this._wrapper.session.rpc.mcp.prompts;
-		if (!prompts || !servers.some(server => server.name === serverName) || !this._canQueryMcpPromptServer(serverName)) {
+	private async _expandMcpPromptCommand(command: string, token: CancellationToken): Promise<string | undefined> {
+		const matches = (await this.listMcpPrompts(token)).filter(prompt => getMcpPromptCommandName(prompt) === command.toLowerCase());
+		if (matches.length !== 1) {
+			throw new Error(localize('copilot.mcpPromptUnavailable', "The MCP prompt /{0} is unavailable or ambiguous in this chat.", command));
+		}
+		const { serverName, prompt } = matches[0];
+		const args: [string, string][] = [];
+		if (prompt.arguments?.length) {
+			const requestId = generateUuid();
+			const answer = this._pendingElicitations.register(requestId, { schema: undefined });
+			this._emitAction({
+				type: ActionType.ChatInputRequested,
+				request: {
+					id: requestId,
+					message: localize('copilot.mcpPromptArguments', "Enter arguments for /{0}.", command),
+					questions: prompt.arguments.map(argument => ({
+						id: argument.name,
+						kind: ChatInputQuestionKind.Text,
+						title: argument.name,
+						message: argument.description ?? argument.name,
+						required: argument.required === true,
+					})),
+				},
+			});
+			const result = await answer;
+			if (result.response !== ChatInputResponseKind.Accept || token.isCancellationRequested) {
+				return undefined;
+			}
+			for (const argument of prompt.arguments) {
+				const value = result.answers?.[argument.name];
+				if (value && value.state !== ChatInputAnswerState.Skipped && value.value.kind === ChatInputAnswerValueKind.Text && value.value.value.length) {
+					args.push([argument.name, value.value.value]);
+				} else if (argument.required) {
+					throw new Error(localize('copilot.mcpPromptArgumentRequired', "The MCP prompt requires a value for {0}.", argument.name));
+				}
+			}
+		}
+		if (!this._canQueryMcpPromptServer(serverName)) {
 			throw new Error(localize('copilot.mcpPromptServerUnavailable', "The MCP prompt server is no longer available in this chat."));
 		}
-		const result = await raceCancellationError(prompts.get({ serverName, promptName, arguments: args }), token);
-		// The SDK transports the original MCP content block as opaque JSON.
-		return result as unknown as MCP.GetPromptResult;
+		let result: Awaited<ReturnType<CopilotSession['rpc']['mcp']['prompts']['get']>>;
+		try {
+			result = await raceCancellationError(this._wrapper.session.rpc.mcp.prompts.get({
+				serverName, promptName: prompt.name, arguments: Object.fromEntries(args),
+			}), token);
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			this._logService.debug(`[Copilot:${this.sessionId}] MCP prompt resolution failed (${errorCodeForLog(error)})`);
+			throw new Error(localize('copilot.mcpPromptResolutionFailed', "Could not expand the MCP prompt /{0}.", command));
+		}
+		const text = result.messages.flatMap(({ content }) => content && typeof content === 'object' && !Array.isArray(content)
+			&& content.type === 'text' && typeof content.text === 'string' ? [content.text] : []);
+		if (!text.length || text.length !== result.messages.length) {
+			throw new Error(localize('copilot.mcpPromptUnsupportedContent', "This MCP prompt did not return plain text."));
+		}
+		return text.join('\n\n');
 	}
 
 	private async _getMcpPromptServers(token: CancellationToken): Promise<ConfiguredMcpServer[]> {
@@ -9166,16 +9226,12 @@ export class CopilotAgentSession extends Disposable {
 		return this._canQueryMcpPrompts() && this._mcpSdkStatus.get(serverName) !== 'disabled' && this._getDesiredMcpServerEnablementByName([serverName]).get(serverName) !== false;
 	}
 
-	private async _listMcpServerPrompts(server: ConfiguredMcpServer, token: CancellationToken): Promise<IAgentHostMcpPrompt[]> {
-		const prompts: IAgentHostMcpPrompt[] = [];
+	private async _listMcpServerPrompts(server: ConfiguredMcpServer, token: CancellationToken): Promise<ICopilotMcpPrompt[]> {
+		const prompts: ICopilotMcpPrompt[] = [];
 		const seen = new Set<string>();
 		const deadline = Date.now() + MCP_PROMPT_DISCOVERY_TIMEOUT_MS;
 		let cursor: string | undefined;
 		try {
-			// Prompt RPCs require a connected server; start only a not-yet-loaded, already admitted configuration by name.
-			if ((!server.live || server.live.status === 'not_configured') && !token.isCancellationRequested && this._canQueryMcpPromptServer(server.name)) {
-				await raceCancellationError(raceTimeout(this._wrapper.session.rpc.mcp.startServer({ serverName: server.name }), MCP_PROMPT_DISCOVERY_TIMEOUT_MS), token);
-			}
 			do {
 				if (token.isCancellationRequested) {
 					throw new CancellationError();
@@ -9195,7 +9251,7 @@ export class CopilotAgentSession extends Disposable {
 					break;
 				}
 				for (const prompt of page.prompts) {
-					prompts.push({ serverName: server.name, serverLabel: server.displayName ?? server.name, prompt: prompt as MCP.Prompt });
+					prompts.push({ serverName: server.name, prompt });
 				}
 				cursor = page.nextCursor;
 			} while (cursor !== undefined && !seen.has(cursor));

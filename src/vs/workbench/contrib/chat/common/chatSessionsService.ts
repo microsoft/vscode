@@ -13,7 +13,6 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IPosition } from '../../../../editor/common/core/position.js';
 import { CLOUD_SANDBOX_TASK_SCHEME, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType } from '../../../../platform/agentHost/common/agentHostSessionType.js';
-import type { IAgentConnection } from '../../../../platform/agentHost/common/agentService.js';
 import type { IAgentModelConfigurationReport } from '../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -673,13 +672,6 @@ export interface IChatSession extends IDisposable {
 	renameSession?: (title: string, token: CancellationToken) => Promise<void>;
 }
 
-export interface IAgentHostMcpPromptTarget {
-	readonly connection: IAgentConnection;
-	readonly chat: URI;
-	/** Whether the same live provider still owns this advertised chat. */
-	isCurrent(): boolean;
-}
-
 export interface IChatSessionContentProvider {
 	/** Each returned session is independently disposable and must be released by its caller. */
 	provideChatSessionContent(sessionResource: URI, token: CancellationToken): Promise<IChatSession>;
@@ -696,9 +688,6 @@ export interface IChatSessionContentProvider {
 	 * default in-process completion providers.
 	 */
 	provideChatInputCompletions?(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined>;
-
-	/** Resolves the host and chat for MCP prompts independently of ordinary input completions. */
-	resolveAgentHostMcpPromptTarget?(sessionResource: URI, token: CancellationToken): Promise<IAgentHostMcpPromptTarget | undefined>;
 
 	/**
 	 * Optional. Trigger characters that, when typed in the chat input,
@@ -1141,8 +1130,6 @@ export interface IChatSessionsService {
 	 * workbench's default in-process providers should be used.
 	 */
 	provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined>;
-
-	resolveAgentHostMcpPromptTarget?(sessionResource: URI, token: CancellationToken): Promise<IAgentHostMcpPromptTarget | undefined>;
 
 	/**
 	 * Trigger characters announced by the content provider for the given

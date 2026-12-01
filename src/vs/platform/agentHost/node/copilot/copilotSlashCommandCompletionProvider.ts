@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceTimeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { localize } from '../../../../nls.js';
 import { AgentSession } from '../../common/agent.js';
@@ -14,7 +15,7 @@ import { CompletionTriggerCharacter, IAgentHostCompletionItemProvider, type IAge
 import { extractLeadingSlashToken, extractWhitespaceDelimitedSlashToken, matchesSlashCompletion } from '../agentHostSlashCompletion.js';
 import { SYNCED_CUSTOMIZATION_DISPLAY_NAME, SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 import { getSkillCustomizations, isCustomizationEnabled, isSkillEligibleForUserInvocation } from '../../common/customizationEnablement.js';
-import type { RuntimeSlashCommandInfo } from './copilotSlashCommand.js';
+import { getMcpPromptCommandName, type ICopilotMcpPrompt, type RuntimeSlashCommandInfo } from './copilotSlashCommand.js';
 import { copilotSandboxPolicyCommand } from './copilotSandboxPolicyDisplay.js';
 
 export { parseLeadingSlashCommand } from '../../common/agentHostSlashCommand.js';
@@ -23,6 +24,7 @@ const HIDDEN_RUNTIME_COMMANDS = new Set<string>(['agent', 'app', 'changelog', 'c
 
 export const DEFAULT_RUNTIME_SLASH_COMMAND_COMPLETION_WAIT_MS = 300;
 const PLUGIN_MARKETPLACE_COMPLETION_CACHE_TTL_MS = 30_000;
+const MCP_PROMPT_COMPLETION_WAIT_MS = 3_000;
 
 /**
  * Lookup hooks used by {@link CopilotSlashCommandCompletionProvider} to
@@ -39,6 +41,7 @@ export interface ICopilotSlashCommandSessionInfo {
 	isLocalIndexEnabled?(): boolean;
 	/** Runtime slash commands discovered from the SDK session. */
 	getRuntimeSlashCommands?(sessionId: string, options?: ICopilotRuntimeSlashCommandQueryOptions): Promise<readonly ICopilotRuntimeSlashCommandInfo[]>;
+	getMcpPrompts?(chat: string, token: CancellationToken): Promise<readonly ICopilotMcpPrompt[]>;
 	/** Internal MCP skill commands, never offered as user-facing completions. */
 	getMcpSkillCommandNames?(sessionId: string): ReadonlySet<string>;
 	getSessionCustomizations: (session: string) => Promise<readonly Customization[]>;
@@ -79,9 +82,10 @@ export class CopilotSlashCommandCompletionProvider implements IAgentHostCompleti
 		private readonly _runtimeSlashCommandCompletionWaitMs: number = DEFAULT_RUNTIME_SLASH_COMMAND_COMPLETION_WAIT_MS,
 	) { }
 
-	async provideCompletionItems(params: CompletionsParams, context: IAgentHostCompletionContext, _token: CancellationToken): Promise<readonly CompletionItem[]> {
+	async provideCompletionItems(params: CompletionsParams, context: IAgentHostCompletionContext, token: CancellationToken): Promise<readonly CompletionItem[]> {
 		if (!(this._sessionInfo.ownsSession?.(params.channel) ?? (AgentSession.provider(params.channel) === this.copilotcliId))) {
-			return [];
+			const leading = extractLeadingSlashToken(params.text, params.offset);
+			return leading ? this._getMcpPromptCompletions(context, leading, token) : [];
 		}
 		const sessionId = AgentSession.id(params.channel);
 		// Submitting on accept would also send the draft text after the cursor.
@@ -105,7 +109,26 @@ export class CopilotSlashCommandCompletionProvider implements IAgentHostCompleti
 		// Raw session id is the URI path without the leading slash.
 		// `/abc` → typed = 'abc'; empty after just '/' → typed = ''.
 		const typed = leading.typed;
-		return await this._getRuntimeSlashCommandCompletionInfo(sessionId, context, typed, leading, returnJustSkills, canSubmitOnAccept);
+		const [commands, mcpPrompts] = await Promise.all([
+			this._getRuntimeSlashCommandCompletionInfo(sessionId, context, typed, leading, returnJustSkills, canSubmitOnAccept),
+			leadingTokenForCommands ? this._getMcpPromptCompletions(context, leadingTokenForCommands, token) : [],
+		]);
+		return [...commands, ...mcpPrompts];
+	}
+
+	private async _getMcpPromptCompletions(context: IAgentHostCompletionContext, { typed, rangeStart, rangeEnd }: NonNullable<ReturnType<typeof extractLeadingSlashToken>>, token: CancellationToken): Promise<CompletionItem[]> {
+		const prefix = typed.toLowerCase();
+		if (!context.chat || !this._sessionInfo.getMcpPrompts || (!'mcp.'.startsWith(prefix) && !prefix.startsWith('mcp.'))) {
+			return [];
+		}
+		const prompts = await raceTimeout(this._sessionInfo.getMcpPrompts(context.chat, token), MCP_PROMPT_COMPLETION_WAIT_MS) ?? [];
+		const names = prompts.map(getMcpPromptCommandName);
+		return names.filter((name, i) => names.indexOf(name) === i && names.lastIndexOf(name) === i && matchesSlashCompletion(typed, name)).sort().map(name => ({
+			insertText: `/${name} `,
+			rangeStart,
+			rangeEnd,
+			attachment: { type: MessageAttachmentKind.Simple, label: `/${name}` },
+		}));
 	}
 
 	private async _getCustomizationCompletions(text: string, offset: number, sessionId: string, context: IAgentHostCompletionContext, canSubmitOnAccept: boolean): Promise<CompletionItem[] | undefined> {

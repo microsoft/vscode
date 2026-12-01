@@ -260,8 +260,6 @@ class TestHandlerChatOwnership extends AgentHostChatOwnershipService {
 }
 
 class MockAgentService extends Disposable implements IAgentService {
-	listMcpPrompts?: IAgentService['listMcpPrompts'];
-	getMcpPrompt?: IAgentService['getMcpPrompt'];
 	declare readonly _serviceBrand: undefined;
 	sessionWorktreeCleanup?: IAgentService['sessionWorktreeCleanup'];
 	prepareSessionWorktreeCleanup?: IAgentService['prepareSessionWorktreeCleanup'];
@@ -707,43 +705,6 @@ suite('ProtocolServerHandler', () => {
 			NullAgentHostOTelService,
 			new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 		));
-	});
-
-	test('MCP prompt operations require an admitted connection and registered chat and do not echo private failures', async () => {
-		const chat = defaultChatUri;
-		const calls: unknown[] = [];
-		stateManager.createSession(makeSessionSummary());
-		agentService.listMcpPrompts = async chat => {
-			calls.push(['list', chat.toString()]);
-			return [{ serverName: 'srv', serverLabel: 'Server', prompt: { name: 'review' } }];
-		};
-		agentService.getMcpPrompt = async (chat, server, prompt, args) => {
-			calls.push(['get', chat.toString(), server, prompt]);
-			throw new Error(args.private);
-		};
-		const direct = connectClient('mcp-prompts-direct');
-		const relay = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'mcp-prompts-relay'));
-		server.simulateConnection(relay);
-		relay.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'mcp-prompts-relay' }));
-		const capability = (transport: MockProtocolTransport) => (findResponse(transport.sent, 1) as { result: InitializeResult }).result._meta?.['vscode.mcpPrompts'];
-		async function send(transport: MockProtocolTransport, id: number, method: string, params: unknown) {
-			const response = waitForResponse(transport, id);
-			transport.simulateMessage(request(id, method, params));
-			return response;
-		}
-		const list = await send(direct, 2, 'vscode/listMcpPrompts', { chat }) as { result: unknown };
-		const unknown = await send(direct, 3, 'vscode/listMcpPrompts', { chat: sessionUri }) as { error: { code: number } };
-		const denied = await send(relay, 4, 'vscode/listMcpPrompts', { chat }) as { error: { code: number } };
-		const invalid = await send(direct, 5, 'vscode/getMcpPrompt', { chat, serverName: 'srv', promptName: 'review', arguments: { private: 1 } }) as { error: { code: number } };
-		const failed = await send(direct, 6, 'vscode/getMcpPrompt', { chat, serverName: 'srv', promptName: 'review', arguments: { private: 'do not echo' } });
-		assert.deepStrictEqual({
-			direct: capability(direct), relay: capability(relay), list: list.result, missing: unknown.error.code,
-			denied: denied.error.code, invalid: invalid.error.code, leaked: JSON.stringify(failed).includes('do not echo'), calls,
-		}, {
-			direct: true, relay: undefined, list: [{ serverName: 'srv', serverLabel: 'Server', prompt: { name: 'review' } }],
-			missing: AHP_SESSION_NOT_FOUND, denied: JsonRpcErrorCodes.MethodNotFound, invalid: JsonRpcErrorCodes.InvalidParams,
-			leaked: false, calls: [['list', chat], ['get', chat, 'srv', 'review']],
-		});
 	});
 
 	test('advertises the configured host path style during initialization', () => {

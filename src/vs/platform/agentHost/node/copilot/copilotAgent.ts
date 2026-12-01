@@ -3,9 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { MCP } from '../../../mcp/common/modelContextProtocol.js';
-import type { IAgentHostMcpPrompt } from '../../common/agentHostMcpPrompts.js';
-
 import type { IOtlpLogRecord, OtlpLogLevelName } from '../../common/otlp/otlpLogEmitter.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../../common/agentHostSessionStateStore.js';
 import { CopilotClient, RuntimeConnection, type CopilotClientOptions, type CopilotSession, type ExtensionLaunchProviderResolveRequest, type GitHubTelemetryNotification, type NetworkAuthenticateBasicRequest, type NetworkAuthenticateBasicResult, type NetworkConfig, type SessionMetadata, type SessionMode as CopilotSdkMode } from '@microsoft/copilot-sdk';
@@ -1832,6 +1829,16 @@ export class CopilotAgent extends Disposable implements IAgent {
 				isRubberDuckEnabled: () => this._isRubberDuckEnabled(),
 				isLocalIndexEnabled: () => this._isLocalIndexEnabled(),
 				getRuntimeSlashCommands: (sessionId, options) => this._getRuntimeSlashCommands(sessionId, options),
+				getMcpPrompts: async (chat, token) => {
+					try {
+						return await this._listMcpPrompts(URI.parse(chat), token);
+					} catch (error) {
+						if (!isCancellationError(error)) {
+							this._logService.debug(`[Copilot] MCP prompt completion discovery failed (${errorCodeForLog(error)})`);
+						}
+						return [];
+					}
+				},
 				getMcpSkillCommandNames: sessionId => (this._findSessionChat(this._sessionResourceForCompletions(sessionId)) ?? this._findSessionBySdkId(sessionId))?.getMcpSkillCommandNames() ?? new Set<string>(),
 				getSessionCustomizations: (sessionId) => this._getSessionCustomizations(this._sessionResourceForCompletions(sessionId), undefined),
 				getPluginMarketplaces: sessionId => this._listPluginMarketplaces(sessionId),
@@ -3329,20 +3336,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return entry.handleMcpRequest(serverName, method, params);
 	}
 
-	async listMcpPrompts(chat: URI, token = CancellationToken.None): Promise<readonly IAgentHostMcpPrompt[]> {
-		const entry = await this._resolveMcpPromptChat(chat, token);
-		return await entry?.listMcpPrompts(token) ?? [];
-	}
-
-	async getMcpPrompt(chat: URI, serverName: string, promptName: string, args: Record<string, string>, token = CancellationToken.None): Promise<MCP.GetPromptResult> {
-		const entry = await this._resolveMcpPromptChat(chat, token);
-		if (!entry) {
-			throw new Error(localize('copilot.mcpPromptChatUnavailable', "MCP prompts are not available in this chat."));
-		}
-		return entry.getMcpPrompt(serverName, promptName, args, token);
-	}
-
-	private async _resolveMcpPromptChat(chat: URI, token: CancellationToken): Promise<CopilotAgentSession | undefined> {
+	private async _listMcpPrompts(chat: URI, token: CancellationToken) {
 		const key = chat.toString();
 		const owner = this._chatOwners.get(key);
 		const backing = this._chatBackings.get(key);
@@ -3350,7 +3344,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			throw new CancellationError();
 		}
 		if (!owner || !backing || this._isShuttingDown || this._readOnlyChatInputErrors.has(key)) {
-			return undefined;
+			return [];
 		}
 		const resource = this._resolveChatStorageScope(chat);
 		const live = this._findChatByUri(chat);
@@ -3375,7 +3369,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}), token);
 		}
 		const entry = this._findChatByUri(chat);
-		return entry && this._chatOwners.get(key) === owner && isEqual(entry.chatChannelUri, chat) && isEqual(entry.ownerSessionUri, owner.get()) ? entry : undefined;
+		return entry && this._chatOwners.get(key) === owner && isEqual(entry.chatChannelUri, chat) && isEqual(entry.ownerSessionUri, owner.get())
+			? entry.listMcpPrompts(token) : [];
 	}
 
 	private _areMcpPromptDirectoriesTrusted(workingDirectory: URI | undefined, workingDirectories: readonly URI[] | undefined, workspaceless: boolean | undefined): boolean {
