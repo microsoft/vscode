@@ -14473,7 +14473,8 @@ export class AgentService extends Disposable implements IAgentService {
 		// What they work in now: never another chat's scratch folder, which pinning would make their own.
 		const workingDirectories = inheritedChatFolders(this._stateManager, sessionFolders, readSessionWorkspaceless(state._meta));
 		// A chat a workspace is applied to gets a folder of its own, or keeps none when that fails: it is never pinned.
-		const inheritingChats = state.chats.filter(chat => chat.workingDirectories === undefined && !this._disposingPeerChats.has(chat.resource) && !this._applyingChatWorkspaces.has(chat.resource));
+		// Nor is a chat the host only shows, such as a model router's decisions: no agent runs in it and it is never saved, so it has no folders to pin.
+		const inheritingChats = state.chats.filter(chat => chat.workingDirectories === undefined && !this._disposingPeerChats.has(chat.resource) && !this._applyingChatWorkspaces.has(chat.resource) && !this._stateManager.isShownOnlyChat(chat.resource));
 		// A session a move loaded with its data only (C15) opens none of its chats: a chat not opened is pinned on its
 		// summary, which its state starts from when it is opened.
 		const dataOnly = this._stateManager.isDataOnlySession(sessionKey);
