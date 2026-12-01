@@ -56,6 +56,9 @@ class TestHost implements IContainerWrapperHost {
 			if (args[0] === 'volume' && args[1] === 'list') {
 				return { stdout: JSON.stringify(this.volumes), stderr: '', code: 0 };
 			}
+			if (args[0] === 'volume' && args[1] === 'create' && this.volumes.some(volume => volume.configuration.name === args[args.length - 1])) {
+				return { stdout: '', stderr: `Error: volume '${args[args.length - 1]}' already exists\n`, code: 1 };
+			}
 			if (args[0] === 'image' && args[1] === 'inspect') {
 				return { stdout: '', stderr: translateAppleErrors(`Error: image not found: ${args[2]}`), code: 1 };
 			}
@@ -138,7 +141,7 @@ suite('Container wrapper', () => {
 				interactive: false,
 				sigProxy: false,
 			},
-			create: { args: ['create', '--memory', '4g', '--network', 'none', '--cpus', '10', '--progress', 'none', 'alpine'], ignored: [], detach: true, interactive: false, sigProxy: true },
+			create: { args: ['create', '--memory', '4g', '--network', 'none', '--cpus', '10', 'alpine'], ignored: [], detach: true, interactive: false, sigProxy: true },
 			exec: { args: ['exec', '--interactive', '--tty', '--user', 'vscode', '--env', 'A=1', '--workdir', '/workspaces', 'id', 'sh', '-c', 'echo -e'], ignored: ['--privileged'], interactive: true },
 			build: { args: ['build', '--file', 'Dockerfile', '--tag', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--progress', 'plain', '.'], ignored: ['--cache-from'] },
 			buildContext: 'Error: --build-context is not supported by Apple container.',
@@ -168,6 +171,8 @@ suite('Container wrapper', () => {
 			missingImage: await run(host, 'inspect', '--type', 'image', 'missing'),
 			volumes: await run(host, 'volume', 'ls', '--quiet', '--filter', 'label=vscode.dev-container-state.id=1'),
 			volumeLabels: await run(host, 'volume', 'inspect', '--format', '{{json .Labels}}', 'vscode-state-1'),
+			// Like Docker's, creating an existing volume returns it, so concurrent creators can check its labels.
+			existingVolume: await run(host, 'volume', 'create', '--label', 'vscode.dev-container-state.id=2', 'vscode-state-1'),
 		}, {
 			version: { code: 0, stdout: 'VS Code Container Wrapper version 0.1.0, Apple container version 1.7.1\n', stderr: '' },
 			buildx: { code: 1, stdout: '', stderr: 'docker buildx is not supported by the VS Code Container Wrapper.\n' },
@@ -184,6 +189,7 @@ suite('Container wrapper', () => {
 			missingImage: { code: 1, stdout: '[]\n', stderr: 'Error: No such image: missing\n' },
 			volumes: { code: 0, stdout: 'vscode-state-1\n', stderr: '' },
 			volumeLabels: { code: 0, stdout: '{"vscode.dev-container-state.id":"1"}\n', stderr: '' },
+			existingVolume: { code: 0, stdout: 'vscode-state-1\n', stderr: '' },
 		});
 	});
 

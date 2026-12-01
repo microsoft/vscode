@@ -583,7 +583,11 @@ async function volume(args: readonly string[], host: IContainerWrapperHost): Pro
 			if (driver && driver !== 'local') {
 				throw new CommandError(`Apple container does not support the volume driver ${driver}.`);
 			}
-			checked(await host.cli.run(['volume', 'create', ...getValues(parsed, '--label').flatMap(label => ['--label', label]), ...getValues(parsed, '--opt').flatMap(opt => ['--opt', opt]), name]));
+			const result = await host.cli.run(['volume', 'create', ...getValues(parsed, '--label').flatMap(label => ['--label', label]), ...getValues(parsed, '--opt').flatMap(opt => ['--opt', opt]), name]);
+			// Docker returns an existing volume, unchanged, which callers that create volumes concurrently rely on. Apple fails.
+			if (result.code !== 0 && !(await listVolumes(host)).some(existing => existing.configuration.name === name)) {
+				checked(result);
+			}
 			host.writeStdout(`${name}\n`);
 			return 0;
 		}
