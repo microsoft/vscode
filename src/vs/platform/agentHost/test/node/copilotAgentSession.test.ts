@@ -40756,6 +40756,138 @@ Use the attached image as context.
 			assert.deepStrictEqual(await authPromise, { kind: 'cancelled' });
 		});
 
+		test('keeps a pending MCP authentication actionable through connected and ready reports', async () => {
+			const serverName = 'docs';
+			const resource = 'https://mcp.example.com';
+			const { session, runtime, mockSession } = await createAgentSession(disposables, {
+				configureMockSession: mock => {
+					mock.mcpListResult = { servers: [{ name: serverName, status: 'pending' }] };
+				},
+			});
+			const auth = runtime.handleMcpAuthRequest({
+				requestId: 'auth-before-ready', serverName, serverUrl: resource, reason: 'upscope',
+				resourceMetadata: JSON.stringify({ resource, authorization_servers: ['https://auth.example.com'] }),
+				wwwAuthenticateParams: { scope: 'write' },
+			}, { sessionId: session.sessionId });
+			const readServer = () => session.topLevelMcpCustomizations().find(server => server.name === serverName);
+			const afterChallenge = readServer()?.state.kind;
+
+			mockSession.mcpListResult = { servers: [{ name: serverName, status: 'connected', toolsLoaded: false }] };
+			mockSession.fire('session.mcp_server_status_changed', { serverName, status: 'connected' });
+			const afterConnected = readServer()?.state.kind;
+			fireMcpToolsLoaded(mockSession, serverName);
+			const afterToolsLoaded = readServer()?.state.kind;
+
+			mockSession.mcpListResult = {
+				servers: [
+					{ name: serverName, status: 'connected', toolsLoaded: true },
+					{ name: 'unrelated', status: 'connected', toolsLoaded: true },
+				]
+			};
+			mockSession.fire('session.mcp_servers_loaded', { servers: [] });
+			await timeout(0);
+			const server = readServer();
+			const handled = server?.state.kind === McpServerStatus.AuthRequired && await session.resolveMcpAuthentication({
+				resource: server.state.resource.resource, scopes: server.state.requiredScopes, token: 'test-token',
+				target: { kind: AuthenticateTargetKind.McpServer, session: session.ownerSessionUri.toString(), customizationId: server.id },
+			});
+
+			assert.deepStrictEqual({
+				states: [afterChallenge, afterConnected, afterToolsLoaded, server?.state.kind],
+				unrelated: session.topLevelMcpCustomizations().find(server => server.name === 'unrelated')?.state.kind,
+				handled,
+				auth: handled ? await raceTimeout(auth, 0) : undefined,
+			}, {
+				states: Array(4).fill(McpServerStatus.AuthRequired),
+				unrelated: McpServerStatus.Ready,
+				handled: true,
+				auth: { kind: 'token', accessToken: 'test-token' },
+			});
+		});
+
+		suite('MCP tool approval during authentication', () => {
+			const serverName = 'docs';
+			const resource = 'https://mcp.example.com';
+			const turnId = 'turn-auth-and-approval';
+			const toolCallId = 'write-docs';
+			const toolName = 'mcp_docs_write';
+			const requestId = 'auth-before-tool';
+
+			async function requestAuthenticationAndApproval() {
+				const { session, runtime, mockSession, signals } = await createAgentSession(disposables);
+				session.resetTurnState(turnId);
+				const auth = runtime.handleMcpAuthRequest({
+					requestId, serverName, serverUrl: resource, reason: 'upscope',
+					wwwAuthenticateParams: { scope: 'write' },
+				}, { sessionId: session.sessionId });
+				mockSession.fire('tool.execution_start', { toolCallId, toolName, mcpServerName: serverName });
+				const permission = runtime.handlePermissionRequest({
+					kind: 'mcp', toolCallId, toolName, serverName, toolTitle: 'Write Docs', readOnly: false,
+				}, { sessionId: session.sessionId });
+				await timeout(0);
+
+				const toolStatus = () => {
+					// Reduce the ready actions the host would dispatch for approval signals.
+					const state = reduceTurnSignals(signals.map((signal): AgentSignal => {
+						if (signal.kind !== 'pending_confirmation' || signal.state.toolCallId !== toolCallId || !signal.state.confirmationTitle) {
+							return signal;
+						}
+						return {
+							kind: 'action', resource: session.chatChannelUri,
+							action: {
+								type: ActionType.ChatToolCallReady, turnId, toolCallId,
+								invocationMessage: signal.state.invocationMessage, confirmationTitle: signal.state.confirmationTitle,
+							},
+						};
+					}), turnId);
+					const part = state.activeTurn?.responseParts.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId);
+					return part?.kind === ResponsePartKind.ToolCall ? part.toolCall.status : undefined;
+				};
+				return { session, mockSession, auth, permission, toolStatus };
+			}
+
+			test('rejects the outstanding write approval when the user cancels tool authentication', async () => {
+				const { session, auth, permission, toolStatus } = await requestAuthenticationAndApproval();
+				const beforeCancel = toolStatus();
+				session.handleClientToolCallComplete(toolCallId, {
+					success: false, pastTenseMessage: 'Cancelled authentication', error: { message: 'Authentication cancelled', code: 'cancelled' },
+				});
+
+				assert.deepStrictEqual({
+					beforeCancel,
+					auth: await raceTimeout(auth, 0),
+					permission: (await raceTimeout(permission, 0))?.kind,
+				}, {
+					beforeCancel: ToolCallStatus.AuthRequired,
+					auth: { kind: 'cancelled' },
+					permission: 'reject',
+				});
+			});
+
+			test('shows write approval after authentication and waits for the user to approve', async () => {
+				const { session, mockSession, auth, permission, toolStatus } = await requestAuthenticationAndApproval();
+				const beforeAuthentication = toolStatus();
+				const handled = await session.resolveMcpAuthentication({ resource, scopes: ['write'], token: 'test-token' });
+				const authResult = await raceTimeout(auth, 0);
+				mockSession.fire('mcp.oauth_completed', { requestId, outcome: 'token' });
+				const permissionBeforeDecision = await raceTimeout(permission, 0);
+
+				assert.deepStrictEqual({
+					beforeAuthentication, handled, authResult,
+					afterAuthentication: toolStatus(),
+					permissionBeforeDecision,
+				}, {
+					beforeAuthentication: ToolCallStatus.AuthRequired, handled: true,
+					authResult: { kind: 'token', accessToken: 'test-token' },
+					afterAuthentication: ToolCallStatus.PendingConfirmation,
+					permissionBeforeDecision: undefined,
+				});
+
+				session.respondToPermissionRequest(toolCallId, true);
+				assert.strictEqual((await raceTimeout(permission, 0))?.kind, 'approve-once');
+			});
+		});
+
 		test('client tool completion preserves shared MCP authentication for other tool calls', async () => {
 			const { session, mockSession, runtime, signals } = await createAgentSession(disposables);
 			session.resetTurnState('turn-shared-auth');
