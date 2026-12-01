@@ -648,9 +648,6 @@ export class McpHTTPHandle extends Disposable {
 			}
 
 			const parser = new SSEParser(event => {
-				if (event.retry) {
-					canReconnectAt = Date.now() + event.retry;
-				}
 				if (event.type === 'message' && event.data) {
 					this._proxy.$onDidReceiveMessage(this._id, event.data);
 				}
@@ -663,6 +660,13 @@ export class McpHTTPHandle extends Disposable {
 				await this._doSSE(parser, res);
 			} catch (e) {
 				this._log(LogLevel.Info, `Error reading from async stream, we will reconnect: ${e}`);
+			}
+
+			// Read the delay from the parser since a server can send `retry` on its own,
+			// without an event, before it closes the stream. It counts from the disconnect.
+			const reconnectionTime = parser.getReconnectionTime();
+			if (reconnectionTime) {
+				canReconnectAt = Date.now() + reconnectionTime;
 			}
 		}
 	}

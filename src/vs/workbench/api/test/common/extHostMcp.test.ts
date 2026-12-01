@@ -177,6 +177,42 @@ suite('ExtHostMcp', () => {
 		});
 	});
 
+	suite('McpHTTPHandle backchannel reconnection', () => {
+		teardown(() => sinon.restore());
+
+		test('waits for a retry delay which was sent without an event', async () => {
+			const clock = sinon.useFakeTimers();
+			const connections: number[] = [];
+			const proxy = Object.assign(new class extends mock<MainThreadMcpShape>() {
+				override $onDidChangeState(): void { }
+				override $onDidPublishLog(): void { }
+			}, { async $checkMcpServerAllowed() { return undefined; } });
+			const handle = store.add(new class extends McpHTTPHandle {
+				protected override async _fetchInternal(_url: string, init?: CommonRequestInit): Promise<CommonResponse> {
+					if (init?.method !== 'GET') {
+						return createMockResponse({ status: 202 });
+					}
+					connections.push(Date.now());
+					if (connections.length > 1) {
+						return createMockResponse({ status: 405 });
+					}
+					const body = new ReadableStream<Uint8Array>({
+						start: controller => {
+							controller.enqueue(new TextEncoder().encode('retry: 5000\n\n'));
+							controller.close();
+						}
+					});
+					return { ...createMockResponse({ headers: { 'Content-Type': 'text/event-stream' } }), body };
+				}
+			}(1, { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] }, proxy, store.add(new NullLogService())));
+
+			await handle.send(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+			await clock.tickAsync(10_000);
+
+			assert.deepStrictEqual(connections, [0, 5000]);
+		});
+	});
+
 	/* eslint-disable local/code-no-bracket-notation-for-identifiers -- Exercise private request entry points without widening the transport API. */
 	suite('McpHTTPHandle request destinations', () => {
 		const otherUrl = 'https://other.example/mcp';
