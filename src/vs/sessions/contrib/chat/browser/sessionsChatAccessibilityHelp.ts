@@ -35,7 +35,6 @@ import { NAVIGATE_VIEW_COMMANDS } from '../../../../workbench/browser/actions/na
 import { isPhoneLayout } from '../../../../workbench/browser/parts/sessions/mobileLayout.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionComparisonService } from '../../../../workbench/contrib/sessions/common/sessionComparison.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../chatWindow/common/chatWindows.js';
 import { buildSessionComparisonAccessibleContent, isJudgeSession, SessionComparisonResultFocused } from '../../../../workbench/contrib/sessions/browser/chat/sessionComparisonResult.js';
 import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
@@ -133,7 +132,7 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		}
 		content.push(getModePickerAccessibilityHelp());
 		content.push(localize('sessionsChat.agentPicker.openFile', "In the Agent picker, use Up and Down Arrow to focus a custom agent, then Tab to reach its Edit or View action. Press Enter or Space to open the agent file without changing the selected agent. Shift+Tab returns to the agent list."));
-		if (configurationService.getValue<boolean>(CHAT_WINDOWS_ENABLED_SETTING)) {
+		if (!accessor.get(IChatEntitlementService).sentiment.hidden && configurationService.getValue<boolean>('chat.disableAIFeatures') !== true) {
 			content.push(localize('sessionsChat.chatWindow', "Use Open Chat in New Window, or New Window in a chat's Open in context submenu, to open a separate chat window. Its Layout menu arranges chat and editors{0}. Move to Main Window returns the chat to the main window.", '<keybinding:workbench.action.chatWindow.toggleArrangement>'));
 			content.push(localize('sessionsChat.chatWindowNewSession', "In a chat window, New Session{0} opens a composer in that window. Enter sends its prompt; Send in Background{1} starts a session without opening it. Use Open Session in the status to reach a background session.", '<keybinding:sessions.chatWindow.newSession>', `<keybinding:${SEND_IN_BACKGROUND_COMMAND_ID}>`));
 		}

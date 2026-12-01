@@ -59,7 +59,6 @@ import { ISessionPaneContent } from '../../../../../workbench/services/sessions/
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ChatEditorContent, IChatEditorComposer } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditorContent.js';
 import { CHAT_WINDOW_COMPOSERS_STORAGE_KEY } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatWindowComposer.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../common/chatWindows.js';
 import { SESSION_ACTIVITY_BAR_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { SessionChangesEditorFileListContext } from '../../../../../workbench/contrib/sessions/common/changes.js';
 import { SessionChangesetOperationsContext } from '../../../../../workbench/contrib/sessionChanges/browser/changesEditorActions.js';
@@ -138,7 +137,7 @@ suite('Sessions chat window provider', () => {
 		/** How many times the chats looked their session up. */
 		const lookups = { count: 0 };
 		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
-		const configuration = new TestConfigurationService({ [CHAT_WINDOWS_ENABLED_SETTING]: true, [SIZE_CUSTOMIZATIONS_SETTING]: options?.sizes ?? {} });
+		const configuration = new TestConfigurationService({ [SIZE_CUSTOMIZATIONS_SETTING]: options?.sizes ?? {} });
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const sentiment = observableValue<IChatSentiment>('sentiment', {});
 		const instantiationService = store.add(new TestInstantiationService());
@@ -844,7 +843,7 @@ suite('Sessions chat window provider', () => {
 		assert.deepStrictEqual({ withTab, alone }, { withTab: { name: 'main', cannotClose: true }, alone: false });
 	});
 
-	test('a chat window restores while its chat is there, and forgets the chats of removed sessions; it restores only while enabled and AI features show', async () => {
+	test('a chat window restores while its chat is there, and forgets the chats of removed sessions; it restores only while AI features show', async () => {
 		const store = disposables.add(new DisposableStore());
 		const session = createSession('session', [createChat('main'), createChat('archived', true)]);
 		const { provider, onDidChangeSessions, sentiment } = createProvider(store, [session]);

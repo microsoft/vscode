@@ -42,7 +42,6 @@ import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_SETTING, SESSIONS_LIST
 import { EVEN_SESSION_SIZES_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_MOVE_COMMANDS, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
 import type { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_FOCUSED } from '../../../../../workbench/contrib/webview/browser/webview.js';
@@ -201,18 +200,28 @@ suite('SessionsChatAccessibilityHelp', () => {
 		});
 	});
 
-	test('only includes separate-window and activity-bar navigation when enabled', () => {
-		assert.deepStrictEqual([false, true].map(enabled => {
+	test('includes separate-window navigation while AI is visible, and activity-bar navigation only when enabled', () => {
+		assert.deepStrictEqual([
+			{ activityBar: false, disabled: false, hidden: false },
+			{ activityBar: true, disabled: false, hidden: false },
+			{ activityBar: true, disabled: true, hidden: false },
+			{ activityBar: true, disabled: false, hidden: true },
+		].map(({ activityBar, disabled, hidden }) => {
 			const help = getHelp(new TestConfigurationService({
-				[CHAT_WINDOWS_ENABLED_SETTING]: enabled,
-				[SESSION_ACTIVITY_BAR_SETTING]: enabled,
-			}));
+				[SESSION_ACTIVITY_BAR_SETTING]: activityBar,
+				'chat.disableAIFeatures': disabled,
+			}), false, hidden);
 			return {
 				window: help.includes('Use Open Chat in New Window'),
 				newSession: help.includes('In a chat window, New Session<keybinding:sessions.chatWindow.newSession>'),
 				activityBar: help.includes('Tab past the input controls to reach the Session Activity Bar'),
 			};
-		}), [false, true].map(enabled => ({ window: enabled, newSession: enabled, activityBar: enabled })));
+		}), [
+			{ window: true, newSession: true, activityBar: false },
+			{ window: true, newSession: true, activityBar: true },
+			{ window: false, newSession: false, activityBar: true },
+			{ window: false, newSession: false, activityBar: true },
+		]);
 	});
 
 	test('documents side chats in the side panel, and leaves them out of the archive help, while side chats show there', () => {
