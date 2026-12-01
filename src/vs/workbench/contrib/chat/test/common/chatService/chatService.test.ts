@@ -3657,16 +3657,23 @@ suite('ChatService', () => {
 			});
 			testDisposables.add((await service.acquireOrLoadSession(untitledResource, ChatAgentLocation.Chat, CancellationToken.None))!);
 
+			const pending = () => ({ sessionTypes: service.getPendingRequestSessionTypes(), requests: service.getInFlightRequests() });
 			const send = service.sendRequest(untitledResource, 'hello', { agentId: remoteScheme });
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), [remoteScheme]);
+			const whileMaterializing = pending();
 
 			materialization.complete(realItem(realResource));
 			const result = await send;
-
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), [remoteScheme]);
+			const inProgress = pending();
+			const requestId = service.getSession(realResource)?.getRequests().at(-1)?.id;
 			ChatSendResult.assertSent(result);
 			await result.data.responseCompletePromise;
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), []);
+
+			assert.deepStrictEqual({ hasRequest: requestId !== undefined, whileMaterializing, inProgress, completed: pending() }, {
+				hasRequest: true,
+				whileMaterializing: { sessionTypes: [remoteScheme], requests: [{ sessionType: remoteScheme, requestId: undefined }] },
+				inProgress: { sessionTypes: [remoteScheme], requests: [{ sessionType: remoteScheme, requestId }] },
+				completed: { sessionTypes: [], requests: [] },
+			});
 		});
 
 		test('materialization rejects a send when the real session is read-only', async () => {

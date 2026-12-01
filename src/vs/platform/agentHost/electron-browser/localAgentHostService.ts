@@ -646,6 +646,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._getManagementService().refreshCopilotConnectorSessions(forceConnectorName);
 	}
 
+	willResumeWorkingChatsAfterRestart(turnIds: readonly string[]): Promise<boolean> {
+		return this._getManagementService().willResumeWorkingChatsAfterRestart(turnIds);
+	}
+
 	uninstallPlugin(provider: string, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void> {
 		return this._getManagementService().uninstallPlugin(provider, request, session, chat);
 	}

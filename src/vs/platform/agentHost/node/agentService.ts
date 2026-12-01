@@ -106,6 +106,7 @@ import { AgentHostSavedChatService, type AgentHostSavedChatArchiveTarget } from 
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from '../common/agentHostSavedChat.js';
 import { hasSingleUserChat, ISessionWorkspaceConversionService } from './chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { persistSideChatSourceContext } from './chatContributions/sideChat/sideChatContext.js';
+import type { IAgentHostResumeAfterRestart } from './chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { AgentSessionResidency } from './agentSessionResidency.js';
 import { IAgentHostResourceProviders } from './agentHostResourceProviders.js';
 import { GIT_BLOB_SCHEME } from './gitDiffContent.js';
@@ -922,6 +923,8 @@ export interface IAgentServiceCallbackBinder {
 }
 
 export interface IAgentServiceCollaborators {
+	/** Continues the chats working at a graceful shutdown once the host has started again. */
+	readonly resumeAfterRestart?: IAgentHostResumeAfterRestart;
 	readonly artifactIntegrations?: IAgentService['artifactIntegrations'];
 	readonly artifactIntegrationClients?: IAgentService['artifactIntegrationClients'];
 	readonly gitHubEndpointService: IAgentHostGitHubEndpointService;
@@ -1163,6 +1166,7 @@ export class AgentService extends Disposable implements IAgentService {
 	private readonly _authService: AgentHostAuthenticationService;
 	/** Shared side-effect handler for action dispatch and session lifecycle. */
 	private readonly _sideEffects: AgentSideEffects;
+	private readonly _resumeAfterRestart: IAgentHostResumeAfterRestart | undefined;
 	/** Model sources clients registered, and the credentials they delivered for them. */
 	private readonly _modelSourceRegistry: AgentHostModelSourceRegistry;
 	private readonly _agentMergeController: AgentMergeController;
@@ -1340,6 +1344,7 @@ export class AgentService extends Disposable implements IAgentService {
 		this._terminalManager = collaborators.terminalManager;
 		this._localTurns = collaborators.localTurns;
 		this._sideEffects = collaborators.sideEffects;
+		this._resumeAfterRestart = collaborators.resumeAfterRestart;
 		this._modelSourceRegistry = this._register(new AgentHostModelSourceRegistry(this._stateManager, provider => this._providerService.getProvider(provider), this._logService));
 		this._serverToolHost = collaborators.serverToolHost;
 		this._catalogSyncService = new AgentHostCatalogSyncService(this._sessionDataService, this._orchestratorDatabase, this._sessionStateStore, this._logService);
@@ -7299,6 +7304,10 @@ export class AgentService extends Disposable implements IAgentService {
 
 	reconcileDetachedWorktrees(scope: string, activeHandles: readonly string[]): Promise<void> {
 		return this._worktreeCleanup.reconcileDetachedWorktrees(scope, activeHandles);
+	}
+
+	async willResumeWorkingChatsAfterRestart(turnIds: readonly string[]): Promise<boolean> {
+		return this._resumeAfterRestart?.willResumeWorkingChats(turnIds) ?? false;
 	}
 
 	async refreshCopilotConnectorSessions(forceConnectorName?: string): Promise<void> {

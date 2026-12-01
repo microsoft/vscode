@@ -974,6 +974,11 @@ export interface IAgentHostManagementService {
 	reconcileDetachedWorktrees(scope: string, activeHandles: readonly string[]): Promise<void>;
 	/** Local-only bridge for refreshing live Copilot sessions after Connector membership or authorization changes. */
 	refreshCopilotConnectorSessions(forceConnectorName?: string): Promise<void>;
+	/**
+	 * Whether quitting now leaves no working chat interrupted, as the host continues all of them once it has started
+	 * again. `turnIds` are the turns the client started and still considers running; each must have reached the host.
+	 */
+	willResumeWorkingChatsAfterRestart(turnIds: readonly string[]): Promise<boolean>;
 	/** Local-only bridge for provider-owned persisted plugin inventory. */
 	listPluginInstallations(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	/** Local-only bridge for provider-owned plugin uninstall transactions. */
@@ -1118,6 +1123,8 @@ export interface IAgentService {
 	deleteDetachedWorktree?(handle: string): Promise<void>;
 	reconcileDetachedWorktrees?(scope: string, activeHandles: readonly string[]): Promise<void>;
 	refreshCopilotConnectorSessions?(forceConnectorName?: string): Promise<void>;
+	/** See {@link IAgentHostManagementService.willResumeWorkingChatsAfterRestart}. */
+	willResumeWorkingChatsAfterRestart?(turnIds: readonly string[]): Promise<boolean>;
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	uninstallPlugin?(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
@@ -1763,6 +1770,12 @@ export interface IAgentHostService extends IAgentConnection {
 
 	/** Refresh live local Copilot sessions after Connector membership or authorization changes. */
 	refreshCopilotConnectorSessions?(forceConnectorName?: string): Promise<void>;
+	/**
+	 * Whether quitting now leaves no working chat of the local Agent Host interrupted, as it continues all of them once
+	 * it has started again. `turnIds` are the turns this client started and still considers running; each must have
+	 * reached the host. Available only through the local management connection.
+	 */
+	willResumeWorkingChatsAfterRestart?(turnIds: readonly string[]): Promise<boolean>;
 
 	/** Uninstall a plugin through its local Agent Host provider. */
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;

@@ -2171,6 +2171,13 @@ export interface IChatRequestAcceptedEvent {
 	readonly agentHostMessageOrigin?: MessageOrigin;
 }
 
+/** A request that is creating its session or in progress. */
+export interface IChatInFlightRequest {
+	readonly sessionType: string;
+	/** The request in progress, or `undefined` while it is still creating its session. */
+	readonly requestId: string | undefined;
+}
+
 export const IChatService = createDecorator<IChatService>('IChatService');
 
 export interface IChatService {
@@ -2313,6 +2320,11 @@ export interface IChatService {
 	 * Returns the contributed session types with a request that is materializing or in progress.
 	 */
 	getPendingRequestSessionTypes(): readonly string[];
+
+	/**
+	 * Returns the requests that are materializing or in progress.
+	 */
+	getInFlightRequests(): readonly IChatInFlightRequest[];
 
 	/**
 	 * For tests only!

@@ -8,13 +8,13 @@ import { constObservable } from '../../../../../../base/common/observable.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
-import { AgentHostResumeSessionsAfterRestartSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostResumeSessionsAfterRestartSettingId, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INativeHostService } from '../../../../../../platform/native/common/native.js';
+import { IChatService } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { INativeWorkbenchEnvironmentService } from '../../../../../../workbench/services/environment/electron-browser/environmentService.js';
 import { ILifecycleService, InternalBeforeShutdownEvent, ShutdownReason } from '../../../../../../workbench/services/lifecycle/common/lifecycle.js';
@@ -29,9 +29,8 @@ import { LocalAgentHostLifecycleContribution } from '../../electron-browser/loca
 suite('Local Agent Host Lifecycle', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createSession(status: SessionStatus, archived = false, sessionType = 'claude'): ISession {
+	function createSession(status: SessionStatus, archived = false): ISession {
 		return upcastPartial<ISession>({
-			sessionType,
 			status: constObservable(status),
 			isArchived: constObservable(archived),
 		});
@@ -43,7 +42,8 @@ suite('Local Agent Host Lifecycle', () => {
 		reason = ShutdownReason.QUIT,
 		windowCount = 1,
 		inFlightSessions: readonly ISession[] = [],
-		resumesAfterRestart = false,
+		/** Whether the Agent Host continues its working chats after a restart; `undefined` while the setting is off. */
+		hostResumes?: boolean,
 	): Promise<{ readonly confirmations: number; readonly vetoes: readonly boolean[] }> {
 		const lifecycleService = store.add(new TestLifecycleService());
 		const instantiationService = store.add(new TestInstantiationService());
@@ -75,7 +75,13 @@ suite('Local Agent Host Lifecycle', () => {
 		instantiationService.stub(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
 			sentiment: {},
 		}));
-		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [AgentHostResumeSessionsAfterRestartSettingId]: resumesAfterRestart }));
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [AgentHostResumeSessionsAfterRestartSettingId]: hostResumes !== undefined }));
+		instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({
+			willResumeWorkingChatsAfterRestart: async () => hostResumes === true,
+		}));
+		instantiationService.stub(IChatService, upcastPartial<IChatService>({
+			getInFlightRequests: () => [],
+		}));
 		store.add(instantiationService.createInstance(LocalAgentHostLifecycleContribution));
 
 		const vetoes: Promise<boolean>[] = [];
@@ -122,17 +128,20 @@ suite('Local Agent Host Lifecycle', () => {
 		});
 	});
 
-	test('does not prompt for Copilot sessions that resume after a restart', async () => {
-		const copilotSession = createSession(SessionStatus.InProgress, false, COPILOT_CLI_AGENT_PROVIDER_ID);
+	test('does not prompt when the Agent Host continues all working chats after a restart', async () => {
+		const activeSession = createSession(SessionStatus.InProgress);
+		const draft = upcastPartial<ISession>({ ...activeSession, providerId: LOCAL_AGENT_HOST_PROVIDER_ID });
 
 		assert.deepStrictEqual({
-			copilotResumes: await runShutdown([copilotSession], true, ShutdownReason.QUIT, 1, [], true),
-			copilotWithoutResume: await runShutdown([copilotSession], true, ShutdownReason.QUIT, 1, [], false),
-			claudeStillPrompts: await runShutdown([copilotSession, createSession(SessionStatus.InProgress)], true, ShutdownReason.QUIT, 1, [], true),
+			hostResumes: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], true),
+			hostDoesNotResume: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], false),
+			settingOff: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], undefined),
+			newSessionNotOnHostYet: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [draft], true),
 		}, {
-			copilotResumes: { confirmations: 0, vetoes: [false] },
-			copilotWithoutResume: { confirmations: 1, vetoes: [false] },
-			claudeStillPrompts: { confirmations: 1, vetoes: [false] },
+			hostResumes: { confirmations: 0, vetoes: [false] },
+			hostDoesNotResume: { confirmations: 1, vetoes: [false] },
+			settingOff: { confirmations: 1, vetoes: [false] },
+			newSessionNotOnHostYet: { confirmations: 1, vetoes: [false] },
 		});
 	});
 

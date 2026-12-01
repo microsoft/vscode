@@ -11,6 +11,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { createDecorator } from '../../../../instantiation/common/instantiation.js';
 import { ILogService } from '../../../../log/common/log.js';
 import { AgentHostResumeSessionsAfterRestartConfigKey, platformRootSchema } from '../../../common/agentHostSchema.js';
+import { isModelRouterModelId, withRoutedModel } from '../../../common/modelRouter.js';
 import { ActionType, type ActionEnvelope, type ChatAction } from '../../../common/state/sessionActions.js';
 import { getErrorResponsePart, TurnState, type ModelSelection, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
 import { IAgentConfigurationService } from '../../agentConfigurationService.js';
@@ -35,7 +36,7 @@ export interface IResumeAfterRestartChat {
 	readonly session: ProtocolURI;
 	readonly chat: ProtocolURI;
 	readonly provider: string;
-	/** The model of the interrupted turn, so the resume waits until the provider can run it. */
+	/** The model the chat ran on, so the resume waits until the provider can run it. */
 	readonly model?: ModelSelection;
 }
 
@@ -57,6 +58,14 @@ export interface IAgentHostResumeAfterRestart {
 	 * the next host resumes them. Does nothing while the feature is off.
 	 */
 	recordWorkingChats(): void;
+	/**
+	 * Whether a graceful shutdown now would leave no working chat interrupted, as the next host continues all of them,
+	 * so quitting needs no confirmation. Always false while the feature is off.
+	 *
+	 * @param turnIds The turns clients started and still consider running. A turn that has not reached the host yet
+	 * would be lost, so each must be the turn of a working chat.
+	 */
+	willResumeWorkingChats(turnIds: readonly string[]): boolean;
 }
 
 /** The host operations a client resumes a chat with. */
@@ -64,6 +73,8 @@ export interface IAgentHostResumeAfterRestartHost {
 	/** Loads the chat for {@link clientId}, as a client subscribing to it does; disposing the result unsubscribes. */
 	acquireChat(chat: URI, clientId: string): Promise<IDisposable>;
 	dispatchAction(chat: ProtocolURI, action: ChatAction, clientId: string, clientSeq: number): void | Promise<void>;
+	/** The model the chat's provider runs it on, when the provider reports one. */
+	getChatModel(session: ProtocolURI, chat: ProtocolURI): ModelSelection | undefined;
 }
 
 export class AgentHostResumeAfterRestart extends Disposable implements IAgentHostResumeAfterRestart {
@@ -111,17 +122,11 @@ export class AgentHostResumeAfterRestart extends Disposable implements IAgentHos
 			return;
 		}
 		const chats = new Map(this._pending);
-		for (const { session, chat } of this._stateManager.getChatsWithActiveTurn()) {
-			// A subagent's turn continues with the turn of the chat that spawned it.
-			if (this._stateManager.isEphemeralSession(session) || this._stateManager.getChatParent(chat) !== undefined) {
-				continue;
+		for (const { session, chat } of this._getWorkingChats()) {
+			const resumable = this._getResumableChat(session, chat);
+			if (resumable) {
+				chats.set(chat, resumable);
 			}
-			const provider = this._stateManager.getChatProvider(chat);
-			if (provider === undefined || !this._providerService.getProvider(provider)?.chats.resumeTurn) {
-				continue;
-			}
-			const model = this._stateManager.getChatState(chat)?.activeTurn?.message.model;
-			chats.set(chat, { session, chat, provider, ...(model ? { model } : {}) });
 		}
 		if (chats.size === 0) {
 			return;
@@ -134,8 +139,66 @@ export class AgentHostResumeAfterRestart extends Disposable implements IAgentHos
 		}
 	}
 
+	willResumeWorkingChats(turnIds: readonly string[]): boolean {
+		if (!this._isEnabled()) {
+			return false;
+		}
+		const workingTurns = new Set<string>();
+		for (const { session, chat } of this._stateManager.getChatsWithActiveTurn()) {
+			if (this._stateManager.isEphemeralSession(session)) {
+				continue;
+			}
+			// A subagent's turn continues with the turn of the chat that spawned it, so that chat must be working.
+			const parent = this._stateManager.getChatParent(chat);
+			if (parent !== undefined ? !this._stateManager.getChatState(parent)?.activeTurn : !this._getResumableChat(session, chat)) {
+				return false;
+			}
+			const turnId = this._stateManager.getChatState(chat)?.activeTurn?.id;
+			if (turnId !== undefined) {
+				workingTurns.add(turnId);
+			}
+		}
+		return turnIds.every(turnId => workingTurns.has(turnId));
+	}
+
 	private _isEnabled(): boolean {
 		return this._configurationService.getRootValue(platformRootSchema, AgentHostResumeSessionsAfterRestartConfigKey) === true;
+	}
+
+	/** The chats working on a turn of their own: a subagent's turn continues with the turn of the chat that spawned it. */
+	private _getWorkingChats(): { readonly session: ProtocolURI; readonly chat: ProtocolURI }[] {
+		return this._stateManager.getChatsWithActiveTurn().filter(({ session, chat }) => !this._stateManager.isEphemeralSession(session) && this._stateManager.getChatParent(chat) === undefined);
+	}
+
+	/** How to resume the chat after a restart, if its provider can resume it and run it unattended now. */
+	private _getResumableChat(session: ProtocolURI, chat: ProtocolURI): IResumeAfterRestartChat | undefined {
+		const provider = this._stateManager.getChatProvider(chat);
+		const agent = provider !== undefined ? this._providerService.getProvider(provider) : undefined;
+		if (provider === undefined || !agent?.chats.resumeTurn) {
+			return undefined;
+		}
+		const model = this._getChatModel(session, chat);
+		// A chat its provider cannot run unattended, such as one for an account it does not automate, would never resume.
+		if (agent.isReadyForAutomation?.(model) === false) {
+			return undefined;
+		}
+		return { session, chat, provider, ...(model ? { model } : {}) };
+	}
+
+	/** The model the working chat runs on: its turn's, or else its provider's, since a model router is not a model. */
+	private _getChatModel(session: ProtocolURI, chat: ProtocolURI): ModelSelection | undefined {
+		const state = this._stateManager.getChatState(chat);
+		const requested = state?.activeTurn?.message.model;
+		if (requested && !isModelRouterModelId(requested.id)) {
+			return requested;
+		}
+		let providerModel: ModelSelection | undefined;
+		try {
+			providerModel = this._host.getChatModel(session, chat);
+		} catch (error) {
+			this._logService.warn(`[AgentHostResumeAfterRestart] Failed to read the model of ${chat}: ${toErrorMessage(error)}`);
+		}
+		return providerModel ?? (state && withRoutedModel(state, requested));
 	}
 
 	private _takeRecordedChats(): readonly IResumeAfterRestartChat[] {

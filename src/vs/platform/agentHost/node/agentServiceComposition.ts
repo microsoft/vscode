@@ -25,6 +25,7 @@ import { CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AgentProvider, 
 import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import { toAgentSystemNotificationMeta } from '../common/meta/agentSystemNotificationMeta.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
+import { createAgentChatContext } from './agentChatContext.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
 import { IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
 import { AgentHostChangesetCoordinator } from './agentHostChangesetCoordinator.js';
@@ -242,7 +243,7 @@ export function createAgentServiceComposition(
 			applyChatMove: move => callbackAdapter.sessionServerToolAccessor.applyChatMove(move),
 		}));
 		services.set(IAgentHostScheduledChatMoves, scheduledChatMoves);
-		services.set(IAgentHostResumeAfterRestart, owned.add(instantiationService.createInstance(AgentHostResumeAfterRestart, {
+		const resumeAfterRestart = owned.add(instantiationService.createInstance(AgentHostResumeAfterRestart, {
 			acquireChat: async (chat, clientId) => {
 				if (!agentService) {
 					throw new Error('The agent service is not available yet.');
@@ -257,7 +258,9 @@ export function createAgentServiceComposition(
 				}
 				return agentService.dispatchAction(chat, action, clientId, clientSeq);
 			},
-		})));
+			getChatModel: (session, chat) => providerService.getProviderForChat(session, chat)?.chats.getModel?.(URI.parse(chat), createAgentChatContext(stateManager, authenticationService, session, chat, stateManager.resolveChatStorageResource(session, chat), sessionStateStore.peek(URI.parse(session)))),
+		}));
+		services.set(IAgentHostResumeAfterRestart, resumeAfterRestart);
 		const sessionServerToolAccessor: ISessionServerToolAccessor = {
 			...callbackAdapter.sessionServerToolAccessor,
 			getChatOwner: chat => chatOwnership.getChatOwner(chat),
@@ -406,6 +409,7 @@ export function createAgentServiceComposition(
 		hostArtifactIntegrations.value = artifactRuntime.integrations;
 		services.set(IAgentHostPullRequestAutopilotService, new AgentHostPullRequestAutopilotService(artifactRuntime.integrations, isArtifactIntegrationsEnabled));
 		const collaborators: IAgentServiceCollaborators = {
+			resumeAfterRestart,
 			artifactIntegrations: artifactRuntime.integrations,
 			artifactIntegrationClients: artifactIntegrationDirectory,
 			gitHubEndpointService,

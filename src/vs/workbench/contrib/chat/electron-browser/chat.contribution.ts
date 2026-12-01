@@ -45,7 +45,7 @@ import { IAgentSessionsService } from '../browser/agentSessions/agentSessionsSer
 import { ChatViewPaneTarget, IChatWidgetService } from '../browser/chat.js';
 import { ChatSessionPosition, openChatSession } from '../browser/chatSessions/chatSessions.contribution.js';
 import { CopilotCliSessionLinkOpener } from '../browser/copilotCliSessionLink.js';
-import { AgentHostResumeSessionsAfterRestartSettingId, IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
+import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { type AgentInfo, type RootState } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IChatService } from '../common/chatService/chatService.js';
@@ -56,7 +56,7 @@ import { OpenModelRoutersFolderAction } from './actions/openModelRoutersFolderAc
 import { registerChatExportZipAction } from './actions/chatExportZip.js';
 import { registerExportAgentTracesDbAction } from './actions/exportAgentTracesDb.js';
 import { registerInstallDictationModelAction } from './actions/installDictationModelAction.js';
-import { confirmSessionShutdown, getChatUnattendedRestartBlocker, getEffectiveSessionShutdownReason, shouldWarnForInFlightSessionShutdown, shouldWarnForSessionShutdown } from './chatLifecycle.js';
+import { confirmSessionShutdown, getChatUnattendedRestartBlocker, getEffectiveSessionShutdownReason, hasChatWorkThatStops, type IChatShutdownWork, shouldWarnForChatShutdown, willLocalAgentHostResumeWorkingChats } from './chatLifecycle.js';
 import { HoldToVoiceChatInChatViewAction, InlineVoiceChatAction, KeywordActivationContribution, QuickVoiceChatAction, ReadChatResponseAloud, StartVoiceChatAction, StopListeningAction, StopListeningAndSubmitAction, StopReadAloud, StopReadChatItemAloud, VoiceChatInChatViewAction } from './actions/voiceChatActions.js';
 import { AgentsLauncherAction, OpenWorkspaceInAgentsWindowAction, OpenWorkspaceInAgentsContribution, OpenAgentsWindowAction, OpenChatSessionInAgentsWindowAction, CopilotHarnessIntroductionContribution, ToggleOpenInAgentsWindowTitleBarAction, OpenWorkspaceInAgentsWindowChatTitleAction, OpenWorkspaceInAgentsWindowTitleBarAction, ResetCopilotHarnessIntroductionAction } from './agentSessions/agentSessionsActions.js';
 import { AgentsWindowInvitationContribution } from './agentSessions/agentsWindowInvitation.js';
@@ -200,6 +200,7 @@ class ChatLifecycleHandler extends Disposable {
 		@IChatService private readonly chatService: IChatService,
 		@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IAgentHostService private readonly agentHostService: IAgentHostService,
 	) {
 		super();
 
@@ -212,31 +213,26 @@ class ChatLifecycleHandler extends Disposable {
 		}));
 
 		this._register(extensionService.onWillStop(e => {
-			e.veto(this.hasSessionThatWillStop(ShutdownReason.CLOSE), localize('chatRequestInProgress', "A session is in progress."));
+			e.veto(!this.chatEntitlementService.sentiment.hidden && hasChatWorkThatStops(this.getShutdownWork(), ShutdownReason.CLOSE, false), localize('chatRequestInProgress', "A session is in progress."));
 		}));
 	}
 
-	private hasSessionThatWillStop(reason: ShutdownReason): boolean {
-		if (this.chatEntitlementService.sentiment.hidden) {
-			return false; // AI features are disabled
-		}
-
-		if (shouldWarnForInFlightSessionShutdown(this.chatService.getPendingRequestSessionTypes(), reason)) {
-			return true;
-		}
-
-		const resumesAfterRestart = this.configurationService.getValue<boolean>(AgentHostResumeSessionsAfterRestartSettingId) === true;
-		return this.agentSessionsService.model.sessions.some(session => shouldWarnForSessionShutdown(session, reason, resumesAfterRestart));
+	private getShutdownWork(): IChatShutdownWork {
+		return {
+			inFlightRequests: this.chatService.getInFlightRequests(),
+			sessions: this.agentSessionsService.model.sessions,
+		};
 	}
 
 	private async shouldVetoShutdown(reason: ShutdownReason): Promise<boolean> {
-		if (this.environmentService.enableSmokeTestDriver) {
+		if (this.environmentService.enableSmokeTestDriver || this.chatEntitlementService.sentiment.hidden) {
 			return false;
 		}
 
 		const windowCount = reason === ShutdownReason.CLOSE ? await this.nativeHostService.getWindowCount() : 0;
 		const effectiveReason = getEffectiveSessionShutdownReason(reason, windowCount, isMacintosh);
-		if (!this.hasSessionThatWillStop(effectiveReason)) {
+		const work = this.getShutdownWork();
+		if (!await shouldWarnForChatShutdown(work, effectiveReason, () => willLocalAgentHostResumeWorkingChats(this.configurationService, this.agentHostService, work.inFlightRequests))) {
 			return false;
 		}
 

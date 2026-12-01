@@ -171,6 +171,10 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._runMutation(() => this._agentService.reconcileDetachedWorktrees!(scope, activeHandles));
 	}
 
+	async willResumeWorkingChatsAfterRestart(turnIds: readonly string[]): Promise<boolean> {
+		return await this._agentService.willResumeWorkingChatsAfterRestart?.(turnIds) ?? false;
+	}
+
 	refreshCopilotConnectorSessions(forceConnectorName?: string): Promise<void> {
 		if (!this._agentService.refreshCopilotConnectorSessions) {
 			throw new Error('Copilot Connector session refresh is unavailable');
