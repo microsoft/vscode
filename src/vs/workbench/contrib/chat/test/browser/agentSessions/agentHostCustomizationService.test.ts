@@ -6,8 +6,8 @@
 import assert from 'assert';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
-import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
-import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { DeferredPromise, raceCancellationError, timeout } from '../../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { IReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -171,6 +171,11 @@ class TestAgentHostCustomizationService extends AbstractAgentHostCustomizationSe
 
 	publishTarget(sessionResource: URI, target: FakeTarget): void {
 		this.setTarget(sessionResource, target);
+		this._fireCustomizationsChanged();
+	}
+
+	removeTarget(sessionResource: URI): void {
+		this._targets.delete(sessionResource);
 		this._fireCustomizationsChanged();
 	}
 
@@ -1275,7 +1280,7 @@ suite('AbstractAgentHostCustomizationService', () => {
 			id: 'connector-session', accessToken: 'connector-token', scopes: ['read:user', 'user:email', 'write:plugin_gateway_connections'], account: { id: 'test-account', label: 'Test Account' },
 		};
 
-		function createConnectorSut(onRefresh: (sut: TestAgentHostCustomizationService) => Promise<void> | void, options: { readonly authorizationError?: Error; readonly catalogStatus?: Pick<ICopilotConnector, 'connectionStatus' | 'connectionStatusDetail'>; readonly connectError?: Error; readonly authenticationSessions?: AuthenticationSession[] } = {}) {
+		function createConnectorSut(onRefresh: (sut: TestAgentHostCustomizationService) => Promise<void> | void, options: { readonly authorizationError?: Error; readonly catalogStatus?: Pick<ICopilotConnector, 'connectionStatus' | 'connectionStatusDetail'>; readonly connectError?: Error; readonly connectAwaitingConsent?: DeferredPromise<void>; readonly authenticationSessions?: AuthenticationSession[] } = {}) {
 			const operations: string[] = [];
 			const notifications: string[] = [];
 			const logs: string[] = [];
@@ -1300,10 +1305,14 @@ suite('AbstractAgentHostCustomizationService', () => {
 						override async refresh(): Promise<readonly ICopilotConnector[]> {
 							return [upcastPartial<ICopilotConnector>({ name: 'workiqmcp', ...(options.catalogStatus ?? { connectionStatus: 'connected' }) })];
 						}
-						override async connect(name: string): Promise<void> {
+						override async connect(name: string, token: CancellationToken): Promise<void> {
 							operations.push(`connect:${name}`);
 							if (options.connectError) {
 								throw options.connectError;
+							}
+							if (options.connectAwaitingConsent) {
+								options.connectAwaitingConsent.complete();
+								await raceCancellationError(new Promise<void>(() => { /* consent never completes */ }), token);
 							}
 						}
 						override async refreshAgentHostSessions(connectorName?: string): Promise<void> {
@@ -1470,6 +1479,51 @@ suite('AbstractAgentHostCustomizationService', () => {
 					operations: failure ? ['authorize', 'connect:workiqmcp'] : ['authorize', 'connect:workiqmcp', 'authenticate:https://api.github.com', 'refresh:workiqmcp'],
 					notifications: failure && !(failure instanceof CancellationError) ? [`${Severity.Error}:Could not authorize Copilot connectors for Work IQ (Connector): Consent failed`] : [],
 				});
+			});
+		}
+
+		test('connects a Connector again in the catalog states the Connectors page repairs by connecting, and in no other', async () => {
+			const meta = withMcpServerConnectorNameMeta(undefined, 'workiqmcp');
+			const session = URI.parse('vscode-agent-session:///session-1');
+			const connects: Record<string, boolean> = {};
+			const catalogStatuses: Pick<ICopilotConnector, 'connectionStatus' | 'connectionStatusDetail'>[] = [
+				{ connectionStatus: 'error', connectionStatusDetail: 'sign_in_required' },
+				{ connectionStatus: 'error', connectionStatusDetail: 'review_required' },
+				{ connectionStatus: 'error', connectionStatusDetail: 'retryable_error' },
+				{ connectionStatus: 'not_connected' },
+				{ connectionStatus: 'error', connectionStatusDetail: 'unavailable' },
+				{ connectionStatus: 'unknown' },
+			];
+			for (const catalogStatus of catalogStatuses) {
+				const target = new FakeTarget([connectorAuthRequired(meta)]);
+				const { sut, operations } = createConnectorSut(sut => sut.updateTarget(target, [{ ...connectorAuthRequired(meta), state: { kind: McpServerStatus.Ready } }]), { catalogStatus });
+				sut.setTarget(session, target);
+				await sut.authenticateMcpServer(session, 'workiq');
+				connects[catalogStatus.connectionStatusDetail ?? catalogStatus.connectionStatus] = operations.includes('connect:workiqmcp');
+			}
+
+			assert.deepStrictEqual(connects, { sign_in_required: true, review_required: true, retryable_error: true, not_connected: true, unavailable: false, unknown: false });
+		});
+
+		for (const release of ['disposal', 'session removal'] as const) {
+			test(`stops waiting for Connector consent on ${release}`, async () => {
+				const session = URI.parse('vscode-agent-session:///session-1');
+				const target = new FakeTarget([connectorAuthRequired(withMcpServerConnectorNameMeta(undefined, 'workiqmcp'))]);
+				const connectAwaitingConsent = new DeferredPromise<void>();
+				const { sut, operations, notifications } = createConnectorSut(() => assert.fail('Must not refresh a sign-in that was cancelled'), {
+					catalogStatus: { connectionStatus: 'error', connectionStatusDetail: 'reconnect_required' }, connectAwaitingConsent,
+				});
+				sut.setTarget(session, target);
+
+				const signIn = sut.authenticateMcpServer(session, 'workiq');
+				await connectAwaitingConsent.p;
+				if (release === 'disposal') {
+					sut.dispose();
+				} else {
+					sut.removeTarget(session);
+				}
+
+				assert.deepStrictEqual({ result: await signIn, operations, notifications }, { result: false, operations: ['authorize', 'connect:workiqmcp'], notifications: [] });
 			});
 		}
 	});

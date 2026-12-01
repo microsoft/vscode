@@ -44,7 +44,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { canLog, ILogger, ILoggerService, ILogService, log, LogLevel } from '../../../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { CopilotConnectorsError, ICopilotConnectorsService } from '../../aiCustomization/copilotConnectorsService.js';
-import { getConnectorRowPresentation } from '../../aiCustomization/connectorPresentation.js';
+import { getConnectorRowPresentation, isConnectorConnectAction } from '../../aiCustomization/connectorPresentation.js';
 import { AuthenticationSession } from '../../../../../services/authentication/common/authentication.js';
 import { localize } from '../../../../../../nls.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
@@ -620,8 +620,19 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	 */
 	private async _authorizeCopilotConnectorMcpServer(sessionResource: URI, target: IAgentHostCustomizationTarget, server: McpServerCustomization, label: string, challenge: string): Promise<boolean> {
 		const connectorName = readMcpServerConnectorName(server);
-		if (!await this._copilotConnectorAuthorization.authorize(label, connectorName, request => target.authenticate(request))) {
-			return false;
+		// Connecting can wait on browser consent, so the sign-in ends it when the service or the session goes away.
+		const signIn = this._mcpAuthenticationVerifications.add(new DisposableStore());
+		signIn.add(this.onDidChangeCustomizations(() => {
+			if (!this._resolveTarget(sessionResource)) {
+				signIn.dispose();
+			}
+		}));
+		try {
+			if (!await this._copilotConnectorAuthorization.authorize(label, connectorName, request => target.authenticate(request), cancelOnDispose(signIn))) {
+				return false;
+			}
+		} finally {
+			this._mcpAuthenticationVerifications.delete(signIn);
 		}
 		const verification = this._verifyMcpAuthentication(sessionResource, server.id, challenge, true);
 		// Refresh queues behind work in every live session; the verification deadline and disposal still release Sign In.
@@ -902,14 +913,13 @@ class AgentHostCopilotConnectorAuthorization {
 	 * is the credential Connector requests use before the Connector restarts. A Connector whose own connection the
 	 * catalog reports as broken or missing is connected again first, because no credential can repair that.
 	 */
-	async authorize(label: string, connectorName: string | undefined, authenticate: Parameters<typeof authenticateCopilotConnectorCredential>[2]): Promise<boolean> {
+	async authorize(label: string, connectorName: string | undefined, authenticate: Parameters<typeof authenticateCopilotConnectorCredential>[2], token: CancellationToken): Promise<boolean> {
 		let authorized: AuthenticationSession;
 		try {
 			authorized = await this._copilotConnectorsService.authorize(CancellationToken.None);
-			const connector = connectorName === undefined ? undefined : (await this._copilotConnectorsService.refresh(CancellationToken.None)).find(connector => connector.name === connectorName);
-			const recovery = connector && getConnectorRowPresentation(connector).action;
-			if (connector && (recovery === 'reconnect' || recovery === 'connect')) {
-				await this._copilotConnectorsService.connect(connector.name, CancellationToken.None);
+			const connector = connectorName === undefined ? undefined : (await this._copilotConnectorsService.refresh(token)).find(connector => connector.name === connectorName);
+			if (connector && isConnectorConnectAction(getConnectorRowPresentation(connector).action)) {
+				await this._copilotConnectorsService.connect(connector.name, token);
 			}
 		} catch (error) {
 			if (isCancellationError(error)) {
