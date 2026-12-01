@@ -126,8 +126,8 @@ export class MouseWheelClassifier {
 	}
 
 	private _getUnzoomedDelta(delta: number, zoom: number, pixels: number | undefined): number {
-		// Chromium truncates legacy wheel ticks after zooming; use the precise pixel delta only when the units agree.
-		if (delta !== 0 && pixels !== undefined && Math.trunc(-pixels) === Math.round(delta * 120)) {
+		// Chromium truncates zoomed wheel ticks toward zero, including subpixel movement on a second axis.
+		if (pixels !== undefined && Math.trunc(-pixels) === Math.round(delta * 120)) {
 			return -pixels * zoom / 120;
 		}
 		return delta * zoom;

@@ -20,12 +20,12 @@ suite('MouseWheelClassifier', () => {
 	(isLinux && isChrome ? test : test.skip)('distinguishes a zoomed Linux wheel notch from fractional input with the same legacy delta', () => {
 		const zoom = 1.2 ** 4;
 		const previousZoom = getZoomFactor(mainWindow);
-		const classify = (pixels: number, legacyDelta: number, deltaMode: number = WheelEvent.DOM_DELTA_PIXEL) => {
+		const classify = (init: WheelEventInit, legacyY: number, legacyX = 0) => {
 			const event = new class extends WheelEvent {
-				get wheelDelta() { return legacyDelta; }
-				get wheelDeltaY() { return legacyDelta; }
-				get wheelDeltaX() { return 0; }
-			}('wheel', { view: mainWindow, deltaY: pixels, deltaMode });
+				get wheelDelta() { return legacyY || legacyX; }
+				get wheelDeltaY() { return legacyY; }
+				get wheelDeltaX() { return legacyX; }
+			}('wheel', { view: mainWindow, ...init });
 			const classifier = new MouseWheelClassifier();
 			classifier.acceptStandardWheelEvent(new StandardWheelEvent(event));
 			return classifier.isPhysicalMouseWheel();
@@ -33,11 +33,15 @@ suite('MouseWheelClassifier', () => {
 		try {
 			setZoomFactor(zoom, mainWindow);
 			const notch = 120 / zoom;
-			assert.deepStrictEqual([
-				classify(notch, -57), classify(-notch, 57),
-				classify(57.01, -57), classify(notch, -32),
-				classify(notch, -57, WheelEvent.DOM_DELTA_LINE),
-			], [true, true, false, false, false]);
+			assert.deepStrictEqual({
+				down: classify({ deltaY: notch }, -57),
+				up: classify({ deltaY: -notch }, 57),
+				fractional: classify({ deltaY: 57.01 }, -57),
+				mismatched: classify({ deltaY: notch }, -32),
+				lines: classify({ deltaY: notch, deltaMode: WheelEvent.DOM_DELTA_LINE }, -57),
+				subpixelX: classify({ deltaX: 1 / zoom, deltaY: notch }, -57),
+				subpixelY: classify({ deltaX: notch, deltaY: -1 / zoom }, 0, -57),
+			}, { down: true, up: true, fractional: false, mismatched: false, lines: false, subpixelX: false, subpixelY: false });
 		} finally {
 			setZoomFactor(previousZoom, mainWindow);
 		}
