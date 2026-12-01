@@ -7,12 +7,16 @@ import assert from 'assert';
 import * as DOM from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
+import { Separator } from '../../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
@@ -20,6 +24,7 @@ import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITextFileService } from '../../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/modelRouterForm.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -91,7 +96,14 @@ suite('ModelRoutersWidget', () => {
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
 			override error(message: string) { onDidError.fire(message); }
 		}());
-		const widget = store.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true }));
+		const onDidShowMenu = store.add(new Emitter<string[]>());
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override showContextMenu(delegate: IContextMenuDelegate) {
+				onDidShowMenu.fire(delegate.getActions().filter(action => action.id !== Separator.ID).map(action => action.label));
+				delegate.onHide?.(false);
+			}
+		}());
+		const widget = store.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true, openFile: async () => { } }));
 		container.appendChild(widget.element);
 		widget.layout(600, 900);
 		const rows = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].map(row => row.getAttribute('aria-label'));
@@ -105,7 +117,8 @@ suite('ModelRoutersWidget', () => {
 		const type = (ariaLabel: string, value: string) => {
 			const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${ariaLabel}"]`)!;
 			input.value = value;
-			input.dispatchEvent(new InputEvent('input'));
+			// As typing does, the event bubbles.
+			input.dispatchEvent(new InputEvent('input', { bubbles: true }));
 		};
 		/** Resolves once the widget has changed what it shows so that `condition` holds, as it does after reading a file. */
 		const shows = (condition: () => boolean) => new Promise<void>(resolve => {
@@ -121,7 +134,7 @@ suite('ModelRoutersWidget', () => {
 			});
 			observer.observe(container, { childList: true, subtree: true, characterData: true });
 		});
-		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event) };
+		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
 	test('lists this agent\'s routers with their routes, and finds them by a spaced or dashed query', () => {
@@ -273,7 +286,8 @@ suite('ModelRoutersWidget', () => {
 		assert.deepStrictEqual({ shown, refused, saved: (await fileService.readFile(file)).value.toString() }, {
 			shown: { title: 'Edit Model Router', name: 'Daily Driver', selects: ['opus', 'Default', 'Default', 'Haiku', 'Default', 'Long'] },
 			refused: 'daily-driver.model-router.yaml has changed since it was opened here. Cancel, and edit the router again.',
-			saved: content({ description: 'Opus for features, Haiku for the rest.', when: 'Building or changing a feature.' }),
+			// Only what changed is written, so the file's comments stay.
+			saved: `# Ours\n${content({ description: 'Opus for features, Haiku for the rest.', when: 'Building or changing a feature.' })}`,
 		});
 	});
 
@@ -314,6 +328,84 @@ suite('ModelRoutersWidget', () => {
 			focused: true,
 			value: 'feature',
 			selection: [2, 4],
+		});
+	});
+
+	test('a route added to the form starts on a model no route is on yet, as routes without a name need', async () => {
+		const { container, fileService, button, shows, listModels } = createWidget();
+		listModels(model('claude-sonnet', 'Sonnet'));
+		const addRoute = () => container.querySelector<HTMLElement>('.mcp-config-form-kv-add .monaco-button')!.click();
+		const chosen = () => [...container.querySelectorAll('.model-router-form-route')].map(route => route.querySelector('select')!.selectedOptions[0]?.textContent);
+		button('Add Router').click();
+		addRoute();
+		const third = chosen();
+		// Once every model has a route, a new one starts on the first.
+		addRoute();
+		const fourth = chosen();
+		button('Cancel').click();
+		// A file can name a listed model another way, which is still that model.
+		await fileService.writeFile(URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml'), VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: copilot/claude-opus\n    when: One.\n  - model: claude-haiku\n    when: Two.\n'));
+		container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		await shows(() => !!container.querySelector('.model-router-form'));
+		addRoute();
+		assert.deepStrictEqual({ third, fourth, edited: chosen() }, {
+			third: ['Opus', 'Haiku', 'Sonnet'],
+			fourth: ['Opus', 'Haiku', 'Sonnet', 'Opus'],
+			edited: ['copilot/claude-opus', 'Haiku', 'Sonnet'],
+		});
+	});
+
+	test('Escape keeps the form open once it has changes, so what was typed is not lost', () => {
+		const { button, type, listModels, contextKeyService } = createWidget(false, false);
+		button('Add Router').click();
+		const changed = () => contextKeyService.getContextKeyValue(ModelRouterFormChangedContext.key);
+		const opened = changed();
+		// Models given to its routes as the agent lists them are what the form opened with.
+		listModels();
+		const listed = changed();
+		type('Router name', 'Daily Driver');
+		const typed = changed();
+		type('Router name', '');
+		const undone = changed();
+		button('Cancel').click();
+		// Models listed while something typed is in the form are still what it opened with once that is undone.
+		listModels(model('claude-sonnet', 'Sonnet'));
+		button('Add Router').click();
+		type('Router name', 'Daily Driver');
+		listModels(model('claude-sonnet-later', 'Sonnet Later'));
+		type('Router name', '');
+		assert.deepStrictEqual({ opened, listed, typed, undone, undoneAfterListing: changed() }, { opened: false, listed: false, typed: true, undone: false, undoneAfterListing: false });
+	});
+
+	test('a router menu that waits on its file does not open over a menu asked for after it', async () => {
+		const { container, fileService, nextMenu, onDidShowMenu } = createWidget();
+		await fileService.writeFile(URI.file('/home/.agents/model-routers/broken.model-router.yaml'), VSBuffer.fromString('version: 1\n'));
+		const moreActions = (name: string) => container.querySelector<HTMLElement>(`[aria-label="More Actions for ${name}"]`)!;
+		const menus: string[] = [];
+		store.add(onDidShowMenu(labels => menus.push(labels.includes('Fix with AI') ? 'broken' : 'Daily Driver')));
+		moreActions('broken').click();
+		moreActions('Daily Driver').click();
+		// Asked for again, the menu of the router with the file opens once its file has been read.
+		const last = nextMenu();
+		moreActions('broken').click();
+		await last;
+		assert.deepStrictEqual(menus, ['Daily Driver', 'broken']);
+	});
+
+	test('a router whose file does not read as a router has no Edit... on its menu, as the form can\'t show it', async () => {
+		const { container, fileService, nextMenu } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/broken.model-router.yaml');
+		const menu = () => {
+			const shown = nextMenu();
+			container.querySelector<HTMLElement>('[aria-label="More Actions for broken"]')!.click();
+			return shown;
+		};
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n'));
+		const broken = await menu();
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n'));
+		assert.deepStrictEqual({ broken, readable: await menu() }, {
+			broken: ['Open File', 'Edit with AI...', 'Fix with AI'],
+			readable: ['Edit...', 'Open File', 'Edit with AI...', 'Fix with AI'],
 		});
 	});
 

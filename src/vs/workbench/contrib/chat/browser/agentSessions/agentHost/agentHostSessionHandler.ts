@@ -3439,7 +3439,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					};
 					if (claimant) {
 						execute(claimant);
-					} else if (!this._clientToolRequiresConfirmation(request.toolCall, backendSession, sessionResource)) {
+					} else if (!this._clientToolRequiresChatContext(request.toolCall, backendSession, sessionResource)) {
 						execute(undefined);
 					} else if (!unobservedTimer.value) {
 						const requestGeneration = generation;
@@ -3565,19 +3565,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return appTool;
 	}
 
-	/**
-	 * Whether an unclaimed client tool must wait for a rendering observer
-	 * before running. There is no protocol field for this, so we use the tool's
-	 * static {@link IToolData.canRequestPreApproval} signal: a tool that might
-	 * ask for pre-approval could pop a confirmation, which only makes sense
-	 * inside a live chat request. Limitation: this is a "might" signal — a tool
-	 * may set it yet auto-approve at runtime — so an unclaimed such tool is
-	 * conservatively made to wait (and denied on timeout) rather than risk a
-	 * headless modal nobody can answer. Only consulted for the unclaimed case;
-	 * a claimed call always runs with context regardless.
-	 */
-	private _clientToolRequiresConfirmation(toolCall: ToolCallState, backendSession: URI, sessionResource: URI): boolean {
-		return this._resolveClientTool(toolCall.toolName, backendSession, sessionResource)?.canRequestPreApproval === true;
+	/** Unclaimed tools that need chat context or might show a confirmation must wait for an observer. */
+	private _clientToolRequiresChatContext(toolCall: ToolCallState, backendSession: URI, sessionResource: URI): boolean {
+		const tool = this._resolveClientTool(toolCall.toolName, backendSession, sessionResource);
+		return tool?.requiresChatContext === true || tool?.canRequestPreApproval === true;
 	}
 
 	/**
@@ -3714,15 +3705,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		});
 	}
 
-	/**
-	 * Denies a client tool call that needs confirmation but that no sub/agent
-	 * observer claimed within the grace window: there is no live surface to
-	 * answer it, so report a failed completion rather than pop a headless
-	 * modal.
-	 */
+	/** Fails a client tool call that needs a live chat but was not claimed within the grace window. */
 	private _denyClientTool(request: ClientToolExecutionRequest): void {
 		const toolCall = request.toolCall;
-		this._logService.warn(`[AgentHost] Denying client tool ${toolCall.toolName} (callId=${toolCall.toolCallId}): it can request confirmation but no session claimed it within ${UNOBSERVED_CLIENT_TOOL_GRACE_MS}ms`);
+		this._logService.warn(`[AgentHost] Denying client tool ${toolCall.toolName} (callId=${toolCall.toolCallId}): it needs a live chat but no observer claimed it within ${UNOBSERVED_CLIENT_TOOL_GRACE_MS}ms`);
 		this._resolveToolCall(request.chat.toString(), request.turnId, toolCall.toolCallId, {
 			type: ActionType.ChatToolCallComplete,
 			turnId: request.turnId,
@@ -3731,7 +3717,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				success: false,
 				pastTenseMessage: localize('agentHost.clientTool.unclaimed', "Couldn't run {0}", toolCall.displayName),
 				error: {
-					message: localize('agentHost.clientTool.unclaimedError', "{0} needs confirmation but no session was available to answer it.", toolCall.displayName),
+					message: localize('agentHost.clientTool.noLiveChat', "{0} cannot run without a live chat request.", toolCall.displayName),
 					code: 'clientUnavailable',
 				},
 			},

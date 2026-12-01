@@ -24,7 +24,7 @@ export interface IAgentsModeService {
 
 	/**
 	 * Whether this window can switch into Agents mode. Only local editor
-	 * windows that opted in when they started can.
+	 * windows can; the `workbench.agentFirst.enabled` setting decides whether they are in it.
 	 */
 	readonly isSupported: boolean;
 
@@ -54,7 +54,6 @@ export interface IAgentsModeService {
 
 	/**
 	 * Enters or leaves Agents mode in place. Does nothing when the window doesn't support the mode.
-	 * The window does not remember the mode: after a reload or restart it opens outside it.
 	 * When entering, `workspaceId` is the id the mode's workspace takes; it defaults
 	 * to the id of the window's current workspace. Pass it only to go back into the
 	 * mode the window just left.
@@ -63,8 +62,7 @@ export interface IAgentsModeService {
 }
 
 /**
- * The Agents mode of a window that can't switch into it, such as a web, remote or Agents window,
- * or an editor window that didn't opt in when it started.
+ * The Agents mode of a window that can't switch into it, such as a web, remote or Agents window.
  */
 export class NullAgentsModeService implements IAgentsModeService {
 

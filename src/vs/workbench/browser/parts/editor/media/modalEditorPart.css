@@ -192,6 +192,24 @@
 		.monaco-icon-label {
 			color: inherit;
 		}
+
+		/* As in the tabs of an editor group, the close action shows on the active tab, on hover and on focus */
+		.modal-editor-tab-actions {
+			/* Above the fill that Modern UI paints behind the selected tab, like the label */
+			position: relative;
+			z-index: 1;
+			flex: none;
+			margin-inline-start: var(--vscode-spacing-size40);
+
+			.action-label {
+				opacity: 0;
+			}
+		}
+
+		&:is(.active, :hover) .modal-editor-tab-actions .action-label,
+		.modal-editor-tab-actions .action-label:focus {
+			opacity: 1;
+		}
 	}
 
 	/* Modal Editor Navigation */
