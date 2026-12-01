@@ -646,13 +646,15 @@ export class SessionCustomizationDiscovery extends Disposable {
 			const mcpServers = mcpDiscovery.servers;
 			// With `chat.useHooks` off, sessions leave out repository, user and plugin hooks; policy hooks still run.
 			const isTurnedOff = (hook: ChildCustomization) => !hooks.enabled && turnedOffHookSources.has(readCustomizationDiscoveryMeta(hook)?.source ?? '');
-			const discoveredHooks = (hooks.discovered?.children ?? []).map(hook => isTurnedOff(hook) ? { ...hook, enabled: false } : hook);
-			const pluginCustomizations = await this.toPluginCustomizations(client, [...agents, ...skills, ...rules, ...discoveredHooks, ...mcpServers], token, sessionPlugins);
+			const discoveredHooks = hooks.discovered?.children ?? [];
+			// A plugin hook that won't run is published once, with the reason in the turned-off directory, and keeps its plugin
+			// identity in its discovery metadata. Its plugin is still listed.
+			const pluginCustomizations = (await this.toPluginCustomizations(client, [...agents, ...skills, ...rules, ...discoveredHooks, ...mcpServers], token, sessionPlugins))
+				.map(plugin => plugin.children?.some(isTurnedOff) ? { ...plugin, children: plugin.children.filter(child => !isTurnedOff(child)) } : plugin);
 			const nestedMcpNames = new Set(pluginCustomizations.flatMap(plugin => plugin.children?.filter(child => child.type === CustomizationType.McpServer).map(child => child.name) ?? []));
 			const nestedHookIds = new Set(pluginCustomizations.flatMap(plugin => plugin.children?.filter(child => child.type === CustomizationType.Hook).map(child => child.id) ?? []));
 			const remainingHooks = hooks.discovered && { ...hooks.discovered, children: hooks.discovered.children?.filter(hook => !nestedHookIds.has(hook.id) && !isTurnedOff(hook)) };
 			const notRunningFiles = [...hooks.untrusted, ...await this.discoverNotRunningAgentHookFiles(agents, hooks.enabled, token)];
-			// Plugin hooks that won't run are listed both with their plugin and here, so the reason reaches them.
 			const notRunningHooks = hooks.enabled
 				? this.toUntrustedHooksDirectory(notRunningFiles)
 				: this.toTurnedOffHooksDirectory([...discoveredHooks.filter(isTurnedOff), ...notRunningFiles.map(file => this.toNotRunningHookFile(file))]);

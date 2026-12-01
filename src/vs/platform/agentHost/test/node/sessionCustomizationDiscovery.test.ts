@@ -646,7 +646,7 @@ suite('SessionCustomizationDiscovery', () => {
 		assert.deepStrictEqual({
 			changes,
 			withoutHooks: withoutHooks.find(item => item.uri === 'agent-discovery://copilot/hooks/turnedOff')?.children,
-			// A plugin's hook stays listed with its plugin as well, so it keeps its grouping.
+			// A plugin hook that won't run is published once, in the turned-off directory; its plugin is still listed.
 			pluginHooks: result.filter(item => item.type === CustomizationType.Plugin).map(item => item.children?.map(child => ({ id: child.id, enabled: child.type === CustomizationType.Hook ? child.enabled : undefined }))),
 			directories: result.filter(item => item.contents === CustomizationType.Hook && item.children?.length).map(item => ({
 				enabled: item.type === CustomizationType.Directory ? item.enabled : undefined,
@@ -656,7 +656,7 @@ suite('SessionCustomizationDiscovery', () => {
 		}, {
 			changes: 1,
 			withoutHooks: [],
-			pluginHooks: [[{ id: 'plugin', enabled: false }]],
+			pluginHooks: [[]],
 			directories: [
 				{ enabled: true, load: { kind: CustomizationLoadStatus.Loaded }, children: [{ name: 'sessionStart', enabled: true, source: 'policy' }] },
 				{
