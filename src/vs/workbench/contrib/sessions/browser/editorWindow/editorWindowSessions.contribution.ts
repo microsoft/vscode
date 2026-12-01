@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { InstantiationType } from '../../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
@@ -15,10 +14,9 @@ import { ChatHostOpenerService, IChatHostOpenerService } from '../../../../servi
 import { ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../../services/sessions/common/sessionChangesStatsCache.js';
-import { ILanguageModelToolsService } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IAgentsViewProvidersService } from '../agentsView/agentsViewProviders.js';
 import '../automations/automations.contribution.js';
-import { registerAutomationTools } from '../automations/automationTools.js';
+import { AutomationTools } from '../automations/automationTools.js';
 import { AgentHostFilterService } from '../agentHostFilterService.js';
 import { AgentsWindowExtensionSuggestionsService, IAgentsWindowExtensionSuggestionsService } from '../agentsWindowExtensionSuggestions.js';
 import { AICustomizationMcpServerCountService, IAICustomizationMcpServerCountService } from '../customizationMcpServerCount.js';
@@ -101,13 +99,11 @@ export class EditorWindowAutomationToolsContribution extends Disposable {
 	static readonly ID = 'workbench.contrib.editorWindowAutomationTools';
 
 	constructor(
-		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IInstantiationService instantiationService: IInstantiationService,
-		@IConfigurationService configurationService: IConfigurationService,
 		@IAgentsViewProvidersService providersService: IAgentsViewProvidersService,
 	) {
 		super();
-		this._register(registerAutomationTools(toolsService, instantiationService, configurationService, () => providersService.acquire()));
+		this._register(instantiationService.createInstance(AutomationTools, () => providersService.acquire()));
 	}
 }
 

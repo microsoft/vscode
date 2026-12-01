@@ -3,11 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { raceCancellation } from '../../../../../base/common/async.js';
+import { disposableTimeout, raceCancellation } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { derived, observableSignalFromEvent, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
@@ -22,7 +24,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { AutomationInterval, AutomationTarget, AutomationWorkspaceIsolation, IAutomationDescriptor, IAutomationRun, IAutomationSchedule, IAutomationSessionTemplate, isAutomationModelConfiguration } from '../../../chat/common/automations/automation.js';
-import { IAutomationRunDispatch, IAutomationRunner } from '../../../chat/common/automations/automationRunner.js';
+import { IAutomationRunDispatch, IAutomationRunner, IAutomationRunOperation } from '../../../chat/common/automations/automationRunner.js';
 import { type AutomationCatalogueState, type AutomationMutationGuard, AutomationMutationUncertainError, AutomationToolCatalog, AutomationSessionTemplateAuthorityError, AutomationUnavailableError, assertAutomationTargetAuthority, ConfigureAutomationToolReferenceName, IAutomationProviderConfiguration, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions, serializeAutomationEditableState } from '../../../chat/common/automations/automationService.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../chat/common/automations/automationsEnabled.js';
 import { getAutomationCronValidationError } from '../../../chat/common/automations/schedule.js';
@@ -1182,35 +1184,104 @@ The change uses the current tool-approval policy. When approval is required, the
 	}
 }
 
-/** Registers the shared tools, acquiring a provider lease only when a window does not keep its providers registered. */
-export function registerAutomationTools(
-	toolsService: ILanguageModelToolsService,
-	instantiationService: IInstantiationService,
-	configurationService: IConfigurationService,
-	acquireProviders?: () => IDisposable,
-): IDisposable {
-	const registrations = new DisposableStore();
-	const withProviders = async <T>(token: CancellationToken, run: () => Promise<T>): Promise<T> => {
-		const hold = !token.isCancellationRequested && isAutomationsEnabled(configurationService) ? acquireProviders?.() : undefined;
+export class AutomationTools extends Disposable {
+	constructor(
+		private readonly acquireProviders: (() => IDisposable) | undefined,
+		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ISessionsProvidersService private readonly providersService: ISessionsProvidersService,
+		@IAutomationService automationService: IAutomationService,
+		@IAutomationRunner private readonly automationRunner: IAutomationRunner,
+	) {
+		super();
+		const runner: IAutomationRunner = {
+			_serviceBrand: undefined,
+			runOnce: (automation, token) => this.runOnce(automation, token),
+		};
+		for (const tool of [
+			instantiationService.createInstance(ListAutomationsTool),
+			instantiationService.createInstance(ConfigureAutomationTool),
+			new RunAutomationTool(automationService, runner, configurationService),
+			instantiationService.createInstance(DeleteAutomationTool),
+		]) {
+			const mutation = tool.getToolData().id !== ListAutomationsToolId;
+			this._register(toolsService.registerTool(tool.getToolData(), acquireProviders ? {
+				prepareToolInvocation: (context, token) => this.withProviders(token, mutation, context.parameters, () => tool.prepareToolInvocation(context, token)),
+				invoke: async (invocation, countTokens, progress, token) => {
+					try {
+						return await this.withProviders(token, mutation, invocation.parameters, () => tool.invoke(invocation, countTokens, progress, token));
+					} catch (error) {
+						if (error instanceof AutomationUnavailableError) {
+							return automationToolError(error.message);
+						}
+						throw error;
+					}
+				},
+			} : tool));
+		}
+	}
+
+	private async withProviders<T>(token: CancellationToken, mutation: boolean, parameters: unknown, run: () => Promise<T>): Promise<T> {
+		const hold = !token.isCancellationRequested && isAutomationsEnabled(this.configurationService) ? this.acquireProviders?.() : undefined;
 		try {
+			if (hold && mutation) {
+				await this.waitForMutationProviders(parameters, token);
+			}
 			return await run();
 		} finally {
 			hold?.dispose();
 		}
-	};
-
-	for (const tool of [
-		instantiationService.createInstance(ListAutomationsTool),
-		instantiationService.createInstance(ConfigureAutomationTool),
-		instantiationService.createInstance(RunAutomationTool),
-		instantiationService.createInstance(DeleteAutomationTool),
-	]) {
-		registrations.add(toolsService.registerTool(tool.getToolData(), acquireProviders ? {
-			prepareToolInvocation: (context, token) => withProviders(token, () => tool.prepareToolInvocation(context, token)),
-			invoke: (invocation, countTokens, progress, token) => withProviders(token, () => tool.invoke(invocation, countTokens, progress, token)),
-		} : tool));
 	}
-	return registrations;
+
+	private async waitForMutationProviders(parameters: unknown, token: CancellationToken): Promise<void> {
+		const input = isRecord(parameters) ? parameters : undefined;
+		const target = isRecord(input?.target) ? input.target : undefined;
+		const providersChanged = observableSignalFromEvent(this, this.providersService.onDidChangeProviders);
+		const states = derived(this, reader => {
+			providersChanged.read(reader);
+			const providers = this.providersService.getProviders().flatMap(provider =>
+				provider.automations && provider.automations.enabled?.read(reader) !== false ? [{ id: provider.id, store: provider.automations }] : []);
+			const owner = typeof input?.automationId === 'string'
+				? providers.find(provider => provider.store.automations.read(reader).some(automation => automation.id === input.automationId))?.id
+				: target?.providerId;
+			return providers.filter(provider => owner === undefined || provider.id === owner)
+				.map(provider => provider.store.catalogueState.read(reader));
+		});
+		const cancellation = new CancellationTokenSource(token);
+		const timeout = disposableTimeout(() => cancellation.cancel(), 30_000);
+		try {
+			const settled = await waitForState(states, states => !states.includes('loading'), undefined, cancellation.token);
+			if ((typeof input?.automationId === 'string' || typeof target?.providerId === 'string') && settled.some(state => state !== 'ready')) {
+				throw new AutomationUnavailableError(localize('automation.tool.providerNotReady', "Automation definitions could not be loaded from the selected Agent Host. List automations to check provider availability before trying again."));
+			}
+		} catch (error) {
+			if (cancellation.token.isCancellationRequested && !token.isCancellationRequested) {
+				throw new AutomationUnavailableError(localize('automation.tool.providerLoadingTimeout', "Automation definitions are still loading. List automations to check provider readiness before trying again."));
+			}
+			throw error;
+		} finally {
+			timeout.dispose();
+			cancellation.dispose();
+		}
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
+	}
+
+	private runOnce(automation: IAutomationDescriptor, token?: CancellationToken): IAutomationRunOperation {
+		const hold = this.acquireProviders?.();
+		try {
+			const operation = this.automationRunner.runOnce(automation, token);
+			return {
+				whenDispatched: operation.whenDispatched,
+				whenCompleted: operation.whenCompleted.finally(() => hold?.dispose()),
+			};
+		} catch (error) {
+			hold?.dispose();
+			throw error;
+		}
+	}
 }
 
 type AutomationConfigureOutcomeEvent = {

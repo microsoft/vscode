@@ -28,9 +28,8 @@ import { IAutomationDialogService } from '../../../../workbench/contrib/chat/com
 import { IAutomationRunner } from '../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { IAutomationService } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { ChatAutomationsEnabledContext, CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
-import { ILanguageModelToolsService } from '../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import '../../../../workbench/contrib/sessions/browser/automations/automations.contribution.js';
-import { registerAutomationTools } from '../../../../workbench/contrib/sessions/browser/automations/automationTools.js';
+import { AutomationTools } from '../../../../workbench/contrib/sessions/browser/automations/automationTools.js';
 import { AutomationDialogService } from './automationDialogService.js';
 import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -43,12 +42,10 @@ class AutomationToolsContribution extends Disposable implements IWorkbenchContri
 	static readonly ID = 'sessions.contrib.automationTools';
 
 	constructor(
-		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IInstantiationService instantiationService: IInstantiationService,
-		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
-		this._register(registerAutomationTools(toolsService, instantiationService, configurationService));
+		this._register(instantiationService.createInstance(AutomationTools, undefined));
 	}
 }
 

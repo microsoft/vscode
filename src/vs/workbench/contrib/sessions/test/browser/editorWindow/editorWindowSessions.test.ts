@@ -4,12 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
+import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable } from '../../../../../../base/common/observable.js';
+import { constObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -32,13 +36,14 @@ import { ChatHostOpenerService, IChatHostOpenerService } from '../../../../../se
 import { ISessionsHostLayoutService } from '../../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../../services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../../../services/sessions/common/sessionChangesStatsCache.js';
-import { IAutomationRunner } from '../../../../chat/common/automations/automationRunner.js';
-import { IAutomationService } from '../../../../chat/common/automations/automationService.js';
+import { IAutomationRunner, IAutomationRunOperation } from '../../../../chat/common/automations/automationRunner.js';
+import { AutomationCatalogueState, IAutomationService } from '../../../../chat/common/automations/automationService.js';
+import { IAutomationDescriptor } from '../../../../chat/common/automations/automation.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../chat/common/automations/automationsEnabled.js';
 import { ILanguageModelToolsService, IToolData, IToolImpl } from '../../../../chat/common/tools/languageModelToolsService.js';
 import { IAgentsViewProvidersService } from '../../../browser/agentsView/agentsViewProviders.js';
 import { AutomationRunner } from '../../../browser/automations/automationRunner.js';
-import { ListAutomationsToolId } from '../../../browser/automations/automationTools.js';
+import { DeleteAutomationToolId, ListAutomationsToolId, RunAutomationToolId } from '../../../browser/automations/automationTools.js';
 import { ProviderAutomationService } from '../../../browser/automations/providerAutomationService.js';
 import { AgentHostFilterService } from '../../../browser/agentHostFilterService.js';
 import { AgentsWindowExtensionSuggestionsService, IAgentsWindowExtensionSuggestionsService } from '../../../browser/agentsWindowExtensionSuggestions.js';
@@ -210,6 +215,166 @@ suite('Editor window sessions services', () => {
 			disabled: 'Automations are disabled.',
 		});
 	});
+
+	function createColdAutomationTools() {
+		const instantiationService = store.add(new TestInstantiationService());
+		const tools = new Map<string, IToolImpl>();
+		const catalogueState = observableValue<AutomationCatalogueState>('catalogue', 'loading');
+		const automations = observableValue<readonly IAutomationDescriptor[]>('automations', []);
+		const completion = new DeferredPromise<void>();
+		const automation: IAutomationDescriptor = {
+			id: 'automation-1', name: 'Review', prompt: 'Review the code',
+			target: { kind: 'quickChat', providerId: 'local', sessionTypeId: 'copilot' },
+			schedule: { interval: 'manual', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1 },
+			enabled: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+		};
+		let holds = 0;
+		let deleted = false;
+		let running = false;
+		const provider = new class extends mock<ISessionsProvider>() {
+			override readonly id = 'local';
+			override readonly automations = new class extends mock<ISessionsProviderAutomations>() {
+				override readonly catalogueState = catalogueState;
+				override readonly automations = automations;
+				override readonly enabled = undefined;
+			}();
+		}();
+		instantiationService.stub(IAgentsViewProvidersService, new class extends mock<IAgentsViewProvidersService>() {
+			override acquire() {
+				holds++;
+				return toDisposable(() => {
+					if (--holds === 0) {
+						transaction(tx => {
+							automations.set([], tx);
+							catalogueState.set('loading', tx);
+						});
+						if (running && !completion.isSettled) {
+							void completion.error(new CancellationError());
+						}
+					}
+				});
+			}
+		}());
+		instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
+			override readonly onDidChangeProviders = Event.None;
+			override getProviders() { return holds ? [provider] : []; }
+		}());
+		instantiationService.stub(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() {
+			override registerTool(data: IToolData, tool: IToolImpl) {
+				tools.set(data.id, tool);
+				return Disposable.None;
+			}
+		}());
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true }));
+		instantiationService.stub(IAutomationService, new class extends mock<IAutomationService>() {
+			override getAutomation(id: string) { return automations.get().find(automation => automation.id === id); }
+			override getActiveRunFor() { return undefined; }
+			override supportsDeleteHistoryChoice() { return false; }
+			override canRunAutomation() { return true; }
+			override canDeleteAutomation() { return true; }
+			override async deleteAutomation() { deleted = true; }
+		}());
+		instantiationService.stub(IAutomationRunner, new class extends mock<IAutomationRunner>() {
+			override runOnce(): IAutomationRunOperation {
+				running = true;
+				const sessionResource = URI.parse('test:/run');
+				return {
+					whenDispatched: Promise.resolve({
+						kind: 'started',
+						run: { id: 'run-1', automationId: automation.id, status: 'running', trigger: 'manual', startedAt: automation.createdAt, sessionResource },
+						sessionResource,
+					}),
+					whenCompleted: completion.p,
+				};
+			}
+		}());
+		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() { }());
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
+		instantiationService.stub(IScheduledChatsService, new class extends mock<IScheduledChatsService>() { }());
+		store.add(instantiationService.createInstance(EditorWindowAutomationToolsContribution));
+		return {
+			catalogueState,
+			completion,
+			snapshot: () => ({ holds, deleted }),
+			hydrate: () => transaction(tx => {
+				automations.set([automation], tx);
+				catalogueState.set('ready', tx);
+			}),
+			prepare: (id: string, token = CancellationToken.None) => tools.get(id)!.prepareToolInvocation!({
+				parameters: { automationId: automation.id }, toolCallId: 'call', chatSessionResource: URI.parse('test:/chat'),
+			}, token),
+			invoke: (id: string, token = CancellationToken.None) => tools.get(id)!.invoke({
+				callId: 'call', toolId: id, parameters: { automationId: automation.id }, context: undefined,
+			}, async () => 0, { report() { } }, token),
+		};
+	}
+
+	test('waits for a cold catalogue both before confirmation and after idle teardown', async () => {
+		const fixture = createColdAutomationTools();
+		const prepared = fixture.prepare(DeleteAutomationToolId);
+		const beforePrepare = fixture.snapshot();
+		fixture.hydrate();
+		await prepared;
+		const afterPrepare = fixture.snapshot();
+		const invoked = fixture.invoke(DeleteAutomationToolId);
+		const beforeInvoke = fixture.snapshot();
+		fixture.hydrate();
+		const result = await invoked;
+		assert.deepStrictEqual({ beforePrepare, afterPrepare, beforeInvoke, afterInvoke: fixture.snapshot(), error: result.toolResultError }, {
+			beforePrepare: { holds: 1, deleted: false },
+			afterPrepare: { holds: 0, deleted: false },
+			beforeInvoke: { holds: 1, deleted: false },
+			afterInvoke: { holds: 0, deleted: true },
+			error: undefined,
+		});
+	});
+
+	test('cancels a cold catalogue wait without mutating and releases its lease', async () => {
+		const fixture = createColdAutomationTools();
+		const cancellation = store.add(new CancellationTokenSource());
+		const prepared = fixture.prepare(DeleteAutomationToolId, cancellation.token);
+		cancellation.cancel();
+		await assert.rejects(prepared, CancellationError);
+		assert.deepStrictEqual(fixture.snapshot(), { holds: 0, deleted: false });
+	});
+
+	test('reports an unavailable catalogue instead of a missing automation after a bounded wait', () => runWithFakedTimers({}, async () => {
+		const fixture = createColdAutomationTools();
+		const start = Date.now();
+		const result = await fixture.invoke(DeleteAutomationToolId);
+		assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, error: result.toolResultError }, {
+			holds: 0, deleted: false, elapsed: 30_000,
+			error: 'Automation definitions are still loading. List automations to check provider readiness before trying again.',
+		});
+	}));
+
+	for (const state of ['error', 'unavailable'] as const) {
+		test(`does not treat an ${state} catalogue as a missing automation`, async () => {
+			const fixture = createColdAutomationTools();
+			const invoked = fixture.invoke(DeleteAutomationToolId);
+			fixture.catalogueState.set(state, undefined);
+			const result = await invoked;
+			assert.deepStrictEqual({ ...fixture.snapshot(), error: result.toolResultError }, {
+				holds: 0, deleted: false,
+				error: 'Automation definitions could not be loaded from the selected Agent Host. List automations to check provider availability before trying again.',
+			});
+		});
+	}
+
+	test('retains the provider for a dispatched run beyond the idle period until completion', () => runWithFakedTimers({}, async () => {
+		const fixture = createColdAutomationTools();
+		const invoked = fixture.invoke(RunAutomationToolId);
+		fixture.hydrate();
+		await invoked;
+		await timeout(61_000);
+		const whileRunning = fixture.snapshot();
+		await fixture.completion.complete();
+		await timeout(0);
+		assert.deepStrictEqual({ whileRunning, afterCompletion: fixture.snapshot() }, {
+			whileRunning: { holds: 1, deleted: false },
+			afterCompletion: { holds: 0, deleted: false },
+		});
+	}));
 
 	test('registers the commands that the pull request and issue pills of a chat open them with', async () => {
 		const opened: { resource: string; openExternal: boolean | undefined; allowContributedOpeners: boolean | string | undefined }[] = [];
