@@ -74,7 +74,8 @@ export interface IDiffComputeService {
 
 	/**
 	 * Computes whitespace-sensitive line counts, as `git diff --numstat` counts them,
-	 * and whitespace-sensitive character edits between two text strings.
+	 * and whitespace-sensitive character edits between two text strings. A CRLF line
+	 * break counts as a line feed, as git counts it with `core.autocrlf` or `text=auto`.
 	 * @param original - The original text.
 	 * @param modified - The modified text to compare against the original.
 	 * @param timeoutMs - Maximum time in milliseconds before aborting. Defaults to {@link DEFAULT_DIFF_TIMEOUT_MS}.
