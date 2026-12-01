@@ -321,6 +321,13 @@ async function materializeLegacyDefaultChat(agent: CopilotAgent, session: URI): 
 	await agent.materializeChat(chat, context, recovered.providerData);
 }
 
+/** Observes completion without making the SDK callback wait for routing. */
+function observeGitHubTelemetryRouting(agent: CopilotAgent) {
+	const route = spy(agent['_routeGitHubTelemetry']);
+	agent['_routeGitHubTelemetry'] = route;
+	return route;
+}
+
 function chatEntriesBySdkId(agent: CopilotAgent): Map<string, { chatSession: CopilotAgentSession; dispose(): void }> {
 	return (agent as unknown as { _chatEntriesBySdkId: Map<string, { chatSession: CopilotAgentSession; dispose(): void }> })._chatEntriesBySdkId;
 }
@@ -8250,11 +8257,14 @@ suite('CopilotAgent', () => {
 			restricted: true,
 			event: { kind: 'engine.messages.length', properties: {}, metrics: {} },
 		};
-		await forward(notification);
+		const route = observeGitHubTelemetryRouting(agent);
+		forward(notification);
+		await route.lastCall.returnValue;
 
 		// Swapping the current auth token to opted-out token-b: later events resolve context from it and emit nothing.
 		await agent.authenticate('https://api.github.com', 'token-b');
-		await forward(notification);
+		forward(notification);
+		await route.lastCall.returnValue;
 
 		assert.deepStrictEqual({
 			enhancedContexts: telemetryService.enhancedContexts,
@@ -9609,7 +9619,10 @@ suite('CopilotAgent', () => {
 				await report.firstCall.returnValue;
 				const forward = options.find(o => o.github?.token === 'chat')?.github?.onTelemetry;
 				assert.ok(forward);
-				await forward({ sessionId, restricted: true, event: { kind: 'engine.messages', properties: {}, metrics: {} } });
+				const route = observeGitHubTelemetryRouting(agent);
+				const result = forward({ sessionId, restricted: true, event: { kind: 'engine.messages', properties: {}, metrics: {} } });
+				assert.strictEqual(result, undefined);
+				await route.lastCall.returnValue;
 
 				assert.deepStrictEqual(sent, allowed ? ['copilot-chat/conversation.messageText', 'copilot-chat/engine.messages'].map(event => ({
 					event, trackingId: 'chat', endpoint: 'https://chat.example/telemetry',
