@@ -1806,6 +1806,7 @@ suite('AgentCustomizationItemProvider', () => {
 					{ kind: CustomizationEnablementKind.Session, enabled: false },
 					{ kind: CustomizationEnablementKind.Global, enabled: true },
 				],
+				children: [{ type: CustomizationType.Hook, id: 'hook-1', uri: 'file:///plugins/one/hooks.json', name: 'Plugin One Hook', enabled: true }],
 			},
 			{
 				type: CustomizationType.Plugin,
@@ -1845,6 +1846,19 @@ suite('AgentCustomizationItemProvider', () => {
 				name: 'Plugin Two',
 				enabled: true,
 				disabledReason: undefined,
+			},
+			{
+				name: 'Plugin One Hook',
+				enabled: false,
+				disabledReason: {
+					source: 'plugin',
+					plugin: {
+						id: 'plugin-1',
+						name: 'Plugin One',
+						uri: 'file:///plugins/one',
+						enablement: customizations[0].enablement,
+					},
+				},
 			},
 		]);
 	});
