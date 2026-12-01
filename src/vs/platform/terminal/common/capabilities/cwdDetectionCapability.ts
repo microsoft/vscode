@@ -56,17 +56,21 @@ export class CwdDetectionCapability extends Disposable implements ICwdDetectionC
 }
 
 /**
- * Whether an untrusted cwd report names the verified cwd. OSC 7 reports a Windows drive path
- * like `C:\x` as `/C:\x` or `/C:/x`, so those spellings match a verified drive path. POSIX
- * shells always verify a path starting with `/`, so their reports must match exactly.
+ * Whether an untrusted cwd report names the verified cwd. A verified Windows drive path like `C:\x`
+ * or UNC path like `\\server\share\x` matches the same path with a leading `/`, as OSC 7 reports it,
+ * `/` instead of `\` and a different drive letter case. POSIX shells always verify a path starting
+ * with `/`, so their reports must match exactly.
  */
 function isSameCwd(cwd: string, verifiedCwd: string): boolean {
 	if (cwd === verifiedCwd) {
 		return true;
 	}
-	const verified = verifiedCwd.match(/^(?<drive>[a-zA-Z]):(?<path>[\\/].*)$/s)?.groups;
-	const reported = cwd.match(/^\/?(?<drive>[a-zA-Z]):(?<path>[\\/].*)$/s)?.groups;
-	return !!verified && !!reported
-		&& verified.drive.toUpperCase() === reported.drive.toUpperCase()
-		&& verified.path.replaceAll('/', '\\') === reported.path.replaceAll('/', '\\');
+	if (!/^(?:[a-zA-Z]:[\\/]|\\\\)/.test(verifiedCwd)) {
+		return false;
+	}
+	return normalizeWindowsPath(cwd.replace(/^\/(?=[a-zA-Z]:[\\/]|[\\/]{2})/, '')) === normalizeWindowsPath(verifiedCwd);
+}
+
+function normalizeWindowsPath(path: string): string {
+	return path.replaceAll('/', '\\').replace(/^[a-z]:/, drive => drive.toUpperCase());
 }

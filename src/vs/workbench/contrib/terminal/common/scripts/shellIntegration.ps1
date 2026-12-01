@@ -136,8 +136,9 @@ function Global:Prompt() {
 	# OSC 633 ; P ; Cwd=<Value> [; <Nonce>] ST
 	if ($pwd.Provider.Name -eq 'FileSystem') {
 		$Result += "$([char]0x1b)]633;P;Cwd=$(__VSCode-Escape-Value $pwd.ProviderPath)"
-		# Only send the nonce if the OS is not Windows 10, where it can echo to the terminal
-		if (-not $Global:__VSCodeState.OmitCwdNonce) {
+		# Only send the nonce if the OS is not Windows 10, where it can echo to the terminal, and if
+		# no C1 control would end the sequence early, as the nonce would then print as text
+		if (-not $Global:__VSCodeState.OmitCwdNonce -and $pwd.ProviderPath -notmatch '[\u0080-\u009f]') {
 			$Result += ";$($Global:__VSCodeState.Nonce)"
 		}
 		$Result += "`a"

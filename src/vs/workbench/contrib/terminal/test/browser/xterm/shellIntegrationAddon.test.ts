@@ -110,6 +110,12 @@ suite('ShellIntegrationAddon', () => {
 				// A POSIX path is never compared as a drive path
 				'\x1b]633;P;Cwd=/C:/x;\x07',
 				'\x1b]9;9;C:\\x\x07',
+				// oh-my-posh's OSC 7 in a UNC folder, and a Windows Terminal OSC 9;9 prompt in a folder
+				// whose name contains `;`
+				'\x1b]633;P;Cwd=\\\\\\\\srv\\\\share\\\\x;\x07',
+				'\x1b]7;file://host/\\\\srv\\share\\x\x07',
+				'\x1b]633;P;Cwd=C:\\\\work\\\\A\\x3bB;\x07',
+				'\x1b]9;9;"C:\\work\\A;B"\x07',
 			]) {
 				await writeP(xterm, sequence);
 				const cwdDetection = capabilities.get(TerminalCapability.CwdDetection)!;
@@ -124,6 +130,10 @@ suite('ShellIntegrationAddon', () => {
 				{ cwd: '/C:/x', isTrusted: false },
 				{ cwd: '/C:/x', isTrusted: true },
 				{ cwd: 'C:\\x', isTrusted: false },
+				{ cwd: '\\\\srv\\share\\x', isTrusted: true },
+				{ cwd: '/\\\\srv\\share\\x', isTrusted: true },
+				{ cwd: 'C:\\work\\A;B', isTrusted: true },
+				{ cwd: 'C:\\work\\A;B', isTrusted: true },
 			]);
 		});
 
@@ -194,6 +204,7 @@ suite('ShellIntegrationAddon', () => {
 			const cases: TestCase[] = [
 				['root', '/', '/'],
 				['non-root', '/some/path', '/some/path'],
+				['semicolon', 'C:\\A;B', 'C:\\A;B'],
 			];
 			for (const x of cases) {
 				const [title, input, expected] = x;

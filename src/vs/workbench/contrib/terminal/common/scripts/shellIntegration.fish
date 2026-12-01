@@ -129,10 +129,11 @@ function __vsc_escape_value
 	# Escape backslashes and semi-colons, splitting at newlines so that each part survives the
 	# command substitution
 	set -l parts (string split -- \n "$argv" | string replace --all '\\' '\\\\' | string replace --all ';' '\\x3b')
-	# Escape the remaining control characters, a BEL or ESC would otherwise end the sequence
+	# Escape the remaining control characters, a BEL or ESC would otherwise end the sequence. Literal
+	# replacements keep this working without the regex-easyesc feature.
 	if string match --quiet --regex -- '[\x01-\x1f]' $parts
 		for code in 01 02 03 04 05 06 07 08 09 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f
-			set parts (string replace --all --regex -- "\\x$code" "\\\\x$code" $parts)
+			set parts (string replace --all -- (printf "\\x$code") "\\x$code" $parts)
 		end
 	end
 	string join -- '\\x0a' $parts
@@ -183,7 +184,14 @@ end
 # Sent whenever a new fish prompt is about to be displayed.
 # Updates the current working directory.
 function __vsc_update_cwd --on-event fish_prompt
-	__vsc_esc P Cwd=(__vsc_escape_value "$PWD") $__vsc_nonce
+	set -l value (__vsc_escape_value "$PWD")
+	# Leave the nonce off when the sequence would end early, like at a C1 control, as the nonce would
+	# then print as text
+	if string match --quiet --regex -- '[\x07\x18\x1a\x1b\x{80}-\x{9f}]' $value
+		__vsc_esc P Cwd=$value
+	else
+		__vsc_esc P Cwd=$value $__vsc_nonce
+	end
 
 	# If a command marker exists, remove it.
 	# Otherwise, the commandline is empty and no command was run.
