@@ -75,7 +75,7 @@ import { IAgentFeedbackService } from '../../../browser/agentFeedback.js';
 import { IAquariumService } from '../../../browser/aquarium.js';
 import { ICodeReviewService } from '../../../browser/codeReviewService.js';
 import { ISessionActivityBarActivityService, SessionActivityBarActivityService } from '../../../common/sessionActivityBarActivityService.js';
-import { ISession } from '../../../../../services/sessions/common/session.js';
+import { IChat, ISession } from '../../../../../services/sessions/common/session.js';
 import { IDiffEditorOptionsService } from '../../../../../services/editor/common/diffEditorOptionsService.js';
 import { DiffEditorOptionsService } from '../../../../../services/editor/browser/diffEditorOptionsService.js';
 import { EditorWindowSessionsHostLayout } from '../../../browser/editorWindow/editorWindowSessionsHostLayout.js';
@@ -253,7 +253,11 @@ suite('Editor window sessions services', () => {
 		const currentSession = new class extends mock<ISession>() {
 			override readonly providerId = 'local';
 			override readonly sessionType = 'copilot';
+			override readonly resource = URI.parse('test:/session');
 			override readonly isQuickChat = constObservable(true);
+		}();
+		const currentChat = new class extends mock<IChat>() {
+			override readonly resource = URI.parse('test:/chat');
 		}();
 		instantiationService.stub(IAgentsViewProvidersService, new class extends mock<IAgentsViewProvidersService>() {
 			override acquire() {
@@ -306,10 +310,12 @@ suite('Editor window sessions services', () => {
 		}());
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 			override getSession(resource: URI) { return resource.toString() === 'test:/chat' ? currentSession : undefined; }
-			override getSessionForChatResource() { return undefined; }
+			override getSessionForChatResource(resource: URI) { return resource.toString() === 'test:/chat' ? { session: currentSession, chat: currentChat } : undefined; }
 		}());
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
-		instantiationService.stub(IScheduledChatsService, new class extends mock<IScheduledChatsService>() { }());
+		instantiationService.stub(IScheduledChatsService, new class extends mock<IScheduledChatsService>() {
+			override readonly enabled = constObservable(false);
+		}());
 		store.add(instantiationService.createInstance(EditorWindowAutomationToolsContribution));
 		return {
 			catalogueState,
@@ -322,10 +328,10 @@ suite('Editor window sessions services', () => {
 				catalogueState.set('ready', tx);
 			}),
 			prepare: (id: string, token = CancellationToken.None, parameters: object = { automationId: automation.id }) => tools.get(id)!.prepareToolInvocation!({
-				parameters, toolCallId: 'call', chatSessionResource: URI.parse('test:/chat'),
+				parameters, toolCallId: 'call', chatSessionResource: URI.parse('test:/chat'), originatingChatResource: URI.parse('test:/chat'),
 			}, token),
-			invoke: (id: string, token = CancellationToken.None) => tools.get(id)!.invoke({
-				callId: 'call', toolId: id, parameters: { automationId: automation.id }, context: undefined,
+			invoke: (id: string, token = CancellationToken.None, parameters: object = { automationId: automation.id }) => tools.get(id)!.invoke({
+				callId: 'call', toolId: id, parameters, context: undefined,
 			}, async () => 0, { report() { } }, token),
 		};
 	}
@@ -395,14 +401,27 @@ suite('Editor window sessions services', () => {
 		});
 	}));
 
+	test('reports why a request to the current chat cannot be scheduled without waiting for other providers', () => runWithFakedTimers({}, async () => {
+		const fixture = createColdAutomationTools({ withCloud: true });
+		const start = Date.now();
+		const prepared = fixture.prepare(ConfigureAutomationToolId, CancellationToken.None, {
+			name: 'Review', prompt: 'Review the code', schedule: { interval: 'once', runAt: '2099-01-01T00:00:00Z' },
+		});
+		fixture.hydrate();
+		const error = await prepared.then(() => undefined, (error: Error) => error.message);
+		assert.deepStrictEqual({ ...fixture.snapshot(), elapsed: Date.now() - start, cloud: fixture.cloudCatalogueState.get(), error }, {
+			holds: 0, deleted: false, elapsed: 0, cloud: 'loading', error: 'Send Later is disabled. Manage accepted requests in Automations.',
+		});
+	}));
+
 	test('reports an automation whose provider is removed after confirmation as unavailable rather than missing', async () => {
 		const fixture = createColdAutomationTools({ withCloud: true });
 		fixture.cloudCatalogueState.set('ready', undefined);
-		const prepared = fixture.prepare(DeleteAutomationToolId);
+		const prepared = fixture.prepare(DeleteAutomationToolId, CancellationToken.None, { automationId: ' automation-1 ' });
 		fixture.hydrate();
 		await prepared;
 		fixture.removeLocal();
-		const result = await fixture.invoke(DeleteAutomationToolId);
+		const result = await fixture.invoke(DeleteAutomationToolId, CancellationToken.None, { automationId: ' automation-1 ' });
 		assert.deepStrictEqual({ ...fixture.snapshot(), error: result.toolResultError }, {
 			holds: 0, deleted: false,
 			error: 'Automation definitions could not be loaded from the selected Agent Host. List automations to check provider availability before trying again.',
