@@ -1,7 +1,7 @@
 ---
 title: "Shape"
 kind: "foundation"
-isDraft: true
+isDraft: false
 order: 11
 presentation: "foundations"
 specimens:
