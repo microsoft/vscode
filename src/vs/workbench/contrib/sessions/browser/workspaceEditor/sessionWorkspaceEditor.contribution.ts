@@ -30,8 +30,9 @@ import { IExtUri } from '../../../../../base/common/resources.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
-import { ISessionGroupsService } from '../sessionGroupsService.js';
-import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../views/sessionsListCommon.js';
+import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
+import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext, SessionsGrouping } from '../views/sessionsListCommon.js';
+import { SessionsViewGroupingContext } from '../views/sessionsView.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -39,7 +40,7 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceErr
 import { getSessionWorkspaceIcon } from './sessionWorkspaceAppearance.js';
 import { SessionWorkspaceEditor } from './sessionWorkspaceEditor.js';
 import { SessionGroupEditorAccessibilityHelp, SessionWorkspaceEditorAccessibilityHelp } from './sessionWorkspaceEditorAccessibilityHelp.js';
-import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
+import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from './sessionWorkspaceEditorInput.js';
 import { SessionWorkspaceRenamePlacementContribution } from './sessionWorkspaceRenamePlacement.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -98,8 +99,8 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 			f1: true,
 			precondition: SESSION_WORKSPACE_EDITOR_WHEN,
 			menu: [
-				// The separate Workspaces header of Group by Workspace, inline and in its context menu
-				...[SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({ id, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(WORKSPACES_SECTION_ID)) })),
+				// The separate Workspaces header of Group by Workspace, inline only
+				{ id: SessionSectionToolbarMenuId, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(WORKSPACES_SECTION_ID)) },
 				// The sessions header's New menu, apart from the ways to start a session
 				{ id: Menus.SidebarSessionsNew, group: '2_workspace', order: 0, when: SESSION_WORKSPACE_EDITOR_WHEN },
 			],
@@ -364,13 +365,26 @@ registerAction2(class NewSessionGroupAction extends Action2 {
 			icon: Codicon.add,
 			f1: true,
 			precondition: SESSION_WORKSPACE_EDITOR_WHEN,
-			// The separate Groups header of Group by Workspace, inline and in its context menu
-			menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({ id, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(GROUPS_SECTION_ID)) })),
+			menu: [
+				// The separate Groups header of Group by Workspace, inline only
+				{ id: SessionSectionToolbarMenuId, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(GROUPS_SECTION_ID)) },
+				// The sessions header's New menu, after New Workspace..., where the list holds groups
+				{ id: Menus.SidebarSessionsNew, group: '3_group', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionsViewGroupingContext.notEqualsTo(SessionsGrouping.Inbox)) },
+			],
 		});
 	}
 
-	override async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(IEditorService).openEditor(new SessionWorkspaceEditorInput({ kind: 'newGroup' }, accessor.get(IUriIdentityService).extUri), { pinned: true });
+	/**
+	 * @param options The sessions the group holds once created, and the group it is nested in.
+	 * @returns The group created once the editor closed, or `undefined` if none was.
+	 */
+	override async run(accessor: ServicesAccessor, options?: INewSessionGroupOptions): Promise<ISessionGroup | undefined> {
+		const sessionIds = Array.isArray(options?.sessionIds) ? options.sessionIds.filter(id => typeof id === 'string') : undefined;
+		const parentId = typeof options?.parentId === 'string' ? options.parentId : undefined;
+		const input = new SessionWorkspaceEditorInput({ kind: 'newGroup', sessionIds, parentId }, accessor.get(IUriIdentityService).extUri);
+		await accessor.get(IEditorService).openEditor(input, { pinned: true });
+		await input.whenClosed();
+		return input.group;
 	}
 });
 
