@@ -40,7 +40,7 @@ export const enum ChatTipTier {
 export const enum ChatTipExperiment {
 	OpenAgentsWindowTip = 'openagentswindowtip',
 	/**
-	 * Selects the copy of `tip.computerUse`: `plain` or `example`, and any other value shows the technical copy.
+	 * Selects the copy of `tip.computerUse`: `plain`, and any other value shows the technical copy.
 	 */
 	ComputerUseTipCopy = 'chatComputerUseTipCopy',
 }
@@ -529,15 +529,7 @@ export const TIP_CATALOG: readonly ITipDefinition[] = [
 					return new MarkdownString(
 						localize(
 							'tip.computerUse.plain',
-							"[Turn on Computer Use](command:{0} \"Turn On Computer Use\") so Copilot can work in other apps, like Excel or Figma. It asks before using each app.",
-							TURN_ON_COMPUTER_USE_COMMAND_ID
-						)
-					);
-				case 'example':
-					return new MarkdownString(
-						localize(
-							'tip.computerUse.example',
-							"[Turn on Computer Use](command:{0} \"Turn On Computer Use\"), then ask Copilot to \"open my team deck in PowerPoint and fix any text that runs off the slide.\" It works in the app like you would.",
+							"[Turn on Computer Use](command:{0} \"Turn On Computer Use\") so Copilot can use other apps like you do: take screenshots, click, and type.",
 							TURN_ON_COMPUTER_USE_COMMAND_ID
 						)
 					);

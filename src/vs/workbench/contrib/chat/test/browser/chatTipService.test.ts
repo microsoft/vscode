@@ -821,7 +821,7 @@ suite('ChatTipService', () => {
 
 		test('shows the copy that the treatment selects', async () => {
 			const messages: Record<string, string | undefined> = {};
-			for (const copy of [undefined, 'technical', 'plain', 'example', 'unknown']) {
+			for (const copy of [undefined, 'technical', 'plain', 'unknown']) {
 				stubCopyTreatment(Promise.resolve(copy));
 				messages[String(copy)] = (await pick(true)).message;
 			}
@@ -830,8 +830,7 @@ suite('ChatTipService', () => {
 			assert.deepStrictEqual(messages, {
 				undefined: technical,
 				technical,
-				plain: '**Tip:** [Turn on Computer Use](command:workbench.action.chat.turnOnComputerUse "Turn On Computer Use") so Copilot can work in other apps, like Excel or Figma. It asks before using each app.',
-				example: '**Tip:** [Turn on Computer Use](command:workbench.action.chat.turnOnComputerUse "Turn On Computer Use"), then ask Copilot to "open my team deck in PowerPoint and fix any text that runs off the slide." It works in the app like you would.',
+				plain: '**Tip:** [Turn on Computer Use](command:workbench.action.chat.turnOnComputerUse "Turn On Computer Use") so Copilot can use other apps like you do: take screenshots, click, and type.',
 				unknown: technical,
 			});
 		});
