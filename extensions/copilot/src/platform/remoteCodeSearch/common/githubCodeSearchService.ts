@@ -40,8 +40,8 @@ interface GithubRepositoryIdentity {
 }
 
 interface IndexStatusResponse {
-	readonly repository_id: number;
-	readonly repository_nwo: string;
+	readonly repository_id?: number;
+	readonly repository_nwo?: string;
 	readonly semantic_code_search_ok: boolean;
 	readonly semantic_commit_sha?: string;
 	readonly semantic_indexing_enabled: boolean;
@@ -200,10 +200,14 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			}
 
 			const preCheckResult: IndexStatusResponse = await raceCancellationError(statusRequest.json(), token);
-			this._repositoryIdentities.set(identityKey, {
-				id: preCheckResult.repository_id,
-				nwo: preCheckResult.repository_nwo,
-			});
+			if (typeof preCheckResult.repository_id === 'number' && typeof preCheckResult.repository_nwo === 'string') {
+				this._repositoryIdentities.set(identityKey, {
+					id: preCheckResult.repository_id,
+					nwo: preCheckResult.repository_nwo,
+				});
+			} else {
+				this._repositoryIdentities.delete(identityKey);
+			}
 			if (preCheckResult.semantic_code_search_ok && preCheckResult.semantic_commit_sha) {
 				const indexedCommit = preCheckResult.semantic_commit_sha;
 				this._logService.trace(`GithubCodeSearchService::getRemoteIndexState(${repoNwo}). Found indexed commit: ${indexedCommit}.`);
