@@ -34,8 +34,8 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 	private _host: Promise<IClientForwardingHost> | undefined;
 	/** The agents last logged, so a change is logged once. */
 	private _loggedAgents: string | undefined;
-	/** Why connecting to each agent last failed, so each reason is logged once until the agent connects again. */
-	private readonly _connectFailures = new Map<ClientForwardingSocket, string>();
+	/** Why connecting to each agent or getting a Git credential last failed, so each reason is logged once until it succeeds. */
+	private readonly _failures = new Map<ClientForwardingSocket | 'git-credential', string>();
 
 	constructor(
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -90,11 +90,11 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 		}
 	}
 
-	/** Logs why connecting to an agent failed, once until the reason changes or it connects. */
-	private _logConnectFailure(name: ClientForwardingSocket, reason: string): void {
-		if (this._connectFailures.get(name) !== reason) {
-			this._connectFailures.set(name, reason);
-			this._logService.warn(`[AgentHostClientForwarding] ${reason}`);
+	/** Logs why connecting to an agent or getting a Git credential failed, once until the reason changes or it succeeds. */
+	private _logFailure(kind: ClientForwardingSocket | 'git-credential', reason: string, level: 'info' | 'warn' = 'warn'): void {
+		if (this._failures.get(kind) !== reason) {
+			this._failures.set(kind, reason);
+			this._logService[level](`[AgentHostClientForwarding] ${reason}`);
 		}
 	}
 
@@ -107,17 +107,17 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 			: name === 'gpg-agent' ? (await findHostGpgAgent(host))?.extraSocket
 				: (await findHostGpgAgent(host))?.keyboxdSocket;
 		if (!path) {
-			this._logConnectFailure(name, `No ${name} on this machine to connect to.`);
+			this._logFailure(name, `No ${name} on this machine to connect to.`);
 			throw new Error(`No ${name} on this machine`);
 		}
 		let connection: IClientForwardingHostConnection;
 		try {
 			connection = await host.connect(path);
 		} catch (error) {
-			this._logConnectFailure(name, `Failed to connect to the ${name} at ${path}: ${getErrorMessage(error)}`);
+			this._logFailure(name, `Failed to connect to the ${name} at ${path}: ${getErrorMessage(error)}`);
 			throw error;
 		}
-		this._connectFailures.delete(name);
+		this._failures.delete(name);
 		const { socket, skip } = connection;
 		if (this._connections.has(id) || this._store.isDisposed) {
 			socket.destroy();
@@ -160,17 +160,18 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 		// Credential managers may still show their own sign-in, like for the Dev Containers credential helper.
 		const result = await host.run('git', ['credential', command], { stdin: input, environment: { GIT_TERMINAL_PROMPT: '0' } });
 		if (result?.code === 0) {
+			this._failures.delete('git-credential');
 			return result.stdout.toString();
 		}
 		// What Git and its credential helpers reported, e.g., why a credential manager found nothing.
 		const stderr = result?.stderr.toString().trim();
 		// Git fails with this (non-localized) message when it found no credential, as it may not prompt.
 		if (operation === 'get' && stderr?.includes('terminal prompts disabled')) {
-			this._logService.info(`[AgentHostClientForwarding] Git found no credential to forward: ${stderr}`);
+			this._logFailure('git-credential', `Git found no credential to forward: ${stderr}`, 'info');
 			return '';
 		}
 		const message = result ? `git credential ${command} failed with exit code ${result.code}` : 'Git is not installed';
-		this._logService.warn(`[AgentHostClientForwarding] ${message}${stderr ? `: ${stderr}` : ''}`);
+		this._logFailure('git-credential', `${message}${stderr ? `: ${stderr}` : ''}`);
 		// Without Git's output, which may name the repository. The agent host's Git asks its other helpers or the user.
 		throw new Error(message);
 	}

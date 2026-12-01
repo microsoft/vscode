@@ -163,8 +163,12 @@ suite('AgentHostClientForwarding', () => {
 			}
 		}();
 		const environment: NodeJS.ProcessEnv = {};
+		const noCredential = { code: 128, stdout: Buffer.alloc(0), stderr: Buffer.from('fatal: could not read Username for \'https://example.com\': terminal prompts disabled\n') };
 		const gitResults: IClientForwardingHostCommandResult[] = [
-			{ code: 128, stdout: Buffer.alloc(0), stderr: Buffer.from('fatal: could not read Username for \'https://example.com\': terminal prompts disabled\n') },
+			noCredential,
+			noCredential,
+			{ code: 0, stdout: Buffer.from('password=secret\n'), stderr: Buffer.alloc(0) },
+			noCredential,
 			{ code: 128, stdout: Buffer.alloc(0), stderr: Buffer.from('fatal: bad config line 1 in file C:/Users/user/.gitconfig\n') },
 		];
 		// A Windows machine with Git, but without GnuPG and, at first, without an SSH agent.
@@ -190,7 +194,10 @@ suite('AgentHostClientForwarding', () => {
 		const gitCredential = () => service.gitCredential('get', 'protocol=https\nhost=example.com\n\n').then(output => `output: ${output}`, error => `error: ${error.message}`);
 		const outcomes: unknown[] = [await service.describe(), await open(), await open()];
 		environment.SSH_AUTH_SOCK = '/tmp/agent.sock';
-		outcomes.push(await service.describe(), await open(), await open(), await gitCredential(), await gitCredential());
+		outcomes.push(await service.describe(), await open(), await open());
+		for (let i = 0; i < 5; i++) {
+			outcomes.push(await gitCredential());
+		}
 		assert.deepStrictEqual({ outcomes, logs }, {
 			outcomes: [
 				{ sshAgent: false, gpgAgent: false, keyboxd: false },
@@ -200,14 +207,18 @@ suite('AgentHostClientForwarding', () => {
 				'error: connect ENOENT /tmp/agent.sock',
 				'error: connect ENOENT /tmp/agent.sock',
 				'output: ',
+				'output: ',
+				'output: password=secret\n',
+				'output: ',
 				'error: git credential fill failed with exit code 128',
 			],
-			// Each reason once, as agents are connected to for each use.
+			// Each reason once, until it succeeds, as agents are connected to and Git asked for each use.
 			logs: [
 				'info: [AgentHostClientForwarding] SSH agent to forward: none, as SSH_AUTH_SOCK is not set and the Windows OpenSSH agent is not running. GPG agent to forward: none, as gpgconf found no GnuPG agent.',
 				'warn: [AgentHostClientForwarding] No ssh-agent on this machine to connect to.',
 				'info: [AgentHostClientForwarding] SSH agent to forward: /tmp/agent.sock (SSH_AUTH_SOCK). GPG agent to forward: none, as gpgconf found no GnuPG agent.',
 				'warn: [AgentHostClientForwarding] Failed to connect to the ssh-agent at /tmp/agent.sock: connect ENOENT /tmp/agent.sock',
+				'info: [AgentHostClientForwarding] Git found no credential to forward: fatal: could not read Username for \'https://example.com\': terminal prompts disabled',
 				'info: [AgentHostClientForwarding] Git found no credential to forward: fatal: could not read Username for \'https://example.com\': terminal prompts disabled',
 				'warn: [AgentHostClientForwarding] git credential fill failed with exit code 128: fatal: bad config line 1 in file C:/Users/user/.gitconfig',
 			],
