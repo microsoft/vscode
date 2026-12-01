@@ -3493,7 +3493,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private createGroup(groupSessions: ISession[], parentId?: string): void {
 		// The Group editor names it, where the window has it; the group's row is renamed inline otherwise
 		if (this.canOpenWorkspaceEditor()) {
-			void this.createGroupInEditor(groupSessions, parentId);
+			this.createGroupInEditor(groupSessions, parentId).catch(error => this.notificationService.error(error));
 			return;
 		}
 		const defaultName = localize('newGroupName', "New Group");
@@ -4780,14 +4780,16 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private showCreateGroupContextMenu(anchor: ITreeContextMenuEvent<SessionListItem | null>['anchor']): void {
-		if (this.isInboxLayout()) {
+		// Creating a workspace or a group, as the headers of the separate Workspaces and Groups offer. Inbox lists no groups.
+		const actions = [
+			...this.canOpenWorkspaceEditor() ? [toAction({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, label: localize('newWorkspaceAction', "New Workspace..."), run: () => this.commandService.executeCommand(NEW_SESSION_WORKSPACE_COMMAND_ID) })] : [],
+			...this.isInboxLayout() ? [] : [this.getCreateGroupAction()],
+		];
+		if (actions.length === 0) {
 			return;
 		}
 		this.contextMenuService.showContextMenu({
-			// Creating a workspace or a group, as the headers of the separate Workspaces and Groups offer
-			getActions: () => this.canOpenWorkspaceEditor()
-				? [toAction({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, label: localize('newWorkspaceAction', "New Workspace..."), run: () => this.commandService.executeCommand(NEW_SESSION_WORKSPACE_COMMAND_ID) }), this.getCreateGroupAction()]
-				: [this.getCreateGroupAction()],
+			getActions: () => actions,
 			getAnchor: () => anchor,
 		});
 	}

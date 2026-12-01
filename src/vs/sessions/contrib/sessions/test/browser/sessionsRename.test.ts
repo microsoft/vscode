@@ -19,6 +19,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
@@ -745,30 +746,50 @@ suite('Sessions rename', () => {
 			harness.instantiationService.stub(IContextKeyService, contextKeyService);
 			const inlineEdits: SessionNameKind[] = [];
 			harness.instantiationService.stub(ISessionsListPresentation, 'editName', ((kind: SessionNameKind) => { inlineEdits.push(kind); return true; }) as ISessionsListPresentation['editName']);
-			let menu: IContextMenuDelegate | undefined;
-			harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menu = delegate; });
-			// The editor creates the group the user names
+			const menus: IContextMenuDelegate[] = [];
+			harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
+			const errors: unknown[] = [];
+			harness.instantiationService.stub(INotificationService, 'error', (error: unknown) => { errors.push(error); });
+			// The editor creates the group the user names, unless it fails to open
+			let failure: Error | undefined;
 			harness.commandService.executeCommand = async <T>(commandId: string, ...args: unknown[]) => {
 				harness.commandService.calls.push({ commandId, args });
+				if (failure) {
+					throw failure;
+				}
 				return (commandId === NEW_SESSION_GROUP_COMMAND_ID ? { id: 'created', name: 'Named', createdAt: 2 } : undefined) as T;
 			};
+			let grouping = SessionsGrouping.Date;
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(), {
-				grouping: () => SessionsGrouping.Date,
+				grouping: () => grouping,
 				sorting: () => SessionsSorting.Created,
 				onSessionOpen: () => { },
 			}));
 			list.layout(300, 400);
+			const showEmptySpaceMenu = () => {
+				const shown = menus.length;
+				(list as unknown as { showCreateGroupContextMenu(anchor: HTMLElement): void }).showCreateGroupContextMenu(mainWindow.document.body);
+				return menus.length > shown ? menus[menus.length - 1].getActions() : [];
+			};
 
 			list.createGroupFromSessions([session]);
 			list.createSubgroup(group.id);
-			(list as unknown as { showCreateGroupContextMenu(anchor: HTMLElement): void }).showCreateGroupContextMenu(mainWindow.document.body);
-			const emptySpaceActions = menu?.getActions() ?? [];
+			const emptySpaceActions = showEmptySpaceMenu();
 			await emptySpaceActions[0]?.run();
 			await timeout(0);
+			failure = new Error('Could not open the Group editor');
+			list.createSubgroup(group.id);
+			await timeout(0);
+			failure = undefined;
+			// Inbox lists no groups, but still offers New Workspace...
+			grouping = SessionsGrouping.Inbox;
+			const inboxEmptySpace = showEmptySpaceMenu().map(action => action.label);
 
 			assert.deepStrictEqual({
 				commands: harness.commandService.calls.map(({ commandId, args }) => ({ commandId, args })),
 				emptySpace: emptySpaceActions.map(action => action.label),
+				inboxEmptySpace,
+				errors: errors.map(error => error instanceof Error ? error.message : String(error)),
 				inlineEdits,
 				createdInline: harness.createdGroups,
 				pinChanges: harness.pinChanges,
@@ -777,8 +798,12 @@ suite('Sessions rename', () => {
 					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined }] },
 					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
 					{ commandId: NEW_SESSION_WORKSPACE_COMMAND_ID, args: [] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
 				],
 				emptySpace: ['New Workspace...', 'New Group...'],
+				inboxEmptySpace: ['New Workspace...'],
+				// A failure to open the editor is reported, not left unhandled
+				errors: ['Could not open the Group editor'],
 				inlineEdits: [],
 				createdInline: [],
 				// Its sessions leave Pinned for the group created

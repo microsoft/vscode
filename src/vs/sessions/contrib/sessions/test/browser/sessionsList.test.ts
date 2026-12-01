@@ -2260,14 +2260,30 @@ suite('Sessions - SessionsList', () => {
 				list.layout(300, 400);
 				const entry = container.querySelector<HTMLElement>('.session-section-new-session')!;
 				const button = entry.querySelector<HTMLElement>('.session-section-new-session-button');
-				entry.closest('.monaco-list-row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+				const row = entry.closest<HTMLElement>('.monaco-list-row')!;
+				row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+				// From the keyboard: the entry is the first row, which Down focuses, and Shift+F10 opens its menu at the row
+				const listElement = navigationContainer.querySelector<HTMLElement>('.monaco-list')!;
+				listElement.focus();
+				const key = (type: 'keydown' | 'keyup', init: KeyboardEventInit) => listElement.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+				key('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 });
+				key('keyup', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 });
+				key('keydown', { key: 'F10', code: 'F10', keyCode: 121, shiftKey: true });
+				key('keyup', { key: 'F10', code: 'F10', keyCode: 121, shiftKey: true });
+				const keyboardMenu = menus.length === 2 ? menus[1] : undefined;
 				return {
+					ariaDescription: row.getAttribute('aria-description'),
+					keyboard: {
+						menu: keyboardMenu?.getActions().map(action => action.label).join('|') === menus[0]?.getActions().map(action => action.label).join('|'),
+						anchoredAtRow: keyboardMenu?.getAnchor() === row,
+						focusStays: mainWindow.document.activeElement === listElement,
+					},
 					splitButton: entry.classList.contains('session-section-split-button'),
 					label: button?.querySelector('.new-split-button > .action-label')?.firstChild?.textContent,
 					dropdown: !!button?.querySelector('.monaco-dropdown'),
 					hiddenFromScreenReaders: button?.getAttribute('aria-hidden'),
 					tabbable: [...button?.querySelectorAll<HTMLElement>('[tabindex]') ?? []].filter(element => element.tabIndex >= 0).length,
-					contextMenu: menus.flatMap(menu => menu.getActions().map(action => action.label)),
+					contextMenu: menus[0]?.getActions().map(action => action.label) ?? [],
 					// The New menu as other contributions fill it too
 					newMenu: getFlatContextMenuActions(harness.instantiationService.get(IMenuService).getMenuActions(Menus.SidebarSessionsNew, harness.instantiationService.get(IContextKeyService))).map(action => action.label),
 				};
@@ -2275,7 +2291,12 @@ suite('Sessions - SessionsList', () => {
 			const { contextMenu, newMenu, ...entry } = render();
 
 			assert.deepStrictEqual({ entry, contextMenuIsNewMenu: contextMenu.join('|') === newMenu.join('|'), offersWorkspace: contextMenu.includes('New Workspace...') }, {
-				entry: { splitButton: true, label: 'New Session', dropdown: true, hiddenFromScreenReaders: 'true', tabbable: 0 },
+				entry: {
+					splitButton: true, label: 'New Session', dropdown: true, hiddenFromScreenReaders: 'true', tabbable: 0,
+					// Screen readers learn where the keyboard finds the dropdown's menu
+					ariaDescription: 'More ways to start are in the context menu',
+					keyboard: { menu: true, anchoredAtRow: true, focusStays: true },
+				},
 				contextMenuIsNewMenu: true,
 				offersWorkspace: true,
 			});

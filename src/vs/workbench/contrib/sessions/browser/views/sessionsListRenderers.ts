@@ -2588,9 +2588,19 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		const container = DOM.append(template.container, $('.session-section-new-session-button'));
 		// The row speaks for the entry, and the keyboard reaches the menu through the row's context menu
 		container.setAttribute('aria-hidden', 'true');
+		const row = template.container.closest('.monaco-list-row');
+		const showButton = (shown: boolean) => {
+			template.container.classList.toggle('session-section-split-button', shown);
+			// The dropdown is for the pointer; screen readers learn where the keyboard finds its menu
+			if (shown) {
+				row?.setAttribute('aria-description', localize('newSessionMoreDescription', "More ways to start are in the context menu"));
+			} else {
+				row?.removeAttribute('aria-description');
+			}
+		};
 		template.elementDisposables.add(toDisposable(() => {
 			container.remove();
-			template.container.classList.remove('session-section-split-button');
+			showButton(false);
 		}));
 		const buttonStore = template.elementDisposables.add(new DisposableStore());
 		const menu = template.elementDisposables.add(this.menuService.createMenu(Menus.SidebarSessionsNew, template.contextKeyService));
@@ -2598,7 +2608,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 			buttonStore.clear();
 			DOM.clearNode(container);
 			// The row shows its usual content until it has the button to show in place of it
-			template.container.classList.remove('session-section-split-button');
+			showButton(false);
 			// The New menu itself: the sessions header, whose menu holds it, does not show it while the navigation shows this entry
 			const actions = getFlatContextMenuActions(menu.getActions());
 			const newSession = actions.find(action => action.id === NEW_SESSION_ACTION_ID);
@@ -2614,7 +2624,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 			actionBar.push(newMenu, { icon: false, label: true });
 			// Out of the tab order: the row is the entry's focus stop
 			actionBar.setFocusable(false);
-			template.container.classList.add('session-section-split-button');
+			showButton(true);
 		};
 		render();
 		template.elementDisposables.add(menu.onDidChange(render));
