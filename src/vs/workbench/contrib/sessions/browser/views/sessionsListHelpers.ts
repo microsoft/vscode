@@ -339,6 +339,42 @@ export function limitSessionsForList(
 	};
 }
 
+/**
+ * Folds the quiet sessions of a section behind one row at its end instead of capping it to its most recent sessions
+ * (quiet list prototype): what the user still needs to see stays in order, whatever its age.
+ */
+export function foldQuietSessionsForList(
+	sessions: readonly ISession[],
+	isQuiet: (session: ISession) => boolean,
+	options: {
+		readonly expanded: boolean;
+		readonly sectionId: string;
+		readonly stateId?: string;
+		readonly sectionLabel: string;
+		readonly revealSessionIds?: readonly string[];
+	},
+): ISessionLimitResult {
+	const reveal = new Set(options.revealSessionIds ?? []);
+	const quietCount = sessions.filter(session => isQuiet(session) && !reveal.has(session.sessionId)).length;
+	if (quietCount === 0) {
+		return { sessions, showMore: undefined };
+	}
+	const showMore = (mode: 'more' | 'less', remainingCount: number): ISessionShowMore => ({
+		showMore: true,
+		kind: 'sessions',
+		mode,
+		sectionId: options.sectionId,
+		stateId: options.stateId ?? options.sectionId,
+		sectionLabel: options.sectionLabel,
+		remainingCount,
+		quiet: true,
+	});
+	if (options.expanded) {
+		return { sessions, showMore: showMore('less', quietCount) };
+	}
+	return { sessions: sessions.filter(session => !isQuiet(session) || reveal.has(session.sessionId)), showMore: showMore('more', quietCount) };
+}
+
 function defaultSortKey(session: ISession, sorting: SessionsSorting): number {
 	if (sorting === SessionsSorting.Updated) {
 		return session.updatedAt.get().getTime();
@@ -454,10 +490,12 @@ export function groupSessionsForList(
 	listedWorkspaceLabels: readonly string[] = [],
 	nowMs?: number,
 	getPriority?: (session: ISession) => number | undefined,
+	needsYou?: (session: ISession) => boolean,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
-	// Archived and explicit pins take precedence over the automatic buckets.
+	// Archived and explicit pins take precedence over the automatic buckets, and what needs the user over pins.
+	const needsYouSessions: ISession[] = [];
 	const pinned: ISession[] = [];
 	const archived: ISession[] = [];
 	const external: ISession[] = [];
@@ -467,6 +505,8 @@ export function groupSessionsForList(
 	for (const session of sorted) {
 		if (session.isArchived.get()) {
 			archived.push(session);
+		} else if (needsYou?.(session)) {
+			needsYouSessions.push(session);
 		} else if (isSessionPinned(session)) {
 			pinned.push(session);
 		} else if (grouping !== SessionsGrouping.Inbox && groupExternalSessions && session.isExternal?.get()) {
@@ -479,6 +519,11 @@ export function groupSessionsForList(
 	}
 
 	const sections: ISessionSection[] = [];
+	if (needsYouSessions.length > 0) {
+		// Waiting first, then failed, then unread results; each by the selected sorting.
+		const rank = (session: ISession) => session.status.get() === SessionStatus.NeedsInput ? 0 : session.status.get() === SessionStatus.Error ? 1 : 2;
+		sections.push({ id: NEEDS_YOU_SECTION_ID, label: localize('needsYouSection', "Needs You"), sessions: [...needsYouSessions].sort((a, b) => rank(a) - rank(b)) });
+	}
 	if (pinned.length > 0) {
 		sections.push({ id: 'pinned', label: localize('pinned', "Pinned"), sessions: pinned });
 	}
@@ -877,6 +922,9 @@ export function getNewSessionSources(sessions: readonly ISession[], sessionsProv
 	}
 	return [...sources.values()].sort((a, b) => compareSessionEnvironments(a.environment, b.environment));
 }
+
+/** The section of the quiet list prototype that lists the sessions that need the user, above Pinned. */
+export const NEEDS_YOU_SECTION_ID = 'needsYou';
 
 /** The sections of priority grouping of the tags prototype, most urgent first. */
 export const PRIORITY_SECTION_IDS: readonly string[] = ['priority:0', 'priority:1', 'priority:2', 'priority:3', 'priority:none'];

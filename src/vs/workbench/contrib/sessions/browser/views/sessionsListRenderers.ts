@@ -114,6 +114,8 @@ import { SessionInboxSection, sessionInboxSections } from '../../common/sessionI
 import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
 import { getSessionTagColor, ISessionTagsEntry, SESSION_PRIORITY_COLORS } from '../sessionTagsService.js';
+import { getSessionNeedsYouLabel, SessionNeedsYouReason } from '../../common/sessionNeedsYou.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 
 export const SESSION_SHORTCUT_SECTION_TEMPLATE_ID = 'session-shortcut-section';
 export const SESSION_SHORTCUT_ROW_HEIGHT = 28;
@@ -340,6 +342,10 @@ export interface ISessionRowConfig {
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	/** The tags and priority of the tags prototype that the row shows. */
 	readonly getTagsAndPriority?: (session: ISession, reader: IReader | undefined) => ISessionTagsEntry | undefined;
+	/** Why the session is in the Needs You section of the quiet list prototype. */
+	readonly getNeedsYouReason?: (session: ISession, reader: IReader | undefined) => SessionNeedsYouReason | undefined;
+	/** Whether the session came back from the quiet fold with new activity. */
+	readonly isBack?: (session: ISession, reader: IReader | undefined) => boolean;
 	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
 	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
 	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
@@ -1932,6 +1938,18 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				reader.store.add(this.hoverService.setupDelayedHoverAtMouse(label, { content: triage }));
 			}
 
+			const needsYouReason = this.rowConfig.getNeedsYouReason?.(element, reader);
+			if (needsYouReason) {
+				appendSeparator();
+				DOM.append(template.detailsRow, $(`span.session-needs-you-reason.session-needs-you-${needsYouReason}`, undefined, getSessionNeedsYouLabel(needsYouReason)));
+			} else if (this.rowConfig.isBack?.(element, reader)) {
+				appendSeparator();
+				const back = DOM.append(template.detailsRow, $('span.session-back'));
+				DOM.append(back, renderIcon(Codicon.reply));
+				DOM.append(back, $('span', undefined, localize('sessionBack', "Back")));
+				reader.store.add(this.hoverService.setupDelayedHoverAtMouse(back, { content: localize('sessionBackHover', "Something happened in this quiet session, so it left the fold") }));
+			}
+
 			const tagsAndPriority = this.rowConfig.getTagsAndPriority?.(element, reader);
 			// Only urgent priorities earn a badge; P2 and P3 are the quiet default.
 			if (tagsAndPriority?.priority !== undefined && tagsAndPriority.priority <= 1) {
@@ -1952,7 +1970,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				DOM.append(diffEl, $('span.session-diff-removed')).textContent = `-${diffStats.deletions}`;
 			}
 
-			if (statusMessage !== undefined) {
+			// In Needs You the reason replaces a generic status label; an agent's own description still shows.
+			if (statusMessage !== undefined && !(needsYouReason && typeof statusMessage === 'string')) {
 				appendSeparator();
 				const statusEl = DOM.append(template.detailsRow, $('span.session-description'));
 				if (typeof statusMessage === 'string') {
@@ -3137,6 +3156,11 @@ function getSessionShowMoreLabel(element: ISessionShowMore): string {
 	if (element.stateId === OTHER_WORKSPACES_SHOW_MORE_ID) {
 		return getOtherWorkspacesShowMoreLabel(element);
 	}
+	if (element.quiet) {
+		return element.mode === 'less'
+			? localize('foldQuietCompact', "Fold {0} quiet", element.remainingCount)
+			: localize('quietCompact', "{0} quiet", element.remainingCount);
+	}
 	if (element.mode === 'less') {
 		return element.kind === 'folders'
 			? localize('showLessWorkspacesCompact', "Show fewer workspaces")
@@ -3375,6 +3399,11 @@ export class SessionsAccessibilityProvider {
 		if (isSessionShowMore(element)) {
 			if (element.stateId === OTHER_WORKSPACES_SHOW_MORE_ID) {
 				return getOtherWorkspacesShowMoreLabel(element);
+			}
+			if (element.quiet) {
+				return element.mode === 'less'
+					? localize('foldQuietAria', "Fold {0} quiet sessions", element.remainingCount)
+					: localize('showQuietAria', "Show {0} quiet sessions: finished, read and untouched for a while", element.remainingCount);
 			}
 			if (element.mode === 'less') {
 				return element.kind === 'folders'

@@ -7,6 +7,7 @@ import { IReader } from '../../../../base/common/observable.js';
 import { getGitHubPullRequestRefs, ISession, sessionHasChanges, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ISessionQueryFacts, SessionQueryStatus } from '../common/sessionQuery.js';
 import { ISessionTagsEntry } from './sessionTagsService.js';
+import { getSessionNeedsYou } from '../common/sessionNeedsYou.js';
 
 function toQueryStatus(status: SessionStatus): SessionQueryStatus {
 	switch (status) {
@@ -30,6 +31,7 @@ export function getSessionQueryFacts(session: ISession, entry: ISessionTagsEntry
 		repository: gitHubInfo ? `${gitHubInfo.owner}/${gitHubInfo.repo}`.toLowerCase() : undefined,
 		status: toQueryStatus(session.status.read(reader)),
 		unread: !session.isRead.read(reader),
+		needsYou: !!getSessionNeedsYou(session, reader),
 		pinned,
 		archived: session.isArchived.read(reader),
 		quickChat: session.isQuickChat?.read(reader) ?? false,

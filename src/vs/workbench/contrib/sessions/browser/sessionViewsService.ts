@@ -53,14 +53,14 @@ export interface ISessionViewsService {
 function getPresetViews(): ISessionView[] {
 	return [
 		{ id: ALL_SESSIONS_VIEW_ID, label: localize('view.all', "All Sessions"), query: '', icon: 'list-flat' },
-		{ id: FOCUS_SESSIONS_VIEW_ID, label: localize('view.focus', "Focus"), query: 'priority:<=p1 OR status:needs-input,error OR is:pinned', icon: 'target', groupBy: 'priority' },
+		{ id: FOCUS_SESSIONS_VIEW_ID, label: localize('view.focus', "Focus"), query: 'priority:<=p1 OR is:needs-me OR is:pinned', icon: 'target', groupBy: 'priority' },
 	];
 }
 
 /** Starting points offered when creating a view, rather than tabs everyone gets. */
 export function getSessionViewTemplates(): readonly Omit<ISessionView, 'id'>[] {
 	return [
-		{ label: localize('template.needsMe', "Needs Me"), query: 'status:needs-input,error OR is:unread', icon: 'bell-dot' },
+		{ label: localize('template.needsMe', "Needs Me"), query: 'is:needs-me', icon: 'bell-dot' },
 		{ label: localize('template.untriaged', "Untriaged"), query: 'priority:none -is:quick updated:<1w', icon: 'inbox' },
 		{ label: localize('template.stale', "Stale"), query: 'updated:>1w -is:pinned', icon: 'history' },
 		{ label: localize('template.prsOpen', "Open Pull Requests"), query: 'pr:open', icon: 'git-pull-request' },

@@ -181,6 +181,8 @@ export interface ISessionShowMore {
 	readonly stateId: string;
 	readonly sectionLabel: string;
 	readonly remainingCount: number;
+	/** Whether the row folds the section's quiet sessions rather than its older ones (quiet list prototype). */
+	readonly quiet?: true;
 }
 
 /**

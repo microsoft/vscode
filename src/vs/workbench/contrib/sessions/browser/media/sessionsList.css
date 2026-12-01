@@ -855,6 +855,36 @@
 			font-weight: 600;
 		}
 
+		/* Quiet list prototype: why a row is in Needs You, and a quiet session that came back. */
+		.session-needs-you-reason {
+			flex-shrink: 0;
+			font-weight: 600;
+
+			&.session-needs-you-question {
+				color: var(--vscode-charts-yellow);
+			}
+
+			&.session-needs-you-failed {
+				color: var(--vscode-errorForeground);
+			}
+
+			&.session-needs-you-newResult {
+				color: var(--vscode-textLink-foreground);
+			}
+		}
+
+		.session-back {
+			display: flex;
+			align-items: center;
+			flex-shrink: 0;
+			gap: var(--vscode-spacing-size20);
+			color: var(--vscode-textLink-foreground);
+
+			.codicon {
+				font-size: var(--vscode-codiconFontSize-compact);
+			}
+		}
+
 		.session-separator {
 			display: none;
 

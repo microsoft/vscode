@@ -118,7 +118,8 @@ import { ISessionTagsEntry, ISessionTagsService } from '../sessionTagsService.js
 import { ISessionViewsService } from '../sessionViewsService.js';
 import { getSessionQueryFacts } from '../sessionQueryFacts.js';
 import { isEmptySessionQuery, ISessionQuery, matchesSessionQuery } from '../../common/sessionQuery.js';
-import { SESSIONS_PROTOTYPE_TAGS_SETTING } from '../sessionsPrototypes.js';
+import { SESSIONS_PROTOTYPE_QUIET_LIST_AFTER_SETTING, SESSIONS_PROTOTYPE_QUIET_LIST_NEEDS_YOU_SETTING, SESSIONS_PROTOTYPE_QUIET_LIST_SETTING, SESSIONS_PROTOTYPE_TAGS_SETTING } from '../sessionsPrototypes.js';
+import { getSessionNeedsYou, SessionNeedsYouReason } from '../../common/sessionNeedsYou.js';
 
 const $ = DOM.$;
 
@@ -727,6 +728,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly _mainWindowShown: IObservable<IShownChat | undefined>;
 	private readonly _workspacesEnabled: IObservable<boolean>;
 	private readonly _tagsPrototype: IObservable<boolean>;
+	private readonly _quietList: IObservable<boolean>;
+	private readonly _needsYouSection: IObservable<boolean>;
+	private readonly _quietAfterHours: IObservable<number>;
+	/** Sessions the quiet list folded in the last update, to tell which come back with new activity. */
+	private _lastQuietSessionIds: ReadonlySet<string> = new Set();
+	/** Quiet sessions that came back with new activity, marked until the user opens them. */
+	private readonly _backSessionIds = observableValue<ReadonlySet<string>>(this, new Set());
 
 	constructor(
 		container: HTMLElement,
@@ -777,6 +785,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		super();
 		this._hideSideChats = sideChatPlacementService.inSidePane;
 		this._tagsPrototype = observableConfigValue(SESSIONS_PROTOTYPE_TAGS_SETTING, false, this.configurationService);
+		this._quietList = observableConfigValue(SESSIONS_PROTOTYPE_QUIET_LIST_SETTING, false, this.configurationService);
+		this._needsYouSection = observableConfigValue(SESSIONS_PROTOTYPE_QUIET_LIST_NEEDS_YOU_SETTING, true, this.configurationService);
+		this._quietAfterHours = observableConfigValue(SESSIONS_PROTOTYPE_QUIET_LIST_AFTER_SETTING, 24, this.configurationService);
 		const mainWindowHost = getMainWindowHost(sessionHostService);
 		this._mainWindowShown = derived(this, reader => shownChatOf(mainWindowHost, reader));
 		this.groupAppearancePicker = this._register(instantiationService.createInstance(SessionGroupAppearancePicker));
@@ -884,6 +895,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 			getTagsAndPriority: (session, reader) => this.getShownTagsAndPriority(session, reader),
+			getNeedsYouReason: (session, reader) => this.isNeedsYouSectionShown(reader) ? getSessionNeedsYou(session, reader) : undefined,
+			isBack: (session, reader) => this._backSessionIds.read(reader).has(session.sessionId),
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
@@ -1667,7 +1680,19 @@ export class SessionsList extends Disposable implements ISessionsList {
 				this._sessionViewsService.activeView.read(reader);
 				this._sessionTagsService.entries.read(reader);
 			}
+			this._quietList.read(reader);
+			this._needsYouSection.read(reader);
+			this._quietAfterHours.read(reader);
 			this.scheduleListUpdate();
+		}));
+		// A session that came back from the quiet fold is marked until the user opens it.
+		this._register(this.onDidOpenSession(resource => {
+			const session = this._sessionsManagementService.getSession(resource) ?? this._sessionsManagementService.getSessionForChatResource(resource)?.session;
+			if (session && this._backSessionIds.get().has(session.sessionId)) {
+				const back = new Set(this._backSessionIds.get());
+				back.delete(session.sessionId);
+				this._backSessionIds.set(back, undefined);
+			}
 		}));
 		if (this.options.pendingSections) {
 			this._register(runOnChange(this.options.pendingSections, () => this.update()));
@@ -1887,6 +1912,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 		const viewQuery = this._tagsPrototype.get() ? this._sessionViewsService.effectiveQuery.get() : undefined;
 		const groupsByPriority = this.isGroupedByPriority();
+		const needsYouSection = this.isNeedsYouSectionShown();
+		const quietNow = Date.now();
+		const isQuiet = this._quietList.get() && !this.isInboxLayout() ? (session: ISession) => this.isSessionQuiet(session, quietNow) : undefined;
+		this.trackQuietSessions(isQuiet);
 		const modelInput: ISessionsListModelInput = {
 			now: Date.now(),
 			sessions: this.sessions,
@@ -1923,7 +1952,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 			activeSession: this._mainWindowShown.get()?.session,
 			onboardingSession: this.onboardingTarget.get()?.session,
 			scopedProviderIds,
-			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees) && this.matchesSessionView(session, viewQuery),
+			// What needs the user breaks through views while the quiet list lifts it into Needs You.
+			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees)
+				&& (this.matchesSessionView(session, viewQuery) || (needsYouSection && !!getSessionNeedsYou(session, undefined))),
 			matchesInboxScope: session => this.filters.matchesInboxScope(session, undefined, this.workspacesService),
 			hasInboxScope: this.filters.hasInboxScope,
 			scheduledOnly,
@@ -1964,6 +1995,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			expandForSearch,
 			collapseStateToRestore,
 			getSessionPriority: groupsByPriority ? session => this._sessionTagsService.getEntry(session.sessionId)?.priority : undefined,
+			isSessionQuiet: isQuiet,
+			isSessionNeedingYou: needsYouSection ? session => !!getSessionNeedsYou(session, undefined) : undefined,
 			matchesSearch: this.hasFindPattern
 				? (session, searchContext) => !!this.searchFilter.getMatchForSession(session, () => this.getSessionSearchDocument(session, searchContext))
 				: undefined,
@@ -5020,6 +5053,52 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.revealOpenChatRow(session);
 	}
 
+	/** Whether the quiet list prototype lifts the sessions that need the user into a Needs You section. */
+	private isNeedsYouSectionShown(reader?: IReader): boolean {
+		return this._quietList.read(reader) && this._needsYouSection.read(reader) && !this.isInboxLayout();
+	}
+
+	/**
+	 * Whether the quiet list folds `session`: finished, read and untouched for a while. Pins, P0 and P1, what needs the
+	 * user and sessions that just came back never fold.
+	 */
+	private isSessionQuiet(session: ISession, now: number): boolean {
+		if (session.status.get() !== SessionStatus.Completed || !session.isRead.get() || session.isArchived.get() || this.isSessionPinned(session)) {
+			return false;
+		}
+		const priority = this._tagsPrototype.get() ? this._sessionTagsService.getEntry(session.sessionId)?.priority : undefined;
+		if (priority !== undefined && priority <= 1) {
+			return false;
+		}
+		if (this._backSessionIds.get().has(session.sessionId)) {
+			return false;
+		}
+		return now - session.updatedAt.get().getTime() >= this._quietAfterHours.get() * 3_600_000;
+	}
+
+	/** Marks the sessions that left the quiet fold because something happened in them. */
+	private trackQuietSessions(isQuiet: ((session: ISession) => boolean) | undefined): void {
+		if (!isQuiet) {
+			this._lastQuietSessionIds = new Set();
+			return;
+		}
+		const quiet = new Set<string>();
+		const back = new Set(this._backSessionIds.get());
+		let changed = false;
+		for (const session of this.sessions) {
+			if (isQuiet(session)) {
+				quiet.add(session.sessionId);
+			} else if (this._lastQuietSessionIds.has(session.sessionId) && !session.isArchived.get() && !back.has(session.sessionId)) {
+				back.add(session.sessionId);
+				changed = true;
+			}
+		}
+		this._lastQuietSessionIds = quiet;
+		if (changed) {
+			this._backSessionIds.set(back, undefined);
+		}
+	}
+
 	/** Whether the active view of the tags prototype sections the list by priority. */
 	private isGroupedByPriority(reader?: IReader): boolean {
 		return this._tagsPrototype.read(reader) && !this.isInboxLayout() && this._sessionViewsService.activeView.read(reader).groupBy === 'priority';
@@ -5043,11 +5122,15 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	/** How many sessions outside `query` need the user: they wait for input or failed. */
 	countSessionsNeedingInputOutsideQuery(query: ISessionQuery): number {
+		if (this.isNeedsYouSectionShown()) {
+			// The Needs You section lists them whatever the view.
+			return 0;
+		}
 		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
 		let count = 0;
 		for (const session of this.sessions) {
-			const status = session.status.get();
-			if ((status === SessionStatus.NeedsInput || status === SessionStatus.Error) && !session.isArchived.get() && this.isSessionInScope(session)
+			const needsYou = getSessionNeedsYou(session, undefined);
+			if ((needsYou === SessionNeedsYouReason.Question || needsYou === SessionNeedsYouReason.Failed) && this.isSessionInScope(session)
 				&& this.filters.matches(session, ignoreEnvironmentExclusions) && !this.matchesSessionView(session, query)) {
 				count++;
 			}

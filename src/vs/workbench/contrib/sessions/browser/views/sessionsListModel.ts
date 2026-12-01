@@ -5,7 +5,7 @@
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
 import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionSection, OTHER_WORKSPACES_SHOW_MORE_ID, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
-import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, groupSessionsForList, PRIORITY_SECTION_IDS, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
+import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, foldQuietSessionsForList, groupSessionsForList, NEEDS_YOU_SECTION_ID, PRIORITY_SECTION_IDS, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { distinct } from '../../../../../base/common/arrays.js';
@@ -297,6 +297,10 @@ export interface ISessionsListModelInput {
 	readonly matchesSearch?: (session: ISession, context: ISessionsListSearchContext) => boolean;
 	/** When set, sections the list by this priority (tags prototype) instead of the grouping, like Inbox sections it by attention. */
 	readonly getSessionPriority?: (session: ISession) => number | undefined;
+	/** When set, folds the quiet sessions at the end of each section instead of capping it (quiet list prototype). */
+	readonly isSessionQuiet?: (session: ISession) => boolean;
+	/** When set, lists the sessions that need the user in a Needs You section above Pinned (quiet list prototype). */
+	readonly isSessionNeedingYou?: (session: ISession) => boolean;
 	readonly extUri: IExtUri;
 }
 
@@ -480,6 +484,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const inbox = grouping === SessionsGrouping.Inbox;
 	// As in Inbox, custom-group membership does not decide placement while the list is sectioned by priority.
 	const priorityGrouping = !inbox && !!input.getSessionPriority;
+	const isSessionNeedingYou = inbox ? undefined : input.isSessionNeedingYou;
+	const isSessionQuiet = inbox ? undefined : input.isSessionQuiet;
 	const quickChatsInTimeGrouping = input.quickChatsInTimeGrouping && hasQuickChatsSection;
 	const renderValidUntil = computeRenderValidUntil(sessions, now);
 
@@ -511,7 +517,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 
 	const comparisonsByGroupId = new Map(comparisons.map(comparison => [comparison.groupId, comparison]));
 	const getRenderedSessionGroup = (session: ISession): ISessionGroup | undefined => {
-		if (session.isArchived.get() || isSessionPinned(session)) {
+		if (session.isArchived.get() || isSessionPinned(session) || isSessionNeedingYou?.(session)) {
 			return undefined;
 		}
 		const groupId = groupsModel.getGroupOfSession(session.sessionId);
@@ -576,6 +582,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		listedWorkspaceLabels,
 		now,
 		priorityGrouping ? input.getSessionPriority : undefined,
+		isSessionNeedingYou,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -601,7 +608,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const dateSectionByEntryId = new Map<string, string>();
 	if (grouping === SessionsGrouping.Date && !priorityGrouping) {
 		const entries: SessionSortEntry[] = [
-			...forSections.filter(session => !session.isArchived.get() && !isSessionPinned(session) && !(groupExternalSessions && session.isExternal?.get()) && !(quickChatsInTimeGrouping && isQuickChatSession(session))),
+			...forSections.filter(session => !session.isArchived.get() && !isSessionPinned(session) && !isSessionNeedingYou?.(session) && !(groupExternalSessions && session.isExternal?.get()) && !(quickChatsInTimeGrouping && isQuickChatSession(session))),
 			...topLevelGroups.filter(group => comparisonsByGroupId.has(group.id) && isComparisonInScope(comparisonsByGroupId.get(group.id)!) && !(quickChatsInTimeGrouping && !comparisonsByGroupId.get(group.id)!.workspace)).map(group => comparisonSortEntry(group.id)),
 		];
 		const key = (entry: SessionSortEntry) => getSortKey(entry, sorting);
@@ -903,14 +910,24 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		});
 
 	const renderSessionChildren = (list: readonly ISession[], sectionId: string, sectionLabel: string, cap: { readonly stateId: string; readonly expandedByDefault: boolean } | undefined): IObjectTreeElement<SessionListItem>[] => {
-		const limited = limitSessionsForList(list, sessionGroupLimit, {
-			enabled: cap !== undefined,
-			expanded: cap !== undefined && (sessionGroupExpansion.get(cap.stateId) ?? cap.expandedByDefault),
-			sectionId,
-			stateId: cap?.stateId,
-			sectionLabel,
-			revealSessionIds: revealedSessionIds,
-		});
+		// The quiet fold replaces the age cap in every section but those that are already short or ordered by intent.
+		const quietStateId = `quiet:${cap?.stateId ?? sectionId}`;
+		const limited = isSessionQuiet && !hasFindPattern && sectionId !== 'pinned' && sectionId !== 'archived' && sectionId !== NEEDS_YOU_SECTION_ID
+			? foldQuietSessionsForList(list, isSessionQuiet, {
+				expanded: sessionGroupExpansion.get(quietStateId) ?? false,
+				sectionId,
+				stateId: quietStateId,
+				sectionLabel,
+				revealSessionIds: revealedSessionIds,
+			})
+			: limitSessionsForList(list, sessionGroupLimit, {
+				enabled: cap !== undefined,
+				expanded: cap !== undefined && (sessionGroupExpansion.get(cap.stateId) ?? cap.expandedByDefault),
+				sectionId,
+				stateId: cap?.stateId,
+				sectionLabel,
+				revealSessionIds: revealedSessionIds,
+			});
 		const sectionRows = sectionId === 'archived' && standaloneDoneChats.length > 0
 			? toDoneSectionChildren(limited.sessions, standaloneDoneChats, toSessionChildren)
 			: toSessionChildren(limited.sessions);
@@ -1123,6 +1140,11 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		const section = groupId === undefined ? sectionByGroupKey.get(id) : undefined;
 		return groupItem ? [renderGroup(groupItem)] : section ? [renderWorkspaceSection(section)] : [];
 	});
+	const needsYouSection = sections.find(s => s.id === NEEDS_YOU_SECTION_ID);
+	if (needsYouSection) {
+		children.push(renderSection(needsYouSection));
+	}
+
 	const pinnedSessionsSection = sections.find(s => s.id === 'pinned');
 	if (pinnedSessionsSection || pinnedHeaderChildren.length > 0) {
 		// The header counts and summarizes the sessions of the pinned headers too, as a group's header does its subgroups'.
