@@ -110,7 +110,9 @@ A visual presentation binds each section it requires through an anchor immediate
 
 Set `tokenDomain: true` when the specification owns a group of product tokens. The Design tokens reference then lists the group whose ID matches the specification's ID. Token values and groups come from product definitions; an undeclared group is reported rather than hidden.
 
-Use `$text: "Heading"` for specimen copy from the same specification. A `$text` object can select another Markdown `file` or a genuinely necessary caption/lead `paragraph`. Elevation retains those deliberate diagram relationships; ordinary sections should not reconstruct prose with paragraph indices. Missing sources and ambiguous headings fail rather than falling back to copied prose.
+Prefer subsections to front-matter references for specimen copy. A visual presentation can read the level-three subsections of a bound section as its rows, parts, or examples: each heading supplies the label and its body supplies the explanation. Front matter keeps only values Markdown cannot express, such as diagram labels and the tokens each part pairs with. Subsections that no specimen uses render with their section. An anchor such as `<a id="elevation-anatomy-caption"></a>` marks the subsection that captions the section's illustration; the illustration appears at that position. Anchors inside a bound section never select separate guidance.
+
+Use `$text: "Heading"` when a specimen needs copy from elsewhere in the specification. A `$text` object can select another Markdown `file` or a genuinely necessary caption/lead `paragraph`; ordinary sections should not reconstruct prose with paragraph indices. Missing sources and ambiguous headings fail rather than falling back to copied prose.
 
 Keep essential guidance in Markdown when adding optional binding metadata. Support for new presentations belongs to external readers and does not gate product documentation.
 
@@ -143,7 +145,7 @@ $text:
 
 Whole sections are the default. Use `list: true` only for an explicitly flat list, or `paragraph` only for a deliberate lead/caption whose position is part of the composition. Heading references must be unambiguous. Set `file` to read an existing product or instruction document that already owns the text. Relative links resolve from the specification.
 
-[Elevation](../foundations/elevation.design.md) demonstrates the richer composition format: its anchors and specimens bind the specification's sections to guidance, construction diagrams, and scenario examples. Composition must follow the design guidance, not force new concepts into existing galleries. Keep supported block types explicit rather than allowing arbitrary scripts in content.
+[Elevation](../foundations/elevation.design.md) demonstrates the richer composition format: its subsections supply the construction cues, scenario examples, and shadow roles, caption anchors place its diagrams, and front matter keeps only diagram labels and token pairings. [Spacing](../foundations/spacing.design.md) and [Colors](../foundations/colors.design.md) derive their relationship and status rows the same way. Composition must follow the design guidance, not force new concepts into existing galleries. Keep supported block types explicit rather than allowing arbitrary scripts in content.
 
 Viewer refresh and installation follow the viewer repository's workflow, separately from documentation changes.
 

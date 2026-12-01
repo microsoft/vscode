@@ -23,7 +23,7 @@ Apply [One thing leads](principles.design.md#4-one-thing-leads-the-rest-supports
 | Read, edit, or compare primary content | Give the content a stable leading region |
 | Keep supporting tools available | Use adjacent, resizable regions |
 | Group related content within a region | Use [spacing](spacing.design.md) before adding separators |
-| Inspect temporary detail without leaving the task | Follow [elevation guidance](elevation.design.md#surface-hierarchy) for an owned overlay |
+| Inspect temporary detail without leaving the task | Follow [elevation guidance](elevation.design.md#choose-the-surface-relationship) for an owned overlay |
 
 Reuse the owning layout instead of wrapping every region in another card. Keep exterior gutters, inter-pane gaps, and component padding separate.
 

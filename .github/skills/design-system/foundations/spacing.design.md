@@ -5,20 +5,6 @@ isDraft: true
 order: 9
 presentation: "foundations"
 specimens:
-  relationships:
-    - - "Within a group"
-      - $text: "Within a group"
-    - - "Between groups"
-      - $text: "Between groups"
-    - - "Inside a surface"
-      - $text: "Inside a surface"
-  ownership:
-    - - "Padding · inside a surface"
-      - $text: "Padding ownership"
-    - - "Gap · between siblings"
-      - $text: "Gap ownership"
-    - - "Margin · outside an element"
-      - $text: "Margin ownership"
   preview:
     control: "button"
     summary: "Related actions in light and dark themes."
@@ -109,6 +95,18 @@ Help people scan related content by keeping groups close and separating changes 
 
 Apply [Room to breathe](principles.design.md#2-room-to-breathe) through grouping: use less space within a group than between groups. Repeat intervals for equivalent relationships before adding borders.
 
+### Within a group
+
+Keep a label, its control, and supporting text close enough to read as one unit.
+
+### Between groups
+
+Use a larger break when the task or subject changes. Equal spacing at every level flattens the hierarchy.
+
+### Inside a surface
+
+Use one consistent inset to align content and keep it clear of the boundary.
+
 <a id="spacing-ownership"></a>
 <a id="spacing-guidance"></a>
 ## Give each interval one owner
@@ -116,6 +114,18 @@ Apply [Room to breathe](principles.design.md#2-room-to-breathe) through grouping
 Choose padding, gap, or margin according to who owns the relationship. Account for the parent gap before adding child margins; both contribute to the visible distance.
 
 Keep control size, text line-height, tree indentation, and overlay offsets with their owning components.
+
+### Padding inside a surface
+
+The container owns the content inset. Align repeated rows to the same edge; keep the outer gutter separate from each control’s internal padding.
+
+### Gap between siblings
+
+The layout owns the interval between children. Use row and column gaps for wrapping groups; let the component keep its own hit target.
+
+### Margin outside an element
+
+Use it for a contextual separation such as the start of a new section. Account for adjacent margins and the parent layout before adding more.
 
 <a id="spacing-patterns"></a>
 ## Choose a spacing pattern
@@ -141,30 +151,6 @@ Keep spacing within a field smaller than spacing between fields after wrapping. 
 Select padding, margin, and gap values from [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts). The same ramp supports horizontal and vertical relationships.
 
 Follow [CSS spacing guidance](../../../instructions/design-tokens.instructions.md#spacing) for token application and existing on-scale literals.
-
-## Within a group
-
-Keep a label, its control, and supporting text close enough to read as one unit.
-
-## Between groups
-
-Use a larger break when the task or subject changes. Equal spacing at every level flattens the hierarchy.
-
-## Inside a surface
-
-Use one consistent inset to align content and keep it clear of the boundary.
-
-## Padding ownership
-
-The container owns the content inset. Align repeated rows to the same edge; keep the outer gutter separate from each control’s internal padding.
-
-## Gap ownership
-
-The layout owns the interval between children. Use row and column gaps for wrapping groups; let the component keep its own hit target.
-
-## Margin ownership
-
-Use it for a contextual separation such as the start of a new section. Account for adjacent margins and the parent layout before adding more.
 
 ## Keep a label and its icon together
 

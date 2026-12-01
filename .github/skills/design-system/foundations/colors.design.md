@@ -16,15 +16,6 @@ specimens:
       - "Neutral structure, editable areas, and restrained accent"
     - - "Boundaries"
       - "Focus, separation, and messages that need attention"
-  statusRoles:
-    - - "Error"
-      - $text: "Error feedback"
-    - - "Warning"
-      - $text: "Warning feedback"
-    - - "Information"
-      - $text: "Information feedback"
-    - - "Success"
-      - $text: "Success feedback"
   previews:
     surfaces:
       - "icon-label"
@@ -92,6 +83,22 @@ Validation messages use the inputValidation colors for their background, foregro
 
 Don’t use semantic colors for decoration or categories. Existing editor, Git, terminal, and testing colors remain tied to their component context.
 
+### Error
+
+Explain what went wrong and how to recover
+
+### Warning
+
+Explain the risk before someone makes a mistake
+
+### Information
+
+Give useful context without implying a problem
+
+### Success
+
+Confirm what completed; don’t use green for an ordinary action
+
 <a id="colors-states"></a>
 ## Keep selection separate from focus
 
@@ -114,22 +121,6 @@ The list compares four themes without switching or reloading the article.
 | Border | Keyboard focus, additional contrast, or feedback | `focusBorder`, `inputValidation.errorBorder` |
 
 Use the shared widget style APIs, such as `defaultButtonStyles` and `defaultInputBoxStyles`, when building controls. They preserve foreground/background pairs, interaction states, component-specific overrides, and high-contrast behavior.
-
-## Error feedback
-
-Explain what went wrong and how to recover
-
-## Warning feedback
-
-Explain the risk before someone makes a mistake
-
-## Information feedback
-
-Give useful context without implying a problem
-
-## Success feedback
-
-Confirm what completed; don’t use green for an ordinary action
 
 ## Preserve component contracts
 
