@@ -22,7 +22,7 @@ import { NullTelemetryService } from '../../../telemetry/common/nullTelemetrySer
 import { ITelemetryService } from '../../../telemetry/common/telemetry';
 import { TestLogService } from '../../../testing/common/testLogService';
 import { GithubCodeSearchRepo } from '../../../workspaceChunkSearch/node/codeSearch/codeSearchRepo';
-import { GithubCodeSearchRepoInfo, GithubCodeSearchService, parseGithubCodeSearchResponse, parseLexicalSearchResponse } from '../githubCodeSearchService';
+import { GithubCodeSearchRepoInfo, GithubCodeSearchService, parseGithubCodeSearchResponse, parseLexicalSearchResponse } from '../../common/githubCodeSearchService';
 
 const repo: GithubCodeSearchRepoInfo = {
 	kind: 'repo',
@@ -54,7 +54,7 @@ describe('GitHub code search repository verification', () => {
 	test.each([
 		{ id: 123, nwo: 'another-owner/another-name', accepted: true },
 		{ id: undefined, nwo: 'NEW-OWNER/NEW-NAME', accepted: true },
-		{ id: 456, nwo: 'new-owner/new-name', accepted: true },
+		{ id: 456, nwo: 'new-owner/new-name', accepted: false },
 		{ id: undefined, nwo: 'old-owner/old-name', accepted: false },
 		{ id: 456, nwo: 'unrelated/repo', accepted: false },
 	])('verifies renamed repositories by ID or canonical name: $id $nwo', async ({ id, nwo, accepted }) => {
@@ -106,9 +106,10 @@ describe('GitHub remote indexing', () => {
 			override makeAbortController() { return new AbortController(); }
 			override async fetch(url: string, _options: FetchOptions) {
 				if (url.endsWith('/copilot_internal/embeddings_index')) {
+					const enterprise = url.startsWith('https://api.second.ghe.com/');
 					return Response.fromText(200, '', new HeadersImpl({}), JSON.stringify({
-						repository_id: 123,
-						repository_nwo: 'new-owner/new-name',
+						repository_id: enterprise ? 456 : 123,
+						repository_nwo: enterprise ? 'enterprise-owner/new-name' : 'new-owner/new-name',
 						semantic_code_search_ok: true,
 						semantic_commit_sha: 'indexed-commit',
 						semantic_indexing_enabled: true,
@@ -126,6 +127,12 @@ describe('GitHub remote indexing', () => {
 						results: [semanticResult(456, 'old-owner/old-name')],
 					}), 'test-stub');
 				}
+				if (url === 'https://api.second.ghe.com/repositories/456/embeddings/code/search') {
+					return Response.fromText(200, '', new HeadersImpl({}), JSON.stringify({
+						embedding_model: 'test-model',
+						results: [semanticResult(456, 'enterprise-owner/new-name')],
+					}), 'test-stub');
+				}
 				throw new Error(`Unexpected request: ${url}`);
 			}
 		}();
@@ -137,11 +144,24 @@ describe('GitHub remote indexing', () => {
 			'find renamed', 10, {}, telemetry, CancellationToken.None,
 		);
 		capi.updateDomains(undefined, 'https://second.ghe.com');
+		const enterpriseRepo = { ...repo, githubRepoId: new GithubRepoId('old-owner', 'old-name', 'second.ghe.com'), resolvedRepository: undefined };
+		const beforeStatus = await service.semanticSearch(
+			{ silent: true }, EmbeddingType.text3small_512, enterpriseRepo,
+			'find renamed', 10, {}, telemetry, CancellationToken.None,
+		);
+		await service.getRemoteIndexState({ silent: true }, enterpriseRepo.githubRepoId, telemetry, CancellationToken.None);
 		const otherHost = await service.semanticSearch(
+			{ silent: true }, EmbeddingType.text3small_512, enterpriseRepo,
+			'find renamed', 10, {}, telemetry, CancellationToken.None,
+		);
+		capi.updateDomains(undefined, undefined);
+		const publicAgain = await service.semanticSearch(
 			{ silent: true }, EmbeddingType.text3small_512, { ...repo, resolvedRepository: undefined },
 			'find renamed', 10, {}, telemetry, CancellationToken.None,
 		);
-		expect([result, otherHost].map(search => search.chunks.map(chunk => chunk.chunk.text))).toEqual([
+		expect([result, beforeStatus, otherHost, publicAgain].map(search => search.chunks.map(chunk => chunk.chunk.text))).toEqual([
+			['const renamed = true;'],
+			['const renamed = true;'],
 			['const renamed = true;'],
 			['const renamed = true;'],
 		]);

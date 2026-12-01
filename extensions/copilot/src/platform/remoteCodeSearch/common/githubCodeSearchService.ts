@@ -669,8 +669,8 @@ export async function parseLexicalSearchResponse(body: LexicalSearchResponseShap
 }
 
 function matchesRepository(id: number | undefined, nwo: string, repo: GithubCodeSearchRepoInfo): boolean {
-	if (repo.resolvedRepository && id === repo.resolvedRepository.id) {
-		return true;
+	if (repo.resolvedRepository && id !== undefined) {
+		return id === repo.resolvedRepository.id;
 	}
 	return nwo.toLowerCase() === (repo.resolvedRepository?.nwo.toLowerCase() ?? toGithubNwo(repo.githubRepoId));
 }
