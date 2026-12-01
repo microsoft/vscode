@@ -400,7 +400,7 @@ class MarkAllSessionsInGroupAsDoneAction extends BaseArchiveSessionsInGroupActio
 	}
 }
 
-function getSessionActionTargets(accessor: ServicesAccessor, context?: ISession | ISession[]): readonly ISession[] {
+export function getSessionActionTargets(accessor: ServicesAccessor, context?: ISession | ISession[]): readonly ISession[] {
 	if (context) {
 		return Array.isArray(context) ? context : [context];
 	}

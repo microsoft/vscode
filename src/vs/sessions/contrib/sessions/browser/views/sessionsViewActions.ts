@@ -37,6 +37,7 @@ import { WorkbenchListFocusContextKey } from '../../../../../platform/list/brows
 import { AppearanceCustomizationEnabledContext } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 
 import { SessionsArchiveActionsContribution, openNewSessionLikeLatest, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
+import '../../../../../workbench/contrib/sessions/browser/views/sessionsListTagActions.js';
 
 registerSessionsListActions();
 registerSessionsListReadStateActions();

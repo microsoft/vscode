@@ -129,6 +129,11 @@ import { getSessionPullRequests } from '../../common/github/sessionGitHubReferen
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
 import { InputFocusedContextKey } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { Radio } from '../../../../../base/browser/ui/radio/radio.js';
+import { ISessionTagsService } from '../sessionTagsService.js';
+import { ISessionViewsService } from '../sessionViewsService.js';
+import { getSessionQueryFacts } from '../sessionQueryFacts.js';
+import { isEmptySessionQuery, ISessionQuery, matchesSessionQuery } from '../../common/sessionQuery.js';
+import { SESSIONS_PROTOTYPE_TAGS_SETTING } from '../sessionsPrototypes.js';
 
 const $ = DOM.$;
 
@@ -1041,6 +1046,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly _inboxMode = observableValue(this, false);
 	private readonly _inboxPrioritiesHint: IObservable<boolean>;
 	private readonly _inboxHighPriorityIds: IObservable<ReadonlySet<string> | undefined>;
+	private readonly _tagsPrototype: IObservable<boolean>;
 
 	constructor(
 		container: HTMLElement,
@@ -1088,9 +1094,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionWorkspacesService private readonly workspacesService: ISessionWorkspacesService,
 		@IThemeService private readonly themeService: IThemeService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@ISessionTagsService private readonly _sessionTagsService: ISessionTagsService,
+		@ISessionViewsService private readonly _sessionViewsService: ISessionViewsService,
 	) {
 		super();
 		this._hideSideChats = sideChatPlacementService.inSidePane;
+		this._tagsPrototype = observableConfigValue(SESSIONS_PROTOTYPE_TAGS_SETTING, false, this.configurationService);
 		const mainWindowHost = getMainWindowHost(sessionHostService);
 		this._mainWindowShown = derived(this, reader => shownChatOf(mainWindowHost, reader));
 		this.groupAppearancePicker = this._register(instantiationService.createInstance(SessionGroupAppearancePicker));
@@ -1313,6 +1322,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 			getInboxReason: (session, reader) => this.getInboxDecisionReason(session, reader),
 			isDecidedNeedsYou: (session, reader) => !!this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId)?.needsYou,
+			getTagsAndPriority: (session, reader) => this._tagsPrototype.read(reader) ? this._sessionTagsService.getEntry(session.sessionId, reader) : undefined,
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
@@ -2186,6 +2196,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 		}));
 		this._register(this.filters.onDidChange(() => this.update()));
+		this._register(autorun(reader => {
+			if (this._tagsPrototype.read(reader)) {
+				this._sessionViewsService.effectiveQuery.read(reader);
+				this._sessionTagsService.entries.read(reader);
+			}
+			this.scheduleListUpdate();
+		}));
 		if (this.options.pendingSections) {
 			this._register(runOnChange(this.options.pendingSections, () => this.update()));
 		}
@@ -2421,6 +2438,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// Match sessions again before filtering sections and the tree: their text may have changed since the last update.
 		this.searchFilter.invalidate();
 
+		const viewQuery = this._tagsPrototype.get() ? this._sessionViewsService.effectiveQuery.get() : undefined;
 		const modelInput: ISessionsListModelInput = {
 			now: Date.now(),
 			sessions: this.sessions,
@@ -2457,7 +2475,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			activeSession: this._mainWindowShown.get()?.session,
 			onboardingSession: this.onboardingTarget.get()?.session,
 			scopedProviderIds,
-			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees),
+			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees) && this.matchesSessionView(session, viewQuery),
 			matchesInboxScope: session => this.filters.matchesInboxScope(session, undefined, this.workspacesService),
 			hasInboxScope: this.filters.hasInboxScope,
 			scheduledOnly,
@@ -5853,6 +5871,44 @@ export class SessionsList extends Disposable implements ISessionsList {
 	unpinSession(session: ISession): void {
 		this._sessionsListModelService.unpinSession(session);
 		this.revealOpenChatRow(session);
+	}
+
+	/** How many sessions the list holds that match `query`, before presentation caps and reveals. */
+	countSessionsMatchingQuery(query: ISessionQuery): number {
+		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
+		let count = 0;
+		for (const session of this.sessions) {
+			if (!this.isSessionInScope(session) || (this._excludeArchived && session.isArchived.get())) {
+				continue;
+			}
+			if (this.filters.matches(session, ignoreEnvironmentExclusions) && this.matchesSessionView(session, query)) {
+				count++;
+			}
+		}
+		return count;
+	}
+
+	/** The workspace labels of the sessions the list holds. */
+	getSessionWorkspaceLabels(): string[] {
+		const labels = new Set<string>();
+		for (const session of this.sessions) {
+			const label = session.workspace.get()?.label;
+			if (label && !session.isArchived.get()) {
+				labels.add(label);
+			}
+		}
+		return [...labels].sort((a, b) => a.localeCompare(b));
+	}
+
+	/** Whether `session` matches the query of the active saved view of the tags prototype. */
+	private matchesSessionView(session: ISession, query: ISessionQuery | undefined): boolean {
+		if (!query || isEmptySessionQuery(query)) {
+			return true;
+		}
+		const groupId = this._sessionGroupsService.getGroupOfSession(session.sessionId);
+		const groupName = groupId ? this._sessionGroupsService.getGroup(groupId)?.name : undefined;
+		const facts = getSessionQueryFacts(session, this._sessionTagsService.getEntry(session.sessionId), this.isSessionPinned(session), groupName, undefined);
+		return matchesSessionQuery(query, facts);
 	}
 
 	isSessionPinned(session: ISession): boolean {
