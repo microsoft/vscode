@@ -64,8 +64,12 @@ export const enum SpaceOperationResult {
 	UnknownSpace = 'unknownSpace',
 	/** The window cannot be a Space: the Agents window, an extension development host or an extension test host. */
 	UnsupportedWindow = 'unsupportedWindow',
-	/** macOS: hiding a native full screen window leaves an empty desktop Space behind. */
-	NativeFullScreen = 'nativeFullScreen',
+	/**
+	 * A window that would be hidden or become the active Space is in full
+	 * screen. Spaces share one windowed frame; on macOS, hiding a native full
+	 * screen window also leaves an empty desktop behind.
+	 */
+	FullScreen = 'fullScreen',
 	/** macOS: native tabs (`window.nativeTabs`) group windows themselves. */
 	NativeTabs = 'nativeTabs',
 	/** The window could not be opened, or the window that opened cannot be a Space. */

@@ -30,6 +30,21 @@ export interface IBaseWindow extends IDisposable {
 	readonly lastFocusTime: number;
 	focus(options?: { mode: FocusMode }): void;
 
+	/**
+	 * Fires synchronously when `focus()` is called with `FocusMode.Transfer` or
+	 * `FocusMode.Force`, before focus is applied and also when the window is
+	 * already focused. Not fired in hidden window mode. Lets an owner that hid
+	 * the window on purpose reveal it first; listeners may call `focus()` again.
+	 */
+	readonly onWillFocus: Event<void>;
+
+	/**
+	 * Fires when `focus()` is called with `FocusMode.Notify`, before the dock
+	 * bounce or taskbar flash: the window asks for the user's attention without
+	 * taking focus. Not fired in hidden window mode.
+	 */
+	readonly onDidRequestAttention: Event<void>;
+
 	setRepresentedFilename(name: string): void;
 	getRepresentedFilename(): string | undefined;
 
@@ -54,21 +69,6 @@ export interface ICodeWindow extends IBaseWindow {
 	readonly onWillLoad: Event<ILoadEvent>;
 	readonly onDidSignalReady: Event<void>;
 	readonly onDidDestroy: Event<void>;
-
-	/**
-	 * Fires synchronously when `focus()` is called with `FocusMode.Transfer` or
-	 * `FocusMode.Force`, before focus is applied and also when the window is
-	 * already focused. Not fired in hidden window mode. Lets an owner that hid
-	 * the window on purpose reveal it first; listeners may call `focus()` again.
-	 */
-	readonly onWillFocus: Event<void>;
-
-	/**
-	 * Fires when `focus()` is called with `FocusMode.Notify`, before the dock
-	 * bounce or taskbar flash: the window asks for the user's attention without
-	 * taking focus. Not fired in hidden window mode.
-	 */
-	readonly onDidRequestAttention: Event<void>;
 
 	readonly whenClosedOrLoaded: Promise<void>;
 

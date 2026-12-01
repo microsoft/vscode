@@ -6,7 +6,6 @@
 import assert from 'assert';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
-import { isMacintosh } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAuxiliaryWindowsMainService } from '../../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
@@ -18,7 +17,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import { FocusMode } from '../../../native/common/native.js';
 import { ILoadEvent, LoadReason } from '../../../window/electron-main/window.js';
 import { IOpenConfiguration, IWindowsMainService } from '../../../windows/electron-main/windows.js';
-import { ISingleFolderWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
+import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
 import { ISpace, ISpacesSnapshot, SPACES_ENABLED_SETTING, SpaceOperationResult } from '../../common/spaces.js';
 import { SpacesMainService } from '../../electron-main/spacesMainService.js';
 
@@ -83,8 +82,9 @@ class FakeCodeWindow {
 	readonly isExtensionDevelopmentHost: boolean;
 	readonly isExtensionTestHost = false;
 	readonly config = { isSessionsWindow: false };
+	readonly remoteAuthority: string | undefined = undefined;
 	isFullScreen = false;
-	openedWorkspace: ISingleFolderWorkspaceIdentifier | undefined;
+	openedWorkspace: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | undefined;
 	focusCalls = 0;
 	closeCalls = 0;
 
@@ -142,8 +142,8 @@ class FakeCodeWindow {
 		this._onDidDestroy.fire();
 	}
 
-	fireWillLoad(folder: string): void {
-		this.openedWorkspace = { id: folder, uri: URI.file(folder) };
+	fireWillLoad(folder: string | undefined): void {
+		this.openedWorkspace = folder ? { id: folder, uri: URI.file(folder) } : undefined;
 		this._onWillLoad.fire({ workspace: this.openedWorkspace, reason: LoadReason.LOAD });
 	}
 }
@@ -151,6 +151,8 @@ class FakeCodeWindow {
 class FakeWindowsMainService {
 	private readonly _onDidOpenWindow: Emitter<FakeCodeWindow>;
 	readonly onDidOpenWindow;
+	readonly onDidSignalReadyWindowEmitter: Emitter<FakeCodeWindow>;
+	readonly onDidSignalReadyWindow;
 
 	readonly windows = new Map<number, FakeCodeWindow>();
 	readonly openCalls: IOpenConfiguration[] = [];
@@ -161,6 +163,8 @@ class FakeWindowsMainService {
 	constructor(private readonly store: Pick<DisposableStore, 'add'>) {
 		this._onDidOpenWindow = store.add(new Emitter<FakeCodeWindow>());
 		this.onDidOpenWindow = this._onDidOpenWindow.event;
+		this.onDidSignalReadyWindowEmitter = store.add(new Emitter<FakeCodeWindow>());
+		this.onDidSignalReadyWindow = this.onDidSignalReadyWindowEmitter.event;
 	}
 
 	createWindow(id: number, folder: string | undefined, bounds: IBounds = { x: 10 * id, y: 10 * id, width: 1000, height: 700 }, options?: { extensionDevelopmentHost?: boolean }): FakeCodeWindow {
@@ -193,8 +197,28 @@ class FakeWindowsMainService {
 class FakeAuxiliaryWindow {
 	readonly win: FakeBrowserWindow;
 
-	constructor(readonly id: number, readonly parentId: number) {
+	private readonly _onWillFocus: Emitter<void>;
+	readonly onWillFocus;
+	private readonly _onDidRequestAttention: Emitter<void>;
+	readonly onDidRequestAttention;
+
+	constructor(readonly id: number, readonly parentId: number, store: Pick<DisposableStore, 'add'>) {
 		this.win = new FakeBrowserWindow({ x: 0, y: 0, width: 400, height: 300 });
+		this._onWillFocus = store.add(new Emitter<void>());
+		this.onWillFocus = this._onWillFocus.event;
+		this._onDidRequestAttention = store.add(new Emitter<void>());
+		this.onDidRequestAttention = this._onDidRequestAttention.event;
+	}
+
+	/** Mirrors `BaseWindow.focus`. */
+	focus(options?: { mode: FocusMode }): void {
+		if (options?.mode === FocusMode.Notify) {
+			this._onDidRequestAttention.fire();
+			return;
+		}
+
+		this._onWillFocus.fire();
+		this.win.focus();
 	}
 }
 
@@ -365,10 +389,10 @@ suite('SpacesMainService', () => {
 
 	test('auxiliary windows are hidden and restored with their space', async () => {
 		const { a, b } = await createTwoSpaces();
-		const auxiliary = new FakeAuxiliaryWindow(100, b.id);
-		const minimizedAuxiliary = new FakeAuxiliaryWindow(101, b.id);
+		const auxiliary = new FakeAuxiliaryWindow(100, b.id, store);
+		const minimizedAuxiliary = new FakeAuxiliaryWindow(101, b.id, store);
 		minimizedAuxiliary.win.minimized = true;
-		const otherAuxiliary = new FakeAuxiliaryWindow(102, 99);
+		const otherAuxiliary = new FakeAuxiliaryWindow(102, 99, store);
 		auxiliaryWindows.push(auxiliary, minimizedAuxiliary, otherAuxiliary);
 
 		await service.switchToSpace(b.id, (await spaceOf(a)).id);
@@ -471,7 +495,7 @@ suite('SpacesMainService', () => {
 
 	test('turning the setting off shows every space window again and empties the group', async () => {
 		const { a, b } = await createTwoSpaces();
-		const auxiliary = new FakeAuxiliaryWindow(10, b.id);
+		const auxiliary = new FakeAuxiliaryWindow(10, b.id, store);
 		auxiliaryWindows.push(auxiliary);
 		await service.switchToSpace(b.id, (await spaceOf(a)).id);
 		assert.deepStrictEqual([a.win.visible, b.win.visible, auxiliary.win.visible], [true, false, false]);
@@ -491,7 +515,7 @@ suite('SpacesMainService', () => {
 		);
 	});
 
-	(isMacintosh ? test : test.skip)('refuses to open a space next to a native fullscreen window that is not a space yet', async () => {
+	test('refuses to open a space next to a full screen window that is not a space yet', async () => {
 		const a = windowsMainService.createWindow(1, '/work/project-a');
 		a.isFullScreen = true;
 
@@ -499,21 +523,44 @@ suite('SpacesMainService', () => {
 
 		assert.deepStrictEqual(
 			{ result: result.result, openCalls: windowsMainService.openCalls.length, spaces: (await service.getSpaces(a.id)).spaces.length },
-			{ result: SpaceOperationResult.NativeFullScreen, openCalls: 0, spaces: 0 }
+			{ result: SpaceOperationResult.FullScreen, openCalls: 0, spaces: 0 }
 		);
 	});
 
-	(isMacintosh ? test : test.skip)('refuses to switch away from or open next to a native fullscreen space', async () => {
+	test('refuses to switch away from or open next to a full screen space', async () => {
 		const { a, b } = await createTwoSpaces();
 		b.isFullScreen = true;
 
-		assert.strictEqual((await service.switchToSpace(b.id, (await spaceOf(a)).id)).result, SpaceOperationResult.NativeFullScreen);
+		assert.strictEqual((await service.switchToSpace(b.id, (await spaceOf(a)).id)).result, SpaceOperationResult.FullScreen);
 		assert.strictEqual(b.win.visible, true);
 		assert.strictEqual(a.win.visible, false);
 
 		const openCallsBefore = windowsMainService.openCalls.length;
-		assert.strictEqual((await service.openFolderAsSpace(b.id, URI.file('/work/project-c'))).result, SpaceOperationResult.NativeFullScreen);
+		assert.strictEqual((await service.openFolderAsSpace(b.id, URI.file('/work/project-c'))).result, SpaceOperationResult.FullScreen);
 		assert.strictEqual(windowsMainService.openCalls.length, openCallsBefore);
+	});
+
+	test('refuses to add a full screen window as a space', async () => {
+		const { a, b } = await createTwoSpaces();
+		const c = windowsMainService.createWindow(3, '/work/project-c');
+		c.isFullScreen = true;
+
+		assert.deepStrictEqual(
+			{ result: (await service.addCurrentWindowAsSpace(c.id)).result, spaces: (await service.getSpaces(c.id)).spaces.length, visible: [a.win.visible, b.win.visible] },
+			{ result: SpaceOperationResult.FullScreen, spaces: 2, visible: [false, true] }
+		);
+	});
+
+	test('refuses to adopt an existing full screen window returned for the folder to open', async () => {
+		const { b } = await createTwoSpaces();
+		const c = windowsMainService.createWindow(3, '/work/project-c');
+		c.isFullScreen = true;
+		windowsMainService.onOpen = () => [c]; // the folder is open in that window already
+
+		assert.deepStrictEqual(
+			{ result: (await service.openFolderAsSpace(b.id, URI.file('/work/project-c'))).result, spaces: (await service.getSpaces(b.id)).spaces.map(space => space.windowId), active: await activeWindowId() },
+			{ result: SpaceOperationResult.FullScreen, spaces: [1, 2], active: b.id }
+		);
 	});
 
 	test('attention request of a hidden space marks it until it becomes active', async () => {
@@ -538,6 +585,49 @@ suite('SpacesMainService', () => {
 		assert.strictEqual((await spaceOf(b)).name, 'project-c');
 	});
 
+	test('focus and attention requests of an auxiliary window of a hidden space go through the space', async () => {
+		const { a, b } = await createTwoSpaces();
+		const auxiliary = new FakeAuxiliaryWindow(100, b.id, store);
+		auxiliaryWindows.push(auxiliary);
+		await service.switchToSpace(b.id, (await spaceOf(a)).id);
+
+		auxiliary.focus({ mode: FocusMode.Notify }); // e.g. a task finished in an editor of that window
+		const afterAttention = { needsAttention: (await spaceOf(b)).needsAttention, visible: [a.win.visible, b.win.visible, auxiliary.win.visible] };
+
+		auxiliary.focus();
+
+		assert.deepStrictEqual(
+			{ afterAttention, active: await activeWindowId(), visible: [a.win.visible, b.win.visible, auxiliary.win.visible] },
+			{ afterAttention: { needsAttention: true, visible: [true, false, false] }, active: b.id, visible: [false, true, true] }
+		);
+	});
+
+	test('native focus of an auxiliary window of a hidden space reveals the space', async () => {
+		const { a, b } = await createTwoSpaces();
+		const auxiliary = new FakeAuxiliaryWindow(100, b.id, store);
+		auxiliaryWindows.push(auxiliary);
+		await service.switchToSpace(b.id, (await spaceOf(a)).id);
+
+		auxiliary.win.emit('focus'); // e.g. picked in App Exposé
+
+		assert.deepStrictEqual(
+			{ active: await activeWindowId(), visible: [a.win.visible, b.win.visible, auxiliary.win.visible] },
+			{ active: b.id, visible: [false, true, true] }
+		);
+	});
+
+	test('entering a workspace without loading the window updates the space', async () => {
+		const { b } = await createTwoSpaces();
+
+		b.openedWorkspace = { id: 'team', configPath: URI.file('/work/team.code-workspace') }; // e.g. Save Workspace As
+		windowsMainService.onDidSignalReadyWindowEmitter.fire(b);
+
+		assert.deepStrictEqual(
+			{ name: (await spaceOf(b)).name, workspace: (await spaceOf(b)).workspace?.kind },
+			{ name: 'team', workspace: 'workspace' }
+		);
+	});
+
 	test('reopening a crashed active space keeps the space in the replacement window', async () => {
 		const { a, b } = await createTwoSpaces();
 		const spaceB = await spaceOf(b);
@@ -547,6 +637,7 @@ suite('SpacesMainService', () => {
 		b.fireDidDestroy();
 		windowsMainService.windows.delete(b.id);
 		const replacement = windowsMainService.createWindow(3, '/work/project-b');
+		replacement.fireWillLoad('/work/project-b');
 		replacement.focus();
 		b.fireDidClose();
 
@@ -571,12 +662,31 @@ suite('SpacesMainService', () => {
 		a.fireDidDestroy();
 		windowsMainService.windows.delete(a.id);
 		const replacement = windowsMainService.createWindow(3, '/work/project-a');
+		replacement.fireWillLoad('/work/project-a');
 		a.fireDidClose();
 
 		assert.strictEqual((await service.getSpaces(undefined)).activeSpaceId, spaceA.id);
 		assert.strictEqual((await spaceOf(replacement)).id, spaceA.id);
 		assert.strictEqual(replacement.win.visible, true);
 		assert.strictEqual(b.win.visible, false);
+	});
+
+	test('a window opened for another workspace while a crashed space reopens does not take over the space', async () => {
+		const { a, b } = await createTwoSpaces();
+		const spaceB = await spaceOf(b);
+
+		b.fireDidDestroy();
+		windowsMainService.windows.delete(b.id);
+		const newWindow = windowsMainService.createWindow(4, undefined); // e.g. New Window or `code -n` at the same moment
+		const replacement = windowsMainService.createWindow(3, '/work/project-b');
+		newWindow.fireWillLoad(undefined);
+		replacement.fireWillLoad('/work/project-b');
+		b.fireDidClose();
+
+		assert.deepStrictEqual(
+			(await service.getSpaces(undefined)).spaces.map(space => [space.id, space.windowId]),
+			[[(await spaceOf(a)).id, a.id], [spaceB.id, replacement.id]]
+		);
 	});
 
 	test('closing a crashed space instead of reopening it removes the space', async () => {
@@ -590,7 +700,7 @@ suite('SpacesMainService', () => {
 		assert.strictEqual(a.win.visible, true);
 
 		// A window opened later is not mistaken for a replacement
-		windowsMainService.createWindow(4, '/work/project-d');
+		windowsMainService.createWindow(4, '/work/project-b').fireWillLoad('/work/project-b');
 		assert.strictEqual((await service.getSpaces(undefined)).spaces.length, 1);
 	});
 });
