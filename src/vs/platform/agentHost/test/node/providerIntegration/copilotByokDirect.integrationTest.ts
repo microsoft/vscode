@@ -438,10 +438,10 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 			const source = createSourceModel('customendpoint/utility', { id: 'model-utility', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: `${server.base}/v1` } }, API_KEYS.chatCompletions);
 			const { result, keyFiles, sessionStates } = await withRuntime(async (client, homeDirectory) => {
 				// As the Copilot agent runs a utility request on a model source's model.
-				const completions = new CopilotModelSourceCompletions(async () => client, join(homeDirectory, '.copilot'), new NullLogService());
+				const completions = new CopilotModelSourceCompletions(async () => client, id => id === source.id ? source : undefined, join(homeDirectory, '.copilot'), new NullLogService());
 				try {
 					const settled = Event.toPromise(completions.onDidSettle);
-					const reply = await completions.complete(source, { system: 'Write a short title.', prompt: 'Name this session.', maxOutputTokens: 20 }, CancellationToken.None, () => assert.fail('The endpoint accepted the key'));
+					const reply = await completions.complete(source.id, { system: 'Write a short title.', prompt: 'Name this session.', maxOutputTokens: 20 }, CancellationToken.None, () => assert.fail('The endpoint accepted the key'));
 					await settled;
 					return { text: reply.text, remainingSessions: (await client.listSessions()).length };
 				} finally {
@@ -451,8 +451,9 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 
 			assert.deepStrictEqual({ result, requests, keyFiles, sessionStates: sessionStates.filter(name => !name.startsWith('.')) }, {
 				result: { text: 'A title', remainingSessions: 0 },
-				// One request, with no Copilot model call, tools or session title request.
-				requests: [{ path: '/v1/chat/completions', auth: 'bearer:chatCompletions', system: ['Write a short title.'], promptSent: true, maxTokens: 20, tools: 0 }],
+				// One request, with no Copilot model call, tools or session title request. Like a chat, it sends Chat
+				// Completions no output cap, which reasoning models reject as `max_tokens`.
+				requests: [{ path: '/v1/chat/completions', auth: 'bearer:chatCompletions', system: ['Write a short title.'], promptSent: true, maxTokens: undefined, tools: 0 }],
 				keyFiles: [],
 				sessionStates: [],
 			});

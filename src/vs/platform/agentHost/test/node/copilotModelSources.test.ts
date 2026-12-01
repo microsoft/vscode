@@ -101,6 +101,10 @@ suite('CopilotModelSourceCompletions', () => {
 		readonly error?: Error;
 		/** Waits until the run is aborted. */
 		readonly hang?: boolean;
+		/** The model's current registrations, one per lookup, the last repeating; defaults to the model. */
+		readonly registrations?: readonly (typeof model | undefined)[];
+		/** Resolves the client when it completes; defaults to at once. */
+		readonly clientStarted?: Promise<void>;
 	}
 
 	function setup(run: IRun) {
@@ -145,14 +149,19 @@ suite('CopilotModelSourceCompletions', () => {
 				calls.push(`delete ${sessionId === config?.sessionId ? 'the session' : sessionId}`);
 			},
 		};
-		const completions = disposables.add(new CopilotModelSourceCompletions(async () => client, '/copilot-home', new NullLogService()));
+		const registrations = [...run.registrations ?? [model]];
+		const resolveModel = (id: string) => {
+			const registration = registrations.length > 1 ? registrations.shift() : registrations[0];
+			return registration?.id === id ? registration : undefined;
+		};
+		const completions = disposables.add(new CopilotModelSourceCompletions(async () => { await run.clientStarted; return client; }, resolveModel, '/copilot-home', new NullLogService()));
 		const settled = Event.toPromise(completions.onDidSettle);
 		return { completions, calls, settled, sent: sent.p, config: () => config };
 	}
 
 	test('runs a completion in a session that can only call the model, hidden until it is deleted', async () => {
 		const { completions, calls, settled, config } = setup({ events: [{ type: 'assistant.usage', data: { model: 'gpt-x', inputTokens: 20, outputTokens: 5, reasoningTokens: 2 } } as Partial<SessionEvent>] });
-		const result = await completions.complete(model, { system: 'rules', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => calls.push('rejected'));
+		const result = await completions.complete(model.id, { system: 'rules', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => calls.push('rejected'));
 		const { sessionId, ...options } = config()!;
 		const hiddenWhileAlive = completions.isCompletionSession(sessionId!) && completions.usesModel(new Set([model.id]));
 		await settled;
@@ -199,7 +208,7 @@ suite('CopilotModelSourceCompletions', () => {
 		};
 		for (const [name, data] of Object.entries(cases)) {
 			const { completions, calls, settled } = setup({ events: [{ type: 'session.error', data } as Partial<SessionEvent>], error: new Error('failed') });
-			const error = await completions.complete(model, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected')).then(() => undefined, err => err.message);
+			const error = await completions.complete(model.id, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected')).then(() => undefined, err => err.message);
 			await settled;
 			outcomes[name] = { error, calls };
 		}
@@ -213,7 +222,7 @@ suite('CopilotModelSourceCompletions', () => {
 	test('cancellation aborts the run and still deletes its session', async () => {
 		const { completions, calls, settled, sent } = setup({ hang: true });
 		const cts = new CancellationTokenSource();
-		const completion = completions.complete(model, { system: '', prompt: 'request' }, cts.token, () => calls.push('rejected')).then(() => 'completed', err => err.name);
+		const completion = completions.complete(model.id, { system: '', prompt: 'request' }, cts.token, () => calls.push('rejected')).then(() => 'completed', err => err.name);
 		await sent;
 		cts.cancel();
 		const outcome = await completion;
@@ -224,5 +233,38 @@ suite('CopilotModelSourceCompletions', () => {
 			calls: ['create', 'send: request', 'abort', 'disconnect', 'delete the session'],
 			busy: false,
 		});
+	});
+
+	test('counts as running while the client starts, and sends nothing once its source withdrew or replaced the model', async () => {
+		const [replaced] = getCopilotModelSourceModels({ id: 'vscode.byok/copilotcli/openai/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition, credential: 'key-2' });
+		const cases: Record<string, readonly (typeof model | undefined)[]> = {
+			withdrawnWhileClientStarts: [undefined],
+			withdrawnWhileSessionIsCreated: [model, undefined],
+			keyReplacedWhileSessionIsCreated: [model, replaced],
+		};
+		const outcomes: Record<string, unknown> = {};
+		for (const [name, registrations] of Object.entries(cases)) {
+			const clientStarted = new DeferredPromise<void>();
+			const { completions, calls, settled } = setup({ registrations, clientStarted: clientStarted.p });
+			const completion = completions.complete(model.id, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected'));
+			const runningWhileClientStarts = completions.isBusy && completions.usesModel(new Set([model.id]));
+			clientStarted.complete();
+			const error = await completion.then(() => undefined, err => err.code);
+			await settled;
+			outcomes[name] = { runningWhileClientStarts, error, calls };
+		}
+		assert.deepStrictEqual(outcomes, {
+			withdrawnWhileClientStarts: { runningWhileClientStarts: true, error: 'modelSourceUnavailable', calls: [] },
+			withdrawnWhileSessionIsCreated: { runningWhileClientStarts: true, error: 'modelSourceUnavailable', calls: ['create', 'disconnect', 'delete the session'] },
+			keyReplacedWhileSessionIsCreated: { runningWhileClientStarts: true, error: 'modelSourceUnavailable', calls: ['create', 'disconnect', 'delete the session'] },
+		});
+	});
+
+	test('sends no output cap to a Chat Completions model, as in its chats', async () => {
+		const [chatCompletions] = getCopilotModelSourceModels({ id: 'vscode.byok/copilotcli/customendpoint/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition: { requiresCredential: true, models: [{ id: 'o-reasoning', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, maxOutputTokens: 4096 }] }, credential: 'key-1' });
+		const { completions, settled, config } = setup({ registrations: [chatCompletions] });
+		await completions.complete(chatCompletions.id, { system: '', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => { });
+		await settled;
+		assert.deepStrictEqual(config()!.inference, { providers: [chatCompletions.runtimeProvider], models: [chatCompletions.runtimeModel] });
 	});
 });

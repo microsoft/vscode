@@ -1913,7 +1913,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._findSessionBySdkId(e.sessionId)?.reportByokToolsCapped(e.requestedToolCount, e.sentToolCount);
 		}));
 
-		this._modelSourceCompletions = this._register(this._instantiationService.createInstance(CopilotModelSourceCompletions, () => this._ensureClient(), this._copilotHomeService.home.fsPath));
+		// A completion already running may finish on a draining source, as a running turn does.
+		this._modelSourceCompletions = this._register(this._instantiationService.createInstance(CopilotModelSourceCompletions, () => this._ensureClient(), id => this._modelSourceModels.find(candidate => candidate.servable && candidate.id === id), this._copilotHomeService.home.fsPath));
 		// A completion holds off client restarts and the removal of its model's source until its session is deleted.
 		this._register(this._modelSourceCompletions.onDidSettle(() => {
 			this._settleModelSourceIdleWaiters();
@@ -5367,7 +5368,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		const startedAt = Date.now();
 		this._logService.trace(`[Copilot] Running a completion on ${model}, a model of a registered model source`);
-		return this._modelSourceCompletions.complete(source, request, token, () => {
+		return this._modelSourceCompletions.complete(model, request, token, () => {
 			this._onDidRejectModelSourceCredential.fire({ id: source.modelSourceId, turnStartedAt: startedAt });
 		});
 	}

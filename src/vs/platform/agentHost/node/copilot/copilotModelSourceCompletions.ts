@@ -9,9 +9,11 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { equals } from '../../../../base/common/objects.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
-import type { IAgentModelSourceCompletionRequest, IAgentModelSourceCompletionResult } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, type IAgentModelSourceCompletionRequest, type IAgentModelSourceCompletionResult } from '../../common/agent.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME } from './copilotManagedSettings.js';
 import { omitsReasoningSummary, type ICopilotModelSourceModel } from './copilotModelSources.js';
 
@@ -49,8 +51,13 @@ export class CopilotModelSourceCompletions extends Disposable {
 	/** Fires when a completion's session has been deleted. */
 	readonly onDidSettle = this._onDidSettle.event;
 
+	/**
+	 * @param _resolveModel The current registration of a model source's model, while its source can serve it: a
+	 * completion re-reads it so it never sends a credential its source no longer has.
+	 */
 	constructor(
 		private readonly _getClient: () => Promise<ICompletionClient>,
+		private readonly _resolveModel: (id: string) => ICopilotModelSourceModel | undefined,
 		private readonly _configDirectory: string,
 		@ILogService private readonly _logService: ILogService,
 	) {
@@ -73,23 +80,33 @@ export class CopilotModelSourceCompletions extends Disposable {
 	}
 
 	/**
-	 * Runs `request` on `model`. Calls `onCredentialRejected` when the model's
-	 * endpoint rejected the source's credential.
+	 * Runs `request` on the model source's model `modelId`. Calls `onCredentialRejected` when the model's endpoint
+	 * rejected the source's credential.
+	 *
+	 * @throws {@link AgentModelSourceUnavailableError} when the model's source withdrew it, or replaced its
+	 * registration, before the prompt was sent.
 	 */
-	async complete(model: ICopilotModelSourceModel, request: IAgentModelSourceCompletionRequest, token: CancellationToken, onCredentialRejected: () => void): Promise<IAgentModelSourceCompletionResult> {
+	async complete(modelId: string, request: IAgentModelSourceCompletionRequest, token: CancellationToken, onCredentialRejected: () => void): Promise<IAgentModelSourceCompletionResult> {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
-		const client = await raceCancellationError(this._getClient(), token);
-		// The session is hidden from the agent's chats before it exists.
-		const completion: IRunningCompletion = { sessionId: generateUuid(), model: model.id };
+		// Running from the start: the session is hidden from the agent's chats before it exists, and the source
+		// isn't removed while the client starts.
+		const completion: IRunningCompletion = { sessionId: generateUuid(), model: modelId };
 		this._running.add(completion);
+		let client: ICompletionClient | undefined;
 		let session: ICompletionSession | undefined;
 		const store = new DisposableStore();
 		try {
+			client = await raceCancellationError(this._getClient(), token);
+			const model = this._currentModel(modelId);
 			session = await client.createSession(getCompletionSessionConfig(completion.sessionId, model, request, this._configDirectory));
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
+			}
+			// The source may have withdrawn the model or replaced its credential while the session was created.
+			if (!equals(this._currentModel(modelId).runtimeProvider, model.runtimeProvider)) {
+				throw this._unavailable(modelId);
 			}
 			const created = session;
 			let rejected = false;
@@ -123,10 +140,22 @@ export class CopilotModelSourceCompletions extends Disposable {
 		}
 	}
 
+	private _currentModel(modelId: string): ICopilotModelSourceModel {
+		const model = this._resolveModel(modelId);
+		if (!model) {
+			throw this._unavailable(modelId);
+		}
+		return model;
+	}
+
+	private _unavailable(modelId: string): AgentModelSourceUnavailableError {
+		return new AgentModelSourceUnavailableError(localize('copilot.modelSourceCompletionWithdrawn', "The model {0} is no longer available.", modelId));
+	}
+
 	/** Deletes a completion's session without delaying its response. */
-	private _release(client: ICompletionClient, completion: IRunningCompletion, session: ICompletionSession | undefined): void {
+	private _release(client: ICompletionClient | undefined, completion: IRunningCompletion, session: ICompletionSession | undefined): void {
 		void (async () => {
-			if (!session) {
+			if (!client || !session) {
 				return;
 			}
 			try {
@@ -149,7 +178,10 @@ export class CopilotModelSourceCompletions extends Disposable {
  */
 function getCompletionSessionConfig(sessionId: string, model: ICopilotModelSourceModel, request: IAgentModelSourceCompletionRequest, configDirectory: string): CreateSessionOptions {
 	const providers = [model.runtimeProvider];
-	const models = [request.maxOutputTokens !== undefined ? { ...model.runtimeModel, maxOutputTokens: request.maxOutputTokens } : model.runtimeModel];
+	// On Chat Completions the runtime sends the cap as `max_tokens`, which reasoning models reject, so a model
+	// source's Chat Completions model gets none there, as in its chats.
+	const chatCompletions = (model.runtimeProvider.type === 'openai' || model.runtimeProvider.type === 'azure') && model.runtimeProvider.wireApi !== 'responses';
+	const models = [request.maxOutputTokens !== undefined && !chatCompletions ? { ...model.runtimeModel, maxOutputTokens: request.maxOutputTokens } : model.runtimeModel];
 	return {
 		sessionId,
 		clientName: AGENT_HOST_COPILOT_CLIENT_NAME,
