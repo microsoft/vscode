@@ -54,7 +54,8 @@ import { IChatAcceptInputOptions, IChatWidget } from '../../../browser/chat.js';
 import { IChatRequestModel } from '../../../common/model/chatModel.js';
 import { IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { TestStorageService, TestWorkspaceTrustManagementService } from '../../../../../test/common/workbenchTestServices.js';
-import { IsSessionsWindowContext } from '../../../../../common/contextkeys.js';
+import { IsSessionsWindowContext, RemoteNameContext } from '../../../../../common/contextkeys.js';
+import { WindowHasLocalFolderContext } from '../../../browser/agentSessions/agentHost/agentHostWindowFolder.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -71,7 +72,9 @@ import { ActionType } from '../../../../../../platform/agentHost/common/state/pr
 import { AgentHostChatInputPicker, getAgentHostSandboxSettingId, getConfigPickerAccessibleTriggerLabel, getConfigPickerItemHover, getConfigPickerListOptions, getConfigPickerTriggerHover, getConfigPickerTriggerLabel, isGenericConfigPickerProperty, resolveConfigChipValue } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { IChatSessionOptionsChangeEvent, IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
-import { getAgentHostPickerProperty, OpenAgentHostAutoApprovePickerAction, OpenAgentHostCodexApprovalsPickerAction, OpenAgentHostModePickerAction, OpenAgentHostPermissionModePickerAction } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.contribution.js';
+import { getAgentHostPickerProperty, OpenAgentHostAutoApprovePickerAction, OpenAgentHostFolderPickerAction, OpenAgentHostCodexApprovalsPickerAction, OpenAgentHostModePickerAction, OpenAgentHostPermissionModePickerAction } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.contribution.js';
+import { ChatAgentHostFolderChipVisible } from '../../../browser/agentSessions/agentHost/agentHostNewWorktreeToggle.js';
+import { AgentsModeActive } from '../../../browser/agentSessions/agentsModeActions.js';
 import { isAutoApproveValuePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
 import { ChatConfiguration, ChatPermissionLevel } from '../../../common/constants.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
@@ -394,6 +397,31 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			disabled: visible(false, false, SessionType.CloudSandbox),
 			local: visible(true, false, SessionType.Local),
 		}, { cloud: [OpenAgentHostModePickerAction.ID, OpenAgentHostAutoApprovePickerAction.ID], sessions: [], disabled: [], local: [] });
+	});
+
+	test('the folder chip of worktree support shows for a local agent host chat in a local single-folder window, also in Agents mode with the setting off, not for a remote agent host chat', () => {
+		const worktreeItem = MenuRegistry.getMenuItems(MenuId.ChatInputSecondary).filter(isIMenuItem)
+			.find(item => item.command.id === OpenAgentHostFolderPickerAction.ID && item.when?.keys().includes(`config.${ChatConfiguration.EditorWindowEnableWorktree}`));
+		const visible = (type: string, setting = true, agentsMode = false) => {
+			const context = new Context(0, null);
+			context.setValue(ChatContextKeys.enabled.key, true);
+			context.setValue(ChatContextKeys.chatIsAgentHostSession.key, true);
+			context.setValue(ChatContextKeys.chatSessionType.key, type);
+			context.setValue(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, setting);
+			context.setValue(WindowHasLocalFolderContext.key, true);
+			context.setValue(AgentsModeActive.key, agentsMode);
+			context.setValue(RemoteNameContext.key, '');
+			context.setValue(IsSessionsWindowContext.key, false);
+			// As the chat input sets it while the chip offers more than the folder
+			context.setValue(ChatAgentHostFolderChipVisible.key, true);
+			return !!worktreeItem?.when?.evaluate(context);
+		};
+		assert.deepStrictEqual({
+			local: visible('agent-host-copilot'),
+			off: visible('agent-host-copilot', false),
+			agentsMode: visible('agent-host-copilot', false, true),
+			remote: visible('remote-localhost__8081-copilot'),
+		}, { local: true, off: false, agentsMode: true, remote: false });
 	});
 
 	test('cloud drafts reuse the combined picker without an agent host connection', async () => {
@@ -780,6 +808,12 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 				isGenericConfigPickerProperty(property, schema, isStartedSession)
 			)
 		)), Array.from({ length: 4 }, () => [false, false, false, false, false, true]));
+	});
+
+	test('never exposes the worktree folders choice as a generic config chip', () => {
+		const schema: SessionConfigPropertySchema = { type: 'string', title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: true };
+
+		assert.deepStrictEqual([false, true].map(isStartedSession => isGenericConfigPickerProperty(SessionConfigKey.WorktreeFolders, schema, isStartedSession)), [false, false]);
 	});
 
 	test('never exposes the pull request URL as a generic config chip', () => {

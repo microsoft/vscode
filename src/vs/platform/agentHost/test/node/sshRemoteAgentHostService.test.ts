@@ -16,14 +16,15 @@ import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { join } from '../../../../base/common/path.js';
+import { isWindows } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { TelemetryConfiguration } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION, type AgentHostEndpointAddress, type IAgentHostEndpointMetadata } from '../../common/agentHostEndpointRegistry.js';
-import { isSSHAuthenticationFailedError, SSHAuthMethod, type ISSHAgentHostConfig, type ISSHConnectProgress, type ISSHEndpointSelection, type ISSHEndpointSelectionRequest, type ISSHKeyboardInteractivePrompt, type ISSHKeyboardInteractiveRequest, type ISSHResolvedConfig } from '../../common/sshRemoteAgentHost.js';
-import { SSHRemoteAgentHostMainService, makeAuthHandler, type SSHAuthAttempt } from '../../node/sshRemoteAgentHostService.js';
+import { decodeSSHConnectFailureCode, getSSHConnectFailureCode, isSSHAuthenticationFailedError, SSHAuthMethod, SSHConnectFailureCode, type ISSHAgentHostConfig, type ISSHConnectProgress, type ISSHEndpointSelection, type ISSHEndpointSelectionRequest, type ISSHKeyboardInteractivePrompt, type ISSHKeyboardInteractiveRequest, type ISSHResolvedConfig } from '../../common/sshRemoteAgentHost.js';
+import { SSHRemoteAgentHostMainService, makeAuthHandler, type SSHAuthAttempt, type SSHPasswordPromptHandler } from '../../node/sshRemoteAgentHostService.js';
 import { parseSSHGOutput } from '../../common/sshConfigParsing.js';
 import type { AnyAuthMethod, AuthenticationType, ConnectConfig } from 'ssh2';
 
@@ -204,11 +205,17 @@ class MockSSHClient {
 class KeyboardInteractiveMockSSHClient {
 	ended = false;
 	connectError: Error | undefined;
+	/** Like ssh2, report a lost connection as soon as the proxy closes its output, before the proxy exits. */
+	loseConnectionWhenProxyCloses = false;
+	/** Methods the server still offers after rejecting `none`. */
+	methodsAfterNone: AuthenticationType[] = ['keyboard-interactive'];
 	finishResponses: readonly string[] | undefined;
 	connectConfig: ConnectConfig | undefined;
 	readonly authMethods: string[] = [];
+	readonly passwords: string[] = [];
 
 	private readonly _errorListeners: Array<(err: Error) => void> = [];
+	private readonly _readyListeners: Array<() => void> = [];
 
 	on(event: 'ready', listener: () => void): this;
 	on(event: 'error', listener: (err: Error) => void): this;
@@ -216,6 +223,8 @@ class KeyboardInteractiveMockSSHClient {
 	on(event: string, listener: ((err: Error) => void) | (() => void)): this {
 		if (event === 'error') {
 			this._errorListeners.push(listener as (err: Error) => void);
+		} else if (event === 'ready') {
+			this._readyListeners.push(listener as () => void);
 		}
 		return this;
 	}
@@ -230,19 +239,30 @@ class KeyboardInteractiveMockSSHClient {
 			this.fireError(this.connectError);
 			return;
 		}
+		if (this.loseConnectionWhenProxyCloses && config.sock) {
+			config.sock.on('end', () => this.fireError(new Error('Connection lost before handshake')));
+			config.sock.resume();
+			return;
+		}
 		const authHandler = config.authHandler as ((methodsLeft: AuthenticationType[] | null, partialSuccess: boolean, callback: (next: AnyAuthMethod | false) => void) => void) | undefined;
 		const authenticate = (method: AnyAuthMethod | false) => {
 			if (method) {
 				this.authMethods.push(method.type);
 			}
 			if (method && method.type === 'none') {
-				authHandler?.(['keyboard-interactive'], false, authenticate);
+				authHandler?.(this.methodsAfterNone, false, authenticate);
 			}
 			if (method && method.type === 'keyboard-interactive') {
 				method.prompt('Keyboard', '', 'en-US', [{ prompt: 'Password: ', echo: false }], responses => {
 					this.finishResponses = responses;
 					this.fireError(new Error('All configured authentication methods failed'));
 				});
+			}
+			if (method && method.type === 'password') {
+				this.passwords.push(method.password);
+				for (const listener of this._readyListeners) {
+					listener();
+				}
 			}
 		};
 		authHandler?.(null, false, authenticate);
@@ -494,7 +514,8 @@ class KeyboardInteractiveConnectTestService extends SSHRemoteAgentHostMainServic
 	}
 
 	protected override async _buildAuthAttempts(config: ISSHAgentHostConfig): Promise<SSHAuthAttempt[]> {
-		return [{ type: 'keyboard-interactive', username: config.username }];
+		// The interactive fallbacks of `SSHAuthMethod.Agent`.
+		return [{ type: 'keyboard-interactive', username: config.username }, { type: 'password', username: config.username }];
 	}
 
 	connectSSHForTest(config: ISSHAgentHostConfig) {
@@ -566,6 +587,71 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 					message: expectedMessage, code: 'ECONNREFUSED', name: error.name,
 					log: [`[SSHRemoteAgentHost] SSH connection error: ${expectedMessage}`],
 				});
+				return true;
+			});
+		});
+	}
+
+	for (const { name, message, expectedMessage, expectedCode } of [
+		{
+			name: 'explains a server that only offers host certificates',
+			message: 'Handshake failed: no matching host key format',
+			expectedMessage: 'Handshake failed: no matching host key format. The server only offers host key types that are not supported here, such as OpenSSH host certificates. To connect, the server also needs to offer a plain host key, for example by adding ssh-ed25519 to HostKeyAlgorithms in its sshd_config.',
+			expectedCode: SSHConnectFailureCode.HostKeyFormat,
+		},
+		{
+			name: 'identifies a key exchange mismatch',
+			message: 'Handshake failed: no matching key exchange algorithm',
+			expectedMessage: 'Handshake failed: no matching key exchange algorithm',
+			expectedCode: SSHConnectFailureCode.KexAlgorithm,
+		},
+		{
+			name: 'keeps other handshake failures as reported',
+			message: 'Handshake failed: no matching cipher',
+			expectedMessage: 'Handshake failed: no matching cipher',
+			expectedCode: SSHConnectFailureCode.Handshake,
+		},
+	]) {
+		test(`SSH handshake failure: ${name}`, async () => {
+			const logService = new RecordingLogService();
+			const connecting = disposables.add(new KeyboardInteractiveConnectTestService(
+				logService, { quality, dataFolderName } as IProductService, NullTelemetryService));
+			const error = Object.assign(new Error(message), { level: 'handshake' });
+			connecting.client.connectError = error;
+
+			await assert.rejects(connecting.connectSSHForTest(makeConfig()), actual => {
+				assert.deepStrictEqual({
+					sameError: actual === error,
+					message: toErrorMessage(transformErrorFromSerialization(transformErrorForSerialization(error))),
+					code: getSSHConnectFailureCode(actual),
+					log: logService.errors,
+				}, {
+					sameError: true,
+					message: expectedMessage,
+					code: expectedCode,
+					log: [`[SSHRemoteAgentHost] SSH connection error: ${expectedMessage}`],
+				});
+				return true;
+			});
+		});
+	}
+
+	for (const { stage, execResponses, relayFails, expectedCode } of [
+		{ stage: 'remote platform detection', execResponses: [{ stdout: 'Plan9\n', code: 0 }, { stdout: 'mips\n', code: 0 }], relayFails: false, expectedCode: SSHConnectFailureCode.CliInstall },
+		{ stage: 'agent host discovery', execResponses: [...discoveryResponses([]).slice(0, 3), { stdout: '', code: 1 }], relayFails: false, expectedCode: SSHConnectFailureCode.AgentHost },
+		{ stage: 'relay creation', execResponses: discoveryResponses([makeEndpoint({ type: 'standalone', pid: 1234, instanceId: 'inst-1' })]), relayFails: true, expectedCode: SSHConnectFailureCode.Relay },
+	]) {
+		test(`records the stage of a failure during ${stage}`, async () => {
+			service.execResponses = execResponses;
+			if (relayFails) {
+				service.relayResult = new Error('connection refused');
+			}
+			await assert.rejects(service.connect(makeConfig()), (actual: Error) => {
+				// Shared-process IPC rebuilds the rejection from its name and message.
+				const received = new Error(actual.message);
+				received.name = actual.name;
+				decodeSSHConnectFailureCode(received);
+				assert.deepStrictEqual({ name: received.name, code: getSSHConnectFailureCode(received) }, { name: 'Error', code: expectedCode });
 				return true;
 			});
 		});
@@ -1412,6 +1498,30 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 		});
 	});
 
+	test('prompts for a password when the server offers password but not keyboard-interactive', async () => {
+		const passwordService = disposables.add(new KeyboardInteractiveConnectTestService(new NullLogService(), { quality, dataFolderName } as IProductService, NullTelemetryService));
+		passwordService.client.methodsAfterNone = ['publickey', 'password'];
+		const request = new DeferredPromise<ISSHKeyboardInteractiveRequest>();
+		disposables.add(passwordService.onDidRequestKeyboardInteractive(passwordRequest => request.complete(passwordRequest)));
+
+		const connectPromise = passwordService.connectSSHForTest(makeConfig({ sshConfigHost: 'test-host' }));
+		const passwordRequest = await request.p;
+		await passwordService.respondKeyboardInteractive(passwordRequest.requestId, ['secret']);
+		await connectPromise;
+
+		assert.deepStrictEqual({
+			displayHost: passwordRequest.displayHost,
+			prompts: passwordRequest.prompts,
+			authMethods: passwordService.client.authMethods,
+			passwords: passwordService.client.passwords,
+		}, {
+			displayHost: 'test-host',
+			prompts: [{ prompt: 'Enter the password for testuser@10.0.0.1.', echo: false }],
+			authMethods: ['none', 'password'],
+			passwords: ['secret'],
+		});
+	});
+
 	test('manual hosts resolve SSH configuration and release a failed proxy while authentication is pending', async () => {
 		const proxyService = disposables.add(new KeyboardInteractiveConnectTestService(new NullLogService(), { quality, dataFolderName } as IProductService, NullTelemetryService));
 		proxyService.proxyCommand = 'exit 42';
@@ -1429,6 +1539,22 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 			hasProxy: true,
 			authMethods: ['none', 'keyboard-interactive'],
 			ended: true,
+			proxyCount: 0,
+		});
+	});
+
+	(isWindows ? test.skip : test)('reports why a ProxyCommand dropped the connection when the SSH client notices first', async () => {
+		const proxyService = disposables.add(new KeyboardInteractiveConnectTestService(new NullLogService(), { quality, dataFolderName } as IProductService, NullTelemetryService));
+		proxyService.proxyCommand = 'printf "proxy failed" >&2; exec >&-; sleep 0.1; exit 42';
+		proxyService.client.loseConnectionWhenProxyCloses = true;
+		const error = await proxyService.connectSSHForTest(makeConfig({ host: 'sandbox.sbx' })).then(() => undefined, (error: Error) => error);
+		assert.deepStrictEqual({
+			message: error?.message,
+			ended: proxyService.client.ended,
+			proxyCount: proxyService.proxyCount,
+		}, {
+			message: 'Connection lost before handshake (SSH ProxyCommand exited (42): proxy failed)',
+			ended: false,
 			proxyCount: 0,
 		});
 	});
@@ -1929,8 +2055,8 @@ class AuthAttemptsTestService extends SSHRemoteAgentHostMainService {
 	agentSock: string | undefined = undefined;
 	keyFiles: Map<string, Buffer> = new Map();
 
-	async testBuildAuthAttempts(config: ISSHAgentHostConfig): Promise<SSHAuthAttempt[]> {
-		return this._buildAuthAttempts(config);
+	async testBuildAuthAttempts(config: ISSHAgentHostConfig, resolved?: ISSHResolvedConfig): Promise<SSHAuthAttempt[]> {
+		return this._buildAuthAttempts(config, resolved);
 	}
 
 	protected override _isAgentAvailable(): string | undefined {
@@ -2213,6 +2339,10 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 	const RSA = Buffer.from('rsa-key-bytes');
 	const ED = Buffer.from('ed25519-key-bytes');
 	const EXPLICIT = Buffer.from('explicit-key-bytes');
+	const interactiveFallbacks = [
+		{ type: 'keyboard-interactive', username: 'testuser' },
+		{ type: 'password', username: 'testuser' },
+	];
 
 	function sshString(value: string): Buffer {
 		const valueBuffer = Buffer.from(value, 'utf8');
@@ -2233,7 +2363,7 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 		].join('\n'));
 	}
 
-	test('Agent + no SSH_AUTH_SOCK + only id_rsa exists → publickey id_rsa, then keyboard-interactive', async () => {
+	test('Agent + no SSH_AUTH_SOCK + only id_rsa exists → publickey id_rsa, then interactive fallbacks', async () => {
 		service.agentSock = undefined;
 		service.keyFiles.set('~/.ssh/id_rsa', RSA);
 
@@ -2241,11 +2371,11 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 
 		assert.deepStrictEqual(attempts, [
 			{ type: 'publickey', username: 'testuser', key: RSA, keyPath: '~/.ssh/id_rsa' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
 	});
 
-	test('Agent + SSH_AUTH_SOCK + only id_rsa exists → agent then publickey id_rsa, then keyboard-interactive', async () => {
+	test('Agent + SSH_AUTH_SOCK + only id_rsa exists → agent then publickey id_rsa, then interactive fallbacks', async () => {
 		// This is the regression-driving case: agent is set but doesn't have
 		// the key, so we must still fall through to the on-disk default key.
 		service.agentSock = '/tmp/ssh-agent.sock';
@@ -2256,11 +2386,11 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 		assert.deepStrictEqual(attempts, [
 			{ type: 'agent', username: 'testuser', agent: '/tmp/ssh-agent.sock' },
 			{ type: 'publickey', username: 'testuser', key: RSA, keyPath: '~/.ssh/id_rsa' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
 	});
 
-	test('Agent + SSH_AUTH_SOCK + id_ed25519 and id_rsa exist → agent then both keys in default order, then keyboard-interactive', async () => {
+	test('Agent + SSH_AUTH_SOCK + id_ed25519 and id_rsa exist → agent then both keys in default order, then interactive fallbacks', async () => {
 		service.agentSock = '/tmp/ssh-agent.sock';
 		service.keyFiles.set('~/.ssh/id_ed25519', ED);
 		service.keyFiles.set('~/.ssh/id_rsa', RSA);
@@ -2271,19 +2401,47 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 			{ type: 'agent', username: 'testuser', agent: '/tmp/ssh-agent.sock' },
 			{ type: 'publickey', username: 'testuser', key: ED, keyPath: '~/.ssh/id_ed25519' },
 			{ type: 'publickey', username: 'testuser', key: RSA, keyPath: '~/.ssh/id_rsa' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
 	});
 
-	test('Agent + SSH_AUTH_SOCK + no default keys → agent then keyboard-interactive', async () => {
+	test('Agent + SSH_AUTH_SOCK + no default keys → agent then interactive fallbacks', async () => {
 		service.agentSock = '/tmp/ssh-agent.sock';
 
 		const attempts = await service.testBuildAuthAttempts(makeConfig({ authMethod: SSHAuthMethod.Agent }));
 
 		assert.deepStrictEqual(attempts, [
 			{ type: 'agent', username: 'testuser', agent: '/tmp/ssh-agent.sock' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
+	});
+
+	test('Agent skips methods that SSH config disables or does not prefer', async () => {
+		service.agentSock = '/tmp/ssh-agent.sock';
+		const encrypted = openSSHPrivateKeyWithCipher('aes256-ctr');
+		service.keyFiles.set('~/.ssh/id_ed25519', encrypted);
+		const build = (sshGOutput: string) => service.testBuildAuthAttempts(makeConfig({ authMethod: SSHAuthMethod.Agent }), parseSSHGOutput(sshGOutput));
+		const keys = [
+			{ type: 'agent', username: 'testuser', agent: '/tmp/ssh-agent.sock' },
+			{ type: 'publickey', username: 'testuser', key: encrypted, keyPath: '~/.ssh/id_ed25519', encrypted: true },
+		];
+		const keyboardInteractive = { type: 'keyboard-interactive', username: 'testuser' };
+
+		assert.deepStrictEqual({
+			pubkeyDisabled: await build('pubkeyauthentication false\npreferredauthentications gssapi-with-mic,hostbased,publickey,keyboard-interactive,password'),
+			publickeyNotPreferred: await build('pubkeyauthentication true\npreferredauthentications keyboard-interactive,password'),
+			passwordPreferred: await build('pubkeyauthentication true\npreferredauthentications password'),
+			publickeyPreferredLast: await build('pubkeyauthentication true\npreferredauthentications keyboard-interactive,publickey'),
+			passwordDisabled: await build('passwordauthentication no\npreferredauthentications gssapi-with-mic,hostbased,publickey,keyboard-interactive,password'),
+			defaults: await build('pubkeyauthentication true\npasswordauthentication yes\npreferredauthentications gssapi-with-mic,hostbased,publickey,keyboard-interactive,password'),
+		}, {
+			pubkeyDisabled: interactiveFallbacks,
+			publickeyNotPreferred: interactiveFallbacks,
+			passwordPreferred: interactiveFallbacks,
+			publickeyPreferredLast: [...keys, keyboardInteractive],
+			passwordDisabled: [...keys, keyboardInteractive],
+			defaults: [...keys, ...interactiveFallbacks],
+		});
 	});
 
 	test('Agent + IdentityAgent uses configured agent endpoint before default keys', async () => {
@@ -2298,7 +2456,7 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 		assert.deepStrictEqual(attempts, [
 			{ type: 'agent', username: 'testuser', agent: '//./pipe/pageant.user.1234' },
 			{ type: 'publickey', username: 'testuser', key: RSA, keyPath: '~/.ssh/id_rsa' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
 	});
 
@@ -2312,7 +2470,7 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 
 		assert.deepStrictEqual(attempts, [
 			{ type: 'agent', username: 'testuser', agent: '/tmp/ssh-agent.sock' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
 	});
 
@@ -2324,12 +2482,10 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 			identityAgent: 'none',
 		}));
 
-		assert.deepStrictEqual(attempts, [
-			{ type: 'keyboard-interactive', username: 'testuser' },
-		]);
+		assert.deepStrictEqual(attempts, interactiveFallbacks);
 	});
 
-	test('Agent + explicit privateKeyPath + SSH_AUTH_SOCK + id_rsa → agent first, then explicit, id_rsa, keyboard-interactive', async () => {
+	test('Agent + explicit privateKeyPath + SSH_AUTH_SOCK + id_rsa → agent first, then explicit, id_rsa, interactive fallbacks', async () => {
 		service.agentSock = '/tmp/ssh-agent.sock';
 		service.keyFiles.set('/some/explicit/key', EXPLICIT);
 		service.keyFiles.set('~/.ssh/id_rsa', RSA);
@@ -2343,11 +2499,11 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 			{ type: 'agent', username: 'testuser', agent: '/tmp/ssh-agent.sock' },
 			{ type: 'publickey', username: 'testuser', key: EXPLICIT, keyPath: '/some/explicit/key' },
 			{ type: 'publickey', username: 'testuser', key: RSA, keyPath: '~/.ssh/id_rsa' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
 	});
 
-	test('Agent + explicit privateKeyPath that matches a default → explicit added once, then keyboard-interactive', async () => {
+	test('Agent + explicit privateKeyPath that matches a default → explicit added once, then interactive fallbacks', async () => {
 		// When the user pins ~/.ssh/id_rsa explicitly, we shouldn't end up
 		// with the same key twice in the queue.
 		service.agentSock = undefined;
@@ -2360,7 +2516,7 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 
 		assert.deepStrictEqual(attempts, [
 			{ type: 'publickey', username: 'testuser', key: RSA, keyPath: '~/.ssh/id_rsa' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
 	});
 
@@ -2381,7 +2537,7 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 		assert.deepStrictEqual(attempts, [
 			{ type: 'agent', username: 'testuser', agent: '/tmp/ssh-agent.sock' },
 			{ type: 'publickey', username: 'testuser', key: ED, keyPath: '~/.ssh/id_ed25519' },
-			{ type: 'keyboard-interactive', username: 'testuser' },
+			...interactiveFallbacks,
 		]);
 	});
 
@@ -2553,5 +2709,29 @@ suite('SSHRemoteAgentHostMainService - makeAuthHandler', () => {
 		assert.deepStrictEqual(calls, [
 			{ type: 'publickey', username: 'u', key: KEY, passphrase: 'passphrase' },
 		]);
+	});
+
+	test('password without a configured value prompts for it when the server does not offer keyboard-interactive', () => {
+		const fallbacks: SSHAuthAttempt[] = [
+			{ type: 'keyboard-interactive', username: 'u' },
+			{ type: 'password', username: 'u' },
+		];
+		const run = (attempts: SSHAuthAttempt[], passwordHandler?: SSHPasswordPromptHandler) => {
+			const calls: Array<object | false> = [];
+			makeAuthHandler(attempts, new NullLogService(), undefined, undefined, passwordHandler)(['publickey', 'password'], false, next => calls.push(next));
+			return calls;
+		};
+
+		assert.deepStrictEqual({
+			answered: run(fallbacks, finish => finish('secret')),
+			cancelled: run(fallbacks, finish => finish(undefined)),
+			noHandler: run(fallbacks),
+			configured: run([{ type: 'password', username: 'u', password: 'pw' }]),
+		}, {
+			answered: [{ type: 'password', username: 'u', password: 'secret' }],
+			cancelled: [false],
+			noHandler: [false],
+			configured: [{ type: 'password', username: 'u', password: 'pw' }],
+		});
 	});
 });

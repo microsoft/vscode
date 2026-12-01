@@ -248,6 +248,30 @@ suite('Sessions - Session View', () => {
 		});
 	});
 
+	test('a selection for the new chat the user saw is neither read nor made while the view is hidden, such as behind a custom view', () => {
+		const selected: string[] = [];
+		const view: SessionView = Object.assign(Object.create(SessionView.prototype), {
+			_isPartVisible: true,
+			_isLeafVisible: true,
+			_standaloneView: { get: () => undefined },
+			_preparationView: constObservable(undefined),
+			_groupsView: {
+				getWorkspaceSelectionId: () => 7,
+				selectWorkspace: (folder: URI) => { selected.push(folder.path); return 'applied'; },
+			},
+		});
+		const folder = URI.file('/work/new');
+		const read = () => ({ id: view.getWorkspaceSelectionId(), expecting: view.selectWorkspace(folder, { expectedSelectionId: 7 }), plain: view.selectWorkspace(folder) });
+		const shown = read();
+		Reflect.set(view, '_isPartVisible', false);
+
+		assert.deepStrictEqual({ shown, hidden: read(), selected }, {
+			shown: { id: 7, expecting: 'applied', plain: 'applied' },
+			hidden: { id: undefined, expecting: 'notReady', plain: 'applied' },
+			selected: ['/work/new', '/work/new', '/work/new'],
+		});
+	});
+
 	test('forwards effective visibility (part and grid leaf) to the hosted chat view', () => {
 		const forwarded: boolean[] = [];
 		// Created from the prototype so the internal visibility helpers are present.
@@ -554,7 +578,7 @@ suite('Sessions - Session View', () => {
 			_headerHeight: observableValue('headerHeight', 0),
 			_isActive: true,
 			element,
-			themeService: { getColorTheme: () => ({ getColor: () => undefined }) },
+			themeService: { getColorTheme: () => ({ getColor: () => undefined, defines: () => false }) },
 			_groupsView: { setSessionActive: () => { } },
 			_standaloneView: { get: () => undefined },
 			_preparationView: constObservable(undefined),

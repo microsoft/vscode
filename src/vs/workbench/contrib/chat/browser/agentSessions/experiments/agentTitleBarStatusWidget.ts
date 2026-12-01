@@ -362,7 +362,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 				attentionCount: attentionNeededSessions.length,
 				attentionText,
 				label,
-				folderLocation: this._windowTitle.folderLocationInfo ? { description: this._windowTitle.folderLocationInfo.description, icon: this._windowTitle.folderLocationInfo.icon?.id } : undefined,
+				folderLocation: this._windowTitle.folderLocationInfo ? { label: this._windowTitle.folderLocationInfo.label, description: this._windowTitle.folderLocationInfo.description, icon: this._windowTitle.folderLocationInfo.icon?.id } : undefined,
+				isEmptyWindowInAgentsMode: this._windowTitle.isEmptyWindowInAgentsMode,
 				isFilteredToUnread,
 				isFilteredToInProgress,
 				isFilteredToNeedsInput,
@@ -565,14 +566,16 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		// While the folder is at an alternate location, the label shows the location layout
 		const folderLocation = !isCompactMode && progressText ? undefined : this._windowTitle.folderLocationInfo;
 		const commandCenterLabel = disposables.add(this.instantiationService.createInstance(CommandCenterLabel, label, getDefaultHoverDelegate('mouse')));
-		const showLabel = (text: string, location: IFolderLocation | undefined) => {
-			commandCenterLabel.update(text, location);
-			// The button's own name overrides its descendants, so it has to carry the location
-			inputArea.setAttribute('aria-label', location
-				? localize('openQuickAccessAtFolderLocation', "Open Quick Access, {0}", label.getAttribute('aria-label') ?? text)
+		const isEmptyWindowInAgentsMode = this._windowTitle.isEmptyWindowInAgentsMode;
+		const showLabel = (text: string, location: IFolderLocation | undefined, showEmptyWindow: boolean) => {
+			commandCenterLabel.update(text, location, showEmptyWindow);
+			// The button's own name overrides its descendants, so it has to carry the location and the empty window
+			const labelAriaLabel = label.getAttribute('aria-label');
+			inputArea.setAttribute('aria-label', labelAriaLabel
+				? localize('openQuickAccessAtFolderLocation', "Open Quick Access, {0}", labelAriaLabel)
 				: localize('openQuickAccess', "Open Quick Access"));
 		};
-		showLabel(defaultLabel, folderLocation);
+		showLabel(defaultLabel, folderLocation, isEmptyWindowInAgentsMode);
 		inputArea.appendChild(label);
 
 		if (isCompactMode) {
@@ -598,14 +601,14 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 				disposables.add(addDisposableListener(inputArea, EventType.MOUSE_ENTER, () => {
 					reset(leftIcon, renderIcon(Codicon.searchSparkle));
 					leftIcon.classList.remove('has-attention');
-					showLabel(hoverLabel, undefined);
+					showLabel(hoverLabel, undefined, false);
 					label.classList.remove('has-progress');
 					sendIcon.classList.remove('hidden');
 				}));
 
 				disposables.add(addDisposableListener(inputArea, EventType.MOUSE_LEAVE, () => {
 					reset(leftIcon, renderIcon(Codicon.searchSparkle));
-					showLabel(defaultLabel, folderLocation);
+					showLabel(defaultLabel, folderLocation, isEmptyWindowInAgentsMode);
 					sendIcon.classList.add('hidden');
 				}));
 			}

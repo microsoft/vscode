@@ -3,8 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { stubChatViewHostServiceDependencies } from '../../common/chatViewSessionsListServiceTestUtils.js';
 import assert from 'assert';
 import { stub } from 'sinon';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -14,7 +17,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
-import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { ACTIVE_GROUP, IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { ChatViewId, ChatViewPaneTarget, IChatWidget, IChatWidgetViewContext, IQuickChatService } from '../../../browser/chat.js';
 import { IChatViewHost, IChatViewHostService } from '../../../browser/chatViewHost.js';
@@ -39,7 +42,8 @@ suite('ChatWidgetService', () => {
 		instantiationService.stub(IViewDescriptorService, {});
 		instantiationService.stub(IWorkbenchLayoutService, {});
 		instantiationService.stub(IProgressService, {});
-		instantiationService.stub(IChatViewHostService, instantiationService.createInstance(ChatViewHostService));
+		stubChatViewHostServiceDependencies(instantiationService);
+		instantiationService.stub(IChatViewHostService, store.add(instantiationService.createInstance(ChatViewHostService)));
 	}
 
 	test('only input-request routing prefers the full session over Inbox, preserving the submitting input context', () => {
@@ -218,15 +222,16 @@ suite('ChatWidgetService', () => {
 			const oldWidget = createWidget(session);
 			const emptyOldWidget = createWidget(undefined);
 			const hostWidget = upcastPartial<IChatWidget>({});
-			const view = { widget: oldWidget, focus: () => calls.push('view.focus'), loadSession: async () => { calls.push('view.loadSession'); } };
+			const view = { widget: oldWidget, shownSession: constObservable(undefined), focus: () => calls.push('view.focus'), loadSession: async () => { calls.push('view.loadSession'); }, reportShown: (_resource: URI, reason: string) => calls.push(`view.reportShown ${reason}`) };
 			instantiationService.stub(IEditorGroupsService, { groups: [] });
 			instantiationService.stub(IViewsService, {
+				onDidChangeViewVisibility: Event.None,
 				getViewWithId: (() => view) as unknown as IViewsService['getViewWithId'],
 				openView: (async (id: string) => { calls.push(`openView ${id}`); return view; }) as unknown as IViewsService['openView'],
 			});
 			instantiationService.stub(IQuickChatService, { sessionResource: undefined });
 			instantiationService.stub(ILayoutService, {});
-			instantiationService.stub(IEditorService, {});
+			instantiationService.stub(IEditorService, { openEditor: async () => { calls.push('editor.openEditor'); return undefined; } });
 			instantiationService.stub(IChatService, { acquireExistingSession: () => undefined });
 			instantiationService.stub(ILogService, new NullLogService());
 			stubChatViewHostService(instantiationService);
@@ -235,12 +240,32 @@ suite('ChatWidgetService', () => {
 			return { calls, service, hostService, oldWidget, emptyOldWidget, hostWidget };
 		}
 
+		test('does not open a stale editor when a move is cancelled while clearing its source widget', async () => {
+			const { calls, service, oldWidget } = setUp();
+			const clearStarted = new DeferredPromise<void>();
+			const finishClear = new DeferredPromise<void>();
+			const clear = async () => {
+				await clearStarted.complete();
+				await finishClear.p;
+			};
+			store.add(service.register({ ...oldWidget, clear }));
+			const cts = store.add(new CancellationTokenSource());
+			const move = service.openSession(session, ACTIVE_GROUP, { pinned: true }, cts.token);
+			await clearStarted.p;
+			cts.cancel();
+			await finishClear.complete();
+
+			assert.deepStrictEqual({ widget: await move, calls }, { widget: undefined, calls: [] });
+		});
+
 		test('a Chat view that still holds the session is not shown or returned instead of what the replacement host shows', async () => {
 			const { calls, service, hostService, oldWidget, hostWidget } = setUp();
-			store.add(hostService.registerHost(upcastPartial<IChatViewHost>({
-				reveal: async () => { calls.push('host.reveal'); return hostWidget; },
-				openSession: async () => { calls.push('host.openSession'); return hostWidget; },
-			})));
+			store.add(hostService.register({
+				host: upcastPartial<IChatViewHost>({
+					reveal: async () => { calls.push('host.reveal'); return hostWidget; },
+					openSession: async () => { calls.push('host.openSession'); return hostWidget; },
+				})
+			}));
 			const registration = service.register(oldWidget);
 			store.add(registration);
 
@@ -261,9 +286,11 @@ suite('ChatWidgetService', () => {
 
 		test('a Chat view widget without a session is revealed by the replacement host, which may show none', async () => {
 			const { calls, service, hostService, emptyOldWidget } = setUp();
-			store.add(hostService.registerHost(upcastPartial<IChatViewHost>({
-				reveal: async () => { calls.push('host.reveal'); return undefined; },
-			})));
+			store.add(hostService.register({
+				host: upcastPartial<IChatViewHost>({
+					reveal: async () => { calls.push('host.reveal'); return undefined; },
+				})
+			}));
 
 			const revealed = await service.reveal(emptyOldWidget);
 
@@ -275,7 +302,7 @@ suite('ChatWidgetService', () => {
 
 			const widget = await service.openSession(session);
 
-			assert.deepStrictEqual({ shown: widget === oldWidget, calls }, { shown: true, calls: [`openView ${ChatViewId}`, 'view.focus'] });
+			assert.deepStrictEqual({ shown: widget === oldWidget, calls }, { shown: true, calls: [`openView ${ChatViewId}`, 'view.focus', 'view.reportShown open'] });
 		});
 	});
 });

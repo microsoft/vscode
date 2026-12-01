@@ -11,7 +11,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry, IWorkbenchContribution } from '../../../common/contributions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-import { IWorkspaceContextService, IWorkspace, isWorkspace, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier, WORKSPACE_EXTENSION, isUntitledWorkspace, isTemporaryWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspace, isWorkspace, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier, WORKSPACE_EXTENSION, isUntitledWorkspace, isTemporaryWorkspace, WorkbenchMode } from '../../../../platform/workspace/common/workspace.js';
 import { basenameOrAuthority, basename, dirname, joinPath } from '../../../../base/common/resources.js';
 import { tildify, getPathLabel } from '../../../../base/common/labels.js';
 import { ILabelService, ResourceLabelFormatter, ResourceLabelFormatting, IFormatterChangeEvent, Verbosity, ResourceLabelTemplateFormatter, IWorkspaceLabelDecorator } from '../../../../platform/label/common/label.js';
@@ -406,12 +406,27 @@ export class LabelService extends Disposable implements ILabelService {
 
 	getWorkspaceLabel(workspace: IWorkspace | IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | URI, options?: { verbose?: Verbosity; withLocation?: boolean }): string {
 		if (isWorkspace(workspace)) {
+			// The Agents window's workspace is labeled like a folder window when exactly one folder is mounted, and by its
+			// name otherwise, if it has one: its workspace file never names it. The name is the one the workspace was given
+			// for its folders (see IWorkspaceEditingService.setWorkspaceName), else its default name. The folder is labeled
+			// by the name the folder was mounted with. Re-mounting the folder with another name updates it and fires the
+			// workspace folders change event with the folder in `changed`. An editor window in Agents mode shows a real
+			// workspace, which is labeled as in any other window.
+			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents && this.uriIdentityService.extUri.isEqual(workspace.configuration ?? undefined, this.environmentService.agentSessionsWorkspace)) {
+				if (workspace.folders.length === 1) {
+					const folder = workspace.folders[0];
+					return this.withFolderLocation(folder.uri, this.doGetSingleFolderWorkspaceLabel(folder.uri, options, folder.name), options);
+				}
+				return workspace.name ?? '';
+			}
+
 			const identifier = toWorkspaceIdentifier(workspace);
 			if (isSingleFolderWorkspaceIdentifier(identifier) || isWorkspaceIdentifier(identifier)) {
 				return this.getWorkspaceLabel(identifier, options);
 			}
 
-			return '';
+			// A workspace without a folder or a workspace file is labeled by its name, if it has one (e.g. the Agents workspace)
+			return workspace.name ?? '';
 		}
 
 		// Workspace: Single Folder (as URI)
@@ -498,7 +513,7 @@ export class LabelService extends Disposable implements ILabelService {
 		});
 	}
 
-	private doGetSingleFolderWorkspaceLabel(folderUri: URI, options?: { verbose?: Verbosity }): string {
+	private doGetSingleFolderWorkspaceLabel(folderUri: URI, options?: { verbose?: Verbosity }, name?: string): string {
 		let label: string;
 		switch (options?.verbose) {
 			case Verbosity.LONG:
@@ -507,7 +522,7 @@ export class LabelService extends Disposable implements ILabelService {
 			case Verbosity.SHORT:
 			case Verbosity.MEDIUM:
 			default:
-				label = basename(folderUri) || posix.sep;
+				label = name || basename(folderUri) || posix.sep;
 				break;
 		}
 

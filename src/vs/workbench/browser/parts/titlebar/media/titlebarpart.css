@@ -207,15 +207,14 @@
 	text-overflow: ellipsis;
 }
 
-/* Alternate folder location: icon, name and branch-style description */
+/* Alternate folder location: name and the location's icon and label */
 .monaco-workbench .part.titlebar .command-center .command-center-quick-pick .search-label.has-folder-location {
 	display: flex;
 	align-items: center;
 	gap: 4px;
 }
 
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-name-group,
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-branch-group {
+.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-group {
 	display: flex;
 	align-items: center;
 	gap: 4px;
@@ -223,16 +222,43 @@
 }
 
 .monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-name,
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-branch {
+.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-label {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-icon,
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-branch-icon {
+.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-icon {
 	flex-shrink: 0;
 	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+/* Empty window in Agents mode: the Agents window's icon before the label, as on the title bar's Open in Agents Window button */
+.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .search-label.has-agents-window-icon {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .command-center-label-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .agents-window-icon {
+	flex-shrink: 0;
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .agents-window-logo {
+	width: 14px;
+	height: 14px;
+	background-image: url('../../../../../sessions/browser/media/sessions-icon.svg');
+	background-repeat: no-repeat;
+	background-position: center center;
+	background-size: contain;
+	filter: grayscale(1);
 }
 
 /* Compact mode: left-aligned label, no icon, full width */
@@ -445,6 +471,10 @@
 
 .monaco-workbench .part.titlebar > .titlebar-container > .titlebar-right > .center-adjacent-toolbar-container {
 	margin-right: auto;
+}
+
+.monaco-workbench .part.titlebar > .titlebar-container > .titlebar-right > .center-adjacent-toolbar-container:not(.has-no-actions):not(.overflowing) {
+	margin-left: calc(0px - var(--vscode-spacing-size60));
 }
 
 .monaco-workbench .part.titlebar > .titlebar-container > .titlebar-right > .update-toolbar-container {

@@ -343,6 +343,15 @@ suite('Agent host _meta readers', () => {
 			assert.deepStrictEqual(result, {});
 		});
 
+		test('reads a trimmed MCP server display name and drops invalid ones', () => {
+			assert.deepStrictEqual([' Slack ', '   ', 42, 'x'.repeat(257)].map(value => readToolCallMeta(toolCall({ 'vscode.mcpServerDisplayName': value }))), [
+				{ 'vscode.mcpServerDisplayName': 'Slack' },
+				{},
+				{},
+				{},
+			]);
+		});
+
 		test('reads valid tool-search candidates and drops malformed corpora', () => {
 			const candidates = [{ name: 'everything-get-sum', description: 'Adds numbers' }];
 			assert.deepStrictEqual(readToolCallMeta(toolCall({ toolSearchCandidates: candidates })), { toolSearchCandidates: candidates });
@@ -404,6 +413,21 @@ suite('Agent host _meta readers', () => {
 				emptyModel: readAgentSystemNotificationMeta({ _meta: { 'vscode.chat.fusionModel': '' } }).fusionModel,
 				invalidModel: readAgentSystemNotificationMeta({ _meta: { 'vscode.chat.fusionModel': 1 } }).fusionModel,
 			}, {
+				emptyModel: undefined,
+				invalidModel: undefined,
+			});
+		});
+
+		test('round trips the fallback model of a failed Fusion routing and drops malformed values', () => {
+			const fallbackModel = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).fusionFallbackModel;
+			assert.deepStrictEqual({
+				roundTrip: fallbackModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded', fusionFallbackModel: 'claude-opus-5.5' })),
+				absent: fallbackModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded' })),
+				emptyModel: fallbackModel({ 'vscode.chat.fusionFallbackModel': '' }),
+				invalidModel: fallbackModel({ 'vscode.chat.fusionFallbackModel': 1 }),
+			}, {
+				roundTrip: 'claude-opus-5.5',
+				absent: undefined,
 				emptyModel: undefined,
 				invalidModel: undefined,
 			});
