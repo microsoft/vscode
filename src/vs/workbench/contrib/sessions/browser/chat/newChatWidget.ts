@@ -2975,7 +2975,7 @@ export class NewChatWidget extends Disposable {
 				when: FOCUS_NEW_SESSION_WORKSPACE_PICKER_WHEN,
 				enabled: constObservable(true),
 			},
-			icon: selectsRepository ? Codicon.repo : Codicon.project,
+			icon: selectsRepository ? Codicon.repo : Codicon.folder,
 			reflectsWorkspace: true,
 			clearable: derived(this, reader => canOptOut.read(reader) && this._workspaceOptOutEnabled.read(reader)),
 			attachesContext: false,
