@@ -200,8 +200,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13(tslib@2.8.1)
       '@microsoft/copilot-sdk':
-        specifier: 2.0.5
-        version: 2.0.5
+        specifier: 2.0.6-preview.0
+        version: 2.0.6-preview.0
       '@microsoft/dev-tunnels-connections':
         specifier: ^1.3.61
         version: 1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)
@@ -2376,7 +2376,7 @@ packages:
       zod: ^4.0.0
 
   '@anthropic-ai/sdk@0.82.0':
-    resolution: {integrity: sha512-xdHTjL1GlUlDugHq/I47qdOKp/ROPvuHl7ROJCgUQigbvPu7asf9KcAcU1EqdrP2LuVhEKaTs7Z+ShpZDRzHdQ==}
+    resolution: {integrity: sha1-aOmT11vfA6jYtsKJZGS/Rg1zX78=}
     hasBin: true
     peerDependencies:
       zod: ^3.25.0 || ^4.0.0
@@ -2435,7 +2435,7 @@ packages:
     engines: {node: '>=18.0.0'}
 
   '@azure/core-http-compat@2.4.0':
-    resolution: {integrity: sha512-f1P96IB399YiN2ARYHP7EpZi3Bf3wH4SN2lGzrw7JVwm7bbsVYtf2iKSBwTywD2P62NOPZGHFSZi+6jjb75JuA==}
+    resolution: {integrity: sha1-KDIvMX60bWJdfRi7DrAsJlT13hs=}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       '@azure/core-client': ^1.10.0
@@ -2518,7 +2518,7 @@ packages:
     engines: {node: '>=0.8.0'}
 
   '@azure/msal-node-extensions@5.3.2':
-    resolution: {integrity: sha512-cVfVJ55aACkzFe3+ol72W8iEtGVODcSIeBEQM9qFSz0bqbN6B/JyNcbNgFXmuVg8dZCCN3ARkvTyikESMetA+A==}
+    resolution: {integrity: sha1-GlfR+z1vMvJRpWFMcmihZA0B1Bc=}
     engines: {node: '>=20'}
 
   '@azure/msal-node-runtime@0.20.1':
@@ -2652,21 +2652,21 @@ packages:
     engines: {node: '>=20.19.0'}
 
   '@csstools/css-calc@3.1.1':
-    resolution: {integrity: sha512-HJ26Z/vmsZQqs/o3a6bgKslXGFAungXGbinULZO3eMsOyNJHeBBZfup5FiZInOghgoM4Hwnmw+OgbJCNg1wwUQ==}
+    resolution: {integrity: sha1-eLSUmW2sQaAnl9zKGKw7RtJbP9c=}
     engines: {node: '>=20.19.0'}
     peerDependencies:
       '@csstools/css-parser-algorithms': ^4.0.0
       '@csstools/css-tokenizer': ^4.0.0
 
   '@csstools/css-color-parser@4.0.2':
-    resolution: {integrity: sha512-0GEfbBLmTFf0dJlpsNU7zwxRIH0/BGEMuXLTCvFYxuL1tNhqzTbtnFICyJLTNK4a+RechKP75e7w42ClXSnJQw==}
+    resolution: {integrity: sha1-wn4Do3cNA1LbktZo1t3kJ6N4WeU=}
     engines: {node: '>=20.19.0'}
     peerDependencies:
       '@csstools/css-parser-algorithms': ^4.0.0
       '@csstools/css-tokenizer': ^4.0.0
 
   '@csstools/css-parser-algorithms@4.0.0':
-    resolution: {integrity: sha512-+B87qS7fIG3L5h3qwJ/IFbjoVoOe/bpOdh9hAjXbvx0o8ImEmUsGXN0inFOnk2ChCFgqkkGFQ+TpM5rbhkKe4w==}
+    resolution: {integrity: sha1-4cZdwJN4tC8moRH8p/cHX8LCYWQ=}
     engines: {node: '>=20.19.0'}
     peerDependencies:
       '@csstools/css-tokenizer': ^4.0.0
@@ -3066,7 +3066,7 @@ packages:
     resolution: {integrity: sha512-1Ih4WTWyw0+lKyFMcBHGbb5U5FtuHJuujoyyr5zTaWS5EYMeT6Jb2AuDeftsCsEuchO+mM2ij5+q9crhydzLhQ==}
 
   '@floating-ui/devtools@0.2.1':
-    resolution: {integrity: sha512-8PHJLbD6VhBh+LJ1uty/Bz30qs02NXCE5u8WpOhSewlYXUWl03GNXknr9AS2yaAWJEQaY27x7eByJs44gODBcw==}
+    resolution: {integrity: sha1-PoAj4J7eJzp6pCbnkR89rGMAJMU=}
     peerDependencies:
       '@floating-ui/dom': '>=1.5.4'
 
@@ -3089,7 +3089,7 @@ packages:
       react-dom: '>=16.8.0'
 
   '@floating-ui/react@0.27.19':
-    resolution: {integrity: sha512-31B8h5mm8YxotlE7/AU/PhNAl8eWxAmjL/v2QOxroDNkTFLk3Uu82u63N3b6TXa4EGJeeZLVcd/9AlNlVqzeog==}
+    resolution: {integrity: sha1-2NXYlbfLl9rDcL+/VfPmMIeP3x8=}
     peerDependencies:
       react: '>=17.0.0'
       react-dom: '>=17.0.0'
@@ -3662,7 +3662,7 @@ packages:
     engines: {node: '>=10.13.0'}
 
   '@headlessui/react@2.2.10':
-    resolution: {integrity: sha512-5pVLNK9wlpxTUTy9GpgbX/SdcRh+HBnPktjM2wbiLTH4p+2EPHBO1aoSryUCuKUIItdDWO9ITlhUL8UnUN/oIA==}
+    resolution: {integrity: sha1-rWkliry57+onpLN+BujJyv05ymM=}
     engines: {node: '>=10'}
     peerDependencies:
       react: ^18 || ^19 || ^19.0.0-rc
@@ -3678,7 +3678,7 @@ packages:
     resolution: {integrity: sha512-TX+RrahcrMAPdJAE4V3rD2rggHJHJ/jJoedx7vmDVBn8/NQRhXLc+9OqXQAu28toiSP5p9cJ77bVcrv1xr4Mmg==}
 
   '@hono/node-server@1.19.17':
-    resolution: {integrity: sha512-dSneS5qhiauZWGDCeK4o695Xd9nUNjviSZCMQrj10eetr8Uln1ucn6bbphOM6UynAMMtNIzZNSpL9vnASJwrPQ==}
+    resolution: {integrity: sha1-mb2GJc266CZSoTXHE2PNYyL65IM=}
     engines: {node: '>=18.14.1'}
     peerDependencies:
       hono: ^4
@@ -3791,23 +3791,23 @@ packages:
     engines: {node: '>= 14.0.0'}
 
   '@koa/router@15.6.0':
-    resolution: {integrity: sha512-iEOXlvGIBqSNkGXrg0XtMARAOm5zA24oedXxiTGEkrD4JgwVjfRDddCQvW1s4WEcwDYvyecRbf8BikXsuEEj8w==}
+    resolution: {integrity: sha1-fhP4goskECZ2AzszQ+gl7ytdVxs=}
     engines: {node: '>= 20'}
     peerDependencies:
       koa: ^2.0.0 || ^3.0.0
 
   '@koromix/koffi-android-arm64@3.2.1':
-    resolution: {integrity: sha512-1pJQ4jnZlUJduK9u9DC5CGy3aOgDUPvIXpNb6syV3+Dh5Q/ugezAIGCqvY+w+1mgXsve0pd0NVvJRjdZNHQ6MA==}
+    resolution: {integrity: sha1-Lc55jTZp0re1bpwCqKaidKvWx8Y=}
     cpu: [arm64]
     os: [android]
 
   '@koromix/koffi-android-x64@3.2.1':
-    resolution: {integrity: sha512-HH40xGh3gVQifjOBnhwT2tECC0lL1lYe+nxHvWNSzxDIyQNcVPXg38ta7vuONRFpD+uIrw7fqGYLzbZIagkVcg==}
+    resolution: {integrity: sha1-TQr8uvZgQjEKwbOs8sWMb/6XN0M=}
     cpu: [x64]
     os: [android]
 
   '@koromix/koffi-darwin-arm64@3.2.1':
-    resolution: {integrity: sha512-Vj4h+xcjc5+Cn0DhPHjgRX4omKAv96Kehtcd+1YgYuY2W7FvQn9vS+3SmzVwhC5Qmg9bIwUZObYQ8T/4hBqQqA==}
+    resolution: {integrity: sha1-IP1RZvBGbrn1lplQbLeK8cUgfQk=}
     cpu: [arm64]
     os: [darwin]
 
@@ -3817,17 +3817,17 @@ packages:
     os: [darwin]
 
   '@koromix/koffi-freebsd-arm64@3.2.1':
-    resolution: {integrity: sha512-qj+f1s2e6vULaUG1cdlTcCXmunCq2t+rjxku1+esaMIqVnHpOwj0QzPuInG0AFdXjwBNQhyVR/HpDj8daEwwsQ==}
+    resolution: {integrity: sha1-0+Tp8iGTKchvN7woVoXriVpSgb0=}
     cpu: [arm64]
     os: [freebsd]
 
   '@koromix/koffi-freebsd-ia32@3.2.1':
-    resolution: {integrity: sha512-6olHb1Qfgai0jjs6ddlDDD0ZfsCxy7SPi8rMRpuYQWH0qhgtyQu82hw5b1p7z+TJ0zZP3ZeQQ6l+U/MlM1ICHQ==}
+    resolution: {integrity: sha1-hphgO4/QJ8Hs9tw6rX303Bbv398=}
     cpu: [ia32]
     os: [freebsd]
 
   '@koromix/koffi-freebsd-x64@3.2.1':
-    resolution: {integrity: sha512-Dikhw1ySYNVMkmeFvFVjnU5Wdk6mffNoOjJxm9bTG96vg7OlemylxqdEven47R1YJ3yzNVJn/MlQ207ORWfi2w==}
+    resolution: {integrity: sha1-hROyr0V+Jtl+gNNPY8vwBjhzBYY=}
     cpu: [x64]
     os: [freebsd]
 
@@ -3837,52 +3837,52 @@ packages:
     os: [linux]
 
   '@koromix/koffi-linux-arm@3.2.1':
-    resolution: {integrity: sha512-OfwUwZylidq95wQKp6ClInULrfB2giu7dqM6Rhe0zAe6lES5I2SXNw15T9+GnRHk3/9hKT2XZ37OZLaKSyWNLA==}
+    resolution: {integrity: sha1-U8kNnV+aiTlB862CivSHs3lejuE=}
     cpu: [arm]
     os: [linux]
 
   '@koromix/koffi-linux-ia32@3.2.1':
-    resolution: {integrity: sha512-rxj6UYjU1qd98gxNQOSCdLpc5cPRi5Giq9rNd3jnGuSNIyMkwa6Dxw4cUjmhIBCYESMJtmNt5NWnJp5u9wTfYQ==}
+    resolution: {integrity: sha1-TvuhuJjnO2GNIqngyfPp0R192rQ=}
     cpu: [ia32]
     os: [linux]
 
   '@koromix/koffi-linux-loong64@3.2.1':
-    resolution: {integrity: sha512-aHhnHzkPRmT/IHDlGvESJ/Bs32m8N6UE6Ab6kMeJzgk74IN8af2m/81/wZJtybR1M2UxCV4NmlVNUYQQvSAO3Q==}
+    resolution: {integrity: sha1-Kg2NCvf2bpXiVxEeX1TsIQjYs7g=}
     cpu: [loong64]
     os: [linux]
 
   '@koromix/koffi-linux-riscv64@3.2.1':
-    resolution: {integrity: sha512-qtQBsjbm3LiirLJvajWmKkNb7ARk7fvJVXdftJ7NtAnF3Xw8EbDvrtvmvtNI1yLPlYcBmlzCCD71hwhWYk0SIA==}
+    resolution: {integrity: sha1-1VWiDsNvfBkM8W/vEFWkKtkYPU0=}
     cpu: [riscv64]
     os: [linux]
 
   '@koromix/koffi-linux-x64@3.2.1':
-    resolution: {integrity: sha512-c7hw7Qs/r5gnFRTQLcbifBwRU7wiocj+2pVuDQ5Ahb3r36SZmupmgYbTWcLvTW+hul1jd7SKRV0d14ZJq/tvSw==}
+    resolution: {integrity: sha1-I3tGQNc4A+tny7pDe1Eu2HkzgD0=}
     cpu: [x64]
     os: [linux]
 
   '@koromix/koffi-openbsd-ia32@3.2.1':
-    resolution: {integrity: sha512-mmY8fY8LQ/CB52+h3yrMYmVyoxzW3x08S0yI6VNfHWdfU6yJtZkKCbhjmQCYMrWbYKC4gMvwZwCywIGPAkLyeA==}
+    resolution: {integrity: sha1-QzemOyiO/9HqwdOHbXlK4rfuPRg=}
     cpu: [ia32]
     os: [openbsd]
 
   '@koromix/koffi-openbsd-x64@3.2.1':
-    resolution: {integrity: sha512-k4ig6aAPbFSRATOIIOfdf/KtlOGH4SVls6L9fy0QnTxRJYvY2oSltTsQtBDANgEQldlq8Kl5WnpRa1VSibP4Lw==}
+    resolution: {integrity: sha1-xZycfkCVP/t+MvjY+8sZ/zio7wM=}
     cpu: [x64]
     os: [openbsd]
 
   '@koromix/koffi-win32-arm64@3.2.1':
-    resolution: {integrity: sha512-cTWBJGK//pDMeKQJE/79Aq9MiOAF4H8QyLZHSQ9IWm8czOfwjG4J1AhsQ9DjI9KFOykH77hhnpmQTGVMIubGig==}
+    resolution: {integrity: sha1-kVoYz1dHK16cbXFoE7w5mDekUU4=}
     cpu: [arm64]
     os: [win32]
 
   '@koromix/koffi-win32-ia32@3.2.1':
-    resolution: {integrity: sha512-Z50EM6TAZ7CFyMmyX6thv8eNpJchqe9eenhibSIy2Eq/FQYF76gU2VK/LEoaF46L8hfC7TpTp9b10MvReHEyFA==}
+    resolution: {integrity: sha1-n60joxMqlAcm//MI5bKXVRepoys=}
     cpu: [ia32]
     os: [win32]
 
   '@koromix/koffi-win32-x64@3.2.1':
-    resolution: {integrity: sha512-ZmZNiBO6bkOSh3QNzgfvb1cMY0yMobn6ZQrSMqbAce21qyYL8niIbyipz9N/PIRDciGhsV0wUxnZsxIO+yWsHQ==}
+    resolution: {integrity: sha1-nTgKsOqLz7oW9P7aLJ6jYw/1Yg8=}
     cpu: [x64]
     os: [win32]
 
@@ -3930,22 +3930,22 @@ packages:
     resolution: {integrity: sha512-nlKjWricDj0Tn68Dt0P8lX9a+X7LYrqJ6/iSfQwMfDhRIGLqW+wxx8gxS+iGWC/oc8zMQAeiZaemUpCwQcwpRQ==}
 
   '@microsoft/applicationinsights-channel-js@3.3.10':
-    resolution: {integrity: sha512-iolFLz1ocWAzIQqHIEjjov3gNTPkgFQ4ArHnBcJEYoffOGWlJt6copaevS5YPI5rHzmbySsengZ8cLJJBBrXzQ==}
+    resolution: {integrity: sha1-moE3HyFDtTful36XSIKdhVMtV4A=}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-channel-js@3.3.4':
-    resolution: {integrity: sha512-Z4nrxYwGKP9iyrYtm7iPQXVOFy4FsEsX0nDKkAi96Qpgw+vEh6NH4ORxMMuES0EollBQ3faJyvYCwckuCVIj0g==}
+    resolution: {integrity: sha1-FC90ky04SOESN/8cT0hMCtPaShU=}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-common@3.3.10':
-    resolution: {integrity: sha512-RVIenPIvNgZCbjJdALvLM4rNHgAFuHI7faFzHCgnI6S2WCUNGHeXlQTs9EUUrL+n2TPp9/cd0KKMILU5VVyYiA==}
+    resolution: {integrity: sha1-geOljyU801CKZV6tdCh/fxRFzO0=}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-common@3.3.4':
-    resolution: {integrity: sha512-4ms16MlIvcP4WiUPqopifNxcWCcrXQJ2ADAK/75uok2mNQe6ZNRsqb/P+pvhUxc8A5HRlvoXPP1ptDSN5Girgw==}
+    resolution: {integrity: sha1-STTbpg5sxM2gTGmAQhXVt3BwWbk=}
     peerDependencies:
       tslib: '>= 1.0.0'
 
@@ -3955,12 +3955,12 @@ packages:
       tslib: '*'
 
   '@microsoft/applicationinsights-core-js@3.3.10':
-    resolution: {integrity: sha512-5yKeyassZTq2l+SAO4npu6LPnbS++UD+M+Ghjm9uRzoBwD8tumFx0/F8AkSVqbniSREd+ztH/2q2foewa2RZyg==}
+    resolution: {integrity: sha1-owq2HBszyCImR5ua37rzvEyFz/k=}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-core-js@3.3.4':
-    resolution: {integrity: sha512-MummANF0mgKIkdvVvfmHQTBliK114IZLRhTL0X0Ep+zjDwWMHqYZgew0nlFKAl6ggu42abPZFK5afpE7qjtYJA==}
+    resolution: {integrity: sha1-r5wrUwhkeKBTn/C0ap9oGZ+RmsI=}
     peerDependencies:
       tslib: '>= 1.0.0'
 
@@ -3971,64 +3971,64 @@ packages:
     resolution: {integrity: sha512-DKwboF47H1nb33rSUfjqI6ryX29v+2QWcTrRvcQDA32AZr5Ilkr7whOOSsD1aBzwqX0RJEIP1Z81jfE3NBm/Lg==}
 
   '@microsoft/applicationinsights-web-basic@3.3.10':
-    resolution: {integrity: sha512-AZib5DAT3NU0VT0nLWEwXrnoMDDgZ/5S4dso01CNU5ELNxLdg+1fvchstlVdMy4FrAnxzs8Wf/GIQNFYOVgpAw==}
+    resolution: {integrity: sha1-mj7LfhJLb7Oeb5XwoWikf5Q8MbY=}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-web-basic@3.3.4':
-    resolution: {integrity: sha512-OpEPXr8vU/t/M8T9jvWJzJx/pCyygIiR1nGM/2PTde0wn7anl71Gxl5fWol7K/WwFEORNjkL3CEyWOyDc+28AA==}
+    resolution: {integrity: sha1-k2K2StVrz7U6gPciLYkZOwq4+2s=}
     peerDependencies:
       tslib: '>= 1.0.0'
 
   '@microsoft/applicationinsights-web-snippet@1.0.1':
     resolution: {integrity: sha512-2IHAOaLauc8qaAitvWS+U931T+ze+7MNWrDHY47IENP5y2UA0vqJDu67kWZDdpCN1fFC77sfgfB+HV7SrKshnQ==}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.5':
-    resolution: {integrity: sha512-0fYWGpOKhspWrEu2CdiQu5EeP+vqdxNCI0Yn1iX8IoRI/j/ViqvJkmOmVOndFkTcf1VgW6dRYaskDcblrCalYw==}
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.6-preview.0':
+    resolution: {integrity: sha512-VeDoQNSxWKd9J9SxXH/Rtx8c/SHsWd7PWN+7QHD5EemzF7LAm+61wIBkPT4jSLJtOrfcPYmq3tpz6WJ7o1Vi8w==}
     cpu: [arm64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.5':
-    resolution: {integrity: sha512-bdNVA40LYy+U1YTgq0+EnP4OqRFWKY5cmqFZXgmpDFN+Y8r+RrtuhpBGQRsoj8qfwBUVgVRJchuqqJAvxCj6qA==}
+  '@microsoft/copilot-sdk-darwin-x64@2.0.6-preview.0':
+    resolution: {integrity: sha512-NV92qH7cHwvhjq1kd63tCluT034qhuKSMvLF3WqdCq5W2BaNeeFl2j6ynEVVdhNV/cIqDWzZMpVNXvPOzj/rhg==}
     cpu: [x64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.5':
-    resolution: {integrity: sha512-eaL9HtRXufCEw4dpsu9OyUYR8sPM1xMlAzAw9BVEssoiSjleyRZLLFC6PwgfW4jdZEW6eAfosnH/1GXbutBshg==}
+  '@microsoft/copilot-sdk-linux-arm64@2.0.6-preview.0':
+    resolution: {integrity: sha512-3/miwaZ3xIZPs8OslIEHWvV7+rph7BgA44T+vnXKaHZG0Q/2dffAxctwEdsIK7t7S3cbdr2jxz6dqaRp8itIfA==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.5':
-    resolution: {integrity: sha512-xzWciCWNaiRk1LCU4Am5HeJNaNhD3YKVxERNzW67wGxKXWe5aCg2gVmyvwveMdT3ZK8sis6O+celLEUaW+McGQ==}
+  '@microsoft/copilot-sdk-linux-x64@2.0.6-preview.0':
+    resolution: {integrity: sha512-sP8vhJ+xZQ1XmgkqzyBRgjVYboQuxtI7c9GZgMLLYWHiOOLNmtRTONxAliPzxX/e8WgyXbppUBR8TTyfrx9+VQ==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.5':
-    resolution: {integrity: sha512-na4jMUmIyuErgyea+U/FMFYOc/bWNXGVwADo7FliizVbqGp4OpHfTP0jea5Esdn36Q1N0STW1Sx4y45nOvnr8Q==}
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.6-preview.0':
+    resolution: {integrity: sha512-tiFwc4LtDtbns7Fqf6KH18krn7mIGdaDOy40uXH4lR/8HvYolRMr3Xia3guq/O2B/Q12YkTsqdYE0jtMPM6uyg==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.5':
-    resolution: {integrity: sha512-PeOj6lWVVimxmKsRPNosIXoYFkp2p3JTfF18m/nXWsvEQYDYMrFKs7q5U9jWosB6lLZsbW8IcclRG2WglazRKA==}
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.6-preview.0':
+    resolution: {integrity: sha512-OXgevUaLbFjVU4ow4cBOmOxlmyPwQIDKu5uNJrhwRI1+zcY6Mo0LxodUy8Cgixu8XB65PjdiNxn9x4+1zTIIYQ==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.5':
-    resolution: {integrity: sha512-N7XFlvrZ+t4px8LT9cLdhMKHby+B5+fxU6dJNt/bb/ER5bYHIYXCAnyXavPhIxKNvdXdA3UXqfHvCmim8mE5qg==}
+  '@microsoft/copilot-sdk-win32-arm64@2.0.6-preview.0':
+    resolution: {integrity: sha512-uUqF9e4rKq6vBRluvTsn5V2ZQSpWuX/JPaz3fop+ze5AYGDebhvjH5rfnzf9J2hPquSTb2RFHrP1Bkw9tcp8AA==}
     cpu: [arm64]
     os: [win32]
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.5':
-    resolution: {integrity: sha512-awxkJsdqoU2vYtZyu5gUt4T/BmZAnxWlGJ7QgpmjNVXqsxRUTzUs0WIcWN5SQWMyhumKXkHUJiqJjBQ78HO+/g==}
+  '@microsoft/copilot-sdk-win32-x64@2.0.6-preview.0':
+    resolution: {integrity: sha512-L7RYKfBH+4MPH5+QXrsD6X/SwpmkqVO9yQfj+8ow3zuHfhHGpQeaOI1jmfQ1Lmsnkg9IDYbXJKj4SO/FvYMhZA==}
     cpu: [x64]
     os: [win32]
 
-  '@microsoft/copilot-sdk@2.0.5':
-    resolution: {integrity: sha512-A/XRyi1lgVrxuVTLJaCrk6YxlKvx8XMYwwR1Jl03dFGADJnY38fE4vxB6308Gt5FI42UJq+LUDzhRfQEBfyQuw==}
+  '@microsoft/copilot-sdk@2.0.6-preview.0':
+    resolution: {integrity: sha512-kRUDqNJ40erm7m8FBFCPhfwT47tN7u07HSvJphqb0ldQDr+ma0yn0aKqdirM42vLa2HXWmJ70zb92dl4R0KhmA==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@microsoft/dev-tunnels-connections@1.3.61':
@@ -4169,7 +4169,7 @@ packages:
     engines: {node: '>= 10'}
 
   '@napi-rs/wasm-runtime@1.1.5':
-    resolution: {integrity: sha512-AWPoBRJ9tsnVhor4sjO7rkni+7p+2IAEFj6cx06UgP10jkQHqay/36uRV/bFkgrh18D9vb4cr8Q0Pthskgzy+Q==}
+    resolution: {integrity: sha1-zM1uvEC5kd6mk2+RJrG4FVtsTJU=}
     peerDependencies:
       '@emnapi/core': ^1.7.1
       '@emnapi/runtime': ^1.7.1
@@ -4229,19 +4229,19 @@ packages:
     resolution: {integrity: sha512-idsIggNXUKkk0+BExUn1dQ92sfysJrje03Q0bv0e+KPLrvyqZF8MnBpFz8UNfYDwB3Ie7Z0TByjWfzxt7vseaA==}
 
   '@octokit/plugin-paginate-rest@13.1.1':
-    resolution: {integrity: sha512-q9iQGlZlxAVNRN2jDNskJW/Cafy7/XE52wjZ5TTvyhyOD904Cvx//DNyoO3J/MXJ0ve3rPoNWKEg5iZrisQSuw==}
+    resolution: {integrity: sha1-yluxx7haWDaRJjwfeI9gfpvLdLM=}
     engines: {node: '>= 20'}
     peerDependencies:
       '@octokit/core': '>=6'
 
   '@octokit/plugin-request-log@6.0.0':
-    resolution: {integrity: sha512-UkOzeEN3W91/eBq9sPZNQ7sUBvYCqYbrrD8gTbBuGtHEuycE4/awMXcYvx6sVYo7LypPhmQwwpUe4Yyu4QZN5Q==}
+    resolution: {integrity: sha1-3hweVX32wIrbYxv3gmT6dB4Bsxc=}
     engines: {node: '>= 20'}
     peerDependencies:
       '@octokit/core': '>=6'
 
   '@octokit/plugin-rest-endpoint-methods@16.0.0':
-    resolution: {integrity: sha512-kJVUQk6/dx/gRNLWUnAWKFs1kVPn5O5CYZyssyEoNYaFedqZxsfYs7DwI3d67hGz4qOwaJ1dpm07hOAD1BXx6g==}
+    resolution: {integrity: sha1-ujDKOH/CrIvZPPn5URdHNrq+vZc=}
     engines: {node: '>= 20'}
     peerDependencies:
       '@octokit/core': '>=6'
@@ -5490,7 +5490,7 @@ packages:
     os: [win32]
 
   '@typescript/typescript6@6.0.2':
-    resolution: {integrity: sha512-mbCddXd+jm7hfx7w2YU64/Av4/NqqeG3GoRZgxPcgoTxYjhrcfJRw9ULch71SS4G+Q3bOXFhRvPqjguN0Hyp5w==}
+    resolution: {integrity: sha1-eeDkdJJWTIP4YCAT190Q1evFGow=}
     hasBin: true
 
   '@typespec/ts-http-runtime@0.2.3':
@@ -5974,18 +5974,18 @@ packages:
     engines: {node: '>= 0.6'}
 
   acorn-import-attributes@1.9.5:
-    resolution: {integrity: sha512-n02Vykv5uA3eHGM/Z2dQrcD56kL8TyDb2p1+0P83PClMnC/nc+anbQRhIOWnSq4Ke/KvDPrY3C9hDtC/A3eHnQ==}
+    resolution: {integrity: sha1-frFVexugXvGLXtDsZ1kb+rBGiO8=}
     peerDependencies:
       acorn: ^8
 
   acorn-import-phases@1.0.4:
-    resolution: {integrity: sha512-wKmbr/DDiIXzEOiWrTTUcDm24kQ2vGfZQvM2fwg2vXqR5uW6aapr7ObPtj1th32b9u90/Pf4AItvdTh42fBmVQ==}
+    resolution: {integrity: sha1-FuuFC6maBWy3y/6HL/uJcuGMi9c=}
     engines: {node: '>=10.13.0'}
     peerDependencies:
       acorn: ^8.14.0
 
   acorn-jsx@5.3.2:
-    resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
+    resolution: {integrity: sha1-ftW7VZCLOy8bxVxq8WU7rafweTc=}
     peerDependencies:
       acorn: ^6.0.0 || ^7.0.0 || ^8.0.0
 
@@ -6029,7 +6029,7 @@ packages:
         optional: true
 
   ajv-formats@3.0.1:
-    resolution: {integrity: sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==}
+    resolution: {integrity: sha1-PV3HYryhdnnDwup+kK1rdTIwlXg=}
     peerDependencies:
       ajv: ^8.0.0
     peerDependenciesMeta:
@@ -6037,12 +6037,12 @@ packages:
         optional: true
 
   ajv-keywords@3.5.2:
-    resolution: {integrity: sha512-5p6WTN0DdTGVQk6VjcEju19IgaHudalcfabD7yhDGeA6bcQnmL+CpveLJq/3hvfwd1aof6L386Ougkx6RfyMIQ==}
+    resolution: {integrity: sha1-MfKdpatuANHC0yms97WSlhTVAU0=}
     peerDependencies:
       ajv: ^6.9.1
 
   ajv-keywords@5.1.0:
-    resolution: {integrity: sha512-YCS/JNFAUyr5vAuhk1DWm1CBxRHW9LbJ2ozWeemrIqpbsqKjHVxYPyi5GC0rjZIT5JxJ3virVTS8wk4i/Z+krw==}
+    resolution: {integrity: sha1-adTThaRzPNvqtElkoRcKiPh/DhY=}
     peerDependencies:
       ajv: ^8.8.2
 
@@ -6307,7 +6307,7 @@ packages:
     engines: {node: '>=4'}
 
   axe-html-reporter@2.2.11:
-    resolution: {integrity: sha512-WlF+xlNVgNVWiM6IdVrsh+N0Cw7qupe5HT9N6Uyi+aN7f6SSi92RDomiP1noW8OWIV85V6x404m5oKMeqRV3tQ==}
+    resolution: {integrity: sha1-dJpNWDb2rrtngASZM8L2Aw4Gx9A=}
     engines: {node: '>=8.9.0'}
     peerDependencies:
       axe-core: '>=3'
@@ -6364,7 +6364,7 @@ packages:
     resolution: {integrity: sha512-ghj2DSK/2e99a1anTVPCV4m4YIYtrbXhfM7V3D7XZLOTsybnYyaJloymGqssQc8l/or0UoDyRtNQkmkEF/ysgQ==}
 
   bare-stream@2.13.3:
-    resolution: {integrity: sha512-Kc+brLqvEqGkjyfiwJmImAOqLZL7OsoLKuavx+hJjgVV3nLTOjloJyPMFxjUPerGGHrNH0fLU06jjykMLWrERQ==}
+    resolution: {integrity: sha1-9hhsfLtLv1OkVg815IsWNzulHOY=}
     peerDependencies:
       bare-abort-controller: '*'
       bare-buffer: '*'
@@ -6952,12 +6952,12 @@ packages:
     resolution: {integrity: sha512-LRLMV+UCyfMokp8Wb411duBf1gaBKJfOfBWU9eHMJ+b+cJYZsNu3AFmjJf3+yPGd59Exz1TsMjaSFyxnYB9+IQ==}
 
   cytoscape-cose-bilkent@4.1.0:
-    resolution: {integrity: sha512-wgQlVIUJF13Quxiv5e1gstZ08rnZj2XaLHGoFMYXz7SkNfCDOOteKBE6SYRfA9WxxI/iBc3ajfDoc6hb/MRAHQ==}
+    resolution: {integrity: sha1-di+hId+ZMP/rUaSV2HkXxXCsIJs=}
     peerDependencies:
       cytoscape: ^3.2.0
 
   cytoscape-fcose@2.2.0:
-    resolution: {integrity: sha512-ki1/VuRIHFCzxWNrsshHYPs6L7TvLu3DL+TyIGEsRcvVERmxokbf5Gdk7mFxZnTdiGtnA4cfSmjZJMviqSuZrQ==}
+    resolution: {integrity: sha1-5Nb2SQ30+rWK6c6p5cOrjXRy9HE=}
     peerDependencies:
       cytoscape: ^3.2.0
 
@@ -7091,7 +7091,7 @@ packages:
     engines: {node: '>=12'}
 
   d3-transition@3.0.1:
-    resolution: {integrity: sha512-ApKvfjsSR6tg06xrL434C0WydLr7JewBB3V+/39RMHsaXTOG0zmt/OAXeng5M5LBm0ojmxJrpomQVZ1aPvBL4w==}
+    resolution: {integrity: sha1-aGn93hRIhoB3/dWYkgDLYbKhZF8=}
     engines: {node: '>=12'}
     peerDependencies:
       d3-selection: 2 - 3
@@ -7156,7 +7156,7 @@ packages:
         optional: true
 
   debug@4.3.4:
-    resolution: {integrity: sha512-PRWFHuSU3eDtQJPvnNY7Jcket1j0t5OuOsFzPPzsekD52Zl8qUfFIPEiswXqIvHWGVHOgX+7G/vCNNhehwxfkQ==}
+    resolution: {integrity: sha1-Exn2V5NX8jONMzfSzdSRS7XcyGU=}
     engines: {node: '>=6.0'}
     peerDependencies:
       supports-color: '*'
@@ -7174,7 +7174,7 @@ packages:
         optional: true
 
   debug@4.4.3:
-    resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
+    resolution: {integrity: sha1-xq5DLZvZZiWC/OCHCbA4xY6ePWo=}
     engines: {node: '>=6.0'}
     peerDependencies:
       supports-color: '*'
@@ -7333,7 +7333,7 @@ packages:
     resolution: {integrity: sha512-CmsjkudmgCMeae8FSJB4GV8COZwOk6dJKyE9HS2F/ih/sA8uTdbPKHg5F7DsrOYLEET/QKK00LJCU4YoyG+uHg==}
 
   diagnostic-channel-publishers@1.0.8:
-    resolution: {integrity: sha512-HmSm9hXxSPxA9BaLGY98QU1zsdjeCk113KjAYGPCen1ZP6mhVaTPzHd6UYv5r21DnWANi+f+NyPOHruGT9jpqQ==}
+    resolution: {integrity: sha1-cAVXqQLEQ8sR+Znxn1CouzvkkKA=}
     peerDependencies:
       diagnostic-channel: '*'
 
@@ -7419,12 +7419,12 @@ packages:
     resolution: {integrity: sha512-f/ZeWvW/BCXbhGEf1Ujp29EASo/lk1FDnETgNKwJrsVvGZhUWCZyg3xLJjAsxfOmt8KjswHmI5EwCQcPMpOYhQ==}
 
   embla-carousel-autoplay@8.6.0:
-    resolution: {integrity: sha512-OBu5G3nwaSXkZCo1A6LTaFMZ8EpkYbwIaH+bPqdBnDGQ2fh4+NbzjXjs2SktoPNKCtflfVMc75njaDHOYXcrsA==}
+    resolution: {integrity: sha1-vIbJfeANUuw0sFBYc271Cvbg0OQ=}
     peerDependencies:
       embla-carousel: 8.6.0
 
   embla-carousel-fade@8.6.0:
-    resolution: {integrity: sha512-qaYsx5mwCz72ZrjlsXgs1nKejSrW+UhkbOMwLgfRT7w2LtdEB03nPRI06GHuHv5ac2USvbEiX2/nAHctcDwvpg==}
+    resolution: {integrity: sha1-ktGezVREHrbzeRC/nhb9P1R+M3Q=}
     peerDependencies:
       embla-carousel: 8.6.0
 
@@ -7653,7 +7653,7 @@ packages:
     engines: {node: '>=12.0.0'}
 
   express-rate-limit@8.5.1:
-    resolution: {integrity: sha512-5O6KYmyJEpuPJV5hNTXKbAHWRqrzyu+OI3vUnSd2kXFubIVpG7ezpgxQy76Zo5GQZtrQBg86hF+CM/NX+cioiQ==}
+    resolution: {integrity: sha1-7mJHPXs73zsnt749fyXG0TMIR5o=}
     engines: {node: '>= 16'}
     peerDependencies:
       express: '>= 4.11'
@@ -7731,7 +7731,7 @@ packages:
     resolution: {integrity: sha512-WtySTkS4OKev5JtpHXnib4Gxiurzh5NCGvWrFaZ34m6JehfTUhKZvn9njTfw48t6JumVQOmrKqpmGcdwxnhqBQ==}
 
   fdir@6.5.0:
-    resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
+    resolution: {integrity: sha1-7Sq5Z6MxreYvGNB32uGSaE1Q01A=}
     engines: {node: '>=12.0.0'}
     peerDependencies:
       picomatch: ^3 || ^4
@@ -8296,7 +8296,7 @@ packages:
     engines: {node: '>=0.10.0'}
 
   icss-utils@5.1.0:
-    resolution: {integrity: sha512-soFhflCVWLfRNOPU3iv5Z9VUdT44xFRbzjLsEzSr5AQmgqPMTHdU3PMT1Cf1ssx8fLNJDA1juftYl+PUcv3MqA==}
+    resolution: {integrity: sha1-xr5oWKvQE9do6YNmrkfiXViHsa4=}
     engines: {node: ^10 || ^12 || >= 14}
     peerDependencies:
       postcss: ^8.1.0
@@ -8736,7 +8736,7 @@ packages:
     resolution: {integrity: sha512-d7kPDd34KO/YnzaDOlikGpOurfF0ByC2sEV4cANCtdqLlTfBlw2p14O/5d/zv40gJPbIQxfES3nSx1/oYNyuZQ==}
 
   jotai@2.20.0:
-    resolution: {integrity: sha512-b5GAqgmXmXzB4WPaTH26ppk9Sl7AA9WSQX7yfdM+gJ1rFROiWcVbi97gFuN/yVCojOcbcvop2sfLL+fjxW0JVg==}
+    resolution: {integrity: sha1-DjQi9vcUF1joIS1yM4+c8771/UU=}
     engines: {node: '>=12.20.0'}
     peerDependencies:
       '@babel/core': '>=7.0.0'
@@ -8955,7 +8955,7 @@ packages:
     engines: {node: '>= 18'}
 
   koffi@3.2.1:
-    resolution: {integrity: sha512-0qE3lZ8jllRqPN4Ob6Ajl7c2bJSJDhQWuKLGP5hIEpHLllJWv1ydHFMhHmHc5p/W9GticKVDbYzZd7TBoQ4CZg==}
+    resolution: {integrity: sha1-lPmhEdssUTzdchscXYwk2DjCziU=}
 
   last-run@1.1.1:
     resolution: {integrity: sha512-U/VxvpX4N/rFvPzr3qG5EtLKEnNI0emvIQB3/ecEwv+8GHaUKbIB8vxv1Oai5FAF0d0r7LXHhLLe5K/yChm5GQ==}
@@ -9799,7 +9799,7 @@ packages:
     engines: {node: '>=18'}
 
   openai@6.7.0:
-    resolution: {integrity: sha512-mgSQXa3O/UXTbA8qFzoa7aydbXBJR5dbLQXCRapAOtoNT+v69sLdKMZzgiakpqhclRnhPggPAXoniVGn2kMY2A==}
+    resolution: {integrity: sha1-hsOt0qFPuiMwftTFubp/bLSMAmI=}
     hasBin: true
     peerDependencies:
       ws: ^8.18.0
@@ -10159,25 +10159,25 @@ packages:
     engines: {node: '>= 0.4'}
 
   postcss-modules-extract-imports@3.1.0:
-    resolution: {integrity: sha512-k3kNe0aNFQDAZGbin48pL2VNidTF0w4/eASDsxlyspobzU3wZQLOGj7L9gfRe0Jo9/4uud09DsjFNH7winGv8Q==}
+    resolution: {integrity: sha1-tEl8uFqcDEtaq+t1m7JejYnxUAI=}
     engines: {node: ^10 || ^12 || >= 14}
     peerDependencies:
       postcss: ^8.1.0
 
   postcss-modules-local-by-default@4.2.0:
-    resolution: {integrity: sha512-5kcJm/zk+GJDSfw+V/42fJ5fhjL5YbFDl8nVdXkJPLLW+Vf9mTD5Xe0wqIaDnLuL2U6cDNpTr+UQ+v2HWIBhzw==}
+    resolution: {integrity: sha1-0VD0ODeDHa4l5AhVluhPb11uw2g=}
     engines: {node: ^10 || ^12 || >= 14}
     peerDependencies:
       postcss: ^8.1.0
 
   postcss-modules-scope@3.2.1:
-    resolution: {integrity: sha512-m9jZstCVaqGjTAuny8MdgE88scJnCiQSlSrOWcTQgM2t32UBe+MUmFSO5t7VMSfAf/FJKImAxBav8ooCHJXCJA==}
+    resolution: {integrity: sha1-G7zN3LOY8delEeCi0dBHcYr0B4w=}
     engines: {node: ^10 || ^12 || >= 14}
     peerDependencies:
       postcss: ^8.1.0
 
   postcss-modules-values@4.0.0:
-    resolution: {integrity: sha512-RDxHkAiEGI78gS2ofyvCsu7iycRv7oqw5xMWn9iMoR0N/7mf9D50ecQqUo5BZ9Zh2vH4bCUR/ktCqbB9m8vJjQ==}
+    resolution: {integrity: sha1-18Xn5ow7s8myfL9Iyguz/7RgLJw=}
     engines: {node: ^10 || ^12 || >= 14}
     peerDependencies:
       postcss: ^8.1.0
@@ -10247,7 +10247,7 @@ packages:
     engines: {node: '>= 0.10'}
 
   proxy-agent-negotiate@1.1.0:
-    resolution: {integrity: sha512-N8IBcM3UgCVzz2L2Lqv8DVntDnnC8/hiV4nEDUPkqq72TPUgYWjQc+bdZlBPZK9LzPAvOY//gAt0S0DApoOXWQ==}
+    resolution: {integrity: sha1-3n03rt6dcedDRhJdb0hPrICSthU=}
     engines: {node: '>= 20'}
     peerDependencies:
       kerberos: ^2.0.0
@@ -10342,12 +10342,12 @@ packages:
       react: 17.0.2
 
   react-dom@18.3.1:
-    resolution: {integrity: sha512-5m4nQKp+rZRb09LNH59GM4BxTh9251/ylbKIbpe7TpGxfJ+9kv6BLkLBXIjjspbgbnIBNqlI23tRnTWT0snUIw==}
+    resolution: {integrity: sha1-wiZdeVEbV9R5s90/36UVNklMXLQ=}
     peerDependencies:
       react: ^18.3.1
 
   react-dom@19.2.6:
-    resolution: {integrity: sha512-0prMI+hvBbPjsWnxDLxlCGyM8PN6UuWjEUCYmZhO67xIV9Xasa/r/vDnq+Xyq4Lo27g8QSbO5YzARu0D1Sps3g==}
+    resolution: {integrity: sha1-RKgbC8yiLagUwAhH0J0ByGFVKbc=}
     peerDependencies:
       react: ^19.2.6
 
@@ -11416,7 +11416,7 @@ packages:
     hasBin: true
 
   typescript@6.0.3:
-    resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
+    resolution: {integrity: sha1-kCUdwAeRbpcnhsuU100VsYVXfSE=}
     engines: {node: '>=14.17'}
     hasBin: true
 
@@ -14564,45 +14564,45 @@ snapshots:
 
   '@microsoft/applicationinsights-web-snippet@1.0.1': {}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.5':
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.6-preview.0':
     optional: true
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.5':
+  '@microsoft/copilot-sdk-darwin-x64@2.0.6-preview.0':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.5':
+  '@microsoft/copilot-sdk-linux-arm64@2.0.6-preview.0':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.5':
+  '@microsoft/copilot-sdk-linux-x64@2.0.6-preview.0':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.5':
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.6-preview.0':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.5':
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.6-preview.0':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.5':
+  '@microsoft/copilot-sdk-win32-arm64@2.0.6-preview.0':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.5':
+  '@microsoft/copilot-sdk-win32-x64@2.0.6-preview.0':
     optional: true
 
-  '@microsoft/copilot-sdk@2.0.5':
+  '@microsoft/copilot-sdk@2.0.6-preview.0':
     dependencies:
       koffi: 3.2.1
       lossless-json: 4.3.3
       vscode-jsonrpc: 10.0.0
       zod: 4.6.7
     optionalDependencies:
-      '@microsoft/copilot-sdk-darwin-arm64': 2.0.5
-      '@microsoft/copilot-sdk-darwin-x64': 2.0.5
-      '@microsoft/copilot-sdk-linux-arm64': 2.0.5
-      '@microsoft/copilot-sdk-linux-x64': 2.0.5
-      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.5
-      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.5
-      '@microsoft/copilot-sdk-win32-arm64': 2.0.5
-      '@microsoft/copilot-sdk-win32-x64': 2.0.5
+      '@microsoft/copilot-sdk-darwin-arm64': 2.0.6-preview.0
+      '@microsoft/copilot-sdk-darwin-x64': 2.0.6-preview.0
+      '@microsoft/copilot-sdk-linux-arm64': 2.0.6-preview.0
+      '@microsoft/copilot-sdk-linux-x64': 2.0.6-preview.0
+      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.6-preview.0
+      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.6-preview.0
+      '@microsoft/copilot-sdk-win32-arm64': 2.0.6-preview.0
+      '@microsoft/copilot-sdk-win32-x64': 2.0.6-preview.0
 
   '@microsoft/dev-tunnels-connections@1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)':
     dependencies:
