@@ -30,7 +30,7 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { registerSessionsListAccessibilityHelp, registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
 import { registerSessionsListConfiguration, sessionsListConfigurationProperties } from '../../browser/sessionsConfiguration.js';
-import { NEW_SESSION_WELCOME_GRAPHIC_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../common/chatConstants.js';
+import { COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING, NEW_SESSION_WELCOME_MESSAGES_SETTING, NEW_SESSION_WELCOME_NAME_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../common/chatConstants.js';
 
 suite('EditorWindowSessionsList', () => {
 
@@ -247,14 +247,33 @@ suite('EditorWindowSessionsList', () => {
 
 	test('registering the settings of the sessions list registers those of the New Session composer for an editor window, while held', () => {
 		const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
-		const registered = () => [WORKSPACE_OPT_OUT_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING].map(key => configurationRegistry.getConfigurationProperties()[key]?.experiment?.mode);
+		const keys = [WORKSPACE_OPT_OUT_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, NEW_SESSION_WELCOME_NAME_SETTING, NEW_SESSION_WELCOME_MESSAGES_SETTING];
+		const registered = () => Object.fromEntries(keys.map(key => {
+			const property = configurationRegistry.getConfigurationProperties()[key];
+			return [key, property && { default: property.default, experiment: property.experiment?.mode }];
+		}));
 		// The Agents window's New Session composer, which other tests load, may hold them for good
 		const before = registered();
 		const settings = registerSessionsListConfiguration();
 		const held = registered();
 		settings.dispose();
 
-		assert.deepStrictEqual({ held, after: registered() }, { held: ['auto', 'auto'], after: before });
+		assert.deepStrictEqual({ held, after: registered() }, {
+			// As the Agents window registers them, so that the composer of an editor window is the Agents window's
+			held: {
+				[WORKSPACE_OPT_OUT_SETTING]: { default: false, experiment: 'auto' },
+				[NEW_SESSION_WELCOME_GRAPHIC_SETTING]: { default: 'none', experiment: 'auto' },
+				[ENVIRONMENT_PICKER_SETTING]: { default: true, experiment: 'auto' },
+				[ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: { default: true, experiment: 'auto' },
+				[NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING]: { default: true, experiment: 'auto' },
+				[COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING]: { default: false, experiment: 'auto' },
+				[NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING]: { default: false, experiment: 'auto' },
+				[NEW_SESSION_WELCOME_PHRASES_SETTING]: { default: true, experiment: 'auto' },
+				[NEW_SESSION_WELCOME_NAME_SETTING]: { default: '', experiment: undefined },
+				[NEW_SESSION_WELCOME_MESSAGES_SETTING]: { default: { mode: 'append', phrases: [] }, experiment: undefined },
+			},
+			after: before,
+		});
 	});
 
 	test('with its header in the view title, the Sessions view shows only the find widget in its header row while Find is open, at the row\'s full width', () => {
