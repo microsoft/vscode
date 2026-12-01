@@ -1162,8 +1162,7 @@ type IAgentHostLanguageModelToolInvokedEvent = LanguageModelToolInvokedEvent & I
 	mcpSourceKind?: McpServerSource;
 };
 
-type IAgentHostLanguageModelToolInvokedClassification = Omit<LanguageModelToolInvokedClassification, 'toolId'> & IAgentHostEventClassification & {
-	toolId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'A tool name defined by the agent host, its providers, VS Code or a bundled MCP server, or a sha256: hash of any other name.' };
+type IAgentHostLanguageModelToolInvokedClassification = LanguageModelToolInvokedClassification & IAgentHostEventClassification & {
 	mcpSourceKind?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Configuration source of an MCP tool: user, workspace, plugin, builtin, managed, or account. Managed MCP tools include Copilot connectors.' };
 };
 
@@ -1362,8 +1361,7 @@ export interface IAgentHostToolApprovalEvent extends IAgentHostEventTelemetry {
 	requestUnsandboxedExecution: boolean | undefined;
 }
 
-export type IAgentHostToolApprovalClassification = IAgentHostEventClassification & Omit<LanguageModelToolApprovalClassification, 'toolId'> & {
-	toolId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'A tool name defined by the agent host, its providers, VS Code or a bundled MCP server, or a sha256: hash of any other name.' };
+export type IAgentHostToolApprovalClassification = IAgentHostEventClassification & LanguageModelToolApprovalClassification & {
 	decisionSource?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'SDK permission decision source. human_response is explicit human attribution; missing is unattributed, not human.' };
 	permissionResult?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'SDK permission result category, distinguishing rule, hook, policy, cancellation and unavailable-responder outcomes.' };
 	approvalTelemetryVersion: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Version of the approval classification. Version 2 requires explicit human attribution for userAction.' };
