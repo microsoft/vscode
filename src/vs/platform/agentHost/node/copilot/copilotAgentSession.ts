@@ -104,6 +104,7 @@ import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, NON_DEFERRED_CLIENT_TOOL_NAMES, RUNT
 import { ActiveClientToolSet, structuralToolsEqual } from '../activeClientState.js';
 import { IAgentHostClientConnectionService } from '../agentHostClientConnectionService.js';
 import { readCanvasIcon, withCanvasIcon } from '../../common/meta/agentCanvasIconMeta.js';
+import { parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperFailure, withSessionPolicyHelperFailure, type IManagedSettingsPolicyHelperData } from '../../common/meta/agentPolicyHelperFailureMeta.js';
 import { CopilotCanvasIconLoader } from './copilotCanvasIcons.js';
 import { AgentHostTelemetryReporter, toInitiatorTelemetry, type CanvasHostOpenOutcome, type IAgentHostEventClassification, type IAgentHostEventTelemetry, type ICanvasExtensionsReadyEvent, type ICanvasHostOpenEvent } from '../agentHostTelemetryReporter.js';
 import { AgentHostRepoInfoTelemetry, resolveRepoInfoRemote } from '../agentHostRepoInfoTelemetry.js';
@@ -6746,6 +6747,9 @@ export class CopilotAgentSession extends Disposable {
 						const current = this._configurationService.getSessionConfigValues(owner);
 						if (current && isEqual(this.resourceUri, this._ownerSessionUri) && !equals(current.availableApprovalModes, availableApprovalModes)) {
 							this._configurationService.updateSessionConfig(owner, { availableApprovalModes });
+						}
+						if (isEqual(this.resourceUri, this._ownerSessionUri)) {
+							this._publishPolicyHelperFailure(event.data);
 						}
 						void this._managedSettingsResolved.complete();
 					}
@@ -14673,6 +14677,24 @@ export class CopilotAgentSession extends Disposable {
 	private _setManagedSettingsActivity(activity: string | undefined): void {
 		this._managedSettingsActivity = activity;
 		this._publishWaitActivity();
+	}
+
+	/**
+	 * Projects the runtime's structured Policy Helper failure into the owning
+	 * session's metadata, without the helper's own text. A payload without a
+	 * trusted assertion keeps the previous state.
+	 */
+	private _publishPolicyHelperFailure(data: IManagedSettingsPolicyHelperData): void {
+		const parsed = parseManagedSettingsPolicyHelperFailure(data);
+		if (!parsed) {
+			return;
+		}
+		const owner = this._ownerSessionUri.toString();
+		const summary = this._stateManager.getSessionSummary(owner);
+		if (!summary || equals(readSessionPolicyHelperFailure(summary), parsed.failure)) {
+			return;
+		}
+		this._stateManager.setSessionMeta(owner, withSessionPolicyHelperFailure(summary._meta, parsed.failure));
 	}
 
 	private _publishWaitActivity(): void {
