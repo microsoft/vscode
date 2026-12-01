@@ -269,6 +269,12 @@ type AgentHostInvocationFailedClassification = {
  *   markdown / reasoning prefixes already covered by the snapshot.
  * - {@link onTurnEnded} fires once when the turn reaches a terminal state.
  */
+/** The chat that renders a claimed request and, for a tool call, that chat's request. */
+interface IRenderedRequestClaim {
+	readonly sessionResource: URI;
+	readonly chatRequestId?: string;
+}
+
 interface IObserveTurnOptions {
 	readonly backendSession: URI;
 	readonly sessionResource: URI;
@@ -313,6 +319,8 @@ interface IObserveTurnOptions {
 	 * session view renders those); nested subagents are observed recursively.
 	 */
 	readonly subAgentInvocationId?: string;
+	/** For subagent turns, the root chat turn that spawned the subagent: the chat request its tools run for. */
+	readonly rootTurnId?: string;
 	/** Keeps descendant observations alive with their root subagent, rather than an individual child turn. */
 	readonly subagentStore?: DisposableStore;
 	readonly subagentSnapshots?: ISubagentContext['snapshots'];
@@ -1460,13 +1468,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * Requests a turn observer is currently rendering, keyed by
 	 * {@link _toolCallKey} for tool calls and {@link _inputRequestKey} for chat
 	 * input requests (the two key shapes differ in arity, so they cannot
-	 * collide). The value is the claiming observer's session resource, which
-	 * the session-level responder uses as the chat context when it executes a
-	 * client tool so the tool runs against the chat that is actually rendering
-	 * it. The session-level responder defers to those observers so the inline
-	 * UI stays in charge of answering.
+	 * collide). The value is the claiming observer's session resource and
+	 * request, which the session-level responder uses as the chat context when
+	 * it executes a client tool so the tool runs against the chat that is
+	 * actually rendering it. The session-level responder defers to those
+	 * observers so the inline UI stays in charge of answering.
 	 */
-	private readonly _renderedRequests = observableValue<ReadonlyMap<string, URI>>(this, new Map());
+	private readonly _renderedRequests = observableValue<ReadonlyMap<string, IRenderedRequestClaim>>(this, new Map());
 	/** Tool calls whose protocol outcome has already been dispatched. */
 	private readonly _resolvedToolCalls = new Set<string>();
 	/**
@@ -3409,7 +3417,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						&& readToolCallMeta(request.toolCall).toolSearchCandidates === undefined) {
 						return;
 					}
-					const execute = (contextSessionResource: URI | undefined) => {
+					const execute = (context: IRenderedRequestClaim | undefined) => {
 						startedRequest = request;
 						unobservedTimer.clear();
 						const requestGeneration = generation;
@@ -3418,7 +3426,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 							request,
 							backendSession,
 							sessionResource,
-							contextSessionResource,
+							context,
 							execution.source.token,
 							() => requestGeneration === generation && (invocationStarted || equals(request$.read(undefined), request)),
 							() => {
@@ -3575,13 +3583,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * The one place a client tool is actually invoked. Ensures the shared
 	 * invocation exists, parses the protocol input (preserving the tool-search
 	 * candidate handling), invokes the tool, and dispatches the protocol
-	 * completion. `contextSessionResource` is set when a turn observer is
+	 * completion. `context` is set when a turn observer is
 	 * rendering the call: a live chat request then exists, so confirmation
 	 * renders in the tool part, any pre-approval is honored, and side effects
 	 * attribute to that observer's chat. Without it the tool runs headlessly,
 	 * independent of whether the owning turn is live.
 	 */
-	private async _executeClientTool(request: ClientToolExecutionRequest, backendSession: URI, sessionResource: URI, contextSessionResource: URI | undefined, token: CancellationToken, isCurrent: () => boolean, markInvocationStarted: () => void): Promise<void> {
+	private async _executeClientTool(request: ClientToolExecutionRequest, backendSession: URI, sessionResource: URI, context: IRenderedRequestClaim | undefined, token: CancellationToken, isCurrent: () => boolean, markInvocationStarted: () => void): Promise<void> {
 		const chatURI = request.chat.toString();
 		const toolCall = request.toolCall;
 		const toolName = toolCall.toolName;
@@ -3662,7 +3670,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			parameters = { ...parameters, candidateTools: toolSearchCandidates };
 		}
 
-		this._logService.info(`[AgentHost] Running client tool: ${toolName} (callId=${toolCall.toolCallId}, withContext=${contextSessionResource !== undefined})`);
+		this._logService.info(`[AgentHost] Running client tool: ${toolName} (callId=${toolCall.toolCallId}, withContext=${context !== undefined})`);
 		let result: IToolResult | undefined;
 		let error: unknown;
 		try {
@@ -3670,13 +3678,15 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			result = await this._toolsService.invokeTool({
 				callId: toolCall.toolCallId,
 				toolId: toolData.id,
+				chatRequestId: context?.chatRequestId,
 				toolSessionResource,
 				originatingChatResource: getAgentHostSessionResource(sessionResource).with({
 					fragment: chatURI === this._getRawSessionState(backendSession.toString())?.defaultChat ? '' : getAgentHostChatId(chatURI),
 				}),
 				parameters,
-				context: contextSessionResource ? {
-					sessionResource: contextSessionResource,
+				context: context ? {
+					sessionResource: context.sessionResource,
+					requestId: request.turnId,
 					sandboxNetworkRestrictions: readToolCallMeta(toolCall)['vscode.copilotSandboxNetworkRestrictions'],
 				} : undefined,
 				chatStreamToolCallId: toolCall.toolCallId,
@@ -5022,11 +5032,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			// watcher it may execute this call, and it must find the shared
 			// invocation already created when it does.
 			this._setupClientToolCall(initial, part$, store, opts, subagentContext, renderedBySnapshot);
-			store.add(this._markToolCallRendered(opts.chatURI, opts.turnId, initial.toolCallId, opts.sessionResource));
+			store.add(this._markToolCallRendered(opts.chatURI, opts.turnId, initial.toolCallId, { sessionResource: opts.sessionResource, chatRequestId: opts.rootTurnId ?? opts.turnId }));
 		} else if (contributor?.kind === ToolCallContributorKind.Client) {
 			this._setupOtherClientToolCall(initial, part$, store, opts, subagentContext);
 		} else {
-			store.add(this._markToolCallRendered(opts.chatURI, opts.turnId, initial.toolCallId, opts.sessionResource));
+			store.add(this._markToolCallRendered(opts.chatURI, opts.turnId, initial.toolCallId, { sessionResource: opts.sessionResource }));
 			this._setupServerToolCall(initial, part$, store, opts, subagentContext, renderedBySnapshot);
 		}
 	}
@@ -5040,8 +5050,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/** Claims a request as rendered until the returned disposable is disposed. */
-	private _markRendered(key: string, sessionResource: URI): IDisposable {
-		this._renderedRequests.set(new Map(this._renderedRequests.get()).set(key, sessionResource), undefined);
+	private _markRendered(key: string, claim: IRenderedRequestClaim): IDisposable {
+		this._renderedRequests.set(new Map(this._renderedRequests.get()).set(key, claim), undefined);
 		return toDisposable(() => {
 			const next = new Map(this._renderedRequests.get());
 			next.delete(key);
@@ -5054,7 +5064,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * session-level responder leaves its inline elicitation UI in charge.
 	 */
 	private _markInputRequestRendered(chatURI: string, requestId: string, sessionResource: URI): IDisposable {
-		return this._markRendered(this._inputRequestKey(chatURI, requestId), sessionResource);
+		return this._markRendered(this._inputRequestKey(chatURI, requestId), { sessionResource });
 	}
 
 	/**
@@ -5063,9 +5073,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * claim also forgets the funnel entries, which is the only cleanup a tool
 	 * call that never reached `inputNeeded` ever gets.
 	 */
-	private _markToolCallRendered(chatURI: string, turnId: string, toolCallId: string, sessionResource: URI): IDisposable {
+	private _markToolCallRendered(chatURI: string, turnId: string, toolCallId: string, claim: IRenderedRequestClaim): IDisposable {
 		const key = this._toolCallKey(chatURI, turnId, toolCallId);
-		const rendered = this._markRendered(key, sessionResource);
+		const rendered = this._markRendered(key, claim);
 		return toDisposable(() => {
 			rendered.dispose();
 			this._forgetResolvedToolCall(key);
@@ -5564,7 +5574,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 
 		const rootInvocationId = opts.subAgentInvocationId ?? toolCallId;
-		void this._observeSubagentSession(opts.sessionResource, opts.backendSession, toolCallId, childChatUri, rootInvocationId, invocation, opts.sink, observationStore, subagentContext, perInvocationCredits, perInvocationModel, opts.subagentSnapshot?.toolCalls);
+		void this._observeSubagentSession(opts.sessionResource, opts.backendSession, toolCallId, childChatUri, rootInvocationId, opts.rootTurnId ?? opts.turnId, invocation, opts.sink, observationStore, subagentContext, perInvocationCredits, perInvocationModel, opts.subagentSnapshot?.toolCalls);
 		if (!observationStore.isDisposed) {
 			observationStore.hasActiveTurn.read(reader);
 		}
@@ -6671,6 +6681,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		parentToolCallId: string,
 		childChatUri: string,
 		rootInvocationId: string,
+		rootTurnId: string,
 		parentInvocation: ChatToolInvocation,
 		emitProgress: (parts: IChatProgress[]) => void,
 		disposables: SubagentChatObservation,
@@ -6836,6 +6847,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						sink: emitProgress,
 						cancellationToken: cts.token,
 						subAgentInvocationId: rootInvocationId,
+						rootTurnId,
 						subagentStore: disposables,
 						subagentSnapshots: subagentContext.snapshots,
 						subAgentCreditsAccumulator: perInvocationCreditsAccumulator,
