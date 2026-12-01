@@ -561,7 +561,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 		const expected = [
 			{ toolId: `sha256:${createHash('sha256').update('user').digest('hex')}`, mcpSourceKind: 'user' },
 			{ toolId: `sha256:${createHash('sha256').update('workspace').digest('hex')}`, mcpSourceKind: 'workspace' },
-			{ toolId: `sha256:${createHash('sha256').update('builtin').digest('hex')}`, mcpSourceKind: 'builtin' },
+			{ toolId: 'builtin', mcpSourceKind: 'builtin' },
 			{ toolId: `sha256:${createHash('sha256').update('managed').digest('hex')}`, mcpSourceKind: 'managed' },
 			{ toolId: `sha256:${createHash('sha256').update('account').digest('hex')}`, mcpSourceKind: 'account' },
 			{ toolId: `sha256:${createHash('sha256').update('unknown').digest('hex')}`, mcpSourceKind: undefined },

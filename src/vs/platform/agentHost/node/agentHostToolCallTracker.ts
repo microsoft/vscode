@@ -217,6 +217,7 @@ export class AgentHostToolCallTracker extends Disposable {
 				toolCallId,
 				toolId: timing.toolId,
 				toolSourceKind: timing.toolSourceKind,
+				mcpSourceKind: timing.mcpSourceKind,
 				executorClientConnectionState: stalled.executorClientConnectionState,
 				result: resultBucket,
 				totalTimeMs,
@@ -249,6 +250,7 @@ export class AgentHostToolCallTracker extends Disposable {
 				toolCallId: request.toolCall.toolCallId,
 				toolId: request.toolCall.toolName,
 				toolSourceKind: toolSourceKindFromContributor(request.toolCall.contributor),
+				mcpSourceKind: this._toolCalls.get(toolCallKey)?.mcpSourceKind,
 				executorClientConnectionState,
 				stalledTimeMs,
 			});

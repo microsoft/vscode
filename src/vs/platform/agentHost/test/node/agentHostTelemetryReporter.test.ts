@@ -930,11 +930,16 @@ suite('AgentHostTelemetryReporter', () => {
 		const service = new TestRestrictedTelemetryService();
 		const reporter = new AgentHostTelemetryReporter(service);
 		const hashed = (toolId: string) => `sha256:${createHash('sha256').update(toolId).digest('hex')}`;
-		const definedNames = ['bash', 'run_program', 'check_model_router', 'Read', 'shell', 'codex.spawnAgent', 'codex.listAgents', 'list_sessions', 'move_session', 'add_artifact', 'mcp__host__list_sessions'];
+		const definedNames = ['bash', 'run_program', 'check_model_router', 'extensions_manage', 'Read', 'EnterPlanMode', 'shell', 'codex.spawnAgent', 'codex.listAgents', 'list_sessions', 'list_models', 'move_session', 'add_artifact', 'mcp__host__list_sessions'];
+		const clientNames = ['listAutomations', 'configureAutomation', 'readSessionsList', 'organizeSessionsList', 'createModelComparison', 'readAttemptComparison', 'openBrowserPage', 'runPlaywrightCode', 'runInTerminal'];
 		const cases = [
 			...definedNames.map(toolId => ({ toolId, toolSourceKind: 'agentHost', expected: toolId })),
+			...clientNames.map(toolId => ({ toolId, toolSourceKind: 'client', expected: toolId })),
+			// VS Code tool names are only trusted on calls a client actually contributed.
+			...clientNames.map(toolId => ({ toolId, toolSourceKind: 'agentHost', expected: hashed(toolId) })),
 			// A tool the session does not offer is model output even when it matches a defined name.
 			{ toolId: 'bash', toolSourceKind: 'unknown', expected: hashed('bash') },
+			{ toolId: 'listAutomations', toolSourceKind: 'unknown', expected: hashed('listAutomations') },
 			...['mcp', 'client', 'agentHost', 'unknown'].flatMap(toolSourceKind =>
 				['private-server-lookup', 'mcp__private__Read', 'mcp__private__list_sessions', 'spawnAgent', 'bash-private', 'invented_tool', 'a'.repeat(64)].map(toolId => ({
 					toolId, toolSourceKind, expected: hashed(toolId),
@@ -976,6 +981,40 @@ suite('AgentHostTelemetryReporter', () => {
 				].map(eventName => ({ eventName, toolId: expected, toolSourceKind })),
 			});
 		}
+	});
+
+	test('reports tools of MCP servers bundled with the runtime by name, and every other MCP tool hashed', async () => {
+		const service = new TestRestrictedTelemetryService();
+		const reporter = new AgentHostTelemetryReporter(service);
+		const hashed = (toolId: string) => `sha256:${createHash('sha256').update(toolId).digest('hex')}`;
+		const sources = ['builtin', 'user', 'workspace', 'plugin', 'managed', 'account', undefined] as const;
+		for (const mcpSourceKind of sources) {
+			const common = { provider: 'copilotcli', session, owner: session, toolId: 'computer-use-click', toolSourceKind: 'mcp', mcpSourceKind };
+			reporter.toolInvoked({
+				...common, turnId: 'turn', toolCallId: 'call', result: 'success', resultSizeInCharacters: 0,
+				model: undefined, modelTelemetryKind: undefined, errorCode: undefined,
+			});
+			const stalled = { ...common, toolCallId: 'call', blockerKind: SessionInputRequestKind.ToolConfirmation, executorClientConnectionState: undefined } as const;
+			reporter.toolCallStalled({ ...stalled, stalledTimeMs: 1 });
+			reporter.stalledToolCallCompleted({ ...stalled, result: 'success', totalTimeMs: 2, timeAfterStallMs: 1 });
+		}
+		await reporter.toolCallDetails({
+			provider: 'copilotcli', session, owner: session, chat, turnId: 'turn', clientType: AgentHostClientType.Unknown,
+			model: undefined, responseType: 'success', toolCounts: { listAutomations: 1, 'private-extension-tool': 2, grep: 3 },
+			availableTools: ['listAutomations', 'private-extension-tool'],
+			numRequests: 1, turnIndex: 0, turnDuration: 1, messageCharLen: undefined,
+			totalToolCalls: 6, parallelToolCallRounds: 0, parallelToolCallsTotal: 0,
+		});
+		const events = service.standardEvents.splice(0);
+		assert.deepStrictEqual({
+			toolIds: events.filter(event => event.eventName !== 'toolCallDetails').map(event => event.data?.toolId),
+			toolCounts: JSON.parse(events.find(event => event.eventName === 'toolCallDetails')!.data!.toolCounts as string),
+			emitsMcpSourceKindOnStalls: events.some(event => event.eventName.includes('talled') && event.data?.mcpSourceKind !== undefined),
+		}, {
+			toolIds: sources.flatMap(source => Array(4).fill(source === 'builtin' ? 'computer-use-click' : hashed('computer-use-click'))),
+			toolCounts: { listAutomations: 1, [hashed('private-extension-tool')]: 2, grep: 3 },
+			emitsMcpSourceKindOnStalls: false,
+		});
 	});
 
 	test('turnHung emits bounded last activity categories', () => {
