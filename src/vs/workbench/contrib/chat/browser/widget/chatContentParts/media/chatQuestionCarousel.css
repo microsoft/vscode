@@ -136,8 +136,6 @@
 		padding: 8px 16px 0;
 	}
 
-	.chat-question-message + .chat-question-answers,
-	.chat-question-detailed-message + .chat-question-answers,
 	.chat-question-note + .chat-question-answers {
 		padding-top: 0;
 	}
