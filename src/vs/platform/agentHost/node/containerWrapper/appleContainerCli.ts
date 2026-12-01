@@ -134,7 +134,9 @@ export class NodeAppleContainerCli implements IAppleContainerCli {
 					process.stderr.write(text);
 				}
 			};
-			child.stderr.on('data', (chunk: Buffer) => writeError(translator.write(chunk.toString('utf8'))));
+			// Decoding as a stream keeps a multibyte character that chunks split.
+			child.stderr.setEncoding('utf8');
+			child.stderr.on('data', (chunk: string) => writeError(translator.write(chunk)));
 			let received: NodeJS.Signals | undefined;
 			const onSignal = (signal: NodeJS.Signals) => {
 				received ??= signal;
