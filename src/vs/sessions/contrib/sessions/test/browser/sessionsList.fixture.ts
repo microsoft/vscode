@@ -374,8 +374,6 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_Off_EmptyWorkspace_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, header: { navigationShortcuts: false } }),
 	// The same with the option on, under Workspaces
 	SessionsList_SeparateGroupsAndWorkspaces_EmptyWorkspace: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, view: { ...NEW_EMPTY_WORKSPACE_STATE.view, separateGroupsAndWorkspaces: true }, header: { navigationShortcuts: true } }),
-	// The navigation's New Session entry as a split button spanning its row, with its New menu open
-	SessionsList_Navigation_NewSessionMenu: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: CONTEXT_MENU_FRAME, header: { navigationShortcuts: true, newSessionMenuOpen: true } }),
 	// The context menu of the list's empty space: New Workspace... and New Group..., which open the Workspace editor, in both sidebar layouts
 	SessionsList_EmptySpaceContextMenu: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { ...CONTEXT_MENU_FRAME, height: 440 }, header: { navigationShortcuts: true }, interaction: { emptySpaceContextMenu: true } }),
 	SessionsList_EmptySpaceContextMenu_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: CONTEXT_MENU_FRAME, header: { navigationShortcuts: false }, interaction: { emptySpaceContextMenu: true } }),

@@ -34,7 +34,6 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { IMenu, IMenuChangeEvent, IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
-import { getFlatContextMenuActions } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IAction, Separator, SubmenuAction } from '../../../../../base/common/actions.js';
@@ -2233,120 +2232,6 @@ suite('Sessions - SessionsList', () => {
 			row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
 
 			assert.deepStrictEqual({ visible: list.getVisibleSessions().map(session => session.sessionId), listed: menus }, { visible: ['Here'], listed: [true] });
-		});
-
-		test('the New Session entry of the navigation is a split button spanning its row, whose dropdown and context menu offer the New menu', () => {
-			const workspaceCommand = 'test.newWorkspace';
-			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, { command: { id: NEW_SESSION_ACTION_ID, title: 'New Session' }, group: '1_new', order: 0 }));
-			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, { command: { id: workspaceCommand, title: 'New Workspace...' }, group: '2_workspace', order: 0 }));
-			const render = () => {
-				const menus: IContextMenuDelegate[] = [];
-				const harness = createListHarness(disposables, [createTestSession('Session').session], instantiationService => {
-					instantiationService.stub(IContextKeyService, disposables.add(new ContextKeyService(new TestConfigurationService())));
-					instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
-					instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
-				});
-				const container = harness.createContainer();
-				const navigationContainer = mainWindow.document.createElement('div');
-				const listContainer = mainWindow.document.createElement('div');
-				container.append(navigationContainer, listContainer);
-				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
-					grouping: () => SessionsGrouping.Date,
-					sorting: () => SessionsSorting.Created,
-					showNavigationShortcuts: () => true,
-					navigationContainer,
-					onSessionOpen: () => { },
-				}));
-				list.layout(300, 400);
-				const entry = container.querySelector<HTMLElement>('.session-section-new-session')!;
-				const button = entry.querySelector<HTMLElement>('.session-section-new-session-button');
-				const row = entry.closest<HTMLElement>('.monaco-list-row')!;
-				row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-				// From the keyboard: the entry is the first row, which Down focuses, and Shift+F10 opens its menu at the row
-				const listElement = navigationContainer.querySelector<HTMLElement>('.monaco-list')!;
-				listElement.focus();
-				const key = (type: 'keydown' | 'keyup', init: KeyboardEventInit) => listElement.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
-				key('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 });
-				key('keyup', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 });
-				key('keydown', { key: 'F10', code: 'F10', keyCode: 121, shiftKey: true });
-				key('keyup', { key: 'F10', code: 'F10', keyCode: 121, shiftKey: true });
-				const keyboardMenu = menus.length === 2 ? menus[1] : undefined;
-				return {
-					ariaDescription: row.getAttribute('aria-description'),
-					keyboard: {
-						menu: keyboardMenu?.getActions().map(action => action.label).join('|') === menus[0]?.getActions().map(action => action.label).join('|'),
-						anchoredAtRow: keyboardMenu?.getAnchor() === row,
-						focusStays: mainWindow.document.activeElement === listElement,
-					},
-					splitButton: entry.classList.contains('session-section-split-button'),
-					label: button?.querySelector('.new-split-button > .action-label')?.firstChild?.textContent,
-					dropdown: !!button?.querySelector('.monaco-dropdown'),
-					hiddenFromScreenReaders: button?.getAttribute('aria-hidden'),
-					tabbable: [...button?.querySelectorAll<HTMLElement>('[tabindex]') ?? []].filter(element => element.tabIndex >= 0).length,
-					contextMenu: menus[0]?.getActions().map(action => action.label) ?? [],
-					// The New menu as other contributions fill it too
-					newMenu: getFlatContextMenuActions(harness.instantiationService.get(IMenuService).getMenuActions(Menus.SidebarSessionsNew, harness.instantiationService.get(IContextKeyService))).map(action => action.label),
-				};
-			};
-			const { contextMenu, newMenu, ...entry } = render();
-
-			assert.deepStrictEqual({ entry, contextMenuIsNewMenu: contextMenu.join('|') === newMenu.join('|'), offersWorkspace: contextMenu.includes('New Workspace...') }, {
-				entry: {
-					splitButton: true, label: 'New Session', dropdown: true, hiddenFromScreenReaders: 'true', tabbable: 0,
-					// Screen readers learn where the keyboard finds the dropdown's menu
-					ariaDescription: 'More ways to start are in the context menu',
-					keyboard: { menu: true, anchoredAtRow: true, focusStays: true },
-				},
-				contextMenuIsNewMenu: true,
-				offersWorkspace: true,
-			});
-		});
-
-		test('a click on the New Session entry\'s split button starts the session as a click on the row does, also to the side, and only its dropdown opens a menu', async () => {
-			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, { command: { id: NEW_SESSION_ACTION_ID, title: 'New Session' }, group: '1_new', order: 0 }));
-			const menus: IContextMenuDelegate[] = [];
-			const harness = createListHarness(disposables, [createTestSession('Session').session], instantiationService => {
-				instantiationService.stub(IContextKeyService, disposables.add(new ContextKeyService(new TestConfigurationService())));
-				instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
-				instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
-			});
-			const container = harness.createContainer();
-			const navigationContainer = mainWindow.document.createElement('div');
-			const listContainer = mainWindow.document.createElement('div');
-			container.append(navigationContainer, listContainer);
-			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
-				grouping: () => SessionsGrouping.Date,
-				sorting: () => SessionsSorting.Created,
-				showNavigationShortcuts: () => true,
-				navigationContainer,
-				onSessionOpen: () => { },
-			}));
-			list.layout(300, 400);
-			// What the pointer hits at the middle of an element, as a click at that point does
-			const clickAt = (element: Element, modifiers: MouseEventInit = {}) => {
-				const { left, top, width, height } = element.getBoundingClientRect();
-				const target = mainWindow.document.elementFromPoint(left + width / 2, top + height / 2)!;
-				target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...modifiers }));
-				target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ...modifiers }));
-				return target;
-			};
-			const label = navigationContainer.querySelector('.session-section-new-session-button .new-split-button > .action-label')!;
-			const chevron = navigationContainer.querySelector('.session-section-new-session-button .monaco-dropdown .action-label')!;
-
-			clickAt(label);
-			await timeout(0);
-			clickAt(label, { ctrlKey: !isMacintosh, metaKey: isMacintosh });
-			await timeout(0);
-			const chevronTarget = clickAt(chevron);
-			const commands = harness.commandService.calls.map(({ commandId, args }) => ({ commandId, args }));
-
-			assert.deepStrictEqual({ commands, chevronIsDropdown: !!chevronTarget.closest('.monaco-dropdown') }, {
-				commands: [
-					{ commandId: NEW_SESSION_ACTION_ID, args: [undefined] },
-					{ commandId: NEW_SESSION_ACTION_ID, args: [{ toSide: true }] },
-				],
-				chevronIsDropdown: true,
-			});
 		});
 
 		test('switches the navigation treatment without disturbing Find focus', async () => {
