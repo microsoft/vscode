@@ -90,7 +90,6 @@
   "main": "./dist/extension",
   "l10n": "./l10n",
   "enabledApiProposals": [
-    "agentSessionsWorkspace",
     "speech",
     "structuralDiff",
     "agentsWindowConfiguration",
