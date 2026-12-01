@@ -176,6 +176,8 @@ export class LanguageModelPicker extends Disposable {
 	};
 
 	private _context: ILanguageModelPickerContext | undefined;
+	/** Whether the host said what to do with models the user cannot select yet. Without that, none is offered as an upgrade. */
+	private _offersUpgrades = false;
 	private _anchor: HTMLElement | undefined;
 	private _contextViewLayer: number | undefined;
 	private _activeDestination: string | undefined;
@@ -299,6 +301,7 @@ export class LanguageModelPicker extends Disposable {
 
 	show(anchor: HTMLElement, input: ILanguageModelPickerInput, detailsModelId?: string, focusConfiguration = false, contextViewLayer?: number, options?: IModelPickerOpenOptions): void {
 		const context = this._resolveInput(input);
+		this._offersUpgrades = input.unavailableContext !== undefined;
 		if (!this._widget.isVisible) {
 			this._activeDestination = undefined;
 			this._otherModelsExpandedOnOpen = this._isOtherModelsExpanded();
@@ -879,7 +882,7 @@ export class LanguageModelPicker extends Disposable {
 			showSuggested: isBuiltIn && !context.agentModelPreferences?.required,
 			// Only the built-in provider has a curated catalogue to compare against.
 			showUnavailable: isBuiltIn && context.unavailableContext.show,
-			alwaysShowUnavailableModelIds: isBuiltIn && isHydraFusionUpgradeOnly(this._entitlementService.entitlement)
+			alwaysShowUnavailableModelIds: isBuiltIn && this._offersUpgrades && isHydraFusionUpgradeOnly(this._entitlementService.entitlement)
 				? new Set([COPILOT_HYDRA_FUSION_MODEL_ID])
 				: undefined,
 			currentVSCodeVersion: context.unavailableContext.currentVSCodeVersion,

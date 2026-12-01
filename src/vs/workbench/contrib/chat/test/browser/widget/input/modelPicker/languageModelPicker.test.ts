@@ -39,6 +39,7 @@ import { MockKeybindingService } from '../../../../../../../../platform/keybindi
 import { ILayoutService } from '../../../../../../../../platform/layout/browser/layoutService.js';
 import { IOpenerService } from '../../../../../../../../platform/opener/common/opener.js';
 import { NullOpenerService } from '../../../../../../../../platform/opener/test/common/nullOpenerService.js';
+import { IProductService } from '../../../../../../../../platform/product/common/productService.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../../../../platform/storage/common/storage.js';
 import { StateType } from '../../../../../../../../platform/update/common/update.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../services/chat/common/chatEntitlementService.js';
@@ -245,6 +246,7 @@ suite('LanguageModelPicker', () => {
 		instantiationService.set(IContextViewService, contextView);
 		instantiationService.set(IHoverService, NullHoverService);
 		instantiationService.set(IOpenerService, NullOpenerService);
+		instantiationService.set(IProductService, upcastPartial<IProductService>({ version: '1.140.0' }));
 		instantiationService.set(ILabelService, upcastPartial<ILabelService>({ getUriLabel: resource => resource.path }));
 		const openedEditors: IResourceEditorInput[] = [];
 		instantiationService.stub(IEditorService, {}, 'openEditor', async (input: IResourceEditorInput) => {
@@ -2351,6 +2353,17 @@ suite('LanguageModelPicker', () => {
 			});
 		});
 	}
+
+	test('a host that says nothing of unavailable models is not offered HydraFusion as an upgrade', () => {
+		const available = [createAutoModel(), createHydraFusionModel(), ...models];
+		const result = createPicker({ models: available, selectedModelId: available[0].identifier, entitlement: ChatEntitlement.Free, showUnavailable: false, controlModels: {} });
+		result.picker.refresh(available);
+		const chat = !!result.popup.querySelector('.chat-model-picker-unavailable');
+		result.picker.hide();
+		result.picker.show(result.anchor, { ...result.context, unavailableContext: undefined });
+		result.picker.refresh(available);
+		assert.deepStrictEqual({ chat, form: !!result.popup.querySelector('.chat-model-picker-unavailable'), rows: listRows(result.popup).includes('Auto') }, { chat: true, form: false, rows: true });
+	});
 
 	test('Free plans do not upsell HydraFusion while Fusion presents it', () => {
 		const fusion = createFusionModel();
