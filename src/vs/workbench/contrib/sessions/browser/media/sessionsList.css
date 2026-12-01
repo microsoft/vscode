@@ -1716,7 +1716,8 @@
 		}
 	}
 
-	.monaco-list-row:hover &.session-section-split-button .session-section-new-session-button {
+	/* The entry is the row itself in the navigation list */
+	&.session-section-split-button:is(:hover, .hovered) .session-section-new-session-button {
 		.action-item.new-split-button:not(.disabled) > .action-label.filled-label {
 			background-color: var(--vscode-button-hoverBackground);
 		}

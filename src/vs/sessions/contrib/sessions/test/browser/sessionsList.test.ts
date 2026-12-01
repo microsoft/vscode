@@ -37,7 +37,7 @@ import { IMenu, IMenuChangeEvent, IMenuService, MenuId, MenuItemAction, MenuRegi
 import { getFlatContextMenuActions } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { IAction, Separator, SubmenuAction } from '../../../../../base/common/actions.js';
+import { ActionRunner, IAction, Separator, SubmenuAction } from '../../../../../base/common/actions.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -2300,6 +2300,47 @@ suite('Sessions - SessionsList', () => {
 				contextMenuIsNewMenu: true,
 				offersWorkspace: true,
 			});
+		});
+
+		test('a failure of an action from the New Session entry\'s context menu is reported after the menu closed', async () => {
+			const failingCommand = 'test.newSessionInFolder';
+			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, { command: { id: NEW_SESSION_ACTION_ID, title: 'New Session' }, group: '1_new', order: 0 }));
+			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, { command: { id: failingCommand, title: 'New Session in Folder...' }, group: '1_new', order: 20 }));
+			const menus: IContextMenuDelegate[] = [];
+			const errors: string[] = [];
+			const harness = createListHarness(disposables, [createTestSession('Session').session], instantiationService => {
+				instantiationService.stub(IContextKeyService, disposables.add(new ContextKeyService(new TestConfigurationService())));
+				instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
+				instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
+				instantiationService.stub(INotificationService, 'error', (error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)); });
+			});
+			harness.commandService.executeCommand = async <T>(commandId: string) => {
+				if (commandId === failingCommand) {
+					throw new Error('Could not apply the folder');
+				}
+				return undefined as T;
+			};
+			const container = harness.createContainer();
+			const navigationContainer = mainWindow.document.createElement('div');
+			const listContainer = mainWindow.document.createElement('div');
+			container.append(navigationContainer, listContainer);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				showNavigationShortcuts: () => true,
+				navigationContainer,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+			navigationContainer.querySelector('.session-section-new-session')!.closest('.monaco-list-row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+			const menu = menus[0];
+			const action = menu.getActions().find(action => action.id === failingCommand)!;
+
+			// The menu closes as the action starts, as a context menu does
+			menu.onHide?.(false);
+			await (menu.actionRunner ?? disposables.add(new ActionRunner())).run(action);
+
+			assert.deepStrictEqual(errors, ['Could not apply the folder']);
 		});
 
 		test('a click on the New Session entry\'s split button starts the session as a click on the row does, also to the side, and only its dropdown opens a menu', async () => {

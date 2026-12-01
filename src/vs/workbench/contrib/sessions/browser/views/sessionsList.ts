@@ -35,6 +35,7 @@ import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId, IMenuService, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { getFlatContextMenuActions } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { NewSplitButtonMenuActionRunner } from '../newSplitButton/newSplitButtonActionViewItem.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
@@ -669,6 +670,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private _sessionRenderer!: SessionItemRenderer;
 	private _chatRenderer!: SessionChatItemRenderer;
 	private readonly _sessionContextMenuDisposables = this._register(new MutableDisposable<DisposableStore>());
+	/** Runs the actions of the New Session entry's context menu. */
+	private readonly newSessionMenuActionRunner: NewSplitButtonMenuActionRunner;
 
 	/**
 	 * Maximum number of sessions shown per workspace section or user group.
@@ -785,6 +788,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionWorkspacesService private readonly workspacesService: ISessionWorkspacesService,
 	) {
 		super();
+		this.newSessionMenuActionRunner = this._register(new NewSplitButtonMenuActionRunner(this.notificationService));
 		this._hideSideChats = sideChatPlacementService.inSidePane;
 		const mainWindowHost = getMainWindowHost(sessionHostService);
 		this._mainWindowShown = derived(this, reader => shownChatOf(mainWindowHost, reader));
@@ -4755,6 +4759,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.contextMenuService.showContextMenu({
 			getActions: () => getFlatContextMenuActions(this.menuService.getMenuActions(Menus.SidebarSessionsNew, this.contextKeyService)),
 			getAnchor: () => anchor,
+			// As the dropdown's: it reports a failure after the menu closed
+			actionRunner: this.newSessionMenuActionRunner,
 		});
 	}
 

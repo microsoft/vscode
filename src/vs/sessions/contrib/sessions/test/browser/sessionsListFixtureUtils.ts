@@ -241,6 +241,8 @@ export interface ISessionsListFixtureHeader {
 	readonly newMenuOpen?: boolean;
 	/** Opens the menu of the navigation's New Session entry, with {@link navigationShortcuts}. */
 	readonly newSessionMenuOpen?: boolean;
+	/** Renders the navigation's New Session entry under the pointer, with {@link navigationShortcuts}. */
+	readonly newSessionHovered?: boolean;
 }
 
 /** Everything a sessions list fixture renders. */
@@ -1126,6 +1128,13 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 		if (!container.querySelector('.context-view')) {
 			throw new Error('Expected the New split button\'s menu to open.');
 		}
+	}
+	if (header.newSessionHovered) {
+		const row = container.querySelector<HTMLElement>('.session-section-new-session.session-section-split-button');
+		if (!row) {
+			throw new Error('Expected the New Session entry\'s split button.');
+		}
+		row.classList.add('hovered');
 	}
 	if (header.newSessionMenuOpen) {
 		const chevron = container.querySelector<HTMLElement>('.session-section-new-session-button .action-item.new-split-button .codicon-drop-down-button');

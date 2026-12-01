@@ -376,6 +376,8 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_EmptyWorkspace: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, view: { ...NEW_EMPTY_WORKSPACE_STATE.view, separateGroupsAndWorkspaces: true }, header: { navigationShortcuts: true } }),
 	// The navigation's New Session entry as a split button spanning its row, with its New menu open
 	SessionsList_Navigation_NewSessionMenu: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: CONTEXT_MENU_FRAME, header: { navigationShortcuts: true, newSessionMenuOpen: true } }),
+	// The same entry under the pointer, whose button shows its hover background
+	SessionsList_Navigation_NewSessionHovered: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { width: 480, height: 160 }, header: { navigationShortcuts: true, newSessionHovered: true } }),
 	// A workspace row's context menu: Open in Editor Window, Edit Workspace... and Remove Workspace...
 	SessionsList_SeparateGroupsAndWorkspaces_WorkspaceContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
