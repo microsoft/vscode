@@ -2700,7 +2700,9 @@ suite('Sessions - Actions', () => {
 			const missing: IRecentSessionWorkspace = { uri: URI.file('/workspaces/gone.code-workspace'), name: 'gone', folders: [URI.file('/work/gone')], owned: true, missing: true };
 			// Another workspace of the same name, which lists under the same label
 			const namesake: IRecentSessionWorkspace = { uri: URI.file('/other/product.code-workspace'), name: 'Product', folders: [URI.file('/other/app')], owned: true };
-			const workspaces = [workspace, standalone, missing, namesake];
+			// A workspace named like the row of sessions without a workspace
+			const unknown: IRecentSessionWorkspace = { uri: URI.file('/workspaces/Unknown.code-workspace'), name: 'Unknown', folders: [URI.file('/work/unknown')], owned: true };
+			const workspaces = [workspace, standalone, missing, namesake, unknown];
 			// The session recorded the workspace's folders as they were when it was created
 			const { session } = createTestSession('in-workspace', { providerId: 'local-provider', folders: [folder], workspaceFile, workspaceLabel: 'product' });
 			const instantiationService = disposables.add(new TestInstantiationService());
@@ -2756,17 +2758,19 @@ suite('Sessions - Actions', () => {
 			await run({ label: 'tools', sessions: [], listedWorkspaces: [standalone.uri] });
 			// Of workspaces of the same name, the one the user picks
 			await run({ label: 'Product', sessions: [], listedWorkspaces: [workspaceFile, namesake.uri] });
+			await run({ label: 'Unknown', sessions: [], listedWorkspaces: [unknown.uri] });
 			// A missing workspace, or one the workspaces service no longer has, has nothing to start in, which the user is told
 			await run({ label: 'gone', sessions: [], workspace: { uri: missing.uri, known: true } });
 			await run({ label: 'removed', sessions: [], listedWorkspaces: [URI.file('/workspaces/removed.code-workspace')] });
 
 			assert.deepStrictEqual({ opened, selections, picks, warnings: warnings.length }, enabled ? {
-				opened: 4,
+				opened: 5,
 				selections: [
 					'local-provider /work/api /workspaces/product.code-workspace',
 					'resolved-provider /work/api /workspaces/product.code-workspace',
 					'resolved-provider /work/tools /work/tools',
 					'resolved-provider /other/app /other/product.code-workspace',
+					'resolved-provider /work/unknown /workspaces/Unknown.code-workspace',
 				],
 				picks: [['Product /workspaces/product.code-workspace', 'Product /other/product.code-workspace']],
 				warnings: 2,

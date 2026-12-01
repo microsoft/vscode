@@ -615,6 +615,8 @@ suite('Sessions - SessionsListModel', () => {
 				{ label: 'FreshEmpty', uri: URI.file('/FreshEmpty.code-workspace') },
 				{ label: 'Product', uri: URI.file('/a/Product.code-workspace') },
 				{ label: 'Product', uri: URI.file('/b/Product.code-workspace') },
+				// A workspace named like the row of sessions without a workspace, which lists last
+				{ label: 'Unknown', uri: URI.file('/Unknown.code-workspace') },
 			],
 		}));
 
@@ -628,6 +630,7 @@ suite('Sessions - SessionsListModel', () => {
 				{ section: 'workspace:Beta', children: [{ session: 'b1' }] },
 				{ section: 'workspace:FreshEmpty', children: [{ placeholder: 'workspace:FreshEmpty' }] },
 				{ section: 'workspace:Product', children: [{ placeholder: 'workspace:Product' }] },
+				{ section: 'workspace:Unknown', children: [{ placeholder: 'workspace:Unknown' }] },
 			],
 			moreFolders: [],
 			listed: [
@@ -635,6 +638,7 @@ suite('Sessions - SessionsListModel', () => {
 				['workspace:Beta', undefined],
 				['workspace:FreshEmpty', ['/FreshEmpty.code-workspace']],
 				['workspace:Product', ['/a/Product.code-workspace', '/b/Product.code-workspace']],
+				['workspace:Unknown', ['/Unknown.code-workspace']],
 			],
 		});
 	});

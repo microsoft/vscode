@@ -653,23 +653,30 @@ export function groupByWorkspace(sessions: ISession[], listed: readonly IListedS
 		.filter(k => k !== unknownWorkspaceLabel)
 		.sort((a, b) => a.localeCompare(b));
 
+	const listedUris = new Map<string, URI[]>();
+	for (const workspace of listed) {
+		listedUris.set(workspace.label, [...listedUris.get(workspace.label) ?? [], workspace.uri]);
+	}
+	const listedWorkspacesOf = (label: string, sessions: readonly ISession[]) => {
+		const listedWorkspaces = sessions.length === 0 ? listedUris.get(label) : undefined;
+		return listedWorkspaces ? { listedWorkspaces } : {};
+	};
 	const result: ISessionSection[] = order.map(label => {
 		const sessions = groups.get(label)!;
-		const listedWorkspaces = sessions.length === 0 ? listed.filter(workspace => workspace.label === label).map(workspace => workspace.uri) : [];
 		return {
 			id: `workspace:${label}`,
 			collapseStateId: workspaceCollapseStateId(sessions),
 			label,
 			sessions,
 			...getSessionsWorkspaceRoot(sessions),
-			...(listedWorkspaces.length > 0 ? { listedWorkspaces } : {}),
+			...listedWorkspacesOf(label, sessions),
 		};
 	});
 
 	// "Unknown Workspace" always at the bottom
 	const unknownWorkspace = groups.get(unknownWorkspaceLabel);
 	if (unknownWorkspace) {
-		result.push({ id: `workspace:${unknownWorkspaceLabel}`, label: unknownWorkspaceLabel, sessions: unknownWorkspace });
+		result.push({ id: `workspace:${unknownWorkspaceLabel}`, label: unknownWorkspaceLabel, sessions: unknownWorkspace, ...listedWorkspacesOf(unknownWorkspaceLabel, unknownWorkspace) });
 	}
 
 	return result;
