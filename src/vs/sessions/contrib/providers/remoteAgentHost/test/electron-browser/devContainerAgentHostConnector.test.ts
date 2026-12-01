@@ -38,7 +38,7 @@ import { Registry } from '../../../../../../platform/registry/common/platform.js
 import { ITelemetryData, ITelemetryService, TelemetryLevel } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IOutputChannel, IOutputService } from '../../../../../../workbench/services/output/common/output.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, DevContainerWslcEnabledSettingId } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { WorkspaceHistoryLoadState } from '../../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { ISessionFolder, ISessionWorkspace } from '../../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
@@ -189,6 +189,106 @@ suite('Dev Container Agent Host Connector', () => {
 			requestedUnavailable: 'Error: WSL containers (wslc) are not available on the machine that runs this Dev Container.',
 			none: 'docker',
 			picks: [both, both],
+		});
+	});
+
+	test('with WSLc turned off, a new Dev Container uses Docker without falling back to WSLc or asking, while existing and remembered WSLc containers keep it', async () => {
+		const picks: (readonly DevContainerEngine[])[] = [];
+		const resolve = (engines: IDevContainerEngines, setting: unknown, requested?: DevContainerEngine) => resolveDevContainerEngine(engines, setting, async available => {
+			picks.push(available);
+			return 'wslc';
+		}, requested, false);
+		const both: DevContainerEngine[] = ['docker', 'wslc'];
+		assert.deepStrictEqual({
+			wslc: await resolve({ available: both }, 'wslc'),
+			ask: await resolve({ available: both }, 'ask'),
+			// Connecting then reports that Docker is not available.
+			withoutDocker: await resolve({ available: ['wslc'] }, 'docker'),
+			askWithoutDocker: await resolve({ available: ['wslc'] }, 'ask'),
+			existing: await resolve({ available: both, existing: 'wslc' }, 'docker'),
+			// A host with one engine does not look for an existing container, so the remembered engine tells.
+			remembered: await resolve({ available: ['wslc'] }, 'docker', 'wslc'),
+			picks,
+		}, {
+			wslc: 'docker',
+			ask: 'docker',
+			withoutDocker: 'docker',
+			askWithoutDocker: 'docker',
+			existing: 'wslc',
+			remembered: 'wslc',
+			picks: [],
+		});
+	});
+
+	test('offers new Dev Containers on a host with only WSLc only while WSLc is on, and keeps connecting existing ones there', async () => {
+		const engines: (DevContainerEngine | undefined)[] = [];
+		const service = new class extends mock<IDevContainerAgentHostMainService>() {
+			override readonly onDidOutput = Event.None;
+			override readonly onDidChangeSandboxSupport = Event.None;
+			override readonly onDidReportUserState = Event.None;
+			override readonly onDidFailConnect = Event.None;
+			override readonly onDidRelayMessage = Event.None;
+			override readonly onDidRelayActivity = Event.None;
+			override readonly onDidRelayClose = Event.None;
+			override readonly onDidCloseConnection = Event.None;
+			override async getEngines(): Promise<IDevContainerEngines> { return { available: ['wslc'] }; }
+			override async connect(config: IDevContainerAgentHostConfig) {
+				engines.push(config.engine);
+				return { connectionId: config.connectionId, address: 'devcontainer:project', name: config.name, remoteWorkspaceFolder: '/workspaces/project' };
+			}
+			override async disconnect() { }
+		}();
+		const configuration = new TestConfigurationService({
+			[DevContainerAgentHostEnabledSettingId]: true,
+			[RemoteAgentHostsEnabledSettingId]: true,
+			[DevContainerSamplesEnabledSettingId]: true,
+			[DevContainerEnvironmentsEnabledSettingId]: true,
+			[DevContainerEngineSettingId]: 'wslc',
+			[DevContainerWslcEnabledSettingId]: false,
+		});
+		const connector = store.add(new DevContainerAgentHostConnector(
+			new class extends mock<ISharedProcessService>() {
+				override getChannel(): IChannel {
+					const channel = createDevContainerAgentHostChannel(service, store.add(new DisposableStore()));
+					return {
+						listen: (event, arg) => channel.listen('', event, arg),
+						call: (command, arg) => channel.call('', command, arg),
+					};
+				}
+			}(),
+			store.add(new TestInstantiationService()),
+			store.add(new NullLogService()),
+			configuration,
+			new class extends mock<IEnvironmentService>() { }(),
+			new class extends mock<IOutputService>() {
+				override getChannel() {
+					return new class extends mock<IOutputChannel>() { override append() { } }();
+				}
+			}(),
+			new class extends mock<IFileService>() { override async exists() { return true; } }(),
+			new class extends mock<IRemoteAgentHostService>() { }(),
+			new class extends mock<ISessionsProvidersService>() { }(),
+			new class extends mock<IRequestService>() { }(),
+			NullTelemetryService,
+			quickInputService,
+		));
+		const workspaceUri = URI.file('/project');
+		const availability = async () => ({
+			workspace: await connector.isAvailable(workspaceUri),
+			sample: await connector.isAvailable(devContainerSampleUri(devContainerSamples[0])),
+			newEnvironments: await connector.isLocalContainerEngineAvailable(),
+			existingEnvironment: await connector.isAvailable(localDevContainerEnvironmentUri('environment')),
+		});
+		const off = await availability();
+		// The setting's WSLc is not used, and the remembered WSLc of an existing container is.
+		store.add((await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None)).transportDisposable!);
+		store.add((await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None, { resume: true, engine: 'wslc' })).transportDisposable!);
+		await configuration.setUserConfiguration(DevContainerWslcEnabledSettingId, true);
+		assert.deepStrictEqual({ off, on: await availability(), engines }, {
+			off: { workspace: false, sample: false, newEnvironments: false, existingEnvironment: true },
+			on: { workspace: true, sample: true, newEnvironments: true, existingEnvironment: true },
+			// Docker is omitted.
+			engines: [undefined, 'wslc'],
 		});
 	});
 

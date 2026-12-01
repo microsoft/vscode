@@ -29,7 +29,7 @@ import { AGENT_HOST_CLIENT_FORWARDING_CHANNEL, IAgentHostClientForwardingMainSer
 import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { findDevContainerSample } from '../../../../../platform/agentHost/common/devContainerSamples.js';
 import { devContainerEnvironmentImage, findDevContainerEnvironment, isLocalDevContainerEnvironment } from '../../../../../platform/agentHost/common/devContainerEnvironments.js';
-import { areDevContainerEnvironmentsEnabled, areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerEngineOptions } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { areDevContainerEnvironmentsEnabled, areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, DevContainerWslcEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerEngineOptions, isDevContainerWslcEnabled, isNewDevContainerEngineAvailable } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { ReconnectingRelayTransport, type IRelayConnectionHandle, type IRelayMessage } from '../../../../../platform/agentHost/common/relayTransport.js';
 import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError } from '../../../../../platform/agentHost/common/state/sessionTransport.js';
@@ -291,12 +291,12 @@ export async function isDevContainerWorkspaceAvailable(
 		return false;
 	}
 	if (findDevContainerSample(workspaceUri)) {
-		return areDevContainerSamplesEnabled(configurationService) && await isDevContainerEngineAvailable(mainService);
+		return areDevContainerSamplesEnabled(configurationService) && await isNewDevContainerEngineAvailable(mainService, configurationService);
 	}
 	if (workspaceUri.scheme !== Schemas.file && workspaceUri.scheme !== AGENT_HOST_SCHEME) {
 		return false;
 	}
-	return await hasDevContainerConfiguration(workspaceUri, fileService) && await isDevContainerEngineAvailable(mainService);
+	return await hasDevContainerConfiguration(workspaceUri, fileService) && await isNewDevContainerEngineAvailable(mainService, configurationService);
 }
 
 /** The engine requested for a new Dev Container is not available. */
@@ -309,12 +309,13 @@ class UnavailableDevContainerEngineError extends Error {
 }
 
 /**
- * Selects the container engine of a Dev Container. Its existing container keeps its engine. A new one gets the
- * `requested` engine, which must be available, or else the engine of {@link DevContainerEngineSettingId}, or the other
- * engine when that is not available. With `ask`, `pick` lets the user choose when more than one engine is available,
- * and dismissing it cancels; without `pick`, `ask` prefers Docker.
+ * Selects the container engine of a Dev Container. Its existing container keeps its engine. Otherwise the `requested`
+ * engine, which must be available, is used, also WSLc without `wslcEnabled`, since only remembered engines of existing
+ * containers request it then. A new one gets the engine of {@link DevContainerEngineSettingId}, or the other engine when
+ * that is not available, where WSLc counts only with `wslcEnabled`. With `ask`, `pick` lets the user choose when more than
+ * one engine is available, and dismissing it cancels; without `pick`, `ask` prefers Docker.
  */
-export async function resolveDevContainerEngine(engines: IDevContainerEngines, setting: unknown, pick: ((engines: readonly DevContainerEngine[]) => Promise<DevContainerEngine | undefined>) | undefined, requested?: DevContainerEngine): Promise<DevContainerEngine> {
+export async function resolveDevContainerEngine(engines: IDevContainerEngines, setting: unknown, pick: ((engines: readonly DevContainerEngine[]) => Promise<DevContainerEngine | undefined>) | undefined, requested?: DevContainerEngine, wslcEnabled = true): Promise<DevContainerEngine> {
 	if (engines.existing) {
 		return engines.existing;
 	}
@@ -324,20 +325,21 @@ export async function resolveDevContainerEngine(engines: IDevContainerEngines, s
 		}
 		return requested;
 	}
-	const [first] = engines.available;
+	const available = wslcEnabled ? engines.available : engines.available.filter(engine => engine !== 'wslc');
+	const [first] = available;
 	if (!first) {
 		// Connecting reports that Docker is not available.
 		return 'docker';
 	}
-	if (setting === 'ask' && pick && engines.available.length > 1) {
-		const picked = await pick(engines.available);
+	if (setting === 'ask' && pick && available.length > 1) {
+		const picked = await pick(available);
 		if (!picked) {
 			throw new CancellationError();
 		}
 		return picked;
 	}
 	const preferred: DevContainerEngine = setting === 'wslc' ? 'wslc' : 'docker';
-	return engines.available.includes(preferred) ? preferred : first;
+	return available.includes(preferred) ? preferred : first;
 }
 
 /** The remote host is too old for Dev Containers. */
@@ -581,6 +583,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		if (workspaceUri.scheme === Schemas.file || findDevContainerSample(workspaceUri)) {
 			return isDevContainerWorkspaceAvailable(workspaceUri, this._fileService, this._mainService, this._configurationService);
 		}
+		// Environments exist already and keep their engine, also WSLc while new containers cannot use it; see environmentHosts for creating them.
 		if (isLocalDevContainerEnvironment(workspaceUri)) {
 			return areDevContainerEnvironmentsEnabled(this._configurationService) && await isDevContainerEngineAvailable(this._mainService);
 		}
@@ -595,7 +598,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 	}
 
 	isLocalContainerEngineAvailable(): Promise<boolean> {
-		return isDevContainerEngineAvailable(this._mainService);
+		return isNewDevContainerEngineAvailable(this._mainService, this._configurationService);
 	}
 
 	async listLocalFolderContainers(): Promise<readonly IDevContainerHostFolderContainer[]> {
@@ -718,7 +721,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 			}, token);
 			return picked?.engine;
 		};
-		return resolveDevContainerEngine(engines, this._configurationService.getValue(DevContainerEngineSettingId), pick, options?.engine);
+		return resolveDevContainerEngine(engines, this._configurationService.getValue(DevContainerEngineSettingId), pick, options?.engine, isDevContainerWslcEnabled(this._configurationService));
 	}
 
 	async createConnection(workspaceUri: URI, address: string, token: CancellationToken, options?: IDevContainerAgentHostConnectionOptions): Promise<IDevContainerAgentHostConnection> {
@@ -1101,10 +1104,18 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 				localize('chat.agentHost.devContainer.containerEngine.wslc', "Use WSL containers (`wslc`), which are available on Windows."),
 				localize('chat.agentHost.devContainer.containerEngine.ask', "Ask which engine to use when creating a Dev Container and both are available."),
 			],
-			description: localize('chat.agentHost.devContainer.containerEngine', "Controls the container engine for new Dev Containers in the Agents window. When the selected engine is not available on the machine that runs the Dev Container, the other engine is used. Existing Dev Containers keep their engine."),
+			markdownDescription: localize('chat.agentHost.devContainer.containerEngine', "Controls the container engine for new Dev Containers in the Agents window. When the selected engine is not available on the machine that runs the Dev Container, the other engine is used. WSL containers are only used while {0} is enabled; otherwise, new Dev Containers use Docker. Existing Dev Containers keep their engine.", '`#chat.agentHost.devContainer.wslc.enabled#`'),
 			default: 'docker',
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+		},
+		[DevContainerWslcEnabledSettingId]: {
+			type: 'boolean',
+			markdownDescription: localize('chat.agentHost.devContainer.wslc.enabled', "Controls whether new Dev Containers in the Agents window can use WSL containers (`wslc`) on Windows, when {0} selects them or Docker is not available. When disabled, new Dev Containers only use Docker, and existing Dev Containers in WSL containers keep working.", '`#chat.agentHost.devContainer.containerEngine#`'),
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 	},
 });
